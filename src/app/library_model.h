@@ -322,7 +322,8 @@ private:
     QVariantList weekly_schedule_;
     int today_weekday_ = 0;
     QList<api::ScheduleEntry> schedule_;
-    bool schedule_stale_ = false; // the last answer came from cache or server marked it stale
+    bool schedule_stale_ = false;       // refresh failed or server marked schedule stale
+    bool schedule_unconfirmed_ = false; // initial cache copy painted while network is in flight
     bool schedule_loaded_ = false;
     QString local_time_text_;
     QElapsedTimer schedule_fetch_elapsed_;

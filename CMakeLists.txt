@@ -183,7 +183,6 @@ qt_add_qml_module(animehub-desktop
     qml/schedule/SchedulePage.qml
     qml/schedule/SchedulePosterCard.qml
     qml/schedule/ScheduleStateChip.qml
-    qml/schedule/SegmentedScopeControl.qml
     qml/settings/LinkedDevicesPage.qml
     qml/settings/NativeSpeedLimit.qml
     qml/settings/SettingRow.qml

@@ -3,10 +3,10 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
 
-// Top-level Horario tab (Ronda 4 Variant A + Duardo's adjustments):
-// - Strict Monday..Sunday (0..6) order in BOTH Por día and Semana (never reordering Today first)
-// - Header controls (Por día | Semana + Solo los que sigo) grouped left right after the count
-// - Live local time, persisted view mode and following filter, clean stale/empty states
+// Top-level Horario tab:
+// - Strict Monday..Sunday (0..6) order in BOTH Por día and Toda la semana (never reordering Today first)
+// - Unified day + "Toda la semana" underline pivot for one-click navigation
+// - Clean header with live local time, count, and checkable "Solo los que sigo" bookmark toggle button
 Item {
     id: root
 
@@ -106,15 +106,6 @@ Item {
         activeWeekday = weekday
     }
 
-    function scrollToDay(weekday) {
-        const it = weekAgendaRepeater.itemAt(weekday)
-        if (!it || !it.visible)
-            return
-        const maxY = Math.max(0, flick.contentHeight - flick.height)
-        const targetY = col.y + weekAgendaCol.y + it.y - 12
-        flick.contentY = Math.min(maxY, Math.max(0, targetY))
-    }
-
     function ensureVisible(item) {
         if (!item || !root.active || !InputModality.keyboard)
             return
@@ -135,148 +126,6 @@ Item {
         target: root.Window.window
         function onActiveFocusItemChanged() {
             root.ensureVisible(root.Window.activeFocusItem)
-        }
-    }
-
-    // Flush day-jump strip for Semana mode in strict Mon..Sun order (unified with DayUnderlinePivot).
-    component WeekJumpStrip: Item {
-        id: jumpStrip
-
-        property bool compact: width < 860
-        signal jumpRequested(int weekday)
-
-        implicitHeight: 38
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.stroke
-            opacity: 0.85
-        }
-
-        RowLayout {
-            anchors.fill: parent
-            spacing: jumpStrip.compact ? 4 : 8
-
-            Label {
-                visible: !jumpStrip.compact
-                text: "Ir a:"
-                color: Theme.faint
-                font.pixelSize: Theme.caption
-                rightPadding: 2
-            }
-
-            Repeater {
-                model: root.weekDays
-
-                delegate: AbstractButton {
-                    id: jBtn
-
-                    required property var modelData
-                    readonly property int cnt: root.countsByDay[modelData.weekday] ?? 0
-                    readonly property bool active: root.activeWeekday === modelData.weekday
-
-                    Layout.fillHeight: true
-                    implicitWidth: jRow.implicitWidth + (jumpStrip.compact ? 14 : 18)
-                    enabled: cnt > 0
-                    opacity: cnt > 0 ? 1.0 : 0.38
-                    hoverEnabled: true
-                    focusPolicy: Qt.StrongFocus
-                    text: modelData.todayLabel
-                    Accessible.name: "Ir a " + modelData.fullName + (modelData.isToday ? " (Hoy)" : "")
-                                     + ", " + cnt + (cnt === 1 ? " emisión" : " emisiones")
-                    Accessible.onPressAction: if (jBtn.enabled) jBtn.clicked()
-                    ToolTip.visible: jumpStrip.compact && (hovered || (activeFocus && InputModality.keyboard))
-                    ToolTip.delay: Theme.tooltipDelay
-                    ToolTip.timeout: Theme.tooltipTimeout
-                    ToolTip.text: modelData.todayLabel
-                    onClicked: {
-                        root.selectDay(modelData.weekday)
-                        jumpStrip.jumpRequested(modelData.weekday)
-                    }
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        if (jBtn.enabled)
-                            jBtn.clicked()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        if (jBtn.enabled)
-                            jBtn.clicked()
-                    }
-                    Keys.onSpacePressed: event => {
-                        event.accepted = true
-                        if (jBtn.enabled)
-                            jBtn.clicked()
-                    }
-
-                    background: Item {
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.topMargin: 2
-                            anchors.bottomMargin: 3
-                            radius: Theme.radiusSm
-                            color: !jBtn.active && jBtn.down ? Theme.pressSubtle
-                                   : !jBtn.active && jBtn.hovered ? Theme.hoverSubtle : "transparent"
-                        }
-
-                        Rectangle {
-                            visible: jBtn.active
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 2
-                            topLeftRadius: 2
-                            topRightRadius: 2
-                            color: Theme.accent
-                        }
-                    }
-
-                    contentItem: Row {
-                        id: jRow
-                        anchors.centerIn: parent
-                        spacing: 6
-
-                        Rectangle {
-                            visible: jBtn.modelData.isToday
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 6
-                            height: 6
-                            radius: 3
-                            color: Theme.success
-                        }
-
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: jumpStrip.compact
-                                  ? (jBtn.modelData.isToday ? "Hoy" : jBtn.modelData.shortName)
-                                  : jBtn.modelData.todayLabel
-                            color: jBtn.active ? Theme.ink : jBtn.hovered ? Theme.ink : Theme.muted
-                            font.pixelSize: Theme.small
-                            font.weight: jBtn.active || jBtn.modelData.isToday ? Font.DemiBold : Font.Normal
-                            Accessible.ignored: true
-                        }
-
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: String(jBtn.cnt)
-                            color: jBtn.active ? Theme.accentText : Theme.faint
-                            font.pixelSize: Theme.caption
-                            font.weight: jBtn.active ? Font.DemiBold : Font.Normal
-                            Accessible.ignored: true
-                        }
-                    }
-
-                    FocusFrame {
-                        radiusInside: Theme.radiusSm
-                        visible: jBtn.activeFocus && InputModality.keyboard
-                    }
-                }
-            }
-
-            Item { Layout.fillWidth: true }
         }
     }
 
@@ -302,7 +151,7 @@ Item {
             width: Math.min(Math.max(0, flick.width - 2 * padX), 1220)
             spacing: compactV ? 12 : Theme.pad
 
-            // Header row: Horario -> Hora local · N en emisión -> 22 px -> Por día | Semana -> 16 px -> Solo los que sigo -> fillWidth
+            // Header row: Horario -> Hora local · N en emisión -> 22 px -> Solo los que sigo -> fillWidth
             GridLayout {
                 Layout.fillWidth: true
                 columns: col.wrapHeader ? 1 : 3
@@ -348,13 +197,21 @@ Item {
                         }
 
                         Label {
+                            id: countLabel
                             anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(implicitWidth, Math.ceil(countWidthRef.advanceWidth))
                             text: root.followingOnly
                                   ? (root.totalFilteredCount
                                      + (root.totalFilteredCount === 1 ? " seguido" : " seguidos"))
                                   : (root.totalFilteredCount + " en emisión")
                             color: Theme.faint
                             font.pixelSize: Theme.small
+
+                            TextMetrics {
+                                id: countWidthRef
+                                font: countLabel.font
+                                text: root.totalUnfilteredCount + " en emisión"
+                            }
                         }
                     }
                 }
@@ -364,26 +221,98 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     spacing: Theme.pad
 
-                    SegmentedScopeControl {
-                        currentScope: root.scope
-                        onScopeSelected: s => root.app.settings.scheduleViewMode = s
-                    }
+                    AbstractButton {
+                        id: followFilterBtn
 
-                    RowLayout {
-                        spacing: 6
+                        readonly property bool active: root.followingOnly
 
-                        Label {
-                            text: "Solo los que sigo"
-                            color: Theme.ink
-                            font.pixelSize: Theme.small
+                        implicitHeight: 32
+                        padding: 0
+                        leftPadding: 11
+                        rightPadding: 12
+                        hoverEnabled: true
+                        focusPolicy: Qt.StrongFocus
+                        text: "Solo los que sigo"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        Accessible.checkable: true
+                        Accessible.checked: active
+                        Accessible.onPressAction: followFilterBtn.clicked()
+                        onClicked: root.app.settings.scheduleFollowingOnly = !root.followingOnly
+                        Keys.onReturnPressed: event => {
+                            event.accepted = true
+                            followFilterBtn.clicked()
+                        }
+                        Keys.onEnterPressed: event => {
+                            event.accepted = true
+                            followFilterBtn.clicked()
+                        }
+                        Keys.onSpacePressed: event => {
+                            event.accepted = true
+                            followFilterBtn.clicked()
                         }
 
-                        Switch {
-                            id: followSwitch
-                            checked: root.followingOnly
-                            Accessible.name: "Solo los que sigo"
-                            Accessible.onPressAction: followSwitch.click()
-                            onToggled: root.app.settings.scheduleFollowingOnly = checked
+                        background: Rectangle {
+                            radius: Theme.radius
+                            color: followFilterBtn.active
+                                   ? (followFilterBtn.down ? "#246bd1"
+                                      : followFilterBtn.hovered ? "#3d8bfd" : Theme.accent)
+                                   : (followFilterBtn.down ? Theme.pressSubtle
+                                      : followFilterBtn.hovered ? Theme.hover : Theme.surface)
+                            border.width: 1
+                            border.color: followFilterBtn.active ? "transparent"
+                                          : followFilterBtn.hovered ? "#3b4351" : Theme.stroke
+                            Behavior on color { ColorAnimation { duration: 110 } }
+                        }
+
+                        contentItem: Item {
+                            implicitWidth: followRow.implicitWidth
+                            implicitHeight: followRow.implicitHeight
+
+                            Row {
+                                id: followRow
+                                anchors.centerIn: parent
+                                spacing: 7
+
+                                Image {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 11
+                                    height: 14
+                                    sourceSize.width: Math.max(11, Math.ceil(11 * Screen.devicePixelRatio))
+                                    sourceSize.height: Math.max(14, Math.ceil(14 * Screen.devicePixelRatio))
+                                    smooth: true
+                                    source: Theme.source(Theme.icon.bookmarkRibbon + "?color="
+                                                         + (followFilterBtn.active ? "ffffff"
+                                                            : (followFilterBtn.hovered ? "e9ebee" : "9aa1ab")))
+                                    Accessible.ignored: true
+                                }
+
+                                Label {
+                                    id: followLabel
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(implicitWidth, Math.ceil(followLabelRef.advanceWidth))
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: followFilterBtn.text
+                                    color: followFilterBtn.active ? Theme.accentInk
+                                           : (followFilterBtn.hovered ? Theme.ink : Theme.muted)
+                                    font.pixelSize: Theme.small
+                                    font.weight: followFilterBtn.active ? Font.DemiBold : Font.Normal
+                                    Accessible.ignored: true
+                                }
+                            }
+                        }
+
+                        TextMetrics {
+                            id: followLabelRef
+                            font.family: followLabel.font.family
+                            font.pixelSize: Theme.small
+                            font.weight: Font.DemiBold
+                            text: followFilterBtn.text
+                        }
+
+                        FocusFrame {
+                            radiusInside: Theme.radius
+                            visible: followFilterBtn.activeFocus && InputModality.keyboard
                         }
                     }
                 }
@@ -430,14 +359,19 @@ Item {
                 }
             }
 
-            // Por día: flush underline day pivot (fixed Mon..Sun order).
+            // Unified flush underline pivot: Mon..Sun days + "Toda la semana".
             DayUnderlinePivot {
-                visible: root.scope === "day"
                 Layout.fillWidth: true
                 daysModel: root.weekDays
                 countsByDay: root.countsByDay
                 activeWeekday: root.activeWeekday
-                onDaySelected: wd => root.selectDay(wd)
+                weekActive: root.scope === "week"
+                totalCount: root.totalFilteredCount
+                onDaySelected: wd => {
+                    root.selectDay(wd)
+                    root.app.settings.scheduleViewMode = "day"
+                }
+                onWeekSelected: root.app.settings.scheduleViewMode = "week"
             }
 
             // Initial loading indicator before first schedule response arrives.
@@ -523,13 +457,6 @@ Item {
                     Accessible.onPressAction: showAllDayButton.click()
                     onClicked: root.app.settings.scheduleFollowingOnly = false
                 }
-            }
-
-            // Semana: flush day-jump strip (fixed Mon..Sun order).
-            WeekJumpStrip {
-                visible: root.scope === "week" && !root.loadingInitial && root.totalFilteredCount > 0
-                Layout.fillWidth: true
-                onJumpRequested: wd => root.scrollToDay(wd)
             }
 
             // Semana: clean continuous vertical agenda in strict Mon..Sun order (zero nested boxes).

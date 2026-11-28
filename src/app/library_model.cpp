@@ -105,23 +105,38 @@ void LibraryModel::setWindowShown(bool shown) {
     emit windowShownChanged();
 }
 
-// The saved copy paints the shelf at once; the network answer replaces it.
+// On first load, paint the saved copy at once while the network catches up; subsequent
+// refreshes wait for the network so a cached copy never flashes the stale warning strip.
 void LibraryModel::fetchSchedule() {
     schedule_fetch_elapsed_.restart();
+    const auto policy =
+        schedule_loaded_ ? api::CachePolicy::NetworkElseCache : api::CachePolicy::CacheThenNetwork;
     api_.schedule(
         this,
-        [this](const api::Result<api::Schedule>& result) {
+        [this, policy](const api::Result<api::Schedule>& result) {
             if (!result) {
+                if (schedule_loaded_ && !schedule_stale_) {
+                    schedule_stale_ = true;
+                    schedule_unconfirmed_ = false;
+                    rebuildSchedule(true);
+                }
                 return; // the shelf keeps what it had; offline it may have nothing to show
             }
             schedule_ = result->value.entries;
-            const bool stale = (result->origin == api::Origin::Cache) || result->value.stale;
-            const bool meta_changed = (schedule_stale_ != stale) || !schedule_loaded_;
+            const bool optimistic_cache = (policy == api::CachePolicy::CacheThenNetwork) &&
+                                          (result->origin == api::Origin::Cache);
+            const bool stale =
+                optimistic_cache ? false
+                                 : ((result->origin == api::Origin::Cache) || result->value.stale);
+            const bool unconfirmed = optimistic_cache;
+            const bool meta_changed = (schedule_stale_ != stale) ||
+                                      (schedule_unconfirmed_ != unconfirmed) || !schedule_loaded_;
             schedule_stale_ = stale;
+            schedule_unconfirmed_ = unconfirmed;
             schedule_loaded_ = true;
             rebuildSchedule(meta_changed);
         },
-        api::CachePolicy::CacheThenNetwork);
+        policy);
 }
 
 void LibraryModel::refreshSchedule() {
@@ -609,7 +624,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
             continue;
         }
         // A copy from the cache cannot tell a late episode from one already out.
-        if (next->late && schedule_stale_) {
+        if (next->late && (schedule_stale_ || schedule_unconfirmed_)) {
             continue;
         }
         today_entries.append({.entry = entry, .next = *next});
@@ -663,7 +678,8 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     QList<WeeklyItem> weekly_items;
     weekly_items.reserve(schedule_.size());
     for (const auto& entry_slot : schedule_) {
-        const auto derived = schedule::weekly(entry_slot, now, schedule_stale_);
+        const auto derived =
+            schedule::weekly(entry_slot, now, schedule_stale_ || schedule_unconfirmed_);
         if (!derived) {
             continue;
         }

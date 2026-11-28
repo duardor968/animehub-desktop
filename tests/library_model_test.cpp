@@ -1025,6 +1025,75 @@ private slots:
         QCOMPARE(model_sec.featured().value(QStringLiteral("remainingText")).toString(),
                  QStringLiteral("Queda menos de un minuto"));
     }
+
+    // Warm-cache boot and online refresh never flash scheduleStale=true while the API answers 200;
+    // an actual network failure marks the cached schedule stale.
+    void warmCacheScheduleNeverFlashesStaleOnlineAndMarksStaleOffline() {
+        QFile fixture(QStringLiteral(ANIMEHUB_FIXTURES_DIR "/api/schedule.json"));
+        QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const QByteArray body = fixture.readAll();
+
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+
+        animehub::testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        bool fail_schedule = false;
+        server.route("GET", "/api/v1/schedule", [&fail_schedule, body](const auto&) {
+            if (fail_schedule) {
+                return animehub::testing::HttpTestServer::Response{.status = 503,
+                                                                   .body = "{\"error\":\"down\"}"};
+            }
+            return animehub::testing::HttpTestServer::Response{
+                .status = 200, .body = body, .headers = {{"Content-Type", "application/json"}}};
+        });
+
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads(
+            downloads::DownloadManager::Services{api, aria, mega, pixeldrain, queue, repo},
+            [] { return downloads::DownloadSettings{}; });
+
+        // Prime disk cache with a clean first fetch.
+        LibraryModel primer(service, downloads, api);
+        primer.start();
+        QTRY_VERIFY(primer.scheduleLoaded());
+        QVERIFY(!primer.scheduleStale());
+        QCOMPARE(server.count("/api/v1/schedule"), 1);
+
+        // Cold model boot with warm disk cache while server is online: scheduleStale must NEVER
+        // flip true on any scheduleChanged emission.
+        LibraryModel online_model(service, downloads, api);
+        bool saw_stale_online = false;
+        connect(&online_model, &LibraryModel::scheduleChanged, &online_model, [&] {
+            if (online_model.scheduleStale()) {
+                saw_stale_online = true;
+            }
+        });
+        online_model.start();
+        QTRY_COMPARE(server.count("/api/v1/schedule"), 2);
+        QTRY_VERIFY(online_model.scheduleLoaded());
+        QVERIFY(!saw_stale_online);
+        QVERIFY(!online_model.scheduleStale());
+
+        // Offline/503 boot with warm disk cache: paints cached schedule, then marks stale once
+        // the network request actually fails.
+        fail_schedule = true;
+        LibraryModel offline_model(service, downloads, api);
+        offline_model.start();
+        QTRY_VERIFY(offline_model.scheduleLoaded());
+        QTRY_COMPARE(server.count("/api/v1/schedule"), 3);
+        QTRY_VERIFY(offline_model.scheduleStale());
+    }
 };
 
 QTEST_GUILESS_MAIN(LibraryModelTest)
