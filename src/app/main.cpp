@@ -14,6 +14,7 @@
 #include <QIcon>
 #include <QMessageBox>
 #include <QNetworkDiskCache>
+#include <QNetworkReply>
 #include <QQmlApplicationEngine>
 #include <QQmlNetworkAccessManagerFactory>
 #include <QQuickStyle>
@@ -30,6 +31,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <mutex>
 #include <string_view>
 #include <thread>
@@ -64,9 +66,13 @@ void suppressHeadlessErrorDialogs() {
 
 // QML images go through a disk cache: covers and backdrops are immutable, so they load once.
 // Only the image loader (off the main thread) gets it; two caches must not share a folder.
+// Failed remote loads are reported back so stale library media URLs can self-heal via the API.
 class ImageCacheFactory final : public QQmlNetworkAccessManagerFactory {
 public:
-    explicit ImageCacheFactory(QString directory) : directory_(std::move(directory)) {}
+    using FailureCallback = std::function<void(const QUrl&)>;
+
+    explicit ImageCacheFactory(QString directory, FailureCallback on_failure = {})
+        : directory_(std::move(directory)), on_failure_(std::move(on_failure)) {}
 
     QNetworkAccessManager* create(QObject* parent) override {
         auto* network = new QNetworkAccessManager(parent);
@@ -76,11 +82,25 @@ public:
             cache->setMaximumCacheSize(768LL * 1024 * 1024);
             network->setCache(cache);
         }
+        if (on_failure_) {
+            QObject::connect(network, &QNetworkAccessManager::finished, network,
+                             [callback = on_failure_](QNetworkReply* reply) {
+                                 if (!reply || reply->error() == QNetworkReply::NoError ||
+                                     reply->error() == QNetworkReply::OperationCanceledError) {
+                                     return;
+                                 }
+                                 const auto url = reply->request().url();
+                                 if (url.scheme() == u"http" || url.scheme() == u"https") {
+                                     callback(url);
+                                 }
+                             });
+        }
         return network;
     }
 
 private:
     QString directory_;
+    FailureCallback on_failure_;
 };
 
 } // namespace
@@ -381,7 +401,12 @@ int main(int argc, char* argv[]) {
         QDir(paths.data).filePath(QStringLiteral("cache/ambient-colors.json")));
 
     // Declared before the engine so it outlives it.
-    ImageCacheFactory images(QDir(paths.data).filePath(QStringLiteral("cache/images")));
+    ImageCacheFactory images(
+        QDir(paths.data).filePath(QStringLiteral("cache/images")), [&controller](const QUrl& url) {
+            QMetaObject::invokeMethod(
+                &controller, [&controller, url] { controller.reportBrokenMediaUrl(url); },
+                Qt::QueuedConnection);
+        });
     QQmlApplicationEngine engine;
     engine.setNetworkAccessManagerFactory(&images);
     engine.addImageProvider(QStringLiteral("glyph"), new animehub::app::GlyphProvider);

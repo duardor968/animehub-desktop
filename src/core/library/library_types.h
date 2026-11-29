@@ -36,7 +36,14 @@ struct AnimeRecord {
     bool autoDownload = false;
     QDateTime addedAt;
     QDateTime lastActivityAt;
+    QDateTime refreshedAt;
     QDateTime episodesSyncedAt;
+};
+
+// A library row whose stored poster, backdrop or episode thumbnail matches a media URL.
+struct MediaOwner {
+    QString slug;
+    bool fromEpisode = false;
 };
 
 // A library row with what the list and the home shelves need.

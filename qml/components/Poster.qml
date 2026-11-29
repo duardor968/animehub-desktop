@@ -26,7 +26,10 @@ Rectangle {
 
     color: Theme.raised
     clip: true
-    onSourceChanged: image.retries = 0
+    onSourceChanged: {
+        retry.stop()
+        image.retries = 0
+    }
 
     Image {
         id: image

@@ -4,10 +4,13 @@
 #include "api/api_client.h"
 #include "library_repository.h"
 
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QUrl>
 
 #include <chrono>
 #include <functional>
@@ -86,10 +89,26 @@ public:
         return refreshing_.contains(slug);
     }
 
+    // Background sweep and broken-media repair timing; tests shrink these so suites finish fast.
+    struct MaintenancePolicy {
+        std::chrono::milliseconds sweepSpacing{3000};
+        std::chrono::seconds finishedRefreshAge{std::chrono::hours(24 * 7)};
+        qsizetype finishedSweepBatch{12};
+        std::chrono::milliseconds mediaRepairInterval{150};
+        std::chrono::milliseconds mediaRepairCooldown{std::chrono::minutes(2)};
+        int maxConcurrentMediaRepairs{2};
+    };
+
+    void setMaintenancePolicy(MaintenancePolicy policy) {
+        policy_ = policy;
+    }
+
     // Starts periodic checks for new episodes of the library's airing anime.
     void startWatching(std::chrono::milliseconds initial_delay = std::chrono::milliseconds{0});
     void checkNow();
     void sweep();
+    // Self-heals stale/dead poster, backdrop or episode thumbnail URLs for library anime.
+    void repairMediaUrl(const QUrl& url);
 
     // Forgets files deleted outside AnimeHub.
     void verifyFiles();
@@ -117,11 +136,23 @@ private:
         bool synced = false;
     };
 
-    void store(const api::AnimeDetail& detail, bool flag_new);
+    struct MediaRepairItem {
+        QString slug;
+        bool fullEpisodes = false;
+    };
+
+    void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
+    void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
     [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
     void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
+    void scheduleMediaRepairDrain();
+    void drainMediaRepairs();
+    void finishMediaRepair(const QString& slug, bool ok,
+                           std::optional<api::ApiError::Kind> error_kind,
+                           std::chrono::seconds retry_after);
+    void tripMediaRepairBreaker(std::chrono::milliseconds duration);
     Stored<void> changed(Stored<void> result, const QString& slug, bool list = false);
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
@@ -131,12 +162,22 @@ private:
     api::ApiClient& api_;
     MoveToTrash move_to_trash_;
     RestoreFromTrash restore_from_trash_;
+    MaintenancePolicy policy_;
     QSet<QString> refreshing_;
+    QSet<QString> full_episodes_refreshing_;
+    QSet<QString> fresh_media_slugs_;
+    QSet<QString> full_episodes_synced_;
+    QList<MediaRepairItem> media_repair_queue_;
+    QHash<QString, bool> media_repair_queued_;
+    QHash<QString, bool> media_repair_active_;
+    QTimer media_repair_timer_;
+    QElapsedTimer media_repair_last_dispatch_;
+    QDateTime media_repair_paused_until_;
+    int media_repair_consecutive_failures_ = 0;
     QHash<QString, int> shown_details_; // a page's detail requests on their way, by anime
     QHash<QString, Held> held_;
     QTimer recent_timer_;
     QTimer sweep_timer_;
-    qsizetype finished_sweep_offset_ = 0;
     bool checking_recent_ = false;
     bool verifying_files_ = false;
     std::shared_ptr<LibraryService*> alive_;

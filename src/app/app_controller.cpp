@@ -843,6 +843,12 @@ void AppController::openUrl(const QUrl& url) {
     }
 }
 
+void AppController::reportBrokenMediaUrl(const QUrl& url) {
+    if (library_) {
+        library_->repairMediaUrl(url);
+    }
+}
+
 void AppController::tintTitleBar(QWindow* window, const QColor& background, const QColor& text) {
     shell::tintTitleBar(window, background, text);
 }

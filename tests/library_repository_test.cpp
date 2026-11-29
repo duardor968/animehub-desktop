@@ -1343,6 +1343,323 @@ private slots:
         QVERIFY(members.isEmpty()); // nothing joined the library
     }
 
+    void sweepRotatesStaleFinishedAnimeOldestFirstAcrossRestarts() {
+        const auto now_ms = QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+        const auto days_ago = [now_ms](qint64 days) {
+            return now_ms - days * 24LL * 3600LL * 1000LL;
+        };
+        const auto seed = [&](const QString& slug, const QString& title, qint64 refreshed_ms,
+                              bool archived = false, bool notify = true) {
+            auto record = frieren();
+            record.slug = slug;
+            record.title = title;
+            record.status = api::AnimeStatus::Finished;
+            record.posterUrl = QUrl(QStringLiteral("https://old.example/%1.webp").arg(slug));
+            QVERIFY(repository_->saveSnapshot(record));
+            QVERIFY(repository_->setInLibrary(slug, true));
+            if (!notify)
+                QVERIFY(repository_->setFlag(slug, Flag::Notify, false));
+            if (archived)
+                QVERIFY(repository_->setArchived(slug, true));
+            QVERIFY(
+                database_->run(QStringLiteral("UPDATE anime SET refreshed_at = ? WHERE slug = ?"),
+                               {refreshed_ms, slug}));
+        };
+        // Mix of standalone finished anime (not in any franchise), unfollowed finished anime,
+        // an archived stale anime, and a fresh finished anime that must be skipped.
+        seed(QStringLiteral("oldest-standalone"), QStringLiteral("Zeta Standalone"), days_ago(30));
+        seed(QStringLiteral("second-unfollowed"), QStringLiteral("Beta Unfollowed"), days_ago(20),
+             false, false);
+        seed(QStringLiteral("third-stale"), QStringLiteral("Alpha Third"), days_ago(10));
+        seed(QStringLiteral("archived-stale"), QStringLiteral("Archived Stale"), days_ago(40),
+             true);
+        seed(QStringLiteral("fresh-finished"), QStringLiteral("Fresh Finished"), days_ago(1));
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        const auto register_show = [&](const QString& slug) {
+            auto body = fixture("anime.json");
+            body.replace("sousou-no-frieren", slug.toUtf8());
+            body.replace("supabase.duardo.dev", "supabase.asrlabs.space");
+            server.json("/api/v1/anime/" + slug.toUtf8(), body);
+            server.json("/api/v1/anime/" + slug.toUtf8() + "/episodes", kOneEpisode);
+        };
+        for (const auto& slug :
+             {QStringLiteral("oldest-standalone"), QStringLiteral("second-unfollowed"),
+              QStringLiteral("third-stale"), QStringLiteral("archived-stale"),
+              QStringLiteral("fresh-finished")}) {
+            register_show(slug);
+        }
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        const LibraryService::MaintenancePolicy fast{
+            .sweepSpacing = std::chrono::milliseconds{0},
+            .finishedRefreshAge = std::chrono::hours(24 * 7),
+            .finishedSweepBatch = 2,
+        };
+
+        // First "session": refreshes the 2 oldest non-archived finished anime (even standalone &
+        // unfollowed), skipping the archived one for later and never touching the fresh one.
+        {
+            LibraryService service(*repository_, api);
+            service.setMaintenancePolicy(fast);
+            service.sweep();
+            QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/oldest-standalone"), 1, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/second-unfollowed"), 1, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(QStringLiteral("oldest-standalone")),
+                                     3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(QStringLiteral("second-unfollowed")),
+                                     3000);
+            QCOMPARE(server.count("/api/v1/anime/third-stale"), 0);
+            QCOMPARE(server.count("/api/v1/anime/archived-stale"), 0);
+            QCOMPARE(server.count("/api/v1/anime/fresh-finished"), 0);
+            QVERIFY((*repository_->anime(QStringLiteral("oldest-standalone")))
+                        ->posterUrl.toString()
+                        .contains(QStringLiteral("supabase.asrlabs.space")));
+        }
+
+        // Brand-new LibraryService simulates an app restart: persisted `refreshed_at` ensures
+        // rotation advances to `third-stale` and `archived-stale` instead of repeating the first 2.
+        {
+            LibraryService restarted(*repository_, api);
+            restarted.setMaintenancePolicy(fast);
+            restarted.sweep();
+            QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/third-stale"), 1, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/archived-stale"), 1, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!restarted.isRefreshing(QStringLiteral("third-stale")), 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!restarted.isRefreshing(QStringLiteral("archived-stale")),
+                                     3000);
+            QCOMPARE(server.count("/api/v1/anime/oldest-standalone"), 1);
+            QCOMPARE(server.count("/api/v1/anime/second-unfollowed"), 1);
+            QCOMPARE(server.count("/api/v1/anime/fresh-finished"), 0);
+        }
+    }
+
+    void repairMediaUrlRefreshesBrokenLibraryPosterAndDeduplicates() {
+        const QUrl dead_poster(
+            QStringLiteral("https://supabase.duardo.dev/storage/v1/object/public/covers/1.webp"));
+        const QUrl non_library_poster(
+            QStringLiteral("https://supabase.duardo.dev/storage/v1/object/public/covers/2.webp"));
+
+        auto owned = frieren();
+        owned.slug = QStringLiteral("noblesse");
+        owned.title = QStringLiteral("Noblesse");
+        owned.posterUrl = dead_poster;
+        QVERIFY(repository_->saveSnapshot(owned));
+        QVERIFY(repository_->setInLibrary(owned.slug, true));
+
+        auto unowned = frieren();
+        unowned.slug = QStringLiteral("unowned-show");
+        unowned.title = QStringLiteral("Unowned Show");
+        unowned.posterUrl = non_library_poster;
+        QVERIFY(repository_->saveSnapshot(unowned));
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        auto body = fixture("anime.json");
+        body.replace("sousou-no-frieren", "noblesse");
+        body.replace("supabase.duardo.dev", "supabase.asrlabs.space");
+        server.json("/api/v1/anime/noblesse", body);
+        server.json("/api/v1/anime/noblesse/episodes", kOneEpisode);
+        server.json("/api/v1/anime/unowned-show", body);
+        server.json("/api/v1/anime/unowned-show/episodes", kOneEpisode);
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({.mediaRepairInterval = std::chrono::milliseconds{0}});
+        QSignalSpy changed(&service, &LibraryService::animeChanged);
+        QSignalSpy listed(&service, &LibraryService::listChanged);
+
+        // Non-library snapshots are ignored.
+        service.repairMediaUrl(non_library_poster);
+        // Broken library poster triggers one refresh and updates stored poster + backdrop URLs.
+        service.repairMediaUrl(dead_poster);
+        service.repairMediaUrl(dead_poster); // deduplicated while in flight
+        QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/noblesse"), 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(owned.slug), 3000);
+        QVERIFY(!changed.isEmpty());
+        QVERIFY(!listed.isEmpty());
+
+        const auto updated = repository_->anime(owned.slug);
+        QVERIFY(updated && *updated);
+        QVERIFY(
+            (*updated)->posterUrl.toString().contains(QStringLiteral("supabase.asrlabs.space")));
+        QVERIFY(
+            (*updated)->backdropUrl.toString().contains(QStringLiteral("supabase.asrlabs.space")));
+        QCOMPARE(server.count("/api/v1/anime/unowned-show"), 0);
+
+        // Even if the API returned a still-broken URL, the same slug is not re-fetched again in
+        // this session.
+        service.repairMediaUrl((*updated)->posterUrl);
+        QTest::qWait(50);
+        QCOMPARE(server.count("/api/v1/anime/noblesse"), 1);
+    }
+
+    void repairMediaUrlRepairsEpisodeThumbnailFromPageOne() {
+        auto show = frieren();
+        show.slug = QStringLiteral("long-runner");
+        show.title = QStringLiteral("Long Runner");
+        show.posterUrl = QUrl(QStringLiteral("https://supabase.asrlabs.space/poster.webp"));
+        QVERIFY(repository_->saveSnapshot(show));
+        QVERIFY(repository_->setInLibrary(show.slug, true));
+
+        // 105 known episodes so normal `episodesStart` would start at page 2 (105 / 50 = 2).
+        QList<api::Episode> initial = episodes(105);
+        const QUrl dead_thumb(QStringLiteral("https://supabase.duardo.dev/ep1.webp"));
+        const QUrl fixed_thumb(QStringLiteral("https://supabase.asrlabs.space/ep1.webp"));
+        initial[0].imageUrl = dead_thumb;
+        QVERIFY(repository_->syncEpisodes(show.slug, initial, false));
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        auto body = fixture("anime.json");
+        body.replace("sousou-no-frieren", "long-runner");
+        body.replace("supabase.duardo.dev", "supabase.asrlabs.space");
+        server.json("/api/v1/anime/long-runner", body);
+        QList<QByteArray> queries;
+        server.route(
+            "GET", "/api/v1/anime/long-runner/episodes",
+            [&](const testing::HttpTestServer::Request& request) {
+                queries.append(request.query);
+                return testing::HttpTestServer::Response{
+                    .status = 200,
+                    .body = QByteArray(R"({"data":[{"id":"1","number":1,"title":"Ep 1",)"
+                                       R"("imageUrl":"https://supabase.asrlabs.space/ep1.webp",)"
+                                       R"("publishedAt":null}],"meta":{"page":1,"perPage":50,)"
+                                       R"("totalPages":1,"totalRecords":1,"firstNumber":1,)"
+                                       R"("lastNumber":1}})"),
+                };
+            });
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({.mediaRepairInterval = std::chrono::milliseconds{0}});
+
+        service.repairMediaUrl(dead_thumb);
+        QTRY_VERIFY_WITH_TIMEOUT(!queries.isEmpty(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(show.slug), 3000);
+        QCOMPARE(queries.first(), QByteArray("page=1"));
+        const auto ep1 = repository_->episode(show.slug, 1);
+        QVERIFY(ep1 && *ep1);
+        QCOMPARE((*ep1)->imageUrl, fixed_thumb);
+    }
+
+    void repairMediaUrlTripsCircuitBreakerWhenOfflineAndRecoversAfterCooldown() {
+        QList<QUrl> dead_urls;
+        for (int i = 1; i <= 5; ++i) {
+            auto show = frieren();
+            show.slug = QStringLiteral("offline-show-%1").arg(i);
+            show.title = QStringLiteral("Offline Show %1").arg(i);
+            show.posterUrl = QUrl(QStringLiteral("https://old.example/offline-%1.webp").arg(i));
+            QVERIFY(repository_->saveSnapshot(show));
+            QVERIFY(repository_->setInLibrary(show.slug, true));
+            dead_urls.append(show.posterUrl);
+        }
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        bool online = false;
+        QSet<QString> requested_slugs;
+        for (int i = 1; i <= 5; ++i) {
+            const auto slug = QStringLiteral("offline-show-%1").arg(i);
+            auto body = fixture("anime.json");
+            body.replace("sousou-no-frieren", slug.toUtf8());
+            body.replace("supabase.duardo.dev", "supabase.asrlabs.space");
+            server.route("GET", "/api/v1/anime/" + slug.toUtf8(),
+                         [&, slug, body](const testing::HttpTestServer::Request&) {
+                             requested_slugs.insert(slug);
+                             if (!online) {
+                                 return testing::HttpTestServer::Response{.drop = true};
+                             }
+                             return testing::HttpTestServer::Response{.status = 200, .body = body};
+                         });
+            server.json("/api/v1/anime/" + slug.toUtf8() + "/episodes", kOneEpisode);
+        }
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({
+            .mediaRepairInterval = std::chrono::milliseconds{0},
+            .mediaRepairCooldown = std::chrono::milliseconds{120},
+            .maxConcurrentMediaRepairs = 1,
+        });
+        QSignalSpy failed(&service, &LibraryService::refreshFailed);
+
+        for (const auto& url : dead_urls) {
+            service.repairMediaUrl(url);
+        }
+        // Two consecutive transport failures trip the circuit breaker; the other 3 never fire.
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 2, 3000);
+        QTest::qWait(50);
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(requested_slugs.size(), 2);
+        QVERIFY(!requested_slugs.contains(QStringLiteral("offline-show-5")));
+
+        // Once back online and past the cooldown, a previously skipped slug repairs cleanly.
+        online = true;
+        QTest::qWait(150);
+        service.repairMediaUrl(dead_urls.last());
+        QTRY_VERIFY_WITH_TIMEOUT(requested_slugs.contains(QStringLiteral("offline-show-5")), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(QStringLiteral("offline-show-5")), 3000);
+        QVERIFY((*repository_->anime(QStringLiteral("offline-show-5")))
+                    ->posterUrl.toString()
+                    .contains(QStringLiteral("supabase.asrlabs.space")));
+    }
+
+    void repairMediaUrlMarksNotFoundHandledWithoutTrippingBreaker() {
+        const QUrl missing_url(QStringLiteral("https://old.example/missing.webp"));
+        const QUrl healthy_url(QStringLiteral("https://old.example/healthy.webp"));
+
+        auto missing = frieren();
+        missing.slug = QStringLiteral("gone-show");
+        missing.title = QStringLiteral("Gone Show");
+        missing.posterUrl = missing_url;
+        QVERIFY(repository_->saveSnapshot(missing));
+        QVERIFY(repository_->setInLibrary(missing.slug, true));
+
+        auto healthy = frieren();
+        healthy.slug = QStringLiteral("healthy-show");
+        healthy.title = QStringLiteral("Healthy Show");
+        healthy.posterUrl = healthy_url;
+        QVERIFY(repository_->saveSnapshot(healthy));
+        QVERIFY(repository_->setInLibrary(healthy.slug, true));
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        server.json("/api/v1/anime/gone-show", R"({"status":404,"detail":"Not found"})", 404);
+        auto healthy_body = fixture("anime.json");
+        healthy_body.replace("sousou-no-frieren", "healthy-show");
+        healthy_body.replace("supabase.duardo.dev", "supabase.asrlabs.space");
+        server.json("/api/v1/anime/healthy-show", healthy_body);
+        server.json("/api/v1/anime/healthy-show/episodes", kOneEpisode);
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({
+            .mediaRepairInterval = std::chrono::milliseconds{0},
+            .maxConcurrentMediaRepairs = 1,
+        });
+
+        service.repairMediaUrl(missing_url);
+        service.repairMediaUrl(healthy_url);
+        QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/gone-show"), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/healthy-show"), 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(healthy.slug), 3000);
+        QVERIFY((*repository_->anime(healthy.slug))
+                    ->posterUrl.toString()
+                    .contains(QStringLiteral("supabase.asrlabs.space")));
+
+        // Retrying the 404 URL in the same session does not loop.
+        service.repairMediaUrl(missing_url);
+        QTest::qWait(50);
+        QCOMPARE(server.count("/api/v1/anime/gone-show"), 1);
+    }
+
     void listsOnlyTheLibrary() {
         auto other = frieren();
         other.slug = QStringLiteral("cowboy-bebop");

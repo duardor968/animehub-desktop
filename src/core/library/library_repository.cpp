@@ -40,7 +40,7 @@ std::optional<int> optionalInt(const QVariant& value) {
 constexpr auto kAnimeColumns =
     "slug, title, alternative_title, synopsis, poster_url, backdrop_url, category, status, "
     "episode_count, genres, start_year, in_library, added_at, favorite, notify, auto_download, "
-    "last_activity_at, episodes_synced_at, archived";
+    "last_activity_at, refreshed_at, episodes_synced_at, archived";
 
 AnimeRecord readAnime(const QSqlQuery& query) {
     AnimeRecord record;
@@ -61,8 +61,9 @@ AnimeRecord readAnime(const QSqlQuery& query) {
     record.notify = query.value(14).toBool();
     record.autoDownload = query.value(15).toBool();
     record.lastActivityAt = timeAt(query.value(16));
-    record.episodesSyncedAt = timeAt(query.value(17));
-    record.archived = query.value(18).toBool();
+    record.refreshedAt = timeAt(query.value(17));
+    record.episodesSyncedAt = timeAt(query.value(18));
+    record.archived = query.value(19).toBool();
     return record;
 }
 
@@ -394,6 +395,35 @@ Stored<QSet<QString>> LibraryRepository::followedSlugs() const {
         slugs.insert(query->value(0).toString());
     }
     return slugs;
+}
+
+Stored<QList<MediaOwner>> LibraryRepository::mediaOwners(const QUrl& url) const {
+    const auto text = url.toString();
+    if (text.isEmpty()) {
+        return QList<MediaOwner>{};
+    }
+    auto query = database_.run(QStringLiteral(R"sql(
+SELECT slug, MAX(from_episode) FROM (
+    SELECT slug, 0 AS from_episode FROM anime
+    WHERE in_library = 1 AND (poster_url = ? OR backdrop_url = ?)
+    UNION ALL
+    SELECT e.slug, 1 AS from_episode FROM episode e
+    JOIN anime a ON a.slug = e.slug
+    WHERE a.in_library = 1 AND e.image_url = ?
+)
+GROUP BY slug
+ORDER BY slug
+)sql"),
+                               {text, text, text});
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QList<MediaOwner> owners;
+    while (query->next()) {
+        owners.append(
+            {.slug = query->value(0).toString(), .fromEpisode = query->value(1).toBool()});
+    }
+    return owners;
 }
 
 Stored<bool> LibraryRepository::hasEpisode(const QString& slug, double number) const {

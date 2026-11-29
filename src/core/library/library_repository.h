@@ -28,6 +28,7 @@ public:
     [[nodiscard]] Stored<QList<LibraryEntry>> entries(bool include_archived = false) const;
     [[nodiscard]] Stored<QList<LibraryEntry>> followedEntries() const;
     [[nodiscard]] Stored<QSet<QString>> followedSlugs() const;
+    [[nodiscard]] Stored<QList<MediaOwner>> mediaOwners(const QUrl& url) const;
     [[nodiscard]] Stored<bool> hasEpisode(const QString& slug, double number) const;
     // Archive is a view of the personal library, independent from follow and watch state.
     Stored<void> setArchived(const QString& slug, bool archived);

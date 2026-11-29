@@ -138,6 +138,7 @@ public:
     }
 
     void start();
+    void reportBrokenMediaUrl(const QUrl& url);
 
     Q_INVOKABLE void openLibraryAnime(const QString& slug);
     Q_INVOKABLE void openCatalogAnime(const QString& slug);

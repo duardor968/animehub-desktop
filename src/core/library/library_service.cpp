@@ -9,6 +9,9 @@
 #include <QPointer>
 #include <QThreadPool>
 
+#include <algorithm>
+#include <ranges>
+
 namespace animehub::library {
 namespace {
 
@@ -29,6 +32,8 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
     connect(&recent_timer_, &QTimer::timeout, this, &LibraryService::checkNow);
     sweep_timer_.setInterval(6h);
     connect(&sweep_timer_, &QTimer::timeout, this, &LibraryService::sweep);
+    media_repair_timer_.setSingleShot(true);
+    connect(&media_repair_timer_, &QTimer::timeout, this, &LibraryService::drainMediaRepairs);
 }
 
 LibraryService::~LibraryService() {
@@ -262,19 +267,29 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
 }
 
 void LibraryService::refresh(const QString& slug, bool flag_new) {
+    startRefresh(slug, flag_new, false);
+}
+
+void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_episodes) {
     if (refreshing_.contains(slug)) {
         return;
     }
     refreshing_.insert(slug);
+    if (full_episodes) {
+        full_episodes_refreshing_.insert(slug);
+    }
     api_.anime(
         slug, this,
-        [this, slug, flag_new](const api::Result<api::AnimeDetail>& detail) {
+        [this, slug, flag_new, full_episodes](const api::Result<api::AnimeDetail>& detail) {
             if (!detail) {
                 refreshing_.remove(slug);
+                full_episodes_refreshing_.remove(slug);
                 emit refreshFailed(slug, detail.error().message);
+                finishMediaRepair(slug, false, detail.error().kind, detail.error().retryAfter);
+                scheduleMediaRepairDrain();
                 return;
             }
-            store(detail->value, flag_new);
+            store(detail->value, flag_new, full_episodes);
         },
         api::CachePolicy::NetworkOnly);
 }
@@ -290,6 +305,8 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
             if (fresh) {
                 if (auto saved = repository_.saveSnapshot(snapshotOf(detail->value)); !saved) {
                     qWarning("library: %s", qPrintable(saved.error().message));
+                } else {
+                    fresh_media_slugs_.insert(slug);
                 }
                 emit animeChanged(slug);
             }
@@ -307,15 +324,20 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
         api::CachePolicy::CacheThenNetwork);
     if (!refreshing_.contains(slug)) {
         refreshing_.insert(slug);
-        fetchEpisodes(slug, episodesStart(slug).page, false, {});
+        const auto start = episodesStart(slug);
+        if (start.page == 1) {
+            full_episodes_refreshing_.insert(slug);
+        }
+        fetchEpisodes(slug, start.page, false, {});
     }
 }
 
-void LibraryService::store(const api::AnimeDetail& detail, bool flag_new) {
+void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes) {
     const auto& slug = detail.slug;
     if (const auto discovered = repository_.discoverFranchiseRelations(detail); !discovered) {
         qWarning("library: %s", qPrintable(discovered.error().message));
     } else {
+        fresh_media_slugs_.insert(slug);
         QStringList notify;
         for (const auto& added : *discovered) {
             emit animeChanged(added);
@@ -331,7 +353,11 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new) {
     }
     emit animeChanged(slug);
     const auto start = episodesStart(slug);
-    fetchEpisodes(slug, start.page, flag_new && start.synced, {});
+    const int first_page = full_episodes ? 1 : start.page;
+    if (first_page == 1) {
+        full_episodes_refreshing_.insert(slug);
+    }
+    fetchEpisodes(slug, first_page, flag_new && start.synced, {});
 }
 
 LibraryService::EpisodesStart LibraryService::episodesStart(const QString& slug) const {
@@ -353,8 +379,11 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
             if (!result) {
                 held_.remove(slug);
                 refreshing_.remove(slug);
+                full_episodes_refreshing_.remove(slug);
                 emit animeChanged(slug);
                 emit refreshFailed(slug, result.error().message);
+                finishMediaRepair(slug, false, result.error().kind, result.error().retryAfter);
+                scheduleMediaRepairDrain();
                 return;
             }
             const bool last = page >= result->value.totalPages;
@@ -374,7 +403,10 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 slug, held_.take(slug).episodes + result->value.items, flag_new);
             if (!stored) {
                 refreshing_.remove(slug);
+                full_episodes_refreshing_.remove(slug);
                 emit refreshFailed(slug, stored.error().message);
+                finishMediaRepair(slug, false, api::ApiError::Kind::Server, {});
+                scheduleMediaRepairDrain();
                 return;
             }
             added += *stored;
@@ -397,7 +429,9 @@ void LibraryService::storeHeld(const QString& slug) {
         if (!shown_details_.contains(slug)) { // nothing left to save it
             held_.remove(slug);
             refreshing_.remove(slug);
+            full_episodes_refreshing_.remove(slug);
             emit animeChanged(slug);
+            scheduleMediaRepairDrain();
         }
         return;
     }
@@ -405,7 +439,9 @@ void LibraryService::storeHeld(const QString& slug) {
     auto stored = repository_.syncEpisodes(slug, held_.take(slug).episodes, false);
     if (!stored) {
         refreshing_.remove(slug);
+        full_episodes_refreshing_.remove(slug);
         emit refreshFailed(slug, stored.error().message);
+        scheduleMediaRepairDrain();
         return;
     }
     finishRefresh(slug, false, *stored);
@@ -413,11 +449,16 @@ void LibraryService::storeHeld(const QString& slug) {
 
 void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QList<double>& added) {
     refreshing_.remove(slug);
+    if (full_episodes_refreshing_.remove(slug)) {
+        full_episodes_synced_.insert(slug);
+    }
     emit animeChanged(slug);
     emit listChanged();
     if (flag_new && !added.isEmpty()) {
         emit newEpisodes(slug, added);
     }
+    finishMediaRepair(slug, true, std::nullopt, {});
+    scheduleMediaRepairDrain();
 }
 
 void LibraryService::startWatching(std::chrono::milliseconds initial_delay) {
@@ -470,47 +511,214 @@ void LibraryService::sweep() {
         qWarning("library: %s", qPrintable(grouped.error().message));
     else if (*grouped > 0)
         emit listChanged();
-    const auto entries = repository_.followedEntries();
+    const auto entries = repository_.entries(true);
     if (!entries) {
         return;
     }
-    int delay = 0;
-    QSet<QString> grouped;
-    const auto groups = repository_.franchises();
-    if (groups) {
-        for (const auto& group : *groups) {
-            for (const auto& member : group.members) {
-                grouped.insert(member);
-            }
-        }
-    }
-    QStringList finished;
+    const auto now = QDateTime::currentDateTimeUtc();
+    const qint64 spacing_ms = std::max<qint64>(0, policy_.sweepSpacing.count());
+    qint64 delay = 0;
+    QList<const LibraryEntry*> stale;
     for (const auto& entry : *entries) {
-        if (entry.status != api::AnimeStatus::Airing &&
-            entry.status != api::AnimeStatus::Upcoming &&
-            entry.status != api::AnimeStatus::Paused) {
-            if (grouped.contains(entry.slug))
-                finished.append(entry.slug);
+        const bool active = entry.status == api::AnimeStatus::Airing ||
+                            entry.status == api::AnimeStatus::Upcoming ||
+                            entry.status == api::AnimeStatus::Paused;
+        if (active && (entry.notify || entry.autoDownload)) {
+            // Spread the requests out; the API is shared with everyone.
+            QTimer::singleShot(std::chrono::milliseconds(delay), this,
+                               [this, slug = entry.slug] { refresh(slug, true); });
+            delay += spacing_ms;
             continue;
         }
-        // Spread the requests out; the API is shared with everyone.
-        QTimer::singleShot(std::chrono::milliseconds(delay), this,
-                           [this, slug = entry.slug] { refresh(slug, true); });
-        delay += 3000;
+        if (!entry.refreshedAt.isValid() ||
+            entry.refreshedAt.secsTo(now) >= policy_.finishedRefreshAge.count()) {
+            stale.append(&entry);
+        }
     }
-    // Bound catalog checks for finished franchises; rotate so a large library is not starved.
-    const auto count = std::min<qsizetype>(finished.size(), 8);
+    // Rotate stale finished/unfollowed entries by persisted `refreshed_at ASC` so restarts
+    // continue where the previous sweep left off and standalone finished anime converge too.
+    std::ranges::sort(stale, [](const LibraryEntry* a, const LibraryEntry* b) {
+        if (a->archived != b->archived) {
+            return !a->archived;
+        }
+        if (a->refreshedAt.isValid() != b->refreshedAt.isValid()) {
+            return !a->refreshedAt.isValid();
+        }
+        if (a->refreshedAt != b->refreshedAt) {
+            return a->refreshedAt < b->refreshedAt;
+        }
+        return a->slug < b->slug;
+    });
+    const auto count =
+        std::min<qsizetype>(stale.size(), std::max<qsizetype>(0, policy_.finishedSweepBatch));
     for (qsizetype index = 0; index < count; ++index) {
-        const auto slug = finished.at((finished_sweep_offset_ + index) % finished.size());
+        const auto slug = stale.at(index)->slug;
         QTimer::singleShot(std::chrono::milliseconds(delay), this, [this, slug] {
             const auto current = repository_.anime(slug);
-            if (current && *current && (*current)->inLibrary && (*current)->notify)
-                refresh(slug, true);
+            if (current && *current && (*current)->inLibrary) {
+                refresh(slug, (*current)->notify || (*current)->autoDownload);
+            }
         });
-        delay += 3000;
+        delay += spacing_ms;
     }
-    if (!finished.isEmpty())
-        finished_sweep_offset_ = (finished_sweep_offset_ + count) % finished.size();
+}
+
+void LibraryService::repairMediaUrl(const QUrl& url) {
+    if (!url.isValid() || (url.scheme() != u"http" && url.scheme() != u"https")) {
+        return;
+    }
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (media_repair_paused_until_.isValid() && now < media_repair_paused_until_) {
+        return;
+    }
+    const auto owners = repository_.mediaOwners(url);
+    if (!owners || owners->isEmpty()) {
+        return;
+    }
+    bool enqueued = false;
+    for (const auto& owner : *owners) {
+        const bool already_fresh = owner.fromEpisode ? full_episodes_synced_.contains(owner.slug)
+                                                     : fresh_media_slugs_.contains(owner.slug);
+        if (already_fresh) {
+            continue;
+        }
+        if (auto existing = media_repair_queued_.find(owner.slug);
+            existing != media_repair_queued_.end()) {
+            if (owner.fromEpisode && !existing.value()) {
+                existing.value() = true;
+                for (auto& queued : media_repair_queue_) {
+                    if (queued.slug == owner.slug) {
+                        queued.fullEpisodes = true;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (refreshing_.contains(owner.slug) &&
+            (!owner.fromEpisode || full_episodes_refreshing_.contains(owner.slug))) {
+            continue;
+        }
+        media_repair_queue_.append({.slug = owner.slug, .fullEpisodes = owner.fromEpisode});
+        media_repair_queued_.insert(owner.slug, owner.fromEpisode);
+        enqueued = true;
+    }
+    if (enqueued) {
+        scheduleMediaRepairDrain();
+    }
+}
+
+void LibraryService::scheduleMediaRepairDrain() {
+    if (media_repair_queue_.isEmpty()) {
+        return;
+    }
+    const int limit = std::max(1, policy_.maxConcurrentMediaRepairs);
+    if (static_cast<int>(media_repair_active_.size()) >= limit || media_repair_timer_.isActive()) {
+        return;
+    }
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (media_repair_paused_until_.isValid() && now < media_repair_paused_until_) {
+        return;
+    }
+    const bool has_ready = std::ranges::any_of(
+        media_repair_queue_, [this](const auto& item) { return !refreshing_.contains(item.slug); });
+    if (!has_ready) {
+        return;
+    }
+    const qint64 interval_ms = std::max<qint64>(0, policy_.mediaRepairInterval.count());
+    if (!media_repair_last_dispatch_.isValid() ||
+        media_repair_last_dispatch_.elapsed() >= interval_ms) {
+        drainMediaRepairs();
+        return;
+    }
+    const qint64 remaining =
+        std::max<qint64>(1, interval_ms - media_repair_last_dispatch_.elapsed());
+    media_repair_timer_.start(static_cast<int>(remaining));
+}
+
+void LibraryService::drainMediaRepairs() {
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (media_repair_paused_until_.isValid() && now < media_repair_paused_until_) {
+        media_repair_queue_.clear();
+        media_repair_queued_.clear();
+        return;
+    }
+    const int limit = std::max(1, policy_.maxConcurrentMediaRepairs);
+    if (static_cast<int>(media_repair_active_.size()) >= limit) {
+        return;
+    }
+    for (qsizetype index = 0; index < media_repair_queue_.size(); ++index) {
+        const auto item = media_repair_queue_.at(index);
+        if (refreshing_.contains(item.slug)) {
+            continue;
+        }
+        media_repair_queue_.removeAt(index);
+        media_repair_queued_.remove(item.slug);
+        const bool already_fresh = item.fullEpisodes ? full_episodes_synced_.contains(item.slug)
+                                                     : fresh_media_slugs_.contains(item.slug);
+        if (already_fresh) {
+            --index;
+            continue;
+        }
+        media_repair_active_.insert(item.slug, item.fullEpisodes);
+        media_repair_last_dispatch_.restart();
+        startRefresh(item.slug, false, item.fullEpisodes);
+        break;
+    }
+    if (!media_repair_queue_.isEmpty() && static_cast<int>(media_repair_active_.size()) < limit &&
+        !media_repair_timer_.isActive()) {
+        const bool has_ready = std::ranges::any_of(media_repair_queue_, [this](const auto& item) {
+            return !refreshing_.contains(item.slug);
+        });
+        if (has_ready) {
+            media_repair_timer_.start(
+                static_cast<int>(std::max<qint64>(0, policy_.mediaRepairInterval.count())));
+        }
+    }
+}
+
+void LibraryService::finishMediaRepair(const QString& slug, bool ok,
+                                       std::optional<api::ApiError::Kind> error_kind,
+                                       std::chrono::seconds retry_after) {
+    const auto active = media_repair_active_.constFind(slug);
+    if (active == media_repair_active_.cend()) {
+        return;
+    }
+    const bool full_episodes = active.value();
+    media_repair_active_.erase(active);
+    if (ok) {
+        media_repair_consecutive_failures_ = 0;
+        return;
+    }
+    if (error_kind && (*error_kind == api::ApiError::Kind::NotFound ||
+                       *error_kind == api::ApiError::Kind::Contract)) {
+        fresh_media_slugs_.insert(slug);
+        if (full_episodes) {
+            full_episodes_synced_.insert(slug);
+        }
+        media_repair_consecutive_failures_ = 0;
+        return;
+    }
+    if (error_kind && *error_kind == api::ApiError::Kind::RateLimited) {
+        const auto duration =
+            std::max(policy_.mediaRepairCooldown,
+                     std::chrono::duration_cast<std::chrono::milliseconds>(retry_after));
+        tripMediaRepairBreaker(duration);
+        return;
+    }
+    if (++media_repair_consecutive_failures_ >= 2) {
+        tripMediaRepairBreaker(policy_.mediaRepairCooldown);
+    }
+}
+
+void LibraryService::tripMediaRepairBreaker(std::chrono::milliseconds duration) {
+    media_repair_consecutive_failures_ = 0;
+    media_repair_timer_.stop();
+    media_repair_queue_.clear();
+    media_repair_queued_.clear();
+    if (duration.count() > 0) {
+        media_repair_paused_until_ = QDateTime::currentDateTimeUtc().addMSecs(duration.count());
+    }
 }
 
 void LibraryService::announce(const QString& slug) {
