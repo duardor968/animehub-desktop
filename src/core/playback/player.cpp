@@ -216,7 +216,7 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
     }
     session_ = std::move(session);
     auto* socket = &session_->socket;
-    connect(socket, &QLocalSocket::readyRead, this, [this, socket] {
+    const auto drain = [this, socket] {
         if (!session_ || &session_->socket != socket) {
             return;
         }
@@ -230,7 +230,8 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
                 return;
             }
         }
-    });
+    };
+    connect(socket, &QLocalSocket::readyRead, this, drain);
     connect(socket, &QLocalSocket::connected, this, [this, socket] {
         if (!session_ || &session_->socket != socket) {
             return;
@@ -239,7 +240,8 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
         socket->write(command({QStringLiteral("observe_property"), 1, QStringLiteral("time-pos")}));
         socket->write(command({QStringLiteral("observe_property"), 2, QStringLiteral("duration")}));
     });
-    connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
+    connect(socket, &QLocalSocket::disconnected, this, [this, socket, drain] {
+        drain();
         if (session_ && &session_->socket == socket) {
             save(true);
             endSession();

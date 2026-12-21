@@ -8,6 +8,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 using namespace animehub;
 using namespace animehub::playback;
@@ -93,10 +94,18 @@ private slots:
         QString pipe_arg;
         QObject::connect(&ipc_server, &QLocalServer::newConnection, &ipc_server, [&] {
             if (auto* peer = ipc_server.nextPendingConnection()) {
+                QObject::connect(peer, &QLocalSocket::disconnected, peer, &QObject::deleteLater);
+                QObject::connect(peer, &QLocalSocket::readyRead, peer, [peer] {
+                    // Drain observe_property commands so closing on Linux AF_UNIX never resets.
+                    (void)peer->readAll();
+                });
                 // Emit EOF immediately without ever reporting a numeric time-pos.
                 peer->write("{\"event\":\"end-file\",\"reason\":\"eof\"}\n");
                 peer->flush();
-                peer->disconnectFromServer();
+                QTimer::singleShot(30, peer, [peer] {
+                    (void)peer->readAll();
+                    peer->disconnectFromServer();
+                });
             }
         });
         const auto config = headlessConfig();
