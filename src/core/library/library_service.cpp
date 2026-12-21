@@ -34,8 +34,14 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
       alive_(std::make_shared<LibraryService*>(this)) {
     recent_timer_.setInterval(3min);
     connect(&recent_timer_, &QTimer::timeout, this, &LibraryService::checkNow);
-    sweep_timer_.setInterval(6h);
-    connect(&sweep_timer_, &QTimer::timeout, this, &LibraryService::sweep);
+    startup_sweep_timer_.setSingleShot(true);
+    connect(&startup_sweep_timer_, &QTimer::timeout, this, [this] {
+        runSweep(true, true);
+        sweep_timer_.start();
+    });
+    sweep_timer_.setInterval(
+        static_cast<int>(std::max<qint64>(1000, policy_.sweepInterval.count())));
+    connect(&sweep_timer_, &QTimer::timeout, this, &LibraryService::onPeriodicSweep);
     sweep_dispatch_timer_.setSingleShot(true);
     connect(&sweep_dispatch_timer_, &QTimer::timeout, this, &LibraryService::drainSweepQueue);
     franchise_bfs_timer_.setSingleShot(true);
@@ -43,6 +49,62 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
             &LibraryService::drainFranchiseExpansion);
     media_repair_timer_.setSingleShot(true);
     connect(&media_repair_timer_, &QTimer::timeout, this, &LibraryService::drainMediaRepairs);
+}
+
+void LibraryService::setMaintenancePolicy(MaintenancePolicy policy) {
+    policy_ = policy;
+    sweep_timer_.setInterval(
+        static_cast<int>(std::max<qint64>(1000, policy_.sweepInterval.count())));
+}
+
+void LibraryService::setRelationPolicy(RelationPolicy policy) {
+    relation_policy_ = policy;
+}
+
+void LibraryService::rescanForNewRelations() {
+    const auto followed = repository_.followedEntries();
+    if (!followed || followed->isEmpty()) {
+        return;
+    }
+    QSet<QString> followed_slugs;
+    followed_slugs.reserve(followed->size());
+    for (const auto& entry : *followed) {
+        followed_slugs.insert(entry.slug);
+    }
+    // Upgrade any followed works currently trapped in the slow 30 s Finished drip so they rescan
+    // at polite Rescan pacing (3 s) instead of waiting 30 s per anime.
+    sweep_queue_.removeIf([&followed_slugs](const SweepItem& item) {
+        return item.tier == SweepTier::Finished && followed_slugs.contains(item.slug);
+    });
+    QSet<QString> already_queued;
+    for (const auto& item : std::as_const(sweep_queue_)) {
+        already_queued.insert(item.slug);
+    }
+    qsizetype insert_at = sweep_queue_.size();
+    for (qsizetype i = 0; i < sweep_queue_.size(); ++i) {
+        if (sweep_queue_.at(i).tier == SweepTier::Finished) {
+            insert_at = i;
+            break;
+        }
+    }
+    bool added = false;
+    for (const auto& entry : *followed) {
+        if (already_queued.contains(entry.slug) || franchise_bfs_queued_.contains(entry.slug) ||
+            refreshing_.contains(entry.slug)) {
+            continue;
+        }
+        sweep_queue_.insert(insert_at++, SweepItem{.slug = entry.slug, .tier = SweepTier::Rescan});
+        already_queued.insert(entry.slug);
+        added = true;
+    }
+    if (added) {
+        const int desired = std::max(0, rateLimitRemainingMs());
+        const int cap =
+            std::max(static_cast<int>(std::max<qint64>(0, policy_.rescanSpacing.count())), desired);
+        if (!sweep_dispatch_timer_.isActive() || sweep_dispatch_timer_.remainingTime() > cap) {
+            sweep_dispatch_timer_.start(desired);
+        }
+    }
 }
 
 LibraryService::~LibraryService() {
@@ -75,6 +137,14 @@ Stored<void> LibraryService::add(const AnimeRecord& snapshot) {
 }
 
 Stored<void> LibraryService::remove(const QString& slug) {
+    for (auto it = pending_franchise_notify_.begin(); it != pending_franchise_notify_.end();) {
+        it.value().removeAll(slug);
+        if (it.value().isEmpty()) {
+            it = pending_franchise_notify_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     return changed(repository_.removePersonalRecord(slug), slug, true);
 }
 
@@ -294,9 +364,7 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 emit refreshFailed(slug, detail.error().message);
-                finishFranchiseExpansion(slug);
-                finishMediaRepair(slug, false, detail.error().kind, detail.error().retryAfter);
-                scheduleMediaRepairDrain();
+                handleRefreshFailure(slug, detail.error().kind, detail.error().retryAfter);
                 return;
             }
             store(detail->value, flag_new, full_episodes);
@@ -345,7 +413,8 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
 
 void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes) {
     const auto& slug = detail.slug;
-    if (const auto discovered = repository_.discoverFranchiseRelations(detail); !discovered) {
+    if (const auto discovered = repository_.discoverFranchiseRelations(detail, relation_policy_);
+        !discovered) {
         qWarning("library: %s", qPrintable(discovered.error().message));
     } else {
         fresh_media_slugs_.insert(slug);
@@ -354,12 +423,18 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
         if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
             qWarning("library: %s", qPrintable(grouped.error().message));
         } else {
-            group_created = *grouped > 0;
+            group_created = grouped->created > 0;
+            for (const auto& admitted : grouped->admitted) {
+                if (!all_discovered.contains(admitted)) {
+                    all_discovered.append(admitted);
+                }
+            }
         }
         if (group_created) {
             // `detail` may now belong to a newly created franchise: re-run relation admission in
-            // SQLite (zero extra network calls) so its own installment neighbors enter BFS now.
-            if (const auto second_pass = repository_.discoverFranchiseRelations(detail);
+            // SQLite (zero extra network calls) so its own neighbors enter BFS now.
+            if (const auto second_pass =
+                    repository_.discoverFranchiseRelations(detail, relation_policy_);
                 !second_pass) {
                 qWarning("library: %s", qPrintable(second_pass.error().message));
             } else {
@@ -370,17 +445,12 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
                 }
             }
         }
-        QStringList notify;
         for (const auto& added : all_discovered) {
             emit animeChanged(added);
-            const auto record = repository_.anime(added);
-            if (record && *record && (*record)->notify)
-                notify.append(added);
         }
-        if (!notify.isEmpty())
-            emit newFranchiseMembers(notify);
-        emit listChanged(); // franchises may have changed
-        enqueueFranchiseExpansion(slug, all_discovered, group_created);
+        recordFranchiseNotifications(all_discovered);
+        emit listChanged(); // franchises or auto-titles may have changed
+        enqueueFranchiseExpansion(slug, all_discovered, group_created, true);
     }
     emit animeChanged(slug);
     const auto start = episodesStart(slug);
@@ -413,9 +483,7 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 full_episodes_refreshing_.remove(slug);
                 emit animeChanged(slug);
                 emit refreshFailed(slug, result.error().message);
-                finishFranchiseExpansion(slug);
-                finishMediaRepair(slug, false, result.error().kind, result.error().retryAfter);
-                scheduleMediaRepairDrain();
+                handleRefreshFailure(slug, result.error().kind, result.error().retryAfter);
                 return;
             }
             const bool last = page >= result->value.totalPages;
@@ -437,9 +505,7 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 emit refreshFailed(slug, stored.error().message);
-                finishFranchiseExpansion(slug);
-                finishMediaRepair(slug, false, api::ApiError::Kind::Server, {});
-                scheduleMediaRepairDrain();
+                handleRefreshFailure(slug, api::ApiError::Kind::Server, {});
                 return;
             }
             added += *stored;
@@ -464,6 +530,7 @@ void LibraryService::storeHeld(const QString& slug) {
             refreshing_.remove(slug);
             full_episodes_refreshing_.remove(slug);
             emit animeChanged(slug);
+            flushSettledFranchiseNotifications();
             scheduleMediaRepairDrain();
         }
         return;
@@ -474,6 +541,7 @@ void LibraryService::storeHeld(const QString& slug) {
         refreshing_.remove(slug);
         full_episodes_refreshing_.remove(slug);
         emit refreshFailed(slug, stored.error().message);
+        flushSettledFranchiseNotifications();
         scheduleMediaRepairDrain();
         return;
     }
@@ -482,6 +550,8 @@ void LibraryService::storeHeld(const QString& slug) {
 
 void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QList<double>& added) {
     refreshing_.remove(slug);
+    rate_limit_retries_.remove(slug);
+    sweep_active_.remove(slug);
     if (full_episodes_refreshing_.remove(slug)) {
         full_episodes_synced_.insert(slug);
     }
@@ -495,9 +565,76 @@ void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QLi
     scheduleMediaRepairDrain();
 }
 
+void LibraryService::handleRefreshFailure(const QString& slug, api::ApiError::Kind error_kind,
+                                          std::chrono::seconds retry_after) {
+    constexpr int kMaxRateLimitRetries = 2;
+    bool requeued = false;
+    if (error_kind == api::ApiError::Kind::RateLimited) {
+        const auto backoff =
+            retry_after.count() > 0 ? retry_after : policy_.defaultRateLimitBackoff;
+        const qint64 wait_ms = std::max<qint64>(
+            100, std::chrono::duration_cast<std::chrono::milliseconds>(backoff).count());
+        const auto until = QDateTime::currentDateTimeUtc().addMSecs(wait_ms);
+        if (!rate_limit_paused_until_.isValid() || until > rate_limit_paused_until_) {
+            rate_limit_paused_until_ = until;
+        }
+        const int delay = std::max(1, rateLimitRemainingMs());
+        const int retries = rate_limit_retries_.value(slug, 0);
+        if (franchise_bfs_active_.contains(slug)) {
+            if (retries < kMaxRateLimitRetries) {
+                franchise_bfs_active_.remove(slug);
+                rate_limit_retries_.insert(slug, retries + 1);
+                franchise_bfs_visited_.remove(slug);
+                if (!franchise_bfs_queued_.contains(slug)) {
+                    franchise_bfs_queue_.prepend(slug);
+                    franchise_bfs_queued_.insert(slug);
+                }
+                franchise_bfs_timer_.start(delay);
+                requeued = true;
+            }
+        } else if (sweep_active_.contains(slug)) {
+            if (retries < kMaxRateLimitRetries) {
+                auto item = sweep_active_.take(slug);
+                rate_limit_retries_.insert(slug, retries + 1);
+                // Clear `onlyIfUnrefreshed` because /anime/<slug> may have succeeded and stamped
+                // `refreshed_at` before /episodes hit 429; mark retry so periodic sweeps preserve
+                // it.
+                item.onlyIfUnrefreshed = false;
+                item.rateLimitRetry = true;
+                sweep_queue_.removeIf(
+                    [&slug](const SweepItem& queued) { return queued.slug == slug; });
+                sweep_queue_.prepend(item);
+                sweep_dispatch_timer_.start(delay);
+                requeued = true;
+            }
+        }
+        if (franchise_bfs_timer_.isActive() && franchise_bfs_timer_.remainingTime() < delay) {
+            franchise_bfs_timer_.start(delay);
+        }
+        if (sweep_dispatch_timer_.isActive() && sweep_dispatch_timer_.remainingTime() < delay) {
+            sweep_dispatch_timer_.start(delay);
+        }
+    }
+    if (!requeued) {
+        rate_limit_retries_.remove(slug);
+        sweep_active_.remove(slug);
+        finishFranchiseExpansion(slug);
+    }
+    finishMediaRepair(slug, false, error_kind, retry_after);
+    scheduleMediaRepairDrain();
+}
+
+int LibraryService::rateLimitRemainingMs() const {
+    if (!rate_limit_paused_until_.isValid()) {
+        return 0;
+    }
+    const qint64 remaining = QDateTime::currentDateTimeUtc().msecsTo(rate_limit_paused_until_);
+    return remaining > 0 ? static_cast<int>(std::min<qint64>(remaining, 3'600'000)) : 0;
+}
+
 void LibraryService::enqueueFranchiseExpansion(const QString& root_slug,
-                                               const QStringList& discovered, bool group_created) {
-    const qsizetype cap = std::max<qsizetype>(1, policy_.maxFranchiseExpansionSlugs);
+                                               const QStringList& discovered, bool group_created,
+                                               bool prepend_priority) {
     QStringList candidates = discovered;
     if (const auto unrefreshed = repository_.unrefreshedFranchiseMembers(root_slug); unrefreshed) {
         candidates += *unrefreshed;
@@ -512,23 +649,42 @@ void LibraryService::enqueueFranchiseExpansion(const QString& root_slug,
     if (candidates.isEmpty()) {
         return;
     }
-
     franchise_bfs_visited_.insert(root_slug);
-    for (const auto& candidate : std::as_const(candidates)) {
-        if (franchise_bfs_visited_.size() + franchise_bfs_queue_.size() >= cap) {
+    enqueueFranchiseSlugs(candidates, prepend_priority);
+}
+
+void LibraryService::enqueueFranchiseSlugs(const QStringList& slugs, bool prepend_priority) {
+    const qsizetype cap = std::max<qsizetype>(1, policy_.maxFranchiseExpansionSlugs);
+    QStringList to_add;
+    for (const auto& candidate : slugs) {
+        if (franchise_bfs_visited_.size() + franchise_bfs_queue_.size() + to_add.size() >= cap) {
             break;
         }
         if (franchise_bfs_visited_.contains(candidate) ||
-            franchise_bfs_queued_.contains(candidate) || refreshing_.contains(candidate)) {
+            franchise_bfs_queued_.contains(candidate) || refreshing_.contains(candidate) ||
+            to_add.contains(candidate)) {
             continue;
         }
-        franchise_bfs_queue_.append(candidate);
-        franchise_bfs_queued_.insert(candidate);
+        to_add.append(candidate);
+    }
+    if (prepend_priority) {
+        // Keep same-franchise hops together at the front so each franchise completes and notifies
+        // cleanly before BFS moves to the next franchise.
+        for (qsizetype i = to_add.size() - 1; i >= 0; --i) {
+            franchise_bfs_queue_.prepend(to_add.at(i));
+            franchise_bfs_queued_.insert(to_add.at(i));
+        }
+    } else {
+        for (const auto& candidate : to_add) {
+            franchise_bfs_queue_.append(candidate);
+            franchise_bfs_queued_.insert(candidate);
+        }
     }
     if (!franchise_bfs_queue_.isEmpty() && !franchise_bfs_timer_.isActive()) {
         const int spacing =
             static_cast<int>(std::max<qint64>(0, policy_.franchiseExpansionSpacing.count()));
-        franchise_bfs_timer_.start(spacing);
+        const int delay = std::max(spacing, rateLimitRemainingMs());
+        franchise_bfs_timer_.start(delay);
     } else if (franchise_bfs_queue_.isEmpty() && franchise_bfs_active_.isEmpty() &&
                !franchise_bfs_timer_.isActive()) {
         franchise_bfs_visited_.clear();
@@ -536,6 +692,10 @@ void LibraryService::enqueueFranchiseExpansion(const QString& root_slug,
 }
 
 void LibraryService::drainFranchiseExpansion() {
+    if (const int pause = rateLimitRemainingMs(); pause > 0) {
+        franchise_bfs_timer_.start(pause);
+        return;
+    }
     while (!franchise_bfs_queue_.isEmpty()) {
         const QString slug = franchise_bfs_queue_.takeFirst();
         franchise_bfs_queued_.remove(slug);
@@ -554,29 +714,109 @@ void LibraryService::drainFranchiseExpansion() {
     if (!franchise_bfs_queue_.isEmpty()) {
         const int spacing =
             static_cast<int>(std::max<qint64>(0, policy_.franchiseExpansionSpacing.count()));
-        franchise_bfs_timer_.start(spacing);
+        franchise_bfs_timer_.start(std::max(spacing, rateLimitRemainingMs()));
     } else if (franchise_bfs_active_.isEmpty()) {
         franchise_bfs_visited_.clear();
+        if (sweep_yielded_to_bfs_ && !sweep_queue_.isEmpty()) {
+            sweep_yielded_to_bfs_ = false;
+            sweep_dispatch_timer_.start(std::max(0, rateLimitRemainingMs()));
+        }
+        flushSettledFranchiseNotifications();
     }
 }
 
 void LibraryService::finishFranchiseExpansion(const QString& slug) {
-    franchise_bfs_active_.remove(slug);
+    const bool was_bfs = franchise_bfs_active_.remove(slug);
     if (franchise_bfs_queue_.isEmpty() && franchise_bfs_active_.isEmpty() &&
         !franchise_bfs_timer_.isActive()) {
         franchise_bfs_visited_.clear();
+        // Wake sweep queue immediately ONLY when sweep had explicitly yielded to an active BFS.
+        if (was_bfs && sweep_yielded_to_bfs_ && !sweep_queue_.isEmpty()) {
+            sweep_yielded_to_bfs_ = false;
+            sweep_dispatch_timer_.start(std::max(0, rateLimitRemainingMs()));
+        }
+    }
+    flushSettledFranchiseNotifications();
+}
+
+void LibraryService::recordFranchiseNotifications(const QStringList& slugs) {
+    for (const auto& slug : slugs) {
+        const auto record = repository_.anime(slug);
+        if (!record || !*record || !(*record)->notify) {
+            continue;
+        }
+        qint64 fid = 0;
+        if (const auto franchise = repository_.franchiseForSlug(slug); franchise && *franchise) {
+            fid = (*franchise)->id;
+        }
+        auto& list = pending_franchise_notify_[fid];
+        if (!list.contains(slug)) {
+            list.append(slug);
+        }
+    }
+}
+
+void LibraryService::flushSettledFranchiseNotifications() {
+    if (pending_franchise_notify_.isEmpty()) {
+        return;
+    }
+    auto ids = pending_franchise_notify_.keys();
+    std::ranges::sort(ids);
+    for (const qint64 fid : ids) {
+        bool busy = false;
+        if (fid > 0) {
+            if (const auto members = repository_.franchiseMembers(fid); members) {
+                for (const auto& member : *members) {
+                    if (franchise_bfs_queued_.contains(member) ||
+                        franchise_bfs_active_.contains(member) || refreshing_.contains(member)) {
+                        busy = true;
+                        break;
+                    }
+                    const bool unvisited_pending =
+                        std::ranges::any_of(sweep_queue_, [&member](const SweepItem& item) {
+                            return item.tier == SweepTier::Unvisited && item.slug == member;
+                        });
+                    if (unvisited_pending) {
+                        busy = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (const auto& slug : pending_franchise_notify_.value(fid)) {
+                if (franchise_bfs_queued_.contains(slug) || franchise_bfs_active_.contains(slug) ||
+                    refreshing_.contains(slug)) {
+                    busy = true;
+                    break;
+                }
+            }
+        }
+        if (busy) {
+            continue;
+        }
+        auto slugs = pending_franchise_notify_.take(fid);
+        slugs.removeIf([this](const QString& slug) {
+            const auto rec = repository_.anime(slug);
+            return !rec || !*rec || !(*rec)->inLibrary;
+        });
+        if (!slugs.isEmpty()) {
+            emit newFranchiseMembers(slugs);
+        }
     }
 }
 
 void LibraryService::startWatching(std::chrono::milliseconds initial_delay) {
     recent_timer_.start();
-    sweep_timer_.start();
+    sweep_timer_.setInterval(
+        static_cast<int>(std::max<qint64>(1000, policy_.sweepInterval.count())));
     if (initial_delay.count() <= 0) {
         checkNow();
     } else {
         QTimer::singleShot(initial_delay, this, &LibraryService::checkNow);
     }
-    QTimer::singleShot(2min, this, &LibraryService::sweep);
+    const int startup_delay =
+        static_cast<int>(std::max<qint64>(0, policy_.startupSweepDelay.count()));
+    startup_sweep_timer_.start(startup_delay);
 }
 
 void LibraryService::checkNow() {
@@ -613,9 +853,36 @@ void LibraryService::checkNow() {
 }
 
 void LibraryService::sweep() {
+    runSweep(true, false);
+}
+
+void LibraryService::onPeriodicSweep() {
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto tolerance = policy_.activeRefreshAge >= std::chrono::minutes(2)
+                               ? std::chrono::seconds(60)
+                               : std::chrono::seconds(0);
+    const bool include_active =
+        !last_active_sweep_at_.isValid() ||
+        last_active_sweep_at_.secsTo(now) >= (policy_.activeRefreshAge - tolerance).count();
+    runSweep(include_active, true);
+}
+
+void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
+    QList<SweepItem> kept_retries;
+    QList<SweepItem> kept_rescan;
+    if (preserve_rescan) {
+        for (const auto& item : std::as_const(sweep_queue_)) {
+            if (item.rateLimitRetry) {
+                kept_retries.append(item);
+            } else if (item.tier == SweepTier::Rescan) {
+                kept_rescan.append(item);
+            }
+        }
+    }
     // Cancel any pending dispatches from an earlier sweep before scheduling a fresh pass.
     sweep_dispatch_timer_.stop();
     sweep_queue_.clear();
+    sweep_yielded_to_bfs_ = false;
 
     // One-time repair for pre-BFS auto-added stubs that had `refreshed_at` stamped without
     // fetching their own detail/episodes, so partial franchises heal on the first sweep.
@@ -623,51 +890,113 @@ void LibraryService::sweep() {
         qWarning("library: %s", qPrintable(reset.error().message));
     }
 
-    // Also groups the links stored before automatic grouping existed.
-    if (const auto grouped = repository_.groupLinkedWorks(); !grouped)
+    // Group linked followed works (including standalone followed anime with unexcluded
+    // non-library installments) and launch fast BFS for every newly admitted member at once.
+    if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
         qWarning("library: %s", qPrintable(grouped.error().message));
-    else if (*grouped > 0)
+    } else if (grouped->created > 0 || !grouped->admitted.isEmpty()) {
+        for (const auto& slug : grouped->admitted) {
+            emit animeChanged(slug);
+        }
+        recordFranchiseNotifications(grouped->admitted);
         emit listChanged();
+        QStringList to_expand = grouped->admitted;
+        for (const auto& slug : grouped->createdMembers) {
+            if (to_expand.contains(slug)) {
+                continue;
+            }
+            if (const auto rec = repository_.anime(slug);
+                rec && *rec && isUnrefreshed((*rec)->refreshedAt)) {
+                to_expand.append(slug);
+            }
+        }
+        enqueueFranchiseSlugs(to_expand, false);
+    }
+
     const auto entries = repository_.entries(true);
     if (!entries) {
+        flushSettledFranchiseNotifications();
         return;
     }
     const auto now = QDateTime::currentDateTimeUtc();
-    QList<const LibraryEntry*> unexpanded;
+    QList<const LibraryEntry*> unvisited;
+    QList<const LibraryEntry*> active_items;
     QList<const LibraryEntry*> stale;
     for (const auto& entry : *entries) {
+        if (franchise_bfs_queued_.contains(entry.slug) ||
+            franchise_bfs_active_.contains(entry.slug) || sweep_active_.contains(entry.slug)) {
+            continue;
+        }
+        if (isUnrefreshed(entry.refreshedAt)) {
+            unvisited.append(&entry);
+            continue;
+        }
         const bool active = entry.status == api::AnimeStatus::Airing ||
                             entry.status == api::AnimeStatus::Upcoming ||
                             entry.status == api::AnimeStatus::Paused;
         if (active && (entry.notify || entry.autoDownload)) {
-            sweep_queue_.append(SweepItem{.slug = entry.slug, .active = true});
-            continue;
-        }
-        if (isUnrefreshed(entry.refreshedAt)) {
-            unexpanded.append(&entry);
+            if (include_active) {
+                active_items.append(&entry);
+            }
             continue;
         }
         if (entry.refreshedAt.secsTo(now) >= policy_.finishedRefreshAge.count()) {
             stale.append(&entry);
         }
     }
-    // Prioritize unexpanded stubs (refreshed_at IS NULL or <= 0) ahead of normal 7-day stale
-    // rotation so partially-explored franchises finish expanding on the very next sweep.
-    std::ranges::sort(unexpanded, [](const LibraryEntry* a, const LibraryEntry* b) {
+    if (include_active) {
+        last_active_sweep_at_ = now;
+    }
+
+    QSet<QString> queued_slugs;
+    // 0) Preserved in-flight 429 retry items stay ahead so a periodic tick never drops them.
+    for (const auto& item : kept_retries) {
+        if (queued_slugs.contains(item.slug)) {
+            continue;
+        }
+        sweep_queue_.append(item);
+        queued_slugs.insert(item.slug);
+    }
+
+    // 1) Unvisited nodes (refreshed_at IS NULL or <= 0) visit ASAP ahead of everything else.
+    std::ranges::sort(unvisited, [](const LibraryEntry* a, const LibraryEntry* b) {
         if (a->archived != b->archived) {
             return !a->archived;
         }
         return a->slug < b->slug;
     });
-    const auto unexpanded_cap = std::min<qsizetype>(
-        unexpanded.size(), std::max<qsizetype>(1, policy_.maxFranchiseExpansionSlugs));
-    for (qsizetype index = 0; index < unexpanded_cap; ++index) {
-        sweep_queue_.append(SweepItem{
-            .slug = unexpanded.at(index)->slug, .active = false, .onlyIfUnrefreshed = true});
+    const auto unvisited_cap = std::min<qsizetype>(
+        unvisited.size(), std::max<qsizetype>(1, policy_.maxFranchiseExpansionSlugs));
+    for (qsizetype index = 0; index < unvisited_cap; ++index) {
+        const auto& slug = unvisited.at(index)->slug;
+        if (queued_slugs.contains(slug)) {
+            continue;
+        }
+        sweep_queue_.append(
+            SweepItem{.slug = slug, .tier = SweepTier::Unvisited, .onlyIfUnrefreshed = true});
+        queued_slugs.insert(slug);
     }
 
-    // Rotate stale finished/unfollowed entries by persisted `refreshed_at ASC` so restarts
-    // continue where the previous sweep left off and standalone finished anime converge too.
+    // 2) Active airing/upcoming/paused followed anime.
+    for (const auto* entry : active_items) {
+        if (queued_slugs.contains(entry->slug)) {
+            continue;
+        }
+        sweep_queue_.append(SweepItem{.slug = entry->slug, .tier = SweepTier::Active});
+        queued_slugs.insert(entry->slug);
+    }
+
+    // 3) Preserved user-triggered relation rescan items (e.g. after enabling spin-offs).
+    for (const auto& item : kept_rescan) {
+        if (queued_slugs.contains(item.slug)) {
+            continue;
+        }
+        sweep_queue_.append(item);
+        queued_slugs.insert(item.slug);
+    }
+
+    // 4) Stale visited finished/unfollowed entries (> finishedRefreshAge, default 24 h), rotated
+    // oldest `refreshed_at ASC` first across restarts and dripped smoothly at finishedSweepSpacing.
     std::ranges::sort(stale, [](const LibraryEntry* a, const LibraryEntry* b) {
         if (a->archived != b->archived) {
             return !a->archived;
@@ -677,33 +1006,92 @@ void LibraryService::sweep() {
         }
         return a->slug < b->slug;
     });
-    const auto count =
-        std::min<qsizetype>(stale.size(), std::max<qsizetype>(0, policy_.finishedSweepBatch));
+    const auto count = policy_.finishedSweepBatch > 0
+                           ? std::min<qsizetype>(stale.size(), policy_.finishedSweepBatch)
+                           : stale.size();
     for (qsizetype index = 0; index < count; ++index) {
-        sweep_queue_.append(SweepItem{.slug = stale.at(index)->slug, .active = false});
+        const auto& slug = stale.at(index)->slug;
+        if (queued_slugs.contains(slug)) {
+            continue;
+        }
+        sweep_queue_.append(SweepItem{.slug = slug, .tier = SweepTier::Finished});
+        queued_slugs.insert(slug);
     }
+    flushSettledFranchiseNotifications();
     if (!sweep_queue_.isEmpty()) {
-        sweep_dispatch_timer_.start(0);
+        sweep_dispatch_timer_.start(std::max(0, rateLimitRemainingMs()));
     }
 }
 
 void LibraryService::drainSweepQueue() {
+    if (const int pause = rateLimitRemainingMs(); pause > 0) {
+        sweep_dispatch_timer_.start(pause);
+        return;
+    }
+    if (!sweep_queue_.isEmpty() &&
+        (!franchise_bfs_queue_.isEmpty() || !franchise_bfs_active_.isEmpty())) {
+        // Yield background sweep tiers while fast BFS expansion runs so combined throughput stays
+        // strictly under the API rate limit (~80 req/min max vs 120 req/min cap).
+        sweep_yielded_to_bfs_ = true;
+        const int wait =
+            static_cast<int>(std::max<qint64>(50, policy_.franchiseExpansionSpacing.count()));
+        sweep_dispatch_timer_.start(std::max(wait, rateLimitRemainingMs()));
+        return;
+    }
+    sweep_yielded_to_bfs_ = false;
+    bool skipped = false;
     while (!sweep_queue_.isEmpty()) {
         const SweepItem item = sweep_queue_.takeFirst();
+        if (refreshing_.contains(item.slug)) {
+            skipped = true;
+            continue;
+        }
         const auto current = repository_.anime(item.slug);
         if (!current || !*current || !(*current)->inLibrary) {
+            skipped = true;
             continue;
         }
         if (item.onlyIfUnrefreshed && !isUnrefreshed((*current)->refreshedAt)) {
+            skipped = true;
             continue;
         }
-        refresh(item.slug, item.active ? true : ((*current)->notify || (*current)->autoDownload));
+        sweep_active_.insert(item.slug, item);
+        const bool flag_new = item.tier == SweepTier::Active
+                                  ? true
+                                  : ((*current)->notify || (*current)->autoDownload);
+        refresh(item.slug, flag_new);
         break;
     }
-    if (!sweep_queue_.isEmpty()) {
-        sweep_dispatch_timer_.start(
-            static_cast<int>(std::max<qint64>(0, policy_.sweepSpacing.count())));
+    if (skipped) {
+        flushSettledFranchiseNotifications();
     }
+    scheduleNextSweepTick();
+}
+
+void LibraryService::scheduleNextSweepTick() {
+    if (sweep_queue_.isEmpty()) {
+        return;
+    }
+    const auto tier = sweep_queue_.first().tier;
+    qint64 spacing_ms = 0;
+    switch (tier) {
+    case SweepTier::Unvisited:
+        spacing_ms =
+            std::min(policy_.franchiseExpansionSpacing.count(), policy_.sweepSpacing.count());
+        break;
+    case SweepTier::Active:
+        spacing_ms = policy_.sweepSpacing.count();
+        break;
+    case SweepTier::Rescan:
+        spacing_ms = policy_.rescanSpacing.count();
+        break;
+    case SweepTier::Finished:
+        spacing_ms = policy_.finishedSweepSpacing.count();
+        break;
+    }
+    const int delay =
+        std::max(static_cast<int>(std::max<qint64>(0, spacing_ms)), rateLimitRemainingMs());
+    sweep_dispatch_timer_.start(delay);
 }
 
 void LibraryService::repairMediaUrl(const QUrl& url) {

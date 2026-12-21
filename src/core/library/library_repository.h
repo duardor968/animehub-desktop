@@ -13,6 +13,21 @@ using storage::Stored;
 
 enum class Flag { Favorite, Notify, AutoDownload };
 
+// Controls which optional non-mainline relation kinds join franchises automatically alongside
+// core installments (prequel, sequel, side story, main story, full story).
+struct RelationPolicy {
+    bool includeSpinOffs = false;
+    bool includeAlternatives = false;
+
+    bool operator==(const RelationPolicy&) const = default;
+};
+
+struct GroupLinkedResult {
+    int created = 0;            // newly created franchises
+    QStringList admitted;       // non-library works promoted to in_library = 1
+    QStringList createdMembers; // all members across newly created franchises
+};
+
 // SQLite access for anime snapshots, the user's flags and per-episode state.
 class LibraryRepository {
 public:
@@ -40,18 +55,27 @@ public:
     Stored<qint64> createFranchise(const QString& title);
     Stored<qint64> createFranchise(const QString& title, const QString& initial_slug);
     [[nodiscard]] Stored<QList<FranchiseRecord>> franchises() const;
+    [[nodiscard]] Stored<std::optional<FranchiseRecord>>
+    franchiseForSlug(const QString& slug) const;
     Stored<void> setFranchiseMember(qint64 id, const QString& slug, bool included);
-    // From the detail of an anime the user follows (nothing otherwise): updates its installment
-    // edges (prequel, sequel, side, main and full story), then adds the related works that belong
-    // to exactly one personal group. Returns newly added slugs; never changes existing manual
-    // membership or download settings.
-    Stored<QStringList> discoverFranchiseRelations(const api::AnimeDetail& detail);
-    // Followed works linked as installments, none of them in a franchise nor near one, form a new
-    // franchise named after the earliest. A work taken out of a franchise by hand never joins one
-    // this way. Returns how many franchises were created.
-    Stored<int> groupLinkedWorks();
+    // From the detail of an anime the user follows (nothing otherwise): updates its included
+    // relation edges (core installments plus optional spin-offs/alternatives per `policy`), then
+    // adds related works that belong to exactly one personal group and keeps auto-created
+    // franchise titles synced with their earliest member. Returns newly added slugs; never changes
+    // existing manual membership or download settings.
+    Stored<QStringList> discoverFranchiseRelations(const api::AnimeDetail& detail,
+                                                   RelationPolicy policy = {});
+    // Followed works linked via `anime_relation` (whether to other followed works or to unexcluded
+    // non-library works), none of them in a franchise nor near one, form a new franchise named
+    // after the earliest member. Any linked unexcluded non-library works are promoted into the
+    // library (inheriting archive/notify from the followed seed(s), never auto-download, and
+    // clearing stale stub `refreshed_at` when episodes were never synced). Works taken out by hand
+    // or explicitly unfollowed stay untouched.
+    Stored<GroupLinkedResult> groupLinkedWorks();
     // Included in-library members of the franchise containing `slug` (empty if ungrouped).
     [[nodiscard]] Stored<QStringList> franchiseMembers(const QString& slug) const;
+    // Included in-library members of the given franchise id.
+    [[nodiscard]] Stored<QStringList> franchiseMembers(qint64 franchise_id) const;
     // Included in-library members of `slug`'s franchise whose full detail has never been fetched
     // (`refreshed_at` is NULL or <= 0).
     [[nodiscard]] Stored<QStringList> unrefreshedFranchiseMembers(const QString& slug) const;
@@ -99,6 +123,7 @@ public:
 
 private:
     Stored<void> writeFranchiseMember(qint64 id, const QString& slug, bool included);
+    Stored<void> syncAutoFranchiseTitle(qint64 franchise_id);
     Stored<void> ensureEpisode(const QString& slug, double number);
     Stored<void> touch(const QString& slug);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;

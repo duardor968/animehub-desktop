@@ -200,6 +200,14 @@ AppController::AppController(AppPaths paths, QObject* parent)
         [this](const QString& source, const QString& destination) {
             return !paths_.isolated && platform::restoreFromTrash(source, destination);
         });
+    last_include_spinoffs_ = settings_->includeSpinOffs();
+    last_include_alternatives_ = settings_->includeAlternatives();
+    library_->setRelationPolicy({.includeSpinOffs = last_include_spinoffs_,
+                                 .includeAlternatives = last_include_alternatives_});
+#ifndef Q_OS_LINUX
+    tray_notify_timer_.setSingleShot(true);
+    connect(&tray_notify_timer_, &QTimer::timeout, this, &AppController::flushNextTrayNotice);
+#endif
 
     aria2_ =
         std::make_unique<downloads::Aria2>(aria2Executable(paths_.engines), api_options.userAgent);
@@ -409,24 +417,60 @@ AppController::AppController(AppPaths paths, QObject* parent)
             !paths_.isolated && !paths_.smoke) {
             update_service_->startBackgroundChecks();
         }
+        const bool next_spinoffs = settings_->includeSpinOffs();
+        const bool next_alternatives = settings_->includeAlternatives();
+        if (next_spinoffs != last_include_spinoffs_ ||
+            next_alternatives != last_include_alternatives_) {
+            const bool expanded = (next_spinoffs && !last_include_spinoffs_) ||
+                                  (next_alternatives && !last_include_alternatives_);
+            last_include_spinoffs_ = next_spinoffs;
+            last_include_alternatives_ = next_alternatives;
+            library_->setRelationPolicy(
+                {.includeSpinOffs = next_spinoffs, .includeAlternatives = next_alternatives});
+            if (expanded && !paths_.smoke && paths_.transfers) {
+                library_->rescanForNewRelations();
+            }
+        }
     });
 
     connect(library_.get(), &library::LibraryService::newEpisodes, this,
             &AppController::notifyNewEpisodes);
-    connect(library_.get(), &library::LibraryService::newFranchiseMembers, this,
-            [this](const QStringList& slugs) {
-                if (slugs.isEmpty())
-                    return;
-                QStringList titles;
-                for (const auto& slug : slugs) {
-                    if (const auto entry = library_repository_->entry(slug); entry && *entry)
-                        titles.append((*entry)->title);
+    connect(
+        library_.get(), &library::LibraryService::newFranchiseMembers, this,
+        [this](const QStringList& slugs) {
+            if (slugs.isEmpty())
+                return;
+            QStringList valid_slugs;
+            QStringList titles;
+            for (const auto& slug : slugs) {
+                if (const auto rec = library_repository_->anime(slug);
+                    rec && *rec && (*rec)->inLibrary) {
+                    valid_slugs.append(slug);
+                    titles.append((*rec)->title);
                 }
-                if (!titles.isEmpty())
-                    notify(slugs.size() == 1 ? QStringLiteral("Nueva entrega en tu biblioteca")
-                                             : QStringLiteral("Nuevas entregas en tu biblioteca"),
-                           titles.join(QStringLiteral(" · ")), slugs.first());
-            });
+            }
+            if (titles.isEmpty())
+                return;
+            if (titles.size() == 1) {
+                notify(QStringLiteral("Nueva entrega en tu biblioteca"), titles.first(),
+                       valid_slugs.first());
+                return;
+            }
+            QString heading;
+            if (const auto franchise = library_repository_->franchiseForSlug(valid_slugs.first());
+                franchise && *franchise && !(*franchise)->title.isEmpty()) {
+                heading = QStringLiteral("%1 nuevas entregas en %2")
+                              .arg(titles.size())
+                              .arg((*franchise)->title);
+            } else {
+                heading = QStringLiteral("%1 nuevas entregas en tu biblioteca").arg(titles.size());
+            }
+            const QString body = titles.size() <= 3 ? titles.join(QStringLiteral(" · "))
+                                                    : QStringLiteral("%1 · %2 y %3 más")
+                                                          .arg(titles.at(0), titles.at(1))
+                                                          .arg(titles.size() - 2);
+            notify(heading, body, valid_slugs.first());
+        });
     connect(downloads_.get(), &downloads::DownloadManager::taskCompleted, this, [this](qint64 id) {
         const auto task = downloads_->task(id);
         if (!task) {
@@ -685,6 +729,9 @@ void AppController::setupTray() {
 }
 
 void AppController::notify(const QString& title, const QString& text, const QString& slug) {
+    if (quitting_) {
+        return;
+    }
 #ifdef Q_OS_LINUX
     if (notifications_ && settings_->notifications()) {
         notifications_->show(title, text, slug);
@@ -693,10 +740,33 @@ void AppController::notify(const QString& title, const QString& text, const QStr
     if (!tray_ || !settings_->notifications()) {
         return;
     }
+    constexpr int kTrayNoticeStaggerMs = 2500;
+    constexpr qsizetype kMaxQueuedNotices = 20;
+    if (tray_notify_timer_.isActive()) {
+        if (tray_notify_queue_.size() < kMaxQueuedNotices) {
+            tray_notify_queue_.append({title, text, slug});
+        }
+        return;
+    }
     notified_slug_ = slug;
     tray_->showMessage(title, text, appIcon(), 8000);
+    tray_notify_timer_.start(kTrayNoticeStaggerMs);
 #endif
 }
+
+#ifndef Q_OS_LINUX
+void AppController::flushNextTrayNotice() {
+    if (quitting_ || tray_notify_queue_.isEmpty() || !tray_ || !settings_->notifications()) {
+        tray_notify_queue_.clear();
+        return;
+    }
+    constexpr int kTrayNoticeStaggerMs = 2500;
+    const auto next = tray_notify_queue_.takeFirst();
+    notified_slug_ = next.slug;
+    tray_->showMessage(next.title, next.text, appIcon(), 8000);
+    tray_notify_timer_.start(kTrayNoticeStaggerMs);
+}
+#endif
 
 void AppController::notifyNewEpisodes(const QString& slug, const QList<double>& numbers) {
     const auto entry = library_repository_->entry(slug);
@@ -817,6 +887,10 @@ void AppController::quit() {
     emit quittingChanged();
     instance_server_.close();
     emit hideRequested();
+#ifndef Q_OS_LINUX
+    tray_notify_timer_.stop();
+    tray_notify_queue_.clear();
+#endif
     if (tray_) {
         tray_->hide();
     }

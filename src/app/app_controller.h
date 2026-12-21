@@ -16,6 +16,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QWindow>
 #include <QtQmlIntegration>
 
@@ -171,9 +172,20 @@ signals:
     void message(const QString& text, bool problem);
 
 private:
+#ifndef Q_OS_LINUX
+    struct PendingTrayNotice {
+        QString title;
+        QString text;
+        QString slug;
+    };
+#endif
+
     void setupTray();
     void notifyNewEpisodes(const QString& slug, const QList<double>& numbers);
     void notify(const QString& title, const QString& text, const QString& slug);
+#ifndef Q_OS_LINUX
+    void flushNextTrayNotice();
+#endif
     void hideToTray();
     void publishRemoteProfiles();
 
@@ -211,7 +223,13 @@ private:
     QString sqlite_version_;
     QString notified_slug_;
     QString problem_;
+#ifndef Q_OS_LINUX
+    QTimer tray_notify_timer_;
+    QList<PendingTrayNotice> tray_notify_queue_;
+#endif
     int last_max_concurrent_ = 0;
+    bool last_include_spinoffs_ = false;
+    bool last_include_alternatives_ = false;
     bool quitting_ = false;
 };
 

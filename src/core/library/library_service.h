@@ -92,19 +92,31 @@ public:
     // Background sweep, franchise BFS expansion and broken-media repair timing; tests shrink
     // these so suites finish fast.
     struct MaintenancePolicy {
-        std::chrono::milliseconds sweepSpacing{3000};
-        std::chrono::seconds finishedRefreshAge{std::chrono::hours(24 * 7)};
-        qsizetype finishedSweepBatch{12};
+        std::chrono::milliseconds startupSweepDelay{std::chrono::seconds(3)};
+        std::chrono::milliseconds sweepInterval{std::chrono::hours(1)};
+        std::chrono::milliseconds sweepSpacing{std::chrono::seconds(3)};
+        std::chrono::milliseconds finishedSweepSpacing{std::chrono::seconds(30)};
+        std::chrono::milliseconds rescanSpacing{std::chrono::seconds(3)};
+        std::chrono::seconds activeRefreshAge{std::chrono::hours(6)};
+        std::chrono::seconds finishedRefreshAge{std::chrono::hours(24)};
+        // 0 = smooth unlimited drip across all stale finished entries; >0 = bounded batch.
+        qsizetype finishedSweepBatch{0};
         std::chrono::milliseconds mediaRepairInterval{150};
         std::chrono::milliseconds mediaRepairCooldown{std::chrono::minutes(2)};
         int maxConcurrentMediaRepairs{2};
-        std::chrono::milliseconds franchiseExpansionSpacing{200};
-        qsizetype maxFranchiseExpansionSlugs{64};
+        std::chrono::milliseconds franchiseExpansionSpacing{1500};
+        qsizetype maxFranchiseExpansionSlugs{128};
+        std::chrono::seconds defaultRateLimitBackoff{std::chrono::seconds(30)};
     };
 
-    void setMaintenancePolicy(MaintenancePolicy policy) {
-        policy_ = policy;
+    void setMaintenancePolicy(MaintenancePolicy policy);
+    void setRelationPolicy(RelationPolicy policy);
+    [[nodiscard]] RelationPolicy relationPolicy() const {
+        return relation_policy_;
     }
+    // Politely re-scans followed library works in the background (e.g. after enabling spin-offs
+    // or alternative versions) without hammering the API.
+    void rescanForNewRelations();
 
     // Starts periodic checks for new episodes of the library's airing anime.
     void startWatching(std::chrono::milliseconds initial_delay = std::chrono::milliseconds{0});
@@ -144,10 +156,13 @@ private:
         bool fullEpisodes = false;
     };
 
+    enum class SweepTier { Unvisited, Active, Rescan, Finished };
+
     struct SweepItem {
         QString slug;
-        bool active = false;
+        SweepTier tier = SweepTier::Finished;
         bool onlyIfUnrefreshed = false;
+        bool rateLimitRetry = false;
     };
 
     void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
@@ -156,11 +171,20 @@ private:
     void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
+    void handleRefreshFailure(const QString& slug, api::ApiError::Kind error_kind,
+                              std::chrono::seconds retry_after);
     void enqueueFranchiseExpansion(const QString& root_slug, const QStringList& discovered,
-                                   bool group_created);
+                                   bool group_created, bool prepend_priority = true);
+    void enqueueFranchiseSlugs(const QStringList& slugs, bool prepend_priority);
     void drainFranchiseExpansion();
     void finishFranchiseExpansion(const QString& slug);
+    void recordFranchiseNotifications(const QStringList& slugs);
+    void flushSettledFranchiseNotifications();
+    void runSweep(bool include_active, bool preserve_rescan);
+    void onPeriodicSweep();
     void drainSweepQueue();
+    void scheduleNextSweepTick();
+    [[nodiscard]] int rateLimitRemainingMs() const;
     void scheduleMediaRepairDrain();
     void drainMediaRepairs();
     void finishMediaRepair(const QString& slug, bool ok,
@@ -177,6 +201,7 @@ private:
     MoveToTrash move_to_trash_;
     RestoreFromTrash restore_from_trash_;
     MaintenancePolicy policy_;
+    RelationPolicy relation_policy_;
     QSet<QString> refreshing_;
     QSet<QString> full_episodes_refreshing_;
     QSet<QString> fresh_media_slugs_;
@@ -191,16 +216,23 @@ private:
     QHash<QString, int> shown_details_; // a page's detail requests on their way, by anime
     QHash<QString, Held> held_;
     QTimer recent_timer_;
+    QTimer startup_sweep_timer_;
     QTimer sweep_timer_;
     QTimer sweep_dispatch_timer_;
+    QDateTime last_active_sweep_at_;
     QList<SweepItem> sweep_queue_;
+    QHash<QString, SweepItem> sweep_active_;
     QTimer franchise_bfs_timer_;
     QStringList franchise_bfs_queue_;
     QSet<QString> franchise_bfs_queued_;
     QSet<QString> franchise_bfs_visited_;
     QSet<QString> franchise_bfs_active_;
+    QHash<qint64, QStringList> pending_franchise_notify_;
+    QDateTime rate_limit_paused_until_;
+    QHash<QString, int> rate_limit_retries_;
     bool checking_recent_ = false;
     bool verifying_files_ = false;
+    bool sweep_yielded_to_bfs_ = false;
     std::shared_ptr<LibraryService*> alive_;
 };
 

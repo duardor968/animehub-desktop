@@ -468,6 +468,41 @@ private slots:
         QCOMPARE(corrupt.scheduleDaysMask(), 0x7F);
         QCOMPARE(corrupt.scheduleStartAtMs(), qint64{0});
     }
+
+    void relationSwitchesPersistIndependently() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+
+        QVERIFY(!settings.includeSpinOffs());
+        QVERIFY(!settings.includeAlternatives());
+
+        settings.setIncludeSpinOffs(true);
+        QCOMPARE(changed_spy.size(), 1);
+        QVERIFY(settings.includeSpinOffs());
+        QVERIFY(!settings.includeAlternatives());
+
+        // Redundant write emits nothing.
+        settings.setIncludeSpinOffs(true);
+        QCOMPARE(changed_spy.size(), 1);
+
+        settings.setIncludeAlternatives(true);
+        QCOMPARE(changed_spy.size(), 2);
+        QVERIFY(settings.includeSpinOffs());
+        QVERIFY(settings.includeAlternatives());
+
+        const AppSettings reloaded(path, root.path());
+        QVERIFY(reloaded.includeSpinOffs());
+        QVERIFY(reloaded.includeAlternatives());
+
+        settings.setIncludeSpinOffs(false);
+        QCOMPARE(changed_spy.size(), 3);
+        const AppSettings after_disable(path, root.path());
+        QVERIFY(!after_disable.includeSpinOffs());
+        QVERIFY(after_disable.includeAlternatives());
+    }
 };
 
 QTEST_GUILESS_MAIN(AppSettingsTest)

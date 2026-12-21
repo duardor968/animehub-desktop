@@ -47,6 +47,8 @@ const auto kPlayer = QStringLiteral("playback/player");
 // Earlier versions only told the system's player from the bundled one.
 const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
 const auto kNotifications = QStringLiteral("notifications/enabled");
+const auto kIncludeSpinOffs = QStringLiteral("library/includeSpinOffs");
+const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
 const auto kCloseAction = QStringLiteral("window/closeAction");
 const auto kUpdateMode = QStringLiteral("updates/mode");
 const auto kAutoOpenReleaseNotes = QStringLiteral("updates/autoOpenReleaseNotes");
@@ -387,6 +389,32 @@ void AppSettings::setAutoOpenReleaseNotes(bool enabled) {
         return;
     }
     settings_.setValue(kAutoOpenReleaseNotes, enabled);
+    settings_.sync();
+    emit changed();
+}
+
+bool AppSettings::includeSpinOffs() const {
+    return settings_.value(kIncludeSpinOffs, false).toBool();
+}
+
+void AppSettings::setIncludeSpinOffs(bool enabled) {
+    if (enabled == includeSpinOffs()) {
+        return;
+    }
+    settings_.setValue(kIncludeSpinOffs, enabled);
+    settings_.sync();
+    emit changed();
+}
+
+bool AppSettings::includeAlternatives() const {
+    return settings_.value(kIncludeAlternatives, false).toBool();
+}
+
+void AppSettings::setIncludeAlternatives(bool enabled) {
+    if (enabled == includeAlternatives()) {
+        return;
+    }
+    settings_.setValue(kIncludeAlternatives, enabled);
     settings_.sync();
     emit changed();
 }

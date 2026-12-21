@@ -37,6 +37,10 @@ class AppSettings final : public QObject {
     Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY changed)
     Q_PROPERTY(bool potPlayerFound READ potPlayerFound CONSTANT)
     Q_PROPERTY(bool notifications READ notifications WRITE setNotifications NOTIFY changed)
+    Q_PROPERTY(
+        bool includeSpinOffs READ includeSpinOffs WRITE setIncludeSpinOffs NOTIFY changed FINAL)
+    Q_PROPERTY(bool includeAlternatives READ includeAlternatives WRITE setIncludeAlternatives NOTIFY
+                   changed FINAL)
     Q_PROPERTY(bool startWithWindows READ startWithWindows WRITE setStartWithWindows NOTIFY changed)
     Q_PROPERTY(bool isolated READ isolated CONSTANT)
     // JDownloader also downloads MEGA and Pixeldrain; only while it is used.
@@ -122,6 +126,10 @@ public:
     [[nodiscard]] playback::PlayerKind playerKind() const;
     [[nodiscard]] bool notifications() const;
     void setNotifications(bool enabled);
+    [[nodiscard]] bool includeSpinOffs() const;
+    void setIncludeSpinOffs(bool enabled);
+    [[nodiscard]] bool includeAlternatives() const;
+    void setIncludeAlternatives(bool enabled);
     // Windows starts this AnimeHub, in the tray, when the user signs in. An entry left by a moved
     // copy or by another library does not count: turning it on writes this one.
     [[nodiscard]] bool startWithWindows() const;

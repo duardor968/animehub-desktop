@@ -455,6 +455,30 @@ ModalDialog {
                     }
 
                     SettingRow {
+                        id: spinOffsRow
+                        label: "Spin-offs en franquicias"
+                        info: "Añade automáticamente los spin-offs relacionados con los animes que sigues."
+
+                        Toggle {
+                            name: spinOffsRow.label
+                            checked: dialog.settings.includeSpinOffs
+                            onToggled: dialog.settings.includeSpinOffs = checked
+                        }
+                    }
+
+                    SettingRow {
+                        id: alternativesRow
+                        label: "Versiones alternativas en franquicias"
+                        info: "Añade automáticamente versiones y universos alternativos relacionados con los animes que sigues."
+
+                        Toggle {
+                            name: alternativesRow.label
+                            checked: dialog.settings.includeAlternatives
+                            onToggled: dialog.settings.includeAlternatives = checked
+                        }
+                    }
+
+                    SettingRow {
                         id: startRow
                         // A desktop without a tray (GNOME without its extension) shows the window.
                         label: (dialog.app.tray ? "Abrir en la bandeja al iniciar " : "Abrir al iniciar ")

@@ -100,9 +100,9 @@ QString columnFor(Flag flag) {
     return {};
 }
 
-// Seasons, films and side stories of the same work. Spin-offs, summaries and alternative versions
-// are works of their own: they never join a franchise.
-bool isInstallment(api::RelationKind kind) {
+// Seasons, films and side stories of the same work always link; spin-offs and alternative
+// versions/settings join only when enabled in `policy`. Summaries and "other" promos never join.
+bool isIncludedRelation(api::RelationKind kind, RelationPolicy policy) {
     using api::RelationKind;
     switch (kind) {
     case RelationKind::Prequel:
@@ -112,9 +112,11 @@ bool isInstallment(api::RelationKind kind) {
     case RelationKind::FullStory:
         return true;
     case RelationKind::SpinOff:
-    case RelationKind::Summary:
+        return policy.includeSpinOffs;
     case RelationKind::Alternative:
     case RelationKind::AlternativeSetting:
+        return policy.includeAlternatives;
+    case RelationKind::Summary:
     case RelationKind::Other:
         break;
     }
@@ -907,6 +909,86 @@ Stored<QList<FranchiseRecord>> LibraryRepository::franchises() const {
     return records;
 }
 
+Stored<std::optional<FranchiseRecord>>
+LibraryRepository::franchiseForSlug(const QString& slug) const {
+    auto query = database_.run(QStringLiteral(R"sql(
+SELECT f.id, f.title
+FROM franchise f
+JOIN franchise_member m ON m.franchise_id = f.id
+WHERE m.slug = ? AND m.included = 1
+LIMIT 1
+)sql"),
+                               {slug});
+    if (!query)
+        return std::unexpected(query.error());
+    if (!query->next())
+        return std::optional<FranchiseRecord>();
+    FranchiseRecord record{.id = query->value(0).toLongLong(), .title = query->value(1).toString()};
+    auto members =
+        database_.run(QStringLiteral("SELECT slug FROM franchise_member WHERE franchise_id = ? "
+                                     "AND included = 1 ORDER BY slug"),
+                      {record.id});
+    if (!members)
+        return std::unexpected(members.error());
+    while (members->next())
+        record.members.append(members->value(0).toString());
+    return std::optional<FranchiseRecord>(std::move(record));
+}
+
+Stored<void> LibraryRepository::syncAutoFranchiseTitle(qint64 franchise_id) {
+    // Only auto-created franchises (every member added automatically, never manually created or
+    // edited) follow the earliest installment's title as BFS discovers earlier prequels.
+    auto manual = database_.run(
+        QStringLiteral("SELECT 1 FROM franchise_member WHERE franchise_id = ? AND manual = 1 "
+                       "LIMIT 1"),
+        {franchise_id});
+    if (!manual)
+        return std::unexpected(manual.error());
+    if (manual->next())
+        return {};
+    manual->finish();
+
+    auto members = database_.run(QStringLiteral(R"sql(
+SELECT a.start_year, a.title
+FROM franchise_member m
+JOIN anime a ON a.slug = m.slug
+WHERE m.franchise_id = ? AND m.included = 1 AND a.in_library = 1
+)sql"),
+                                 {franchise_id});
+    if (!members)
+        return std::unexpected(members.error());
+    struct Candidate {
+        std::optional<int> year;
+        QString title;
+    };
+    std::optional<Candidate> earliest;
+    while (members->next()) {
+        Candidate current{optionalInt(members->value(0)), members->value(1).toString().trimmed()};
+        if (current.title.isEmpty())
+            continue;
+        if (!earliest) {
+            earliest = std::move(current);
+            continue;
+        }
+        const bool better = (current.year.has_value() != earliest->year.has_value())
+                                ? current.year.has_value()
+                            : (current.year != earliest->year)
+                                ? (*current.year < *earliest->year)
+                                : (current.title.compare(earliest->title, Qt::CaseInsensitive) < 0);
+        if (better)
+            earliest = std::move(current);
+    }
+    members->finish();
+    if (!earliest)
+        return {};
+    auto updated =
+        database_.run(QStringLiteral("UPDATE franchise SET title = ? WHERE id = ? AND title <> ?"),
+                      {earliest->title, franchise_id, earliest->title});
+    if (!updated)
+        return std::unexpected(updated.error());
+    return {};
+}
+
 Stored<void> LibraryRepository::setFranchiseMember(qint64 id, const QString& slug, bool included) {
     return database_.transaction([&]() { return writeFranchiseMember(id, slug, included); });
 }
@@ -950,15 +1032,24 @@ Stored<qint64> LibraryRepository::createFranchise(const QString& title,
     return id;
 }
 
-Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail) {
+Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
+                                                                  RelationPolicy policy) {
     QStringList added;
     const auto applied = database_.transaction([&]() -> Stored<void> {
         if (auto snapshot = saveSnapshot(snapshotOf(detail)); !snapshot)
             return snapshot;
-        // Only the relations of an anime the user follows reach the library.
+        // Only the relations of an anime the user follows (or an included member of a franchise
+        // that has at least one followed member, so BFS continues through promoted installments
+        // of an auto-download-only seed) reach the library.
         auto followed = database_.run(
-            QStringLiteral("SELECT 1 FROM anime WHERE slug = ? AND in_library = 1 AND "
-                           "(notify = 1 OR auto_download = 1)"),
+            QStringLiteral("SELECT 1 FROM anime a WHERE a.slug = ? AND a.in_library = 1 AND "
+                           "(a.notify = 1 OR a.auto_download = 1 OR EXISTS ("
+                           "SELECT 1 FROM franchise_member m1 "
+                           "JOIN franchise_member m2 ON m2.franchise_id = m1.franchise_id "
+                           "AND m2.included = 1 "
+                           "JOIN anime a2 ON a2.slug = m2.slug "
+                           "WHERE m1.slug = a.slug AND m1.included = 1 "
+                           "AND a2.in_library = 1 AND (a2.notify = 1 OR a2.auto_download = 1)))"),
             {detail.slug});
         if (!followed)
             return std::unexpected(followed.error());
@@ -982,7 +1073,7 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
         if (auto former = neighbors(); !former)
             return former;
         // The detail lists every link it starts and the kind of each one it receives; only
-        // installments are kept.
+        // relation kinds enabled by `policy` are kept.
         auto outgoing = database_.run(
             QStringLiteral("DELETE FROM anime_relation WHERE source_slug = ?"), {detail.slug});
         if (!outgoing)
@@ -997,7 +1088,7 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
         }
         const auto link = [&](const api::Relation& relation, bool incoming) -> Stored<void> {
             if (relation.anime.slug.isEmpty() || relation.anime.slug == detail.slug ||
-                !isInstallment(relation.kind))
+                !isIncludedRelation(relation.kind, policy))
                 return {};
             // Neighbor summaries do not carry their own relations; never stamp refreshed_at
             // so newly discovered stubs stay eligible for immediate BFS expansion and sweep.
@@ -1049,10 +1140,22 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
                 return std::unexpected(owner.error());
             if (owner->next())
                 continue;
+            // Explicitly unfollowed in-library works stay out of automatic franchise admission.
+            auto unfollowed_in_library = database_.run(
+                QStringLiteral("SELECT 1 FROM anime WHERE slug = ? AND in_library = 1 AND "
+                               "notify = 0 AND auto_download = 0"),
+                {slug});
+            if (!unfollowed_in_library)
+                return std::unexpected(unfollowed_in_library.error());
+            if (unfollowed_in_library->next())
+                continue;
             auto groups = database_.run(
-                QStringLiteral("SELECT DISTINCT m.franchise_id FROM franchise_member m JOIN anime "
-                               "a ON a.slug = m.slug WHERE m.included = 1 AND a.in_library = 1 AND "
-                               "a.notify = 1 AND m.slug IN (%1)")
+                QStringLiteral(
+                    "SELECT DISTINCT m.franchise_id FROM franchise_member m JOIN anime a ON "
+                    "a.slug = m.slug WHERE m.included = 1 AND a.in_library = 1 AND m.slug IN (%1) "
+                    "AND EXISTS (SELECT 1 FROM franchise_member mf JOIN anime af ON af.slug = "
+                    "mf.slug WHERE mf.franchise_id = m.franchise_id AND mf.included = 1 AND "
+                    "af.in_library = 1 AND (af.notify = 1 OR af.auto_download = 1))")
                     .arg(neighborsSql),
                 {slug, slug});
             if (!groups)
@@ -1085,6 +1188,7 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
             admissions.append(
                 {slug, ids.first(), continuity->value(0).toBool(), continuity->value(1).toBool()});
         }
+        QSet<qint64> touched_franchises;
         for (const auto& admission : admissions) {
             auto member = database_.run(
                 QStringLiteral("INSERT INTO franchise_member(franchise_id, slug, included, manual) "
@@ -1097,11 +1201,27 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
                 QStringLiteral(
                     "UPDATE anime SET archived = CASE WHEN in_library = 1 THEN archived ELSE ? "
                     "END, notify = CASE WHEN in_library = 1 THEN notify ELSE ? END, added_at = "
-                    "COALESCE(added_at, ?), in_library = 1 WHERE slug = ?"),
+                    "COALESCE(added_at, ?), refreshed_at = CASE WHEN in_library = 0 AND "
+                    "episodes_synced_at IS NULL THEN NULL ELSE refreshed_at END, in_library = 1 "
+                    "WHERE slug = ?"),
                 {admission.archived ? 1 : 0, admission.notify ? 1 : 0, nowMs(), admission.slug});
             if (!personal)
                 return std::unexpected(personal.error());
+            touched_franchises.insert(admission.group);
             added.append(admission.slug);
+        }
+        auto subject_franchise = database_.run(
+            QStringLiteral("SELECT franchise_id FROM franchise_member WHERE slug = ? AND "
+                           "included = 1 LIMIT 1"),
+            {detail.slug});
+        if (!subject_franchise)
+            return std::unexpected(subject_franchise.error());
+        if (subject_franchise->next())
+            touched_franchises.insert(subject_franchise->value(0).toLongLong());
+        subject_franchise->finish();
+        for (const qint64 franchise_id : touched_franchises) {
+            if (auto synced = syncAutoFranchiseTitle(franchise_id); !synced)
+                return synced;
         }
         return {};
     });
@@ -1110,26 +1230,52 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
     return added;
 }
 
-Stored<int> LibraryRepository::groupLinkedWorks() {
-    int created = 0;
+Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {
+    GroupLinkedResult result;
     const auto applied = database_.transaction([&]() -> Stored<void> {
         struct Work {
             std::optional<int> year;
             QString title;
+            bool seed = false;
+            bool archived = false;
+            bool notify = false;
         };
+        // Seeds: ungrouped followed works already in the library.
         auto followed = database_.run(QStringLiteral(
-            "SELECT slug, start_year, title FROM anime a WHERE in_library = 1 AND (notify = 1 OR "
-            "auto_download = 1) AND NOT EXISTS (SELECT 1 FROM personal_exclusion p WHERE p.slug = "
-            "a.slug) AND NOT EXISTS (SELECT 1 FROM franchise_member m WHERE m.slug = a.slug AND "
-            "(m.included = 1 OR m.manual = 1)) ORDER BY slug"));
+            "SELECT slug, start_year, title, archived, notify FROM anime a WHERE in_library = 1 "
+            "AND (notify = 1 OR auto_download = 1) AND NOT EXISTS (SELECT 1 FROM "
+            "personal_exclusion p WHERE p.slug = a.slug) AND NOT EXISTS (SELECT 1 FROM "
+            "franchise_member m WHERE m.slug = a.slug AND (m.included = 1 OR m.manual = 1)) "
+            "ORDER BY slug"));
         if (!followed)
             return std::unexpected(followed.error());
         QHash<QString, Work> free;
-        QStringList order;
+        QStringList seed_order;
         while (followed->next()) {
             const auto slug = followed->value(0).toString();
-            free.insert(slug, {optionalInt(followed->value(1)), followed->value(2).toString()});
-            order.append(slug);
+            free.insert(slug, {.year = optionalInt(followed->value(1)),
+                               .title = followed->value(2).toString(),
+                               .seed = true,
+                               .archived = followed->value(3).toBool(),
+                               .notify = followed->value(4).toBool()});
+            seed_order.append(slug);
+        }
+        // Unexcluded non-library works cached via `anime_relation` can join a new franchise seeded
+        // by at least one followed work (even a single standalone followed season). Explicitly
+        // unfollowed in-library works (`in_library = 1, notify = 0, auto_download = 0`) are
+        // neither seeds nor candidates and stay untouched.
+        auto non_library = database_.run(QStringLiteral(
+            "SELECT slug, start_year, title FROM anime a WHERE in_library = 0 AND NOT EXISTS "
+            "(SELECT 1 FROM personal_exclusion p WHERE p.slug = a.slug) AND NOT EXISTS (SELECT 1 "
+            "FROM franchise_member m WHERE m.slug = a.slug AND (m.included = 1 OR m.manual = 1)) "
+            "ORDER BY slug"));
+        if (!non_library)
+            return std::unexpected(non_library.error());
+        while (non_library->next()) {
+            const auto slug = non_library->value(0).toString();
+            free.insert(slug, {.year = optionalInt(non_library->value(1)),
+                               .title = non_library->value(2).toString(),
+                               .seed = false});
         }
         auto members =
             database_.run(QStringLiteral("SELECT slug FROM franchise_member WHERE included = 1"));
@@ -1157,7 +1303,8 @@ Stored<int> LibraryRepository::groupLinkedWorks() {
             }
         }
         QSet<QString> seen;
-        for (const auto& start : order) {
+        const auto now = nowMs();
+        for (const auto& start : seed_order) {
             if (seen.contains(start) || !links.contains(start))
                 continue;
             QStringList component;
@@ -1180,15 +1327,29 @@ Stored<int> LibraryRepository::groupLinkedWorks() {
             const auto first = std::ranges::min(component, [&](const QString& a, const QString& b) {
                 const auto x = free.value(a);
                 const auto y = free.value(b);
+                const auto x_title = x.title.trimmed();
+                const auto y_title = y.title.trimmed();
+                if (x_title.isEmpty() != y_title.isEmpty())
+                    return !x_title.isEmpty();
                 if (x.year.has_value() != y.year.has_value())
                     return x.year.has_value();
                 if (x.year != y.year)
                     return *x.year < *y.year;
-                return x.title.compare(y.title, Qt::CaseInsensitive) < 0;
+                return x_title.compare(y_title, Qt::CaseInsensitive) < 0;
             });
-            const auto id = createFranchise(free.value(first).title);
+            const auto first_title = free.value(first).title.trimmed();
+            const auto id = createFranchise(first_title.isEmpty() ? first : first_title);
             if (!id)
                 return std::unexpected(id.error());
+            bool all_seeds_archived = true;
+            bool any_seed_notify = false;
+            for (const auto& slug : component) {
+                const auto& work = free.value(slug);
+                if (!work.seed)
+                    continue;
+                all_seeds_archived = all_seeds_archived && work.archived;
+                any_seed_notify = any_seed_notify || work.notify;
+            }
             for (const auto& slug : component) {
                 auto member = database_.run(
                     QStringLiteral("INSERT INTO franchise_member(franchise_id, slug, included, "
@@ -1196,14 +1357,29 @@ Stored<int> LibraryRepository::groupLinkedWorks() {
                     {*id, slug});
                 if (!member)
                     return std::unexpected(member.error());
+                result.createdMembers.append(slug);
+                if (!free.value(slug).seed) {
+                    // Promote linked non-library installment into the library, clearing stale
+                    // pre-BFS `refreshed_at` stubs so BFS fetches their detail & episodes ASAP.
+                    auto promoted = database_.run(
+                        QStringLiteral(
+                            "UPDATE anime SET archived = ?, notify = ?, auto_download = 0, "
+                            "added_at = COALESCE(added_at, ?), refreshed_at = CASE WHEN "
+                            "episodes_synced_at IS NULL THEN NULL ELSE refreshed_at END, "
+                            "in_library = 1 WHERE slug = ?"),
+                        {all_seeds_archived ? 1 : 0, any_seed_notify ? 1 : 0, now, slug});
+                    if (!promoted)
+                        return std::unexpected(promoted.error());
+                    result.admitted.append(slug);
+                }
             }
-            ++created;
+            ++result.created;
         }
         return {};
     });
     if (!applied)
         return std::unexpected(applied.error());
-    return created;
+    return result;
 }
 
 Stored<QStringList> LibraryRepository::franchiseMembers(const QString& slug) const {
@@ -1216,6 +1392,23 @@ WHERE m1.slug = ? AND m1.included = 1 AND a.in_library = 1
 ORDER BY m2.slug
 )sql"),
                                {slug});
+    if (!query)
+        return std::unexpected(query.error());
+    QStringList result;
+    while (query->next())
+        result.append(query->value(0).toString());
+    return result;
+}
+
+Stored<QStringList> LibraryRepository::franchiseMembers(qint64 franchise_id) const {
+    auto query = database_.run(QStringLiteral(R"sql(
+SELECT m.slug
+FROM franchise_member m
+JOIN anime a ON a.slug = m.slug
+WHERE m.franchise_id = ? AND m.included = 1 AND a.in_library = 1
+ORDER BY m.slug
+)sql"),
+                               {franchise_id});
     if (!query)
         return std::unexpected(query.error());
     QStringList result;
