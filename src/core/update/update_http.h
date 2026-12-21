@@ -33,6 +33,12 @@ struct HttpFetchResult {
     QUrl finalUrl;
 };
 
+enum class StreamAction {
+    Continue,
+    StopEarly, // consumer already received all needed bytes; finish cleanly with ok = true
+    Abort,     // consumer rejected chunk (overflow / write / parse error); finish with ok = false
+};
+
 // Single-transfer HTTP helper enforcing UrlPolicy (HTTPS-only + host allowlist) on every
 // initial URL and manual redirect hop, with mirror failover and retry from original URL
 // (so expired CDN JWT redirects are re-resolved cleanly).
@@ -41,9 +47,11 @@ class UpdateHttpRequest final : public QObject {
 
 public:
     using DoneCallback = std::function<void(HttpFetchResult)>;
-    // Optional streaming sink: receives chunks as they arrive. Return false to abort transfer.
-    // `http_status` is 200 or 206.
-    using StreamChunkCallback = std::function<bool(int http_status, const QByteArray& chunk)>;
+    // Optional streaming sink: receives chunks as they arrive. `http_status` is 200 or 206.
+    // Return StreamAction::StopEarly when all needed bytes were consumed, or StreamAction::Abort
+    // to fail the transfer (e.g. overflow or disk write error).
+    using StreamChunkCallback =
+        std::function<StreamAction(int http_status, const QByteArray& chunk)>;
     using ProgressCallback = std::function<void(qint64 bytes_received, qint64 bytes_total)>;
 
     UpdateHttpRequest(QNetworkAccessManager& network, UrlPolicy policy, QObject* parent = nullptr);
@@ -94,7 +102,7 @@ private:
     int redirects_remaining_ = 5;
     bool active_ = false;
     bool cancelled_ = false;
-    bool aborted_by_stream_ = false;
+    StreamAction stream_stop_ = StreamAction::Continue;
 
     QPointer<QNetworkReply> reply_;
     QTimer* timer_ = nullptr;

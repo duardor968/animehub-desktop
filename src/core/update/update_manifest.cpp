@@ -652,7 +652,9 @@ parseApiReleaseResponse(const QByteArray& json_bytes, const QString& platform,
         return std::unexpected(UpdateError{
             QStringLiteral("api_json"), QStringLiteral("Invalid desktop release JSON from API")});
     }
-    const QJsonObject root = doc.object();
+    const QJsonObject doc_obj = doc.object();
+    const QJsonValue data_val = doc_obj.value(QStringLiteral("data"));
+    const QJsonObject root = data_val.isObject() ? data_val.toObject() : doc_obj;
     ApiReleaseEnvelope out;
     out.paused = root.value(QStringLiteral("paused")).toBool(false);
     out.channel = root.value(QStringLiteral("channel")).toString(QStringLiteral("stable"));
@@ -719,15 +721,36 @@ parseApiReleaseResponse(const QByteArray& json_bytes, const QString& platform,
     }
 
     // Optional mirror URL overrides/additions from `assets`.
+    const auto logicalKeyForAsset = [](const QString& key) -> QString {
+        if (key == QLatin1StringView("windowsInstaller")) {
+            return QStringLiteral("installer");
+        }
+        if (key == QLatin1StringView("windowsPortable")) {
+            return QStringLiteral("portable");
+        }
+        if (key == QLatin1StringView("linuxAppImage")) {
+            return QStringLiteral("appimage");
+        }
+        if (key == QLatin1StringView("linuxDeb")) {
+            return QStringLiteral("deb");
+        }
+        return {};
+    };
     const QJsonValue assets_val = root.value(QStringLiteral("assets"));
     if (assets_val.isObject()) {
         const QJsonObject assets = assets_val.toObject();
         for (auto it = assets.begin(); it != assets.end(); ++it) {
             QList<QUrl> urls;
             bool invalid_url = false;
+            QString asset_filename;
             if (it.value().isObject()) {
-                urls = parseUrlList(it.value().toObject(), QStringLiteral("urls"),
-                                    QStringLiteral("url"), url_policy, invalid_url);
+                const QJsonObject obj = it.value().toObject();
+                urls = parseUrlList(obj, QStringLiteral("urls"), QStringLiteral("url"), url_policy,
+                                    invalid_url);
+                asset_filename = obj.value(QStringLiteral("fileName")).toString().trimmed();
+                if (asset_filename.isEmpty()) {
+                    asset_filename = obj.value(QStringLiteral("filename")).toString().trimmed();
+                }
             } else if (it.value().isArray()) {
                 for (const QJsonValue& item : it.value().toArray()) {
                     const QUrl url(item.toString().trimmed(), QUrl::StrictMode);
@@ -737,23 +760,32 @@ parseApiReleaseResponse(const QByteArray& json_bytes, const QString& platform,
                 }
             }
             if (!urls.isEmpty()) {
-                out.extraAssetUrls.insert(it.key(), urls);
+                appendUniqueAllowedUrls(out.extraAssetUrls[it.key()], urls, url_policy);
+                if (!asset_filename.isEmpty()) {
+                    appendUniqueAllowedUrls(out.extraAssetUrls[asset_filename], urls, url_policy);
+                }
+                if (const QString logical = logicalKeyForAsset(it.key()); !logical.isEmpty()) {
+                    appendUniqueAllowedUrls(out.extraAssetUrls[logical], urls, url_policy);
+                }
             }
         }
     } else if (assets_val.isArray()) {
         for (const QJsonValue& item : assets_val.toArray()) {
             const QJsonObject obj = item.toObject();
             const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
-            const QString filename = obj.value(QStringLiteral("filename")).toString().trimmed();
+            QString filename = obj.value(QStringLiteral("fileName")).toString().trimmed();
+            if (filename.isEmpty()) {
+                filename = obj.value(QStringLiteral("filename")).toString().trimmed();
+            }
             bool invalid_url = false;
             const QList<QUrl> urls = parseUrlList(obj, QStringLiteral("urls"),
                                                   QStringLiteral("url"), url_policy, invalid_url);
             if (!urls.isEmpty()) {
                 if (!filename.isEmpty()) {
-                    out.extraAssetUrls[filename].append(urls);
+                    appendUniqueAllowedUrls(out.extraAssetUrls[filename], urls, url_policy);
                 }
                 if (!name.isEmpty()) {
-                    out.extraAssetUrls[name].append(urls);
+                    appendUniqueAllowedUrls(out.extraAssetUrls[name], urls, url_policy);
                 }
             }
         }

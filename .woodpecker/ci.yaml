@@ -47,6 +47,7 @@ steps:
       - CC=gcc-14 CXX=g++-14 QT_ROOT="$${QT_DIR}/6.12.1/gcc_64" cmake --fresh --preset linux-debug
       # The step gets 4 CPUs and 8 GB of the agent, not the host's 8.
       - cmake --build --preset linux-debug --parallel 4
+      - cmake --build --preset linux-debug --target all_qmllint
       - ccache --show-stats
       # Static analysis on Linux with clang-tidy-20 (Clang 20 supports C++26 & libstdc++-14 <expected>;
       # moved from Windows CI where VS18 STL1000 broke clang-tidy). Deduplicates compile_commands.json

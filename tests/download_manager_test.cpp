@@ -9,6 +9,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTemporaryDir>
@@ -320,6 +322,7 @@ class DownloadManagerTest final : public QObject {
     // A loopback port nothing listens on.
     static QUrl closedPort() {
         QTcpServer probe;
+        probe.setProxy(QNetworkProxy::NoProxy);
         if (!probe.listen(QHostAddress::LocalHost)) {
             return {};
         }
@@ -1898,6 +1901,245 @@ private slots:
         QCOMPARE(repository_->all()->size(), 2);
         QTRY_VERIFY(!QFileInfo::exists(failed_partial));
         QVERIFY(QFileInfo::exists(completed_file)); // the list only; never the episode itself
+    }
+
+    void aria2RpcBypassesApplicationProxy() {
+        const auto dead = closedPort();
+        QVERIFY(dead.isValid());
+        const auto previous = QNetworkProxy::applicationProxy();
+        const auto restore = qScopeGuard([&] { QNetworkProxy::setApplicationProxy(previous); });
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy,
+                                                         QStringLiteral("127.0.0.1"),
+                                                         static_cast<quint16>(dead.port())));
+
+        Aria2 isolated(QStringLiteral(ANIMEHUB_ARIA2_EXECUTABLE), "AnimeHub-Desktop-Test");
+        QSignalSpy ready(&isolated, &Aria2::ready);
+        QSignalSpy failed(&isolated, &Aria2::failed);
+        isolated.start();
+        QTRY_VERIFY2_WITH_TIMEOUT(ready.size() == 1 || failed.size() == 1, "no aria2 answer",
+                                  kTimeout);
+        QVERIFY2(failed.isEmpty(),
+                 failed.isEmpty() ? "" : qPrintable(failed.first().first().toString()));
+        QVERIFY(isolated.isReady());
+
+        bool stopped = false;
+        isolated.shutdown([&] { stopped = true; }, false);
+        QTRY_VERIFY_WITH_TIMEOUT(stopped, 8000);
+    }
+
+    void resumingMultiplePausedTasksRespectsMaxConcurrent() {
+        max_concurrent_ = 1;
+        resolveTo(resolution({{"MEGA", megaUrl()}}));
+        serveMega();
+        // Stall at 512 KiB so each transfer stays active while we pause it and keep its aria2 gid.
+        server_->file("/files/episode", encrypted(), 64 * 1024, 512 * 1024);
+        const auto enqueued = enqueueMany(kFrieren, {1, 2, 3});
+        QVERIFY(enqueued);
+        QCOMPARE(enqueued->added, 3);
+
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QTRY_VERIFY_WITH_TIMEOUT(taskFor(kFrieren, number)->state == TaskState::Downloading &&
+                                         taskFor(kFrieren, number)->bytesDone > 0,
+                                     kTimeout);
+            manager_->pause(taskFor(kFrieren, number)->id);
+            QCOMPARE(taskFor(kFrieren, number)->state, TaskState::Paused);
+        }
+        QTest::qWait(300); // let aria2 finish pausing the last transfer before unpausing
+
+        int peak_running = 0;
+        const auto count_running = [this] {
+            int active = 0;
+            for (const auto& task : manager_->tasks()) {
+                if (task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
+                    task.state == TaskState::Verifying) {
+                    ++active;
+                }
+            }
+            return active;
+        };
+        QObject guard;
+        connect(manager_.get(), &DownloadManager::taskChanged, &guard,
+                [&] { peak_running = std::max(peak_running, count_running()); });
+
+        server_->file("/files/episode", encrypted());
+        QSignalSpy completed(manager_.get(), &DownloadManager::taskCompleted);
+        manager_->resumeSeries(kFrieren);
+        peak_running = std::max(peak_running, count_running());
+        QCOMPARE(taskFor(kFrieren, 1)->state, TaskState::Downloading);
+        QCOMPARE(taskFor(kFrieren, 2)->state, TaskState::Queued);
+        QCOMPARE(taskFor(kFrieren, 3)->state, TaskState::Queued);
+
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kTimeout * 2);
+        QCOMPARE(peak_running, 1);
+        // Existing paused aria2 gids were unpaused in place without re-resolving or duplicating.
+        QCOMPARE(resolved().size(), 3);
+        for (const auto& task : manager_->tasks()) {
+            QCOMPARE(task.state, TaskState::Completed);
+            QCOMPARE(sha256File(task.targetPath), vectors().value(u"plainSha256").toString());
+        }
+    }
+
+    void raisingMaxConcurrentStartsWaitingTaskWithoutStoppingRunningOnLower() {
+        max_concurrent_ = 1;
+        resolveTo(resolution({{"MEGA", megaUrl()}}));
+        serveMega();
+        server_->file("/files/episode", encrypted(), 64 * 1024, 512 * 1024);
+        const auto enqueued = enqueueMany(kFrieren, {1, 2});
+        QVERIFY(enqueued);
+        QCOMPARE(enqueued->added, 2);
+
+        QTRY_VERIFY_WITH_TIMEOUT(taskFor(kFrieren, 1)->state == TaskState::Downloading &&
+                                     taskFor(kFrieren, 1)->bytesDone > 0,
+                                 kTimeout);
+        QCOMPARE(taskFor(kFrieren, 2)->state, TaskState::Queued);
+
+        max_concurrent_ = 2;
+        manager_->reconcileConcurrency();
+        QTRY_VERIFY_WITH_TIMEOUT(taskFor(kFrieren, 2)->state == TaskState::Downloading &&
+                                     taskFor(kFrieren, 2)->bytesDone > 0,
+                                 kTimeout);
+        QCOMPARE(taskFor(kFrieren, 1)->state, TaskState::Downloading);
+
+        // Lowering maxConcurrent must never stop already-running transfers.
+        max_concurrent_ = 1;
+        manager_->reconcileConcurrency();
+        QTest::qWait(250);
+        QCOMPARE(taskFor(kFrieren, 1)->state, TaskState::Downloading);
+        QCOMPARE(taskFor(kFrieren, 2)->state, TaskState::Downloading);
+    }
+
+    void reEnqueuingCompletedEpisodeReplacesStaleCompletedRow() {
+        resolveTo(resolution({{"MEGA", megaUrl()}}));
+        serveMega();
+        const auto first = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(first);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*first)->state, TaskState::Completed, kTimeout);
+        QVERIFY(QFile::remove(taskOf(*first)->targetPath));
+
+        // Re-downloading via enqueueMany (AnimePage flow) removes the stale Completed row.
+        const auto second_batch = enqueueMany(kFrieren, {1});
+        QVERIFY(second_batch);
+        QCOMPARE(second_batch->added, 1);
+        QVERIFY(!taskOf(*first));
+        QCOMPARE(manager_->tasks().size(), 1);
+        QCOMPARE(repository_->all()->size(), 1);
+        const auto second_id = manager_->tasks().first().id;
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(second_id)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(manager_->tasks().size(), 1);
+        QCOMPARE(repository_->all()->size(), 1);
+        QCOMPARE(sha256File(taskOf(second_id)->targetPath),
+                 vectors().value(u"plainSha256").toString());
+
+        // Re-downloading via single enqueue() also replaces the prior Completed row.
+        QVERIFY(QFile::remove(taskOf(second_id)->targetPath));
+        const auto third = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(third);
+        QVERIFY(*third != second_id);
+        QVERIFY(!taskOf(second_id));
+        QCOMPARE(manager_->tasks().size(), 1);
+        QCOMPARE(repository_->all()->size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*third)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(manager_->tasks().size(), 1);
+        QCOMPARE(repository_->all()->size(), 1);
+    }
+
+    void retryingTransferItQuotaWaitClearsCooldownImmediately() {
+        providers_ = {api::Provider::Mega, api::Provider::Pixeldrain, api::Provider::TransferIt};
+        resolveTo(resolution({{"TRANSFERIT", transferUrl()}}));
+        server_->route("POST", "/cs", [this](const HttpTestServer::Request&) {
+            ++transfer_calls_;
+            return HttpTestServer::Response{.body = "[{\"e\":-17,\"tl\":900}]"};
+        });
+        const auto id = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*id)->state, TaskState::Waiting, kTimeout);
+        QCOMPARE(taskOf(*id)->issue, TaskIssue::Quota);
+        QVERIFY(!manager_->megaQuota());
+        QCOMPARE(transfer_calls_, 1);
+
+        serveTransfer();
+        QSignalSpy completed(manager_.get(), &DownloadManager::taskCompleted);
+        manager_->retry(*id);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, kTimeout);
+        QVERIFY(transfer_calls_ >= 2);
+        QCOMPARE(taskOf(*id)->state, TaskState::Completed);
+        QCOMPARE(taskOf(*id)->provider, api::Provider::TransferIt);
+        QCOMPARE(sha256File(taskOf(*id)->targetPath), vectors().value(u"plainSha256").toString());
+    }
+
+    void jdMultiFileCompletionRegistersCleanlyAndDbFailureFailsComplete() {
+        engine_ = DownloadEngine::JDownloaderLocal;
+        auto& jd = jds_.emplace_back();
+        jd.install(*server_);
+        resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto handed = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(handed);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kTimeout);
+        const auto stage = taskOf(*handed)->engineDestination;
+        for (const auto* name : {"part1.mp4", "part2.mkv"}) {
+            QFile media(QDir(stage).filePath(QString::fromLatin1(name)));
+            QVERIFY(media.open(QIODevice::WriteOnly));
+            QCOMPARE(media.write("12345678"), 8);
+            media.close();
+        }
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*handed)->state, TaskState::Completed, kTimeout);
+        const auto locations = library_->episodeLocations(kFrieren, 1);
+        QVERIFY(locations);
+        QCOMPARE(locations->size(), 2);
+        QVERIFY(!QFileInfo::exists(stage));
+
+        // When setEpisodeFile fails during native complete(), the task must fail with Storage
+        // rather than falsely completing, while preserving the downloaded file on disk.
+        engine_ = DownloadEngine::Native;
+        resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/bebop1")}}),
+                  kBebop);
+        server_->json("/api/file/bebop1/info", "{\"name\":\"b.mp4\",\"size\":8}");
+        server_->route("GET", "/api/file/bebop1", [this](const HttpTestServer::Request&) {
+            (void)database_->run(QStringLiteral("DELETE FROM anime WHERE slug = ?"), {kBebop});
+            return HttpTestServer::Response{.body = "video123"};
+        });
+        const auto native = manager_->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
+        QVERIFY(native);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*native)->state, TaskState::Failed, kTimeout);
+        QCOMPARE(taskOf(*native)->issue, TaskIssue::Storage);
+        QVERIFY(taskOf(*native)->issueDetail.contains(
+            QStringLiteral("No se pudo guardar el vídeo en la biblioteca")));
+        QVERIFY(QFileInfo::exists(episodePath(kBebop, 1) + QStringLiteral(".mp4")));
+    }
+
+    void jdMultiFileDbFailureRollsBackMovedFilesToStaging() {
+        engine_ = DownloadEngine::JDownloaderLocal;
+        auto& jd = jds_.emplace_back();
+        jd.install(*server_);
+        resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto handed = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(handed);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kTimeout);
+        const auto stage = taskOf(*handed)->engineDestination;
+        QStringList staged_files;
+        for (const auto* name : {"part1.mp4", "part2.mkv"}) {
+            const auto path = QDir(stage).filePath(QString::fromLatin1(name));
+            QFile media(path);
+            QVERIFY(media.open(QIODevice::WriteOnly));
+            QCOMPARE(media.write("12345678"), 8);
+            media.close();
+            staged_files.append(path);
+        }
+        QVERIFY(database_->run(QStringLiteral("DELETE FROM anime WHERE slug = ?"), {kFrieren}));
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*handed)->state, TaskState::Failed, kTimeout);
+        QCOMPARE(taskOf(*handed)->issue, TaskIssue::Storage);
+        QCOMPARE(taskOf(*handed)->issueDetail,
+                 QStringLiteral("No se pudo guardar el vídeo en la biblioteca."));
+        // Both files must have been rolled back into staging, with nothing orphaned in target dir.
+        for (const auto& path : staged_files) {
+            QVERIFY(QFileInfo::exists(path));
+        }
+        QVERIFY(!QFileInfo::exists(episodePath(kFrieren, 1) + QStringLiteral(".mp4")));
+        QVERIFY(!QFileInfo::exists(episodePath(kFrieren, 1) + QStringLiteral(".mkv")));
     }
 };
 

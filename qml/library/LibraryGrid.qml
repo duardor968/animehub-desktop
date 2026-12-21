@@ -141,8 +141,14 @@ Item {
             text: root.emptyAction
             Accessible.onPressAction: click()
             onClicked: root.emptyActed()
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+            Keys.onReturnPressed: event => {
+                event.accepted = true
+                clicked()
+            }
+            Keys.onEnterPressed: event => {
+                event.accepted = true
+                clicked()
+            }
         }
     }
 }

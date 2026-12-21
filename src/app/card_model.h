@@ -18,6 +18,8 @@ struct Card {
     bool fresh = false;   // has episodes the user has not seen yet
     // What the poster's own button does with the episode: "play", "download" or nothing.
     QString action;
+
+    bool operator==(const Card&) const = default;
 };
 
 class CardModel : public QAbstractListModel {

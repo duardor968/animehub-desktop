@@ -39,8 +39,8 @@ Item {
         width: root.size
         height: root.size
         source: visible ? Theme.source(root.glyph + "?color=" + root.hexRgb) : ""
-        sourceSize.width: Math.max(16, root.size * 2)
-        sourceSize.height: Math.max(16, root.size * 2)
+        sourceSize.width: Math.max(root.size, Math.ceil(root.size * Screen.devicePixelRatio))
+        sourceSize.height: Math.max(root.size, Math.ceil(root.size * Screen.devicePixelRatio))
         opacity: root.color.a
         smooth: true
         Accessible.ignored: true

@@ -46,7 +46,7 @@ class AnimeView final : public QObject {
     Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
     Q_PROPERTY(QString title READ title NOTIFY changed)
     Q_PROPERTY(QString alternativeTitle READ alternativeTitle NOTIFY changed)
-    Q_PROPERTY(QString synopsis READ synopsis NOTIFY changed)
+    Q_PROPERTY(QString synopsis READ synopsis NOTIFY synopsisChanged)
     Q_PROPERTY(QUrl posterUrl READ posterUrl NOTIFY changed)
     Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY changed)
     // "9,1 (48 mil)": score and votes; empty without a score.
@@ -129,8 +129,8 @@ class AnimeView final : public QObject {
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY changed)
-    Q_PROPERTY(EpisodeModel* episodes READ episodes CONSTANT)
-    Q_PROPERTY(CardModel* related READ related CONSTANT)
+    Q_PROPERTY(animehub::app::EpisodeModel* episodes READ episodes CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::CardModel* related READ related CONSTANT FINAL)
 
 public:
     // What the main button does with the episode to watch next: watch it, download it, or
@@ -301,6 +301,7 @@ public:
 
 signals:
     void slugChanged();
+    void synopsisChanged();
     void changed();
     // A short outcome for the user; `problem` marks failures.
     void message(const QString& text, bool problem);
@@ -352,6 +353,7 @@ private:
     void fetchSchedule();
     void loadFailed();
     void update();
+    void syncSynopsis();
     void report(const storage::Stored<void>& result);
     void request(const QList<double>& numbers, bool selection = false);
     [[nodiscard]] const library::AnimeRecord& source() const;
@@ -380,6 +382,7 @@ private:
     EpisodeModel episodes_;
     CardModel related_;
     Summary summary_;
+    QString last_synopsis_;
     QString problem_;
     std::function<void()> undo_;
     QTimer notify_timer_;

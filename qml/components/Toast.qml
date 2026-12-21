@@ -37,6 +37,7 @@ Rectangle {
     border.color: problem ? Theme.danger : Theme.stroke
     opacity: 0
     visible: opacity > 0
+    enabled: opacity > 0.5
     Behavior on opacity { NumberAnimation { duration: 180 } }
     Accessible.role: Accessible.AlertMessage
     Accessible.name: label.text
@@ -64,6 +65,7 @@ Rectangle {
         Button {
             id: actionButton
             visible: root.actionText !== ""
+            enabled: root.opacity > 0.5 && root.action !== null
             flat: true
             text: root.actionText
             anchors.verticalCenter: parent.verticalCenter
@@ -77,7 +79,9 @@ Rectangle {
             }
             Accessible.onPressAction: actionButton.click()
             onClicked: {
+                timer.stop()
                 const action = root.action
+                root.action = null
                 root.opacity = 0
                 if (action)
                     action()
@@ -89,6 +93,9 @@ Rectangle {
         id: timer
         // Long enough to reach an action.
         interval: root.actionText !== "" ? 8000 : root.problem ? 6000 : 3500
-        onTriggered: root.opacity = 0
+        onTriggered: {
+            root.action = null
+            root.opacity = 0
+        }
     }
 }

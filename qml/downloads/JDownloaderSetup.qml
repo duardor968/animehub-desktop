@@ -249,14 +249,27 @@ ModalDialog {
                     text: dialog.jd.account
                 }
                 ComboBox {
+                    id: deviceBox
                     visible: !dialog.signingIn && dialog.jd.devices.length > 1
                     Layout.preferredWidth: 320
                     textRole: "name"
                     valueRole: "id"
                     model: dialog.jd.devices
-                    currentIndex: Math.max(0, indexOfValue(dialog.app.settings.jdownloaderDevice))
+                    function syncDevice() {
+                        currentIndex = count > 0
+                                       ? Math.max(0, indexOfValue(dialog.app.settings.jdownloaderDevice))
+                                       : -1
+                    }
+                    Component.onCompleted: syncDevice()
+                    onModelChanged: syncDevice()
+                    onCountChanged: syncDevice()
                     onActivated: dialog.app.settings.jdownloaderDevice = currentValue
                     Accessible.name: "Equipo con JDownloader"
+
+                    Connections {
+                        target: dialog.app.settings
+                        function onChanged() { deviceBox.syncDevice() }
+                    }
                 }
             }
         }

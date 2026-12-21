@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QJsonValue>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -15,8 +16,6 @@
 #include <expected>
 #include <functional>
 #include <memory>
-
-class QNetworkAccessManager;
 
 namespace animehub::downloads {
 
@@ -46,6 +45,7 @@ public:
 
     using Done = std::function<void(const std::expected<QJsonValue, QString>&)>;
 
+    Aria2(QString executable, QByteArray user_agent, QObject* parent = nullptr);
     Aria2(QNetworkAccessManager& network, QString executable, QByteArray user_agent,
           QObject* parent = nullptr);
     ~Aria2() override;
@@ -93,7 +93,7 @@ private:
     void waitStopped(const QString& gid, int attempts_left, std::function<void()> stopped);
     [[nodiscard]] QUrl endpoint() const;
 
-    QNetworkAccessManager& network_;
+    QNetworkAccessManager rpc_network_;
     QString executable_;
     QByteArray user_agent_;
     QProcess process_;

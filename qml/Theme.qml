@@ -69,7 +69,7 @@ QtObject {
     // Codes of the glyphs AnimeHub uses. Transport glyphs (play/pause) and the vertical
     // bookmark ribbon are crisp anti-aliased QPainterPath vectors served by GlyphProvider so
     // Windows and Linux match identically at every DPI.
-    readonly property QtObject icon: QtObject {
+    component IconCodes: QtObject {
         readonly property string library: "e8f1"
         readonly property string home: "e80f"
         readonly property string grid: "f0e2"
@@ -112,4 +112,5 @@ QtObject {
         readonly property string expandAll: "e70d"
         readonly property string update: "e777"
     }
+    readonly property IconCodes icon: IconCodes {}
 }

@@ -37,9 +37,9 @@ Item {
     property color surfaceColor: Theme.canvas
     // The places above the page, for the breadcrumb over the title: [{text, go}].
     property var steps: []
-    // Where Tab goes from the title: the page's ActionBar.
+    // Where Tab goes after the header's interactive controls: the page's ActionBar.
     property Item bar: null
-    readonly property Item titleItem: titleControl
+    readonly property Item titleItem: headerEnd
     // The art spans the page; the poster and titles keep to the page's column.
     property real contentWidth: width - 2 * Theme.section
 
@@ -317,7 +317,6 @@ Item {
                     focusPolicy: Qt.TabFocus
                     Accessible.role: Accessible.Heading
                     Accessible.name: root.title
-                    Keys.onTabPressed: event => event.accepted = root.bar !== null && root.bar.enter()
 
                     contentItem: TextEdit {
                         id: titleEdit
@@ -614,6 +613,38 @@ Item {
                 color: Theme.muted
                 font.pixelSize: Theme.body
                 elide: Text.ElideRight
+            }
+        }
+    }
+
+    // Marks the end of the header in the Tab order so ActionBar (which floats after the page
+    // content in the item tree) slots cleanly right after title, copyButton, and genreChips
+    // in both forward Tab and Shift+Tab directions.
+    Control {
+        id: headerEnd
+        width: 0
+        height: 0
+        padding: 0
+        background: null
+        contentItem: null
+        focusPolicy: Qt.TabFocus
+        activeFocusOnTab: root.bar !== null
+        Accessible.ignored: true
+        onActiveFocusChanged: {
+            if (!activeFocus)
+                return
+            if (focusReason === Qt.BacktabFocusReason) {
+                if (!root.bar || !root.bar.enter(true)) {
+                    const prev = headerEnd.nextItemInFocusChain(false)
+                    if (prev && prev !== headerEnd)
+                        prev.forceActiveFocus(Qt.BacktabFocusReason)
+                }
+            } else {
+                if (!root.bar || !root.bar.enter(false)) {
+                    const next = headerEnd.nextItemInFocusChain(true)
+                    if (next && next !== headerEnd)
+                        next.forceActiveFocus(Qt.TabFocusReason)
+                }
             }
         }
     }

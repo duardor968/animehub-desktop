@@ -14,7 +14,8 @@ ColumnLayout {
     property bool notesExpanded: false
 
     readonly property bool compact: width > 0 && width < 480
-    readonly property bool canExpandNotes: (updater.available || updater.ready) && updater.notes !== ""
+    // `updater.downloading` covers both Downloading and Verifying states.
+    readonly property bool canExpandNotes: (updater.available || updater.downloading || updater.ready) && updater.notes !== ""
 
     Layout.fillWidth: true
     spacing: 10

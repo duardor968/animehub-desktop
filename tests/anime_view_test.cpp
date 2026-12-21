@@ -951,6 +951,107 @@ private slots:
         QCOMPARE(revealed_files.size(), 1);
         QCOMPARE(opened_urls.size(), 2);
     }
+
+    // Related cards merge outgoing and incoming relations in position order, invert incoming
+    // labels to this anime's perspective, deduplicate by slug (keeping outgoing first), drop
+    // self-links, and remember incoming snapshots for instant navigation.
+    void relatedMergesOutgoingAndIncomingWithoutDuplicates() {
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        constexpr auto kSeason2Detail =
+            R"({"data":{"id":"20","slug":"season-2","title":"Show Season 2",)"
+            R"("synopsis":"Second season.","posterUrl":null,"backdropUrl":null,)"
+            R"("backdropSrcSet":null,"category":{"id":"1","name":"TV Anime","slug":"tv-anime"},)"
+            R"("status":"FINISHED","startDate":"2025-01-10T00:00:00.000Z","endDate":null,)"
+            R"("mature":false,"alternativeTitle":null,"trailerUrl":null,"nextEpisodeAt":null,)"
+            R"("episodeCount":12,"score":8.5,"votes":1200,)"
+            R"("sourceUrl":"https://animeav1.com/media/season-2","genres":[],)"
+            R"("relations":[)"
+            R"({"kind":"SIDE_STORY","position":1,"anime":{"id":"21","slug":"ova-1","title":"OVA 1","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"SEQUEL","position":0,"anime":{"id":"22","slug":"season-3","title":"Season 3","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"UPCOMING","startDate":null,"mature":false}},)"
+            R"({"kind":"OTHER","position":2,"anime":{"id":"20","slug":"season-2","title":"Self","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}})"
+            R"(],)"
+            R"("incomingRelations":[)"
+            R"({"kind":"SIDE_STORY","position":1,"anime":{"id":"23","slug":"main-parent","title":"Main Parent","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"SEQUEL","position":0,"anime":{"id":"10","slug":"season-1","title":"Show Season 1","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"PREQUEL","position":2,"anime":{"id":"22","slug":"season-3","title":"Season 3 Duplicate","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"UPCOMING","startDate":null,"mature":false}},)"
+            R"({"kind":"PREQUEL","position":3,"anime":{"id":"24","slug":"season-4","title":"Season 4","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"UPCOMING","startDate":null,"mature":false}},)"
+            R"({"kind":"MAIN_STORY","position":4,"anime":{"id":"25","slug":"spin-child","title":"Spin Child","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"SUMMARY","position":5,"anime":{"id":"26","slug":"full-work","title":"Full Work","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"FULL_STORY","position":6,"anime":{"id":"27","slug":"recap-film","title":"Recap Film","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"SPIN_OFF","position":7,"anime":{"id":"28","slug":"origin-work","title":"Origin Work","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"ALTERNATIVE","position":8,"anime":{"id":"29","slug":"alt-ver","title":"Alt Ver","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"ALTERNATIVE_SETTING","position":9,"anime":{"id":"30","slug":"alt-set","title":"Alt Set","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"OTHER","position":10,"anime":{"id":"31","slug":"other-rel","title":"Other Rel","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}})"
+            R"(]}})";
+        serve(server, "/api/v1/anime/season-2", kSeason2Detail, 0);
+        serve(server, "/api/v1/anime/season-2/episodes", kTwoEpisodes, 0);
+
+        Fixture f;
+        f.apiUrl = server.url(QStringLiteral("/api/v1/"));
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show(QStringLiteral("season-2"));
+        QTRY_VERIFY(!f.view->refreshing());
+
+        const auto& cards = f.view->related()->cards();
+        QCOMPARE(cards.size(), 12);
+        const QList<std::pair<QString, QString>> expected{
+            {QStringLiteral("season-3"), QStringLiteral("Secuela")},
+            {QStringLiteral("ova-1"), QStringLiteral("Historia paralela")},
+            {QStringLiteral("season-1"), QStringLiteral("Precuela")},
+            {QStringLiteral("main-parent"), QStringLiteral("Historia principal")},
+            {QStringLiteral("season-4"), QStringLiteral("Secuela")},
+            {QStringLiteral("spin-child"), QStringLiteral("Historia paralela")},
+            {QStringLiteral("full-work"), QStringLiteral("Historia completa")},
+            {QStringLiteral("recap-film"), QStringLiteral("Resumen")},
+            {QStringLiteral("origin-work"), QStringLiteral("Historia principal")},
+            {QStringLiteral("alt-ver"), QStringLiteral("Versión alternativa")},
+            {QStringLiteral("alt-set"), QStringLiteral("Ambientación alternativa")},
+            {QStringLiteral("other-rel"), QStringLiteral("Relacionado")},
+        };
+        for (qsizetype i = 0; i < expected.size(); ++i) {
+            QCOMPARE(cards[i].slug, expected[i].first);
+            QCOMPARE(cards[i].caption, expected[i].second);
+        }
+        // Outgoing entry wins on duplicate slugs: title stays "Season 3", not "Season 3 Duplicate".
+        QCOMPARE(cards[0].title, QStringLiteral("Season 3"));
+        // Incoming relation snapshots are remembered so opening them paints immediately.
+        const auto remembered = f.repo->anime(QStringLiteral("season-1"));
+        QVERIFY(remembered && *remembered);
+        QCOMPARE((*remembered)->title, QStringLiteral("Show Season 1"));
+    }
+
+    // Download/flag refreshes emit `changed()` without emitting `synopsisChanged()`, so an
+    // expanded synopsis never collapses spontaneously; real synopsis changes still notify.
+    void synopsisSignalStaysQuietAcrossUnrelatedUpdates() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        if (auto stored = f.repo->anime(QStringLiteral("a")); stored && *stored) {
+            auto record = **stored;
+            record.synopsis = QStringLiteral("Párrafo uno.\n\nPárrafo dos.");
+            QVERIFY(f.repo->saveSnapshot(record));
+        }
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.show(QStringLiteral("a"), true);
+        QCOMPARE(f.view->synopsis(), QStringLiteral("Párrafo uno.\n\nPárrafo dos."));
+
+        QSignalSpy synopsis_spy(f.view.get(), &AnimeView::synopsisChanged);
+        QSignalSpy changed_spy(f.view.get(), &AnimeView::changed);
+
+        f.view->setFavorite(true);
+        f.view->download(1);
+        QTRY_VERIFY(changed_spy.size() > 0);
+        QCOMPARE(synopsis_spy.size(), 0);
+
+        if (auto stored = f.repo->anime(QStringLiteral("a")); stored && *stored) {
+            auto record = **stored;
+            record.synopsis = QStringLiteral("Sinopsis actualizada.");
+            QVERIFY(f.repo->saveSnapshot(record));
+        }
+        f.library->announce(QStringLiteral("a"));
+        QCOMPARE(synopsis_spy.size(), 1);
+        QCOMPARE(f.view->synopsis(), QStringLiteral("Sinopsis actualizada."));
+    }
 };
 
 QTEST_GUILESS_MAIN(AnimeViewTest)

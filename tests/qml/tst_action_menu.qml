@@ -56,6 +56,12 @@ Item {
         name: "ActionMenu"
         when: windowShown
 
+        SignalSpy {
+            id: firstTriggered
+            target: first
+            signalName: "triggered"
+        }
+
         // Pixels of an entry's row that differ from the row's own background: its text.
         function drawn(image, item) {
             const at = item.mapToItem(root, 0, item.height / 2)
@@ -93,6 +99,19 @@ Item {
                 menu.close()
                 tryVerify(() => !menu.visible, 2000)
             }
+        }
+
+        function test_singleClickTriggersEntry() {
+            firstTriggered.clear()
+            menu.show(anchor)
+            tryVerify(() => menu.opened, 2000)
+            wait(400)
+            const item = menu.itemAt(0)
+            mousePress(item, item.width / 2, item.height / 2)
+            wait(30)
+            mouseRelease(item, item.width / 2, item.height / 2)
+            tryCompare(firstTriggered, "count", 1, 2000)
+            tryVerify(() => !menu.visible, 2000)
         }
     }
 }

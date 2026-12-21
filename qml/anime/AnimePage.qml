@@ -48,7 +48,8 @@ Item {
         visible: false
     }
 
-    // Selectable synopsis: collapsed to `lines` when very long, genuinely mouse-selectable in all states.
+    // Selectable synopsis: clamps cleanly at `lines` with native Qt line breaking and elide when
+    // overflowing, and exposes full mouse-selectable TextEdit when short or expanded.
     component Synopsis: Column {
         id: about
 
@@ -56,43 +57,59 @@ Item {
         property bool expanded: false
         property Flickable scroller: null
         property real topClearance: 12
-        // Each anime opens collapsed.
-        readonly property var paragraphs: page.view.synopsis.split(/\n\s*\n/)
-        readonly property string shownText: about.expanded ? page.view.synopsis : about.paragraphs[0]
-        readonly property real singleLineH: synopsisEdit.lineCount > 0
-                                            ? synopsisEdit.contentHeight / synopsisEdit.lineCount
-                                            : 18
-        readonly property bool lineOverflow: !about.expanded && synopsisEdit.lineCount > about.lines
-        readonly property bool canExpand: about.expanded || about.lineOverflow
-                                          || about.paragraphs.length > 1
+        readonly property string currentSlug: page.view.slug
+        readonly property string synopsisText: page.view.synopsis
+        readonly property real textWidth: Math.max(0, Math.min(about.width, 900))
+        readonly property bool isTruncated: collapsedText.truncated
+        readonly property bool collapsed: !about.expanded && about.isTruncated
+        readonly property bool canExpand: about.isTruncated
 
-        onParagraphsChanged: expanded = false
+        // Each anime opens collapsed; download progress ticks never reset `expanded`.
+        onCurrentSlugChanged: expanded = false
+        onSynopsisTextChanged: if (synopsisText === "") expanded = false
+        onIsTruncatedChanged: if (!isTruncated) expanded = false
 
         spacing: 4
-        visible: page.view.synopsis !== ""
+        visible: about.synopsisText !== ""
 
         Item {
-            width: Math.min(about.width, 900)
+            width: about.textWidth
             height: width > 0
-                    ? (about.lineOverflow
-                       ? Math.ceil(about.singleLineH * about.lines)
+                    ? (about.collapsed
+                       ? Math.ceil(collapsedText.implicitHeight)
                        : Math.ceil(synopsisEdit.contentHeight))
                     : 0
-            clip: about.lineOverflow
 
-            TextEdit {
-                id: synopsisEdit
+            // Exact line-clamped preview (zero mid-line glyph slicing, zero hidden drag-selectable lines).
+            Text {
+                id: collapsedText
                 width: parent.width
-                readOnly: true
-                selectByMouse: true
-                activeFocusOnTab: false
-                selectionColor: Theme.accent
-                selectedTextColor: Theme.accentInk
-                text: about.shownText
+                visible: about.collapsed
+                text: about.synopsisText
+                textFormat: Text.PlainText
                 color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.88)
                 font.family: fontProbe.font.family
                 font.pixelSize: Theme.small
                 wrapMode: Text.Wrap
+                maximumLineCount: about.lines
+                elide: Text.ElideRight
+            }
+
+            TextEdit {
+                id: synopsisEdit
+                width: parent.width
+                visible: !about.collapsed
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnTab: false
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.accentInk
+                text: about.collapsed ? "" : about.synopsisText
+                color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.88)
+                font.family: fontProbe.font.family
+                font.pixelSize: Theme.small
+                wrapMode: TextEdit.Wrap
                 padding: 0
                 leftPadding: 0
                 rightPadding: 0
@@ -102,16 +119,18 @@ Item {
                 HoverHandler { cursorShape: Qt.IBeamCursor }
             }
 
-            // Soft bottom fade when clamped so users immediately see more text awaits expansion.
+            // Soft bottom fade when clamped so users immediately see more text awaits expansion
+            // (even when a paragraph break lands near the clamp boundary).
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: 22
-                visible: about.lineOverflow
+                height: 24
+                visible: about.collapsed
                 gradient: Gradient {
                     GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 1.0; color: Theme.canvas }
+                    GradientStop { position: 0.55; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.35) }
+                    GradientStop { position: 1.0; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.78) }
                 }
             }
         }
@@ -120,6 +139,14 @@ Item {
             id: expandButton
             visible: about.canExpand
             flat: true
+            // Align label flush with synopsis text; sideViewport's leftBleed keeps the -10 px
+            // hover overhang and FocusFrame 100% unclipped.
+            x: -leftPadding
+            leftPadding: 10
+            rightPadding: 10
+            // Hug label width cleanly (bypassing Fluent's wider default minimum width) so left
+            // and right padding are symmetric.
+            implicitWidth: Math.ceil(implicitContentWidth) + leftPadding + rightPadding
             text: about.expanded ? "Mostrar menos" : "Mostrar más"
             Accessible.onPressAction: click()
             Keys.onReturnPressed: event => { event.accepted = true; click() }
@@ -128,8 +155,6 @@ Item {
                                       page.ensureVisibleIn(about.scroller, expandButton,
                                                            about.topClearance, 16)
             onClicked: about.expanded = !about.expanded
-            // Its text in the synopsis column; the hover background may overhang, as in WinUI.
-            x: -leftPadding
         }
     }
 
@@ -611,6 +636,7 @@ Item {
             id: footerColumn
 
             readonly property AnimeView view: page.view
+            readonly property real contentWidth: page.contentWidth
             readonly property bool hasFullWidthFooter: related.visible
             readonly property real fullWidthTop: y + related.y
 
@@ -655,9 +681,9 @@ Item {
             Shelf {
                 id: related
                 x: Theme.section
-                width: page.contentWidth
+                // Not `page.*`: inside a Shelf, `page` is its own paging function.
+                width: footerColumn.contentWidth
                 title: "Relacionados"
-                // Not `page.view`: inside a Shelf, `page` is its own paging function.
                 model: footerColumn.view.related
                 onActivated: slug => {
                     // Main.qml opens it in the library when it is there, else in the catalog.
@@ -674,29 +700,34 @@ Item {
     // viewport, and slides upward out of the way when the full-width Relacionados shelf arrives.
     Item {
         id: sideViewport
+        // Left bleed (14 px) keeps expandButton's -10 px hover overhang + FocusFrame unclipped,
+        // while focusPad (4 px) covers top/right/bottom FocusFrame; sideContent stays aligned
+        // exactly at Theme.section + mainWidth + sideGap.
+        readonly property int leftBleed: 14
+        readonly property int focusPad: 4
         z: 5
         visible: page.twoColumns && page.hasSideInfo && list.headerItem !== null
-        x: Theme.section + page.mainWidth + page.sideGap
+        x: Theme.section + page.mainWidth + page.sideGap - leftBleed
         y: actionBar.y + actionBar.height
-        width: page.sideWidth
+        width: page.sideWidth + leftBleed + focusPad
         height: Math.max(0, page.height - y - (page.selecting ? selectionBar.height + 24 : 0))
         clip: true
 
         readonly property real shelfTopLocal: list.footerItem && list.footerItem.hasFullWidthFooter
                                               ? (list.footerItem.fullWidthTop - list.contentY) - y
                                               : height + 10000
-        readonly property real desiredHeight: Math.min(Math.ceil(sideContent.implicitHeight),
-                                                       Math.max(0, height - 36))
-        readonly property real maxYBeforeShelf: shelfTopLocal - desiredHeight - 24
+        readonly property real desiredHeight: Math.min(Math.ceil(sideContent.implicitHeight) + 2 * focusPad,
+                                                       Math.max(0, height - 28))
+        readonly property real maxYBeforeShelf: shelfTopLocal - desiredHeight - 24 + focusPad
 
         Flickable {
             id: sideFlick
             x: 0
-            y: Math.min(20, sideViewport.maxYBeforeShelf)
+            y: Math.min(20 - sideViewport.focusPad, sideViewport.maxYBeforeShelf)
             width: parent.width
             height: sideViewport.desiredHeight
             contentWidth: width
-            contentHeight: sideContent.implicitHeight
+            contentHeight: Math.ceil(sideContent.implicitHeight) + 2 * sideViewport.focusPad
             clip: true
             interactive: contentHeight > height + 1
             boundsBehavior: Flickable.StopAtBounds
@@ -706,7 +737,11 @@ Item {
 
             DetailsColumn {
                 id: sideContent
-                width: sideFlick.width
+                x: sideViewport.leftBleed
+                y: sideViewport.focusPad
+                // Fixed 12 px right gutter keeps ScrollBar.vertical clear of text/buttons without
+                // creating a cyclic binding back to sideFlick.interactive.
+                width: Math.max(0, page.sideWidth - 12)
                 synopsisLines: 10
                 scroller: sideFlick
                 topClearance: 12
@@ -858,15 +893,15 @@ Item {
             id: autoEntry
             property bool wanted: page.view.airing && page.view.inLibrary
             text: "Descargar los episodios nuevos"
-            checkable: true
-            checked: page.view.autoDownload
+            checkable: false
+            glyph: page.view.autoDownload ? Theme.icon.check : ""
+            Accessible.checkable: true
+            Accessible.checked: page.view.autoDownload
             onTriggered: {
-                if (checked) {
-                    checked = false // the user confirms first
-                    autoDownloadDialog.open()
-                } else {
+                if (page.view.autoDownload)
                     page.view.setAutoDownload(false)
-                }
+                else
+                    autoDownloadDialog.open()
             }
         }
         // The series' downloads, when the main button does not already pause or resume them.

@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -29,6 +30,7 @@ QByteArray randomSecret() {
 
 quint16 freeLocalPort() {
     QTcpServer probe;
+    probe.setProxy(QNetworkProxy::NoProxy);
     if (!probe.listen(QHostAddress::LocalHost, 0)) {
         return 0;
     }
@@ -60,10 +62,10 @@ Aria2::Transfer::Status statusFrom(const QString& text) {
 
 } // namespace
 
-Aria2::Aria2(QNetworkAccessManager& network, QString executable, QByteArray user_agent,
-             QObject* parent)
-    : QObject(parent), network_(network), executable_(std::move(executable)),
-      user_agent_(std::move(user_agent)) {
+Aria2::Aria2(QString executable, QByteArray user_agent, QObject* parent)
+    : QObject(parent), executable_(std::move(executable)), user_agent_(std::move(user_agent)) {
+    // JSON-RPC talks only to 127.0.0.1; never route loopback through a system or manual proxy.
+    rpc_network_.setProxy(QNetworkProxy::NoProxy);
     platform::prepareHelperProcess(process_);
     process_.setProcessChannelMode(QProcess::MergedChannels);
     process_.setStandardOutputFile(QProcess::nullDevice());
@@ -93,6 +95,9 @@ Aria2::Aria2(QNetworkAccessManager& network, QString executable, QByteArray user
         }
     });
 }
+
+Aria2::Aria2(QNetworkAccessManager&, QString executable, QByteArray user_agent, QObject* parent)
+    : Aria2(std::move(executable), std::move(user_agent), parent) {}
 
 Aria2::~Aria2() {
     stopping_ = true;
@@ -255,7 +260,7 @@ void Aria2::call(const QString& method, QJsonArray params, QObject* context, Don
     QNetworkRequest request(endpoint());
     request.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
     request.setTransferTimeout(10'000);
-    auto* reply = network_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    auto* reply = rpc_network_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
     connect(reply, &QNetworkReply::finished, context, [reply, done = std::move(done)] {
         const auto document = QJsonDocument::fromJson(reply->read(kMaxRpcBody));
@@ -400,7 +405,7 @@ void Aria2::status(const QStringList& gids, QObject* context, StatusDone done) {
     QNetworkRequest request(endpoint());
     request.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
     request.setTransferTimeout(10'000);
-    auto* reply = network_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    auto* reply = rpc_network_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
     connect(reply, &QNetworkReply::finished, context, [reply, gids, done = std::move(done)] {
         const auto object = QJsonDocument::fromJson(reply->read(kMaxRpcBody)).object();

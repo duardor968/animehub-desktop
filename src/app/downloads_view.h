@@ -21,14 +21,14 @@ class DownloadsView final : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Provided by the application")
 
-    Q_PROPERTY(DownloadSeriesModel* queue READ queue CONSTANT)
-    Q_PROPERTY(DownloadSeriesModel* completed READ completed CONSTANT)
+    Q_PROPERTY(animehub::app::DownloadSeriesModel* queue READ queue CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::DownloadSeriesModel* completed READ completed CONSTANT FINAL)
     // The series on view at the top of the page (none or one), out of the queue, as in Steam.
-    Q_PROPERTY(DownloadSeriesModel* current READ current CONSTANT)
+    Q_PROPERTY(animehub::app::DownloadSeriesModel* current READ current CONSTANT FINAL)
     // Other series transferring at the same time, under it: they are not "next".
-    Q_PROPERTY(DownloadSeriesModel* active READ active CONSTANT)
+    Q_PROPERTY(animehub::app::DownloadSeriesModel* active READ active CONSTANT FINAL)
     // Episodes of the hero series on view, for direct expansion in the Hero section.
-    Q_PROPERTY(DownloadEpisodesModel* headerTasks READ headerTasks CONSTANT)
+    Q_PROPERTY(animehub::app::DownloadEpisodesModel* headerTasks READ headerTasks CONSTANT FINAL)
 
     // Whether pausing or resuming everything, or retrying the failures, has anything to act on.
     // What JDownloader already transfers is not AnimeHub's to pause.

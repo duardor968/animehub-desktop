@@ -51,6 +51,11 @@ jobs:
         run: |
           cmake --build --preset windows-debug
           sccache --show-stats
+      - name: QML lint
+        shell: pwsh
+        env:
+          QT_COMMAND_LINE_PARSER_NO_GUI_MESSAGE_BOXES: "1"
+        run: cmake --build --preset windows-debug --target all_qmllint
       - name: Install updater test dependencies
         shell: pwsh
         run: python -m pip install --quiet zstandard cryptography

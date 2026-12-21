@@ -35,6 +35,9 @@ struct PlayerSettings {
     PlayerKind kind = PlayerKind::Bundled;
     QString mpvExecutable;   // the bundled mpv
     QString configDirectory; // mpv's own settings, separate from any user mpv setup
+    // Optional launcher override for mpv (used in tests to inject a deterministic IPC peer);
+    // unset, Player runs `mpvExecutable` detached via QProcess.
+    std::function<bool(const QString& program, const QStringList& arguments)> startMpv;
     QString potPlayerExecutable;
     PotPlayerControl potPlayer;
     // The program the system opens a file type with (".mp4" -> its executable); unset, the

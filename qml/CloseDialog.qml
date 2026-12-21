@@ -56,7 +56,7 @@ ModalDialog {
             text: "Seguir en la bandeja"
             fontPixelSize: Theme.small
             implicitHeight: 32
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: dialog.choose(AppSettings.Tray)
         }
         Button {

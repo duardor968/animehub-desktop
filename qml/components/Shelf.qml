@@ -38,7 +38,8 @@ Item {
     function show(index, animated) {
         first = Math.max(0, Math.min(index, list.count - columns))
         paging = animated
-        list.positionViewAtIndex(first, ListView.Beginning)
+        if (list.count > 0)
+            list.positionViewAtIndex(first, ListView.Beginning)
         paging = false
     }
     function page(step) { show(first + step * columns, true) }
@@ -62,8 +63,10 @@ Item {
         Label {
             id: titleLabel
             Layout.fillWidth: true
-            Layout.preferredWidth: implicitWidth
-            Layout.maximumWidth: implicitWidth
+            // Pad DemiBold fractional implicitWidth slightly so Qt never falsely elides titles
+            // like "Relacionados" -> "Relacionad..." while plenty of horizontal space exists.
+            Layout.preferredWidth: Math.ceil(implicitWidth) + 2
+            Layout.maximumWidth: Math.ceil(implicitWidth) + 2
             Layout.minimumWidth: 0
             text: root.title
             color: Theme.ink
@@ -206,10 +209,13 @@ Item {
                     currentIndex = root.first
             }
 
-            // New posters start the row again.
+            // Keep the current page across card updates, clamping cleanly if the shelf shrinks
+            // (which resets to 0 when emptied for a different anime or query).
             Connections {
                 target: list.model
-                function onModelReset() { root.first = 0 }
+                function onModelReset() { root.show(root.first, false) }
+                function onRowsRemoved() { root.show(root.first, false) }
+                function onRowsInserted() { if (root.first > 0) root.show(root.first, false) }
             }
 
             delegate: PosterCard {

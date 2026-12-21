@@ -92,15 +92,29 @@ ModalDialog {
                     dialog.completed()
                 }
             }
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+            Accessible.onPressAction: removeButton.click()
+            Keys.onReturnPressed: event => {
+                event.accepted = true
+                removeButton.click()
+            }
+            Keys.onEnterPressed: event => {
+                event.accepted = true
+                removeButton.click()
+            }
         }
         Button {
             id: cancelButton
             text: "Cancelar"
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Keys.onReturnPressed: dialog.reject()
-            Keys.onEnterPressed: dialog.reject()
+            Accessible.onPressAction: dialog.reject()
+            Keys.onReturnPressed: event => {
+                event.accepted = true
+                dialog.reject()
+            }
+            Keys.onEnterPressed: event => {
+                event.accepted = true
+                dialog.reject()
+            }
         }
     }
 }

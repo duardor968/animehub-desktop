@@ -553,29 +553,58 @@ void DownloadManager::observeJd(qint64 id, const QJsonArray& links) {
              u"La carpeta de JDownloader lleva fuera de la carpeta de descargas."_s);
         return;
     }
-    QString firstDestination;
+    struct MovedFile {
+        QString source;
+        QString destination;
+        qint64 size = 0;
+    };
+    QList<MovedFile> moved;
+    moved.reserve(files.size());
+    const auto rollbackMoves = [&moved]() {
+        bool all_restored = true;
+        for (qsizetype i = moved.size() - 1; i >= 0; --i) {
+            if (!QFile::rename(moved[i].destination, moved[i].source)) {
+                all_restored = false;
+            }
+        }
+        return all_restored;
+    };
     for (const auto& path : files) {
         const auto destination =
             util::uniquePath(task.targetPath + u'.' + QFileInfo(path).suffix());
-        if (!QDir().mkpath(QFileInfo(destination).absolutePath()) ||
+        if (destination.isEmpty() || !QDir().mkpath(QFileInfo(destination).absolutePath()) ||
             !QFile::rename(path, destination)) {
-            fail(id, TaskIssue::Storage, u"No se pudo mover el vídeo terminado a su carpeta."_s);
+            const bool restored = rollbackMoves();
+            fail(id, TaskIssue::Storage,
+                 restored ? u"No se pudo mover el vídeo terminado a su carpeta."_s
+                          : u"No se pudo mover el vídeo terminado a su carpeta; parte está en "_s +
+                                QDir::toNativeSeparators(moved.first().destination));
             return;
         }
-        if (!services_.library.setEpisodeFile(task.slug, task.number, destination,
-                                              QFileInfo(destination).size())) {
-            const bool restored = QFile::rename(destination, path);
+        moved.append(
+            {.source = path, .destination = destination, .size = QFileInfo(destination).size()});
+    }
+    QList<QString> registered;
+    registered.reserve(moved.size());
+    for (const auto& file : moved) {
+        if (auto recorded = services_.library.setEpisodeFile(task.slug, task.number,
+                                                             file.destination, file.size);
+            !recorded) {
+            qWarning("library: %s", qPrintable(recorded.error().message));
+            for (const auto& dest : registered) {
+                (void)services_.library.removeEpisodeFile(task.slug, task.number, dest);
+            }
+            const bool restored = rollbackMoves();
             fail(id, TaskIssue::Storage,
                  restored ? u"No se pudo guardar el vídeo en la biblioteca."_s
                           : u"No se pudo guardar el vídeo en la biblioteca; está en "_s +
-                                QDir::toNativeSeparators(destination));
+                                QDir::toNativeSeparators(moved.first().destination));
             return;
         }
-        if (firstDestination.isEmpty())
-            firstDestination = destination;
+        registered.append(file.destination);
     }
     removeStaging(task.engineDestination);
     task.enginePhase = u"completed"_s;
-    complete(id, firstDestination);
+    complete(id, moved.first().destination, true);
 }
 } // namespace animehub::downloads

@@ -213,18 +213,24 @@ private:
     void savePersistentState();
     std::uint64_t effectiveInstalledReleaseSeq() const;
 
+    struct ApiReleaseFallback {
+        QHash<QString, QList<QUrl>> extraMirrors;
+        std::optional<SemVer> minSupported;
+        QString notes;
+        QUrl releaseUrl;
+    };
+
     void fetchApiRelease(bool user_triggered);
-    void fetchManifestFromUrls(QList<QUrl> urls, CheckSource source,
-                               const QHash<QString, QList<QUrl>>& extra_mirrors,
-                               std::optional<SemVer> min_supported, bool user_triggered);
+    void fetchManifestFromUrls(QList<QUrl> urls, CheckSource source, ApiReleaseFallback fallback,
+                               bool user_triggered);
     void fetchGitHubFallback(bool user_triggered);
     void processVerifiedEnvelope(const QByteArray& envelope_json, CheckSource source,
-                                 const QHash<QString, QList<QUrl>>& extra_mirrors,
-                                 std::optional<SemVer> min_supported, bool user_triggered);
+                                 const ApiReleaseFallback& fallback, bool user_triggered);
     void finishCheck(UpdateCheckResult result);
 
     std::expected<void, UpdateError> createPreUpdateSnapshots(QString& out_db_backup,
-                                                              QString& out_settings_backup);
+                                                              QString& out_settings_backup,
+                                                              QString& out_state_backup);
     void pruneOldBackups(const QString& pattern, int keep_count) const;
     std::expected<QString, UpdateError> writePlanJson(const UpdatePlan& plan) const;
     bool applyPreparedUpdate(const QStringList& relaunch_args, bool launch_restarted_app);
@@ -267,6 +273,8 @@ private:
     QSet<QString> revoked_key_ids_;
     QSet<QString> failed_versions_;
     std::uint64_t persisted_release_seq_ = 0;
+    std::uint64_t pending_release_seq_ = 0;
+    QString pending_release_version_;
     QString last_applied_version_;
     QString last_rollback_version_;
     QString last_rollback_reason_;

@@ -88,6 +88,9 @@ public:
     void start(bool transfers = true);
     // Gives aria2 the chance to save resume data, then calls `done`.
     void shutdown(std::function<void()> done);
+    // Re-evaluates queued slots after concurrency settings change without stopping active
+    // transfers.
+    void reconcileConcurrency();
 
     std::expected<qint64, QString> enqueue(const QString& slug, double number,
                                            const QString& anime_title, TaskOrigin origin);
@@ -195,7 +198,7 @@ private:
     void cancelJd(qint64 id, bool collector = false);
     void finishTransfer(qint64 id);
     void verifyMega(qint64 id);
-    void complete(qint64 id, const QString& path);
+    void complete(qint64 id, const QString& path, bool already_recorded = false);
     void transferFailed(qint64 id, int code, const QString& message);
     // MEGA said its quota ran out, with the time it frees if it said so.
     void megaOverQuota(std::optional<std::chrono::seconds> time_left);
@@ -229,6 +232,7 @@ private:
     void requeueRetry(Task& task);
     void cancelTask(qint64 id);
     void requeue(qint64 id);
+    void forgetCompleted(const QString& slug, const QList<double>& numbers);
 
     [[nodiscard]] bool hasPendingNativeWork() const;
     void ensureAria2Started();

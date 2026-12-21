@@ -19,8 +19,10 @@ public:
     explicit LibraryRepository(storage::Database& database);
 
     // Upserts metadata; never touches the user's flags or progress. Empty fields of a lighter
-    // snapshot (a catalog summary) keep what a fuller one (the detail) already stored.
-    Stored<void> saveSnapshot(const AnimeRecord& snapshot);
+    // snapshot (a catalog summary) keep what a fuller one (the detail) already stored. When
+    // `mark_refreshed` is false (e.g. a relation summary stub whose detail has not been fetched),
+    // new rows leave `refreshed_at` unset and existing rows preserve their timestamp.
+    Stored<void> saveSnapshot(const AnimeRecord& snapshot, bool mark_refreshed = true);
     Stored<void> setInLibrary(const QString& slug, bool in_library);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
 
@@ -48,6 +50,11 @@ public:
     // franchise named after the earliest. A work taken out of a franchise by hand never joins one
     // this way. Returns how many franchises were created.
     Stored<int> groupLinkedWorks();
+    // Included in-library members of the franchise containing `slug` (empty if ungrouped).
+    [[nodiscard]] Stored<QStringList> franchiseMembers(const QString& slug) const;
+    // Included in-library members of `slug`'s franchise whose full detail has never been fetched
+    // (`refreshed_at` is NULL or <= 0).
+    [[nodiscard]] Stored<QStringList> unrefreshedFranchiseMembers(const QString& slug) const;
     [[nodiscard]] Stored<std::optional<LibraryEntry>> entry(const QString& slug) const;
 
     // Stores the episode list; returns the numbers that were not known before. With `flag_new`
@@ -82,9 +89,13 @@ public:
     // The folder under `directory` for the work's new episodes (see `library::workFolder`).
     [[nodiscard]] Stored<QString> workFolder(const QString& directory, const QString& slug,
                                              const QString& title) const;
-    // Stored file paths inside folder `from` move to `to`; returns how many. Runs inside the
-    // caller's transaction.
+    // Stored file paths inside folder `from` move to `to`; returns how many. Guarded by a SQLite
+    // savepoint so it is atomic both standalone and inside a caller's transaction.
     Stored<int> relocateFiles(const QString& from, const QString& to);
+    // One-time maintenance (tracked in `maintenance`): clears `refreshed_at` on legacy pre-BFS
+    // auto-added franchise stubs (`manual = 0`, `episodes_synced_at IS NULL`) so startup sweep
+    // finishes expanding partial franchises without bumping the SQLite schema version.
+    Stored<int> resetLegacyRelationStubsOnce();
 
 private:
     Stored<void> writeFranchiseMember(qint64 id, const QString& slug, bool included);

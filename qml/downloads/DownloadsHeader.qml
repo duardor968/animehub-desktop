@@ -44,6 +44,14 @@ Rectangle {
         if (limitEditor.opened)
             limitEditor.close()
     }
+    onVisibleChanged: {
+        if (!visible && limitEditor.opened)
+            limitEditor.closeSilently()
+    }
+    onHeightChanged: {
+        if (limitEditor.opened)
+            limitEditor.reposition()
+    }
 
     implicitHeight: idle ? 56 : Math.max(158, heroRow.implicitHeight + 36)
     Behavior on implicitHeight { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
@@ -781,6 +789,40 @@ Rectangle {
         objectName: "nativeLimitPopup"
 
         property Item anchorButton: null
+        property Flickable scrollHost: null
+        property bool silentClose: false
+
+        function findScrollHost() {
+            for (let p = root.parent; p; p = p.parent) {
+                const flick = p as Flickable
+                if (flick)
+                    return flick
+            }
+            return null
+        }
+
+        function reposition() {
+            if (!anchorButton || !anchorButton.visible || !parent) {
+                if (opened)
+                    closeSilently()
+                return
+            }
+            const popupW = Math.max(implicitWidth,
+                                    speedControls.implicitWidth + leftPadding + rightPadding)
+            const popupH = Math.max(implicitHeight,
+                                    speedControls.implicitHeight + topPadding + bottomPadding)
+            const pt = anchorButton.mapToItem(parent, anchorButton.width, anchorButton.height)
+            x = Math.max(8, Math.min(parent.width - popupW - 8, pt.x - popupW))
+            y = Math.max(8, Math.min(parent.height - popupH - 8, pt.y + 6))
+        }
+
+        function closeSilently() {
+            if (!opened)
+                return
+            silentClose = true
+            close()
+            silentClose = false
+        }
 
         function toggleFor(anchor) {
             if (opened) {
@@ -790,13 +832,8 @@ Rectangle {
             if (!anchor || !parent)
                 return
             anchorButton = anchor
-            const popupW = Math.max(implicitWidth,
-                                    speedControls.implicitWidth + leftPadding + rightPadding)
-            const popupH = Math.max(implicitHeight,
-                                    speedControls.implicitHeight + topPadding + bottomPadding)
-            const pt = anchor.mapToItem(parent, anchor.width, anchor.height)
-            x = Math.max(8, Math.min(parent.width - popupW - 8, pt.x - popupW))
-            y = Math.max(8, Math.min(parent.height - popupH - 8, pt.y + 6))
+            scrollHost = findScrollHost()
+            reposition()
             open()
         }
 
@@ -805,6 +842,26 @@ Rectangle {
         padding: 16
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        Connections {
+            target: limitEditor.opened ? limitEditor.scrollHost : null
+            function onContentYChanged() { limitEditor.closeSilently() }
+            function onContentXChanged() { limitEditor.closeSilently() }
+        }
+        Connections {
+            target: limitEditor.opened ? limitEditor.parent : null
+            function onWidthChanged() { limitEditor.reposition() }
+            function onHeightChanged() { limitEditor.reposition() }
+        }
+        Connections {
+            target: limitEditor.opened ? root.ApplicationWindow.window : null
+            ignoreUnknownSignals: true
+            function onModalLayersChanged() {
+                const win = root.ApplicationWindow.window
+                if (win && Number(win["modalLayers"] || 0) > 0)
+                    limitEditor.closeSilently()
+            }
+        }
 
         onAboutToShow: {
             speedControls.resetFromSettings()
@@ -815,10 +872,14 @@ Rectangle {
         }
         onOpened: speedControls.focusToggle(InputModality.reason)
         onAboutToHide: {
-            if (anchorButton && anchorButton.visible
-                    && (limitEditor.activeFocus || InputModality.keyboard))
-                anchorButton.forceActiveFocus(InputModality.reason)
+            if (!silentClose && root.visible && anchorButton && anchorButton.visible
+                    && (limitEditor.activeFocus || InputModality.keyboard)) {
+                const win = root.ApplicationWindow.window
+                if (!win || Number(win["modalLayers"] || 0) === 0)
+                    anchorButton.forceActiveFocus(InputModality.reason)
+            }
         }
+        onClosed: scrollHost = null
 
         contentItem: NativeSpeedLimit {
             id: speedControls

@@ -371,6 +371,7 @@ StackView {
                         }
 
                         ComboBox {
+                            id: orderBox
                             Layout.leftMargin: 12
                             Layout.preferredWidth: 180
                             Layout.minimumWidth: 130
@@ -384,9 +385,17 @@ StackView {
                                 { text: "Más populares", value: 2 },
                                 { text: "Por título", value: 3 }
                             ]
-                            currentIndex: Math.max(0, indexOfValue(stack.catalog.order))
+                            function syncOrder() {
+                                currentIndex = Math.max(0, indexOfValue(stack.catalog.order))
+                            }
+                            Component.onCompleted: syncOrder()
                             onActivated: stack.catalog.order = currentValue
                             Accessible.name: "Orden"
+
+                            Connections {
+                                target: stack.catalog
+                                function onQueryChanged() { orderBox.syncOrder() }
+                            }
                         }
                     }
 

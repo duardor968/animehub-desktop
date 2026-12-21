@@ -78,8 +78,8 @@ AbstractButton {
                     ? Theme.source(control.glyphCode + "?color=" + (control.enabled
                         ? (control.emphasized ? "ffffff" : "e9ebee") : "9aa1ab"))
                     : ""
-            sourceSize.width: control.iconSize * 2
-            sourceSize.height: control.iconSize * 2
+            sourceSize.width: Math.max(control.iconSize, Math.ceil(control.iconSize * Screen.devicePixelRatio))
+            sourceSize.height: Math.max(control.iconSize, Math.ceil(control.iconSize * Screen.devicePixelRatio))
             smooth: true
             Accessible.ignored: true
         }

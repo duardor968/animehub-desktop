@@ -203,6 +203,8 @@ struct UpdatePlan {
     QString dbBackupPath;
     QString settingsPath;
     QString settingsBackupPath;
+    QString statePath;
+    QString stateBackupPath;
     QString newInstalledManifestPath;
     QList<UpdatePlanFile> filesToInstall;
     QStringList filesToDelete;

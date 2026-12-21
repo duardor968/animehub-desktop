@@ -46,7 +46,7 @@ void UpdateHttpRequest::start(QList<QUrl> urls, std::optional<HttpRangeRequest> 
     retry_index_ = 0;
     active_ = true;
     cancelled_ = false;
-    aborted_by_stream_ = false;
+    stream_stop_ = StreamAction::Continue;
 
     if (urls_.isEmpty()) {
         finish(HttpFetchResult{.ok = false,
@@ -90,7 +90,7 @@ void UpdateHttpRequest::sendUrl(const QUrl& url, int redirects_remaining) {
     buffer_.clear();
     bytes_received_ = 0;
     expected_total_ = -1;
-    aborted_by_stream_ = false;
+    stream_stop_ = StreamAction::Continue;
     redirects_remaining_ = redirects_remaining;
 
     if (!isAllowedUpdateUrl(url, policy_)) {
@@ -145,8 +145,9 @@ void UpdateHttpRequest::onReadyRead() {
         }
     }
     if (stream_chunk_) {
-        if (!stream_chunk_(status, chunk)) {
-            aborted_by_stream_ = true;
+        const StreamAction action = stream_chunk_(status, chunk);
+        if (action != StreamAction::Continue) {
+            stream_stop_ = action;
             reply_->abort();
             return;
         }
@@ -170,9 +171,19 @@ void UpdateHttpRequest::onFinished() {
     const QNetworkReply::NetworkError net_err = finished_reply->error();
     const QString net_err_string = finished_reply->errorString();
 
-    if (aborted_by_stream_) {
+    if (stream_stop_ == StreamAction::StopEarly) {
         cleanupReply();
         finish(HttpFetchResult{.ok = true, .httpStatus = status, .finalUrl = final_url});
+        return;
+    }
+    if (stream_stop_ == StreamAction::Abort) {
+        cleanupReply();
+        finish(HttpFetchResult{.ok = false,
+                               .httpStatus = status,
+                               .errorCode = QStringLiteral("stream_aborted"),
+                               .errorMessage =
+                                   QStringLiteral("Stream consumer aborted update download"),
+                               .finalUrl = final_url});
         return;
     }
 
@@ -205,9 +216,7 @@ void UpdateHttpRequest::onFinished() {
         if (!tail.isEmpty()) {
             bytes_received_ += tail.size();
             if (stream_chunk_) {
-                if (!stream_chunk_(status, tail)) {
-                    aborted_by_stream_ = true;
-                }
+                stream_stop_ = stream_chunk_(status, tail);
             } else {
                 buffer_.append(tail);
             }
@@ -217,6 +226,15 @@ void UpdateHttpRequest::onFinished() {
         }
         QByteArray out_body = std::move(buffer_);
         cleanupReply();
+        if (stream_stop_ == StreamAction::Abort) {
+            finish(HttpFetchResult{.ok = false,
+                                   .httpStatus = status,
+                                   .errorCode = QStringLiteral("stream_aborted"),
+                                   .errorMessage =
+                                       QStringLiteral("Stream consumer aborted update download"),
+                                   .finalUrl = final_url});
+            return;
+        }
         finish(HttpFetchResult{
             .ok = true, .httpStatus = status, .body = std::move(out_body), .finalUrl = final_url});
         return;

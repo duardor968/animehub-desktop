@@ -3,6 +3,7 @@
 #include <QFocusEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QQuickItem>
 #include <QTimer>
 #include <QVariant>
@@ -62,12 +63,33 @@ bool InputModality::eventFilter(QObject* watched, QEvent* event) {
         break;
     }
     case QEvent::MouseButtonPress:
-    case QEvent::MouseButtonRelease:
     case QEvent::MouseButtonDblClick:
     case QEvent::TouchBegin:
     case QEvent::TabletPress:
+        // Never settle focus mid-press: clearing focus while a button is held triggers
+        // QQuickAbstractButton::focusOutEvent() -> handleUngrab() and cancels the click.
+        pointer_down_ = true;
+        setKeyboard(false);
+        break;
+    case QEvent::MouseButtonRelease: {
+        const auto* mouse = static_cast<const QMouseEvent*>(event);
+        pointer_down_ = mouse->buttons() != Qt::NoButton;
+        setKeyboard(false);
+        if (!pointer_down_) {
+            scheduleSettle();
+        }
+        break;
+    }
+    case QEvent::TouchEnd:
+    case QEvent::TouchCancel:
+    case QEvent::TabletRelease:
+        pointer_down_ = false;
         setKeyboard(false);
         scheduleSettle();
+        break;
+    case QEvent::WindowDeactivate:
+    case QEvent::UngrabMouse:
+        pointer_down_ = false;
         break;
     case QEvent::FocusIn:
         // Re-activating the window in pointer mode must not bring back a keyboard focus frame.
@@ -104,7 +126,7 @@ void InputModality::scheduleSettle() {
 
 void InputModality::settle() {
     settling_ = false;
-    if (keyboard_) {
+    if (keyboard_ || pointer_down_ || QGuiApplication::mouseButtons() != Qt::NoButton) {
         return;
     }
     auto* window = qobject_cast<QQuickWindow*>(QGuiApplication::focusWindow());

@@ -146,6 +146,15 @@ ModalDialog {
     // Lists and text fields share one capped width, against the rows' right edge, so their edges
     // and chevrons line up while staying bounded at narrow widths.
     component Choice: ComboBox {
+        // Bound to the backing setting index so user picks never break future syncs.
+        property int syncedIndex: 0
+
+        function syncCurrent() {
+            const target = count > 0 ? syncedIndex : -1
+            if (currentIndex !== target)
+                currentIndex = target
+        }
+
         implicitContentWidthPolicy: ComboBox.WidestText
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -153,8 +162,14 @@ ModalDialog {
         Layout.maximumWidth: dialog.fieldWidth
         onImplicitWidthChanged: dialog.widestChoice = Math.min(dialog.maxControlWidth,
                                                                Math.max(dialog.widestChoice, implicitWidth))
-        Component.onCompleted: dialog.widestChoice = Math.min(dialog.maxControlWidth,
-                                                              Math.max(dialog.widestChoice, implicitWidth))
+        Component.onCompleted: {
+            dialog.widestChoice = Math.min(dialog.maxControlWidth,
+                                           Math.max(dialog.widestChoice, implicitWidth))
+            syncCurrent()
+        }
+        onSyncedIndexChanged: syncCurrent()
+        onModelChanged: syncCurrent()
+        onCountChanged: syncCurrent()
         ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard))
                          && displayText !== "" && implicitWidth > width
         ToolTip.delay: Theme.tooltipDelay
@@ -382,7 +397,7 @@ ModalDialog {
                                       ? ["Incluido (mpv)", "PotPlayer", "Aplicación predeterminada de Windows"]
                                       : ["Incluido (mpv)", "Aplicación predeterminada de Windows"])
                                    : ["mpv", "Aplicación predeterminada"]
-                            currentIndex: Math.max(0, keys.indexOf(dialog.settings.player))
+                            syncedIndex: Math.max(0, keys.indexOf(dialog.settings.player))
                             onActivated: index => dialog.settings.player = keys[index]
                             Accessible.name: "Reproductor"
                         }
@@ -420,7 +435,7 @@ ModalDialog {
 
                         Choice {
                             model: ["Preguntar", "Seguir en la bandeja", "Salir"]
-                            currentIndex: dialog.settings.closeAction
+                            syncedIndex: dialog.settings.closeAction
                             onActivated: index => dialog.settings.closeAction = index
                             Accessible.name: "Al cerrar la ventana"
                         }
@@ -432,7 +447,7 @@ ModalDialog {
                         Choice {
                             readonly property var keys: ["cards", "compact"]
                             model: ["Con miniaturas", "Tabla compacta"]
-                            currentIndex: Math.max(0, keys.indexOf(dialog.settings.downloadEpisodesStyle))
+                            syncedIndex: Math.max(0, keys.indexOf(dialog.settings.downloadEpisodesStyle))
                             onActivated: index => dialog.settings.downloadEpisodesStyle = keys[index]
                             Accessible.name: "Episodios en Descargas"
                         }
@@ -444,7 +459,7 @@ ModalDialog {
 
                         Choice {
                             model: ["Automáticas", "Solo avisar", "Manuales"]
-                            currentIndex: dialog.settings.updateMode
+                            syncedIndex: dialog.settings.updateMode
                             onActivated: index => dialog.settings.updateMode = index
                             Accessible.name: "Actualizaciones"
                         }
@@ -491,7 +506,7 @@ ModalDialog {
                         Choice {
                             readonly property var keys: ["MEGA", "PIXELDRAIN", "TRANSFERIT"]
                             model: ["MEGA", "Pixeldrain", "transfer.it"]
-                            currentIndex: Math.max(0, keys.indexOf(dialog.settings.providerOrder[0]))
+                            syncedIndex: Math.max(0, keys.indexOf(dialog.settings.providerOrder[0]))
                             onActivated: index => dialog.settings.providerOrder =
                                          [keys[index]].concat(keys.filter((key, at) => at !== index))
                             Accessible.name: "Servidor preferido"
@@ -564,7 +579,7 @@ ModalDialog {
 
                         Choice {
                             model: ["No usar", "En este equipo", "Por MyJDownloader"]
-                            currentIndex: dialog.settings.jdownloader
+                            syncedIndex: dialog.settings.jdownloader
                             onActivated: index => dialog.settings.jdownloader = index
                             Accessible.name: "JDownloader"
                         }
@@ -578,7 +593,7 @@ ModalDialog {
 
                         Choice {
                             model: ["Con AnimeHub", "Con JDownloader"]
-                            currentIndex: dialog.settings.preferredJDownloader ? 1 : 0
+                            syncedIndex: dialog.settings.preferredJDownloader ? 1 : 0
                             onActivated: index => dialog.settings.preferredJDownloader = index === 1
                             Accessible.name: "Descargar MEGA, Pixeldrain y transfer.it"
                         }
@@ -665,7 +680,7 @@ ModalDialog {
                             textRole: "name"
                             valueRole: "id"
                             model: dialog.jd.devices
-                            currentIndex: Math.max(0, indexOfValue(dialog.settings.jdownloaderDevice))
+                            syncedIndex: model && count > 0 ? Math.max(0, indexOfValue(dialog.settings.jdownloaderDevice)) : -1
                             onActivated: dialog.settings.jdownloaderDevice = currentValue
                             Accessible.name: "Equipo con JDownloader"
                         }
@@ -726,7 +741,7 @@ ModalDialog {
 
                         Choice {
                             model: ["Subtitulado", "Doblado"]
-                            currentIndex: dialog.settings.dubbed ? 1 : 0
+                            syncedIndex: dialog.settings.dubbed ? 1 : 0
                             onActivated: index => dialog.settings.dubbed = index === 1
                             Accessible.name: "Audio"
                         }

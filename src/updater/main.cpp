@@ -697,6 +697,8 @@ struct Plan {
     fs::path dbBackupPath;
     fs::path settingsPath;
     fs::path settingsBackupPath;
+    fs::path statePath;
+    fs::path stateBackupPath;
     fs::path newInstalledManifestPath;
     std::vector<PlanFile> filesToInstall;
     std::vector<std::string> filesToDelete;
@@ -742,6 +744,8 @@ std::optional<Plan> loadPlan(const fs::path& plan_path) {
     plan.dbBackupPath = fs::path(utf8ToWide(str_field("dbBackupPath")));
     plan.settingsPath = fs::path(utf8ToWide(str_field("settingsPath")));
     plan.settingsBackupPath = fs::path(utf8ToWide(str_field("settingsBackupPath")));
+    plan.statePath = fs::path(utf8ToWide(str_field("statePath")));
+    plan.stateBackupPath = fs::path(utf8ToWide(str_field("stateBackupPath")));
     plan.newInstalledManifestPath = fs::path(utf8ToWide(str_field("newInstalledManifestPath")));
 
     if (plan.installDir.empty() || plan.backupDir.empty() || plan.newVersion.empty()) {
@@ -818,6 +822,10 @@ void restoreDatabaseAndSettings(const Plan& plan) {
     if (!plan.settingsBackupPath.empty() && fs::exists(plan.settingsBackupPath, ec) &&
         !plan.settingsPath.empty()) {
         copyFileWithRetry(plan.settingsBackupPath, plan.settingsPath);
+    }
+    if (!plan.stateBackupPath.empty() && fs::exists(plan.stateBackupPath, ec) &&
+        !plan.statePath.empty()) {
+        copyFileWithRetry(plan.stateBackupPath, plan.statePath);
     }
 }
 

@@ -59,8 +59,8 @@ class CatalogView final : public QObject {
     Q_PROPERTY(bool problemBelow READ problemBelow NOTIFY stateChanged)
     // The recent episodes have not arrived yet.
     Q_PROPERTY(bool homeLoading READ homeLoading NOTIFY stateChanged)
-    Q_PROPERTY(CardModel* results READ results CONSTANT)
-    Q_PROPERTY(CardModel* recentEpisodes READ recentEpisodes CONSTANT)
+    Q_PROPERTY(animehub::app::CardModel* results READ results CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::CardModel* recentEpisodes READ recentEpisodes CONSTANT FINAL)
 
 public:
     // `library` marks the cards of anime already in it.

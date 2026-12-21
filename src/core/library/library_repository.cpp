@@ -210,7 +210,9 @@ void applyBestLocation(const QList<EpisodeLocation>& locations, EpisodeRecord& e
 
 LibraryRepository::LibraryRepository(storage::Database& database) : database_(database) {}
 
-Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& s) {
+Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& s, bool mark_refreshed) {
+    const QVariant refreshed_at =
+        mark_refreshed ? QVariant(nowMs()) : QVariant(QMetaType::fromType<qint64>());
     const auto result =
         database_.run(QStringLiteral(R"sql(
 INSERT INTO anime (slug, title, alternative_title, synopsis, poster_url, backdrop_url, category,
@@ -228,11 +230,11 @@ ON CONFLICT(slug) DO UPDATE SET
     episode_count = COALESCE(excluded.episode_count, episode_count),
     genres = COALESCE(NULLIF(excluded.genres, ''), genres),
     start_year = COALESCE(excluded.start_year, start_year),
-    refreshed_at = excluded.refreshed_at
+    refreshed_at = COALESCE(excluded.refreshed_at, refreshed_at)
 )sql"),
                       {s.slug, s.title, s.alternativeTitle, s.synopsis, s.posterUrl.toString(),
                        s.backdropUrl.toString(), s.category, api::statusKey(s.status),
-                       nullable(s.episodeCount), s.genres, nullable(s.startYear), nowMs()});
+                       nullable(s.episodeCount), s.genres, nullable(s.startYear), refreshed_at});
     if (!result) {
         return std::unexpected(result.error());
     }
@@ -997,7 +999,9 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
             if (relation.anime.slug.isEmpty() || relation.anime.slug == detail.slug ||
                 !isInstallment(relation.kind))
                 return {};
-            if (auto saved = saveSnapshot(snapshotOf(relation.anime)); !saved)
+            // Neighbor summaries do not carry their own relations; never stamp refreshed_at
+            // so newly discovered stubs stay eligible for immediate BFS expansion and sweep.
+            if (auto saved = saveSnapshot(snapshotOf(relation.anime), false); !saved)
                 return saved;
             auto edge = database_.run(
                 QStringLiteral(
@@ -1202,6 +1206,82 @@ Stored<int> LibraryRepository::groupLinkedWorks() {
     return created;
 }
 
+Stored<QStringList> LibraryRepository::franchiseMembers(const QString& slug) const {
+    auto query = database_.run(QStringLiteral(R"sql(
+SELECT m2.slug
+FROM franchise_member m1
+JOIN franchise_member m2 ON m2.franchise_id = m1.franchise_id AND m2.included = 1
+JOIN anime a ON a.slug = m2.slug
+WHERE m1.slug = ? AND m1.included = 1 AND a.in_library = 1
+ORDER BY m2.slug
+)sql"),
+                               {slug});
+    if (!query)
+        return std::unexpected(query.error());
+    QStringList result;
+    while (query->next())
+        result.append(query->value(0).toString());
+    return result;
+}
+
+Stored<QStringList> LibraryRepository::unrefreshedFranchiseMembers(const QString& slug) const {
+    auto query = database_.run(QStringLiteral(R"sql(
+SELECT m2.slug
+FROM franchise_member m1
+JOIN franchise_member m2 ON m2.franchise_id = m1.franchise_id AND m2.included = 1
+JOIN anime a ON a.slug = m2.slug
+WHERE m1.slug = ? AND m1.included = 1
+  AND a.in_library = 1
+  AND (a.refreshed_at IS NULL OR a.refreshed_at <= 0)
+ORDER BY m2.slug
+)sql"),
+                               {slug});
+    if (!query)
+        return std::unexpected(query.error());
+    QStringList result;
+    while (query->next())
+        result.append(query->value(0).toString());
+    return result;
+}
+
+Stored<int> LibraryRepository::resetLegacyRelationStubsOnce() {
+    static constexpr auto kTaskName = u"reset-legacy-relation-stubs";
+    auto marker = database_.run(QStringLiteral("SELECT 1 FROM maintenance WHERE name = ?"),
+                                {QString(kTaskName)});
+    if (!marker) {
+        return std::unexpected(marker.error());
+    }
+    if (marker->next()) {
+        return 0;
+    }
+    int reset_count = 0;
+    const auto applied = database_.transaction([&]() -> Stored<void> {
+        auto updated = database_.run(QStringLiteral(R"sql(
+UPDATE anime
+SET refreshed_at = NULL
+WHERE in_library = 1
+  AND episodes_synced_at IS NULL
+  AND refreshed_at IS NOT NULL
+  AND slug IN (SELECT slug FROM franchise_member WHERE manual = 0)
+)sql"));
+        if (!updated) {
+            return std::unexpected(updated.error());
+        }
+        reset_count = std::max(0, updated->numRowsAffected());
+        auto done =
+            database_.run(QStringLiteral("INSERT INTO maintenance(name, done_at) VALUES (?, ?)"),
+                          {QString(kTaskName), storage::nowMs()});
+        if (!done) {
+            return std::unexpected(done.error());
+        }
+        return {};
+    });
+    if (!applied) {
+        return std::unexpected(applied.error());
+    }
+    return reset_count;
+}
+
 Stored<void> LibraryRepository::storeEpisodeFile(const QString& slug, double number,
                                                  const QString& path, qint64 size) {
     if (path.trimmed().isEmpty() || !QFileInfo(path).isAbsolute() || size < 0)
@@ -1331,9 +1411,19 @@ Stored<int> LibraryRepository::relocateFiles(const QString& from, const QString&
         const auto clean = normalizedPath(path);
         return util::isInside(clean, source) ? target + clean.mid(source.size()) : QString();
     };
+    // SAVEPOINT works safely both standalone (starting an implicit transaction) and nested
+    // inside a caller's transaction (such as migrateWorkFolders).
+    if (auto sp = database_.run(QStringLiteral("SAVEPOINT relocate_files")); !sp)
+        return std::unexpected(sp.error());
+    const auto rollback = [&] {
+        static_cast<void>(database_.run(QStringLiteral("ROLLBACK TO SAVEPOINT relocate_files")));
+        static_cast<void>(database_.run(QStringLiteral("RELEASE SAVEPOINT relocate_files")));
+    };
     auto files = database_.run(QStringLiteral("SELECT id, path FROM media_file"));
-    if (!files)
+    if (!files) {
+        rollback();
         return std::unexpected(files.error());
+    }
     QList<std::pair<qint64, QString>> renamed;
     while (files->next()) {
         if (const auto path = moved(files->value(1).toString()); !path.isEmpty())
@@ -1344,13 +1434,17 @@ Stored<int> LibraryRepository::relocateFiles(const QString& from, const QString&
         auto updated = database_.run(
             QStringLiteral("UPDATE media_file SET path = ?, path_key = ? WHERE id = ?"),
             {path, pathKey(path), id});
-        if (!updated)
+        if (!updated) {
+            rollback();
             return std::unexpected(updated.error());
+        }
     }
     auto episodes = database_.run(
         QStringLiteral("SELECT slug, number, file_path FROM episode WHERE file_path IS NOT NULL"));
-    if (!episodes)
+    if (!episodes) {
+        rollback();
         return std::unexpected(episodes.error());
+    }
     QList<std::tuple<QString, double, QString>> legacy;
     while (episodes->next()) {
         if (const auto path = moved(episodes->value(2).toString()); !path.isEmpty())
@@ -1361,8 +1455,15 @@ Stored<int> LibraryRepository::relocateFiles(const QString& from, const QString&
         auto updated = database_.run(
             QStringLiteral("UPDATE episode SET file_path = ? WHERE slug = ? AND number = ?"),
             {path, slug, number});
-        if (!updated)
+        if (!updated) {
+            rollback();
             return std::unexpected(updated.error());
+        }
+    }
+    if (auto released = database_.run(QStringLiteral("RELEASE SAVEPOINT relocate_files"));
+        !released) {
+        rollback();
+        return std::unexpected(released.error());
     }
     return static_cast<int>(renamed.size());
 }

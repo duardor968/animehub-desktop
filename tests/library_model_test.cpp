@@ -1094,6 +1094,200 @@ private slots:
         QTRY_COMPARE(server.count("/api/v1/schedule"), 3);
         QTRY_VERIFY(offline_model.scheduleStale());
     }
+
+    // Expanding/collapsing franchises emits granular rowsInserted/rowsRemoved + header
+    // dataChanged(ExpandedRole) and NEVER modelReset, preserving ListView scroll and selection.
+    void toggleExpandCollapseAllEmitGranularRowUpdatesWithoutReset() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+
+        const auto add = [&](const QString& slug, const QString& title, int year) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = title;
+            record.startYear = year;
+            record.status = api::AnimeStatus::Finished;
+            QVERIFY(repo.saveSnapshot(record));
+            QVERIFY(repo.setInLibrary(slug, true));
+        };
+
+        add(QStringLiteral("a1"), QStringLiteral("Alpha: Season 1"), 2020);
+        add(QStringLiteral("a2"), QStringLiteral("Alpha: Season 2"), 2021);
+        add(QStringLiteral("beta"), QStringLiteral("Beta Standalone"), 2022);
+        add(QStringLiteral("g1"), QStringLiteral("Gamma: Part 1"), 2019);
+        add(QStringLiteral("g2"), QStringLiteral("Gamma: Part 2"), 2020);
+
+        auto alpha = repo.createFranchise(QStringLiteral("Alpha"));
+        QVERIFY(alpha);
+        QVERIFY(repo.setFranchiseMember(*alpha, QStringLiteral("a1"), true));
+        QVERIFY(repo.setFranchiseMember(*alpha, QStringLiteral("a2"), true));
+
+        auto gamma = repo.createFranchise(QStringLiteral("Gamma"));
+        QVERIFY(gamma);
+        QVERIFY(repo.setFranchiseMember(*gamma, QStringLiteral("g1"), true));
+        QVERIFY(repo.setFranchiseMember(*gamma, QStringLiteral("g2"), true));
+
+        LibraryModel model(service, downloads, api);
+        QCOMPARE(model.rowCount(), 3); // Alpha, Beta Standalone, Gamma
+
+        QSignalSpy reset_spy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy inserted_spy(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed_spy(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy data_spy(&model, &QAbstractItemModel::dataChanged);
+
+        const auto saw_expanded_change = [&data_spy](int row) {
+            for (const auto& args : data_spy) {
+                const auto top = args.at(0).toModelIndex().row();
+                const auto bottom = args.at(1).toModelIndex().row();
+                const auto roles = args.at(2).value<QList<int>>();
+                if (top <= row && row <= bottom && roles.contains(LibraryModel::ExpandedRole)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // 1) Expand Alpha: inserts rows 1..2 in one batch, updates Alpha header's ExpandedRole.
+        model.toggleGroup(*alpha);
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 1);
+        QCOMPARE(inserted_spy.at(0).at(1).toInt(), 1);
+        QCOMPARE(inserted_spy.at(0).at(2).toInt(), 2);
+        QVERIFY(saw_expanded_change(0));
+        QCOMPARE(model.rowCount(), 5);
+        QVERIFY(model.data(model.index(0), LibraryModel::ExpandedRole).toBool());
+        QCOMPARE(model.slugAt(1), QStringLiteral("a1"));
+        QCOMPARE(model.slugAt(2), QStringLiteral("a2"));
+
+        // 2) Collapse Alpha: removes rows 1..2 in one batch, updates Alpha header's ExpandedRole.
+        inserted_spy.clear();
+        removed_spy.clear();
+        data_spy.clear();
+        model.toggleGroup(*alpha);
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 1);
+        QCOMPARE(removed_spy.at(0).at(1).toInt(), 1);
+        QCOMPARE(removed_spy.at(0).at(2).toInt(), 2);
+        QVERIFY(saw_expanded_change(0));
+        QCOMPARE(model.rowCount(), 3);
+        QVERIFY(!model.data(model.index(0), LibraryModel::ExpandedRole).toBool());
+
+        // 3) expandAll(): inserts both groups' children without resetting the model.
+        inserted_spy.clear();
+        removed_spy.clear();
+        data_spy.clear();
+        model.expandAll();
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 2);
+        QCOMPARE(model.rowCount(), 7);
+        QVERIFY(saw_expanded_change(0));
+        QVERIFY(saw_expanded_change(model.indexOfGroup(*gamma)));
+
+        // 4) collapseAll(): removes both groups' children without resetting the model.
+        inserted_spy.clear();
+        removed_spy.clear();
+        data_spy.clear();
+        model.collapseAll();
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 2);
+        QCOMPARE(model.rowCount(), 3);
+        QVERIFY(saw_expanded_change(0));
+        QVERIFY(saw_expanded_change(model.indexOfGroup(*gamma)));
+    }
+
+    // CardModel::setCards() reconciles incrementally (insert/remove/move/role-scoped dataChanged)
+    // without emitting modelReset so horizontal shelves keep their page offset.
+    void cardModelSetCardsReconcilesIncrementally() {
+        app::CardModel cards;
+        QSignalSpy reset_spy(&cards, &QAbstractItemModel::modelReset);
+        QSignalSpy inserted_spy(&cards, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed_spy(&cards, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy moved_spy(&cards, &QAbstractItemModel::rowsMoved);
+        QSignalSpy data_spy(&cards, &QAbstractItemModel::dataChanged);
+        QSignalSpy count_spy(&cards, &app::CardModel::countChanged);
+
+        const auto make_card = [](const QString& slug, const QString& caption, double ep = 1.0) {
+            return app::Card{.slug = slug, .title = slug, .caption = caption, .episode = ep};
+        };
+
+        cards.setCards({make_card(QStringLiteral("a"), QStringLiteral("Ep. 1")),
+                        make_card(QStringLiteral("b"), QStringLiteral("Ep. 2")),
+                        make_card(QStringLiteral("c"), QStringLiteral("Ep. 3"))});
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 1);
+        QCOMPARE(count_spy.size(), 1);
+        QCOMPARE(cards.rowCount(), 3);
+
+        // In-place field update emits only the changed role for the changed row.
+        inserted_spy.clear();
+        data_spy.clear();
+        count_spy.clear();
+        cards.setCards({make_card(QStringLiteral("a"), QStringLiteral("Ep. 1")),
+                        make_card(QStringLiteral("b"), QStringLiteral("Ep. 4")),
+                        make_card(QStringLiteral("c"), QStringLiteral("Ep. 3"))});
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 0);
+        QCOMPARE(count_spy.size(), 0);
+        QCOMPARE(data_spy.size(), 1);
+        QCOMPARE(data_spy.at(0).at(0).toModelIndex().row(), 1);
+        QCOMPARE(data_spy.at(0).at(1).toModelIndex().row(), 1);
+        QCOMPARE(data_spy.at(0).at(2).value<QList<int>>(), QList<int>{app::CardModel::CaptionRole});
+
+        // Removing one card emits rowsRemoved without resetting the shelf.
+        data_spy.clear();
+        cards.setCards({make_card(QStringLiteral("a"), QStringLiteral("Ep. 1")),
+                        make_card(QStringLiteral("c"), QStringLiteral("Ep. 3"))});
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 1);
+        QCOMPARE(removed_spy.at(0).at(1).toInt(), 1);
+        QCOMPARE(removed_spy.at(0).at(2).toInt(), 1);
+        QCOMPARE(count_spy.size(), 1);
+        QCOMPARE(data_spy.size(), 0);
+
+        // Reordering emits rowsMoved without reset or countChanged.
+        count_spy.clear();
+        cards.setCards({make_card(QStringLiteral("c"), QStringLiteral("Ep. 3")),
+                        make_card(QStringLiteral("a"), QStringLiteral("Ep. 1"))});
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(moved_spy.size(), 1);
+        QCOMPARE(count_spy.size(), 0);
+        QCOMPARE(cards.data(cards.index(0), app::CardModel::SlugRole).toString(),
+                 QStringLiteral("c"));
+
+        // Duplicate slugs distinguished by episode number also reconcile incrementally.
+        cards.setCards({make_card(QStringLiteral("dup"), QStringLiteral("hace 1 h"), 1.0),
+                        make_card(QStringLiteral("dup"), QStringLiteral("hace 2 h"), 2.0)});
+        inserted_spy.clear();
+        removed_spy.clear();
+        data_spy.clear();
+        cards.setCards({make_card(QStringLiteral("dup"), QStringLiteral("hace 1 h"), 1.0),
+                        make_card(QStringLiteral("dup"), QStringLiteral("hace 3 h"), 2.0),
+                        make_card(QStringLiteral("dup"), QStringLiteral("ahora"), 3.0)});
+        QCOMPARE(reset_spy.size(), 0);
+        QCOMPARE(removed_spy.size(), 0);
+        QCOMPARE(inserted_spy.size(), 1);
+        QCOMPARE(data_spy.size(), 1);
+        QCOMPARE(data_spy.at(0).at(0).toModelIndex().row(), 1);
+        QCOMPARE(cards.rowCount(), 3);
+    }
 };
 
 QTEST_GUILESS_MAIN(LibraryModelTest)

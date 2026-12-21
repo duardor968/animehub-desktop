@@ -197,8 +197,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
             return !paths_.isolated && platform::restoreFromTrash(source, destination);
         });
 
-    aria2_ = std::make_unique<downloads::Aria2>(network_, aria2Executable(paths_.engines),
-                                                api_options.userAgent);
+    aria2_ =
+        std::make_unique<downloads::Aria2>(aria2Executable(paths_.engines), api_options.userAgent);
     const auto applyLimit = [this] {
         aria2_->setSpeedLimit(
             settings_->nativeLimitEnabled() ? settings_->nativeLimitKBps() * 1000LL : 0);
@@ -215,7 +215,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
     // One saved account per data folder, so test profiles never touch the real one.
     const auto credential = QStringLiteral("AnimeHub/MyJDownloader/") + instanceName(paths_.data);
     jdownloader_view_ = std::make_unique<JDownloaderView>(
-        *settings_, *myjd_, network_, credential,
+        *settings_, *myjd_, credential,
         JDownloaderView::System{
             .findExecutable =
                 [this] {
@@ -248,6 +248,14 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                                QFileInfo(executable).absolutePath());
             }},
         [this] { return settings_->downloads(); });
+    last_max_concurrent_ = settings_->maxConcurrent();
+    connect(settings_.get(), &AppSettings::changed, this, [this] {
+        const int next_concurrent = settings_->maxConcurrent();
+        if (next_concurrent != last_max_concurrent_) {
+            last_max_concurrent_ = next_concurrent;
+            downloads_->reconcileConcurrency();
+        }
+    });
     remote_service_ = std::make_unique<remote::RemoteService>(
         network_, api_options.baseUrl, paths_.data,
         [this](const QString& slug, std::function<void(remote::Readiness)> done) {
@@ -406,6 +414,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
             });
     connect(downloads_.get(), &downloads::DownloadManager::taskCompleted, this, [this](qint64 id) {
         const auto task = downloads_->task(id);
+        if (!task) {
+            return;
+        }
         library_->announce(task->slug);
         notify(QStringLiteral("Descarga completada"),
                task->animeTitle + QStringLiteral(" · ") + display::episode(task->number),
@@ -413,6 +424,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
     });
     connect(downloads_.get(), &downloads::DownloadManager::taskFailed, this, [this](qint64 id) {
         const auto task = downloads_->task(id);
+        if (!task) {
+            return;
+        }
         notify(QStringLiteral("Descarga detenida"),
                task->animeTitle + QStringLiteral(" · ") + display::episode(task->number) +
                    QStringLiteral(". ") + display::issue(*task),

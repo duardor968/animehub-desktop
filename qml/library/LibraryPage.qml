@@ -155,6 +155,10 @@ Item {
                 page.app.library.archivedOnly = false
                 page.select("")
             }
+            onArchiveRequested: {
+                page.app.library.archivedOnly = true
+                page.select("")
+            }
             onGridRequested: {
                 const open = !page.showGrid
                 page.select("")
@@ -294,8 +298,15 @@ Item {
             Button {
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Keys.onReturnPressed: createGroup.reject()
-                Keys.onEnterPressed: createGroup.reject()
+                Accessible.onPressAction: createGroup.reject()
+                Keys.onReturnPressed: event => {
+                    event.accepted = true
+                    createGroup.reject()
+                }
+                Keys.onEnterPressed: event => {
+                    event.accepted = true
+                    createGroup.reject()
+                }
             }
         }
     }

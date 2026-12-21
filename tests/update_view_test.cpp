@@ -478,6 +478,15 @@ private slots:
             QStringLiteral("Sin conexión"));
         QCOMPARE(UpdateView::formatErrorSummary(QStringLiteral("Connection refused")),
                  QStringLiteral("Sin conexión"));
+        QCOMPARE(UpdateView::formatErrorSummary(QStringLiteral("Proxy authentication required")),
+                 QStringLiteral("Error de proxy o autenticación de red"));
+        QCOMPARE(UpdateView::formatErrorSummary(QStringLiteral("Proxy connection refused")),
+                 QStringLiteral("Error de proxy o autenticación de red"));
+        QCOMPARE(UpdateView::formatErrorSummary(QStringLiteral("HTTP 407 from proxy.corp.local")),
+                 QStringLiteral("Error de proxy o autenticación de red"));
+        QCOMPARE(UpdateView::formatErrorSummary(
+                     QStringLiteral("Stream consumer aborted update download")),
+                 QStringLiteral("El paquete de actualización llegó dañado o incompleto"));
 
         const auto unknown =
             UpdateView::formatErrorSummary(QStringLiteral("Unexpected internal frobnitz error"));

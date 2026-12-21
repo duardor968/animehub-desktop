@@ -41,8 +41,7 @@ public:
     };
 
     JDownloaderView(AppSettings& settings, downloads::myjd::Client& remote,
-                    QNetworkAccessManager& network, QString credential_target, System system,
-                    QObject* parent = nullptr);
+                    QString credential_target, System system, QObject* parent = nullptr);
 
     [[nodiscard]] QString account() const {
         return account_;
@@ -97,7 +96,7 @@ private:
 
     AppSettings& settings_;
     downloads::myjd::Client& remote_;
-    QNetworkAccessManager& network_;
+    QNetworkAccessManager local_network_;
     QString credential_target_;
     System system_;
     QString account_;

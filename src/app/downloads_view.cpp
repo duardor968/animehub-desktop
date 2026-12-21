@@ -44,11 +44,17 @@ bool retryableNow(const Task& task) {
     return task.state == TaskState::Waiting && !task.unconfirmed();
 }
 
-// Where a JDownloader download ends up, said with the engine: native ones go where they
-// always do, so their row says nothing of it.
+// Still in line: what the queue section shows. Completed and cancelled ones are history.
+bool inLine(TaskState state) {
+    return state != TaskState::Completed && state != TaskState::Cancelled;
+}
+
+// Where an active or failed JDownloader hand-off ends up, said with the engine: native tasks
+// and completed episodes already moved into the library folder say nothing of it.
 QString jdFolder(const Task& task) {
-    return native(task) ? QString()
-                        : QDir::toNativeSeparators(QFileInfo(task.targetPath).absolutePath());
+    return native(task) || !inLine(task.state)
+               ? QString()
+               : QDir::toNativeSeparators(QFileInfo(task.targetPath).absolutePath());
 }
 
 QString engineLine(const QStringList& folders) {
@@ -100,10 +106,6 @@ QString taskDetail(const Task& task) {
                                             QStringLiteral(" de ") + display::bytes(task.bytesTotal)
                                       : QString());
     return display::download(task);
-}
-// Still in line: what the queue section shows. Completed and cancelled ones are history.
-bool inLine(TaskState state) {
-    return state != TaskState::Completed && state != TaskState::Cancelled;
 }
 
 // Bytes on disk: a MEGA file being checked was already downloaded whole.
@@ -579,12 +581,12 @@ const DownloadsView::SeriesInfo& DownloadsView::info(const QString& slug) {
 }
 
 // The episode "Continuar" would play if it is downloaded, else the first downloaded one not
-// watched yet.
+// watched yet, else the first completed episode still on disk (for "Volver a ver").
 std::optional<double> DownloadsView::nextToWatch(const QString& slug, const QList<Task>& tasks) {
     const auto& series = info(slug);
-    const auto on_disk = [&series](double number) {
+    const auto on_disk = [this, &series](double number) {
         const auto it = series.episodes.constFind(number);
-        return it != series.episodes.cend() && !it->filePath.isEmpty();
+        return it != series.episodes.cend() && !it->filePath.isEmpty() && fileExists(it->filePath);
     };
     if (series.resumeNumber && on_disk(*series.resumeNumber)) {
         return series.resumeNumber;
@@ -599,6 +601,11 @@ std::optional<double> DownloadsView::nextToWatch(const QString& slug, const QLis
     for (const auto number : numbers) {
         if (on_disk(number) &&
             series.episodes.value(number).state != library::WatchState::Watched) {
+            return number;
+        }
+    }
+    for (const auto number : numbers) {
+        if (on_disk(number)) {
             return number;
         }
     }
@@ -837,9 +844,13 @@ void DownloadsView::rebuild() {
         // Without its files there is nothing to watch.
         if (const auto next = row.filesGone ? std::nullopt : nextToWatch(group.slug, group.tasks)) {
             const auto episode = series.episodes.value(*next);
-            row.watchText = episode.state == library::WatchState::Watching && episode.positionMs > 0
-                                ? QStringLiteral("Continuar ep. ") + display::episodeNumber(*next)
-                                : QStringLiteral("Ver ep. ") + display::episodeNumber(*next);
+            if (episode.state == library::WatchState::Watched) {
+                row.watchText = QStringLiteral("Volver a ver");
+            } else if (episode.state == library::WatchState::Watching && episode.positionMs > 0) {
+                row.watchText = QStringLiteral("Continuar ep. ") + display::episodeNumber(*next);
+            } else {
+                row.watchText = QStringLiteral("Ver ep. ") + display::episodeNumber(*next);
+            }
         }
         row.hasFolder = files > 0 && hasExistingFolder(group.tasks);
         if (group.inLine) {

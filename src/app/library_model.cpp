@@ -792,7 +792,12 @@ void LibraryModel::updateFeatured() {
 }
 
 void LibraryModel::rebuildRows(bool force_groups_emit) {
-    QList<Row> rows;
+    struct DraftRow {
+        int entry = -1;
+        qint64 group = 0;
+        int depth = 0;
+    };
+    QList<DraftRow> draft;
     QSet<QString> in_group;
     int shown_count = 0;
     if (grouped_) {
@@ -810,28 +815,28 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             if (visible_members == 0)
                 continue;
             shown_count += visible_members;
-            rows.append({-1, group.id, 0});
+            draft.append({-1, group.id, 0});
         }
     }
     for (int i = 0; i < entries_.size(); ++i) {
         if (shown(entries_[i], false) && !in_group.contains(entries_[i].slug)) {
-            rows.append({i, 0, 0});
+            draft.append({i, 0, 0});
             ++shown_count;
         }
     }
     shown_count_ = shown_count;
-    const auto title = [this](const Row& row) {
+    const auto title_key = [this](const DraftRow& row) {
         if (row.entry >= 0)
             return sortKey(entries_[row.entry].title);
         const auto* group = franchiseFor(row.group);
         return group ? sortKey(group->title) : QString();
     };
-    std::ranges::stable_sort(rows, [&](const Row& a, const Row& b) {
-        return QString::localeAwareCompare(title(a), title(b)) < 0;
+    std::ranges::stable_sort(draft, [&](const DraftRow& a, const DraftRow& b) {
+        return QString::localeAwareCompare(title_key(a), title_key(b)) < 0;
     });
     if (grouped_) {
-        for (int row = 0; row < rows.size(); ++row) {
-            const auto id = rows[row].group;
+        for (int row = 0; row < draft.size(); ++row) {
+            const auto id = draft[row].group;
             if (!id || !unfolded(id))
                 continue;
             const auto* group = franchiseFor(id);
@@ -852,32 +857,59 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                            : ay < by;
             });
             for (int member : members)
-                rows.insert(++row, {member, id, 1});
+                draft.insert(++row, {member, id, 1});
         }
     }
+
+    QList<Row> rows;
+    rows.reserve(draft.size());
     overview_.clear();
     // Under "Sin empezar" or "Vistos", where the user is says nothing: what the work is does.
     const bool state_said =
         search_.isEmpty() && (filter_ == Filter::NotStarted || filter_ == Filter::Watched);
-    for (const auto& row : rows) {
-        if (row.depth)
-            continue;
-        if (row.entry >= 0) {
-            auto card = workMap(entries_[row.entry]);
-            card.insert(QStringLiteral("groupId"), 0);
-            if (state_said)
-                card.insert(QStringLiteral("caption"), card.value(QStringLiteral("facts")));
-            overview_.append(card);
+    for (const auto& item : draft) {
+        if (item.entry >= 0) {
+            const auto& entry = entries_[item.entry];
+            QString row_title = entry.title;
+            if (item.depth > 0) {
+                if (const auto* group = franchiseFor(item.group))
+                    row_title = distinctTitle(entry.title, group->title);
+            }
+            rows.append({.slug = entry.slug,
+                         .title = std::move(row_title),
+                         .posterUrl = entry.posterUrl,
+                         .caption = captionOf(entry),
+                         .progress = progressOf(entry),
+                         .fresh = entry.newEpisodes > 0,
+                         .favorite = entry.favorite,
+                         .group = item.group,
+                         .isGroup = false,
+                         .depth = item.depth,
+                         .expanded = item.group != 0 && unfolded(item.group),
+                         .ready = entry.unwatchedOnDisk > 0});
+            if (item.depth == 0) {
+                auto card = workMap(entry);
+                card.insert(QStringLiteral("groupId"), 0);
+                if (state_said)
+                    card.insert(QStringLiteral("caption"), card.value(QStringLiteral("facts")));
+                overview_.append(card);
+            }
             continue;
         }
-        const auto* group = franchiseFor(row.group);
+        const auto* group = franchiseFor(item.group);
         if (!group)
             continue;
         QList<int> matched;
         const bool group_named = named(group->title);
+        bool group_ready = false;
         for (const auto& slug : group->members) {
             const auto idx = entry_index_.constFind(slug);
-            if (idx != entry_index_.cend() && shown(entries_[*idx], group_named)) {
+            if (idx == entry_index_.cend())
+                continue;
+            if (entries_[*idx].unwatchedOnDisk > 0) {
+                group_ready = true;
+            }
+            if (shown(entries_[*idx], group_named)) {
                 matched.append(*idx);
             }
         }
@@ -890,21 +922,34 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             }
         }
         const auto count = matched.size(); // the works that pass, as the filter counts them
-        overview_.append(QVariantMap{
-            {QStringLiteral("groupId"), group->id},
-            {QStringLiteral("slug"), QString()},
-            {QStringLiteral("title"), group->title},
-            {QStringLiteral("posterUrl"), poster},
-            {QStringLiteral("caption"),
-             count == 1 ? QStringLiteral("1 entrega") : QStringLiteral("%1 entregas").arg(count)},
-            {QStringLiteral("progress"), -1.0}});
+        const QString caption =
+            count == 1 ? QStringLiteral("1 entrega") : QStringLiteral("%1 entregas").arg(count);
+        rows.append({.slug = {},
+                     .title = group->title,
+                     .posterUrl = poster,
+                     .caption = caption,
+                     .progress = -1.0,
+                     .fresh = false,
+                     .favorite = false,
+                     .group = group->id,
+                     .isGroup = true,
+                     .depth = 0,
+                     .expanded = unfolded(group->id),
+                     .ready = group_ready});
+        overview_.append(QVariantMap{{QStringLiteral("groupId"), group->id},
+                                     {QStringLiteral("slug"), QString()},
+                                     {QStringLiteral("title"), group->title},
+                                     {QStringLiteral("posterUrl"), poster},
+                                     {QStringLiteral("caption"), caption},
+                                     {QStringLiteral("progress"), -1.0}});
     }
+
     bool has_groups = false;
     bool all_expanded = true;
     for (const auto& row : rows) {
-        if (row.entry < 0 && row.group != 0) {
+        if (row.isGroup) {
             has_groups = true;
-            if (!unfolded(row.group)) {
+            if (!row.expanded) {
                 all_expanded = false;
             }
         }
@@ -916,10 +961,138 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     has_groups_ = has_groups;
     all_expanded_ = all_expanded;
 
-    // The same rows keep the list's scroll and focus; only what they show may have changed.
-    if (rows == rows_) {
-        if (!rows_.isEmpty()) {
-            emit dataChanged(index(0), index(static_cast<int>(rows_.size()) - 1));
+    const auto row_key = [](const Row& row) {
+        return row.isGroup ? QStringLiteral("g:") + QString::number(row.group)
+                           : QStringLiteral("a:") + row.slug;
+    };
+    const auto diff_roles = [](const Row& a, const Row& b) {
+        QList<int> roles;
+        if (a.slug != b.slug) {
+            roles.append(SlugRole);
+        }
+        if (a.title != b.title) {
+            roles.append(TitleRole);
+            roles.append(Qt::DisplayRole);
+        }
+        if (a.posterUrl != b.posterUrl) {
+            roles.append(PosterRole);
+        }
+        if (a.caption != b.caption) {
+            roles.append(CaptionRole);
+        }
+        if (a.progress != b.progress) {
+            roles.append(ProgressRole);
+        }
+        if (a.fresh != b.fresh) {
+            roles.append(FreshRole);
+        }
+        if (a.favorite != b.favorite) {
+            roles.append(FavoriteRole);
+        }
+        if (a.group != b.group) {
+            roles.append(GroupIdRole);
+        }
+        if (a.isGroup != b.isGroup) {
+            roles.append(IsGroupRole);
+        }
+        if (a.depth != b.depth) {
+            roles.append(DepthRole);
+        }
+        if (a.expanded != b.expanded) {
+            roles.append(ExpandedRole);
+        }
+        if (a.ready != b.ready) {
+            roles.append(ReadyRole);
+        }
+        return roles;
+    };
+    const auto unique_keys = [&row_key](const QList<Row>& list) {
+        QSet<QString> seen;
+        seen.reserve(list.size());
+        for (const auto& row : list) {
+            const auto key = row_key(row);
+            if (seen.contains(key)) {
+                return false;
+            }
+            seen.insert(key);
+        }
+        return true;
+    };
+
+    // Reconcile incrementally by stable row identity so expanding/collapsing franchises and
+    // refreshes keep ListView delegates, currentIndex, and scroll position intact.
+    if (unique_keys(rows_) && unique_keys(rows)) {
+        QSet<QString> wanted;
+        wanted.reserve(rows.size());
+        for (const auto& row : rows) {
+            wanted.insert(row_key(row));
+        }
+        for (qsizetype i = rows_.size() - 1; i >= 0;) {
+            if (wanted.contains(row_key(rows_[i]))) {
+                --i;
+                continue;
+            }
+            qsizetype first = i;
+            while (first > 0 && !wanted.contains(row_key(rows_[first - 1]))) {
+                --first;
+            }
+            beginRemoveRows({}, static_cast<int>(first), static_cast<int>(i));
+            rows_.remove(first, i - first + 1);
+            endRemoveRows();
+            i = first - 1;
+        }
+
+        QSet<QString> in_current;
+        in_current.reserve(rows_.size());
+        for (const auto& row : rows_) {
+            in_current.insert(row_key(row));
+        }
+
+        for (qsizetype i = 0; i < rows.size();) {
+            const auto key = row_key(rows[i]);
+            if (i < rows_.size() && row_key(rows_[i]) == key) {
+                if (const auto roles = diff_roles(rows_[i], rows[i]); !roles.isEmpty()) {
+                    rows_[i] = rows[i];
+                    const auto idx = index(static_cast<int>(i));
+                    emit dataChanged(idx, idx, roles);
+                }
+                ++i;
+                continue;
+            }
+            if (!in_current.contains(key)) {
+                qsizetype last = i;
+                while (last + 1 < rows.size() && !in_current.contains(row_key(rows[last + 1]))) {
+                    ++last;
+                }
+                beginInsertRows({}, static_cast<int>(i), static_cast<int>(last));
+                rows_.reserve(rows_.size() + (last - i + 1));
+                for (qsizetype k = i; k <= last; ++k) {
+                    rows_.insert(k, rows[k]);
+                    in_current.insert(row_key(rows[k]));
+                }
+                endInsertRows();
+                i = last + 1;
+                continue;
+            }
+            qsizetype found = -1;
+            for (qsizetype j = i + 1; j < rows_.size(); ++j) {
+                if (row_key(rows_[j]) == key) {
+                    found = j;
+                    break;
+                }
+            }
+            if (found > i) {
+                beginMoveRows({}, static_cast<int>(found), static_cast<int>(found), {},
+                              static_cast<int>(i));
+                rows_.move(found, i);
+                endMoveRows();
+                if (const auto roles = diff_roles(rows_[i], rows[i]); !roles.isEmpty()) {
+                    rows_[i] = rows[i];
+                    const auto idx = index(static_cast<int>(i));
+                    emit dataChanged(idx, idx, roles);
+                }
+            }
+            ++i;
         }
     } else {
         beginResetModel();
@@ -934,7 +1107,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
 
 int LibraryModel::indexOf(const QString& slug) const {
     for (int row = 0; row < rows_.size(); ++row) {
-        if (rows_[row].entry >= 0 && entries_[rows_[row].entry].slug == slug) {
+        if (!rows_[row].isGroup && rows_[row].slug == slug) {
             return row;
         }
     }
@@ -942,8 +1115,7 @@ int LibraryModel::indexOf(const QString& slug) const {
 }
 
 QString LibraryModel::slugAt(int row) const {
-    return row >= 0 && row < rows_.size() && rows_[row].entry >= 0 ? entries_[rows_[row].entry].slug
-                                                                   : QString();
+    return row >= 0 && row < rows_.size() && !rows_[row].isGroup ? rows_[row].slug : QString();
 }
 
 bool LibraryModel::contains(const QString& slug) const {
@@ -981,91 +1153,32 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return {};
     }
     const auto& row = rows_[index.row()];
-    if (role == GroupIdRole)
-        return row.group;
-    if (role == IsGroupRole)
-        return row.entry < 0;
-    if (role == DepthRole)
-        return row.depth;
-    if (role == ExpandedRole)
-        return unfolded(row.group);
-    if (row.entry < 0 && role == ReadyRole) {
-        const auto* group = franchiseFor(row.group);
-        if (!group)
-            return false;
-        for (const auto& slug : group->members) {
-            if (const auto* member = entryFor(slug); member && member->unwatchedOnDisk > 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-    if (row.entry < 0) {
-        const auto* group = franchiseFor(row.group);
-        if (!group)
-            return {};
-        switch (role) {
-        case TitleRole:
-        case Qt::DisplayRole:
-            return group->title;
-        case PosterRole: {
-            const bool group_named = named(group->title);
-            int best_idx = -1;
-            for (const auto& slug : group->members) {
-                const auto idx = entry_index_.constFind(slug);
-                if (idx != entry_index_.cend() && shown(entries_[*idx], group_named) &&
-                    (best_idx < 0 || *idx < best_idx)) {
-                    best_idx = *idx;
-                }
-            }
-            return best_idx >= 0 ? entries_[best_idx].posterUrl : QUrl();
-        }
-        case CaptionRole: {
-            const bool group_named = named(group->title);
-            int count = 0; // the works that pass, as the filter counts them
-            for (const auto& slug : group->members) {
-                const auto idx = entry_index_.constFind(slug);
-                if (idx != entry_index_.cend() && shown(entries_[*idx], group_named)) {
-                    ++count;
-                }
-            }
-            return count == 1 ? QStringLiteral("1 entrega")
-                              : QStringLiteral("%1 entregas").arg(count);
-        }
-        case ProgressRole:
-            return -1.0;
-        case FreshRole:
-        case FavoriteRole:
-            return false;
-        case SlugRole:
-            return QString();
-        default:
-            return {};
-        }
-    }
-    const auto& entry = entries_[row.entry];
     switch (role) {
     case SlugRole:
-        return entry.slug;
+        return row.slug;
     case TitleRole:
     case Qt::DisplayRole:
-        if (row.depth > 0) {
-            if (const auto* group = franchiseFor(row.group))
-                return distinctTitle(entry.title, group->title);
-        }
-        return entry.title;
+        return row.title;
     case PosterRole:
-        return entry.posterUrl;
+        return row.posterUrl;
     case CaptionRole:
-        return captionOf(entry);
+        return row.caption;
     case ProgressRole:
-        return progressOf(entry);
+        return row.progress;
     case FreshRole:
-        return entry.newEpisodes > 0;
+        return row.fresh;
     case FavoriteRole:
-        return entry.favorite;
+        return row.favorite;
+    case GroupIdRole:
+        return row.group;
+    case IsGroupRole:
+        return row.isGroup;
+    case DepthRole:
+        return row.depth;
+    case ExpandedRole:
+        return row.expanded;
     case ReadyRole:
-        return entry.unwatchedOnDisk > 0;
+        return row.ready;
     default:
         return {};
     }
@@ -1082,13 +1195,13 @@ void LibraryModel::setArchivedOnly(bool archived) {
 
 int LibraryModel::indexOfGroup(qint64 id) const {
     for (int row = 0; row < rows_.size(); ++row)
-        if (rows_[row].entry < 0 && rows_[row].group == id)
+        if (rows_[row].isGroup && rows_[row].group == id)
             return row;
     return -1;
 }
 
 qint64 LibraryModel::groupAt(int row) const {
-    return row >= 0 && row < rows_.size() && rows_[row].entry < 0 ? rows_[row].group : 0;
+    return row >= 0 && row < rows_.size() && rows_[row].isGroup ? rows_[row].group : 0;
 }
 
 void LibraryModel::toggleGroup(qint64 id) {
@@ -1422,10 +1535,13 @@ bool LibraryModel::createFranchise(const QString& title, const QString& slug) {
 }
 
 QHash<int, QByteArray> LibraryModel::roleNames() const {
-    return {{SlugRole, "slug"},         {TitleRole, "title"},       {PosterRole, "posterUrl"},
-            {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
-            {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
-            {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"}};
+    static const QHash<int, QByteArray> kRoles{
+        {SlugRole, "slug"},         {TitleRole, "title"},       {PosterRole, "posterUrl"},
+        {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
+        {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
+        {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"},
+    };
+    return kRoles;
 }
 
 } // namespace animehub::app

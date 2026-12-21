@@ -987,6 +987,54 @@ private slots:
         QCOMPARE(opened.size(), 1);
         QCOMPARE(revealed, QStringList{completed->targetPath});
     }
+
+    // Completed series whose on-disk episodes are all watched keep a "Volver a ver" primary
+    // action (playing the first on-disk episode), and completed JDownloader rows omit the
+    // noisy "JDownloader · <folder>" hand-off line once moved into the library folder.
+    void completedWatchedSeriesOffersRewatchAndHidesJdEngineLine() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto ep1 = f.addOnDisk(1, 100'000'000);
+        const auto ep2 = f.addOnDisk(2, 120'000'000);
+        QVERIFY(ep1 && ep2);
+        auto jd1 = *ep1;
+        jd1.engine = downloads::DownloadEngine::JDownloaderLocal;
+        jd1.enginePhase = QStringLiteral("completed");
+        auto jd2 = *ep2;
+        jd2.engine = downloads::DownloadEngine::JDownloaderLocal;
+        jd2.enginePhase = QStringLiteral("completed");
+        QVERIFY(f.queue->save(jd1) && f.queue->save(jd2));
+        QVERIFY(f.repo->setWatchState(QStringLiteral("a"), 1, library::WatchState::Watched, 0, 0));
+        QVERIFY(f.repo->setWatchState(QStringLiteral("a"), 2, library::WatchState::Watched, 0, 0));
+        f.manager->start(false);
+
+        QStringList played;
+        playback::Player player(
+            *f.repo, [] { return playback::PlayerSettings{.kind = playback::PlayerKind::System}; },
+            [&](const QString& path) {
+                played.append(path);
+                return true;
+            });
+        app::DownloadsView view(*f.manager, *f.library, player, *f.settings);
+
+        QCOMPARE(view.completed()->rows().size(), 1);
+        const auto& series = view.completed()->rows().first();
+        QCOMPARE(series.engineLine, QString());
+        QCOMPARE(series.watchText, QStringLiteral("Volver a ver"));
+
+        view.watchNext(QStringLiteral("a"));
+        QCOMPARE(played, QStringList{jd1.targetPath});
+
+        // If episode 1 was removed from disk, "Volver a ver" falls back to episode 2 on disk.
+        QVERIFY(QFile::remove(jd1.targetPath));
+        played.clear();
+        f.reloadManager(false);
+        app::DownloadsView after(*f.manager, *f.library, player, *f.settings);
+        QCOMPARE(after.completed()->rows().size(), 1);
+        QCOMPARE(after.completed()->rows().first().watchText, QStringLiteral("Volver a ver"));
+        after.watchNext(QStringLiteral("a"));
+        QCOMPARE(played, QStringList{jd2.targetPath});
+    }
 };
 QTEST_GUILESS_MAIN(DownloadsViewTest)
 #include "downloads_view_test.moc"

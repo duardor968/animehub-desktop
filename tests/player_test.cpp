@@ -2,6 +2,8 @@
 
 #include <QDir>
 #include <QFile>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -84,6 +86,53 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watched, 20'000);
         QVERIFY(progress.size() >= 1);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000); // mpv quit at the end
+    }
+
+    void marksTheEpisodeWatchedWhenMpvEmitsEofBeforeTimePos() {
+        QLocalServer ipc_server;
+        QString pipe_arg;
+        QObject::connect(&ipc_server, &QLocalServer::newConnection, &ipc_server, [&] {
+            if (auto* peer = ipc_server.nextPendingConnection()) {
+                // Emit EOF immediately without ever reporting a numeric time-pos.
+                peer->write("{\"event\":\"end-file\",\"reason\":\"eof\"}\n");
+                peer->flush();
+                peer->disconnectFromServer();
+            }
+        });
+        const auto config = headlessConfig();
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral("fake-mpv"),
+                              .configDirectory = config,
+                              .startMpv = [&](const QString&, const QStringList& args) {
+                                  for (const auto& arg : args) {
+                                      if (arg.startsWith(QStringLiteral("--input-ipc-server="))) {
+                                          pipe_arg =
+                                              arg.mid(QStringLiteral("--input-ipc-server=").size());
+                                          break;
+                                      }
+                                  }
+                                  QString listen_name = pipe_arg;
+#ifdef Q_OS_WIN
+                                  constexpr QLatin1StringView prefix("\\\\.\\pipe\\");
+                                  if (listen_name.startsWith(prefix)) {
+                                      listen_name = listen_name.mid(prefix.size());
+                                  }
+#endif
+                                  return !listen_name.isEmpty() && ipc_server.listen(listen_name);
+                              }};
+                      },
+                      {});
+        QSignalSpy progress(&player, &Player::progressChanged);
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 2,
+                             .filePath = clip_,
+                             .title = QStringLiteral("Clip · Episodio 2")}));
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(2), library::WatchState::Watched, 5000);
+        QVERIFY(progress.size() >= 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000);
     }
 
     void savesTheMinuteWhenPlaybackStopsEarly() {

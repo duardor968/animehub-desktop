@@ -812,7 +812,7 @@ void AhpackDownloader::fetchNextRange() {
                 return;
             }
             if (!res.ok) {
-                finishError(res.errorMessage);
+                finishError(!stream_error_.isEmpty() ? stream_error_ : res.errorMessage);
                 return;
             }
             if (full_stream_mode_) {
@@ -839,9 +839,9 @@ void AhpackDownloader::fetchNextRange() {
                 updateSpeedAndEmit(completed_range_bytes_ + received);
             }
         },
-        [this, range, current_range_buf](int http_status, const QByteArray& chunk) -> bool {
+        [this, range, current_range_buf](int http_status, const QByteArray& chunk) -> StreamAction {
             if (!active_) {
-                return false;
+                return StreamAction::Abort;
             }
             if (http_status == 200) {
                 // Server/proxy stripped Range header: seamlessly switch to single-pass full stream!
@@ -857,10 +857,10 @@ void AhpackDownloader::fetchNextRange() {
             }
             if (current_range_buf->size() + chunk.size() > range.length()) {
                 stream_error_ = QStringLiteral("HTTP 206 body exceeded requested range length");
-                return false;
+                return StreamAction::Abort;
             }
             current_range_buf->append(chunk);
-            return true;
+            return StreamAction::Continue;
         });
 }
 
@@ -887,7 +887,7 @@ void AhpackDownloader::handleRangeComplete(const ByteRange& range, const QByteAr
     fetchNextRange();
 }
 
-bool AhpackDownloader::handleFullStreamChunk(const QByteArray& chunk) {
+StreamAction AhpackDownloader::handleFullStreamChunk(const QByteArray& chunk) {
     const qint64 chunk_start = stream_pos_;
     const qint64 chunk_end = stream_pos_ + chunk.size();
     stream_pos_ = chunk_end;
@@ -903,7 +903,7 @@ bool AhpackDownloader::handleFullStreamChunk(const QByteArray& chunk) {
         if (chunk_start >= entry_end) {
             // Should not happen since entries are sorted, safeguard.
             stream_error_ = QStringLiteral("Internal stream offset alignment error");
-            return false;
+            return StreamAction::Abort;
         }
         const qint64 overlap_start = std::max(chunk_start, entry_start);
         const qint64 overlap_end = std::min(chunk_end, entry_end);
@@ -915,7 +915,7 @@ bool AhpackDownloader::handleFullStreamChunk(const QByteArray& chunk) {
             extractEntryFromBuffer(entry, stream_entry_buf_);
             stream_entry_buf_.clear();
             if (!active_) {
-                return false;
+                return StreamAction::Abort;
             }
             ++stream_entry_index_;
         } else {
@@ -924,9 +924,9 @@ bool AhpackDownloader::handleFullStreamChunk(const QByteArray& chunk) {
     }
     if (stream_entry_index_ >= entries_.size()) {
         // All needed entries extracted from the 200 OK stream — stop reading early!
-        return false;
+        return StreamAction::StopEarly;
     }
-    return true;
+    return StreamAction::Continue;
 }
 
 void AhpackDownloader::extractEntryFromBuffer(const UpdateFileEntry& entry,

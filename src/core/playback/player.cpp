@@ -148,7 +148,7 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
 
 std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
                                                  const PlayerSettings& settings) {
-    if (!QFileInfo(settings.mpvExecutable).isExecutable()) {
+    if (!settings.startMpv && !QFileInfo(settings.mpvExecutable).isExecutable()) {
 #ifdef Q_OS_WIN
         return std::unexpected(QStringLiteral("No se encuentra el reproductor incluido (mpv)."));
 #else
@@ -192,16 +192,22 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
     }
     // "--" ends the options: a file name can never be read as one.
     arguments << QStringLiteral("--") << QDir::toNativeSeparators(request.filePath);
-    // Detached and without AnimeHub's standard handles: the video outlives AnimeHub and holds
-    // nothing of it open.
-    QProcess mpv;
-    mpv.setProgram(settings.mpvExecutable);
-    mpv.setArguments(arguments);
-    mpv.setWorkingDirectory(QFileInfo(settings.mpvExecutable).absolutePath());
-    mpv.setStandardInputFile(QProcess::nullDevice());
-    mpv.setStandardOutputFile(QProcess::nullDevice());
-    mpv.setStandardErrorFile(QProcess::nullDevice());
-    if (!mpv.startDetached()) {
+    bool started = false;
+    if (settings.startMpv) {
+        started = settings.startMpv(settings.mpvExecutable, arguments);
+    } else {
+        // Detached and without AnimeHub's standard handles: the video outlives AnimeHub and holds
+        // nothing of it open.
+        QProcess mpv;
+        mpv.setProgram(settings.mpvExecutable);
+        mpv.setArguments(arguments);
+        mpv.setWorkingDirectory(QFileInfo(settings.mpvExecutable).absolutePath());
+        mpv.setStandardInputFile(QProcess::nullDevice());
+        mpv.setStandardOutputFile(QProcess::nullDevice());
+        mpv.setStandardErrorFile(QProcess::nullDevice());
+        started = mpv.startDetached();
+    }
+    if (!started) {
 #ifdef Q_OS_WIN
         return std::unexpected(QStringLiteral("No se pudo abrir el reproductor incluido (mpv)."));
 #else
@@ -358,7 +364,7 @@ void Player::handleMessage(const QByteArray& line) {
 
 void Player::save(bool final_save) {
     auto& s = *session_;
-    if (s.positionMs < 0 || s.watched) {
+    if (s.watched || (!s.reachedEnd && s.positionMs < 0)) {
         return;
     }
     const auto now = QDateTime::currentDateTimeUtc();

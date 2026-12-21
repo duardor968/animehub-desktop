@@ -20,6 +20,7 @@ Rectangle {
     property string emptyText
 
     signal homeRequested()
+    signal archiveRequested()
     signal gridRequested()
     // `quiet`: reached with the arrows, the keyboard stays in the list.
     signal activated(string slug, bool quiet)
@@ -47,19 +48,57 @@ Rectangle {
             activated(model.slugAt(index), quiet)
     }
 
+    property bool syncing: false
+    property bool mutatingModel: false
+    property real savedContentY: 0
+
     // The row of what the pane beside shows, set here rather than bound: the arrow keys move it
     // too, and a binding would be lost at the first.
-    function syncCurrent() {
-        list.currentIndex = selectedGroup ? model.indexOfGroup(selectedGroup) : model.indexOf(selectedSlug)
+    function syncCurrent(reveal) {
+        const nextIndex = selectedGroup ? model.indexOfGroup(selectedGroup) : model.indexOf(selectedSlug)
+        syncing = true
+        list.currentIndex = nextIndex
+        syncing = false
+        if (reveal && nextIndex >= 0)
+            list.positionViewAtIndex(nextIndex, ListView.Contain)
     }
-    onSelectedSlugChanged: syncCurrent()
-    onSelectedGroupChanged: syncCurrent()
+    onSelectedSlugChanged: syncCurrent(true)
+    onSelectedGroupChanged: syncCurrent(true)
     Connections {
         target: root.model
-        function onModelReset() { root.syncCurrent() }
-        function onLayoutChanged() { root.syncCurrent() }
-        function onRowsInserted() { root.syncCurrent() }
-        function onRowsRemoved() { root.syncCurrent() }
+        function onModelAboutToBeReset() {
+            root.mutatingModel = true
+            root.savedContentY = list.contentY
+        }
+        function onModelReset() {
+            root.syncCurrent(false)
+            root.mutatingModel = false
+            const targetY = root.savedContentY
+            Qt.callLater(() => {
+                const maxY = Math.max(0, list.contentHeight - list.height)
+                list.contentY = Math.max(0, Math.min(targetY, maxY))
+            })
+        }
+        function onLayoutAboutToBeChanged() { root.mutatingModel = true }
+        function onLayoutChanged() {
+            root.syncCurrent(false)
+            root.mutatingModel = false
+        }
+        function onRowsAboutToBeInserted() { root.mutatingModel = true }
+        function onRowsInserted() {
+            root.syncCurrent(false)
+            root.mutatingModel = false
+        }
+        function onRowsAboutToBeRemoved() { root.mutatingModel = true }
+        function onRowsRemoved() {
+            root.syncCurrent(false)
+            root.mutatingModel = false
+        }
+        function onRowsAboutToBeMoved() { root.mutatingModel = true }
+        function onRowsMoved() {
+            root.syncCurrent(false)
+            root.mutatingModel = false
+        }
     }
 
     function focusSearch() {
@@ -235,70 +274,83 @@ Rectangle {
 
                     MenuEntry {
                         id: filterAll
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.All
                         text: root.filterNames[LibraryModel.All] + " (" + root.model.filterCounts[LibraryModel.All] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.All
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.All)
                     }
 
                     MenuEntry {
                         id: filterToWatch
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.ToWatch
                         text: root.filterNames[LibraryModel.ToWatch] + " (" + root.model.filterCounts[LibraryModel.ToWatch] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.ToWatch
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.ToWatch)
                     }
 
                     MenuEntry {
                         id: filterWatching
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Watching
                         text: root.filterNames[LibraryModel.Watching] + " (" + root.model.filterCounts[LibraryModel.Watching] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.Watching
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.Watching)
                     }
 
                     MenuEntry {
                         id: filterAiring
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Airing
                         text: root.filterNames[LibraryModel.Airing] + " (" + root.model.filterCounts[LibraryModel.Airing] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.Airing
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.Airing)
                     }
 
                     MenuEntry {
                         id: filterNotStarted
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.NotStarted
                         text: root.filterNames[LibraryModel.NotStarted] + " (" + root.model.filterCounts[LibraryModel.NotStarted] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.NotStarted
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.NotStarted)
                     }
 
                     MenuEntry {
                         id: filterWatched
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Watched
                         text: root.filterNames[LibraryModel.Watched] + " (" + root.model.filterCounts[LibraryModel.Watched] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.Watched
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.Watched)
                     }
 
                     MenuEntry {
                         id: filterFavorites
+                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
                         text: root.filterNames[LibraryModel.Favorites] + " (" + root.model.filterCounts[LibraryModel.Favorites] + ")"
-                        checkable: true
-                        checked: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.selectFilter(LibraryModel.Favorites)
                     }
 
                     MenuEntry {
                         id: filterArchived
                         property bool wanted: root.model.archivedCount > 0
+                        readonly property bool active: root.model.archivedOnly
                         text: "Archivo (" + root.model.archivedCount + ")"
-                        checkable: true
-                        checked: root.model.archivedOnly
-                        onTriggered: {
-                            root.model.archivedOnly = true
-                            root.homeRequested()
-                        }
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
+                        onTriggered: root.archiveRequested()
                     }
 
                     MenuSeparator {
@@ -308,17 +360,21 @@ Rectangle {
 
                     MenuEntry {
                         id: filterOnDisk
+                        readonly property bool active: root.model.onDiskOnly
                         text: "Solo en disco"
-                        checkable: true
-                        checked: root.model.onDiskOnly
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.model.onDiskOnly = !root.model.onDiskOnly
                     }
 
                     MenuEntry {
                         id: filterGrouped
+                        readonly property bool active: root.model.grouped
                         text: "Agrupar por franquicia"
-                        checkable: true
-                        checked: root.model.grouped
+                        glyph: active ? Theme.icon.check : ""
+                        Accessible.checkable: true
+                        Accessible.checked: active
                         onTriggered: root.model.grouped = !root.model.grouped
                     }
                 }
@@ -383,27 +439,44 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
             Accessible.name: "Biblioteca"
-            Component.onCompleted: root.syncCurrent()
+            Component.onCompleted: root.syncCurrent(false)
 
             // Enter takes the keyboard to the page it opens.
-            Keys.onReturnPressed: root.activateRow(currentIndex, false)
-            Keys.onEnterPressed: root.activateRow(currentIndex, false)
-            Keys.onRightPressed: {
-                const group = root.model.groupAt(currentIndex)
-                if (group && currentItem && !currentItem.expanded)
-                    root.model.toggleGroup(group)
+            Keys.onReturnPressed: event => {
+                if (currentIndex >= 0) {
+                    event.accepted = true
+                    root.activateRow(currentIndex, false)
+                }
             }
-            Keys.onLeftPressed: {
-                const group = root.model.groupAt(currentIndex)
-                if (group && currentItem && currentItem.expanded)
-                    root.model.toggleGroup(group)
+            Keys.onEnterPressed: event => {
+                if (currentIndex >= 0) {
+                    event.accepted = true
+                    root.activateRow(currentIndex, false)
+                }
             }
-            // The row with the keyboard, or the one opened elsewhere (the home, a search, ← →),
-            // comes into view; the arrows open what they reach, as a native list selects it.
+            Keys.onRightPressed: event => {
+                const group = root.model.groupAt(currentIndex)
+                if (group && currentItem && !currentItem.expanded) {
+                    event.accepted = true
+                    root.model.toggleGroup(group)
+                }
+            }
+            Keys.onLeftPressed: event => {
+                const group = root.model.groupAt(currentIndex)
+                if (group && currentItem && currentItem.expanded) {
+                    event.accepted = true
+                    root.model.toggleGroup(group)
+                }
+            }
+            // The row with the keyboard comes into view; the arrows open what they reach, as a
+            // native list selects it. Programmatic syncs and model mutations (expand/collapse,
+            // filter, reload) never hijack selection or teleport scroll.
             onCurrentIndexChanged: {
+                if (root.syncing || root.mutatingModel)
+                    return
                 if (currentIndex >= 0)
                     positionViewAtIndex(currentIndex, ListView.Contain)
-                if (!activeFocus || currentIndex < 0)
+                if (!activeFocus || !InputModality.keyboard || currentIndex < 0)
                     return
                 const group = root.model.groupAt(currentIndex)
                 const slug = root.model.slugAt(currentIndex)
@@ -563,14 +636,20 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     text: parent.searching ? "Buscar en el catálogo" : "Mostrar todos"
                     Accessible.onPressAction: click()
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
+                    Keys.onReturnPressed: event => {
+                        event.accepted = true
+                        clicked()
+                    }
+                    Keys.onEnterPressed: event => {
+                        event.accepted = true
+                        clicked()
+                    }
                     onClicked: {
                         if (parent.searching) {
                             root.searchCatalog(root.model.search)
                         } else {
                             root.model.onDiskOnly = false
-                            root.model.filter = LibraryModel.All
+                            root.selectFilter(LibraryModel.All)
                         }
                     }
                 }

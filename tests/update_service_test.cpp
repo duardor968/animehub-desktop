@@ -163,6 +163,12 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
                 settings.write("broken=true\n");
                 settings.close();
             }
+            // Simulate a crashing update mutating update-state.json before dying.
+            QFile state(QDir(data_dir).filePath(QStringLiteral("update-state.json")));
+            if (state.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                state.write(R"({"schemaVersion":1,"installedReleaseSeq":99})");
+                state.close();
+            }
         }
         return 42; // crash without signaling healthy event!
     }
@@ -585,9 +591,269 @@ private slots:
             QCOMPARE(svc.lastRollbackVersion(), QStringLiteral("0.5.0"));
             QVERIFY(svc.lastRollbackReason().contains(QLatin1StringView("42")));
             QVERIFY(!QFileInfo::exists(install_dir + QStringLiteral("/.update/rollback.json")));
+            // update-state.json MUST have been restored and installedReleaseSeq MUST NOT be
+            // poisoned (neither 99 nor 5), so the user can still retry v0.5.0 manually!
+            const QJsonObject restored_state =
+                QJsonDocument::fromJson(
+                    readFileBytes(data_dir + QStringLiteral("/update-state.json")))
+                    .object();
+            QCOMPARE(restored_state.value(QStringLiteral("installedReleaseSeq")).toInteger(-1),
+                     4LL);
         }
     }
 #endif
+
+    void wrappedApiResponsePreservesNotesAndReleaseUrl() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        const TestKey key = makeTestKey(0xA4);
+        const QString key_file = temp.filePath(QStringLiteral("rel.key"));
+        writeFileBytes(key_file, key.seedHex.toLatin1());
+
+        const QString install_dir = temp.filePath(QStringLiteral("install"));
+        const QString stage_v2 = temp.filePath(QStringLiteral("stage-v2"));
+        writeFileBytes(install_dir + QStringLiteral("/AnimeHub.exe"), QByteArray("exe-v1"));
+        writeFileBytes(stage_v2 + QStringLiteral("/AnimeHub.exe"), QByteArray("exe-v2"));
+
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        const QString out_v2 = temp.filePath(QStringLiteral("out-v2"));
+        QString tool_out;
+        QVERIFY2(runUpdateTool({QStringLiteral("pack-win64"), QStringLiteral("--stage"), stage_v2,
+                                QStringLiteral("--version"), QStringLiteral("0.5.0"),
+                                QStringLiteral("--release-seq"), QStringLiteral("5"),
+                                QStringLiteral("--out-dir"), out_v2, QStringLiteral("--base-url"),
+                                server.url(QStringLiteral("/dl")).toString(),
+                                QStringLiteral("--key-file"), key_file, QStringLiteral("--key-id"),
+                                QStringLiteral("release-test"), QStringLiteral("--zstd-level"),
+                                QStringLiteral("1")},
+                               &tool_out),
+                 qPrintable(tool_out));
+
+        // Serve real production {"data": {...}} wrapper with notes & releaseUrl while signed
+        // manifest has empty notes & releaseUrl.
+        const QJsonObject api_resp{
+            {QStringLiteral("data"),
+             QJsonObject{
+                 {QStringLiteral("version"), QStringLiteral("0.5.0")},
+                 {QStringLiteral("channel"), QStringLiteral("stable")},
+                 {QStringLiteral("paused"), false},
+                 {QStringLiteral("notes"), QStringLiteral("• Corrección de actualizaciones.")},
+                 {QStringLiteral("releaseUrl"),
+                  QStringLiteral("https://github.com/duardor968/animehub-desktop/releases/"
+                                 "tag/v0.5.0")},
+                 {QStringLiteral("manifests"),
+                  QJsonObject{{QStringLiteral("win64"),
+                               QJsonObject{{QStringLiteral("envelope"),
+                                            QJsonDocument::fromJson(
+                                                readFileBytes(out_v2 +
+                                                              QStringLiteral("/update-win64.json")))
+                                                .object()}}}}},
+             }},
+        };
+        server.json("/api/v1/desktop/releases/latest",
+                    QJsonDocument(api_resp).toJson(QJsonDocument::Compact));
+        server.json("/github/update-win64.json", R"({"schemaVersion":1})");
+
+        InstallContext ctx;
+        ctx.installDir = install_dir;
+        ctx.dataDir = temp.filePath(QStringLiteral("data"));
+        ctx.currentVersion = SemVer{0, 4, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+        ctx.apiBaseUrl = server.url(QStringLiteral("/api/v1/"));
+        ctx.githubFallbackUrl = server.url(QStringLiteral("/github/update-win64.json"));
+        ctx.keyRing = KeyRing{.keys = {TrustedKey{.id = QStringLiteral("release-test"),
+                                                  .publicKey = key.pub,
+                                                  .isRecovery = false}}};
+        ctx.urlPolicy.allowInsecureLoopback = true;
+
+        QNetworkAccessManager network;
+        UpdateService svc(network, ctx);
+        svc.setUpdateMode(UpdateMode::NotifyOnly);
+        QSignalSpy check_spy(&svc, &UpdateService::checkFinished);
+        svc.checkNow(true);
+        QVERIFY(check_spy.wait(5'000));
+        QCOMPARE(svc.lastCheckSource(), CheckSource::Api);
+        QCOMPARE(server.count("/github/update-win64.json"), 0);
+        QCOMPARE(svc.state(), UpdateState::Available);
+        QCOMPARE(svc.releaseNotes(), QStringLiteral("• Corrección de actualizaciones."));
+        QCOMPARE(svc.releaseUrl(),
+                 QUrl(QStringLiteral(
+                     "https://github.com/duardor968/animehub-desktop/releases/tag/v0.5.0")));
+    }
+
+    void rollbackDoesNotPoisonInstalledReleaseSeqAndHealthyBootAdvancesIt() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        const TestKey key = makeTestKey(0xB5);
+        const QString key_file = temp.filePath(QStringLiteral("rel.key"));
+        writeFileBytes(key_file, key.seedHex.toLatin1());
+
+        const QString install_dir = temp.filePath(QStringLiteral("install"));
+        const QString data_dir = temp.filePath(QStringLiteral("data"));
+        writeFileBytes(install_dir + QStringLiteral("/AnimeHub.exe"), QByteArray("exe-v1"));
+
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        QString tool_out;
+        // Pack v1 so install_dir has installed-manifest.json at releaseSeq=4.
+        QVERIFY2(
+            runUpdateTool(
+                {QStringLiteral("pack-win64"), QStringLiteral("--stage"), install_dir,
+                 QStringLiteral("--version"), QStringLiteral("0.4.0"),
+                 QStringLiteral("--release-seq"), QStringLiteral("4"), QStringLiteral("--out-dir"),
+                 temp.filePath(QStringLiteral("out-v1")), QStringLiteral("--base-url"),
+                 server.url(QStringLiteral("/dl")).toString(), QStringLiteral("--key-file"),
+                 key_file, QStringLiteral("--key-id"), QStringLiteral("release-test"),
+                 QStringLiteral("--zstd-level"), QStringLiteral("1")},
+                &tool_out),
+            qPrintable(tool_out));
+
+        const QString stage_v2 = temp.filePath(QStringLiteral("stage-v2"));
+        writeFileBytes(stage_v2 + QStringLiteral("/AnimeHub.exe"), QByteArray("exe-v2"));
+        const QString out_v2 = temp.filePath(QStringLiteral("out-v2"));
+        QVERIFY2(runUpdateTool({QStringLiteral("pack-win64"), QStringLiteral("--stage"), stage_v2,
+                                QStringLiteral("--version"), QStringLiteral("0.5.0"),
+                                QStringLiteral("--release-seq"), QStringLiteral("5"),
+                                QStringLiteral("--out-dir"), out_v2, QStringLiteral("--base-url"),
+                                server.url(QStringLiteral("/dl")).toString(),
+                                QStringLiteral("--key-file"), key_file, QStringLiteral("--key-id"),
+                                QStringLiteral("release-test"), QStringLiteral("--zstd-level"),
+                                QStringLiteral("1")},
+                               &tool_out),
+                 qPrintable(tool_out));
+
+        const QJsonObject api_resp{
+            {QStringLiteral("data"),
+             QJsonObject{
+                 {QStringLiteral("channel"), QStringLiteral("stable")},
+                 {QStringLiteral("paused"), false},
+                 {QStringLiteral("manifests"),
+                  QJsonObject{{QStringLiteral("win64"),
+                               QJsonObject{{QStringLiteral("envelope"),
+                                            QJsonDocument::fromJson(
+                                                readFileBytes(out_v2 +
+                                                              QStringLiteral("/update-win64.json")))
+                                                .object()}}}}},
+             }},
+        };
+        server.json("/api/v1/desktop/releases/latest",
+                    QJsonDocument(api_resp).toJson(QJsonDocument::Compact));
+        server.file("/dl/AnimeHub-0.5.0-win64.ahpack",
+                    readFileBytes(out_v2 + QStringLiteral("/AnimeHub-0.5.0-win64.ahpack")));
+
+        InstallContext ctx;
+        ctx.installDir = install_dir;
+        ctx.dataDir = data_dir;
+        ctx.currentVersion = SemVer{0, 4, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+        ctx.apiBaseUrl = server.url(QStringLiteral("/api/v1/"));
+        ctx.keyRing = KeyRing{.keys = {TrustedKey{.id = QStringLiteral("release-test"),
+                                                  .publicKey = key.pub,
+                                                  .isRecovery = false}}};
+        ctx.urlPolicy.allowInsecureLoopback = true;
+        ctx.hooks.launchUpdater = [](const QString&, const QStringList&) {
+            return std::expected<void, UpdateError>{};
+        };
+
+        QNetworkAccessManager network;
+        {
+            UpdateService svc(network, ctx);
+            QSignalSpy ready_spy(&svc, &UpdateService::readyToApply);
+            svc.checkNow(false);
+            QVERIFY(ready_spy.wait(5'000));
+            QVERIFY(svc.applyAndRestart());
+            // Backup of update-state.json exists AND persisted seq is STILL 4 (never 5)!
+            QVERIFY(QFileInfo::exists(data_dir +
+                                      QStringLiteral("/update-state.json.pre-update-0.4.0.bak")));
+            const QJsonObject state =
+                QJsonDocument::fromJson(
+                    readFileBytes(data_dir + QStringLiteral("/update-state.json")))
+                    .object();
+            QCOMPARE(state.value(QStringLiteral("installedReleaseSeq")).toInteger(-1), 4LL);
+        }
+
+        // Simulate rollback back to 0.4.0: background check skips 0.5.0, manual retry SUCCEEDS!
+        writeFileBytes(install_dir + QStringLiteral("/.update/rollback.json"),
+                       R"({"failedVersion":"0.5.0","restoredVersion":"0.4.0","reason":"crash"})");
+        {
+            UpdateService after_rollback(network, ctx);
+            QVERIFY(after_rollback.failedVersions().contains(QStringLiteral("0.5.0")));
+
+            QSignalSpy bg_spy(&after_rollback, &UpdateService::checkFinished);
+            after_rollback.checkNow(false);
+            QVERIFY(bg_spy.wait(5'000));
+            QCOMPARE(after_rollback.state(), UpdateState::Idle);
+
+            QSignalSpy manual_spy(&after_rollback, &UpdateService::checkFinished);
+            after_rollback.checkNow(true);
+            QVERIFY(manual_spy.wait(5'000));
+            QCOMPARE(after_rollback.state(), UpdateState::Available);
+            QCOMPARE(after_rollback.availableVersion(), QStringLiteral("0.5.0"));
+        }
+
+        // Once v0.5.0 actually installs (installed-manifest.json at seq=5) and boots healthy,
+        // confirmPostUpdateHealthy() persists installedReleaseSeq == 5.
+        QVERIFY(QFile::copy(stage_v2 + QStringLiteral("/installed-manifest.json"),
+                            install_dir + QStringLiteral("/installed-manifest.json.tmp")));
+        QFile::remove(install_dir + QStringLiteral("/installed-manifest.json"));
+        QVERIFY(QFile::rename(install_dir + QStringLiteral("/installed-manifest.json.tmp"),
+                              install_dir + QStringLiteral("/installed-manifest.json")));
+        InstallContext ctx_v2 = ctx;
+        ctx_v2.currentVersion = SemVer{0, 5, 0};
+        ctx_v2.hooks.signalHealthyEvent = [](const QString&) { return true; };
+        UpdateService healthy_v2(network, ctx_v2);
+        QVERIFY(healthy_v2.confirmPostUpdateHealthy(QStringLiteral("tok")));
+        const QJsonObject final_state =
+            QJsonDocument::fromJson(readFileBytes(data_dir + QStringLiteral("/update-state.json")))
+                .object();
+        QCOMPARE(final_state.value(QStringLiteral("installedReleaseSeq")).toInteger(-1), 5LL);
+    }
+
+    void httpStreamAbortReportsFailureDistinctFromEarlyStop() {
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        const QByteArray payload(64 * 1024, 'X');
+        server.file("/stream.bin", payload, 4096);
+        server.file("/tiny.bin", QByteArray("small-body"));
+
+        UrlPolicy policy;
+        policy.allowInsecureLoopback = true;
+        QNetworkAccessManager network;
+        UpdateHttpRequest req(network, policy);
+
+        // StreamAction::Abort mid-stream MUST report ok == false with errorCode ==
+        // "stream_aborted".
+        std::optional<HttpFetchResult> abort_result;
+        req.start(
+            {server.url(QStringLiteral("/stream.bin"))}, std::nullopt,
+            [&](HttpFetchResult res) { abort_result = std::move(res); }, {},
+            [](int, const QByteArray&) { return StreamAction::Abort; });
+        QTRY_VERIFY_WITH_TIMEOUT(abort_result.has_value(), 5'000);
+        QVERIFY(!abort_result->ok);
+        QCOMPARE(abort_result->errorCode, QStringLiteral("stream_aborted"));
+
+        // StreamAction::Abort on a single-chunk / tail response MUST also report ok == false.
+        std::optional<HttpFetchResult> tiny_abort_result;
+        req.start(
+            {server.url(QStringLiteral("/tiny.bin"))}, std::nullopt,
+            [&](HttpFetchResult res) { tiny_abort_result = std::move(res); }, {},
+            [](int, const QByteArray&) { return StreamAction::Abort; });
+        QTRY_VERIFY_WITH_TIMEOUT(tiny_abort_result.has_value(), 5'000);
+        QVERIFY(!tiny_abort_result->ok);
+        QCOMPARE(tiny_abort_result->errorCode, QStringLiteral("stream_aborted"));
+
+        // StreamAction::StopEarly MUST report ok == true.
+        std::optional<HttpFetchResult> stop_result;
+        req.start(
+            {server.url(QStringLiteral("/stream.bin"))}, std::nullopt,
+            [&](HttpFetchResult res) { stop_result = std::move(res); }, {},
+            [](int, const QByteArray&) { return StreamAction::StopEarly; });
+        QTRY_VERIFY_WITH_TIMEOUT(stop_result.has_value(), 5'000);
+        QVERIFY(stop_result->ok);
+    }
 };
 
 int main(int argc, char** argv) {

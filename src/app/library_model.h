@@ -50,8 +50,8 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(QVariantMap featured READ featured NOTIFY featuredChanged)
     // What is followed, split by what it waits for: its next episode is on disk, or episodes
     // still have to be downloaded.
-    Q_PROPERTY(CardModel* readyShelf READ readyShelf CONSTANT)
-    Q_PROPERTY(CardModel* downloadShelf READ downloadShelf CONSTANT)
+    Q_PROPERTY(animehub::app::CardModel* readyShelf READ readyShelf CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::CardModel* downloadShelf READ downloadShelf CONSTANT FINAL)
     // The episodes "Descargar todo" queues: every missing one of every anime on the shelf.
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY countChanged)
     // How many anime each shelf holds, the featured one counted with "Para ver".
@@ -283,9 +283,18 @@ private:
     QList<library::LibraryEntry> entries_;
     QHash<QString, int> entry_index_;
     struct Row {
-        int entry = -1;
+        QString slug;
+        QString title;
+        QUrl posterUrl;
+        QString caption;
+        double progress = -1.0;
+        bool fresh = false;
+        bool favorite = false;
         qint64 group = 0;
+        bool isGroup = false;
         int depth = 0;
+        bool expanded = false;
+        bool ready = false;
         bool operator==(const Row&) const = default;
     };
     QList<Row> rows_;

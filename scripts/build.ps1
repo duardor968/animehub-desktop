@@ -63,6 +63,9 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     if (-not $SkipTests -and $Configuration -eq "Debug") {
+        & $cmake --build --preset $preset --target all_qmllint
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
         $failed = Invoke-Quiet { ctest --preset windows-debug | Out-Host; $LASTEXITCODE }
         if ($failed -ne 0) { exit $failed }
     }

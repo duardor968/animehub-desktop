@@ -208,6 +208,11 @@ Item {
                     font.pixelSize: Theme.subtitle
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
+                    ToolTip.visible: activeTitleHover.hovered && truncated
+                    ToolTip.delay: Theme.tooltipDelay
+                    ToolTip.timeout: Theme.tooltipTimeout
+                    ToolTip.text: text
+                    HoverHandler { id: activeTitleHover }
                 }
 
                 RowLayout {
@@ -436,6 +441,11 @@ Item {
                     font.pixelSize: Theme.subheading
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
+                    ToolTip.visible: titleHover.hovered && truncated
+                    ToolTip.delay: Theme.tooltipDelay
+                    ToolTip.timeout: Theme.tooltipTimeout
+                    ToolTip.text: text
+                    HoverHandler { id: titleHover }
                 }
 
                 Item {

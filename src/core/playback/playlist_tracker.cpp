@@ -12,6 +12,27 @@ namespace {
 
 constexpr qint64 kSaveIntervalMs = 5000; // as often as mpv's progress is stored
 
+QString episodeKey(const QString& slug, double number) {
+    return slug + QLatin1Char('\n') + QString::number(number, 'g', 15);
+}
+
+bool hasDelimitedMatch(const QString& haystack, const QString& needle) {
+    if (needle.isEmpty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    qsizetype pos = 0;
+    while ((pos = haystack.indexOf(needle, pos, Qt::CaseInsensitive)) >= 0) {
+        const bool left_ok = pos == 0 || !haystack.at(pos - 1).isLetterOrNumber();
+        const qsizetype end = pos + needle.size();
+        const bool right_ok = end == haystack.size() || !haystack.at(end).isLetterOrNumber();
+        if (left_ok && right_ok) {
+            return true;
+        }
+        ++pos;
+    }
+    return false;
+}
+
 } // namespace
 
 struct PlaylistTracker::Token {
@@ -65,8 +86,18 @@ void PlaylistTracker::apply(const std::optional<platform::PlayerWindowSample>& s
         return;
     }
     if (sample->fileName != current_.fileName) {
-        save(true); // the file it left, at the last position seen
-        current_ = {.fileName = sample->fileName, .episode = episodeFor(sample->fileName)};
+        const auto next_episode = episodeFor(sample->fileName);
+        const bool same_episode = current_.episode && next_episode &&
+                                  current_.episode->slug == next_episode->slug &&
+                                  current_.episode->number == next_episode->number;
+        if (!same_episode) {
+            save(true); // the file it left, at the last position seen
+            current_ = {.fileName = sample->fileName, .episode = next_episode};
+        } else {
+            current_.fileName = sample->fileName;
+        }
+    } else if (!current_.episode) {
+        current_.episode = episodeFor(sample->fileName);
     }
     current_.positionMs = sample->positionMs;
     current_.durationMs = sample->durationMs;
@@ -75,7 +106,11 @@ void PlaylistTracker::apply(const std::optional<platform::PlayerWindowSample>& s
 
 void PlaylistTracker::save(bool final_save) {
     auto& c = current_;
-    if (!c.episode || c.positionMs < 0 || watched_.contains(c.fileName)) {
+    if (!c.episode || c.positionMs < 0) {
+        return;
+    }
+    const QString key = episodeKey(c.episode->slug, c.episode->number);
+    if (watched_.contains(key)) {
         return;
     }
     const auto now = QDateTime::currentDateTimeUtc();
@@ -94,29 +129,89 @@ void PlaylistTracker::save(bool final_save) {
         return;
     }
     if (watched) {
-        watched_.insert(c.fileName);
+        watched_.insert(key);
     }
     emit progressChanged(c.episode->slug, c.episode->number);
 }
 
 std::optional<PlaylistTracker::Episode> PlaylistTracker::episodeFor(const QString& file_name) {
-    if (const auto it = known_.constFind(file_name); it != known_.cend()) {
+    const QString trimmed = file_name.trimmed();
+    if (trimmed.isEmpty()) {
+        return std::nullopt;
+    }
+    if (const auto it = known_.constFind(trimmed); it != known_.cend()) {
         return *it;
     }
-    std::optional<Episode> found;
-    for (const auto& folder : std::as_const(folders_)) {
-        const auto path = QDir(folder).filePath(file_name);
+    const auto lookupPath = [this](const QString& path) -> std::optional<Episode> {
         if (!QFileInfo(path).isFile()) {
-            continue;
+            return std::nullopt;
         }
         if (const auto mappings = library_.episodeFileMappings(path);
             mappings && !mappings->isEmpty()) {
             const auto& [slug, number] = mappings->first();
-            found = Episode{.slug = slug, .number = number};
-            break;
+            return Episode{.slug = slug, .number = number};
+        }
+        return std::nullopt;
+    };
+
+    std::optional<Episode> found;
+    if (QFileInfo(trimmed).isAbsolute()) {
+        found = lookupPath(trimmed);
+    } else if (!trimmed.contains(QLatin1Char('/')) && !trimmed.contains(QLatin1Char('\\')) &&
+               trimmed != QLatin1StringView(".") && trimmed != QLatin1StringView("..")) {
+        for (const auto& folder : std::as_const(folders_)) {
+            if (found = lookupPath(QDir(folder).filePath(trimmed)); found) {
+                break;
+            }
         }
     }
-    known_.insert(file_name, found);
+
+    // Fallback when PotPlayer includes playlist/status metadata in the window title or hides the
+    // file extension: match uniquely against library-mapped files in the tracked folders.
+    if (!found) {
+        qsizetype best_score = 0;
+        bool ambiguous = false;
+        std::optional<Episode> candidate;
+        for (const auto& folder : std::as_const(folders_)) {
+            const auto entries = QDir(folder).entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+            for (const auto& entry : entries) {
+                const QString fname = entry.fileName();
+                const QString stem = entry.completeBaseName();
+                qsizetype score = 0;
+                if (hasDelimitedMatch(trimmed, fname)) {
+                    score = fname.size() * 2 + 1;
+                } else if (!stem.isEmpty() && trimmed.compare(stem, Qt::CaseInsensitive) == 0) {
+                    score = stem.size() * 2;
+                }
+                if (score <= 0) {
+                    continue;
+                }
+                const auto mapped = lookupPath(entry.absoluteFilePath());
+                if (!mapped) {
+                    continue;
+                }
+                if (score > best_score) {
+                    best_score = score;
+                    candidate = mapped;
+                    ambiguous = false;
+                } else if (score == best_score && candidate &&
+                           (candidate->slug != mapped->slug ||
+                            candidate->number != mapped->number)) {
+                    ambiguous = true;
+                }
+            }
+        }
+        if (candidate && !ambiguous) {
+            found = candidate;
+        }
+    }
+
+    // Cache positive matches only so transient misses while PotPlayer's title settles or a file
+    // mapping is not yet recorded are re-evaluated on later samples instead of stuck for the
+    // entire session.
+    if (found) {
+        known_.insert(trimmed, found);
+    }
     return found;
 }
 

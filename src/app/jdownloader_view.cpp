@@ -4,6 +4,7 @@
 #include "platform/credentials.h"
 
 #include <QFileInfo>
+#include <QNetworkProxy>
 #include <QVariantMap>
 
 namespace animehub::app {
@@ -11,10 +12,11 @@ namespace animehub::app {
 using downloads::myjd::Failure;
 
 JDownloaderView::JDownloaderView(AppSettings& settings, downloads::myjd::Client& remote,
-                                 QNetworkAccessManager& network, QString credential_target,
-                                 System system, QObject* parent)
-    : QObject(parent), settings_(settings), remote_(remote), network_(network),
+                                 QString credential_target, System system, QObject* parent)
+    : QObject(parent), settings_(settings), remote_(remote),
       credential_target_(std::move(credential_target)), system_(std::move(system)) {
+    // Local API tests hit 127.0.0.1 and must bypass system or manual proxies.
+    local_network_.setProxy(QNetworkProxy::NoProxy);
     connect(&settings_, &AppSettings::changed, this, &JDownloaderView::changed);
 }
 
@@ -142,7 +144,7 @@ void JDownloaderView::testConnection(bool local) {
         probe.engine = downloads::DownloadEngine::JDownloaderLocal;
         probe.engineEndpoint = settings_.jdEndpoint();
         downloads::jd::request(
-            network_, nullptr, probe, QStringLiteral("/jd/version"), {}, this,
+            local_network_, nullptr, probe, QStringLiteral("/jd/version"), {}, this,
             [this](const auto& answer) {
                 if (!answer) {
                     testFailed(

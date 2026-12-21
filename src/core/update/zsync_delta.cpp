@@ -353,15 +353,16 @@ void ZsyncDownloader::startFullDownload() {
         return;
     }
 
+    auto stream_error = std::make_shared<QString>();
     request_->start(
         artifact_.urls, std::nullopt,
-        [this, out_file](HttpFetchResult res) {
+        [this, out_file, stream_error](HttpFetchResult res) {
             out_file->close();
             if (!active_) {
                 return;
             }
             if (!res.ok) {
-                finishError(res.errorMessage);
+                finishError(!stream_error->isEmpty() ? *stream_error : res.errorMessage);
                 return;
             }
             finalizeAndVerify(false);
@@ -371,14 +372,20 @@ void ZsyncDownloader::startFullDownload() {
                 updateSpeedAndEmit(received);
             }
         },
-        [this, out_file](int /*status*/, const QByteArray& chunk) -> bool {
+        [this, out_file, stream_error](int /*status*/, const QByteArray& chunk) -> StreamAction {
             if (!active_) {
-                return false;
+                return StreamAction::Abort;
             }
             if (out_file->size() + chunk.size() > artifact_.size) {
-                return false;
+                *stream_error =
+                    QStringLiteral("Downloaded AppImage size does not match signed manifest");
+                return StreamAction::Abort;
             }
-            return out_file->write(chunk) == chunk.size();
+            if (out_file->write(chunk) != chunk.size()) {
+                *stream_error = QStringLiteral("Failed writing AppImage to disk");
+                return StreamAction::Abort;
+            }
+            return StreamAction::Continue;
         });
 }
 

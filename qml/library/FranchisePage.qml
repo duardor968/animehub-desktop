@@ -406,8 +406,15 @@ Item {
                 id: addCancelButton
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Keys.onReturnPressed: addDialog.reject()
-                Keys.onEnterPressed: addDialog.reject()
+                Accessible.onPressAction: addDialog.reject()
+                Keys.onReturnPressed: event => {
+                    event.accepted = true
+                    addDialog.reject()
+                }
+                Keys.onEnterPressed: event => {
+                    event.accepted = true
+                    addDialog.reject()
+                }
             }
         }
     }

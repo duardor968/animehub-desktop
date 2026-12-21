@@ -48,15 +48,15 @@ class AppController final : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Provided by main()")
 
-    Q_PROPERTY(AppSettings* settings READ settings CONSTANT)
-    Q_PROPERTY(LibraryModel* library READ library CONSTANT)
-    Q_PROPERTY(CatalogView* catalog READ catalog CONSTANT)
-    Q_PROPERTY(DownloadsView* downloads READ downloads CONSTANT)
-    Q_PROPERTY(JDownloaderView* jdownloader READ jdownloader CONSTANT)
-    Q_PROPERTY(RemoteView* remote READ remote CONSTANT)
-    Q_PROPERTY(UpdateView* updater READ updater CONSTANT)
-    Q_PROPERTY(AnimeView* libraryAnime READ libraryAnime CONSTANT)
-    Q_PROPERTY(AnimeView* catalogAnime READ catalogAnime CONSTANT)
+    Q_PROPERTY(animehub::app::AppSettings* settings READ settings CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::LibraryModel* library READ library CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::CatalogView* catalog READ catalog CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::DownloadsView* downloads READ downloads CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::JDownloaderView* jdownloader READ jdownloader CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::RemoteView* remote READ remote CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::UpdateView* updater READ updater CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::AnimeView* libraryAnime READ libraryAnime CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::AnimeView* catalogAnime READ catalogAnime CONSTANT FINAL)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
@@ -205,6 +205,7 @@ private:
     QString sqlite_version_;
     QString notified_slug_;
     QString problem_;
+    int last_max_concurrent_ = 0;
     bool quitting_ = false;
 };
 

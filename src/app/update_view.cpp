@@ -315,6 +315,7 @@ QString UpdateView::formatErrorSummary(const QString& raw) {
         lower.contains(QLatin1StringView("incomplete")) ||
         lower.contains(QLatin1StringView("http 206")) ||
         lower.contains(QLatin1StringView("offset alignment")) ||
+        lower.contains(QLatin1StringView("stream consumer aborted")) ||
         lower.contains(QLatin1StringView("unsupported entry encoding"))) {
         return QStringLiteral("El paquete de actualización llegó dañado o incompleto");
     }
@@ -361,6 +362,9 @@ QString UpdateView::formatErrorSummary(const QString& raw) {
         if (code == 404) {
             return QStringLiteral("No se encontró la actualización en el servidor");
         }
+        if (code == 407) {
+            return QStringLiteral("Error de proxy o autenticación de red");
+        }
         if (code == 429) {
             return QStringLiteral("El servidor de actualizaciones pidió esperar");
         }
@@ -368,6 +372,10 @@ QString UpdateView::formatErrorSummary(const QString& raw) {
             return QStringLiteral("El servidor de actualizaciones no está disponible");
         }
         return QStringLiteral("El servidor de actualizaciones respondió con error (%1)").arg(code);
+    }
+    if (lower.contains(QLatin1StringView("proxy")) ||
+        lower.contains(QLatin1StringView("http 407"))) {
+        return QStringLiteral("Error de proxy o autenticación de red");
     }
     if (lower.contains(QStringLiteral("sin conexión")) ||
         lower.contains(QLatin1StringView("host not found")) ||
@@ -384,8 +392,7 @@ QString UpdateView::formatErrorSummary(const QString& raw) {
         lower.contains(QLatin1StringView("timed out")) ||
         lower.contains(QLatin1StringView("unreachable")) ||
         lower.contains(QLatin1StringView("ssl handshake")) ||
-        lower.contains(QLatin1StringView("tls")) || lower.contains(QLatin1StringView("socket")) ||
-        lower.contains(QLatin1StringView("proxy"))) {
+        lower.contains(QLatin1StringView("tls")) || lower.contains(QLatin1StringView("socket"))) {
         return QStringLiteral("Sin conexión");
     }
     return QStringLiteral("No se pudo completar la actualización");

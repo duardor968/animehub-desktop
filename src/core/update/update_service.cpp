@@ -497,12 +497,36 @@ bool UpdateService::consumePendingEnginesOnStartup() {
         }
         const QString dst = QDir(context_.installDir).filePath(rel);
         QDir().mkpath(QFileInfo(dst).absolutePath());
-        if (QFileInfo::exists(dst)) {
-            QFile::remove(dst);
+        const QString bak = dst + QStringLiteral(".bak");
+        const bool had_dst = QFileInfo::exists(dst);
+        if (had_dst) {
+            if (QFileInfo::exists(bak)) {
+                QFile::remove(bak);
+            }
+            if (!QFile::rename(dst, bak)) {
+                all_ok = false;
+                continue;
+            }
         }
-        if (QFile::rename(src, dst)) {
+        bool replaced = QFile::rename(src, dst);
+        if (!replaced) {
+            // Cross-volume fallback: copy into place, then remove source.
+            if (QFile::copy(src, dst)) {
+                QFile::remove(src);
+                replaced = true;
+            } else {
+                QFile::remove(dst);
+            }
+        }
+        if (replaced) {
+            if (had_dst) {
+                QFile::remove(bak);
+            }
             moved_any = true;
         } else {
+            if (had_dst) {
+                QFile::rename(bak, dst);
+            }
             all_ok = false;
         }
     }
@@ -517,6 +541,16 @@ bool UpdateService::confirmPostUpdateHealthy(const QString& token) {
                               ? context_.hooks.signalHealthyEvent(token)
                               : defaultSignalHealthyEvent(token);
     last_applied_version_ = context_.currentVersion.toString();
+    // Advance persisted anti-downgrade floor ONLY once the new version has booted healthy.
+    const std::uint64_t verified_seq = std::max(
+        effectiveInstalledReleaseSeq(),
+        pending_release_version_ == context_.currentVersion.toString() ? pending_release_seq_
+                                                                       : std::uint64_t{0});
+    if (verified_seq > persisted_release_seq_) {
+        persisted_release_seq_ = verified_seq;
+    }
+    pending_release_seq_ = 0;
+    pending_release_version_.clear();
     // Clean up Linux AppImage `.prev` backup once the new version booted cleanly.
     if (context_.installMode == InstallMode::LinuxAppImage && !context_.executablePath.isEmpty()) {
         QFile::remove(context_.executablePath + QStringLiteral(".prev"));
@@ -544,6 +578,8 @@ void UpdateService::ingestRollbackMarkerIfPresent() {
         failed_versions_.insert(failed_ver);
         last_rollback_version_ = failed_ver;
         last_rollback_reason_ = reason;
+        pending_release_seq_ = 0;
+        pending_release_version_.clear();
         savePersistentState();
         emit rollbackDetected(failed_ver, reason);
         emit changed();
@@ -598,6 +634,15 @@ void UpdateService::loadPersistentState() {
     }
     persisted_release_seq_ = static_cast<std::uint64_t>(
         std::max<qint64>(0, root.value(QStringLiteral("installedReleaseSeq")).toInteger(0)));
+    pending_release_seq_ = static_cast<std::uint64_t>(
+        std::max<qint64>(0, root.value(QStringLiteral("pendingReleaseSeq")).toInteger(0)));
+    pending_release_version_ = root.value(QStringLiteral("pendingReleaseVersion")).toString();
+    if (pending_release_seq_ > 0 &&
+        pending_release_version_ == context_.currentVersion.toString()) {
+        persisted_release_seq_ = std::max(persisted_release_seq_, pending_release_seq_);
+        pending_release_seq_ = 0;
+        pending_release_version_.clear();
+    }
     last_applied_version_ = root.value(QStringLiteral("lastAppliedVersion")).toString();
     last_rollback_version_ = root.value(QStringLiteral("lastRollbackVersion")).toString();
     last_rollback_reason_ = root.value(QStringLiteral("lastRollbackReason")).toString();
@@ -630,6 +675,10 @@ void UpdateService::savePersistentState() {
 
     root.insert(QStringLiteral("installedReleaseSeq"),
                 static_cast<qint64>(effectiveInstalledReleaseSeq()));
+    if (pending_release_seq_ > 0 && !pending_release_version_.isEmpty()) {
+        root.insert(QStringLiteral("pendingReleaseSeq"), static_cast<qint64>(pending_release_seq_));
+        root.insert(QStringLiteral("pendingReleaseVersion"), pending_release_version_);
+    }
     root.insert(QStringLiteral("lastAppliedVersion"), last_applied_version_);
     root.insert(QStringLiteral("lastRollbackVersion"), last_rollback_version_);
     root.insert(QStringLiteral("lastRollbackReason"), last_rollback_reason_);
@@ -691,24 +740,27 @@ void UpdateService::fetchApiRelease(bool user_triggered) {
             finishCheck(std::move(out));
             return;
         }
+        ApiReleaseFallback fallback{
+            .extraMirrors = std::move(parsed->extraAssetUrls),
+            .minSupported = parsed->minSupportedVersion,
+            .notes = std::move(parsed->notes),
+            .releaseUrl = std::move(parsed->releaseUrl),
+        };
         if (!parsed->inlineEnvelopeJson.isEmpty()) {
-            processVerifiedEnvelope(parsed->inlineEnvelopeJson, CheckSource::Api,
-                                    parsed->extraAssetUrls, parsed->minSupportedVersion,
+            processVerifiedEnvelope(parsed->inlineEnvelopeJson, CheckSource::Api, fallback,
                                     user_triggered);
             return;
         }
-        fetchManifestFromUrls(parsed->manifestUrls, CheckSource::Api, parsed->extraAssetUrls,
-                              parsed->minSupportedVersion, user_triggered);
+        fetchManifestFromUrls(parsed->manifestUrls, CheckSource::Api, std::move(fallback),
+                              user_triggered);
     });
 }
 
 void UpdateService::fetchManifestFromUrls(QList<QUrl> urls, CheckSource source,
-                                          const QHash<QString, QList<QUrl>>& extra_mirrors,
-                                          std::optional<SemVer> min_supported,
-                                          bool user_triggered) {
+                                          ApiReleaseFallback fallback, bool user_triggered) {
     check_request_->start(
         std::move(urls), std::nullopt,
-        [this, source, extra_mirrors, min_supported, user_triggered](HttpFetchResult res) {
+        [this, source, fallback = std::move(fallback), user_triggered](HttpFetchResult res) {
             if (!res.ok) {
                 if (source == CheckSource::Api) {
                     fetchGitHubFallback(user_triggered);
@@ -725,7 +777,7 @@ void UpdateService::fetchManifestFromUrls(QList<QUrl> urls, CheckSource source,
                 finishCheck(std::move(out));
                 return;
             }
-            processVerifiedEnvelope(res.body, source, extra_mirrors, min_supported, user_triggered);
+            processVerifiedEnvelope(res.body, source, fallback, user_triggered);
         });
 }
 
@@ -742,12 +794,11 @@ void UpdateService::fetchGitHubFallback(bool user_triggered) {
         return;
     }
     fetchManifestFromUrls({context_.githubFallbackUrl}, CheckSource::GitHubFallback, {},
-                          std::nullopt, user_triggered);
+                          user_triggered);
 }
 
 void UpdateService::processVerifiedEnvelope(const QByteArray& envelope_json, CheckSource source,
-                                            const QHash<QString, QList<QUrl>>& extra_mirrors,
-                                            std::optional<SemVer> min_supported,
+                                            const ApiReleaseFallback& fallback,
                                             bool user_triggered) {
     last_check_source_ = source;
     last_checked_at_ms_ = QDateTime::currentMSecsSinceEpoch();
@@ -774,14 +825,21 @@ void UpdateService::processVerifiedEnvelope(const QByteArray& envelope_json, Che
             revoked_key_ids_.insert(id);
         }
     }
-    if (!extra_mirrors.isEmpty()) {
-        mergeExtraMirrorUrls(manifest, extra_mirrors, context_.urlPolicy);
+    if (manifest.notes.trimmed().isEmpty() && !fallback.notes.trimmed().isEmpty()) {
+        manifest.notes = fallback.notes;
+    }
+    if (!manifest.releaseUrl.isValid() && fallback.releaseUrl.isValid() &&
+        isAllowedUpdateUrl(fallback.releaseUrl, context_.urlPolicy)) {
+        manifest.releaseUrl = fallback.releaseUrl;
+    }
+    if (!fallback.extraMirrors.isEmpty()) {
+        mergeExtraMirrorUrls(manifest, fallback.extraMirrors, context_.urlPolicy);
     }
 
     UpdateCheckResult out;
     out.source = source;
-    out.minSupportedVersion = min_supported;
-    if (min_supported && context_.currentVersion < *min_supported) {
+    out.minSupportedVersion = fallback.minSupported;
+    if (fallback.minSupported && context_.currentVersion < *fallback.minSupported) {
         min_supported_violated_ = true;
         out.minSupportedViolated = true;
     }
@@ -874,7 +932,8 @@ void UpdateService::finishCheck(UpdateCheckResult result) {
 }
 
 std::expected<void, UpdateError>
-UpdateService::createPreUpdateSnapshots(QString& out_db_backup, QString& out_settings_backup) {
+UpdateService::createPreUpdateSnapshots(QString& out_db_backup, QString& out_settings_backup,
+                                        QString& out_state_backup) {
     if (context_.dataDir.isEmpty()) {
         return {};
     }
@@ -908,6 +967,22 @@ UpdateService::createPreUpdateSnapshots(QString& out_db_backup, QString& out_set
         out_settings_backup = settings_bak;
         pruneOldBackups(QStringLiteral("settings.ini.pre-update-*.bak"), kKeepPreUpdateBackups);
     }
+
+    const QString state_path = stateFilePath();
+    if (QFileInfo::exists(state_path)) {
+        const QString state_bak =
+            QDir(context_.dataDir)
+                .filePath(QStringLiteral("update-state.json.pre-update-%1.bak").arg(old_ver));
+        QFile::remove(state_bak);
+        if (!QFile::copy(state_path, state_bak)) {
+            return std::unexpected(
+                UpdateError{QStringLiteral("state_backup"),
+                            QStringLiteral("Could not back up update-state.json before update")});
+        }
+        out_state_backup = state_bak;
+        pruneOldBackups(QStringLiteral("update-state.json.pre-update-*.bak"),
+                        kKeepPreUpdateBackups);
+    }
     return {};
 }
 
@@ -938,6 +1013,8 @@ std::expected<QString, UpdateError> UpdateService::writePlanJson(const UpdatePla
     root.insert(QStringLiteral("dbBackupPath"), plan.dbBackupPath);
     root.insert(QStringLiteral("settingsPath"), plan.settingsPath);
     root.insert(QStringLiteral("settingsBackupPath"), plan.settingsBackupPath);
+    root.insert(QStringLiteral("statePath"), plan.statePath);
+    root.insert(QStringLiteral("stateBackupPath"), plan.stateBackupPath);
     root.insert(QStringLiteral("newInstalledManifestPath"), plan.newInstalledManifestPath);
 
     QJsonArray args;
@@ -998,7 +1075,8 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
 
     QString db_bak;
     QString settings_bak;
-    if (auto snapped = createPreUpdateSnapshots(db_bak, settings_bak); !snapped) {
+    QString state_bak;
+    if (auto snapped = createPreUpdateSnapshots(db_bak, settings_bak, state_bak); !snapped) {
         error_message_ = snapped.error().message;
         setState(UpdateState::Error);
         emit errorOccurred(error_message_);
@@ -1012,6 +1090,8 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
     prepared_plan_->dbBackupPath = db_bak;
     prepared_plan_->settingsPath = QDir(context_.dataDir).filePath(QStringLiteral("settings.ini"));
     prepared_plan_->settingsBackupPath = settings_bak;
+    prepared_plan_->statePath = stateFilePath();
+    prepared_plan_->stateBackupPath = state_bak;
 
     // If mpv.exe is already running now, move any staged engines/mpv/* into pending-engines
     // proactively (the helper also checks again right before swapping).
@@ -1072,9 +1152,8 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
         return false;
     }
 
-    persisted_release_seq_ = available_manifest_->releaseSeq;
-    savePersistentState();
-
+    // Do NOT advance persisted_release_seq_ before the updater finishes and the new version
+    // boots healthy: rolling back must never poison installedReleaseSeq with downgrade_seq.
     if (launch_restarted_app && context_.hooks.requestAppQuit) {
         context_.hooks.requestAppQuit();
     }
@@ -1093,7 +1172,8 @@ bool UpdateService::applyLinuxAppImageUpdate(const QStringList& relaunch_args, b
 
     QString db_bak;
     QString settings_bak;
-    if (auto snapped = createPreUpdateSnapshots(db_bak, settings_bak); !snapped) {
+    QString state_bak;
+    if (auto snapped = createPreUpdateSnapshots(db_bak, settings_bak, state_bak); !snapped) {
         error_message_ = snapped.error().message;
         setState(UpdateState::Error);
         emit errorOccurred(error_message_);
@@ -1132,8 +1212,13 @@ bool UpdateService::applyLinuxAppImageUpdate(const QStringList& relaunch_args, b
         return false;
     }
 
-    persisted_release_seq_ = available_manifest_->releaseSeq;
-    last_applied_version_ = available_manifest_->version.toString();
+    // Record pending seq only; persisted_release_seq_ advances once the new version actually boots
+    // healthy (confirmPostUpdateHealthy / matching version on next boot).
+    pending_release_seq_ = available_manifest_->releaseSeq;
+    pending_release_version_ = available_manifest_->version.toString();
+    if (!relaunch) {
+        last_applied_version_ = available_manifest_->version.toString();
+    }
     savePersistentState();
 
     if (relaunch) {
@@ -1144,9 +1229,11 @@ bool UpdateService::applyLinuxAppImageUpdate(const QStringList& relaunch_args, b
                             ? context_.hooks.launchUpdater(context_.executablePath, args)
                             : defaultLaunchUpdater(context_.executablePath, args);
         if (!launched) {
-            // Rollback immediately if new AppImage fails to spawn.
+            // Rollback immediately if new AppImage fails to spawn without poisoning releaseSeq.
             QFile::remove(context_.executablePath);
             QFile::rename(prev_path, context_.executablePath);
+            pending_release_seq_ = 0;
+            pending_release_version_.clear();
             failed_versions_.insert(available_manifest_->version.toString());
             savePersistentState();
             error_message_ = launched.error().message;

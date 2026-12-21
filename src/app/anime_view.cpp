@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 #include <array>
@@ -155,6 +156,32 @@ QString relationLabel(api::RelationKind kind) {
         break;
     }
     return QStringLiteral("Relacionado");
+}
+
+// Incoming relations preserve the provider's source -> target kind; invert it so the label
+// describes the related anime from this anime's perspective.
+api::RelationKind inverseRelationKind(api::RelationKind kind) {
+    using api::RelationKind;
+    switch (kind) {
+    case RelationKind::Prequel:
+        return RelationKind::Sequel;
+    case RelationKind::Sequel:
+        return RelationKind::Prequel;
+    case RelationKind::MainStory:
+        return RelationKind::SideStory;
+    case RelationKind::FullStory:
+        return RelationKind::Summary;
+    case RelationKind::SideStory:
+    case RelationKind::SpinOff:
+        return RelationKind::MainStory;
+    case RelationKind::Summary:
+        return RelationKind::FullStory;
+    case RelationKind::Alternative:
+    case RelationKind::AlternativeSetting:
+    case RelationKind::Other:
+        return kind;
+    }
+    return RelationKind::Other;
 }
 
 QVariantMap figure(const QString& caption, const QString& value, double progress = -1,
@@ -321,15 +348,26 @@ void AnimeView::fetchDetail() {
             detail_ = result->value;
             auto relations = detail_->relations;
             std::ranges::stable_sort(relations, {}, &api::Relation::position);
+            auto incoming = detail_->incomingRelations;
+            std::ranges::stable_sort(incoming, {}, &api::Relation::position);
             QList<Card> cards;
-            for (const auto& relation : relations) {
-                if (relation.anime.slug.isEmpty() || relation.anime.slug == slug_) {
-                    continue;
+            QSet<QString> seen;
+            const auto append_card = [&](const api::Relation& relation, api::RelationKind kind) {
+                const auto& slug = relation.anime.slug;
+                if (slug.isEmpty() || slug == slug_ || seen.contains(slug)) {
+                    return;
                 }
-                cards.append({.slug = relation.anime.slug,
+                seen.insert(slug);
+                cards.append({.slug = slug,
                               .title = relation.anime.title,
                               .posterUrl = relation.anime.posterUrl,
-                              .caption = relationLabel(relation.kind)});
+                              .caption = relationLabel(kind)});
+            };
+            for (const auto& relation : relations) {
+                append_card(relation, relation.kind);
+            }
+            for (const auto& relation : incoming) {
+                append_card(relation, inverseRelationKind(relation.kind));
             }
             related_.setCards(std::move(cards));
             if (fresh) {
@@ -374,12 +412,20 @@ void AnimeView::loadFailed() {
 
 void AnimeView::rememberRelated() {
     // A related anime opens with its poster and title at once, as one from the catalog does.
-    for (const auto& relation : detail_->relations) {
-        const auto known = services_.library.repository().anime(relation.anime.slug);
-        if (known && !*known && !relation.anime.slug.isEmpty()) {
-            report(services_.library.remember(library::snapshotOf(relation.anime)));
+    const auto remember = [this](const QList<api::Relation>& list) {
+        for (const auto& relation : list) {
+            const auto& slug = relation.anime.slug;
+            if (slug.isEmpty() || slug == slug_) {
+                continue;
+            }
+            const auto known = services_.library.repository().anime(slug);
+            if (known && !*known) {
+                report(services_.library.remember(library::snapshotOf(relation.anime)));
+            }
         }
-    }
+    };
+    remember(detail_->relations);
+    remember(detail_->incomingRelations);
 }
 
 void AnimeView::readTasks() {
@@ -413,10 +459,20 @@ void AnimeView::readLibrary() {
 }
 
 void AnimeView::update() {
+    syncSynopsis();
     summary_ = summarize();
     if (!notify_timer_.isActive()) {
         notify_timer_.start();
     }
+}
+
+void AnimeView::syncSynopsis() {
+    const auto current = synopsis();
+    if (current == last_synopsis_) {
+        return;
+    }
+    last_synopsis_ = current;
+    emit synopsisChanged();
 }
 
 AnimeView::Summary AnimeView::summarize() const {

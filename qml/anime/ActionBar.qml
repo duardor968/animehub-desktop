@@ -24,18 +24,23 @@ Rectangle {
     default property alias actions: leading.data
     // The page's own buttons, next to the main action.
     property alias trailing: trailingRow.data
-    // The page's title. The bar floats over the page, after its content in the item tree: Tab
-    // goes from the title into the bar (`enter`) and from the bar on to what follows the title;
-    // Mayús+Tab from the bar goes back to the title.
+    // The header's trailing focus sentinel (`AnimeHeader.titleItem`). The bar floats over the
+    // page, after its content in the item tree: Tab goes from the header's end into the bar
+    // (`enter(false)`) and from the bar on to what follows the header; Shift+Tab from the bar
+    // goes back to the last interactive control of the header.
     property Item titleItem: null
 
     signal figureAction(var figure)
 
-    function enter() {
-        const first = head.nextItemInFocusChain(true)
-        if (!root.visible || first === tail)
+    function enter(reverse) {
+        if (!root.visible)
             return false
-        first.forceActiveFocus(Qt.TabFocusReason)
+        const backwards = reverse === true
+        const target = backwards ? tail.nextItemInFocusChain(false)
+                                 : head.nextItemInFocusChain(true)
+        if (!target || target === head || target === tail)
+            return false
+        target.forceActiveFocus(backwards ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         return true
     }
 
@@ -134,9 +139,10 @@ Rectangle {
     }
 
     // The bar's ends in the Tab order, which hand the keyboard on:
-    // - Shift+Tab from the bar's first control lands on `head` (BacktabFocusReason) -> back to title.
-    // - Forward Tab past the end of the page lands on `head` (TabFocusReason) -> skip the bar cleanly
-    //   so Tab never loops back to the title.
+    // - Shift+Tab from the bar's first control lands on `head` (BacktabFocusReason) -> back to
+    //   the header's last interactive control (immediately before `titleItem`).
+    // - Forward Tab past the end of the page lands on `head` (TabFocusReason) -> skip the bar
+    //   cleanly so Tab never loops back to the header.
     Control {
         id: head
         width: 0
@@ -151,7 +157,9 @@ Rectangle {
             if (!activeFocus || !root.titleItem)
                 return
             if (focusReason === Qt.BacktabFocusReason) {
-                root.titleItem.forceActiveFocus(Qt.BacktabFocusReason)
+                const prev = root.titleItem.nextItemInFocusChain(false)
+                if (prev && prev !== head && prev !== tail)
+                    prev.forceActiveFocus(Qt.BacktabFocusReason)
             } else {
                 const next = tail.nextItemInFocusChain(true)
                 if (next && next !== head && next !== tail)
@@ -317,7 +325,9 @@ Rectangle {
                 if (prev && prev !== head && prev !== tail)
                     prev.forceActiveFocus(Qt.BacktabFocusReason)
             } else {
-                const next = root.titleItem.nextItemInFocusChain(true)
+                let next = root.titleItem.nextItemInFocusChain(true)
+                if (next === head)
+                    next = tail.nextItemInFocusChain(true)
                 if (next && next !== head && next !== tail)
                     next.forceActiveFocus(Qt.TabFocusReason)
             }

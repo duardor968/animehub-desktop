@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <utility>
 
 namespace animehub::remote {
@@ -33,6 +34,10 @@ constexpr auto kInboxInterval = 1min;
 constexpr auto kChannelSilence = 60s;
 // Reconnection waits 1 s after a drop, doubling after each failed attempt.
 constexpr auto kReconnectLimit = 60s;
+// Bound SSE framing buffer and JSON response bodies so a misbehaving proxy/server cannot grow RAM
+// without limit.
+constexpr qsizetype kMaxChannelBufferBytes = 1024 * 1024;
+constexpr qint64 kMaxResponseBodyBytes = 4 * 1024 * 1024;
 
 QJsonObject profileJson(const Profile& p) {
     return {{QStringLiteral("id"), p.id},
@@ -202,18 +207,30 @@ void RemoteService::readChannel() {
         refreshLinks(true);
         emit changed();
     }
-    channelBuffer_ += channel_->readAll().replace('\r', QByteArray());
-    for (qsizetype end; (end = channelBuffer_.indexOf("\n\n")) >= 0;) {
-        const auto block = channelBuffer_.left(end);
-        channelBuffer_.remove(0, end + 2);
-        for (const auto& line : block.split('\n')) {
-            if (!line.startsWith("event:"))
-                continue;
-            const auto type = line.mid(6).trimmed();
-            if (type == "inbox")
-                poll();
-            else if (type == "links")
-                refreshLinks(true);
+    while (channel_ && channel_->bytesAvailable() > 0) {
+        const qsizetype allowance = kMaxChannelBufferBytes - channelBuffer_.size() + 1;
+        auto chunk = channel_->read(allowance);
+        if (chunk.isEmpty())
+            break;
+        if (channelBuffer_.size() + chunk.size() > kMaxChannelBufferBytes) {
+            channelBuffer_.clear();
+            channel_->abort(); // channelClosed() resets state and schedules reconnect
+            return;
+        }
+        chunk.replace('\r', QByteArray());
+        channelBuffer_ += chunk;
+        for (qsizetype end; (end = channelBuffer_.indexOf("\n\n")) >= 0;) {
+            const auto block = channelBuffer_.left(end);
+            channelBuffer_.remove(0, end + 2);
+            for (const auto& line : block.split('\n')) {
+                if (!line.startsWith("event:"))
+                    continue;
+                const auto type = line.mid(6).trimmed();
+                if (type == "inbox")
+                    poll();
+                else if (type == "links")
+                    refreshLinks(true);
+            }
         }
     }
 }
@@ -308,24 +325,43 @@ void RemoteService::request(const QByteArray& method, const QString& path, const
                             request, method,
                             method == "GET" ? QByteArray{}
                                             : QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, mode, done = std::move(done)] {
-        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const auto payload = QJsonDocument::fromJson(reply->readAll()).object();
-        reply->deleteLater();
-        --inFlight_;
-        if (mode == Mode::Quiet) {
-            done(status, payload);
-            return;
-        }
-        if (mode == Mode::User)
-            --operations_;
-        if (status < 200 || status >= 300)
-            fail(QStringLiteral("No se pudo contactar con AnimeHub. Vuelve a intentarlo."));
-        if (status >= 200 && status < 300 && journalValid_ && !localAttention_)
-            error_.clear();
-        done(status, payload);
-        emit changed();
-    });
+    auto oversized = std::make_shared<bool>(false);
+    connect(reply, &QNetworkReply::downloadProgress, reply,
+            [reply, oversized](qint64 received, qint64 total) {
+                if (received > kMaxResponseBodyBytes || total > kMaxResponseBodyBytes) {
+                    *oversized = true;
+                    reply->abort();
+                }
+            });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, oversized, mode, done = std::move(done)] {
+                int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                QJsonObject payload;
+                if (!*oversized && reply->isOpen()) {
+                    const auto raw = reply->read(kMaxResponseBodyBytes + 1);
+                    if (raw.size() > kMaxResponseBodyBytes) {
+                        *oversized = true;
+                    } else {
+                        payload = QJsonDocument::fromJson(raw).object();
+                    }
+                }
+                if (*oversized)
+                    status = 0;
+                reply->deleteLater();
+                --inFlight_;
+                if (mode == Mode::Quiet) {
+                    done(status, payload);
+                    return;
+                }
+                if (mode == Mode::User)
+                    --operations_;
+                if (status < 200 || status >= 300)
+                    fail(QStringLiteral("No se pudo contactar con AnimeHub. Vuelve a intentarlo."));
+                if (status >= 200 && status < 300 && journalValid_ && !localAttention_)
+                    error_.clear();
+                done(status, payload);
+                emit changed();
+            });
 }
 void RemoteService::registerDevice(const QString& name) {
     if (registered() || busy() || name.trimmed().isEmpty())

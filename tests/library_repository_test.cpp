@@ -6,6 +6,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QSignalSpy>
 #include <QSqlError>
@@ -153,6 +156,53 @@ api::AnimeDetail detailOf(const QString& slug, const QList<api::Relation>& relat
     detail.title = slug;
     detail.relations = relations;
     return detail;
+}
+
+QByteArray animeJsonWithRelations(const QString& slug, const QString& title,
+                                  const QList<std::pair<QString, QString>>& outgoing,
+                                  const QList<std::pair<QString, QString>>& incoming = {},
+                                  const QString& status = QStringLiteral("FINISHED")) {
+    const auto makeRel = [](const QString& kind, const QString& target_slug) {
+        return QJsonObject{
+            {QStringLiteral("kind"), kind},
+            {QStringLiteral("position"), 0},
+            {QStringLiteral("anime"),
+             QJsonObject{
+                 {QStringLiteral("id"), target_slug},
+                 {QStringLiteral("slug"), target_slug},
+                 {QStringLiteral("title"), target_slug},
+                 {QStringLiteral("synopsis"), QString()},
+                 {QStringLiteral("posterUrl"), QJsonValue::Null},
+                 {QStringLiteral("backdropUrl"), QJsonValue::Null},
+                 {QStringLiteral("status"), QStringLiteral("FINISHED")},
+                 {QStringLiteral("mature"), false},
+             }},
+        };
+    };
+    QJsonArray out_arr;
+    for (const auto& [kind, target] : outgoing) {
+        out_arr.append(makeRel(kind, target));
+    }
+    QJsonArray in_arr;
+    for (const auto& [kind, target] : incoming) {
+        in_arr.append(makeRel(kind, target));
+    }
+    QJsonObject data{
+        {QStringLiteral("id"), slug},
+        {QStringLiteral("slug"), slug},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("synopsis"), QString()},
+        {QStringLiteral("posterUrl"), QJsonValue::Null},
+        {QStringLiteral("backdropUrl"), QJsonValue::Null},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("mature"), false},
+        {QStringLiteral("sourceUrl"), QStringLiteral("https://animeav1.com/media/") + slug},
+        {QStringLiteral("genres"), QJsonArray{}},
+        {QStringLiteral("relations"), out_arr},
+        {QStringLiteral("incomingRelations"), in_arr},
+    };
+    return QJsonDocument(QJsonObject{{QStringLiteral("data"), data}})
+        .toJson(QJsonDocument::Compact);
 }
 
 } // namespace
@@ -1669,6 +1719,347 @@ private slots:
         const auto entries = repository_->entries();
         QCOMPARE(entries->size(), 1);
         QCOMPARE(entries->first().slug, QStringLiteral("cowboy-bebop"));
+    }
+
+    void relationStubSnapshotDoesNotStampRefreshedAt() {
+        const auto root_slug = frieren().slug;
+        QVERIFY(repository_->setInLibrary(root_slug, true));
+        QVERIFY(repository_->createFranchise(QStringLiteral("Frieren"), root_slug));
+
+        // An existing neighbor that already had a full refresh must keep its refreshed_at.
+        auto already_refreshed = frieren();
+        already_refreshed.slug = QStringLiteral("existing-side");
+        already_refreshed.title = QStringLiteral("Existing Side");
+        QVERIFY(repository_->saveSnapshot(already_refreshed, true));
+        const auto existing_before = (*repository_->anime(already_refreshed.slug))->refreshedAt;
+        QVERIFY(existing_before.isValid());
+
+        const auto detail =
+            detailOf(root_slug, {relationTo(QStringLiteral("brand-new-sequel")),
+                                 relationTo(already_refreshed.slug, api::RelationKind::SideStory)});
+        const auto discovered = repository_->discoverFranchiseRelations(detail);
+        QVERIFY2(discovered, why(discovered));
+        QVERIFY(discovered->contains(QStringLiteral("brand-new-sequel")));
+
+        // Full detail subject gets refreshed_at; newly discovered stub stays unrefreshed!
+        QVERIFY((*repository_->anime(root_slug))->refreshedAt.isValid());
+        const auto stub = repository_->anime(QStringLiteral("brand-new-sequel"));
+        QVERIFY(stub && *stub);
+        QVERIFY(!(*stub)->refreshedAt.isValid());
+        // Already-refreshed neighbor preserves its timestamp.
+        QCOMPARE((*repository_->anime(already_refreshed.slug))->refreshedAt, existing_before);
+        // Unrefreshed members query returns only the unexpanded stub.
+        const auto unrefreshed = repository_->unrefreshedFranchiseMembers(root_slug);
+        QVERIFY(unrefreshed);
+        QCOMPARE(*unrefreshed, QStringList{QStringLiteral("brand-new-sequel")});
+    }
+
+    void bfsFranchiseExpansionWalksFourSeasonChainAndRespectsExclusionsAndCycles() {
+        // Chain S4 -> S3 -> S2 <-> S1 (with cycle S1 <-> S2), plus S4 -> S5 excluded by user.
+        auto s4 = frieren();
+        s4.slug = QStringLiteral("kingdom-s4");
+        s4.title = QStringLiteral("Kingdom 4th Season");
+        QVERIFY(repository_->saveSnapshot(s4, false));
+        QVERIFY(repository_->setInLibrary(s4.slug, true));
+        QVERIFY(repository_->createFranchise(QStringLiteral("Kingdom"), s4.slug));
+
+        auto s5 = frieren();
+        s5.slug = QStringLiteral("kingdom-s5");
+        s5.title = QStringLiteral("Kingdom 5th Season");
+        QVERIFY(repository_->saveSnapshot(s5, false));
+        QVERIFY(repository_->setInLibrary(s5.slug, true));
+        QVERIFY(repository_->removePersonalRecord(s5.slug)); // adds to personal_exclusion
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        server.json("/api/v1/anime/kingdom-s4",
+                    animeJsonWithRelations(
+                        QStringLiteral("kingdom-s4"), QStringLiteral("Kingdom 4th Season"),
+                        {{QStringLiteral("PREQUEL"), QStringLiteral("kingdom-s3")},
+                         {QStringLiteral("SEQUEL"), QStringLiteral("kingdom-s5")}}));
+        server.json("/api/v1/anime/kingdom-s3",
+                    animeJsonWithRelations(
+                        QStringLiteral("kingdom-s3"), QStringLiteral("Kingdom 3rd Season"),
+                        {{QStringLiteral("PREQUEL"), QStringLiteral("kingdom-s2")},
+                         {QStringLiteral("SEQUEL"), QStringLiteral("kingdom-s4")}}));
+        server.json("/api/v1/anime/kingdom-s2",
+                    animeJsonWithRelations(
+                        QStringLiteral("kingdom-s2"), QStringLiteral("Kingdom 2nd Season"),
+                        {{QStringLiteral("PREQUEL"), QStringLiteral("kingdom-s1")},
+                         {QStringLiteral("SEQUEL"), QStringLiteral("kingdom-s3")}}));
+        server.json(
+            "/api/v1/anime/kingdom-s1",
+            animeJsonWithRelations(QStringLiteral("kingdom-s1"), QStringLiteral("Kingdom"),
+                                   {{QStringLiteral("SEQUEL"), QStringLiteral("kingdom-s2")}}));
+        for (const auto& slug : {"kingdom-s4", "kingdom-s3", "kingdom-s2", "kingdom-s1"}) {
+            server.json(QByteArray("/api/v1/anime/") + slug + "/episodes", kOneEpisode);
+        }
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({
+            .franchiseExpansionSpacing = std::chrono::milliseconds{10},
+            .maxFranchiseExpansionSlugs = 64,
+        });
+
+        service.refresh(s4.slug, false);
+
+        // One BFS wave discovers and refreshes S4 -> S3 -> S2 -> S1 completely!
+        QTRY_VERIFY_WITH_TIMEOUT(
+            inLibrary(QStringLiteral("kingdom-s1")) &&
+                (*repository_->anime(QStringLiteral("kingdom-s1")))->refreshedAt.isValid() &&
+                !service.isRefreshing(QStringLiteral("kingdom-s1")),
+            5000);
+        // Wait briefly to guarantee cycles (S1 <-> S2 <-> S3 <-> S4) do not keep looping.
+        QTest::qWait(80);
+
+        for (const auto& slug : {QStringLiteral("kingdom-s4"), QStringLiteral("kingdom-s3"),
+                                 QStringLiteral("kingdom-s2"), QStringLiteral("kingdom-s1")}) {
+            const auto rec = repository_->anime(slug);
+            QVERIFY(rec && *rec);
+            QVERIFY2((*rec)->inLibrary, qPrintable(slug));
+            QVERIFY2((*rec)->refreshedAt.isValid(), qPrintable(slug));
+            QCOMPARE(server.count("/api/v1/anime/" + slug.toUtf8()), 1);
+        }
+        // Excluded S5 was NEVER re-admitted or fetched!
+        QVERIFY(!inLibrary(s5.slug));
+        QCOMPARE(server.count("/api/v1/anime/kingdom-s5"), 0);
+        const auto groups = repository_->franchises();
+        QCOMPARE(groups->size(), 1);
+        QCOMPARE(groups->first().members,
+                 (QStringList{QStringLiteral("kingdom-s1"), QStringLiteral("kingdom-s2"),
+                              QStringLiteral("kingdom-s3"), QStringLiteral("kingdom-s4")}));
+    }
+
+    void sweepPrioritizesUnexpandedStubsAndCancelsPreviousSweepQueue() {
+        const auto now_ms = QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+        const auto days_ago = [now_ms](qint64 days) {
+            return now_ms - days * 24LL * 3600LL * 1000LL;
+        };
+        const auto seed = [&](const QString& slug, std::optional<qint64> refreshed_ms,
+                              bool archived = false) {
+            auto record = frieren();
+            record.slug = slug;
+            record.title = slug;
+            record.status = api::AnimeStatus::Finished;
+            QVERIFY(repository_->saveSnapshot(record, false));
+            QVERIFY(repository_->setInLibrary(slug, true));
+            if (archived) {
+                QVERIFY(repository_->setArchived(slug, true));
+            }
+            if (refreshed_ms) {
+                QVERIFY(database_->run(
+                    QStringLiteral("UPDATE anime SET refreshed_at = ? WHERE slug = ?"),
+                    {*refreshed_ms, slug}));
+            }
+        };
+
+        // Unexpanded archived stub (NULL), zero-timestamp stub (0), and older stale finished anime.
+        seed(QStringLiteral("stub-null-archived"), std::nullopt, true);
+        seed(QStringLiteral("stub-zero"), 0, false);
+        seed(QStringLiteral("stale-older"), days_ago(30), false);
+        seed(QStringLiteral("stale-newer"), days_ago(15), false);
+
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        QStringList fetch_order;
+        for (const auto& slug : {QStringLiteral("stub-null-archived"), QStringLiteral("stub-zero"),
+                                 QStringLiteral("stale-older"), QStringLiteral("stale-newer")}) {
+            const QByteArray body = animeJsonWithRelations(slug, slug, {});
+            server.route("GET", "/api/v1/anime/" + slug.toUtf8(),
+                         [&, slug, body](const testing::HttpTestServer::Request&) {
+                             fetch_order.append(slug);
+                             return testing::HttpTestServer::Response{.status = 200, .body = body};
+                         });
+            server.json("/api/v1/anime/" + slug.toUtf8() + "/episodes", kOneEpisode);
+        }
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({
+            .sweepSpacing = std::chrono::milliseconds{25},
+            .finishedRefreshAge = std::chrono::hours(24 * 7),
+            .finishedSweepBatch = 1,
+        });
+
+        // Re-invoking sweep() immediately cancels the first sweep's pending queue so nothing
+        // duplicates or overlaps.
+        service.sweep();
+        service.sweep();
+
+        QTRY_COMPARE_WITH_TIMEOUT(fetch_order.size(), 3, 3000);
+        QTest::qWait(80);
+        QCOMPARE(fetch_order.size(), 3);
+        // Both unexpanded stubs (non-archived stub-zero, then archived stub-null-archived) run
+        // BEFORE normal 7-day stale rotation (stale-older, batch=1).
+        QCOMPARE(fetch_order,
+                 (QStringList{QStringLiteral("stub-zero"), QStringLiteral("stub-null-archived"),
+                              QStringLiteral("stale-older")}));
+        QCOMPARE(server.count("/api/v1/anime/stale-newer"), 0);
+    }
+
+    void relocateFilesRunsAtomicallyStandaloneViaSavepoint() {
+        const auto slug = frieren().slug;
+        const auto root = QDir::rootPath() + QStringLiteral("Anime/");
+        const auto old_dir = root + QStringLiteral("old-folder");
+        const auto new_dir = root + QStringLiteral("new-folder");
+        const auto old_file = old_dir + QStringLiteral("/ep1.mp4");
+        const auto new_file = new_dir + QStringLiteral("/ep1.mp4");
+        QVERIFY(repository_->setEpisodeFile(slug, 1, old_file, 100));
+
+        // Fail halfway through (after media_file is updated, before episode is updated):
+        // standalone relocateFiles() MUST roll back media_file atomically!
+        QVERIFY(database_->run(QStringLiteral(
+            "CREATE TRIGGER fail_episode_relocate BEFORE UPDATE OF file_path ON episode BEGIN "
+            "SELECT RAISE(ABORT, 'simulated failure'); END")));
+        const auto failed = repository_->relocateFiles(old_dir, new_dir);
+        QVERIFY(!failed);
+        QCOMPARE(repository_->episodeLocations(slug, 1)->first().path, old_file);
+        QCOMPARE((*repository_->episode(slug, 1))->filePath, old_file);
+
+        // Once the failure is gone, standalone relocateFiles() commits cleanly.
+        QVERIFY(database_->run(QStringLiteral("DROP TRIGGER fail_episode_relocate")));
+        const auto moved = repository_->relocateFiles(old_dir, new_dir);
+        QVERIFY2(moved, why(moved));
+        QCOMPARE(*moved, 1);
+        QCOMPARE(repository_->episodeLocations(slug, 1)->first().path, new_file);
+        QCOMPARE((*repository_->episode(slug, 1))->filePath, new_file);
+    }
+
+    void bfsExpandsFullChainWhenGroupLinkedWorksCreatesNewFranchise() {
+        // Chain S1 <-> S2 <-> S3 <-> S4 <-> S5 <-> S6 with NO pre-existing franchise.
+        // Adding S6 then S5 lets groupLinkedWorks() create {S5, S6}, after which S5's own
+        // neighbor S4 and the rest of the chain S3..S1 must all admit and expand in one BFS wave.
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        server.json(
+            "/api/v1/anime/chain-s6",
+            animeJsonWithRelations(QStringLiteral("chain-s6"), QStringLiteral("Chain S6"),
+                                   {{QStringLiteral("PREQUEL"), QStringLiteral("chain-s5")}}));
+        server.json(
+            "/api/v1/anime/chain-s5",
+            animeJsonWithRelations(QStringLiteral("chain-s5"), QStringLiteral("Chain S5"),
+                                   {{QStringLiteral("PREQUEL"), QStringLiteral("chain-s4")},
+                                    {QStringLiteral("SEQUEL"), QStringLiteral("chain-s6")}}));
+        server.json(
+            "/api/v1/anime/chain-s4",
+            animeJsonWithRelations(QStringLiteral("chain-s4"), QStringLiteral("Chain S4"),
+                                   {{QStringLiteral("PREQUEL"), QStringLiteral("chain-s3")},
+                                    {QStringLiteral("SEQUEL"), QStringLiteral("chain-s5")}}));
+        server.json(
+            "/api/v1/anime/chain-s3",
+            animeJsonWithRelations(QStringLiteral("chain-s3"), QStringLiteral("Chain S3"),
+                                   {{QStringLiteral("PREQUEL"), QStringLiteral("chain-s2")},
+                                    {QStringLiteral("SEQUEL"), QStringLiteral("chain-s4")}}));
+        server.json(
+            "/api/v1/anime/chain-s2",
+            animeJsonWithRelations(QStringLiteral("chain-s2"), QStringLiteral("Chain S2"),
+                                   {{QStringLiteral("PREQUEL"), QStringLiteral("chain-s1")},
+                                    {QStringLiteral("SEQUEL"), QStringLiteral("chain-s3")}}));
+        server.json(
+            "/api/v1/anime/chain-s1",
+            animeJsonWithRelations(QStringLiteral("chain-s1"), QStringLiteral("Chain S1"),
+                                   {{QStringLiteral("SEQUEL"), QStringLiteral("chain-s2")}}));
+        for (const auto& slug :
+             {"chain-s6", "chain-s5", "chain-s4", "chain-s3", "chain-s2", "chain-s1"}) {
+            server.json(QByteArray("/api/v1/anime/") + slug + "/episodes", kOneEpisode);
+        }
+
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({
+            .franchiseExpansionSpacing = std::chrono::milliseconds{10},
+            .maxFranchiseExpansionSlugs = 64,
+        });
+
+        auto s6 = frieren();
+        s6.slug = QStringLiteral("chain-s6");
+        s6.title = QStringLiteral("Chain S6");
+        QVERIFY(service.add(s6));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (*repository_->anime(QStringLiteral("chain-s6")))->refreshedAt.isValid() &&
+                !service.isRefreshing(QStringLiteral("chain-s6")),
+            3000);
+        // Only S6 is in library so far; no franchise yet.
+        QCOMPARE(repository_->franchises()->size(), 0);
+
+        auto s5 = frieren();
+        s5.slug = QStringLiteral("chain-s5");
+        s5.title = QStringLiteral("Chain S5");
+        QVERIFY(service.add(s5));
+
+        // groupLinkedWorks() creates {S5, S6}, second-pass discovery admits S4, and BFS walks
+        // S4..S1!
+        QTRY_VERIFY_WITH_TIMEOUT(
+            inLibrary(QStringLiteral("chain-s1")) &&
+                (*repository_->anime(QStringLiteral("chain-s1")))->refreshedAt.isValid() &&
+                !service.isRefreshing(QStringLiteral("chain-s1")),
+            5000);
+        QTest::qWait(80);
+
+        const auto groups = repository_->franchises();
+        QCOMPARE(groups->size(), 1);
+        QCOMPARE(groups->first().members,
+                 (QStringList{QStringLiteral("chain-s1"), QStringLiteral("chain-s2"),
+                              QStringLiteral("chain-s3"), QStringLiteral("chain-s4"),
+                              QStringLiteral("chain-s5"), QStringLiteral("chain-s6")}));
+    }
+
+    void resetLegacyRelationStubsOnceHealsPreBfsAutoMembersWithoutTouchingManualOrSynced() {
+        const auto now_ms = QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+        // Seed a franchise with:
+        // 1) manual member with episodes_synced_at = NULL (must keep its refreshed_at)
+        // 2) auto-added (manual = 0) synced member with episodes_synced_at set (must keep
+        // refreshed_at) 3) legacy v0.6.2 auto-added (manual = 0) stub with refreshed_at = now &
+        // episodes_synced_at = NULL
+        auto manual_member = frieren();
+        manual_member.slug = QStringLiteral("legacy-manual");
+        manual_member.title = QStringLiteral("Legacy Manual");
+        QVERIFY(repository_->saveSnapshot(manual_member, true));
+        QVERIFY(repository_->setInLibrary(manual_member.slug, true));
+        const auto fid = repository_->createFranchise(QStringLiteral("Legacy"), manual_member.slug);
+        QVERIFY(fid);
+
+        auto synced_auto = frieren();
+        synced_auto.slug = QStringLiteral("legacy-synced-auto");
+        synced_auto.title = QStringLiteral("Legacy Synced Auto");
+        QVERIFY(repository_->saveSnapshot(synced_auto, true));
+        QVERIFY(repository_->setInLibrary(synced_auto.slug, true));
+        QVERIFY(database_->run(
+            QStringLiteral("INSERT INTO franchise_member(franchise_id, slug, included, manual) "
+                           "VALUES (?, ?, 1, 0)"),
+            {*fid, synced_auto.slug}));
+        QVERIFY(
+            database_->run(QStringLiteral("UPDATE anime SET episodes_synced_at = ? WHERE slug = ?"),
+                           {now_ms, synced_auto.slug}));
+
+        auto legacy_stub = frieren();
+        legacy_stub.slug = QStringLiteral("legacy-stub");
+        legacy_stub.title = QStringLiteral("Legacy Stub");
+        QVERIFY(repository_->saveSnapshot(legacy_stub, true));
+        QVERIFY(repository_->setInLibrary(legacy_stub.slug, true));
+        QVERIFY(database_->run(
+            QStringLiteral("INSERT INTO franchise_member(franchise_id, slug, included, manual) "
+                           "VALUES (?, ?, 1, 0)"),
+            {*fid, legacy_stub.slug}));
+
+        const auto first_reset = repository_->resetLegacyRelationStubsOnce();
+        QVERIFY2(first_reset, why(first_reset));
+        QCOMPARE(*first_reset, 1);
+        QVERIFY((*repository_->anime(manual_member.slug))->refreshedAt.isValid());
+        QVERIFY((*repository_->anime(synced_auto.slug))->refreshedAt.isValid());
+        QVERIFY(!(*repository_->anime(legacy_stub.slug))->refreshedAt.isValid());
+
+        // Second call is a no-op (tracked in `maintenance`), even if refreshed_at is stamped later.
+        QVERIFY(database_->run(QStringLiteral("UPDATE anime SET refreshed_at = ? WHERE slug = ?"),
+                               {now_ms, legacy_stub.slug}));
+        const auto second_reset = repository_->resetLegacyRelationStubsOnce();
+        QVERIFY2(second_reset, why(second_reset));
+        QCOMPARE(*second_reset, 0);
+        QVERIFY((*repository_->anime(legacy_stub.slug))->refreshedAt.isValid());
     }
 };
 

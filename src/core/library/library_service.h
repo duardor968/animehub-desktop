@@ -89,7 +89,8 @@ public:
         return refreshing_.contains(slug);
     }
 
-    // Background sweep and broken-media repair timing; tests shrink these so suites finish fast.
+    // Background sweep, franchise BFS expansion and broken-media repair timing; tests shrink
+    // these so suites finish fast.
     struct MaintenancePolicy {
         std::chrono::milliseconds sweepSpacing{3000};
         std::chrono::seconds finishedRefreshAge{std::chrono::hours(24 * 7)};
@@ -97,6 +98,8 @@ public:
         std::chrono::milliseconds mediaRepairInterval{150};
         std::chrono::milliseconds mediaRepairCooldown{std::chrono::minutes(2)};
         int maxConcurrentMediaRepairs{2};
+        std::chrono::milliseconds franchiseExpansionSpacing{200};
+        qsizetype maxFranchiseExpansionSlugs{64};
     };
 
     void setMaintenancePolicy(MaintenancePolicy policy) {
@@ -141,12 +144,23 @@ private:
         bool fullEpisodes = false;
     };
 
+    struct SweepItem {
+        QString slug;
+        bool active = false;
+        bool onlyIfUnrefreshed = false;
+    };
+
     void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
     void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
     [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
     void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
+    void enqueueFranchiseExpansion(const QString& root_slug, const QStringList& discovered,
+                                   bool group_created);
+    void drainFranchiseExpansion();
+    void finishFranchiseExpansion(const QString& slug);
+    void drainSweepQueue();
     void scheduleMediaRepairDrain();
     void drainMediaRepairs();
     void finishMediaRepair(const QString& slug, bool ok,
@@ -178,6 +192,13 @@ private:
     QHash<QString, Held> held_;
     QTimer recent_timer_;
     QTimer sweep_timer_;
+    QTimer sweep_dispatch_timer_;
+    QList<SweepItem> sweep_queue_;
+    QTimer franchise_bfs_timer_;
+    QStringList franchise_bfs_queue_;
+    QSet<QString> franchise_bfs_queued_;
+    QSet<QString> franchise_bfs_visited_;
+    QSet<QString> franchise_bfs_active_;
     bool checking_recent_ = false;
     bool verifying_files_ = false;
     std::shared_ptr<LibraryService*> alive_;

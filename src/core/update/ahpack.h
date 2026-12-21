@@ -104,7 +104,7 @@ signals:
 private:
     void fetchNextRange();
     void handleRangeComplete(const ByteRange& range, const QByteArray& bytes);
-    bool handleFullStreamChunk(const QByteArray& chunk);
+    StreamAction handleFullStreamChunk(const QByteArray& chunk);
     void extractEntryFromBuffer(const UpdateFileEntry& entry, const QByteArray& bytes);
     void updateSpeedAndEmit(qint64 current_downloaded);
     void finishSuccess();

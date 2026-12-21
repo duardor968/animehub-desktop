@@ -98,8 +98,13 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
         }
         // Transfers in flight died with the engine; they resume once it is back.
         for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
-            if (it->state == TaskState::Downloading && it->engine == DownloadEngine::Native) {
-                live_[it.key()].gid.clear();
+            if (it->engine != DownloadEngine::Native) {
+                continue;
+            }
+            if (const auto live = live_.find(it.key()); live != live_.end()) {
+                live->gid.clear();
+            }
+            if (it->state == TaskState::Downloading) {
                 retryLater(it.key(), TaskIssue::Engine, message);
             }
         }
@@ -202,7 +207,8 @@ void DownloadManager::shutdown(std::function<void()> done) {
         }
         if (it->engine == DownloadEngine::Native &&
             (it->state == TaskState::Downloading ||
-             (it->state == TaskState::Paused && live != live_.end() && !live->gid.isEmpty()))) {
+             ((it->state == TaskState::Paused || it->state == TaskState::Queued) &&
+              live != live_.end() && !live->gid.isEmpty()))) {
             had_native_transfer = true;
         }
         if (it->state == TaskState::Downloading || it->state == TaskState::Resolving ||
@@ -217,6 +223,10 @@ void DownloadManager::shutdown(std::function<void()> done) {
         }
     }
     services_.aria2.shutdown(std::move(done), had_native_transfer);
+}
+
+void DownloadManager::reconcileConcurrency() {
+    pump();
 }
 
 QList<Task> DownloadManager::tasks() const {
@@ -439,6 +449,7 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     if (!created) {
         return std::unexpected(created.error().message);
     }
+    forgetCompleted(slug, {number});
     tasks_.insert(created->id, *created);
     syncEpisodeIndex(*created);
     emit taskAdded(created->id);
@@ -475,6 +486,14 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         auto ids = services_.repository.remoteTaskIds(sourceRequestId);
         if (!ids)
             return std::unexpected(ids.error().message);
+        if (!created->isEmpty()) {
+            QList<double> created_numbers;
+            created_numbers.reserve(created->size());
+            for (const auto& task : *created) {
+                created_numbers.append(task.number);
+            }
+            forgetCompleted(slug, created_numbers);
+        }
         for (const auto id : *ids) {
             if (tasks_.contains(id))
                 continue;
@@ -519,6 +538,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         if (!created) {
             return std::unexpected(created.error().message);
         }
+        forgetCompleted(slug, fresh);
         for (auto& task : *created) {
             tasks_.insert(task.id, task);
             syncEpisodeIndex(task);
@@ -564,6 +584,12 @@ void DownloadManager::pump() {
     } else if (mega_until_.isValid()) {
         next_wake = mega_until_;
     }
+    if (transfer_it_until_.isValid() && transfer_it_until_ <= now) {
+        transfer_it_until_ = {};
+    } else if (transfer_it_until_.isValid() &&
+               (!next_wake.isValid() || transfer_it_until_ < next_wake)) {
+        next_wake = transfer_it_until_;
+    }
     for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
         if (it->state != TaskState::Waiting) {
             continue;
@@ -596,6 +622,14 @@ void DownloadManager::pump() {
             }
             if (running(native) >= limit) {
                 continue;
+            }
+            if (native) {
+                if (const auto live = live_.find(task.id);
+                    live != live_.end() && !live->gid.isEmpty()) {
+                    services_.aria2.resume(live->gid);
+                    setState(task.id, TaskState::Downloading);
+                    continue;
+                }
             }
             resolve(task.id);
         }
@@ -1152,9 +1186,19 @@ void DownloadManager::verifyMega(qint64 id) {
     });
 }
 
-void DownloadManager::complete(qint64 id, const QString& path) {
+void DownloadManager::complete(qint64 id, const QString& path, bool already_recorded) {
     auto& task = tasks_[id];
     const auto size = QFileInfo(path).size();
+    if (!already_recorded) {
+        if (auto recorded = services_.library.setEpisodeFile(task.slug, task.number, path, size);
+            !recorded) {
+            qWarning("library: %s", qPrintable(recorded.error().message));
+            fail(id, TaskIssue::Storage,
+                 QStringLiteral("No se pudo guardar el vídeo en la biblioteca; está en ") +
+                     QDir::toNativeSeparators(path));
+            return;
+        }
+    }
     task.targetPath = path;
     task.bytesDone = size;
     task.bytesTotal = size;
@@ -1165,10 +1209,6 @@ void DownloadManager::complete(qint64 id, const QString& path) {
     task.detour = TaskIssue::None;
     task.finishedAt = QDateTime::currentDateTimeUtc();
     live_.remove(id);
-    if (auto recorded = services_.library.setEpisodeFile(task.slug, task.number, path, size);
-        !recorded) {
-        qWarning("library: %s", qPrintable(recorded.error().message));
-    }
     store(task);
     emit taskCompleted(id);
     pump();
@@ -1385,13 +1425,12 @@ bool DownloadManager::resumeTask(qint64 id) {
     }
     it->pausedWithAll = false;
     auto& live = live_[id];
-    if (!live.gid.isEmpty() && services_.aria2.isReady()) {
-        services_.aria2.resume(live.gid);
-        setState(id, TaskState::Downloading);
-    } else {
+    if (!services_.aria2.isReady()) {
         live.gid.clear();
-        setState(id, TaskState::Queued);
     }
+    // Always transition through Queued so pump() enforces maxConcurrent and queue order,
+    // unpausing an existing aria2 gid without spawning a duplicate transfer.
+    setState(id, TaskState::Queued);
     return true;
 }
 
@@ -1481,6 +1520,7 @@ void DownloadManager::liftMegaQuota() {
     const bool blocked = mega_until_.isValid();
     mega_until_ = {};
     mega_until_known_ = false;
+    transfer_it_until_ = {};
     for (auto& task : tasks_) {
         // As when the quota frees by itself: JDownloader gets another chance.
         task.jdUnreachable = false;
@@ -1517,6 +1557,22 @@ void DownloadManager::requeue(qint64 id) {
     task.state = TaskState::Queued;
     task.bytesPerSecond = 0;
     store(task);
+}
+
+void DownloadManager::forgetCompleted(const QString& slug, const QList<double>& numbers) {
+    if (numbers.isEmpty()) {
+        return;
+    }
+    QList<qint64> stale;
+    for (const auto& task : tasks_) {
+        if (task.state == TaskState::Completed && task.slug == slug &&
+            numbers.contains(task.number)) {
+            stale.append(task.id);
+        }
+    }
+    for (const auto id : stale) {
+        forget(id);
+    }
 }
 
 void DownloadManager::forget(qint64 id) {

@@ -52,6 +52,7 @@ private:
     QPointer<QQuickWindow> last_window_;
     bool keyboard_ = false;
     bool settling_ = false;
+    bool pointer_down_ = false;
 };
 
 } // namespace animehub::app

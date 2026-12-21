@@ -359,6 +359,99 @@ private slots:
         QCOMPARE(manifest->pack->urls[1],
                  QUrl(QStringLiteral("https://s3.duardo.dev/releases/pack.ahpack")));
     }
+
+    void wrappedApiDataEnvelopeAndAssetsParsed() {
+        const UrlPolicy prod;
+        const auto rel = makeKeyPair(0x83);
+        const KeyRing ring{.keys = {TrustedKey{.id = QStringLiteral("release-test"),
+                                               .publicKey = rel.pub,
+                                               .isRecovery = false}}};
+        QJsonObject payload = validWin64Payload();
+        payload.insert(
+            QStringLiteral("installer"),
+            QJsonObject{
+                {QStringLiteral("filename"), QStringLiteral("AnimeHub-0.5.0-win64-setup.exe")},
+                {QStringLiteral("size"), 8192},
+                {QStringLiteral("sha256"), validSha('5')},
+                {QStringLiteral("urls"),
+                 QJsonArray{
+                     QStringLiteral("https://github.com/duardor968/animehub-desktop/releases/"
+                                    "download/v0.5.0/AnimeHub-0.5.0-win64-setup.exe")}},
+            });
+        const QByteArray env_bytes = signEnvelope(payload, QStringLiteral("release-test"), rel);
+
+        // Exact production shape from GET /api/v1/desktop/releases/latest?channel=stable.
+        const QJsonObject wrapped{
+            {QStringLiteral("data"),
+             QJsonObject{
+                 {QStringLiteral("version"), QStringLiteral("0.5.0")},
+                 {QStringLiteral("tag"), QStringLiteral("v0.5.0")},
+                 {QStringLiteral("channel"), QStringLiteral("stable")},
+                 {QStringLiteral("paused"), false},
+                 {QStringLiteral("minSupportedVersion"), QStringLiteral("0.3.0")},
+                 {QStringLiteral("notes"), QStringLiteral("Notas reales desde la API")},
+                 {QStringLiteral("releaseUrl"),
+                  QStringLiteral("https://github.com/duardor968/animehub-desktop/releases/"
+                                 "tag/v0.5.0")},
+                 {QStringLiteral("manifests"),
+                  QJsonObject{
+                      {QStringLiteral("win64"),
+                       QJsonObject{
+                           {QStringLiteral("url"),
+                            QStringLiteral("https://github.com/duardor968/animehub-desktop/"
+                                           "releases/download/v0.5.0/update-win64.json")},
+                           {QStringLiteral("sha256"), validSha('9')},
+                           {QStringLiteral("envelope"),
+                            QJsonDocument::fromJson(env_bytes).object()},
+                       }},
+                      {QStringLiteral("linuxX64"), QJsonValue::Null},
+                  }},
+                 {QStringLiteral("assets"),
+                  QJsonObject{
+                      {QStringLiteral("windowsInstaller"),
+                       QJsonObject{
+                           {QStringLiteral("fileName"),
+                            QStringLiteral("AnimeHub-0.5.0-win64-setup.exe")},
+                           {QStringLiteral("size"), 8192},
+                           {QStringLiteral("sha256"), validSha('5')},
+                           {QStringLiteral("urls"),
+                            QJsonArray{QStringLiteral(
+                                "https://s3.duardo.dev/releases/AnimeHub-0.5.0-win64-setup.exe")}},
+                       }},
+                  }},
+             }},
+        };
+
+        const auto parsed = parseApiReleaseResponse(
+            QJsonDocument(wrapped).toJson(QJsonDocument::Compact), QStringLiteral("win64"), prod);
+        QVERIFY2(parsed.has_value(), parsed.has_value() ? "" : qPrintable(parsed.error().message));
+        QVERIFY(!parsed->paused);
+        QCOMPARE(parsed->latestVersion, std::optional<SemVer>(SemVer{0, 5, 0}));
+        QCOMPARE(parsed->minSupportedVersion, std::optional<SemVer>(SemVer{0, 3, 0}));
+        QCOMPARE(parsed->notes, QStringLiteral("Notas reales desde la API"));
+        QCOMPARE(parsed->releaseUrl,
+                 QUrl(QStringLiteral(
+                     "https://github.com/duardor968/animehub-desktop/releases/tag/v0.5.0")));
+        QVERIFY(!parsed->inlineEnvelopeJson.isEmpty());
+
+        auto manifest = verifyAndParseManifestEnvelope(parsed->inlineEnvelopeJson, ring, {},
+                                                       QStringLiteral("win64"), prod);
+        QVERIFY(manifest.has_value());
+        mergeExtraMirrorUrls(*manifest, parsed->extraAssetUrls, prod);
+        QVERIFY(manifest->installer.has_value());
+        QCOMPARE(manifest->installer->urls.size(), 2);
+        QCOMPARE(
+            manifest->installer->urls[1],
+            QUrl(QStringLiteral("https://s3.duardo.dev/releases/AnimeHub-0.5.0-win64-setup.exe")));
+
+        // Wrapped paused kill-switch must also unwrap cleanly.
+        const QByteArray wrapped_paused =
+            R"({"data":{"channel":"stable","paused":true,"minSupportedVersion":"0.4.0"}})";
+        const auto paused = parseApiReleaseResponse(wrapped_paused, QStringLiteral("win64"), prod);
+        QVERIFY(paused.has_value());
+        QVERIFY(paused->paused);
+        QCOMPARE(paused->minSupportedVersion, std::optional<SemVer>(SemVer{0, 4, 0}));
+    }
 };
 
 QTEST_GUILESS_MAIN(UpdateManifestTest)
