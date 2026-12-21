@@ -2,6 +2,7 @@
 #include "app_controller.h"
 #include "glyph_provider.h"
 #include "input_modality.h"
+#include "network/proxy_config.h"
 #include "smoke_flow.h"
 
 #include <QApplication>
@@ -40,6 +41,22 @@
 #include <crtdbg.h>
 #endif
 
+namespace animehub::app::detail {
+
+// Lives on the main thread; Qt's per-object connection lock safely disconnects worker-thread
+// QNetworkAccessManager receivers if QQuickPixmapReader destroys them mid-update.
+class ProxyUpdateRelay final : public QObject {
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+signals:
+    void proxyUpdated(animehub::network::ProxyConfig config, QString password);
+};
+
+} // namespace animehub::app::detail
+
 namespace {
 
 // A headless failure must never raise a Windows/CRT dialog on the user's desktop.
@@ -71,11 +88,42 @@ class ImageCacheFactory final : public QQmlNetworkAccessManagerFactory {
 public:
     using FailureCallback = std::function<void(const QUrl&)>;
 
-    explicit ImageCacheFactory(QString directory, FailureCallback on_failure = {})
-        : directory_(std::move(directory)), on_failure_(std::move(on_failure)) {}
+    explicit ImageCacheFactory(QString directory, FailureCallback on_failure = {},
+                               animehub::network::ProxyConfig proxy_config = {},
+                               QString proxy_password = {})
+        : directory_(std::move(directory)), on_failure_(std::move(on_failure)),
+          proxy_config_(std::move(proxy_config)), proxy_password_(std::move(proxy_password)) {}
+
+    [[nodiscard]] animehub::app::detail::ProxyUpdateRelay* relay() {
+        return &relay_;
+    }
+
+    void updateProxy(const animehub::network::ProxyConfig& config, const QString& password) {
+        {
+            std::scoped_lock lock(mutex_);
+            proxy_config_ = config;
+            proxy_password_ = password;
+        }
+        emit relay_.proxyUpdated(config, password);
+    }
 
     QNetworkAccessManager* create(QObject* parent) override {
         auto* network = new QNetworkAccessManager(parent);
+        QObject::connect(
+            &relay_, &animehub::app::detail::ProxyUpdateRelay::proxyUpdated, network,
+            [network](const animehub::network::ProxyConfig& next_config,
+                      const QString& next_password) {
+                animehub::network::applyProxy(*network, next_config, next_password);
+            },
+            Qt::QueuedConnection);
+        animehub::network::ProxyConfig config;
+        QString password;
+        {
+            std::scoped_lock lock(mutex_);
+            config = proxy_config_;
+            password = proxy_password_;
+        }
+        animehub::network::applyProxy(*network, config, password);
         if (QThread::currentThread() != qApp->thread()) {
             auto* cache = new QNetworkDiskCache(network);
             cache->setCacheDirectory(directory_);
@@ -101,6 +149,10 @@ public:
 private:
     QString directory_;
     FailureCallback on_failure_;
+    std::mutex mutex_;
+    animehub::network::ProxyConfig proxy_config_;
+    QString proxy_password_;
+    animehub::app::detail::ProxyUpdateRelay relay_;
 };
 
 } // namespace
@@ -173,7 +225,7 @@ int main(int argc, char* argv[]) {
         QStringLiteral("página"), QStringLiteral("library"));
     const QCommandLineOption smoke_settings(
         QStringLiteral("smoke-settings-page"),
-        QStringLiteral("Categoría de Ajustes: downloads, general, linked-devices o about "
+        QStringLiteral("Categoría de Ajustes: downloads, general, network, linked-devices o about "
                        "(playback abre general y jdownloader, downloads)."),
         QStringLiteral("categoría"), QStringLiteral("downloads"));
     const QCommandLineOption smoke_view(
@@ -202,8 +254,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(smoke_flow);
     const QCommandLineOption smoke_dialog(
         QStringLiteral("smoke-dialog"),
-        QStringLiteral("Diálogo de JDownloader: offer-jdownloader, offer-servers, setup-install, "
-                       "setup-local, setup-account, setup-test o setup-test-error."),
+        QStringLiteral("Diálogo: offer-jdownloader, offer-servers, setup-install, "
+                       "setup-local, setup-account, setup-test, setup-test-error o changelog."),
         QStringLiteral("diálogo"));
     parser.addOption(smoke_dialog);
     // Animations end at the hidden window's own pace: a busy machine needs longer.
@@ -274,7 +326,8 @@ int main(int argc, char* argv[]) {
     if (smoke && (!sizeMatch.hasMatch() || !smokePages.contains(parser.value(smoke_page))))
         return 2;
     const QStringList smokeSettings{QStringLiteral("downloads"), QStringLiteral("general"),
-                                    QStringLiteral("linked-devices"), QStringLiteral("about")};
+                                    QStringLiteral("network"), QStringLiteral("linked-devices"),
+                                    QStringLiteral("about")};
     if (parser.isSet(smoke_settings) && (!smoke || parser.value(smoke_page) != u"settings" ||
                                          !smokeSettings.contains(parser.value(smoke_settings))))
         return 2;
@@ -282,7 +335,7 @@ int main(int argc, char* argv[]) {
         QStringLiteral("offer-jdownloader"), QStringLiteral("offer-servers"),
         QStringLiteral("setup-install"),     QStringLiteral("setup-local"),
         QStringLiteral("setup-account"),     QStringLiteral("setup-test"),
-        QStringLiteral("setup-test-error")};
+        QStringLiteral("setup-test-error"),  QStringLiteral("changelog")};
     if (parser.isSet(smoke_dialog) &&
         (!smoke || !smokeDialogs.contains(parser.value(smoke_dialog))))
         return 2;
@@ -402,11 +455,16 @@ int main(int argc, char* argv[]) {
 
     // Declared before the engine so it outlives it.
     ImageCacheFactory images(
-        QDir(paths.data).filePath(QStringLiteral("cache/images")), [&controller](const QUrl& url) {
+        QDir(paths.data).filePath(QStringLiteral("cache/images")),
+        [&controller](const QUrl& url) {
             QMetaObject::invokeMethod(
                 &controller, [&controller, url] { controller.reportBrokenMediaUrl(url); },
                 Qt::QueuedConnection);
-        });
+        },
+        controller.proxy()->currentConfig(), controller.proxy()->currentPassword());
+    QObject::connect(controller.proxy(), &animehub::app::ProxyView::proxyApplied, images.relay(),
+                     [&images](const animehub::network::ProxyConfig& config,
+                               const QString& password) { images.updateProxy(config, password); });
     QQmlApplicationEngine engine;
     engine.setNetworkAccessManagerFactory(&images);
     engine.addImageProvider(QStringLiteral("glyph"), new animehub::app::GlyphProvider);
@@ -504,7 +562,8 @@ int main(int argc, char* argv[]) {
         const auto dialogName = parser.value(smoke_dialog);
         auto* setup = window->findChild<QObject*>(QStringLiteral("jdSetup"));
         auto* offer = window->findChild<QObject*>(QStringLiteral("downloadOffer"));
-        if (!dialogName.isEmpty() && (!setup || !offer))
+        auto* changelog = window->findChild<QObject*>(QStringLiteral("changelogDialog"));
+        if (!dialogName.isEmpty() && (!setup || !offer || !changelog))
             return 5;
         // "setup-test" shows the test running: its local API is a port that takes the
         // connection and never answers. "setup-test-error" uses the profile's, a closed port.
@@ -516,6 +575,7 @@ int main(int argc, char* argv[]) {
                 QStringLiteral("http://127.0.0.1:%1").arg(silent->serverPort()));
         }
         auto* dialog = dialogName.isEmpty()               ? nullptr
+                       : dialogName == u"changelog"       ? changelog
                        : dialogName.startsWith(u"offer-") ? offer
                                                           : setup;
         if (updateStateName == u"confirm-restart") {
@@ -528,8 +588,10 @@ int main(int argc, char* argv[]) {
             QTimer::singleShot(
                 300, &app, [&controller] { controller.updater()->requestRestartConfirmation(); });
         }
-        QTimer::singleShot(smokeWait, &app, [&controller, setup, dialogName] {
-            if (dialogName.startsWith(u"offer-")) {
+        QTimer::singleShot(smokeWait, &app, [&controller, setup, changelog, dialogName] {
+            if (dialogName == u"changelog") {
+                QMetaObject::invokeMethod(changelog, "open");
+            } else if (dialogName.startsWith(u"offer-")) {
                 using animehub::api::Provider;
                 controller.downloads()->previewOffer(
                     dialogName == u"offer-servers"
@@ -642,3 +704,5 @@ int main(int argc, char* argv[]) {
     }
     return QApplication::exec();
 }
+
+#include "main.moc"

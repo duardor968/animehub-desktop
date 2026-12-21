@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_CORE_DOWNLOADS_ARIA2_H
 #define ANIMEHUB_CORE_DOWNLOADS_ARIA2_H
 
+#include "network/proxy_config.h"
 #include "platform/process_job.h"
 
 #include <QByteArray>
@@ -56,6 +57,14 @@ public:
     [[nodiscard]] qint64 speedLimit() const {
         return speed_limit_;
     }
+    // Proxy applied on start (aria2.conf / process env) and live via aria2.changeGlobalOption.
+    void setProxy(const network::ProxyConfig& config, const QString& password = {});
+    [[nodiscard]] const network::ProxyConfig& proxyConfig() const {
+        return proxy_config_;
+    }
+    [[nodiscard]] const network::Aria2ProxyOptions& resolvedProxy() const {
+        return pending_proxy_;
+    }
     [[nodiscard]] bool isReady() const {
         return ready_;
     }
@@ -85,11 +94,13 @@ signals:
     void ready();
     void failed(const QString& message);
     void speedLimitFailed(const QString& message);
+    void proxyFailed(const QString& message);
 
 private:
     void call(const QString& method, QJsonArray params, QObject* context, Done done);
     void waitUntilReady(int attempt);
     void applySpeedLimit();
+    void applyProxy();
     void waitStopped(const QString& gid, int attempts_left, std::function<void()> stopped);
     [[nodiscard]] QUrl endpoint() const;
 
@@ -108,6 +119,12 @@ private:
     qint64 speed_limit_ = 0;
     qint64 applied_limit_ = 0;
     bool changing_limit_ = false;
+    network::ProxyConfig proxy_config_;
+    QString proxy_password_;
+    network::Aria2ProxyOptions pending_proxy_;
+    network::Aria2ProxyOptions applied_proxy_;
+    bool proxy_dirty_ = false;
+    bool changing_proxy_ = false;
 };
 
 } // namespace animehub::downloads

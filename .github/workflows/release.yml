@@ -16,6 +16,9 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -52,6 +55,15 @@ jobs:
           $env:QT_ROOT = $env:QT_ROOT_DIR
           cmake --fresh --preset windows-release
           cmake --build --preset windows-release
+      - name: Verify bundled release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $json = Get-Content -LiteralPath "out/build/windows-release/generated/releases.json" -Raw | ConvertFrom-Json
+          if (-not ($json.releases | Where-Object { $_.tag -eq $env:GITHUB_REF_NAME })) {
+            throw "Bundled releases.json is missing tag $env:GITHUB_REF_NAME (found $($json.releases.Count) entries)."
+          }
+          Write-Output "Verified $($json.releases.Count) bundled releases including $env:GITHUB_REF_NAME."
       - name: Package
         shell: pwsh
         env:
@@ -119,6 +131,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - name: Install the compiler, the libraries and the packaging tools
         run: |
           sudo apt-get update
@@ -151,6 +166,18 @@ jobs:
         run: |
           CC=gcc-14 CXX=g++-14 QT_ROOT="$QT_ROOT_DIR" cmake --fresh --preset linux-release
           cmake --build --preset linux-release
+      - name: Verify bundled release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 -c '
+          import json, os, sys
+          data = json.load(open("out/build/linux-release/generated/releases.json", encoding="utf-8"))
+          tags = [r.get("tag") for r in data.get("releases", [])]
+          wanted = os.environ["GITHUB_REF_NAME"]
+          if wanted not in tags:
+              sys.exit(f"Bundled releases.json is missing tag {wanted} (found {len(tags)} entries: {tags})")
+          print(f"Verified {len(tags)} bundled releases including {wanted}.")
+          '
       - name: Package
         # Runners have no FUSE: linuxdeploy and the AppImage's smoke check extract themselves.
         run: |

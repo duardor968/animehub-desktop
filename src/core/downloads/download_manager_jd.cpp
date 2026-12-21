@@ -177,6 +177,7 @@ void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
     releaseJd(id);
     if (cancelled) {
         task.state = TaskState::Cancelled;
+        task.forced = false;
         task.bytesPerSecond = 0;
         task.finishedAt = QDateTime::currentDateTimeUtc();
         store(task);
@@ -353,6 +354,7 @@ void DownloadManager::cancelJd(qint64 id, bool collector) {
                 dropStaging(id);
                 auto& task = tasks_[id];
                 task.state = TaskState::Cancelled;
+                task.forced = false;
                 task.enginePhase = u"cancelled"_s;
                 task.bytesPerSecond = 0;
                 task.finishedAt = QDateTime::currentDateTimeUtc();

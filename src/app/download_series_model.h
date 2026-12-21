@@ -33,6 +33,8 @@ struct DownloadEpisodeRow {
     bool canRetry = false;
     bool canRetryNow = false; // waits to try again by itself: "Reintentar ahora"
     bool canCancel = false;
+    bool forced = false;
+    bool canForce = false;
     QString partial; // what cancelling deletes ("143 MB"); empty when nothing
 
     bool operator==(const DownloadEpisodeRow&) const = default;
@@ -63,8 +65,10 @@ struct DownloadSeriesRow {
     // Why it does not go as it should, beyond failures: "MEGA llegó a su límite · se libera a las
     // 15:20 · sigue con Pixeldrain". Empty when nothing to say.
     QString notice;
-    bool running = false;     // an episode looks for its file, transfers or is checked
-    int activeCount = 0;      // episodes actively running in this series
+    bool running = false; // an episode looks for its file, transfers or is checked
+    int activeCount = 0;  // episodes actively running in this series
+    int forcedCount = 0;  // forced episodes in line in this series
+    bool hasForceable = false;
     QString runningSpeedText; // combined live speed of this series; empty when 0
     int cancelCount = 0;      // episodes cancelling stops
     bool filesGone = false;   // completed, and none of its files is on disk anymore
@@ -110,6 +114,8 @@ public:
         CanRetryRole,
         CanRetryNowRole,
         CanCancelRole,
+        ForcedRole,
+        CanForceRole,
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -161,6 +167,8 @@ public:
         NoticeRole,
         RunningRole,
         ActiveCountRole,
+        ForcedCountRole,
+        HasForceableRole,
         RunningSpeedTextRole,
         CancelCountRole,
         FilesGoneRole,

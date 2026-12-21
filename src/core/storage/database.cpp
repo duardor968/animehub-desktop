@@ -167,6 +167,10 @@ CREATE TABLE maintenance (
     done_at INTEGER NOT NULL
 ) STRICT;
 )sql",
+    // Forced downloads bypass the global queue pause, schedule window, and normal slot cap.
+    R"sql(
+ALTER TABLE download ADD COLUMN forced INTEGER NOT NULL DEFAULT 0;
+)sql",
 };
 
 QString errorText(const QSqlError& error) {

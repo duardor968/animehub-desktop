@@ -4,9 +4,11 @@
 #include "app_settings.h"
 #include "update/update_service.h"
 
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <QVariantList>
 #include <QtQmlIntegration>
 
 #include <functional>
@@ -46,6 +48,12 @@ class UpdateView final : public QObject {
     Q_PROPERTY(QString pillLabel READ pillLabel NOTIFY changed)
     Q_PROPERTY(QString pillTooltip READ pillTooltip NOTIFY changed)
     Q_PROPERTY(int activeDownloadsCount READ activeDownloadsCount NOTIFY changed)
+    Q_PROPERTY(
+        QVariantList releaseNotesHistory READ releaseNotesHistory NOTIFY releaseNotesChanged FINAL)
+    Q_PROPERTY(int unreadReleaseCount READ unreadReleaseCount NOTIFY releaseNotesChanged FINAL)
+    Q_PROPERTY(
+        bool hasUnreadReleaseNotes READ hasUnreadReleaseNotes NOTIFY releaseNotesChanged FINAL)
+    Q_PROPERTY(QString unreadReleaseBadge READ unreadReleaseBadge NOTIFY releaseNotesChanged FINAL)
 
 public:
     UpdateView(update::UpdateService& service, AppSettings& settings,
@@ -77,6 +85,10 @@ public:
     [[nodiscard]] QString pillLabel() const;
     [[nodiscard]] QString pillTooltip() const;
     [[nodiscard]] int activeDownloadsCount() const;
+    [[nodiscard]] QVariantList releaseNotesHistory() const;
+    [[nodiscard]] int unreadReleaseCount() const;
+    [[nodiscard]] bool hasUnreadReleaseNotes() const;
+    [[nodiscard]] QString unreadReleaseBadge() const;
 
     Q_INVOKABLE void checkNow();
     Q_INVOKABLE void downloadNow();
@@ -85,6 +97,10 @@ public:
     Q_INVOKABLE void applyAndRestart();
     Q_INVOKABLE void openManualDownload();
     Q_INVOKABLE void handlePillClick();
+    Q_INVOKABLE void markReleaseNotesSeen();
+
+    // Overrides the bundled release notes list (used by tests).
+    void setReleaseNotesEntries(QList<update::ReleaseNoteEntry> entries);
 
     // Emits restartConfirmationRequested() for callers such as the tray menu or smoke capture.
     void requestRestartConfirmation();
@@ -99,6 +115,7 @@ public:
 
 signals:
     void changed();
+    void releaseNotesChanged();
     void openAboutRequested();
     void restartConfirmationRequested();
 
@@ -129,12 +146,18 @@ private:
     [[nodiscard]] qint64 effectiveSpeedBytesPerSec() const;
     [[nodiscard]] qint64 effectiveLastCheckedAtMs() const;
     [[nodiscard]] QString effectiveErrorMessage() const;
+    void rebuildReleaseNotes();
+    void onReleaseNotesStateChanged();
 
     update::UpdateService& service_;
     AppSettings& settings_;
     std::function<void(const QUrl&)> open_url_;
     std::function<int()> active_downloads_;
     std::optional<Preview> preview_;
+    QList<update::ReleaseNoteEntry> raw_release_notes_;
+    bool has_custom_release_notes_ = false;
+    QVariantList release_notes_history_;
+    int unread_release_count_ = 0;
 };
 
 } // namespace animehub::app

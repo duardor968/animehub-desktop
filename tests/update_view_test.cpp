@@ -532,6 +532,183 @@ private slots:
         QVERIFY(!view.errorDetailText().contains(QStringLiteral("Sin conexión")));
         QVERIFY(!view.errorDetailText().contains(QStringLiteral("Blocked")));
     }
+
+    void releaseNotesHistoryFiltersFutureVersionsFormatsDatesAndClearsOnMarkSeen() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString data_dir = temp.filePath(QStringLiteral("data"));
+        writeBytes(data_dir + QStringLiteral("/update-state.json"),
+                   R"({"schemaVersion":1,"lastSeenReleaseVersion":"0.6.0"})");
+
+        QNetworkAccessManager network;
+        InstallContext ctx;
+        ctx.installDir = temp.filePath(QStringLiteral("install"));
+        ctx.dataDir = data_dir;
+        ctx.currentVersion = SemVer{0, 7, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+
+        UpdateService svc(network, ctx);
+        AppSettings settings(temp.filePath(QStringLiteral("settings.ini")), temp.path());
+        UpdateView view(svc, settings, [](const QUrl&) {});
+
+        // Unsorted list including a future release (0.8.0 > current 0.7.0) and an empty date.
+        view.setReleaseNotesEntries({
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.6.1"),
+                .tag = QStringLiteral("v0.6.1"),
+                .date = QStringLiteral("2026-11-28"),
+                .notes = QStringLiteral("Mejoras en *Horario*."),
+            },
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.8.0"),
+                .tag = QStringLiteral("v0.8.0"),
+                .date = QStringLiteral("2027-01-15"),
+                .notes = QStringLiteral("Versión futura que no pertenece al historial."),
+            },
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.7.0"),
+                .tag = QStringLiteral("v0.7.0"),
+                .date = QStringLiteral("2026-12-21"),
+                .notes = QStringLiteral("**AnimeHub 0.7.0**: novedades & <seguridad>.\n\n"
+                                        "- Usa `aria2c`.\n"
+                                        "- <script>alert(\"x\")</script>"),
+            },
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.6.0"),
+                .tag = QStringLiteral("v0.6.0"),
+                .date = QStringLiteral("2026-11-28"),
+                .notes = QStringLiteral("Base Qt 6.12."),
+            },
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.6.2"),
+                .tag = QStringLiteral("v0.6.2"),
+                .date = QStringLiteral("2026-11-29"),
+                .notes = QStringLiteral("Autorreparación de portadas."),
+            },
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.5.0"),
+                .tag = QString(),
+                .date = QString(),
+                .notes = QStringLiteral("Sin fecha registrada."),
+            },
+        });
+
+        const QVariantList history = view.releaseNotesHistory();
+        QCOMPARE(history.size(), 5);
+        QCOMPARE(view.unreadReleaseCount(), 3);
+        QVERIFY(view.hasUnreadReleaseNotes());
+        QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("3 nuevas"));
+
+        // Strictly newest-first SemVer order and future 0.8.0 filtered out.
+        const QVariantMap r0 = history[0].toMap();
+        QCOMPARE(r0.value(QStringLiteral("version")).toString(), QStringLiteral("0.7.0"));
+        QCOMPARE(r0.value(QStringLiteral("tag")).toString(), QStringLiteral("v0.7.0"));
+        QCOMPARE(r0.value(QStringLiteral("date")).toString(), QStringLiteral("2026-12-21"));
+        QCOMPARE(r0.value(QStringLiteral("dateLabel")).toString(), QStringLiteral("21 dic 2026"));
+        QVERIFY(r0.value(QStringLiteral("isCurrent")).toBool());
+        QVERIFY(r0.value(QStringLiteral("isNew")).toBool());
+        const QString html0 = r0.value(QStringLiteral("notesHtml")).toString();
+        QVERIFY(html0.contains(QStringLiteral("<b>AnimeHub 0.7.0</b>")));
+        QVERIFY(html0.contains(QStringLiteral("<code>aria2c</code>")));
+        QVERIFY(html0.contains(QStringLiteral("&lt;script&gt;")));
+        QVERIFY(!html0.contains(QStringLiteral("<script>")));
+
+        const QVariantMap r1 = history[1].toMap();
+        QCOMPARE(r1.value(QStringLiteral("version")).toString(), QStringLiteral("0.6.2"));
+        QCOMPARE(r1.value(QStringLiteral("dateLabel")).toString(), QStringLiteral("29 nov 2026"));
+        QVERIFY(!r1.value(QStringLiteral("isCurrent")).toBool());
+        QVERIFY(r1.value(QStringLiteral("isNew")).toBool());
+
+        const QVariantMap r2 = history[2].toMap();
+        QCOMPARE(r2.value(QStringLiteral("version")).toString(), QStringLiteral("0.6.1"));
+        QVERIFY(!r2.value(QStringLiteral("isCurrent")).toBool());
+        QVERIFY(r2.value(QStringLiteral("isNew")).toBool());
+
+        const QVariantMap r3 = history[3].toMap();
+        QCOMPARE(r3.value(QStringLiteral("version")).toString(), QStringLiteral("0.6.0"));
+        QVERIFY(!r3.value(QStringLiteral("isCurrent")).toBool());
+        QVERIFY(!r3.value(QStringLiteral("isNew")).toBool());
+
+        const QVariantMap r4 = history[4].toMap();
+        QCOMPARE(r4.value(QStringLiteral("version")).toString(), QStringLiteral("0.5.0"));
+        QCOMPARE(r4.value(QStringLiteral("tag")).toString(), QStringLiteral("v0.5.0"));
+        QCOMPARE(r4.value(QStringLiteral("dateLabel")).toString(), QString());
+        QVERIFY(!r4.value(QStringLiteral("isNew")).toBool());
+
+        // Marking release notes seen clears isNew and unread counters cleanly and emits once.
+        QSignalSpy notes_spy(&view, &UpdateView::releaseNotesChanged);
+        view.markReleaseNotesSeen();
+        QCOMPARE(notes_spy.size(), 1);
+        QCOMPARE(view.unreadReleaseCount(), 0);
+        QVERIFY(!view.hasUnreadReleaseNotes());
+        QCOMPARE(view.unreadReleaseBadge(), QString());
+
+        const QVariantList seen_history = view.releaseNotesHistory();
+        QCOMPARE(seen_history.size(), 5);
+        QVERIFY(seen_history[0].toMap().value(QStringLiteral("isCurrent")).toBool());
+        for (const QVariant& item : seen_history) {
+            QVERIFY(!item.toMap().value(QStringLiteral("isNew")).toBool());
+        }
+
+        // Calling markReleaseNotesSeen() again is a no-op.
+        view.markReleaseNotesSeen();
+        QCOMPARE(notes_spy.size(), 1);
+    }
+
+    void unreadReleaseBadgeSingularAndServiceSignalSync() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString data_dir = temp.filePath(QStringLiteral("data"));
+        writeBytes(data_dir + QStringLiteral("/update-state.json"),
+                   R"({"schemaVersion":1,"lastSeenReleaseVersion":"0.6.2"})");
+
+        QNetworkAccessManager network;
+        InstallContext ctx;
+        ctx.installDir = temp.filePath(QStringLiteral("install"));
+        ctx.dataDir = data_dir;
+        ctx.currentVersion = SemVer{0, 7, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+
+        UpdateService svc(network, ctx);
+        AppSettings settings(temp.filePath(QStringLiteral("settings.ini")), temp.path());
+        UpdateView view(svc, settings, [](const QUrl&) {});
+        view.setReleaseNotesEntries({
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.7.0"),
+                .tag = QStringLiteral("v0.7.0"),
+                .date = QStringLiteral("2026-12-21"),
+                .notes = QStringLiteral("Versión actual."),
+            },
+            ReleaseNoteEntry{
+                .version = QStringLiteral("0.6.2"),
+                .tag = QStringLiteral("v0.6.2"),
+                .date = QStringLiteral("2026-11-29"),
+                .notes = QStringLiteral("Versión anterior."),
+            },
+        });
+
+        QCOMPARE(view.unreadReleaseCount(), 1);
+        QVERIFY(view.hasUnreadReleaseNotes());
+        QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("Nueva"));
+
+        // External UpdateService::markReleaseNotesSeen() propagates through
+        // releaseNotesStateChanged.
+        QSignalSpy notes_spy(&view, &UpdateView::releaseNotesChanged);
+        svc.markReleaseNotesSeen();
+        QCOMPARE(notes_spy.size(), 1);
+        QCOMPARE(view.unreadReleaseCount(), 0);
+        QVERIFY(!view.hasUnreadReleaseNotes());
+        QCOMPARE(view.unreadReleaseBadge(), QString());
+        QVERIFY(
+            !view.releaseNotesHistory().first().toMap().value(QStringLiteral("isNew")).toBool());
+
+        // Empty release notes fallback exposes zero entries and zero unread.
+        view.setReleaseNotesEntries({});
+        QVERIFY(view.releaseNotesHistory().isEmpty());
+        QCOMPARE(view.unreadReleaseCount(), 0);
+        QVERIFY(!view.hasUnreadReleaseNotes());
+        QCOMPARE(view.unreadReleaseBadge(), QString());
+    }
 };
 
 QTEST_GUILESS_MAIN(UpdateViewTest)

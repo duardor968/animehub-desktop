@@ -35,6 +35,8 @@ Item {
     required property string notice
     required property bool running
     required property int activeCount
+    required property int forcedCount
+    required property bool hasForceable
     required property string runningSpeedText
     required property int cancelCount
     required property bool filesGone
@@ -53,7 +55,8 @@ Item {
     property int barWidth: 200
     // How far it steps aside while another row is dragged over it.
     property real displacement: 0
-    readonly property int actionsWidth: 84
+    readonly property string forceGlyph: Theme.icon.force
+    readonly property int actionsWidth: root.queued ? (root.compact ? 112 : 162) : 84
     // The chevron's column, past the actions.
     readonly property int chevronRoom: 24
     readonly property bool narrow: width < 920
@@ -201,18 +204,60 @@ Item {
                 Layout.alignment: Qt.AlignVCenter
                 spacing: 4
 
-                Label {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: root.title
-                    color: Theme.ink
-                    font.pixelSize: Theme.subtitle
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                    ToolTip.visible: activeTitleHover.hovered && truncated
-                    ToolTip.delay: Theme.tooltipDelay
-                    ToolTip.timeout: Theme.tooltipTimeout
-                    ToolTip.text: text
-                    HoverHandler { id: activeTitleHover }
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: Math.ceil(implicitWidth)
+                        Layout.minimumWidth: 0
+                        text: root.title
+                        color: Theme.ink
+                        font.pixelSize: Theme.subtitle
+                        font.weight: Font.DemiBold
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        ToolTip.visible: activeTitleHover.hovered && truncated
+                        ToolTip.delay: Theme.tooltipDelay
+                        ToolTip.timeout: Theme.tooltipTimeout
+                        ToolTip.text: text
+                        HoverHandler { id: activeTitleHover }
+                    }
+
+                    Rectangle {
+                        visible: root.forcedCount > 0
+                        Layout.alignment: Qt.AlignVCenter
+                        implicitWidth: activeForcedRow.implicitWidth + 14
+                        implicitHeight: 20
+                        radius: 10
+                        color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                        border.width: 1
+                        border.color: Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.40)
+
+                        RowLayout {
+                            id: activeForcedRow
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Glyph {
+                                glyph: root.forceGlyph
+                                size: 10
+                                color: Theme.accentText
+                            }
+
+                            Label {
+                                text: root.forcedCount > 1 ? (root.forcedCount + " forzadas") : "Forzada"
+                                color: Theme.accentText
+                                font.pixelSize: Theme.micro
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                Accessible.ignored: true
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
                 }
 
                 RowLayout {
@@ -625,11 +670,13 @@ Item {
                 Layout.preferredWidth: root.actionsWidth
                 Layout.minimumWidth: root.actionsWidth
                 Layout.leftMargin: 16
+                Layout.alignment: Qt.AlignVCenter
                 layoutDirection: Qt.RightToLeft
                 spacing: 4
 
                 ToolButton {
                     id: more
+                    anchors.verticalCenter: parent.verticalCenter
                     icon.source: Theme.source(Theme.icon.more)
                     display: AbstractButton.IconOnly
                     text: "Más opciones"
@@ -652,12 +699,13 @@ Item {
 
                 ToolButton {
                     id: rowActionButton
+                    anchors.verticalCenter: parent.verticalCenter
                     readonly property string kind: !root.queued
                                                    ? (root.filesGone ? "forget" : root.hasFolder ? "folder" : "")
                                                    : root.running && root.canPause ? "pause"
                                                    : root.canResume ? "resume"
                                                    : root.canRetryNow ? "retry"
-                                                   : !root.first ? "now" : ""
+                                                   : (!root.first && !root.hasForceable) ? "now" : ""
                     visible: kind !== ""
                     icon.source: Theme.source(kind === "pause" ? Theme.icon.pause
                                               : kind === "resume" ? Theme.icon.download
@@ -698,6 +746,64 @@ Item {
                         else
                             root.downloads.openSeriesFolder(root.slug)
                     }
+                }
+
+                Button {
+                    id: seriesForceButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.queued && root.hasForceable && !root.compact
+                    highlighted: false
+                    display: AbstractButton.TextBesideIcon
+                    text: "Forzar"
+                    icon.source: Theme.source(root.forceGlyph)
+                    icon.width: 12
+                    icon.height: 12
+                    font.pixelSize: Theme.caption
+                    topPadding: 4
+                    bottomPadding: 4
+                    leftPadding: 8
+                    rightPadding: 9
+                    ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
+                    ToolTip.delay: Theme.tooltipDelay
+                    ToolTip.timeout: Theme.tooltipTimeout
+                    ToolTip.text: "Iniciar ahora saltando pausa, horario y límite"
+                    Accessible.name: "Forzar descarga de " + root.title
+                    Accessible.onPressAction: seriesForceButton.click()
+                    Keys.onReturnPressed: event => {
+                        event.accepted = true
+                        seriesForceButton.click()
+                    }
+                    Keys.onEnterPressed: event => {
+                        event.accepted = true
+                        seriesForceButton.click()
+                    }
+                    onClicked: root.downloads.forceSeries(root.slug)
+                }
+
+                ToolButton {
+                    id: seriesForceCompactButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.queued && root.hasForceable && root.compact
+                    display: AbstractButton.IconOnly
+                    text: "Forzar descarga"
+                    icon.source: Theme.source(root.forceGlyph)
+                    icon.width: 14
+                    icon.height: 14
+                    ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
+                    ToolTip.delay: Theme.tooltipDelay
+                    ToolTip.timeout: Theme.tooltipTimeout
+                    ToolTip.text: "Forzar descarga"
+                    Accessible.name: "Forzar descarga de " + root.title
+                    Accessible.onPressAction: seriesForceCompactButton.click()
+                    Keys.onReturnPressed: event => {
+                        event.accepted = true
+                        seriesForceCompactButton.click()
+                    }
+                    Keys.onEnterPressed: event => {
+                        event.accepted = true
+                        seriesForceCompactButton.click()
+                    }
+                    onClicked: root.downloads.forceSeries(root.slug)
                 }
             }
 

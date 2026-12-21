@@ -136,6 +136,10 @@ QVariant DownloadEpisodesModel::data(const QModelIndex& index, int role) const {
         return row.canRetryNow;
     case CanCancelRole:
         return row.canCancel;
+    case ForcedRole:
+        return row.forced;
+    case CanForceRole:
+        return row.canForce;
     case PartialRole:
         return row.partial;
     default:
@@ -144,33 +148,36 @@ QVariant DownloadEpisodesModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> DownloadEpisodesModel::roleNames() const {
-    return {{IdRole, "taskId"},
-            {NumberRole, "number"},
-            {EpisodeRole, "episode"},
-            {LabelRole, "label"},
-            {TitleRole, "title"},
-            {ImageRole, "image"},
-            {StillUrlRole, "stillUrl"},
-            {StateRole, "taskState"},
-            {StateGroupRole, "stateGroup"},
-            {StateTextRole, "stateText"},
-            {ProgressRole, "progress"},
-            {PercentTextRole, "percentText"},
-            {SpeedTextRole, "speedText"},
-            {SizeTextRole, "sizeText"},
-            {EtaTextRole, "etaText"},
-            {ProviderRole, "provider"},
-            {FilePathRole, "filePath"},
-            {DetailRole, "detail"},
-            {ProblemRole, "problem"},
-            {HasFileRole, "hasFile"},
-            {CanPlayRole, "canPlay"},
-            {CanPauseRole, "canPause"},
-            {CanResumeRole, "canResume"},
-            {CanRetryRole, "canRetry"},
-            {CanRetryNowRole, "canRetryNow"},
-            {CanCancelRole, "canCancel"},
-            {PartialRole, "partial"}};
+    static const QHash<int, QByteArray> kRoles{{IdRole, "taskId"},
+                                               {NumberRole, "number"},
+                                               {EpisodeRole, "episode"},
+                                               {LabelRole, "label"},
+                                               {TitleRole, "title"},
+                                               {ImageRole, "image"},
+                                               {StillUrlRole, "stillUrl"},
+                                               {StateRole, "taskState"},
+                                               {StateGroupRole, "stateGroup"},
+                                               {StateTextRole, "stateText"},
+                                               {ProgressRole, "progress"},
+                                               {PercentTextRole, "percentText"},
+                                               {SpeedTextRole, "speedText"},
+                                               {SizeTextRole, "sizeText"},
+                                               {EtaTextRole, "etaText"},
+                                               {ProviderRole, "provider"},
+                                               {FilePathRole, "filePath"},
+                                               {DetailRole, "detail"},
+                                               {ProblemRole, "problem"},
+                                               {HasFileRole, "hasFile"},
+                                               {CanPlayRole, "canPlay"},
+                                               {CanPauseRole, "canPause"},
+                                               {CanResumeRole, "canResume"},
+                                               {CanRetryRole, "canRetry"},
+                                               {CanRetryNowRole, "canRetryNow"},
+                                               {CanCancelRole, "canCancel"},
+                                               {ForcedRole, "forced"},
+                                               {CanForceRole, "canForce"},
+                                               {PartialRole, "partial"}};
+    return kRoles;
 }
 
 DownloadEpisodesModel* DownloadSeriesModel::episodesOf(const QString& slug) {
@@ -276,6 +283,10 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
         return row.running;
     case ActiveCountRole:
         return row.activeCount;
+    case ForcedCountRole:
+        return row.forcedCount;
+    case HasForceableRole:
+        return row.hasForceable;
     case RunningSpeedTextRole:
         return row.runningSpeedText;
     case CancelCountRole:
@@ -295,34 +306,37 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
-    return {{SlugRole, "slug"},
-            {TitleRole, "title"},
-            {PosterRole, "poster"},
-            {BackdropRole, "backdrop"},
-            {SummaryRole, "summary"},
-            {ProgressRole, "progress"},
-            {FailedRole, "failed"},
-            {FailedTextRole, "failedText"},
-            {CanPauseRole, "canPause"},
-            {CanResumeRole, "canResume"},
-            {CanRetryRole, "canRetry"},
-            {EngineLineRole, "engineLine"},
-            {FirstRole, "first"},
-            {CancelTextRole, "cancelText"},
-            {FilesOnDiskRole, "filesOnDisk"},
-            {DiskTextRole, "diskText"},
-            {WatchTextRole, "watchText"},
-            {HasFolderRole, "hasFolder"},
-            {NoticeRole, "notice"},
-            {RunningRole, "running"},
-            {ActiveCountRole, "activeCount"},
-            {RunningSpeedTextRole, "runningSpeedText"},
-            {CancelCountRole, "cancelCount"},
-            {FilesGoneRole, "filesGone"},
-            {CanRetryNowRole, "canRetryNow"},
-            {EpisodesRole, "episodes"},
-            {TasksRole, "tasks"},
-            {TaskCountRole, "taskCount"}};
+    static const QHash<int, QByteArray> kRoles{{SlugRole, "slug"},
+                                               {TitleRole, "title"},
+                                               {PosterRole, "poster"},
+                                               {BackdropRole, "backdrop"},
+                                               {SummaryRole, "summary"},
+                                               {ProgressRole, "progress"},
+                                               {FailedRole, "failed"},
+                                               {FailedTextRole, "failedText"},
+                                               {CanPauseRole, "canPause"},
+                                               {CanResumeRole, "canResume"},
+                                               {CanRetryRole, "canRetry"},
+                                               {EngineLineRole, "engineLine"},
+                                               {FirstRole, "first"},
+                                               {CancelTextRole, "cancelText"},
+                                               {FilesOnDiskRole, "filesOnDisk"},
+                                               {DiskTextRole, "diskText"},
+                                               {WatchTextRole, "watchText"},
+                                               {HasFolderRole, "hasFolder"},
+                                               {NoticeRole, "notice"},
+                                               {RunningRole, "running"},
+                                               {ActiveCountRole, "activeCount"},
+                                               {ForcedCountRole, "forcedCount"},
+                                               {HasForceableRole, "hasForceable"},
+                                               {RunningSpeedTextRole, "runningSpeedText"},
+                                               {CancelCountRole, "cancelCount"},
+                                               {FilesGoneRole, "filesGone"},
+                                               {CanRetryNowRole, "canRetryNow"},
+                                               {EpisodesRole, "episodes"},
+                                               {TasksRole, "tasks"},
+                                               {TaskCountRole, "taskCount"}};
+    return kRoles;
 }
 
 } // namespace animehub::app

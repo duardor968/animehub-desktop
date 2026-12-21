@@ -14,6 +14,8 @@ ModalDialog {
     readonly property AppSettings settings: app.settings
     readonly property JDownloaderView jd: app.jdownloader
 
+    signal openChangelogRequested()
+
     // How JDownloader is reached, if it is used at all.
     readonly property bool jdUsed: settings.jdownloader !== AppSettings.Off
     readonly property bool jdAccount: settings.jdownloader === AppSettings.Remote
@@ -37,6 +39,7 @@ ModalDialog {
     readonly property var categories: [
         { key: "general", name: "General" },
         { key: "downloads", name: "Descargas" },
+        { key: "network", name: "Red" },
         { key: "linked-devices", name: "Dispositivos vinculados" },
         { key: "about", name: "Acerca de" }
     ]
@@ -95,8 +98,10 @@ ModalDialog {
             else if (pages.currentIndex === 1)
                 downloadsSettingsPage.ensureVisible(item)
             else if (pages.currentIndex === 2)
-                linkedDevicesPage.ensureVisible(item)
+                networkSettingsPage.ensureVisible(item)
             else if (pages.currentIndex === 3)
+                linkedDevicesPage.ensureVisible(item)
+            else if (pages.currentIndex === 4)
                 aboutPage.ensureVisible(item)
         }
     }
@@ -221,6 +226,8 @@ ModalDialog {
         id: linkRow
         property string title
         property string subtitle
+        property string badgeText: ""
+        property bool external: true
 
         Layout.fillWidth: true
         implicitHeight: 40
@@ -236,8 +243,9 @@ ModalDialog {
             event.accepted = true
             linkRow.click()
         }
-        Accessible.role: Accessible.Link
-        Accessible.name: title + (subtitle !== "" ? ", " + subtitle : "")
+        Accessible.role: linkRow.external ? Accessible.Link : Accessible.Button
+        Accessible.name: title + (badgeText !== "" ? ", " + badgeText : "")
+                         + (subtitle !== "" ? ", " + subtitle : "")
         Accessible.onPressAction: click()
 
         background: Rectangle {
@@ -279,8 +287,28 @@ ModalDialog {
                 }
             }
 
+            Rectangle {
+                visible: linkRow.badgeText !== ""
+                implicitWidth: badgeLabel.implicitWidth + 14
+                implicitHeight: 20
+                radius: 10
+                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                border.width: 1
+                border.color: Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.35)
+
+                Label {
+                    id: badgeLabel
+                    anchors.centerIn: parent
+                    text: linkRow.badgeText
+                    color: Theme.accentText
+                    font.pixelSize: Theme.micro
+                    font.weight: Font.DemiBold
+                    Accessible.ignored: true
+                }
+            }
+
             Glyph {
-                glyph: Theme.icon.openExternal
+                glyph: linkRow.external ? Theme.icon.openExternal : Theme.icon.chevronRight
                 size: 12
                 color: linkRow.hovered ? Theme.ink : Theme.muted
             }
@@ -336,6 +364,18 @@ ModalDialog {
                         visible: navItem.ListView.isCurrentItem && nav.activeFocus
                                  && InputModality.keyboard && !navItem.visualFocus
                         radiusInside: Theme.radiusSm
+                    }
+
+                    Rectangle {
+                        visible: navItem.modelData.key === "about"
+                                 && dialog.app.updater.hasUnreadReleaseNotes
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 7
+                        height: 7
+                        radius: 3.5
+                        color: Theme.accent
                     }
                 }
             }
@@ -751,12 +791,27 @@ ModalDialog {
                         label: "Descargas a la vez"
 
                         SpinBox {
+                            id: maxConcurrentSpin
+                            property int syncedValue: dialog.settings.maxConcurrent
                             from: 1
-                            to: 4
-                            value: dialog.settings.maxConcurrent
+                            to: 6
+                            Component.onCompleted: value = syncedValue
+                            onSyncedValueChanged: if (value !== syncedValue) value = syncedValue
                             onValueModified: dialog.settings.maxConcurrent = value
                             Accessible.name: "Descargas a la vez"
                         }
+                    }
+                }
+
+                SettingsPage {
+                    id: networkSettingsPage
+                    readonly property bool showing: StackLayout.isCurrentItem && dialog.visible
+                    onShowingChanged: if (showing) networkSettings.refresh()
+
+                    NetworkSettingsPage {
+                        id: networkSettings
+                        Layout.fillWidth: true
+                        proxy: dialog.app.proxy
                     }
                 }
 
@@ -875,9 +930,43 @@ ModalDialog {
                             }
 
                             AboutLinkRow {
+                                objectName: "aboutReleaseNotesRow"
                                 title: "Notas de la versión"
-                                subtitle: "Cambios en la versión " + dialog.app.version
-                                onClicked: dialog.app.openUrl(dialog.app.releasesUrl)
+                                subtitle: "Historial y cambios de la versión " + dialog.app.version
+                                badgeText: dialog.app.updater.unreadReleaseBadge
+                                external: false
+                                onClicked: dialog.openChangelogRequested()
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                Layout.bottomMargin: 4
+                                Layout.preferredHeight: 1
+                                color: Qt.rgba(1, 1, 1, 0.07)
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                spacing: 10
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: "Mostrar novedades al actualizar"
+                                    color: Theme.ink
+                                    font.pixelSize: Theme.small
+                                    elide: Text.ElideRight
+                                }
+
+                                Toggle {
+                                    id: autoOpenNotesSwitch
+                                    name: "Mostrar novedades al actualizar"
+                                    property bool syncedChecked: dialog.settings.autoOpenReleaseNotes
+                                    Component.onCompleted: checked = syncedChecked
+                                    onSyncedCheckedChanged: if (checked !== syncedChecked) checked = syncedChecked
+                                    onToggled: dialog.settings.autoOpenReleaseNotes = checked
+                                }
                             }
 
                             Rectangle {

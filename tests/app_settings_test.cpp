@@ -1,10 +1,12 @@
 #include "app/app_settings.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 
 using namespace animehub;
 using app::AppSettings;
@@ -319,6 +321,152 @@ private slots:
 
         const AppSettings corrupt(corrupt_path, root.path());
         QCOMPARE(corrupt.updateMode(), AppSettings::UpdateMode::Auto);
+    }
+
+    void jd2QueueConcurrencyAndAutoOpenReleaseNotesPersist() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+
+        // Backwards-compatible defaults.
+        QVERIFY(!settings.autoOpenReleaseNotes());
+        QVERIFY(settings.queueRunning());
+        QVERIFY(settings.enqueueStartsQueue());
+        QCOMPARE(settings.maxConcurrent(), 2);
+        QVERIFY(settings.downloads().enqueueStartsQueue);
+        QCOMPARE(settings.downloads().maxConcurrent, 2);
+
+        // Concurrency clamps cleanly to 1..6.
+        settings.setMaxConcurrent(6);
+        QCOMPARE(settings.maxConcurrent(), 6);
+        settings.setMaxConcurrent(99);
+        QCOMPARE(settings.maxConcurrent(), 6);
+        settings.setMaxConcurrent(0);
+        QCOMPARE(settings.maxConcurrent(), 1);
+        settings.setMaxConcurrent(5);
+        QCOMPARE(settings.maxConcurrent(), 5);
+        QCOMPARE(changed_spy.size(), 3);
+        settings.setMaxConcurrent(5);
+        QCOMPARE(changed_spy.size(), 3);
+
+        settings.setAutoOpenReleaseNotes(true);
+        settings.setQueueRunning(false);
+        settings.setEnqueueStartsQueue(false);
+        QCOMPARE(changed_spy.size(), 6);
+
+        // Redundant writes emit no signal.
+        settings.setAutoOpenReleaseNotes(true);
+        settings.setQueueRunning(false);
+        settings.setEnqueueStartsQueue(false);
+        QCOMPARE(changed_spy.size(), 6);
+
+        const AppSettings reloaded(path, root.path());
+        QVERIFY(reloaded.autoOpenReleaseNotes());
+        QVERIFY(!reloaded.queueRunning());
+        QVERIFY(!reloaded.enqueueStartsQueue());
+        QCOMPARE(reloaded.maxConcurrent(), 5);
+        QVERIFY(!reloaded.downloads().enqueueStartsQueue);
+        QCOMPARE(reloaded.downloads().maxConcurrent, 5);
+    }
+
+    void downloadSchedulePersistsHelpersAndSanitizes() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+
+        // Defaults.
+        QCOMPARE(settings.scheduleMode(), 0);
+        QCOMPARE(settings.scheduleStartMinute(), 23 * 60);
+        QCOMPARE(settings.scheduleEndMinute(), 7 * 60);
+        QCOMPARE(settings.scheduleDaysMask(), 0x7F);
+        QCOMPARE(settings.scheduleStartAtMs(), qint64{0});
+        QCOMPARE(settings.downloadSchedule().mode, downloads::ScheduleMode::Always);
+        QCOMPARE(settings.downloads().schedule, settings.downloadSchedule());
+
+        // Window mode + clamping + persistence.
+        settings.setScheduleStartMinute(22 * 60 + 30);
+        settings.setScheduleEndMinute(6 * 60 + 15);
+        settings.setScheduleDaysMask(0x1F);
+        settings.setScheduleMode(1);
+        QCOMPARE(changed_spy.size(), 4);
+
+        const auto window_sched = settings.downloadSchedule();
+        QCOMPARE(window_sched.mode, downloads::ScheduleMode::Window);
+        QCOMPARE(window_sched.startMinute, 22 * 60 + 30);
+        QCOMPARE(window_sched.endMinute, 6 * 60 + 15);
+        QCOMPARE(window_sched.daysMask, quint8{0x1F});
+        QCOMPARE(settings.downloads().schedule, window_sched);
+
+        {
+            const AppSettings reloaded(path, root.path());
+            QCOMPARE(reloaded.downloadSchedule(), window_sched);
+        }
+
+        // toggleScheduleDay toggles bits 0..6 and refuses to empty the last active day.
+        settings.setScheduleDaysMask(0x7F);
+        settings.toggleScheduleDay(0);
+        QCOMPARE(settings.scheduleDaysMask(), 0x7E);
+        settings.toggleScheduleDay(0);
+        QCOMPARE(settings.scheduleDaysMask(), 0x7F);
+        settings.toggleScheduleDay(-1);
+        settings.toggleScheduleDay(7);
+        QCOMPARE(settings.scheduleDaysMask(), 0x7F);
+        settings.setScheduleDaysMask(0x01);
+        settings.toggleScheduleDay(0);
+        QCOMPARE(settings.scheduleDaysMask(), 0x01);
+        settings.setScheduleDaysMask(0);
+        QCOMPARE(settings.scheduleDaysMask(), 0x01);
+
+        // setScheduleStartInMinutes schedules a future one-shot StartAt.
+        const qint64 before_ms = QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+        settings.setScheduleStartInMinutes(90);
+        QCOMPARE(settings.scheduleMode(), 2);
+        QVERIFY(settings.scheduleStartAtMs() >= before_ms + 89LL * 60 * 1000);
+        QCOMPARE(settings.downloadSchedule().mode, downloads::ScheduleMode::StartAt);
+        QVERIFY(settings.downloadSchedule().startAtUtc.isValid());
+
+        // setScheduleStartAtLocalTime picks today when later, or tomorrow when already past.
+        const QDateTime now_local = QDateTime::currentDateTime();
+        const QTime past_time = now_local.addSecs(-120).time();
+        settings.setScheduleStartAtLocalTime(past_time.hour(), past_time.minute());
+        QCOMPARE(settings.scheduleMode(), 2);
+        const QDateTime past_target =
+            QDateTime::fromMSecsSinceEpoch(settings.scheduleStartAtMs(), QTimeZone::UTC)
+                .toLocalTime();
+        QVERIFY(past_target > now_local);
+        QCOMPARE(past_target.time().hour(), past_time.hour());
+        QCOMPARE(past_target.time().minute(), past_time.minute());
+        QVERIFY(now_local.secsTo(past_target) <= 24LL * 3600 + 120);
+
+        // clearOneShotSchedule resets StartAt back to Always cleanly.
+        const int signals_before_clear = changed_spy.size();
+        settings.clearOneShotSchedule();
+        QCOMPARE(settings.scheduleMode(), 0);
+        QCOMPARE(settings.scheduleStartAtMs(), qint64{0});
+        QCOMPARE(settings.downloadSchedule().mode, downloads::ScheduleMode::Always);
+        QCOMPARE(changed_spy.size(), signals_before_clear + 1);
+        settings.clearOneShotSchedule();
+        QCOMPARE(changed_spy.size(), signals_before_clear + 1);
+
+        // Corrupt INI values sanitize cleanly.
+        const auto corrupt_path = root.filePath(QStringLiteral("corrupt-schedule.ini"));
+        QFile file(corrupt_path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("[downloads]\nconcurrent=99\nscheduleMode=42\nscheduleStartMinute=-5\n"
+                   "scheduleEndMinute=9999\nscheduleDaysMask=0\nscheduleStartAtMs=-100\n");
+        file.close();
+
+        const AppSettings corrupt(corrupt_path, root.path());
+        QCOMPARE(corrupt.maxConcurrent(), 6);
+        QCOMPARE(corrupt.scheduleMode(), 0);
+        QCOMPARE(corrupt.scheduleStartMinute(), 0);
+        QCOMPARE(corrupt.scheduleEndMinute(), 24 * 60 - 1);
+        QCOMPARE(corrupt.scheduleDaysMask(), 0x7F);
+        QCOMPARE(corrupt.scheduleStartAtMs(), qint64{0});
     }
 };
 

@@ -17,10 +17,22 @@ Item {
     readonly property bool active: barState === "active"
     readonly property bool paused: barState === "paused"
     readonly property bool failed: barState === "error"
+    readonly property bool waitingSchedule: downloads.barWaitingSchedule
+    readonly property bool queuePaused: downloads.barQueuePaused
+    readonly property bool warningState: waitingSchedule || queuePaused
+    readonly property string displayText: downloads.barBannerText !== ""
+                                          ? downloads.barBannerText
+                                          : downloads.barText
     readonly property bool indeterminate: active && downloads.barProgress <= 0
     readonly property color barAccent: failed ? Theme.danger
-                                     : paused ? Theme.warning
+                                     : (paused || warningState) ? Theme.warning
                                      : Theme.accent
+    readonly property color warningRestFill: Qt.tint(Theme.pane,
+                                                     Qt.rgba(Theme.warning.r, Theme.warning.g,
+                                                             Theme.warning.b, 0.09))
+    readonly property color warningHoverFill: Qt.tint(Theme.hover,
+                                                      Qt.rgba(Theme.warning.r, Theme.warning.g,
+                                                              Theme.warning.b, 0.12))
     readonly property string statsText: {
         const speed = downloads.barSpeedText
         const pct = downloads.barPercentText
@@ -56,7 +68,7 @@ Item {
             barButton.click()
         }
         Accessible.role: Accessible.Button
-        Accessible.name: "Descargas: " + root.downloads.barText
+        Accessible.name: "Descargas: " + root.displayText
                          + (root.statsText !== "" ? ", " + root.statsText : "")
                          + (root.downloads.barProblem !== "" ? ", " + root.downloads.barProblem : "")
                          + (root.downloads.barNotice !== "" ? ", " + root.downloads.barNotice : "")
@@ -65,7 +77,9 @@ Item {
 
         background: Rectangle {
             color: barButton.down ? Theme.raised
-                   : (barButton.hovered || barHover.hovered ? Theme.hover : Theme.pane)
+                   : (barButton.hovered || barHover.hovered)
+                     ? (root.warningState ? root.warningHoverFill : Theme.hover)
+                     : (root.warningState ? root.warningRestFill : Theme.pane)
             Behavior on color { ColorAnimation { duration: 110 } }
 
             // Full-bleed 2 px top progress hairline.
@@ -128,7 +142,8 @@ Item {
 
         Glyph {
             glyph: root.failed ? Theme.icon.warning
-                   : root.paused ? Theme.icon.pause
+                   : root.waitingSchedule ? Theme.icon.clock
+                   : (root.queuePaused || root.paused) ? Theme.icon.pause
                    : Theme.icon.download
             size: 13
             color: root.barAccent
@@ -137,10 +152,11 @@ Item {
         Label {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            text: root.downloads.barText
+            text: root.displayText
             color: Theme.ink
             font.pixelSize: Theme.caption
             font.weight: Font.DemiBold
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             Accessible.ignored: true
             HoverHandler { id: textHover }
@@ -196,14 +212,20 @@ Item {
             Accessible.ignored: true
         }
 
-        // What JDownloader already transfers is not AnimeHub's to pause: hidden when
-        // nothing can be paused, resumed, or retried from here.
+        // Global queue Start/Pause toggle (or Retry when failed, or Resume when individually paused).
         ToolButton {
             id: transportButton
             readonly property bool isRetry: root.failed && root.downloads.canRetryFailed
-            readonly property bool isToggle: (root.active || root.paused)
-                                             && (root.downloads.canPauseAll || root.downloads.canResumeAll)
-            visible: isRetry || isToggle
+            readonly property bool isQueueToggle: root.warningState
+                                                  || (root.active
+                                                      && (root.downloads.canPauseAll
+                                                          || !root.downloads.queueRunning
+                                                          || root.downloads.scheduleBlocked))
+            readonly property bool isResumeOnly: !isQueueToggle && root.paused
+                                                 && root.downloads.canResumeAll
+            readonly property bool queueWillStart: !root.downloads.queueRunning
+                                                   || root.downloads.scheduleBlocked
+            visible: isRetry || isQueueToggle || isResumeOnly
             Layout.preferredWidth: 30
             Layout.preferredHeight: 30
             padding: 0
@@ -213,13 +235,16 @@ Item {
             bottomPadding: 0
             display: AbstractButton.IconOnly
             text: isRetry ? "Reintentar fallidos"
-                  : root.downloads.canPauseAll ? "Pausar todo" : "Reanudar todo"
+                  : isQueueToggle ? (queueWillStart ? "Iniciar cola" : "Pausar cola")
+                  : "Reanudar todo"
             icon.source: Theme.source(isRetry ? Theme.icon.retry
-                                      : root.downloads.canPauseAll ? Theme.icon.pause
-                                                                   : Theme.icon.download)
+                                      : isQueueToggle ? (queueWillStart ? Theme.icon.play
+                                                                        : Theme.icon.pause)
+                                      : Theme.icon.download)
             icon.width: 14
             icon.height: 14
-            icon.color: isRetry ? Theme.danger : Theme.ink
+            icon.color: isRetry ? Theme.danger
+                        : (isQueueToggle && queueWillStart) ? Theme.warning : Theme.ink
             ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
             ToolTip.delay: Theme.tooltipDelay
             ToolTip.timeout: Theme.tooltipTimeout
@@ -237,8 +262,8 @@ Item {
             onClicked: {
                 if (isRetry)
                     root.downloads.retryAllFailed()
-                else if (root.downloads.canPauseAll)
-                    root.downloads.pauseAll()
+                else if (isQueueToggle)
+                    root.downloads.toggleQueueRunning()
                 else
                     root.downloads.resumeAll()
             }

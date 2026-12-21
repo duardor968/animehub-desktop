@@ -1,5 +1,7 @@
 #include "update_service.h"
 
+#include "release_notes.h"
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -605,6 +607,23 @@ void UpdateService::acknowledgeRollback() {
     emit changed();
 }
 
+void UpdateService::markReleaseNotesSeen(const QString& up_to_version) {
+    const QString raw_target =
+        up_to_version.trimmed().isEmpty() ? currentVersion() : up_to_version.trimmed();
+    const auto parsed_target = SemVer::parse(raw_target);
+    if (!parsed_target || !parsed_target->isValid()) {
+        return;
+    }
+    if (const auto existing = SemVer::parse(last_seen_release_version_);
+        existing && existing->isValid() && *parsed_target <= *existing) {
+        return;
+    }
+    last_seen_release_version_ = parsed_target->toString();
+    savePersistentState();
+    emit releaseNotesStateChanged();
+    emit changed();
+}
+
 void UpdateService::setState(UpdateState next) {
     if (state_ == next) {
         return;
@@ -615,38 +634,65 @@ void UpdateService::setState(UpdateState next) {
 }
 
 void UpdateService::loadPersistentState() {
-    QFile file(stateFilePath());
-    if (!file.open(QIODevice::ReadOnly)) {
-        return;
-    }
-    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
-    for (const QJsonValue& v : root.value(QStringLiteral("revokedKeyIds")).toArray()) {
-        const QString id = v.toString().trimmed();
-        if (!id.isEmpty()) {
-            revoked_key_ids_.insert(id);
+    const QString state_path = stateFilePath();
+    const bool state_file_existed = !state_path.isEmpty() && QFileInfo::exists(state_path);
+    if (state_file_existed) {
+        QFile file(state_path);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+            for (const QJsonValue& v : root.value(QStringLiteral("revokedKeyIds")).toArray()) {
+                const QString id = v.toString().trimmed();
+                if (!id.isEmpty()) {
+                    revoked_key_ids_.insert(id);
+                }
+            }
+            for (const QJsonValue& v : root.value(QStringLiteral("failedVersions")).toArray()) {
+                const QString ver = v.toString().trimmed();
+                if (!ver.isEmpty()) {
+                    failed_versions_.insert(ver);
+                }
+            }
+            persisted_release_seq_ = static_cast<std::uint64_t>(std::max<qint64>(
+                0, root.value(QStringLiteral("installedReleaseSeq")).toInteger(0)));
+            pending_release_seq_ = static_cast<std::uint64_t>(
+                std::max<qint64>(0, root.value(QStringLiteral("pendingReleaseSeq")).toInteger(0)));
+            pending_release_version_ =
+                root.value(QStringLiteral("pendingReleaseVersion")).toString();
+            if (pending_release_seq_ > 0 &&
+                pending_release_version_ == context_.currentVersion.toString()) {
+                persisted_release_seq_ = std::max(persisted_release_seq_, pending_release_seq_);
+                pending_release_seq_ = 0;
+                pending_release_version_.clear();
+            }
+            last_applied_version_ = root.value(QStringLiteral("lastAppliedVersion")).toString();
+            last_seen_release_version_ =
+                root.value(QStringLiteral("lastSeenReleaseVersion")).toString().trimmed();
+            last_rollback_version_ = root.value(QStringLiteral("lastRollbackVersion")).toString();
+            last_rollback_reason_ = root.value(QStringLiteral("lastRollbackReason")).toString();
+            last_checked_at_ms_ = root.value(QStringLiteral("lastCheckedAtMs")).toInteger(0);
         }
     }
-    for (const QJsonValue& v : root.value(QStringLiteral("failedVersions")).toArray()) {
-        const QString ver = v.toString().trimmed();
-        if (!ver.isEmpty()) {
-            failed_versions_.insert(ver);
+
+    if (context_.currentVersion.isValid()) {
+        const bool existing_profile = context_.existingProfile || state_file_existed;
+        const auto parsed_stored = SemVer::parse(last_seen_release_version_);
+        const bool has_valid_stored = parsed_stored.has_value() && parsed_stored->isValid();
+        QList<ReleaseNoteEntry> entries;
+        if (!has_valid_stored && existing_profile) {
+            entries = context_.releaseNotesResourcePath.isEmpty()
+                          ? loadBundledReleaseNotes()
+                          : loadBundledReleaseNotes(context_.releaseNotesResourcePath);
+        }
+        const QString normalized =
+            normalizeInitialLastSeen(last_seen_release_version_, context_.currentVersion.toString(),
+                                     existing_profile, entries);
+        if (normalized != last_seen_release_version_) {
+            last_seen_release_version_ = normalized;
+            if (!context_.dataDir.isEmpty()) {
+                savePersistentState();
+            }
         }
     }
-    persisted_release_seq_ = static_cast<std::uint64_t>(
-        std::max<qint64>(0, root.value(QStringLiteral("installedReleaseSeq")).toInteger(0)));
-    pending_release_seq_ = static_cast<std::uint64_t>(
-        std::max<qint64>(0, root.value(QStringLiteral("pendingReleaseSeq")).toInteger(0)));
-    pending_release_version_ = root.value(QStringLiteral("pendingReleaseVersion")).toString();
-    if (pending_release_seq_ > 0 &&
-        pending_release_version_ == context_.currentVersion.toString()) {
-        persisted_release_seq_ = std::max(persisted_release_seq_, pending_release_seq_);
-        pending_release_seq_ = 0;
-        pending_release_version_.clear();
-    }
-    last_applied_version_ = root.value(QStringLiteral("lastAppliedVersion")).toString();
-    last_rollback_version_ = root.value(QStringLiteral("lastRollbackVersion")).toString();
-    last_rollback_reason_ = root.value(QStringLiteral("lastRollbackReason")).toString();
-    last_checked_at_ms_ = root.value(QStringLiteral("lastCheckedAtMs")).toInteger(0);
 }
 
 void UpdateService::savePersistentState() {
@@ -680,6 +726,7 @@ void UpdateService::savePersistentState() {
         root.insert(QStringLiteral("pendingReleaseVersion"), pending_release_version_);
     }
     root.insert(QStringLiteral("lastAppliedVersion"), last_applied_version_);
+    root.insert(QStringLiteral("lastSeenReleaseVersion"), last_seen_release_version_);
     root.insert(QStringLiteral("lastRollbackVersion"), last_rollback_version_);
     root.insert(QStringLiteral("lastRollbackReason"), last_rollback_reason_);
     root.insert(QStringLiteral("lastCheckedAtMs"), last_checked_at_ms_);

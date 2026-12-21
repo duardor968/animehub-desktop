@@ -13,6 +13,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 
 using namespace animehub;
 using animehub::testing::HttpTestServer;
@@ -1015,15 +1016,17 @@ private slots:
                 played.append(path);
                 return true;
             });
-        app::DownloadsView view(*f.manager, *f.library, player, *f.settings);
+        {
+            app::DownloadsView view(*f.manager, *f.library, player, *f.settings);
 
-        QCOMPARE(view.completed()->rows().size(), 1);
-        const auto& series = view.completed()->rows().first();
-        QCOMPARE(series.engineLine, QString());
-        QCOMPARE(series.watchText, QStringLiteral("Volver a ver"));
+            QCOMPARE(view.completed()->rows().size(), 1);
+            const auto& series = view.completed()->rows().first();
+            QCOMPARE(series.engineLine, QString());
+            QCOMPARE(series.watchText, QStringLiteral("Volver a ver"));
 
-        view.watchNext(QStringLiteral("a"));
-        QCOMPARE(played, QStringList{jd1.targetPath});
+            view.watchNext(QStringLiteral("a"));
+            QCOMPARE(played, QStringList{jd1.targetPath});
+        }
 
         // If episode 1 was removed from disk, "Volver a ver" falls back to episode 2 on disk.
         QVERIFY(QFile::remove(jd1.targetPath));
@@ -1034,6 +1037,192 @@ private slots:
         QCOMPARE(after.completed()->rows().first().watchText, QStringLiteral("Volver a ver"));
         after.watchNext(QStringLiteral("a"));
         QCOMPARE(played, QStringList{jd2.targetPath});
+    }
+
+    // Active slots copy ("En curso: 2/2" and "En curso: 3/2", never "cupos" or "(forzadas)"),
+    // forced roles, forceTask/forceSeries and global queue toggle.
+    void jd2SlotsCopyForceAndGlobalQueueToggle() {
+        // 1) Active transfer slots formatting (normal 2/2 and forced 3/2) + live maxConcurrent
+        // sync.
+        {
+            Fixture f;
+            QVERIFY(f.open());
+            auto ep1 = f.add(1, downloads::TaskState::Downloading);
+            auto ep2 = f.add(2, downloads::TaskState::Downloading);
+            QVERIFY(ep1 && ep2);
+            f.manager->start(false);
+            {
+                app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+
+                QCOMPARE(view.activeTransferCount(), 2);
+                QCOMPARE(view.maxConcurrent(), 2);
+                QCOMPARE(view.activeSlotsText(), QStringLiteral("En curso: 2/2"));
+                QVERIFY(
+                    !view.activeSlotsText().contains(QStringLiteral("cupos"), Qt::CaseInsensitive));
+            }
+
+            auto ep3 = f.add(3, downloads::TaskState::Downloading);
+            QVERIFY(ep3);
+            ep3->forced = true;
+            QVERIFY(f.queue->save(*ep3));
+            f.reloadManager(false);
+            app::DownloadsView forced_view(*f.manager, *f.library, *f.player, *f.settings);
+
+            QCOMPARE(forced_view.activeTransferCount(), 3);
+            QCOMPARE(forced_view.forcedActiveCount(), 1);
+            QCOMPARE(forced_view.maxConcurrent(), 2);
+            QCOMPARE(forced_view.activeSlotsText(), QStringLiteral("En curso: 3/2"));
+            QVERIFY(!forced_view.activeSlotsText().contains(QStringLiteral("cupos"),
+                                                            Qt::CaseInsensitive));
+            QVERIFY(!forced_view.activeSlotsText().contains(QStringLiteral("forzad"),
+                                                            Qt::CaseInsensitive));
+
+            using ERole = app::DownloadEpisodesModel::Role;
+            auto* tasks = forced_view.headerTasks();
+            QCOMPARE(tasks->rowCount(), 3);
+            const auto ep3_idx = tasks->index(2);
+            QVERIFY(tasks->data(ep3_idx, ERole::ForcedRole).toBool());
+            QVERIFY(!tasks->data(ep3_idx, ERole::CanForceRole).toBool());
+            QCOMPARE(tasks->data(ep3_idx, ERole::StateTextRole).toString(),
+                     QStringLiteral("Descargando · Forzada"));
+            QCOMPARE(forced_view.current()->rows().first().forcedCount, 1);
+
+            // Live concurrency bump from AppSettings immediately updates DownloadsView.
+            f.settings->setMaxConcurrent(4);
+            QCOMPARE(forced_view.maxConcurrent(), 4);
+            QCOMPARE(forced_view.activeSlotsText(), QStringLiteral("En curso: 3/4"));
+        }
+
+        // 2) Global queue toggle + forceTask + forceSeries.
+        {
+            Fixture f;
+            QVERIFY(f.open());
+            const auto ep1 =
+                f.addFor(QStringLiteral("a"), QStringLiteral("A"), 1, downloads::TaskState::Queued);
+            const auto ep2 =
+                f.addFor(QStringLiteral("b"), QStringLiteral("B"), 1, downloads::TaskState::Queued);
+            const auto ep3 =
+                f.addFor(QStringLiteral("b"), QStringLiteral("B"), 2, downloads::TaskState::Queued);
+            QVERIFY(ep1 && ep2 && ep3);
+            f.manager->start(true);
+            app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+
+            QVERIFY(view.queueRunning());
+            QVERIFY(!view.barQueuePaused());
+            QVERIFY(view.current()->rows().first().hasForceable);
+
+            using ERole = app::DownloadEpisodesModel::Role;
+            QVERIFY(view.headerTasks()
+                        ->data(view.headerTasks()->index(0), ERole::CanForceRole)
+                        .toBool());
+
+            // Pause global queue -> persisted in settings, reflected in bar and episode state.
+            view.toggleQueueRunning();
+            QVERIFY(!view.queueRunning());
+            QVERIFY(!f.settings->queueRunning());
+            QVERIFY(view.barQueuePaused());
+            QCOMPARE(view.barBannerText(), QStringLiteral("Cola en pausa · 3 en cola"));
+            QCOMPARE(view.headerTasks()
+                         ->data(view.headerTasks()->index(0), ERole::StateTextRole)
+                         .toString(),
+                     QStringLiteral("Cola en pausa"));
+
+            // Force individual task and entire queued series while queue is paused.
+            view.forceTask(ep1->id);
+            QVERIFY(f.manager->task(ep1->id)->forced);
+            QVERIFY(
+                view.headerTasks()->data(view.headerTasks()->index(0), ERole::ForcedRole).toBool());
+            QVERIFY(!view.headerTasks()
+                         ->data(view.headerTasks()->index(0), ERole::CanForceRole)
+                         .toBool());
+
+            view.forceSeries(QStringLiteral("b"));
+            QVERIFY(f.manager->task(ep2->id)->forced);
+            QVERIFY(f.manager->task(ep3->id)->forced);
+
+            // Resume global queue.
+            view.toggleQueueRunning();
+            QVERIFY(view.queueRunning());
+            QVERIFY(f.settings->queueRunning());
+            QVERIFY(!view.barQueuePaused());
+        }
+    }
+
+    // Schedule window blocking, wait text (today & tomorrow), temporary override via
+    // toggleQueueRunning / clearScheduleOverride, and oneShotScheduleExpired auto-clearing.
+    void schedulerBlockedOverrideAndOneShotAutoClear() {
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(f.add(1, downloads::TaskState::Queued));
+        QVERIFY(f.add(2, downloads::TaskState::Queued));
+
+        QDateTime now_local(QDate::currentDate(), QTime(14, 30, 0), QTimeZone::LocalTime);
+        f.manager->shutdown([] {});
+        f.manager = std::make_unique<downloads::DownloadManager>(
+            downloads::DownloadManager::Services{*f.api,
+                                                 *f.aria,
+                                                 *f.mega,
+                                                 *f.pixeldrain,
+                                                 *f.queue,
+                                                 *f.repo,
+                                                 nullptr,
+                                                 {},
+                                                 std::chrono::seconds(40),
+                                                 std::chrono::milliseconds(700),
+                                                 std::chrono::seconds(5),
+                                                 [&now_local] { return now_local; }},
+            [&f] { return f.settings->downloads(); });
+
+        f.settings->setScheduleStartMinute(23 * 60);
+        f.settings->setScheduleEndMinute(7 * 60);
+        f.settings->setScheduleDaysMask(0x7F);
+        f.settings->setScheduleMode(1);
+        f.manager->start(true);
+
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QVERIFY(view.queueRunning());
+        QVERIFY(view.scheduleBlocked());
+        QVERIFY(!view.scheduleOverridden());
+        QCOMPARE(view.scheduleSummary(), QStringLiteral("23:00\u201307:00"));
+        QCOMPARE(view.scheduleWaitText(), QStringLiteral("Esperando horario · inicia a las 23:00"));
+        QVERIFY(view.barWaitingSchedule());
+        QCOMPARE(view.barBannerText(), QStringLiteral("Esperando horario (23:00) · 2 en cola"));
+        using ERole = app::DownloadEpisodesModel::Role;
+        QCOMPARE(
+            view.headerTasks()->data(view.headerTasks()->index(0), ERole::StateTextRole).toString(),
+            QStringLiteral("Esperando horario · 23:00"));
+
+        // Clicking "Iniciar cola" while schedule-blocked overrides until the next boundary.
+        view.toggleQueueRunning();
+        QVERIFY(view.queueRunning());
+        QVERIFY(!view.scheduleBlocked());
+        QVERIFY(view.scheduleOverridden());
+        QVERIFY(!view.barWaitingSchedule());
+
+        // Returning to schedule restores the block cleanly.
+        view.clearScheduleOverride();
+        QVERIFY(!view.scheduleOverridden());
+        QVERIFY(view.scheduleBlocked());
+
+        // Disabling today's weekday shifts the next allowed start to tomorrow.
+        const int today_bit = 1 << (now_local.date().dayOfWeek() - 1);
+        f.settings->setScheduleDaysMask(0x7F ^ today_bit);
+        QVERIFY(view.scheduleBlocked());
+        QCOMPARE(view.scheduleWaitText(), QStringLiteral("Esperando horario · mañana 23:00"));
+
+        // One-shot StartAt clears itself in AppSettings once the scheduled time passes.
+        const QDateTime one_shot_local = now_local.addSecs(3600); // 15:30 today
+        f.settings->setScheduleStartAtMs(one_shot_local.toUTC().toMSecsSinceEpoch());
+        f.settings->setScheduleMode(2);
+        QVERIFY(view.scheduleBlocked());
+        QCOMPARE(view.scheduleSummary(), QStringLiteral("Inicia 15:30"));
+
+        now_local = one_shot_local.addSecs(60);
+        f.manager->evaluateSchedule();
+        QCOMPARE(f.settings->scheduleMode(), 0);
+        QCOMPARE(f.settings->scheduleStartAtMs(), qint64{0});
+        QVERIFY(!view.scheduleBlocked());
+        QCOMPARE(view.scheduleSummary(), QStringLiteral("Horario"));
     }
 };
 QTEST_GUILESS_MAIN(DownloadsViewTest)

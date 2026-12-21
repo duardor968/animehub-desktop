@@ -10,6 +10,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
+#include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QTcpServer>
 
@@ -60,6 +61,23 @@ Aria2::Transfer::Status statusFrom(const QString& text) {
     return S::Unknown;
 }
 
+QString sanitizeOptionValue(const QString& value) {
+    QString clean = value;
+    clean.remove(QLatin1Char('\r'));
+    clean.remove(QLatin1Char('\n'));
+    return clean;
+}
+
+void stripProxyEnvironment(QProcessEnvironment& env) {
+    static constexpr const char* kProxyVars[] = {
+        "http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy",
+        "HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY",
+    };
+    for (const char* name : kProxyVars) {
+        env.remove(QString::fromLatin1(name));
+    }
+}
+
 } // namespace
 
 Aria2::Aria2(QString executable, QByteArray user_agent, QObject* parent)
@@ -81,6 +99,7 @@ Aria2::Aria2(QString executable, QByteArray user_agent, QObject* parent)
             ready_ = false;
             starting_ = false;
             changing_limit_ = false;
+            changing_proxy_ = false;
             config_dir_.reset();
             emit failed(QStringLiteral("aria2 could not start: %1").arg(process_.errorString()));
         }
@@ -88,6 +107,7 @@ Aria2::Aria2(QString executable, QByteArray user_agent, QObject* parent)
     connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
         starting_ = false;
         changing_limit_ = false;
+        changing_proxy_ = false;
         config_dir_.reset();
         if (!stopping_) {
             ready_ = false;
@@ -126,7 +146,13 @@ void Aria2::start() {
     ready_ = false;
     starting_ = true;
     changing_limit_ = false;
+    changing_proxy_ = false;
     applied_limit_ = speed_limit_;
+    if (proxy_config_.mode == network::ProxyMode::System) {
+        pending_proxy_ = network::resolveAria2Proxy(proxy_config_, proxy_password_);
+    }
+    applied_proxy_ = pending_proxy_;
+    proxy_dirty_ = false;
     port_ = freeLocalPort();
     secret_ = randomSecret();
     config_dir_ = std::make_unique<QTemporaryDir>();
@@ -153,7 +179,7 @@ void Aria2::start() {
         QStringLiteral("rpc-secret=%1").arg(QString::fromLatin1(secret_)),
         QStringLiteral("rpc-max-request-size=4M"),
         QStringLiteral("stop-with-process=%1").arg(QCoreApplication::applicationPid()),
-        QStringLiteral("max-concurrent-downloads=8"),
+        QStringLiteral("max-concurrent-downloads=16"),
         QStringLiteral("max-overall-download-limit=%1").arg(applied_limit_),
         QStringLiteral("continue=true"),
         QStringLiteral("auto-file-renaming=false"),
@@ -172,6 +198,23 @@ void Aria2::start() {
         QStringLiteral("show-console-readout=false"),
         QStringLiteral("user-agent=%1").arg(QString::fromLatin1(user_agent_)),
     };
+    if (!applied_proxy_.allProxy.isEmpty()) {
+        options << QStringLiteral("all-proxy=%1").arg(sanitizeOptionValue(applied_proxy_.allProxy));
+        if (!applied_proxy_.user.isEmpty()) {
+            options << QStringLiteral("all-proxy-user=%1")
+                           .arg(sanitizeOptionValue(applied_proxy_.user));
+        }
+        if (!applied_proxy_.password.isEmpty()) {
+            options << QStringLiteral("all-proxy-passwd=%1")
+                           .arg(sanitizeOptionValue(applied_proxy_.password));
+        }
+        if (!applied_proxy_.noProxy.isEmpty()) {
+            options
+                << QStringLiteral("no-proxy=%1").arg(sanitizeOptionValue(applied_proxy_.noProxy));
+        }
+    } else if (applied_proxy_.clear) {
+        options << QStringLiteral("all-proxy=");
+    }
     // Troubleshooting: ANIMEHUB_ARIA2_LOG=<file> keeps aria2's own log.
     if (const auto log = qEnvironmentVariable("ANIMEHUB_ARIA2_LOG"); !log.isEmpty()) {
         options << QStringLiteral("log=%1").arg(log) << QStringLiteral("log-level=info");
@@ -179,6 +222,11 @@ void Aria2::start() {
     config.write(options.join(QLatin1Char('\n')).toUtf8());
     config.close();
 
+    auto env = QProcessEnvironment::systemEnvironment();
+    if (applied_proxy_.clear || !applied_proxy_.allProxy.isEmpty()) {
+        stripProxyEnvironment(env);
+    }
+    process_.setProcessEnvironment(env);
     process_.setProgram(executable_);
     process_.setArguments({QStringLiteral("--conf-path=%1").arg(config_path)});
     process_.start();
@@ -196,6 +244,7 @@ void Aria2::waitUntilReady(int attempt) {
                  ready_ = true;
                  config_dir_.reset();
                  applySpeedLimit(); // settings may have changed while aria2 was starting
+                 applyProxy();
                  emit ready();
                  return;
              }
@@ -247,6 +296,55 @@ void Aria2::applySpeedLimit() {
              }
              if (speed_limit_ != limit) {
                  applySpeedLimit();
+             }
+         });
+}
+
+void Aria2::setProxy(const network::ProxyConfig& config, const QString& password) {
+    proxy_config_ = config;
+    proxy_password_ = password;
+    pending_proxy_ = network::resolveAria2Proxy(proxy_config_, proxy_password_);
+    proxy_dirty_ = true;
+    applyProxy();
+}
+
+void Aria2::applyProxy() {
+    if (!ready_ || changing_proxy_ || !proxy_dirty_) {
+        return;
+    }
+    if (pending_proxy_ == applied_proxy_) {
+        proxy_dirty_ = false;
+        return;
+    }
+    changing_proxy_ = true;
+    const auto target = pending_proxy_;
+    QJsonObject options{
+        {QStringLiteral("all-proxy"), sanitizeOptionValue(target.allProxy)},
+        {QStringLiteral("all-proxy-user"),
+         target.allProxy.isEmpty() ? QString() : sanitizeOptionValue(target.user)},
+        {QStringLiteral("all-proxy-passwd"),
+         target.allProxy.isEmpty() ? QString() : sanitizeOptionValue(target.password)},
+    };
+    if (!target.noProxy.isEmpty() || !applied_proxy_.noProxy.isEmpty()) {
+        options.insert(QStringLiteral("no-proxy"),
+                       target.allProxy.isEmpty() ? QString() : sanitizeOptionValue(target.noProxy));
+    }
+    call(QStringLiteral("aria2.changeGlobalOption"), {options}, this,
+         [this, target, session = secret_](const auto& result) {
+             if (!ready_ || session != secret_) {
+                 return;
+             }
+             changing_proxy_ = false;
+             if (result) {
+                 applied_proxy_ = target;
+                 proxy_dirty_ = (pending_proxy_ != applied_proxy_);
+             } else {
+                 proxy_dirty_ = true;
+                 emit proxyFailed(result.error());
+                 return;
+             }
+             if (proxy_dirty_) {
+                 applyProxy();
              }
          });
 }
@@ -341,6 +439,7 @@ void Aria2::shutdown(std::function<void()> done, bool save_session) {
     starting_ = false;
     ready_ = false;
     changing_limit_ = false;
+    changing_proxy_ = false;
     config_dir_.reset();
     if (process_.state() == QProcess::NotRunning) {
         done();

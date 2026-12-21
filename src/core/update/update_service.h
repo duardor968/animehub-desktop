@@ -56,6 +56,8 @@ struct InstallContext {
     KeyRing keyRing = KeyRing::production();
     UrlPolicy urlPolicy;
     bool isolatedProfile = false;
+    bool existingProfile = false;
+    QString releaseNotesResourcePath; // Empty -> default ":/AnimeHub/releases.json"
     UpdateHooks hooks;
 };
 
@@ -144,6 +146,9 @@ public:
     [[nodiscard]] QString lastAppliedVersion() const {
         return last_applied_version_;
     }
+    [[nodiscard]] QString lastSeenReleaseVersion() const {
+        return last_seen_release_version_;
+    }
     [[nodiscard]] QString lastRollbackVersion() const {
         return last_rollback_version_;
     }
@@ -197,6 +202,7 @@ public:
 
     void acknowledgeLastAppliedVersion();
     void acknowledgeRollback();
+    void markReleaseNotesSeen(const QString& up_to_version = {});
 
 signals:
     void stateChanged(animehub::update::UpdateState state);
@@ -205,6 +211,7 @@ signals:
     void readyToApply(const QString& version);
     void errorOccurred(const QString& message);
     void rollbackDetected(const QString& failed_version, const QString& reason);
+    void releaseNotesStateChanged();
     void changed();
 
 private:
@@ -276,6 +283,7 @@ private:
     std::uint64_t pending_release_seq_ = 0;
     QString pending_release_version_;
     QString last_applied_version_;
+    QString last_seen_release_version_;
     QString last_rollback_version_;
     QString last_rollback_reason_;
     qint64 last_checked_at_ms_ = 0;

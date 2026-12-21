@@ -4,6 +4,7 @@
 #include "api/api_client.h"
 #include "aria2.h"
 #include "download_repository.h"
+#include "download_scheduler.h"
 #include "jdownloader.h"
 #include "library/library_repository.h"
 #include "mega.h"
@@ -17,6 +18,8 @@
 #include <memory>
 
 namespace animehub::downloads {
+
+inline constexpr int kDefaultMaxExtraForced = 5;
 
 struct DownloadSettings {
     QString directory;
@@ -32,6 +35,12 @@ struct DownloadSettings {
     DownloadEngine otherServers = DownloadEngine::Native;
     QUrl jdEndpoint{QStringLiteral("http://127.0.0.1:3128")};
     QString jdDeviceId;
+    // Matches JDownloader 2's LinkGrabber autostart: when true (default), adding items starts
+    // normal downloads if the global queue is running and the schedule allows it.
+    bool enqueueStartsQueue = true;
+    // Extra concurrent slots above maxConcurrent reserved for forced downloads (JD2 default: 5).
+    int maxExtraForced = kDefaultMaxExtraForced;
+    DownloadSchedule schedule;
 };
 
 // What a request for several episodes did.
@@ -39,6 +48,7 @@ struct Enqueued {
     int added = 0;
     int restarted = 0; // paused or failed ones that go on
     QList<qint64> taskIds;
+    bool started = true; // false when held by EnqueueOnly, enqueueStartsQueue, pause or schedule
 };
 
 // Runs the download queue: resolves a source through the API, transfers it with aria2, decrypts
@@ -69,6 +79,8 @@ public:
         // How often aria2 and JDownloader are polled while transfers run.
         std::chrono::milliseconds pollInterval = std::chrono::milliseconds(700);
         std::chrono::milliseconds jdPollInterval = std::chrono::seconds(5);
+        // Optional local clock override for deterministic scheduler testing.
+        std::function<QDateTime()> nowLocal;
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -91,14 +103,31 @@ public:
     // Re-evaluates queued slots after concurrency settings change without stopping active
     // transfers.
     void reconcileConcurrency();
+    // Re-evaluates the configured download schedule (e.g. after settings change or wake).
+    void evaluateSchedule();
+
+    // Global queue switch (Start/Pause). Pausing stops active normal native tasks while keeping
+    // forced tasks running. Starting resumes paused-with-all normal tasks and optionally overrides
+    // an active schedule block until the next scheduled boundary.
+    void setQueueRunning(bool running, bool override_schedule = false);
+    void overrideScheduleUntilNextBoundary();
+    void clearScheduleOverride();
+
+    // JDownloader 2-style Force Download: bypasses queue order, global queue pause, schedule
+    // window, and normal maxConcurrent cap (up to maxConcurrent + maxExtraForced), while still
+    // counting toward active native slots for normal queued items.
+    void forceTask(qint64 id);
+    void forceSeries(const QString& slug);
 
     std::expected<qint64, QString> enqueue(const QString& slug, double number,
-                                           const QString& anime_title, TaskOrigin origin);
+                                           const QString& anime_title, TaskOrigin origin,
+                                           EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
     // Queues the episodes without a task and restarts the paused or failed ones.
     std::expected<Enqueued, QString>
     enqueueMany(const QString& slug, const QList<double>& numbers, const QString& anime_title,
                 TaskOrigin origin, const QString& sourceRequestId = {},
-                std::optional<DownloadSettings> fixedSettings = std::nullopt);
+                std::optional<DownloadSettings> fixedSettings = std::nullopt,
+                EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
     void pause(qint64 id);
     void resume(qint64 id);
     void cancel(qint64 id);
@@ -132,6 +161,12 @@ public:
     [[nodiscard]] std::optional<Task> task(qint64 id) const;
     [[nodiscard]] std::optional<Task> activeTaskFor(const QString& slug, double number) const;
     [[nodiscard]] std::optional<MegaQuota> megaQuota() const;
+    [[nodiscard]] bool queueRunning() const;
+    [[nodiscard]] bool scheduleBlocked() const;
+    [[nodiscard]] bool scheduleAllowsNormal() const;
+    [[nodiscard]] QDateTime nextScheduleStart() const;
+    [[nodiscard]] bool scheduleOverridden() const;
+    [[nodiscard]] int forcedActiveCount() const;
 
 signals:
     void loaded(); // the queue saved by the previous session is ready
@@ -141,6 +176,9 @@ signals:
     void taskCompleted(qint64 id);
     void taskFailed(qint64 id);
     void megaQuotaChanged();
+    void queueStateChanged();
+    void scheduleStateChanged();
+    void oneShotScheduleExpired();
 
 private:
     struct Live {
@@ -224,15 +262,22 @@ private:
     // their file, transferring or being checked; for JDownloader, the ones being handed over.
     // What JDownloader already has runs on its own and holds none.
     [[nodiscard]] int running(bool native) const;
+    [[nodiscard]] int normalRunning() const;
 
     // The single-task steps behind the public calls; the callers pump once at the end.
     bool pauseTask(qint64 id, bool with_all = false);
     bool resumeTask(qint64 id);
     bool retryTask(qint64 id);
+    bool forceOneTask(qint64 id);
     void requeueRetry(Task& task);
     void cancelTask(qint64 id);
     void requeue(qint64 id);
     void forgetCompleted(const QString& slug, const QList<double>& numbers);
+
+    [[nodiscard]] QDateTime currentLocalTime() const;
+    void evaluateScheduleInternal(const QDateTime& now_local);
+    void holdNormalTasksForSchedule();
+    void syncForcedActiveCount(bool announce = true);
 
     [[nodiscard]] bool hasPendingNativeWork() const;
     void ensureAria2Started();
@@ -256,6 +301,17 @@ private:
     bool started_ = false;
     bool transfers_enabled_ = true;
     bool stopping_ = false;
+    bool queue_running_ = true;
+    DownloadSchedule last_schedule_;
+    bool has_last_schedule_ = false;
+    bool schedule_blocked_ = false;
+    QDateTime next_schedule_start_;
+    QDateTime next_schedule_change_;
+    bool schedule_overridden_ = false;
+    QDateTime schedule_override_until_;
+    bool one_shot_expired_notified_ = false;
+    QDateTime last_expired_one_shot_;
+    int last_forced_active_ = 0;
     QDateTime mega_until_;
     bool mega_until_known_ = false;
     QDateTime transfer_it_until_;

@@ -179,7 +179,9 @@ void DownloadManager::start(bool transfers) {
     // Earlier versions numbered every task on its own; a series now shares one place.
     if (transfers_enabled_)
         applySeriesOrder(seriesOrder(), false);
+    syncForcedActiveCount(false);
     emit loaded();
+    evaluateScheduleInternal(currentLocalTime());
     if (!transfers_enabled_)
         return;
     if (hasPendingNativeWork()) {
@@ -227,6 +229,322 @@ void DownloadManager::shutdown(std::function<void()> done) {
 
 void DownloadManager::reconcileConcurrency() {
     pump();
+}
+
+void DownloadManager::evaluateSchedule() {
+    if (stopping_) {
+        return;
+    }
+    if (!started_ || !transfers_enabled_) {
+        evaluateScheduleInternal(currentLocalTime());
+        return;
+    }
+    pump();
+}
+
+bool DownloadManager::queueRunning() const {
+    return queue_running_;
+}
+
+bool DownloadManager::scheduleBlocked() const {
+    return schedule_blocked_;
+}
+
+bool DownloadManager::scheduleAllowsNormal() const {
+    return !schedule_blocked_;
+}
+
+QDateTime DownloadManager::nextScheduleStart() const {
+    return next_schedule_start_;
+}
+
+bool DownloadManager::scheduleOverridden() const {
+    return schedule_overridden_;
+}
+
+int DownloadManager::forcedActiveCount() const {
+    return static_cast<int>(std::ranges::count_if(tasks_, [](const Task& task) {
+        return task.forced &&
+               (task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
+                task.state == TaskState::Verifying);
+    }));
+}
+
+QDateTime DownloadManager::currentLocalTime() const {
+    return services_.nowLocal ? services_.nowLocal() : QDateTime::currentDateTime();
+}
+
+void DownloadManager::syncForcedActiveCount(bool announce) {
+    const int active = forcedActiveCount();
+    if (active != last_forced_active_) {
+        last_forced_active_ = active;
+        if (announce) {
+            emit queueStateChanged();
+        }
+    }
+}
+
+void DownloadManager::holdNormalTasksForSchedule() {
+    for (const auto id : tasks_.keys()) {
+        const auto it = tasks_.find(id);
+        if (it == tasks_.end() || it->forced || it->handedOver()) {
+            continue;
+        }
+        if (it->state == TaskState::Downloading) {
+            if (const auto live = live_.find(id); live != live_.end() && !live->gid.isEmpty()) {
+                services_.aria2.pause(live->gid);
+            }
+            it->bytesPerSecond = 0;
+            it->state = TaskState::Queued;
+            store(*it);
+        } else if (it->state == TaskState::Resolving) {
+            ++live_[id].generation;
+            it->bytesPerSecond = 0;
+            it->state = TaskState::Queued;
+            store(*it);
+        }
+    }
+}
+
+void DownloadManager::evaluateScheduleInternal(const QDateTime& now_local) {
+    const auto schedule = settings_().schedule;
+    const bool schedule_edited = has_last_schedule_ && (schedule != last_schedule_);
+    last_schedule_ = schedule;
+    has_last_schedule_ = true;
+
+    const bool prev_blocked = schedule_blocked_;
+    const QDateTime prev_next_start = next_schedule_start_;
+    const bool prev_overridden = schedule_overridden_;
+
+    const auto eval = evaluate(schedule, now_local);
+
+    if (schedule_edited) {
+        schedule_overridden_ = false;
+        schedule_override_until_ = {};
+        if (schedule.mode != ScheduleMode::StartAt ||
+            schedule.startAtUtc != last_expired_one_shot_) {
+            one_shot_expired_notified_ = false;
+            last_expired_one_shot_ = {};
+        }
+    }
+
+    if (eval.allowed) {
+        schedule_overridden_ = false;
+        schedule_override_until_ = {};
+    } else if (schedule_overridden_ && schedule_override_until_.isValid() &&
+               now_local >= schedule_override_until_) {
+        // Crossed the boundary the override targeted (e.g. woke up after sleep).
+        schedule_overridden_ = false;
+        schedule_override_until_ = {};
+    }
+
+    schedule_blocked_ = !eval.allowed && !schedule_overridden_;
+    next_schedule_start_ = eval.allowed ? QDateTime() : eval.nextAllowedLocal;
+    next_schedule_change_ = eval.nextChangeLocal;
+
+    bool emit_expired = false;
+    if (eval.oneShotExpired && schedule.mode == ScheduleMode::StartAt) {
+        if (!one_shot_expired_notified_ || last_expired_one_shot_ != schedule.startAtUtc) {
+            one_shot_expired_notified_ = true;
+            last_expired_one_shot_ = schedule.startAtUtc;
+            emit_expired = true;
+        }
+    } else {
+        one_shot_expired_notified_ = false;
+    }
+
+    if (schedule_blocked_ && started_ && transfers_enabled_) {
+        holdNormalTasksForSchedule();
+    }
+
+    if (schedule_blocked_ != prev_blocked || next_schedule_start_ != prev_next_start ||
+        schedule_overridden_ != prev_overridden) {
+        emit scheduleStateChanged();
+    }
+    if (emit_expired) {
+        emit oneShotScheduleExpired();
+    }
+}
+
+void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
+    if (stopping_ || (started_ && !transfers_enabled_)) {
+        return;
+    }
+    const bool was_running = queueRunning();
+    queue_running_ = running;
+    const bool queue_changed = (was_running != queueRunning());
+
+    bool schedule_changed = false;
+    if (!running) {
+        if (schedule_overridden_) {
+            schedule_overridden_ = false;
+            schedule_override_until_ = {};
+            const auto eval = evaluate(settings_().schedule, currentLocalTime());
+            schedule_blocked_ = !eval.allowed;
+            next_schedule_start_ = eval.allowed ? QDateTime() : eval.nextAllowedLocal;
+            next_schedule_change_ = eval.nextChangeLocal;
+            schedule_changed = true;
+        }
+        if (started_ && transfers_enabled_) {
+            for (const auto id : tasks_.keys()) {
+                const auto it = tasks_.find(id);
+                if (it == tasks_.end() || it->forced) {
+                    continue;
+                }
+                if (it->state == TaskState::Downloading || it->state == TaskState::Resolving) {
+                    pauseTask(id, true);
+                }
+            }
+        }
+    } else {
+        if (override_schedule) {
+            const auto now_local = currentLocalTime();
+            const auto schedule = settings_().schedule;
+            last_schedule_ = schedule;
+            has_last_schedule_ = true;
+            const auto eval = evaluate(schedule, now_local);
+            if (!eval.allowed) {
+                if (!schedule_overridden_ || schedule_blocked_ ||
+                    schedule_override_until_ != eval.nextAllowedLocal) {
+                    schedule_overridden_ = true;
+                    schedule_override_until_ = eval.nextAllowedLocal;
+                    schedule_blocked_ = false;
+                    next_schedule_start_ = eval.nextAllowedLocal;
+                    next_schedule_change_ = eval.nextChangeLocal;
+                    schedule_changed = true;
+                }
+            }
+        }
+        if (started_ && transfers_enabled_) {
+            for (const auto id : tasks_.keys()) {
+                const auto it = tasks_.find(id);
+                if (it != tasks_.end() && it->state == TaskState::Paused && it->pausedWithAll) {
+                    resumeTask(id);
+                }
+            }
+        }
+    }
+
+    if (queue_changed) {
+        emit queueStateChanged();
+    }
+    if (schedule_changed) {
+        emit scheduleStateChanged();
+    }
+    if (started_ && transfers_enabled_) {
+        pump();
+    }
+}
+
+void DownloadManager::overrideScheduleUntilNextBoundary() {
+    if (stopping_ || (started_ && !transfers_enabled_)) {
+        return;
+    }
+    const auto now_local = currentLocalTime();
+    const auto schedule = settings_().schedule;
+    last_schedule_ = schedule;
+    has_last_schedule_ = true;
+    const auto eval = evaluate(schedule, now_local);
+    if (eval.allowed) {
+        return;
+    }
+    const bool changed = !schedule_overridden_ || schedule_blocked_ ||
+                         schedule_override_until_ != eval.nextAllowedLocal;
+    schedule_overridden_ = true;
+    schedule_override_until_ = eval.nextAllowedLocal;
+    schedule_blocked_ = false;
+    next_schedule_start_ = eval.nextAllowedLocal;
+    next_schedule_change_ = eval.nextChangeLocal;
+    if (changed) {
+        emit scheduleStateChanged();
+    }
+    if (started_ && transfers_enabled_) {
+        pump();
+    }
+}
+
+void DownloadManager::clearScheduleOverride() {
+    if (stopping_ || (started_ && !transfers_enabled_)) {
+        return;
+    }
+    if (!schedule_overridden_) {
+        return;
+    }
+    schedule_overridden_ = false;
+    schedule_override_until_ = {};
+    if (started_ && transfers_enabled_) {
+        pump();
+    } else {
+        evaluateScheduleInternal(currentLocalTime());
+    }
+}
+
+void DownloadManager::forceTask(qint64 id) {
+    if (forceOneTask(id)) {
+        pump();
+    }
+}
+
+void DownloadManager::forceSeries(const QString& slug) {
+    bool changed = false;
+    for (const auto id : idsOf(slug)) {
+        changed = forceOneTask(id) || changed;
+    }
+    if (changed) {
+        pump();
+    }
+}
+
+bool DownloadManager::forceOneTask(qint64 id) {
+    if (!transfers_enabled_ || stopping_) {
+        return false;
+    }
+    const auto it = tasks_.find(id);
+    if (it == tasks_.end()) {
+        return false;
+    }
+    switch (it->state) {
+    case TaskState::Completed:
+    case TaskState::Cancelled:
+        return false;
+    case TaskState::Failed:
+        if (it->unconfirmed()) {
+            return false;
+        }
+        it->forced = true;
+        live_[id].refresh = true;
+        requeueRetry(*it);
+        return true;
+    case TaskState::Waiting:
+        if (it->unconfirmed()) {
+            return false;
+        }
+        it->forced = true;
+        if (it->issue == TaskIssue::Quota) {
+            liftMegaQuota();
+        } else {
+            requeueRetry(*it);
+        }
+        return true;
+    case TaskState::Paused:
+        it->forced = true;
+        return resumeTask(id);
+    case TaskState::Queued:
+        if (!it->forced) {
+            it->forced = true;
+            store(*it);
+        }
+        return true;
+    case TaskState::Resolving:
+    case TaskState::Downloading:
+    case TaskState::Verifying:
+        if (!it->forced) {
+            it->forced = true;
+            store(*it);
+        }
+        return true;
+    }
+    return false;
 }
 
 QList<Task> DownloadManager::tasks() const {
@@ -310,13 +628,19 @@ std::optional<Task> DownloadManager::task(qint64 id) const {
 }
 
 bool DownloadManager::hasPendingNativeWork() const {
-    return std::ranges::any_of(tasks_, [](const Task& task) {
+    const bool normal_allowed = queueRunning() && scheduleAllowsNormal();
+    return std::ranges::any_of(tasks_, [normal_allowed](const Task& task) {
         if (task.engine != DownloadEngine::Native) {
             return false;
         }
-        return task.state == TaskState::Queued || task.state == TaskState::Waiting ||
-               task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
-               task.state == TaskState::Verifying;
+        if (task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
+            task.state == TaskState::Verifying) {
+            return true;
+        }
+        if (task.state == TaskState::Queued || task.state == TaskState::Waiting) {
+            return task.forced || normal_allowed;
+        }
+        return false;
     });
 }
 
@@ -424,28 +748,44 @@ void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_lef
 
 std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, double number,
                                                         const QString& anime_title,
-                                                        TaskOrigin origin) {
+                                                        TaskOrigin origin, EnqueuePolicy policy) {
     if (!transfers_enabled_)
         return std::unexpected(QStringLiteral("Las descargas están desactivadas en este perfil."));
+    const auto settings = settings_();
+    const bool hold_without_start =
+        policy == EnqueuePolicy::EnqueueOnly ||
+        (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue);
     if (const auto existing = activeTaskFor(slug, number)) {
+        if (policy == EnqueuePolicy::Force) {
+            forceTask(existing->id);
+            return existing->id;
+        }
+        if (hold_without_start && normalRunning() == 0 && queue_running_) {
+            queue_running_ = false;
+            emit queueStateChanged();
+        }
+        bool changed = false;
         if (existing->state == TaskState::Failed) {
-            retry(existing->id);
+            changed = retryTask(existing->id);
         } else if (existing->state == TaskState::Paused) {
-            resume(existing->id);
+            changed = resumeTask(existing->id);
+        }
+        if (changed && (!hold_without_start || queue_running_)) {
+            pump();
         }
         return existing->id;
     }
-    const auto settings = settings_();
     if (settings.directory.isEmpty() || !QDir().mkpath(settings.directory)) {
         return std::unexpected(QStringLiteral("La carpeta de descargas no está disponible."));
     }
     const auto folder = services_.library.workFolder(settings.directory, slug, anime_title);
     if (!folder)
         return std::unexpected(folder.error().message);
+    const bool forced = (policy == EnqueuePolicy::Force);
     auto created = services_.repository.create(slug, number, anime_title, settings.audio, origin,
                                                util::downloadBasePath(*folder, anime_title, number),
                                                settings.engine, settings.jdEndpoint.toString(),
-                                               settings.jdDeviceId);
+                                               settings.jdDeviceId, forced);
     if (!created) {
         return std::unexpected(created.error().message);
     }
@@ -453,7 +793,16 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     tasks_.insert(created->id, *created);
     syncEpisodeIndex(*created);
     emit taskAdded(created->id);
-    pump();
+    if (forced) {
+        pump();
+    } else if (hold_without_start && normalRunning() == 0) {
+        if (queue_running_) {
+            queue_running_ = false;
+            emit queueStateChanged();
+        }
+    } else {
+        pump();
+    }
     return created->id;
 }
 
@@ -461,13 +810,17 @@ std::expected<Enqueued, QString>
 DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
                              const QString& anime_title, TaskOrigin origin,
                              const QString& sourceRequestId,
-                             std::optional<DownloadSettings> fixedSettings) {
+                             std::optional<DownloadSettings> fixedSettings, EnqueuePolicy policy) {
     if (!transfers_enabled_)
         return std::unexpected(QStringLiteral("Las descargas están desactivadas en este perfil."));
     auto wanted = numbers;
     std::ranges::sort(wanted);
     wanted.erase(std::ranges::unique(wanted).begin(), wanted.end());
     const auto settings = fixedSettings.value_or(settings_());
+    const bool forced = (policy == EnqueuePolicy::Force);
+    const bool hold_without_start =
+        policy == EnqueuePolicy::EnqueueOnly ||
+        (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue);
     if (!sourceRequestId.isEmpty()) {
         if (settings.directory.isEmpty())
             return std::unexpected(
@@ -480,7 +833,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
         auto created = services_.repository.createMany(
             slug, episodes, anime_title, settings.audio, origin, settings.engine,
-            settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId);
+            settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId, forced);
         if (!created)
             return std::unexpected(created.error().message);
         auto ids = services_.repository.remoteTaskIds(sourceRequestId);
@@ -495,8 +848,12 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             forgetCompleted(slug, created_numbers);
         }
         for (const auto id : *ids) {
-            if (tasks_.contains(id))
+            if (tasks_.contains(id)) {
+                if (forced) {
+                    forceOneTask(id);
+                }
                 continue;
+            }
             const auto saved = services_.repository.task(id);
             if (!saved)
                 return std::unexpected(saved.error().message);
@@ -506,14 +863,31 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
                 emit taskAdded(id);
             }
         }
-        pump();
-        return Enqueued{.added = static_cast<int>(created->size()), .taskIds = *ids};
+        Enqueued remote_result{.added = static_cast<int>(created->size()), .taskIds = *ids};
+        if (forced) {
+            pump();
+            remote_result.started = true;
+        } else if (hold_without_start && normalRunning() == 0) {
+            if (queue_running_) {
+                queue_running_ = false;
+                emit queueStateChanged();
+            }
+            remote_result.started = false;
+        } else {
+            pump();
+            remote_result.started = queueRunning() && scheduleAllowsNormal();
+        }
+        return remote_result;
     }
     QList<qint64> stopped;
+    QList<qint64> existing_force;
     QList<double> fresh;
     for (const auto number : wanted) {
         if (const auto existing = activeTaskFor(slug, number)) {
-            if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
+            if (forced) {
+                existing_force.append(existing->id);
+            } else if (existing->state == TaskState::Failed ||
+                       existing->state == TaskState::Paused) {
                 stopped.append(existing->id);
             }
         } else {
@@ -534,7 +908,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         auto created = services_.repository.createMany(
             slug, episodes, anime_title, settings.audio, origin, settings.engine,
-            settings.jdEndpoint.toString(), settings.jdDeviceId);
+            settings.jdEndpoint.toString(), settings.jdDeviceId, {}, forced);
         if (!created) {
             return std::unexpected(created.error().message);
         }
@@ -543,15 +917,41 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             tasks_.insert(task.id, task);
             syncEpisodeIndex(task);
             emit taskAdded(task.id);
+            result.taskIds.append(task.id);
         }
         result.added = static_cast<int>(created->size());
     }
-    for (const auto id : stopped) {
-        if (tasks_.value(id).state == TaskState::Failed ? retryTask(id) : resumeTask(id)) {
-            ++result.restarted;
+    if (forced) {
+        for (const auto id : existing_force) {
+            const auto prev_state = tasks_.value(id).state;
+            if (forceOneTask(id)) {
+                if (prev_state == TaskState::Failed || prev_state == TaskState::Paused) {
+                    ++result.restarted;
+                }
+                result.taskIds.append(id);
+            }
+        }
+        pump();
+        result.started = true;
+    } else {
+        const bool held_idle = hold_without_start && normalRunning() == 0;
+        if (held_idle && queue_running_) {
+            queue_running_ = false;
+            emit queueStateChanged();
+        }
+        for (const auto id : stopped) {
+            if (tasks_.value(id).state == TaskState::Failed ? retryTask(id) : resumeTask(id)) {
+                ++result.restarted;
+                result.taskIds.append(id);
+            }
+        }
+        if (held_idle) {
+            result.started = false;
+        } else {
+            pump();
+            result.started = queueRunning() && scheduleAllowsNormal();
         }
     }
-    pump();
     return result;
 }
 
@@ -567,13 +967,28 @@ int DownloadManager::running(bool native) const {
     }));
 }
 
+int DownloadManager::normalRunning() const {
+    return static_cast<int>(std::ranges::count_if(tasks_, [](const Task& task) {
+        if (task.forced) {
+            return false;
+        }
+        return task.engine == DownloadEngine::Native
+                   ? task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
+                         task.state == TaskState::Verifying
+                   : task.state == TaskState::Resolving;
+    }));
+}
+
 void DownloadManager::pump() {
     if (stopping_ || !started_ || !transfers_enabled_) {
         return;
     }
-    const auto now = QDateTime::currentDateTimeUtc();
-    QDateTime next_wake;
-    if (mega_until_.isValid() && mega_until_ <= now) {
+    const auto now_local = currentLocalTime();
+    evaluateScheduleInternal(now_local);
+
+    const auto now_utc = QDateTime::currentDateTimeUtc();
+    QDateTime next_wake_utc;
+    if (mega_until_.isValid() && mega_until_ <= now_utc) {
         mega_until_ = {};
         mega_until_known_ = false;
         // JDownloader gets another chance with the next episode that needs it.
@@ -582,56 +997,110 @@ void DownloadManager::pump() {
         }
         emit megaQuotaChanged();
     } else if (mega_until_.isValid()) {
-        next_wake = mega_until_;
+        next_wake_utc = mega_until_;
     }
-    if (transfer_it_until_.isValid() && transfer_it_until_ <= now) {
+    if (transfer_it_until_.isValid() && transfer_it_until_ <= now_utc) {
         transfer_it_until_ = {};
     } else if (transfer_it_until_.isValid() &&
-               (!next_wake.isValid() || transfer_it_until_ < next_wake)) {
-        next_wake = transfer_it_until_;
+               (!next_wake_utc.isValid() || transfer_it_until_ < next_wake_utc)) {
+        next_wake_utc = transfer_it_until_;
     }
     for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
         if (it->state != TaskState::Waiting) {
             continue;
         }
-        if (!it->retryAt.isValid() || it->retryAt <= now) {
+        if (!it->retryAt.isValid() || it->retryAt <= now_utc) {
             it->state = TaskState::Queued;
             store(*it);
-        } else if (!next_wake.isValid() || it->retryAt < next_wake) {
-            next_wake = it->retryAt;
+        } else if (!next_wake_utc.isValid() || it->retryAt < next_wake_utc) {
+            next_wake_utc = it->retryAt;
         }
     }
     // At least once a minute: a timer may stop with the computer asleep, the wall clock does
-    // not, and a wait must not outlast its time.
-    if (next_wake.isValid()) {
-        wake_timer_.start(std::clamp<qint64>(now.msecsTo(next_wake) + 50, 50, 60'000));
+    // not, and neither a retry wait nor a schedule boundary must outlast its time.
+    std::optional<qint64> wake_delay_ms;
+    const auto consider_delay = [&wake_delay_ms](qint64 ms) {
+        const qint64 clamped = std::clamp<qint64>(ms, 50, 60'000);
+        if (!wake_delay_ms || clamped < *wake_delay_ms) {
+            wake_delay_ms = clamped;
+        }
+    };
+    if (next_wake_utc.isValid()) {
+        consider_delay(now_utc.msecsTo(next_wake_utc) + 50);
+    }
+    if (next_schedule_change_.isValid()) {
+        const qint64 delta = now_local.msecsTo(next_schedule_change_);
+        consider_delay(delta > 0 ? delta + 50 : 1000);
+    }
+    if (wake_delay_ms) {
+        wake_timer_.start(static_cast<int>(*wake_delay_ms));
+    } else {
+        wake_timer_.stop();
     }
 
     {
-        const int limit = std::max(1, settings_().maxConcurrent);
+        const auto current_settings = settings_();
+        const int limit = std::max(1, current_settings.maxConcurrent);
+        const int forced_limit = limit + std::max(0, current_settings.maxExtraForced);
         auto queued = tasks_.values();
         queued.removeIf([](const Task& task) { return task.state != TaskState::Queued; });
         sortByQueue(queued);
-        // Each kind fills its own slots in queue order: a full aria2 never holds back what goes
-        // to JDownloader, nor the other way round.
-        for (const auto& task : queued) {
+
+        const auto start_queued = [this](const Task& task) {
             const bool native = task.engine == DownloadEngine::Native;
-            if (native && !services_.aria2.isReady()) {
-                ensureAria2Started();
-                continue;
-            }
-            if (running(native) >= limit) {
-                continue;
-            }
             if (native) {
                 if (const auto live = live_.find(task.id);
                     live != live_.end() && !live->gid.isEmpty()) {
                     services_.aria2.resume(live->gid);
                     setState(task.id, TaskState::Downloading);
-                    continue;
+                    return;
                 }
             }
             resolve(task.id);
+        };
+
+        // Already handed-over JDownloader tasks are observed immediately after restart even when
+        // the local queue is paused or outside a schedule window (no new hand-overs are sent).
+        for (const auto& task : queued) {
+            if (task.handedOver()) {
+                resolve(task.id);
+            }
+        }
+
+        // Phase 1: Forced downloads run even when the queue is paused or outside the schedule
+        // window (JDownloader 2 forcedOnly mode), capped at maxConcurrent + maxExtraForced.
+        for (const auto& task : queued) {
+            if (!task.forced || task.handedOver()) {
+                continue;
+            }
+            const bool native = task.engine == DownloadEngine::Native;
+            if (native && !services_.aria2.isReady()) {
+                ensureAria2Started();
+                continue;
+            }
+            if (running(native) >= forced_limit) {
+                continue;
+            }
+            start_queued(task);
+        }
+
+        // Phase 2: Normal queued downloads run only while the queue is running and the schedule
+        // allows them. running(native) counts BOTH forced and normal active transfers together.
+        if (queueRunning() && scheduleAllowsNormal()) {
+            for (const auto& task : queued) {
+                if (task.forced || task.handedOver()) {
+                    continue;
+                }
+                const bool native = task.engine == DownloadEngine::Native;
+                if (native && !services_.aria2.isReady()) {
+                    ensureAria2Started();
+                    continue;
+                }
+                if (running(native) >= limit) {
+                    continue;
+                }
+                start_queued(task);
+            }
         }
     }
     // aria2 and JDownloader are watched each at its own pace, only while they transfer.
@@ -648,6 +1117,7 @@ void DownloadManager::pump() {
     };
     watch(poll_timer_, true);
     watch(jd_poll_timer_, false);
+    syncForcedActiveCount();
 }
 
 bool DownloadManager::isCurrent(qint64 id, quint64 generation, TaskState state) const {
@@ -1093,6 +1563,8 @@ void DownloadManager::poll() {
                     pump();
                     break;
                 case Aria2::Transfer::Status::Paused:
+                    // Heal any rapid pause->unpause RPC ordering race while Downloading.
+                    services_.aria2.resume(transfer.gid);
                     break;
                 }
             }
@@ -1204,6 +1676,7 @@ void DownloadManager::complete(qint64 id, const QString& path, bool already_reco
     task.bytesTotal = size;
     task.bytesPerSecond = 0;
     task.state = TaskState::Completed;
+    task.forced = false;
     task.issue = TaskIssue::None;
     task.issueDetail.clear();
     task.detour = TaskIssue::None;
@@ -1310,6 +1783,7 @@ void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     auto& task = tasks_[id];
     ++live_[id].generation;
     task.state = TaskState::Failed;
+    task.forced = false;
     task.issue = issue;
     task.issueDetail = detail;
     task.bytesPerSecond = 0;
@@ -1336,6 +1810,7 @@ void DownloadManager::store(const Task& task, bool announce) {
     if (announce) {
         emit taskChanged(task.id);
     }
+    syncForcedActiveCount(announce);
 }
 
 void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
@@ -1393,9 +1868,12 @@ bool DownloadManager::pauseTask(qint64 id, bool with_all) {
     }
     switch (it->state) {
     case TaskState::Downloading:
-        services_.aria2.pause(live_[id].gid);
+        if (!live_[id].gid.isEmpty()) {
+            services_.aria2.pause(live_[id].gid);
+        }
         it->bytesPerSecond = 0;
         it->pausedWithAll = with_all;
+        it->forced = false;
         setState(id, TaskState::Paused);
         return true;
     case TaskState::Resolving:
@@ -1403,6 +1881,7 @@ bool DownloadManager::pauseTask(qint64 id, bool with_all) {
     case TaskState::Waiting:
         ++live_[id].generation;
         it->pausedWithAll = with_all;
+        it->forced = false;
         setState(id, TaskState::Paused);
         return true;
     default:
@@ -1474,6 +1953,7 @@ void DownloadManager::cancelTask(qint64 id) {
         }
     });
     task.state = TaskState::Cancelled;
+    task.forced = false;
     task.bytesPerSecond = 0;
     task.finishedAt = QDateTime::currentDateTimeUtc();
     store(task);
@@ -1613,6 +2093,14 @@ void DownloadManager::pauseAll() {
 }
 
 void DownloadManager::resumeAll() {
+    if (!transfers_enabled_ || stopping_) {
+        return;
+    }
+    const bool was_running = queueRunning();
+    queue_running_ = true;
+    if (!was_running) {
+        emit queueStateChanged();
+    }
     // What pausing all stopped goes on; what was paused on its own waits, unless nothing still
     // paused was paused all together (one cancelled since keeps its mark).
     const bool together = std::ranges::any_of(tasks_, [](const Task& task) {
@@ -1698,6 +2186,7 @@ void DownloadManager::prioritize(const QString& slug) {
     int own_running = 0;
     int own_queued = 0;
     int verifying = 0;
+    int other_forced = 0;
     QList<Task> others;
     for (const auto& task : tasks_) {
         if (task.engine != DownloadEngine::Native) {
@@ -1712,6 +2201,8 @@ void DownloadManager::prioritize(const QString& slug) {
         case TaskState::Downloading:
             if (own) {
                 ++own_running;
+            } else if (task.forced) {
+                ++other_forced;
             } else {
                 others.append(task);
             }
@@ -1723,8 +2214,9 @@ void DownloadManager::prioritize(const QString& slug) {
             break;
         }
     }
-    const int usable = std::min(own_queued, limit - own_running - verifying);
-    int to_free = usable - (limit - running(true));
+    const int usable =
+        std::min(own_queued, std::max(0, limit - own_running - verifying - other_forced));
+    int to_free = usable - std::max(0, limit - running(true));
     sortByQueue(others);
     while (to_free-- > 0 && !others.isEmpty()) {
         requeue(others.takeLast().id); // the last in line gives way first

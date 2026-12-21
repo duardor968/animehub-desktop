@@ -106,6 +106,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/jdownloader_view.h
   src/app/library_model.cpp
   src/app/library_model.h
+  src/app/proxy_view.cpp
+  src/app/proxy_view.h
   src/app/remote_view.cpp
   src/app/remote_view.h
   src/app/main.cpp
@@ -183,12 +185,40 @@ qt_add_qml_module(animehub-desktop
     qml/schedule/SchedulePage.qml
     qml/schedule/SchedulePosterCard.qml
     qml/schedule/ScheduleStateChip.qml
+    qml/settings/ChangelogDialog.qml
     qml/settings/LinkedDevicesPage.qml
     qml/settings/NativeSpeedLimit.qml
+    qml/settings/NetworkSettingsPage.qml
     qml/settings/SettingRow.qml
     qml/settings/UpdateSection.qml
   RESOURCES
     assets/animehub.png
+)
+
+# Offline-first release notes bundled from annotated `v*` git tags into `:/AnimeHub/releases.json`.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+set(ANIMEHUB_RELEASE_NOTES_JSON "${CMAKE_CURRENT_BINARY_DIR}/generated/releases.json")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(Python3_Interpreter_FOUND)
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate-release-notes.py"
+      --repo "${CMAKE_CURRENT_SOURCE_DIR}"
+      --output "${ANIMEHUB_RELEASE_NOTES_JSON}"
+      --current-version "${PROJECT_VERSION}"
+    RESULT_VARIABLE ANIMEHUB_RELEASE_NOTES_RC
+  )
+  if(NOT ANIMEHUB_RELEASE_NOTES_RC EQUAL 0 AND NOT EXISTS "${ANIMEHUB_RELEASE_NOTES_JSON}")
+    file(WRITE "${ANIMEHUB_RELEASE_NOTES_JSON}" "{\"releases\": []}\n")
+  endif()
+else()
+  if(NOT EXISTS "${ANIMEHUB_RELEASE_NOTES_JSON}")
+    file(WRITE "${ANIMEHUB_RELEASE_NOTES_JSON}" "{\"releases\": []}\n")
+  endif()
+endif()
+qt_add_resources(animehub-desktop release_notes
+  PREFIX "/AnimeHub"
+  BASE "${CMAKE_CURRENT_BINARY_DIR}/generated"
+  FILES "${ANIMEHUB_RELEASE_NOTES_JSON}"
 )
 
 target_include_directories(animehub-desktop PRIVATE src/app)

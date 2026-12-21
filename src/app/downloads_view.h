@@ -36,6 +36,17 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(bool canResumeAll READ canResumeAll NOTIFY summaryChanged)
     Q_PROPERTY(bool canRetryFailed READ canRetryFailed NOTIFY summaryChanged)
 
+    // JDownloader 2-style global queue state, scheduler, and concurrency telemetry.
+    Q_PROPERTY(bool queueRunning READ queueRunning NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(bool scheduleBlocked READ scheduleBlocked NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(bool scheduleOverridden READ scheduleOverridden NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(QString scheduleSummary READ scheduleSummary NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(QString scheduleWaitText READ scheduleWaitText NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(int activeTransferCount READ activeTransferCount NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(int forcedActiveCount READ forcedActiveCount NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(int maxConcurrent READ maxConcurrent NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY summaryChanged FINAL)
+
     // The download on view at the top of the page.
     Q_PROPERTY(Mode headerMode READ headerMode NOTIFY summaryChanged)
     Q_PROPERTY(QString headerSlug READ headerSlug NOTIFY summaryChanged)
@@ -66,6 +77,9 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(bool barPaused READ barPaused NOTIFY summaryChanged)
     Q_PROPERTY(bool barError READ barError NOTIFY summaryChanged)
     Q_PROPERTY(QString barText READ barText NOTIFY summaryChanged)
+    Q_PROPERTY(QString barBannerText READ barBannerText NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(bool barWaitingSchedule READ barWaitingSchedule NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(bool barQueuePaused READ barQueuePaused NOTIFY summaryChanged FINAL)
     Q_PROPERTY(QString barProblem READ barProblem NOTIFY summaryChanged)
     Q_PROPERTY(QString barNotice READ barNotice NOTIFY summaryChanged)
     Q_PROPERTY(double barProgress READ barProgress NOTIFY summaryChanged)
@@ -142,6 +156,34 @@ public:
         return can_retry_failed_;
     }
 
+    [[nodiscard]] bool queueRunning() const {
+        return queue_running_;
+    }
+    [[nodiscard]] bool scheduleBlocked() const {
+        return schedule_blocked_;
+    }
+    [[nodiscard]] bool scheduleOverridden() const {
+        return schedule_overridden_;
+    }
+    [[nodiscard]] QString scheduleSummary() const {
+        return schedule_summary_;
+    }
+    [[nodiscard]] QString scheduleWaitText() const {
+        return schedule_wait_text_;
+    }
+    [[nodiscard]] int activeTransferCount() const {
+        return active_transfer_count_;
+    }
+    [[nodiscard]] int forcedActiveCount() const {
+        return forced_active_count_;
+    }
+    [[nodiscard]] int maxConcurrent() const {
+        return max_concurrent_;
+    }
+    [[nodiscard]] QString activeSlotsText() const {
+        return active_slots_text_;
+    }
+
     [[nodiscard]] Mode headerMode() const {
         return header_.mode;
     }
@@ -197,6 +239,15 @@ public:
     }
     [[nodiscard]] QString barText() const {
         return bar_.text;
+    }
+    [[nodiscard]] QString barBannerText() const {
+        return bar_.bannerText;
+    }
+    [[nodiscard]] bool barWaitingSchedule() const {
+        return bar_.waitingSchedule;
+    }
+    [[nodiscard]] bool barQueuePaused() const {
+        return bar_.queuePaused;
     }
     [[nodiscard]] QString barProblem() const {
         return bar_.problem;
@@ -268,6 +319,11 @@ public:
     Q_INVOKABLE void pauseAll();
     Q_INVOKABLE void resumeAll();
     Q_INVOKABLE void retryAllFailed();
+    Q_INVOKABLE void toggleQueueRunning();
+    Q_INVOKABLE void pauseQueue();
+    Q_INVOKABLE void forceTask(qint64 id);
+    Q_INVOKABLE void forceSeries(const QString& slug);
+    Q_INVOKABLE void clearScheduleOverride();
 
     Q_INVOKABLE void pauseSeries(const QString& slug);
     Q_INVOKABLE void resumeSeries(const QString& slug);
@@ -338,6 +394,9 @@ private:
     struct Bar {
         Mode mode = Mode::Idle;
         QString text;
+        QString bannerText;
+        bool waitingSchedule = false;
+        bool queuePaused = false;
         QString problem;
         QString notice;
         double progress = 0;
@@ -406,6 +465,16 @@ private:
     bool can_pause_all_ = false;
     bool can_resume_all_ = false;
     bool can_retry_failed_ = false;
+    bool queue_running_ = true;
+    bool schedule_blocked_ = false;
+    bool schedule_overridden_ = false;
+    QString schedule_summary_;
+    QString schedule_wait_text_;
+    int active_transfer_count_ = 0;
+    int forced_active_count_ = 0;
+    int max_concurrent_ = 2;
+    QString active_slots_text_;
+    downloads::DownloadSchedule last_schedule_;
     bool jd_downloading_ = false;
     bool jd_active_ = false;
     Header header_;

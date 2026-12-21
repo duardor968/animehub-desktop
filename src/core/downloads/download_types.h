@@ -23,6 +23,7 @@ enum class TaskState {
 };
 
 enum class TaskOrigin { Manual, Automatic };
+enum class EnqueuePolicy { FollowSettings, EnqueueOnly, Force };
 enum class DownloadEngine { Native, JDownloaderLocal, JDownloaderCloud };
 
 // Why a task failed or waits; the UI turns it into words.
@@ -65,6 +66,7 @@ struct Task {
     QDateTime createdAt;
     QDateTime finishedAt;
     bool pausedWithAll = false; // paused by pauseAll(), so resumeAll() brings it back
+    bool forced = false;        // bypasses queue pause, schedule window and normal slot cap
     DownloadEngine engine = DownloadEngine::Native;
     QString engineEndpoint;
     QString engineDevice;

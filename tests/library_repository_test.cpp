@@ -239,7 +239,7 @@ private slots:
     }
 
     void migratesToTheCurrentSchema() {
-        QCOMPARE(database_->schemaVersion(), 8);
+        QCOMPARE(database_->schemaVersion(), 9);
     }
 
     void fileReferenceLookupUsesTheReverseIndex() {
@@ -295,7 +295,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         const auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 8);
+        QCOMPARE(database.schemaVersion(), 9);
         // The library as it was before the migration stays beside it.
         const auto copy = QStringLiteral("%1.schema-%2.bak").arg(path).arg(version);
         QVERIFY(QFileInfo::exists(copy));

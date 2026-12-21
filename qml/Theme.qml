@@ -111,6 +111,7 @@ QtObject {
         readonly property string collapseAll: "e70e"
         readonly property string expandAll: "e70d"
         readonly property string update: "e777"
+        readonly property string force: "e945"
     }
     readonly property IconCodes icon: IconCodes {}
 }

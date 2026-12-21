@@ -151,6 +151,26 @@ ApplicationWindow {
     palette.highlight: Theme.accent
     palette.window: Theme.canvas
 
+    // Post-update version deferred while started hidden in the tray so the toast/dialog is seen.
+    property string pendingPostUpdateVersion: ""
+    function deliverPostUpdate(version) {
+        if (!version)
+            return
+        if (window.app.settings.autoOpenReleaseNotes) {
+            changelogDialog.open()
+        } else {
+            toast.show("AnimeHub se ha actualizado a " + version, false, "Ver novedades",
+                       () => changelogDialog.open())
+        }
+    }
+    onVisibleChanged: {
+        if (visible && pendingPostUpdateVersion !== "") {
+            const v = pendingPostUpdateVersion
+            pendingPostUpdateVersion = ""
+            deliverPostUpdate(v)
+        }
+    }
+
     // Open modal dialogs. Their dimming covers the content, not the native title bar, which
     // is darkened by the same amount (Fluent dims with 30 % black per dialog).
     property int modalLayers: 0
@@ -333,7 +353,20 @@ ApplicationWindow {
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: "Ajustes (Ctrl+,)"
+                ToolTip.text: window.app.updater.hasUnreadReleaseNotes
+                              ? "Ajustes (hay novedades sin leer)" : "Ajustes (Ctrl+,)"
+
+                Rectangle {
+                    visible: window.app.updater.hasUnreadReleaseNotes
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 6
+                    anchors.rightMargin: 6
+                    width: 7
+                    height: 7
+                    radius: 3.5
+                    color: Theme.accent
+                }
                 onClicked: settingsDialog.open()
             }
         }
@@ -435,8 +468,11 @@ ApplicationWindow {
         target: window.app
         function onMessage(text, problem) { toast.show(text, problem) }
         function onPostUpdateReady(version) {
-            toast.show("AnimeHub se ha actualizado a " + version, false, "Novedades",
-                       () => window.app.openUrl(window.app.releasesUrl))
+            if (!window.visible) {
+                window.pendingPostUpdateVersion = version
+                return
+            }
+            window.deliverPostUpdate(version)
         }
     }
     Connections {
@@ -447,11 +483,21 @@ ApplicationWindow {
     Connections {
         target: window.app.libraryAnime
         function onMessage(text, problem) { toast.show(text, problem) }
+        function onQueuedHeld(slug, count) {
+            toast.show(count === 1 ? "Episodio añadido a la cola"
+                                   : count + " episodios añadidos a la cola",
+                       false, "Forzar", () => window.app.downloads.forceSeries(slug))
+        }
     }
     Connections {
         target: window.app.catalogAnime
         function onMessage(text, problem) { toast.show(text, problem) }
         function onSlugChanged() { rememberLater.restart() }
+        function onQueuedHeld(slug, count) {
+            toast.show(count === 1 ? "Episodio añadido a la cola"
+                                   : count + " episodios añadidos a la cola",
+                       false, "Forzar", () => window.app.downloads.forceSeries(slug))
+        }
     }
     Connections {
         target: window.app.libraryAnime
@@ -483,6 +529,15 @@ ApplicationWindow {
     SettingsDialog {
         id: settingsDialog
         app: window.app
+        onOpenChangelogRequested: changelogDialog.open()
+    }
+
+    ChangelogDialog {
+        id: changelogDialog
+        updater: window.app.updater
+        settings: window.app.settings
+        releasesUrl: window.app.releasesUrl
+        onOpenExternalRequested: target => window.app.openUrl(target)
     }
 
     CloseDialog {

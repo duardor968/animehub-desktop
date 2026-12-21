@@ -36,6 +36,8 @@ qt_add_library(animehub-core STATIC
   api/response_cache.h
   downloads/aria2.cpp
   downloads/aria2.h
+  downloads/download_scheduler.cpp
+  downloads/download_scheduler.h
   downloads/jdownloader.cpp
   downloads/jdownloader.h
   downloads/download_manager_jd.cpp
@@ -58,6 +60,8 @@ qt_add_library(animehub-core STATIC
   library/library_types.h
   library/work_folders.cpp
   library/work_folders.h
+  network/proxy_config.cpp
+  network/proxy_config.h
   playback/player.cpp
   playback/player.h
   playback/playlist_tracker.cpp
@@ -68,6 +72,7 @@ qt_add_library(animehub-core STATIC
   platform/installed_apps.h
   platform/player_window.h
   platform/process_job.h
+  platform/system_proxy.h
   platform/trash.h
   remote/remote_service.cpp
   remote/remote_service.h
@@ -75,6 +80,8 @@ qt_add_library(animehub-core STATIC
   storage/database.h
   update/ahpack.cpp
   update/ahpack.h
+  update/release_notes.cpp
+  update/release_notes.h
   update/update_http.cpp
   update/update_http.h
   update/update_keys.h
@@ -93,8 +100,8 @@ if(WIN32)
   target_sources(animehub-core PRIVATE
     platform/aes_win.cpp platform/autostart_win.cpp platform/credentials_win.cpp
     platform/installed_apps_win.cpp platform/player_window_win.cpp
-    platform/process_job_win.cpp platform/trash_win.cpp)
-  target_link_libraries(animehub-core PRIVATE bcrypt advapi32 shlwapi user32)
+    platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp)
+  target_link_libraries(animehub-core PRIVATE bcrypt advapi32 shlwapi user32 winhttp)
 elseif(LINUX)
   # AES from OpenSSL's libcrypto and secrets in the desktop's keyring (Secret Service).
   find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
@@ -103,7 +110,7 @@ elseif(LINUX)
   target_sources(animehub-core PRIVATE
     platform/aes_linux.cpp platform/autostart_linux.cpp platform/credentials_linux.cpp
     platform/installed_apps_linux.cpp platform/player_window_linux.cpp
-    platform/process_job_linux.cpp platform/trash_linux.cpp)
+    platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp)
   target_link_libraries(animehub-core PRIVATE OpenSSL::Crypto PkgConfig::LIBSECRET)
   # The desktop entry, icon and autostart entry share this name.
   target_compile_definitions(animehub-core PUBLIC ANIMEHUB_APP_ID="io.github.duardor968.AnimeHub")

@@ -1,13 +1,19 @@
 #include "update_view.h"
 
 #include "display.h"
+#include "update/release_notes.h"
 
+#include <QDate>
 #include <QDateTime>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStringList>
+#include <QTime>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace animehub::app {
 namespace {
@@ -48,14 +54,29 @@ AppSettings::UpdateMode parsePreviewMode(const QString& mode, AppSettings::Updat
     return fallback;
 }
 
+QString formatReleaseDateLabel(const QString& iso_date) {
+    const QDate parsed = QDate::fromString(iso_date.trimmed(), Qt::ISODate);
+    if (!parsed.isValid()) {
+        return {};
+    }
+    // Pass a reference year different from `parsed.year()` so display::date always includes the
+    // year (e.g. "21 dic 2026") while reusing the app's single Spanish month/date formatter.
+    const QDate other_year(parsed.year() == 1 ? 2 : parsed.year() - 1, 1, 1);
+    return display::date(QDateTime(parsed, QTime(12, 0)), other_year);
+}
+
 } // namespace
 
 UpdateView::UpdateView(update::UpdateService& service, AppSettings& settings,
                        std::function<void(const QUrl&)> open_url,
                        std::function<int()> active_downloads, QObject* parent)
     : QObject(parent), service_(service), settings_(settings), open_url_(std::move(open_url)),
-      active_downloads_(std::move(active_downloads)) {
+      active_downloads_(std::move(active_downloads)),
+      raw_release_notes_(update::loadBundledReleaseNotes()) {
+    rebuildReleaseNotes();
     connect(&service_, &update::UpdateService::changed, this, &UpdateView::changed);
+    connect(&service_, &update::UpdateService::releaseNotesStateChanged, this,
+            &UpdateView::onReleaseNotesStateChanged);
     connect(&settings_, &AppSettings::changed, this, &UpdateView::changed);
 }
 
@@ -497,6 +518,112 @@ int UpdateView::activeDownloadsCount() const {
         return preview_->activeDownloads;
     }
     return active_downloads_ ? std::max(0, active_downloads_()) : 0;
+}
+
+QVariantList UpdateView::releaseNotesHistory() const {
+    return release_notes_history_;
+}
+
+int UpdateView::unreadReleaseCount() const {
+    return unread_release_count_;
+}
+
+bool UpdateView::hasUnreadReleaseNotes() const {
+    return unread_release_count_ > 0;
+}
+
+QString UpdateView::unreadReleaseBadge() const {
+    if (unread_release_count_ <= 0) {
+        return {};
+    }
+    if (unread_release_count_ == 1) {
+        return QStringLiteral("Nueva");
+    }
+    return QStringLiteral("%1 nuevas").arg(unread_release_count_);
+}
+
+void UpdateView::markReleaseNotesSeen() {
+    service_.markReleaseNotesSeen();
+}
+
+void UpdateView::setReleaseNotesEntries(QList<update::ReleaseNoteEntry> entries) {
+    raw_release_notes_ = std::move(entries);
+    has_custom_release_notes_ = true;
+    rebuildReleaseNotes();
+    emit releaseNotesChanged();
+}
+
+void UpdateView::onReleaseNotesStateChanged() {
+    if (!has_custom_release_notes_ && raw_release_notes_.isEmpty()) {
+        raw_release_notes_ = update::loadBundledReleaseNotes();
+    }
+    rebuildReleaseNotes();
+    emit releaseNotesChanged();
+}
+
+void UpdateView::rebuildReleaseNotes() {
+    const QString current_str = service_.currentVersion();
+    const auto current_ver = update::SemVer::parse(current_str);
+    const bool has_valid_current = current_ver.has_value() && current_ver->isValid();
+    const QString last_seen_str = service_.lastSeenReleaseVersion();
+
+    struct RankedEntry {
+        update::SemVer semver;
+        const update::ReleaseNoteEntry* entry = nullptr;
+    };
+
+    QList<RankedEntry> ranked;
+    ranked.reserve(raw_release_notes_.size());
+    QSet<QString> seen_versions;
+
+    for (const update::ReleaseNoteEntry& entry : std::as_const(raw_release_notes_)) {
+        const QString source_ver = !entry.version.trimmed().isEmpty() ? entry.version : entry.tag;
+        const auto parsed = update::SemVer::parse(source_ver);
+        if (!parsed || !parsed->isValid()) {
+            continue;
+        }
+        if (has_valid_current && *parsed > *current_ver) {
+            continue;
+        }
+        const QString canonical = parsed->toString();
+        if (seen_versions.contains(canonical)) {
+            continue;
+        }
+        seen_versions.insert(canonical);
+        ranked.append(RankedEntry{.semver = *parsed, .entry = &entry});
+    }
+
+    std::sort(ranked.begin(), ranked.end(),
+              [](const RankedEntry& a, const RankedEntry& b) { return a.semver > b.semver; });
+
+    QVariantList history;
+    history.reserve(ranked.size());
+    int unread_count = 0;
+
+    for (const RankedEntry& item : std::as_const(ranked)) {
+        const update::ReleaseNoteEntry& entry = *item.entry;
+        const QString canonical = item.semver.toString();
+        const QString tag =
+            entry.tag.trimmed().isEmpty() ? (QLatin1Char('v') + canonical) : entry.tag.trimmed();
+        const bool is_current = has_valid_current && item.semver == *current_ver;
+        const bool is_new = update::isReleaseUnread(canonical, last_seen_str, current_str);
+        if (is_new) {
+            ++unread_count;
+        }
+
+        QVariantMap row;
+        row.insert(QStringLiteral("version"), canonical);
+        row.insert(QStringLiteral("tag"), tag);
+        row.insert(QStringLiteral("date"), entry.date);
+        row.insert(QStringLiteral("dateLabel"), formatReleaseDateLabel(entry.date));
+        row.insert(QStringLiteral("notesHtml"), update::formatReleaseNotesRichText(entry.notes));
+        row.insert(QStringLiteral("isCurrent"), is_current);
+        row.insert(QStringLiteral("isNew"), is_new);
+        history.append(std::move(row));
+    }
+
+    release_notes_history_ = std::move(history);
+    unread_release_count_ = unread_count;
 }
 
 void UpdateView::checkNow() {

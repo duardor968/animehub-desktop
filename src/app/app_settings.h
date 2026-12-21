@@ -55,6 +55,20 @@ class AppSettings final : public QObject {
         QString scheduleViewMode READ scheduleViewMode WRITE setScheduleViewMode NOTIFY changed)
     Q_PROPERTY(bool scheduleFollowingOnly READ scheduleFollowingOnly WRITE setScheduleFollowingOnly
                    NOTIFY changed)
+    Q_PROPERTY(bool autoOpenReleaseNotes READ autoOpenReleaseNotes WRITE setAutoOpenReleaseNotes
+                   NOTIFY changed FINAL)
+    Q_PROPERTY(bool queueRunning READ queueRunning WRITE setQueueRunning NOTIFY changed FINAL)
+    Q_PROPERTY(bool enqueueStartsQueue READ enqueueStartsQueue WRITE setEnqueueStartsQueue NOTIFY
+                   changed FINAL)
+    Q_PROPERTY(int scheduleMode READ scheduleMode WRITE setScheduleMode NOTIFY changed FINAL)
+    Q_PROPERTY(int scheduleStartMinute READ scheduleStartMinute WRITE setScheduleStartMinute NOTIFY
+                   changed FINAL)
+    Q_PROPERTY(int scheduleEndMinute READ scheduleEndMinute WRITE setScheduleEndMinute NOTIFY
+                   changed FINAL)
+    Q_PROPERTY(
+        int scheduleDaysMask READ scheduleDaysMask WRITE setScheduleDaysMask NOTIFY changed FINAL)
+    Q_PROPERTY(qint64 scheduleStartAtMs READ scheduleStartAtMs WRITE setScheduleStartAtMs NOTIFY
+                   changed FINAL)
 
 public:
     enum class CloseAction { Ask, Tray, Quit };
@@ -127,6 +141,29 @@ public:
     void setScheduleViewMode(const QString& mode);
     [[nodiscard]] bool scheduleFollowingOnly() const;
     void setScheduleFollowingOnly(bool followingOnly);
+    [[nodiscard]] bool autoOpenReleaseNotes() const;
+    void setAutoOpenReleaseNotes(bool enabled);
+    [[nodiscard]] bool queueRunning() const;
+    void setQueueRunning(bool running);
+    [[nodiscard]] bool enqueueStartsQueue() const;
+    void setEnqueueStartsQueue(bool enabled);
+    [[nodiscard]] int scheduleMode() const;
+    void setScheduleMode(int mode);
+    [[nodiscard]] int scheduleStartMinute() const;
+    void setScheduleStartMinute(int minute);
+    [[nodiscard]] int scheduleEndMinute() const;
+    void setScheduleEndMinute(int minute);
+    [[nodiscard]] int scheduleDaysMask() const;
+    void setScheduleDaysMask(int mask);
+    [[nodiscard]] qint64 scheduleStartAtMs() const;
+    void setScheduleStartAtMs(qint64 epochMs);
+    [[nodiscard]] downloads::DownloadSchedule downloadSchedule() const;
+    Q_INVOKABLE void clearOneShotSchedule();
+    Q_INVOKABLE void setScheduleAlways();
+    Q_INVOKABLE void setScheduleWindow(int startMinute, int endMinute, int daysMask);
+    Q_INVOKABLE void setScheduleStartInMinutes(int minutes);
+    Q_INVOKABLE void setScheduleStartAtLocalTime(int hour, int minute);
+    Q_INVOKABLE void toggleScheduleDay(int dayIndex);
 
     // Whether Windows already said, once, that the window went on running in the tray.
     [[nodiscard]] bool trayNoticeShown() const;

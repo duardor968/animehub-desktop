@@ -15,6 +15,7 @@
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 
 #include <list>
 
@@ -231,6 +232,10 @@ class DownloadManagerTest final : public QObject {
     int mega_calls_ = 0;
     int transfer_calls_ = 0;
     int max_concurrent_ = 2;
+    bool enqueue_starts_queue_ = true;
+    int max_extra_forced_ = kDefaultMaxExtraForced;
+    DownloadSchedule schedule_;
+    std::function<QDateTime()> now_local_;
     DownloadEngine engine_ = DownloadEngine::Native;
     DownloadEngine other_servers_ = DownloadEngine::Native;
     QUrl jd_endpoint_;
@@ -417,14 +422,14 @@ class DownloadManagerTest final : public QObject {
         aria2_ = std::make_unique<Aria2>(*network_, QStringLiteral(ANIMEHUB_ARIA2_EXECUTABLE),
                                          "AnimeHub-Desktop-Test");
         manager_ = std::make_unique<DownloadManager>(
-            DownloadManager::Services{*api_, *aria2_, *mega_, *pixeldrain_, *repository_, *library_,
-                                      nullptr,
-                                      [this] {
-                                          ++jd_launches_;
-                                          jd_launched_at_.append(QDateTime::currentDateTimeUtc());
-                                          return launch_jd_ && launch_jd_();
-                                      },
-                                      jd_launch_wait_, poll_interval_, jd_poll_interval_},
+            DownloadManager::Services{
+                *api_, *aria2_, *mega_, *pixeldrain_, *repository_, *library_, nullptr,
+                [this] {
+                    ++jd_launches_;
+                    jd_launched_at_.append(QDateTime::currentDateTimeUtc());
+                    return launch_jd_ && launch_jd_();
+                },
+                jd_launch_wait_, poll_interval_, jd_poll_interval_, now_local_},
             [this] {
                 return DownloadSettings{.directory = downloads_,
                                         .providers = providers_,
@@ -432,7 +437,10 @@ class DownloadManagerTest final : public QObject {
                                         .engine = engine_,
                                         .otherServers = other_servers_,
                                         .jdEndpoint = jd_endpoint_,
-                                        .jdDeviceId = jd_device_};
+                                        .jdDeviceId = jd_device_,
+                                        .enqueueStartsQueue = enqueue_starts_queue_,
+                                        .maxExtraForced = max_extra_forced_,
+                                        .schedule = schedule_};
             });
         manager_->start(transfers);
     }
@@ -516,6 +524,10 @@ private slots:
         mega_calls_ = 0;
         transfer_calls_ = 0;
         max_concurrent_ = 2;
+        enqueue_starts_queue_ = true;
+        max_extra_forced_ = kDefaultMaxExtraForced;
+        schedule_ = {};
+        now_local_ = {};
         engine_ = DownloadEngine::Native;
         other_servers_ = DownloadEngine::Native;
         jd_endpoint_ = server_->url();
@@ -2140,6 +2152,526 @@ private slots:
         }
         QVERIFY(!QFileInfo::exists(episodePath(kFrieren, 1) + QStringLiteral(".mp4")));
         QVERIFY(!QFileInfo::exists(episodePath(kFrieren, 1) + QStringLiteral(".mkv")));
+    }
+
+    void enqueueOnlyAndAutostartOffLeaveItemsQueuedWithZeroActive() {
+        const QByteArray payload(16 * 1024, 'A');
+        const auto expected_sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        const auto serve_pixeldrain = [&](const QByteArray& id) {
+            server_->json("/api/file/" + id + "/info",
+                          QByteArrayLiteral("{\"name\":\"ep.mp4\",\"size\":") +
+                              QByteArray::number(payload.size()) + '}');
+            server_->file("/api/file/" + id, payload);
+        };
+        serve_pixeldrain("pd1");
+        resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}));
+        resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}),
+                  kBebop);
+
+        // EnqueuePolicy::EnqueueOnly leaves tasks Queued with zero active transfers.
+        const auto ep1 = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual,
+                                           EnqueuePolicy::EnqueueOnly);
+        QVERIFY(ep1);
+        const auto batch =
+            manager_->enqueueMany(kFrieren, {2, 3}, titleOf(kFrieren), TaskOrigin::Manual, {},
+                                  std::nullopt, EnqueuePolicy::EnqueueOnly);
+        QVERIFY(batch);
+        QCOMPARE(batch->added, 2);
+        QVERIFY(!batch->started);
+        QVERIFY(!manager_->queueRunning());
+        QTest::qWait(250);
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QCOMPARE(taskFor(kFrieren, number)->state, TaskState::Queued);
+            QVERIFY(!taskFor(kFrieren, number)->forced);
+        }
+        QCOMPARE(resolved().size(), 0);
+
+        // Explicitly starting the queue downloads and completes all queued tasks.
+        QSignalSpy completed(manager_.get(), &DownloadManager::taskCompleted);
+        manager_->setQueueRunning(true);
+        QVERIFY(manager_->queueRunning());
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kTimeout);
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QCOMPARE(sha256File(taskFor(kFrieren, number)->targetPath), expected_sha);
+        }
+
+        // With enqueueStartsQueue = false, FollowSettings enqueues without starting.
+        enqueue_starts_queue_ = false;
+        const auto b1 = manager_->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual,
+                                          EnqueuePolicy::FollowSettings);
+        const auto b2 = manager_->enqueue(kBebop, 2, titleOf(kBebop), TaskOrigin::Manual,
+                                          EnqueuePolicy::FollowSettings);
+        QVERIFY(b1 && b2);
+        QVERIFY(!manager_->queueRunning());
+        QTest::qWait(250);
+        QCOMPARE(taskOf(*b1)->state, TaskState::Queued);
+        QCOMPARE(taskOf(*b2)->state, TaskState::Queued);
+        QCOMPARE(resolved().size(), 3); // no new API resolves
+
+        // Forcing one task runs ONLY that forced task while the other stays Queued.
+        manager_->forceTask(*b1);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*b1)->state, TaskState::Completed, kTimeout);
+        QVERIFY(!taskOf(*b1)->forced); // cleared on completion
+        QTest::qWait(200);
+        QCOMPARE(taskOf(*b2)->state, TaskState::Queued);
+
+        // Starting the queue completes the remaining queued task.
+        manager_->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*b2)->state, TaskState::Completed, kTimeout);
+    }
+
+    void globalQueuePauseHoldsNormalTasksWhileForcedRunsInForcedOnlyMode() {
+        const QByteArray payload(64 * 1024, 'B');
+        const auto expected_sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        const auto serve_held = [&](const QByteArray& id, const std::shared_ptr<bool>& release) {
+            server_->json("/api/file/" + id + "/info", QByteArrayLiteral("{\"name\":\"") + id +
+                                                           QByteArrayLiteral(".mp4\",\"size\":") +
+                                                           QByteArray::number(payload.size()) +
+                                                           '}');
+            server_->route(
+                "GET", "/api/file/" + id, [payload, release](const HttpTestServer::Request& req) {
+                    const auto range = req.headers.value("range");
+                    if (*release) {
+                        if (!range.isEmpty() && range.startsWith("bytes=")) {
+                            const qint64 first = range.mid(6).split('-').first().toLongLong();
+                            return HttpTestServer::Response{
+                                .status = 206,
+                                .body = payload.mid(first),
+                                .headers = {{"Content-Type", "application/octet-stream"},
+                                            {"Accept-Ranges", "bytes"},
+                                            {"Content-Range",
+                                             "bytes " + QByteArray::number(first) + '-' +
+                                                 QByteArray::number(payload.size() - 1) + '/' +
+                                                 QByteArray::number(payload.size())}}};
+                        }
+                        return HttpTestServer::Response{
+                            .status = 200,
+                            .body = payload,
+                            .headers = {{"Content-Type", "application/octet-stream"},
+                                        {"Accept-Ranges", "bytes"}}};
+                    }
+                    // Send >= 32 KiB (> aria2's 16 KiB block size) so tellStatus reports bytesDone.
+                    return HttpTestServer::Response{
+                        .status = 200,
+                        .body = payload.left(32 * 1024),
+                        .headers = {{"Content-Type", "application/octet-stream"},
+                                    {"Accept-Ranges", "bytes"},
+                                    {"Content-Length", QByteArray::number(payload.size())}},
+                        .hold = true};
+                });
+        };
+
+        auto release_ep1 = std::make_shared<bool>(false);
+        auto release_epf = std::make_shared<bool>(false);
+        auto release_fast = std::make_shared<bool>(true);
+        serve_held("ep1", release_ep1);
+        serve_held("epf", release_epf);
+        serve_held("ep2", release_fast);
+        serve_held("ep3", release_fast);
+
+        server_->route(
+            "POST", "/api/v1/anime/" + kFrieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request& req) {
+                const auto number = QJsonDocument::fromJson(req.body)
+                                        .object()
+                                        .value(u"episodeNumbers")
+                                        .toArray()
+                                        .first()
+                                        .toInt();
+                const QString file_id = number == 1   ? QStringLiteral("ep1")
+                                        : number == 2 ? QStringLiteral("ep2")
+                                        : number == 3 ? QStringLiteral("ep3")
+                                                      : QStringLiteral("epf");
+                return HttpTestServer::Response{
+                    .body = resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/") + file_id}})};
+            });
+
+        const auto ep1 = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto epf = manager_->enqueue(kFrieren, 4, titleOf(kFrieren), TaskOrigin::Manual,
+                                           EnqueuePolicy::Force);
+        QVERIFY(ep1 && epf);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            taskOf(*ep1)->state == TaskState::Downloading && taskOf(*ep1)->bytesDone > 0 &&
+                taskOf(*epf)->state == TaskState::Downloading && taskOf(*epf)->bytesDone > 0,
+            kTimeout);
+        QCOMPARE(manager_->forcedActiveCount(), 1);
+
+        // Pausing the global queue pauses active normal transfers while keeping forced running.
+        QSignalSpy queue_spy(manager_.get(), &DownloadManager::queueStateChanged);
+        manager_->setQueueRunning(false);
+        QVERIFY(!manager_->queueRunning());
+        QVERIFY(queue_spy.size() >= 1);
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Paused);
+        QVERIFY(taskOf(*ep1)->pausedWithAll);
+        QCOMPARE(taskOf(*epf)->state, TaskState::Downloading);
+        QVERIFY(taskOf(*epf)->forced);
+
+        // Newly enqueued normal items stay Queued even though enqueueStartsQueue == true.
+        const auto ep2 = manager_->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual,
+                                           EnqueuePolicy::FollowSettings);
+        QVERIFY(ep2);
+        QTest::qWait(250);
+        QCOMPARE(taskOf(*ep2)->state, TaskState::Queued);
+
+        // Enqueuing with Force runs in forcedOnly mode without starting normal queued items.
+        const auto ep3 = manager_->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual,
+                                           EnqueuePolicy::Force);
+        QVERIFY(ep3);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*ep3)->state, TaskState::Completed, kTimeout);
+        QVERIFY(!taskOf(*ep3)->forced);
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Paused);
+        QCOMPARE(taskOf(*ep2)->state, TaskState::Queued);
+
+        // Complete the held forced transfer while the global queue is still paused.
+        server_->push("/api/file/epf", payload.mid(32 * 1024));
+        server_->release("/api/file/epf");
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*epf)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(manager_->forcedActiveCount(), 0);
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Paused);
+        QCOMPARE(taskOf(*ep2)->state, TaskState::Queued);
+
+        // Manually pausing a forced task clears its forced flag (in memory and SQLite).
+        const auto ep_manual = manager_->enqueue(kFrieren, 5, titleOf(kFrieren), TaskOrigin::Manual,
+                                                 EnqueuePolicy::Force);
+        QVERIFY(ep_manual);
+        QVERIFY(taskOf(*ep_manual)->forced);
+        manager_->pause(*ep_manual);
+        QCOMPARE(taskOf(*ep_manual)->state, TaskState::Paused);
+        QVERIFY(!taskOf(*ep_manual)->forced);
+        QVERIFY(!(**repository_->task(*ep_manual)).forced);
+
+        // forceSeries forces all unfinished tasks of one series while leaving other series Queued.
+        resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ep2")}}),
+                  kBebop);
+        const auto bebop_batch =
+            manager_->enqueueMany(kBebop, {1, 2}, titleOf(kBebop), TaskOrigin::Manual);
+        QVERIFY(bebop_batch);
+        QVERIFY(!bebop_batch->started);
+        QCOMPARE(taskFor(kBebop, 1)->state, TaskState::Queued);
+        QCOMPARE(taskFor(kBebop, 2)->state, TaskState::Queued);
+        manager_->forceSeries(kBebop);
+        QTRY_COMPARE_WITH_TIMEOUT(taskFor(kBebop, 1)->state, TaskState::Completed, kTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(taskFor(kBebop, 2)->state, TaskState::Completed, kTimeout);
+        QVERIFY(!taskFor(kBebop, 1)->forced);
+        QVERIFY(!taskFor(kBebop, 2)->forced);
+        QCOMPARE(taskOf(*ep2)->state, TaskState::Queued);
+
+        // Resuming the global queue resumes paused-with-all normal tasks and queued normal tasks,
+        // leaving manually paused ep_manual paused.
+        *release_ep1 = true;
+        server_->release("/api/file/ep1");
+        manager_->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*ep1)->state, TaskState::Completed, kTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*ep2)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(sha256File(taskOf(*ep1)->targetPath), expected_sha);
+        QCOMPARE(taskOf(*ep_manual)->state, TaskState::Paused);
+    }
+
+    void forcedDownloadsRespectJd2SlotMathAndPersistence() {
+        max_concurrent_ = 2;
+        max_extra_forced_ = 5;
+        const QByteArray payload(64 * 1024, 'C');
+        const auto serve_held = [&](const QByteArray& id) {
+            server_->json("/api/file/" + id + "/info", QByteArrayLiteral("{\"name\":\"") + id +
+                                                           QByteArrayLiteral(".mp4\",\"size\":") +
+                                                           QByteArray::number(payload.size()) +
+                                                           '}');
+            server_->route("GET", "/api/file/" + id, [payload](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .status = 200,
+                    .body = payload.left(32 * 1024),
+                    .headers = {{"Content-Type", "application/octet-stream"},
+                                {"Accept-Ranges", "bytes"},
+                                {"Content-Length", QByteArray::number(payload.size())}},
+                    .hold = true};
+            });
+        };
+        serve_held("f1");
+        serve_held("f2");
+        serve_held("f3");
+        serve_held("n4");
+
+        server_->route(
+            "POST", "/api/v1/anime/" + kFrieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request& req) {
+                const auto number = QJsonDocument::fromJson(req.body)
+                                        .object()
+                                        .value(u"episodeNumbers")
+                                        .toArray()
+                                        .first()
+                                        .toInt();
+                const QString file_id = number == 1   ? QStringLiteral("f1")
+                                        : number == 2 ? QStringLiteral("f2")
+                                        : number == 3 ? QStringLiteral("f3")
+                                                      : QStringLiteral("n4");
+                return HttpTestServer::Response{
+                    .body = resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/") + file_id}})};
+            });
+
+        // Force 3 tasks while maxConcurrent = 2, plus 1 normal queued task (#4).
+        const auto f1 = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual,
+                                          EnqueuePolicy::Force);
+        const auto f2 = manager_->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual,
+                                          EnqueuePolicy::Force);
+        const auto f3 = manager_->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual,
+                                          EnqueuePolicy::Force);
+        const auto n4 = manager_->enqueue(kFrieren, 4, titleOf(kFrieren), TaskOrigin::Manual,
+                                          EnqueuePolicy::FollowSettings);
+        QVERIFY(f1 && f2 && f3 && n4);
+
+        // Verify forced flag persisted in SQLite.
+        QVERIFY((**repository_->task(*f1)).forced);
+        QVERIFY(!(**repository_->task(*n4)).forced);
+
+        // All 3 forced tasks run simultaneously (3 <= 2 + 5), while normal #4 stays Queued (3 >=
+        // 2).
+        QTRY_VERIFY_WITH_TIMEOUT(
+            taskOf(*f1)->state == TaskState::Downloading && taskOf(*f1)->bytesDone > 0 &&
+                taskOf(*f2)->state == TaskState::Downloading && taskOf(*f2)->bytesDone > 0 &&
+                taskOf(*f3)->state == TaskState::Downloading && taskOf(*f3)->bytesDone > 0,
+            kTimeout);
+        QCOMPARE(manager_->forcedActiveCount(), 3);
+        QTest::qWait(250);
+        QCOMPARE(taskOf(*n4)->state, TaskState::Queued);
+
+        // Finish forced #1 -> 2 forced still active (running == 2 >= 2) -> #4 STILL stays Queued!
+        server_->push("/api/file/f1", payload.mid(32 * 1024));
+        server_->release("/api/file/f1");
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*f1)->state, TaskState::Completed, kTimeout);
+        QVERIFY(!taskOf(*f1)->forced);
+        QCOMPARE(manager_->forcedActiveCount(), 2);
+        QTest::qWait(300);
+        QCOMPARE(taskOf(*n4)->state, TaskState::Queued);
+
+        // Finish forced #2 -> 1 forced still active (running == 1 < 2) -> #4 starts immediately!
+        server_->push("/api/file/f2", payload.mid(32 * 1024));
+        server_->release("/api/file/f2");
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*f2)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(manager_->forcedActiveCount(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            taskOf(*n4)->state == TaskState::Downloading && taskOf(*n4)->bytesDone > 0, kTimeout);
+
+        // Finish remaining tasks cleanly.
+        server_->push("/api/file/f3", payload.mid(32 * 1024));
+        server_->release("/api/file/f3");
+        server_->push("/api/file/n4", payload.mid(32 * 1024));
+        server_->release("/api/file/n4");
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*f3)->state, TaskState::Completed, kTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*n4)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(manager_->forcedActiveCount(), 0);
+    }
+
+    void scheduleWindowClosePausesNormalWhileForcedFinishesAndReopenResumes() {
+        const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);
+        auto mock_now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(6, 58, 0),
+                                                    tz); // inside 23:00-07:00
+        now_local_ = [mock_now] { return *mock_now; };
+        schedule_.mode = ScheduleMode::Window;
+        schedule_.startMinute = 23 * 60;
+        schedule_.endMinute = 7 * 60;
+        schedule_.daysMask = kAllDaysMask;
+        restart();
+
+        QVERIFY(!manager_->scheduleBlocked());
+        QVERIFY(!manager_->nextScheduleStart().isValid());
+
+        const QByteArray payload(64 * 1024, 'D');
+        const auto expected_sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        auto release_normal = std::make_shared<bool>(false);
+        const auto serve_resumable = [&](const QByteArray& id,
+                                         const std::shared_ptr<bool>& release) {
+            server_->json("/api/file/" + id + "/info", QByteArrayLiteral("{\"name\":\"") + id +
+                                                           QByteArrayLiteral(".mp4\",\"size\":") +
+                                                           QByteArray::number(payload.size()) +
+                                                           '}');
+            server_->route(
+                "GET", "/api/file/" + id, [payload, release](const HttpTestServer::Request& req) {
+                    const auto range = req.headers.value("range");
+                    if (*release) {
+                        if (!range.isEmpty() && range.startsWith("bytes=")) {
+                            const qint64 first = range.mid(6).split('-').first().toLongLong();
+                            return HttpTestServer::Response{
+                                .status = 206,
+                                .body = payload.mid(first),
+                                .headers = {{"Content-Type", "application/octet-stream"},
+                                            {"Accept-Ranges", "bytes"},
+                                            {"Content-Range",
+                                             "bytes " + QByteArray::number(first) + '-' +
+                                                 QByteArray::number(payload.size() - 1) + '/' +
+                                                 QByteArray::number(payload.size())}}};
+                        }
+                        return HttpTestServer::Response{
+                            .status = 200,
+                            .body = payload,
+                            .headers = {{"Content-Type", "application/octet-stream"},
+                                        {"Accept-Ranges", "bytes"}}};
+                    }
+                    return HttpTestServer::Response{
+                        .status = 200,
+                        .body = payload.left(32 * 1024),
+                        .headers = {{"Content-Type", "application/octet-stream"},
+                                    {"Accept-Ranges", "bytes"},
+                                    {"Content-Length", QByteArray::number(payload.size())}},
+                        .hold = true};
+                });
+        };
+        auto hold_forced = std::make_shared<bool>(false);
+        auto instant = std::make_shared<bool>(true);
+        serve_resumable("norm1", release_normal);
+        serve_resumable("forc1", hold_forced);
+        serve_resumable("norm2", instant);
+
+        server_->route(
+            "POST", "/api/v1/anime/" + kFrieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request& req) {
+                const auto number = QJsonDocument::fromJson(req.body)
+                                        .object()
+                                        .value(u"episodeNumbers")
+                                        .toArray()
+                                        .first()
+                                        .toInt();
+                const QString file_id = number == 1   ? QStringLiteral("norm1")
+                                        : number == 2 ? QStringLiteral("forc1")
+                                                      : QStringLiteral("norm2");
+                return HttpTestServer::Response{
+                    .body = resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/") + file_id}})};
+            });
+
+        const auto normal1 = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto forced1 = manager_->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual,
+                                               EnqueuePolicy::Force);
+        QVERIFY(normal1 && forced1);
+        QTRY_VERIFY_WITH_TIMEOUT(taskOf(*normal1)->state == TaskState::Downloading &&
+                                     taskOf(*normal1)->bytesDone > 0 &&
+                                     taskOf(*forced1)->state == TaskState::Downloading &&
+                                     taskOf(*forced1)->bytesDone > 0,
+                                 kTimeout);
+        const auto resolves_before_close = resolved().size();
+
+        // Window closes at 07:00: normal transfer pauses immediately to Queued while forced keeps
+        // running to completion.
+        QSignalSpy sched_spy(manager_.get(), &DownloadManager::scheduleStateChanged);
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(7, 0, 0), tz);
+        manager_->evaluateSchedule();
+        QVERIFY(manager_->scheduleBlocked());
+        QCOMPARE(manager_->nextScheduleStart(), QDateTime(QDate(2026, 5, 1), QTime(23, 0, 0), tz));
+        QVERIFY(sched_spy.size() >= 1);
+        QCOMPARE(taskOf(*normal1)->state, TaskState::Queued);
+        QCOMPARE(taskOf(*normal1)->bytesPerSecond, 0);
+        QCOMPARE(taskOf(*forced1)->state, TaskState::Downloading);
+
+        // Forced transfer completes even while outside the window.
+        server_->push("/api/file/forc1", payload.mid(32 * 1024));
+        server_->release("/api/file/forc1");
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*forced1)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(sha256File(taskOf(*forced1)->targetPath), expected_sha);
+
+        // Enqueuing a new normal task outside the window holds it in Queued.
+        const auto normal2 = manager_->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(normal2);
+        QTest::qWait(250);
+        QCOMPARE(taskOf(*normal1)->state, TaskState::Queued);
+        QCOMPARE(taskOf(*normal2)->state, TaskState::Queued);
+
+        // Reopen window at 23:00: paused normal1 resumes cleanly from its paused aria2 gid without
+        // re-resolving, and normal2 downloads to completion.
+        *release_normal = true;
+        server_->release("/api/file/norm1");
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(23, 0, 0), tz);
+        manager_->evaluateSchedule();
+        QVERIFY(!manager_->scheduleBlocked());
+        QVERIFY(!manager_->nextScheduleStart().isValid());
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*normal1)->state, TaskState::Completed, kTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(taskOf(*normal2)->state, TaskState::Completed, kTimeout);
+        QCOMPARE(sha256File(taskOf(*normal1)->targetPath), expected_sha);
+        QCOMPARE(sha256File(taskOf(*normal2)->targetPath), expected_sha);
+        // Only norm2 resolved after reopen; norm1 resumed its existing aria2 gid cleanly.
+        QCOMPARE(resolved().size(), resolves_before_close + 1);
+    }
+
+    void scheduleOverridePersistsUntilNextBoundaryAndOneShotExpiresOnce() {
+        const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);
+        auto mock_now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(14, 0, 0),
+                                                    tz); // outside 23:00-07:00
+        now_local_ = [mock_now] { return *mock_now; };
+        schedule_.mode = ScheduleMode::Window;
+        schedule_.startMinute = 23 * 60;
+        schedule_.endMinute = 7 * 60;
+        schedule_.daysMask = kAllDaysMask;
+        restart();
+
+        QVERIFY(manager_->scheduleBlocked());
+        QVERIFY(!manager_->scheduleOverridden());
+
+        const QByteArray payload(64 * 1024, 'E');
+        server_->json("/api/file/ov1/info", QByteArrayLiteral("{\"name\":\"ov1.mp4\",\"size\":") +
+                                                QByteArray::number(payload.size()) + '}');
+        server_->route("GET", "/api/file/ov1", [payload](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{
+                .status = 200,
+                .body = payload.left(32 * 1024),
+                .headers = {{"Content-Type", "application/octet-stream"},
+                            {"Accept-Ranges", "bytes"},
+                            {"Content-Length", QByteArray::number(payload.size())}},
+                .hold = true};
+        });
+        resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ov1")}}));
+
+        const auto ep1 = manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(ep1);
+        QTest::qWait(200);
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Queued);
+
+        // Explicit "Iniciar cola" outside schedule overrides until next boundary (23:00).
+        manager_->setQueueRunning(true, /*override_schedule=*/true);
+        QVERIFY(manager_->scheduleOverridden());
+        QVERIFY(!manager_->scheduleBlocked());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            taskOf(*ep1)->state == TaskState::Downloading && taskOf(*ep1)->bytesDone > 0, kTimeout);
+
+        // Subsequent timer evaluations before 23:00 must NOT undo the override.
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(14, 5, 0), tz);
+        manager_->evaluateSchedule();
+        QVERIFY(manager_->scheduleOverridden());
+        QVERIFY(!manager_->scheduleBlocked());
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Downloading);
+
+        // Crossing into the real 23:00 window clears the temporary override.
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(23, 0, 0), tz);
+        manager_->evaluateSchedule();
+        QVERIFY(!manager_->scheduleOverridden());
+        QVERIFY(!manager_->scheduleBlocked());
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Downloading);
+
+        // Next morning 07:00 closes the window cleanly now that the override was cleared.
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(7, 0, 0), tz);
+        manager_->evaluateSchedule();
+        QVERIFY(manager_->scheduleBlocked());
+        QCOMPARE(taskOf(*ep1)->state, TaskState::Queued);
+
+        // One-shot StartAt emits oneShotScheduleExpired() exactly once when crossed.
+        schedule_.mode = ScheduleMode::StartAt;
+        schedule_.startAtUtc = QDateTime(QDate(2026, 5, 2), QTime(21, 0, 0), QTimeZone::UTC);
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(22, 55, 0), tz); // 20:55 UTC
+        QSignalSpy expired(manager_.get(), &DownloadManager::oneShotScheduleExpired);
+        manager_->evaluateSchedule();
+        QVERIFY(manager_->scheduleBlocked());
+        QCOMPARE(expired.size(), 0);
+
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(23, 0, 0), tz); // 21:00 UTC
+        manager_->evaluateSchedule();
+        QVERIFY(!manager_->scheduleBlocked());
+        QCOMPARE(expired.size(), 1);
+
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(23, 5, 0), tz);
+        manager_->evaluateSchedule();
+        QCOMPARE(expired.size(), 1);
     }
 };
 

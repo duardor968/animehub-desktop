@@ -2,6 +2,7 @@
 
 #include "display.h"
 #include "library/work_folders.h"
+#include "network/proxy_config.h"
 #include "platform/installed_apps.h"
 #include "platform/trash.h"
 #include "shell.h"
@@ -147,11 +148,12 @@ QUrl AppController::issuesUrl() {
 AppController::AppController(AppPaths paths, QObject* parent)
     : QObject(parent), paths_(std::move(paths)) {
     QDir().mkpath(paths_.data);
-    settings_ = std::make_unique<AppSettings>(
-        QDir(paths_.data).filePath(QStringLiteral("settings.ini")), paths_.downloads);
+    const QString settings_path = QDir(paths_.data).filePath(QStringLiteral("settings.ini"));
+    const QString db_path = QDir(paths_.data).filePath(QStringLiteral("library.sqlite3"));
+    const bool existing_profile = QFileInfo::exists(db_path) || QFileInfo::exists(settings_path);
+    settings_ = std::make_unique<AppSettings>(settings_path, paths_.downloads);
     settings_->setIsolated(paths_.isolated);
-    auto database =
-        storage::Database::open(QDir(paths_.data).filePath(QStringLiteral("library.sqlite3")));
+    auto database = storage::Database::open(db_path);
     if (!database) {
         qWarning("database open: %s", qPrintable(database.error().message));
         problem_ = QStringLiteral("No se pudo abrir la biblioteca: ") +
@@ -185,6 +187,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
     }
     if (!paths_.apiBase.isEmpty())
         api_options.baseUrl = paths_.apiBase;
+    proxy_view_ = std::make_unique<ProxyView>(paths_.data, paths_.isolated, api_options.baseUrl);
+    network::applyProxy(network_, proxy_view_->currentConfig(), proxy_view_->currentPassword());
     api_ = std::make_unique<api::ApiClient>(network_, api_options);
     library_ = std::make_unique<library::LibraryService>(
         *library_repository_, *api_, nullptr,
@@ -199,6 +203,12 @@ AppController::AppController(AppPaths paths, QObject* parent)
 
     aria2_ =
         std::make_unique<downloads::Aria2>(aria2Executable(paths_.engines), api_options.userAgent);
+    aria2_->setProxy(proxy_view_->currentConfig(), proxy_view_->currentPassword());
+    connect(proxy_view_.get(), &ProxyView::proxyApplied, this,
+            [this](const network::ProxyConfig& config, const QString& password) {
+                network::applyProxy(network_, config, password);
+                aria2_->setProxy(config, password);
+            });
     const auto applyLimit = [this] {
         aria2_->setSpeedLimit(
             settings_->nativeLimitEnabled() ? settings_->nativeLimitKBps() * 1000LL : 0);
@@ -208,6 +218,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
     connect(aria2_.get(), &downloads::Aria2::speedLimitFailed, this, [this](const QString& error) {
         qWarning("aria2 speed limit: %s", qPrintable(error));
         emit message(display::speedLimitError(error), true);
+    });
+    connect(aria2_.get(), &downloads::Aria2::proxyFailed, this, [this](const QString& error) {
+        qWarning("aria2 proxy: %s", qPrintable(error));
+        emit message(QStringLiteral("No se pudo aplicar el proxy en aria2."), true);
     });
     mega_ = std::make_unique<downloads::mega::Api>(network_);
     pixeldrain_ = std::make_unique<downloads::pixeldrain::Api>(network_);
@@ -372,6 +386,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
         update_ctx.installDir, update_ctx.executablePath, appimage_env);
     update_ctx.apiBaseUrl = api_options.baseUrl;
     update_ctx.isolatedProfile = paths_.isolated || paths_.smoke;
+    update_ctx.existingProfile = existing_profile;
     update_ctx.hooks.requestAppQuit = [this] { quit(); };
 
     update_service_ = std::make_unique<update::UpdateService>(network_, std::move(update_ctx));
@@ -478,6 +493,9 @@ void AppController::start() {
         library_->verifyFilesAsync();
         library_->startWatching(std::chrono::milliseconds(2000));
     }
+    downloads_->setQueueRunning(settings_->queueRunning());
+    connect(downloads_.get(), &downloads::DownloadManager::queueStateChanged, this,
+            [this] { settings_->setQueueRunning(downloads_->queueRunning()); });
     downloads_->start(paths_.transfers);
     if (!paths_.smoke)
         jdownloader_view_->start();
@@ -841,6 +859,10 @@ QString AppController::diagnosticsText() const {
     const auto mpv = mpvVersion();
     lines.append(QStringLiteral("mpv %1").arg(mpv.isEmpty() ? QStringLiteral("system") : mpv));
     lines.append(QStringLiteral("SQLite %1").arg(sqliteVersion()));
+    if (proxy_view_) {
+        lines.append(QStringLiteral("Proxy: %1")
+                         .arg(network::redactedSummary(proxy_view_->currentConfig())));
+    }
     lines.append(QStringLiteral("OS: %1").arg(QSysInfo::prettyProductName()));
     return lines.join(QLatin1Char('\n'));
 }

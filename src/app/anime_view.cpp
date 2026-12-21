@@ -1424,6 +1424,9 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
         return;
     }
     joinLibrary();
+    if (queued->added > 0 && !queued->started) {
+        emit queuedHeld(slug_, queued->added);
+    }
 }
 
 int AnimeView::missingBetween(double from, double to) const {

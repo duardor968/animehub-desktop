@@ -210,6 +210,15 @@ struct UpdatePlan {
     QStringList filesToDelete;
 };
 
+struct ReleaseNoteEntry {
+    QString version; // Canonical SemVer without leading 'v', e.g. "0.6.2"
+    QString tag;     // Git tag name, e.g. "v0.6.2"
+    QString date;    // ISO 8601 date "YYYY-MM-DD", or empty if unavailable
+    QString notes;   // Raw Markdown notes (LF line endings, trimmed)
+
+    bool operator==(const ReleaseNoteEntry&) const = default;
+};
+
 struct UpdateError {
     QString code;
     QString message;

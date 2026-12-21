@@ -737,13 +737,14 @@ Item {
         // Waiting its turn, it can be held: the row's own button is for what transfers.
         property bool holdable
         property bool canRetryNow
+        property bool hasForceable
         property bool hasFolder
         property string consequence
         property int cancelCount
         property bool withPage
 
-        entries: [retryNowEntry, nowEntry, holdEntry, folderEntry, animeEntry, cancelSeparator, cancelEntry, pageSeparator,
-            downloadsFolderEntry]
+        entries: [retryNowEntry, forceEntry, nowEntry, holdEntry, folderEntry, animeEntry,
+            cancelSeparator, cancelEntry, pageSeparator, downloadsFolderEntry]
 
         function showFor(row, anchor, fromHeader) {
             slug = row.slug
@@ -751,6 +752,7 @@ Item {
             first = row.first
             holdable = row.canPause && !row.running
             canRetryNow = row.canRetryNow
+            hasForceable = row.hasForceable === true
             hasFolder = row.hasFolder
             consequence = row.cancelText
             cancelCount = row.cancelCount
@@ -764,6 +766,13 @@ Item {
             text: "Reintentar ahora"
             glyph: Theme.icon.retry
             onTriggered: page.downloads.retryWaiting(queueMenu.slug)
+        }
+        MenuEntry {
+            id: forceEntry
+            property bool wanted: queueMenu.hasForceable
+            text: "Forzar descarga"
+            glyph: Theme.icon.force
+            onTriggered: page.downloads.forceSeries(queueMenu.slug)
         }
         MenuEntry {
             id: nowEntry

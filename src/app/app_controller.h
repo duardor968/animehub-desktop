@@ -7,6 +7,7 @@
 #include "downloads_view.h"
 #include "jdownloader_view.h"
 #include "library_model.h"
+#include "proxy_view.h"
 #include "remote_view.h"
 #include "update/update_service.h"
 #include "update_view.h"
@@ -53,6 +54,7 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::CatalogView* catalog READ catalog CONSTANT FINAL)
     Q_PROPERTY(animehub::app::DownloadsView* downloads READ downloads CONSTANT FINAL)
     Q_PROPERTY(animehub::app::JDownloaderView* jdownloader READ jdownloader CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::ProxyView* proxy READ proxy CONSTANT FINAL)
     Q_PROPERTY(animehub::app::RemoteView* remote READ remote CONSTANT FINAL)
     Q_PROPERTY(animehub::app::UpdateView* updater READ updater CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* libraryAnime READ libraryAnime CONSTANT FINAL)
@@ -108,6 +110,9 @@ public:
     }
     [[nodiscard]] JDownloaderView* jdownloader() {
         return jdownloader_view_.get();
+    }
+    [[nodiscard]] ProxyView* proxy() {
+        return proxy_view_.get();
     }
     RemoteView* remote() {
         return remote_view_.get();
@@ -184,6 +189,7 @@ private:
     std::unique_ptr<downloads::mega::Api> mega_;
     std::unique_ptr<downloads::pixeldrain::Api> pixeldrain_;
     std::unique_ptr<downloads::myjd::Client> myjd_;
+    std::unique_ptr<ProxyView> proxy_view_;
     std::unique_ptr<JDownloaderView> jdownloader_view_;
     std::unique_ptr<downloads::DownloadManager> downloads_;
     std::unique_ptr<remote::RemoteService> remote_service_;

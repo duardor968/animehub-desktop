@@ -4,10 +4,13 @@
 #include "platform/installed_apps.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QLocale>
 #include <QStandardPaths>
+#include <QTime>
+#include <QTimeZone>
 
 #include <algorithm>
 #include <array>
@@ -23,6 +26,18 @@ constexpr std::array kAllProviders{api::Provider::Mega, api::Provider::Pixeldrai
                                    api::Provider::OneFichier};
 const auto kDubbed = QStringLiteral("downloads/dubbed");
 const auto kConcurrent = QStringLiteral("downloads/concurrent");
+constexpr int kMinConcurrent = 1;
+constexpr int kMaxConcurrent = 6;
+const auto kQueueRunning = QStringLiteral("downloads/queueRunning");
+const auto kEnqueueStartsQueue = QStringLiteral("downloads/enqueueStartsQueue");
+const auto kScheduleMode = QStringLiteral("downloads/scheduleMode");
+const auto kScheduleStartMinute = QStringLiteral("downloads/scheduleStartMinute");
+const auto kScheduleEndMinute = QStringLiteral("downloads/scheduleEndMinute");
+const auto kScheduleDaysMask = QStringLiteral("downloads/scheduleDaysMask");
+const auto kScheduleStartAtMs = QStringLiteral("downloads/scheduleStartAtMs");
+constexpr int kDefaultScheduleStartMinute = 23 * 60;
+constexpr int kDefaultScheduleEndMinute = 7 * 60;
+constexpr int kMaxScheduleMinute = 24 * 60 - 1;
 const auto kNativeLimitEnabled = QStringLiteral("downloads/nativeLimitEnabled");
 const auto kNativeLimitKBps = QStringLiteral("downloads/nativeLimitKBps");
 constexpr int kDefaultNativeLimitKBps = 2000;
@@ -34,6 +49,7 @@ const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
 const auto kNotifications = QStringLiteral("notifications/enabled");
 const auto kCloseAction = QStringLiteral("window/closeAction");
 const auto kUpdateMode = QStringLiteral("updates/mode");
+const auto kAutoOpenReleaseNotes = QStringLiteral("updates/autoOpenReleaseNotes");
 const auto kTrayNoticeShown = QStringLiteral("window/trayNoticeShown");
 const auto kJdOfferHidden = QStringLiteral("notices/jdownloaderOfferHidden");
 const auto kServersOfferHidden = QStringLiteral("notices/serversOfferHidden");
@@ -111,11 +127,19 @@ void AppSettings::setDubbed(bool dubbed) {
 }
 
 int AppSettings::maxConcurrent() const {
-    return std::clamp(settings_.value(kConcurrent, 2).toInt(), 1, 4);
+    bool ok = false;
+    const int value = settings_.value(kConcurrent, 2).toInt(&ok);
+    return ok ? std::clamp(value, kMinConcurrent, kMaxConcurrent) : 2;
 }
 
 void AppSettings::setMaxConcurrent(int count) {
-    write(kConcurrent, std::clamp(count, 1, 4));
+    const int clamped = std::clamp(count, kMinConcurrent, kMaxConcurrent);
+    if (clamped == maxConcurrent()) {
+        return;
+    }
+    settings_.setValue(kConcurrent, clamped);
+    settings_.sync();
+    emit changed();
 }
 
 bool AppSettings::nativeLimitEnabled() const {
@@ -354,6 +378,261 @@ void AppSettings::setScheduleFollowingOnly(bool followingOnly) {
     write(kScheduleFollowingOnly, followingOnly);
 }
 
+bool AppSettings::autoOpenReleaseNotes() const {
+    return settings_.value(kAutoOpenReleaseNotes, false).toBool();
+}
+
+void AppSettings::setAutoOpenReleaseNotes(bool enabled) {
+    if (enabled == autoOpenReleaseNotes()) {
+        return;
+    }
+    settings_.setValue(kAutoOpenReleaseNotes, enabled);
+    settings_.sync();
+    emit changed();
+}
+
+bool AppSettings::queueRunning() const {
+    return settings_.value(kQueueRunning, true).toBool();
+}
+
+void AppSettings::setQueueRunning(bool running) {
+    if (running == queueRunning()) {
+        return;
+    }
+    settings_.setValue(kQueueRunning, running);
+    settings_.sync();
+    emit changed();
+}
+
+bool AppSettings::enqueueStartsQueue() const {
+    return settings_.value(kEnqueueStartsQueue, true).toBool();
+}
+
+void AppSettings::setEnqueueStartsQueue(bool enabled) {
+    if (enabled == enqueueStartsQueue()) {
+        return;
+    }
+    settings_.setValue(kEnqueueStartsQueue, enabled);
+    settings_.sync();
+    emit changed();
+}
+
+int AppSettings::scheduleMode() const {
+    bool ok = false;
+    const int raw = settings_.value(kScheduleMode, 0).toInt(&ok);
+    return (ok && raw >= 0 && raw <= 2) ? raw : 0;
+}
+
+void AppSettings::setScheduleMode(int mode) {
+    const int sanitized = (mode >= 0 && mode <= 2) ? mode : 0;
+    if (sanitized == scheduleMode()) {
+        return;
+    }
+    settings_.setValue(kScheduleMode, sanitized);
+    settings_.sync();
+    emit changed();
+}
+
+int AppSettings::scheduleStartMinute() const {
+    bool ok = false;
+    const int raw = settings_.value(kScheduleStartMinute, kDefaultScheduleStartMinute).toInt(&ok);
+    return ok ? std::clamp(raw, 0, kMaxScheduleMinute) : kDefaultScheduleStartMinute;
+}
+
+void AppSettings::setScheduleStartMinute(int minute) {
+    const int clamped = std::clamp(minute, 0, kMaxScheduleMinute);
+    if (clamped == scheduleStartMinute()) {
+        return;
+    }
+    settings_.setValue(kScheduleStartMinute, clamped);
+    settings_.sync();
+    emit changed();
+}
+
+int AppSettings::scheduleEndMinute() const {
+    bool ok = false;
+    const int raw = settings_.value(kScheduleEndMinute, kDefaultScheduleEndMinute).toInt(&ok);
+    return ok ? std::clamp(raw, 0, kMaxScheduleMinute) : kDefaultScheduleEndMinute;
+}
+
+void AppSettings::setScheduleEndMinute(int minute) {
+    const int clamped = std::clamp(minute, 0, kMaxScheduleMinute);
+    if (clamped == scheduleEndMinute()) {
+        return;
+    }
+    settings_.setValue(kScheduleEndMinute, clamped);
+    settings_.sync();
+    emit changed();
+}
+
+int AppSettings::scheduleDaysMask() const {
+    bool ok = false;
+    const int raw =
+        settings_.value(kScheduleDaysMask, static_cast<int>(downloads::kAllDaysMask)).toInt(&ok);
+    const int masked = ok ? (raw & static_cast<int>(downloads::kAllDaysMask))
+                          : static_cast<int>(downloads::kAllDaysMask);
+    return masked == 0 ? static_cast<int>(downloads::kAllDaysMask) : masked;
+}
+
+void AppSettings::setScheduleDaysMask(int mask) {
+    const int sanitized = mask & static_cast<int>(downloads::kAllDaysMask);
+    if (sanitized == 0 || sanitized == scheduleDaysMask()) {
+        return;
+    }
+    settings_.setValue(kScheduleDaysMask, sanitized);
+    settings_.sync();
+    emit changed();
+}
+
+qint64 AppSettings::scheduleStartAtMs() const {
+    bool ok = false;
+    const qint64 value = settings_.value(kScheduleStartAtMs, qint64{0}).toLongLong(&ok);
+    return ok && value > 0 ? value : qint64{0};
+}
+
+void AppSettings::setScheduleStartAtMs(qint64 epochMs) {
+    const qint64 sanitized = epochMs > 0 ? epochMs : qint64{0};
+    if (sanitized == scheduleStartAtMs()) {
+        return;
+    }
+    settings_.setValue(kScheduleStartAtMs, sanitized);
+    settings_.sync();
+    emit changed();
+}
+
+downloads::DownloadSchedule AppSettings::downloadSchedule() const {
+    const int raw_mode = scheduleMode();
+    const auto mode = raw_mode == 1   ? downloads::ScheduleMode::Window
+                      : raw_mode == 2 ? downloads::ScheduleMode::StartAt
+                                      : downloads::ScheduleMode::Always;
+    const qint64 start_at_ms = scheduleStartAtMs();
+    return {.mode = mode,
+            .startMinute = scheduleStartMinute(),
+            .endMinute = scheduleEndMinute(),
+            .daysMask = static_cast<quint8>(scheduleDaysMask()),
+            .startAtUtc = start_at_ms > 0
+                              ? QDateTime::fromMSecsSinceEpoch(start_at_ms, QTimeZone::UTC)
+                              : QDateTime()};
+}
+
+void AppSettings::clearOneShotSchedule() {
+    bool dirty = false;
+    if (scheduleStartAtMs() != 0) {
+        settings_.setValue(kScheduleStartAtMs, qint64{0});
+        dirty = true;
+    }
+    if (scheduleMode() == 2) {
+        settings_.setValue(kScheduleMode, 0);
+        dirty = true;
+    }
+    if (dirty) {
+        settings_.sync();
+        emit changed();
+    }
+}
+
+void AppSettings::setScheduleAlways() {
+    bool dirty = false;
+    if (scheduleStartAtMs() != 0) {
+        settings_.setValue(kScheduleStartAtMs, qint64{0});
+        dirty = true;
+    }
+    if (scheduleMode() != 0) {
+        settings_.setValue(kScheduleMode, 0);
+        dirty = true;
+    }
+    if (dirty) {
+        settings_.sync();
+        emit changed();
+    }
+}
+
+void AppSettings::setScheduleWindow(int startMinute, int endMinute, int daysMask) {
+    const int clamped_start = std::clamp(startMinute, 0, kMaxScheduleMinute);
+    const int clamped_end = std::clamp(endMinute, 0, kMaxScheduleMinute);
+    const int masked_days = daysMask & static_cast<int>(downloads::kAllDaysMask);
+    const int clamped_days =
+        masked_days == 0 ? static_cast<int>(downloads::kAllDaysMask) : masked_days;
+    bool dirty = false;
+    if (scheduleStartMinute() != clamped_start) {
+        settings_.setValue(kScheduleStartMinute, clamped_start);
+        dirty = true;
+    }
+    if (scheduleEndMinute() != clamped_end) {
+        settings_.setValue(kScheduleEndMinute, clamped_end);
+        dirty = true;
+    }
+    if (scheduleDaysMask() != clamped_days) {
+        settings_.setValue(kScheduleDaysMask, clamped_days);
+        dirty = true;
+    }
+    if (scheduleStartAtMs() != 0) {
+        settings_.setValue(kScheduleStartAtMs, qint64{0});
+        dirty = true;
+    }
+    if (scheduleMode() != 1) {
+        settings_.setValue(kScheduleMode, 1);
+        dirty = true;
+    }
+    if (dirty) {
+        settings_.sync();
+        emit changed();
+    }
+}
+
+void AppSettings::setScheduleStartInMinutes(int minutes) {
+    const qint64 clamped = std::max(1, minutes);
+    const qint64 target_ms =
+        QDateTime::currentDateTimeUtc().addSecs(clamped * 60).toMSecsSinceEpoch();
+    bool dirty = false;
+    if (scheduleStartAtMs() != target_ms) {
+        settings_.setValue(kScheduleStartAtMs, target_ms);
+        dirty = true;
+    }
+    if (scheduleMode() != 2) {
+        settings_.setValue(kScheduleMode, 2);
+        dirty = true;
+    }
+    if (dirty) {
+        settings_.sync();
+        emit changed();
+    }
+}
+
+void AppSettings::setScheduleStartAtLocalTime(int hour, int minute) {
+    const int h = std::clamp(hour, 0, 23);
+    const int m = std::clamp(minute, 0, 59);
+    const QDateTime now = QDateTime::currentDateTime();
+    QDateTime target(now.date(), QTime(h, m, 0, 0), QTimeZone::LocalTime);
+    if (!target.isValid() || target <= now) {
+        target = QDateTime(now.date().addDays(1), QTime(h, m, 0, 0), QTimeZone::LocalTime);
+    }
+    const qint64 target_ms = target.toUTC().toMSecsSinceEpoch();
+    bool dirty = false;
+    if (scheduleStartAtMs() != target_ms) {
+        settings_.setValue(kScheduleStartAtMs, target_ms);
+        dirty = true;
+    }
+    if (scheduleMode() != 2) {
+        settings_.setValue(kScheduleMode, 2);
+        dirty = true;
+    }
+    if (dirty) {
+        settings_.sync();
+        emit changed();
+    }
+}
+
+void AppSettings::toggleScheduleDay(int dayIndex) {
+    if (dayIndex < 0 || dayIndex > 6) {
+        return;
+    }
+    const int next = scheduleDaysMask() ^ (1 << dayIndex);
+    if (next != 0) {
+        setScheduleDaysMask(next);
+    }
+}
+
 QStringList AppSettings::disabledProviders() const {
     // 1Fichier limits free downloads hard: off until the user turns it on, as on the web.
     return settings_
@@ -444,7 +723,9 @@ downloads::DownloadSettings AppSettings::downloads() const {
             .engine = preferredJDownloader() ? jd : DownloadEngine::Native,
             .otherServers = jd,
             .jdEndpoint = QUrl(jdEndpoint()),
-            .jdDeviceId = jdownloaderDevice()};
+            .jdDeviceId = jdownloaderDevice(),
+            .enqueueStartsQueue = enqueueStartsQueue(),
+            .schedule = downloadSchedule()};
 }
 
 bool AppSettings::preferredJDownloader() const {

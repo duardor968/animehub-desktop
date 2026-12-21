@@ -34,6 +34,8 @@ Item {
     required property bool canRetry
     required property bool canRetryNow
     required property bool canCancel
+    required property bool forced
+    required property bool canForce
     required property string partial
 
     required property DownloadsView downloads
@@ -43,10 +45,13 @@ Item {
 
     signal cancelRequested(var taskId, string label, string partial)
 
+    readonly property string forceGlyph: Theme.icon.force
     readonly property bool completed: stateGroup === "completed"
     readonly property bool running: stateGroup === "running"
     readonly property bool paused: stateGroup === "paused"
     readonly property bool failed: stateGroup === "failed"
+    readonly property bool waitingSchedule: taskState === "queued" && !forced && downloads.scheduleBlocked
+    readonly property bool waitingPausedQueue: taskState === "queued" && !forced && !downloads.queueRunning
 
     readonly property string fullTitle: title !== "" ? (label + " · " + title) : label
     readonly property string cleanSize: sizeText.replace(" · En disco", "")
@@ -63,7 +68,9 @@ Item {
             return cleanSize !== "" && cleanSize !== "—" ? ("Completado · " + cleanSize) : "Completado"
         }
         if (running) {
-            const parts = [stateText]
+            // The [⚡ Forzada] pill sits right above in cards mode, so omit the duplicate suffix.
+            const baseState = forced ? stateText.replace(" · Forzada", "") : stateText
+            const parts = [baseState]
             if (percentText !== "" && percentText !== "—" && percentText !== stateText)
                 parts.push(percentText)
             if (speedText !== "" && speedText !== "—")
@@ -88,7 +95,7 @@ Item {
     }
 
     readonly property color cardsSubtitleColor: failed ? Theme.danger
-                                                : paused ? Theme.warning
+                                                : (paused || waitingSchedule || waitingPausedQueue) ? Theme.warning
                                                 : running ? Theme.accentText
                                                 : Theme.muted
 
@@ -130,7 +137,7 @@ Item {
             cancelRequested(taskId, label, partial)
     }
 
-    implicitHeight: compactMode ? 36 : 66
+    implicitHeight: compactMode ? 36 : 70
     Accessible.role: Accessible.ListItem
     Accessible.name: fullTitle + ", " + cardsSubtitle
 
@@ -169,18 +176,61 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             spacing: 3
 
-            Label {
+            RowLayout {
                 Layout.fillWidth: true
-                text: root.fullTitle
-                color: root.completed ? Theme.muted : Theme.ink
-                font.pixelSize: Theme.small
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-                ToolTip.visible: titleHover.hovered && truncated
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: text
-                HoverHandler { id: titleHover }
+                spacing: 7
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                    Layout.minimumWidth: 0
+                    text: root.fullTitle
+                    color: root.completed ? Theme.muted : Theme.ink
+                    font.pixelSize: Theme.small
+                    font.weight: Font.DemiBold
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    ToolTip.visible: titleHover.hovered && truncated
+                    ToolTip.delay: Theme.tooltipDelay
+                    ToolTip.timeout: Theme.tooltipTimeout
+                    ToolTip.text: text
+                    HoverHandler { id: titleHover }
+                }
+
+                // Subtle "Forzada" pill on active forced downloads.
+                Rectangle {
+                    visible: root.running && root.forced
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: forcedPillRow.implicitWidth + 14
+                    implicitHeight: 20
+                    radius: 10
+                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                    border.width: 1
+                    border.color: Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.40)
+
+                    RowLayout {
+                        id: forcedPillRow
+                        anchors.centerIn: parent
+                        spacing: 4
+
+                        Glyph {
+                            glyph: root.forceGlyph
+                            size: 10
+                            color: Theme.accentText
+                        }
+
+                        Label {
+                            text: "Forzada"
+                            color: Theme.accentText
+                            font.pixelSize: Theme.micro
+                            font.weight: Font.DemiBold
+                            textFormat: Text.PlainText
+                            Accessible.ignored: true
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
             }
 
             RowLayout {
@@ -209,16 +259,19 @@ Item {
             }
 
             ProgressBar {
-                visible: root.running || (root.paused && root.progress > 0)
+                visible: root.running
+                         || ((root.paused || root.waitingSchedule || root.waitingPausedQueue)
+                             && root.progress > 0)
                 Layout.fillWidth: true
                 Layout.maximumWidth: 280
+                Layout.topMargin: 4
                 from: 0
                 to: 1
                 value: root.progress
                 // Fluent times its indeterminate sweep by initial width; wait until laid out.
                 indeterminate: root.running && root.progress === 0 && width > 0
-                palette.active.accent: root.paused ? Theme.warning : Theme.accent
-                palette.inactive.accent: root.paused ? Theme.warning : Theme.accent
+                palette.active.accent: root.running ? Theme.accent : Theme.warning
+                palette.inactive.accent: root.running ? Theme.accent : Theme.warning
                 Accessible.name: root.cardsSubtitle
             }
         }
@@ -276,6 +329,37 @@ Item {
                     cardFolderButton.click()
                 }
                 onClicked: root.downloads.showFile(root.taskId)
+            }
+
+            Button {
+                id: cardForceButton
+                visible: !root.completed && root.canForce
+                highlighted: false
+                display: AbstractButton.TextBesideIcon
+                text: root.narrow ? "Forzar" : "Forzar descarga"
+                icon.source: Theme.source(root.forceGlyph)
+                icon.width: 12
+                icon.height: 12
+                font.pixelSize: Theme.caption
+                topPadding: 4
+                bottomPadding: 4
+                leftPadding: 9
+                rightPadding: 10
+                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
+                ToolTip.delay: Theme.tooltipDelay
+                ToolTip.timeout: Theme.tooltipTimeout
+                ToolTip.text: "Iniciar ahora saltando pausa, horario y límite"
+                Accessible.name: "Forzar descarga de " + root.label
+                Accessible.onPressAction: cardForceButton.click()
+                Keys.onReturnPressed: event => {
+                    event.accepted = true
+                    cardForceButton.click()
+                }
+                Keys.onEnterPressed: event => {
+                    event.accepted = true
+                    cardForceButton.click()
+                }
+                onClicked: root.downloads.forceTask(root.taskId)
             }
 
             ToolButton {
@@ -413,20 +497,39 @@ Item {
             }
         }
 
-        Label {
+        RowLayout {
             Layout.fillWidth: false
             Layout.preferredWidth: root.narrow ? 92 : 120
             Layout.minimumWidth: root.narrow ? 92 : 120
             Layout.maximumWidth: root.narrow ? 92 : 120
-            text: root.stateText !== "" ? root.stateText : root.percentText
-            color: root.running ? Theme.accentText
-                   : (root.completed && root.hasFile) ? Theme.success
-                   : root.paused ? Theme.warning
-                   : root.failed ? Theme.danger
-                   : Theme.muted
-            font.pixelSize: Theme.caption
-            font.weight: Font.Medium
-            elide: Text.ElideRight
+            spacing: 4
+
+            Glyph {
+                visible: root.running && root.forced
+                glyph: root.forceGlyph
+                size: 10
+                color: Theme.accentText
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.stateText !== "" ? root.stateText : root.percentText
+                color: root.running ? Theme.accentText
+                       : (root.completed && root.hasFile) ? Theme.success
+                       : (root.paused || root.waitingSchedule || root.waitingPausedQueue) ? Theme.warning
+                       : root.failed ? Theme.danger
+                       : Theme.muted
+                font.pixelSize: Theme.caption
+                font.weight: Font.Medium
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                HoverHandler { id: compactStateHover }
+                ToolTip.visible: compactStateHover.hovered && truncated
+                ToolTip.delay: Theme.tooltipDelay
+                ToolTip.timeout: Theme.tooltipTimeout
+                ToolTip.text: text
+            }
         }
 
         Label {
@@ -578,6 +681,36 @@ Item {
                     compactTransportButton.click()
                 }
                 onClicked: root.triggerTransport()
+            }
+
+            ToolButton {
+                id: compactForceButton
+                visible: !root.completed && root.canForce
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
+                leftPadding: 6
+                rightPadding: 6
+                display: AbstractButton.IconOnly
+                text: "Forzar descarga"
+                icon.source: Theme.source(root.forceGlyph)
+                icon.width: 13
+                icon.height: 13
+                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
+                ToolTip.delay: Theme.tooltipDelay
+                ToolTip.timeout: Theme.tooltipTimeout
+                ToolTip.text: "Forzar descarga"
+                Accessible.name: "Forzar descarga de " + root.label
+                Accessible.onPressAction: compactForceButton.click()
+                Keys.onReturnPressed: event => {
+                    event.accepted = true
+                    compactForceButton.click()
+                }
+                Keys.onEnterPressed: event => {
+                    event.accepted = true
+                    compactForceButton.click()
+                }
+                onClicked: root.downloads.forceTask(root.taskId)
             }
         }
     }

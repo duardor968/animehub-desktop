@@ -25,7 +25,7 @@ constexpr auto kColumns =
     "bytes_done, bytes_total, error_code, error_detail, attempts, retry_at, queue_order, "
     "created_at, finished_at, paused_with_all, engine, engine_endpoint, engine_device, "
     "engine_job_id, engine_link_ids, engine_submission, engine_phase, engine_destination, "
-    "remote_request_id";
+    "remote_request_id, forced";
 
 QDateTime timeAt(const QVariant& value) {
     return value.isNull() ? QDateTime()
@@ -81,6 +81,7 @@ Task readTask(const QSqlQuery& query) {
     task.enginePhase = query.value(26).toString();
     task.engineDestination = query.value(27).toString();
     task.remoteRequestId = query.value(28).toString();
+    task.forced = query.value(29).toBool();
     return task;
 }
 
@@ -167,9 +168,9 @@ Stored<Task> DownloadRepository::create(const QString& slug, double number,
                                         const QString& anime_title, api::Audio audio,
                                         TaskOrigin origin, const QString& target_path,
                                         DownloadEngine engine, const QString& endpoint,
-                                        const QString& device) {
+                                        const QString& device, bool forced) {
     auto created = createMany(slug, {{number, target_path}}, anime_title, audio, origin, engine,
-                              endpoint, device);
+                              endpoint, device, {}, forced);
     if (!created) {
         return std::unexpected(created.error());
     }
@@ -179,7 +180,7 @@ Stored<Task> DownloadRepository::create(const QString& slug, double number,
 Stored<QList<Task>> DownloadRepository::createMany(
     const QString& slug, const QList<std::pair<double, QString>>& episodes,
     const QString& anime_title, api::Audio audio, TaskOrigin origin, DownloadEngine engine,
-    const QString& endpoint, const QString& device, const QString& sourceRequestId) {
+    const QString& endpoint, const QString& device, const QString& sourceRequestId, bool forced) {
     if (engine == DownloadEngine::JDownloaderLocal && !jd::isLocalEndpoint(QUrl(endpoint))) {
         return std::unexpected(StorageError{
             u"La dirección local de JDownloader debe apuntar a este equipo (127.0.0.1 o [::1]), sin credenciales ni parámetros."_s});
@@ -240,8 +241,9 @@ Stored<QList<Task>> DownloadRepository::createMany(
                 QStringLiteral(
                     "INSERT INTO download (slug, number, anime_title, audio, origin, "
                     "state, target_path, queue_order, created_at, updated_at, engine, "
-                    "engine_endpoint, engine_device, engine_destination, remote_request_id) "
-                    "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+                    "engine_endpoint, engine_device, engine_destination, remote_request_id, "
+                    "forced) "
+                    "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
                 {slug, number, anime_title, audio == api::Audio::Dub ? u"DUB"_s : u"SUB"_s,
                  origin == TaskOrigin::Automatic ? u"automatic"_s : u"manual"_s, target_path,
                  queue_order, now, now,
@@ -254,7 +256,7 @@ Stored<QList<Task>> DownloadRepository::createMany(
                      ? QFileInfo(target_path).absolutePath()
                      : QFileInfo(target_path).absolutePath() + u"/.jd-"_s +
                            QUuid::createUuid().toString(QUuid::Id128),
-                 sourceRequestId.isNull() ? u""_s : sourceRequestId});
+                 sourceRequestId.isNull() ? u""_s : sourceRequestId, forced ? 1 : 0});
             if (!row) {
                 return std::unexpected(row.error());
             }
@@ -318,7 +320,8 @@ Stored<void> DownloadRepository::save(const Task& task) {
             "error_detail = ?, attempts = ?, retry_at = ?, queue_order = ?, "
             "updated_at = ?, finished_at = ?, paused_with_all = ?, engine = ?, "
             "engine_endpoint = ?, engine_device = ?, engine_job_id = ?, engine_link_ids = ?, "
-            "engine_submission = ?, engine_phase = ?, engine_destination = ? WHERE id = ?"),
+            "engine_submission = ?, engine_phase = ?, engine_destination = ?, forced = ? "
+            "WHERE id = ?"),
         {stateKey(task.state),
          task.provider ? QVariant(api::providerKey(*task.provider))
                        : QVariant(QMetaType::fromType<QString>()),
@@ -344,6 +347,7 @@ Stored<void> DownloadRepository::save(const Task& task) {
          task.engineSubmission.isNull() ? u""_s : task.engineSubmission,
          task.enginePhase.isNull() ? u""_s : task.enginePhase,
          task.engineDestination.isNull() ? u""_s : task.engineDestination,
+         task.forced ? 1 : 0,
          task.id});
     if (!result) {
         return std::unexpected(result.error());
