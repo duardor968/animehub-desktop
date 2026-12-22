@@ -300,8 +300,8 @@ ColumnLayout {
             Label {
                 id: warnText
                 Layout.fillWidth: true
-                text: "aria2c solo admite proxy HTTP: SOCKS5 se usará para la API y portadas, "
-                      + "pero las descargas nativas irán directas."
+                text: "SOCKS5 se usará para el catálogo y las portadas. Las descargas irán directas: "
+                      + "su motor solo admite proxy HTTP."
                 textFormat: Text.PlainText
                 color: "#f0d7a0"
                 font.pixelSize: Theme.caption
@@ -478,7 +478,7 @@ ColumnLayout {
 
                     Label {
                         Layout.fillWidth: true
-                        text: "La API de AnimeHub, las portadas y aria2c se conectan directamente sin proxy."
+                        text: "El catálogo, las portadas y las descargas se conectan sin proxy."
                         textFormat: Text.PlainText
                         color: Theme.muted
                         font.pixelSize: Theme.caption
@@ -581,7 +581,7 @@ ColumnLayout {
                     Label {
                         Layout.fillWidth: true
                         Layout.topMargin: 2
-                        text: "Se aplica a la API de AnimeHub, las portadas y las descargas de aria2c."
+                        text: "Se aplica al catálogo, las portadas y las descargas."
                         textFormat: Text.PlainText
                         color: Theme.muted
                         font.pixelSize: Theme.caption
@@ -898,7 +898,7 @@ ColumnLayout {
 
         Label {
             Layout.fillWidth: true
-            text: "El tráfico local a 127.0.0.1 (aria2 y JDownloader local) siempre evita el proxy."
+            text: "Lo que no sale de este equipo, como JDownloader local, nunca usa el proxy."
             textFormat: Text.PlainText
             color: Theme.muted
             font.pixelSize: Theme.micro

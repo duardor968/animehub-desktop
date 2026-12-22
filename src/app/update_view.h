@@ -40,6 +40,7 @@ class UpdateView final : public QObject {
     Q_PROPERTY(int progressPercent READ progressPercent NOTIFY changed)
     Q_PROPERTY(QString sizeText READ sizeText NOTIFY changed)
     Q_PROPERTY(QString progressDetailText READ progressDetailText NOTIFY changed)
+    Q_PROPERTY(bool everChecked READ everChecked NOTIFY changed)
     Q_PROPERTY(QString lastCheckedText READ lastCheckedText NOTIFY changed)
     Q_PROPERTY(QString readySubtitleText READ readySubtitleText NOTIFY changed)
     Q_PROPERTY(QString errorDetailText READ errorDetailText NOTIFY changed)
@@ -77,6 +78,7 @@ public:
     [[nodiscard]] int progressPercent() const;
     [[nodiscard]] QString sizeText() const;
     [[nodiscard]] QString progressDetailText() const;
+    [[nodiscard]] bool everChecked() const;
     [[nodiscard]] QString lastCheckedText() const;
     [[nodiscard]] QString readySubtitleText() const;
     [[nodiscard]] QString errorDetailText() const;

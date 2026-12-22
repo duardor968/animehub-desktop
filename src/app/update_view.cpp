@@ -255,6 +255,10 @@ QString UpdateView::progressDetailText() const {
     return parts.join(QStringLiteral(" · "));
 }
 
+bool UpdateView::everChecked() const {
+    return effectiveLastCheckedAtMs() > 0;
+}
+
 QString UpdateView::lastCheckedText() const {
     const QString mode_name = modeDisplayName(effectiveMode());
     const qint64 checked_ms = effectiveLastCheckedAtMs();

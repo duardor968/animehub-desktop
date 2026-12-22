@@ -14,6 +14,8 @@ ColumnLayout {
     property bool notesExpanded: false
 
     readonly property bool compact: width > 0 && width < 480
+    // Only once something was compared with: before the first check nobody knows.
+    readonly property bool upToDate: updater.state === "uptodate" && updater.everChecked
     // `updater.downloading` covers both Downloading and Verifying states.
     readonly property bool canExpandNotes: (updater.available || updater.downloading || updater.ready) && updater.notes !== ""
 
@@ -50,7 +52,7 @@ ColumnLayout {
                     width: 28
                     height: 28
                     radius: 14
-                    color: section.updater.state === "uptodate"
+                    color: section.upToDate
                            ? Qt.rgba(Theme.success.r, Theme.success.g, Theme.success.b, 0.16)
                            : section.updater.error
                              ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.16)
@@ -69,14 +71,14 @@ ColumnLayout {
                         anchors.centerIn: parent
                         visible: !section.updater.checking
                         size: 13
-                        glyph: section.updater.state === "uptodate"
+                        glyph: section.upToDate
                                ? Theme.icon.check
                                : section.updater.error
                                  ? Theme.icon.warning
                                  : section.updater.downloading
                                    ? Theme.icon.download
                                    : Theme.icon.update
-                        color: section.updater.state === "uptodate"
+                        color: section.upToDate
                                ? Theme.success
                                : section.updater.error
                                  ? Theme.danger
@@ -101,7 +103,7 @@ ColumnLayout {
                         case "ready":       return "Versión " + section.updater.targetVersion + " lista"
                         case "applying":    return "Aplicando actualización…"
                         case "error":       return "No se pudo actualizar"
-                        default:            return "Estás al día"
+                        default:            return section.upToDate ? "Estás al día" : "Actualizaciones"
                         }
                     }
                     color: Theme.ink

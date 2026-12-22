@@ -812,7 +812,7 @@ ModalDialog {
                     }
 
                     SettingRow {
-                        label: "Descargas a la vez"
+                        label: "Descargas paralelas"
 
                         SpinBox {
                             id: maxConcurrentSpin
@@ -822,7 +822,7 @@ ModalDialog {
                             Component.onCompleted: value = syncedValue
                             onSyncedValueChanged: if (value !== syncedValue) value = syncedValue
                             onValueModified: dialog.settings.maxConcurrent = value
-                            Accessible.name: "Descargas a la vez"
+                            Accessible.name: "Descargas paralelas"
                         }
                     }
                 }
