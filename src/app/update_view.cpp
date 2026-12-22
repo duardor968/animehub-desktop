@@ -616,7 +616,8 @@ void UpdateView::rebuildReleaseNotes() {
         row.insert(QStringLiteral("tag"), tag);
         row.insert(QStringLiteral("date"), entry.date);
         row.insert(QStringLiteral("dateLabel"), formatReleaseDateLabel(entry.date));
-        row.insert(QStringLiteral("notesHtml"), update::formatReleaseNotesRichText(entry.notes));
+        row.insert(QStringLiteral("notesHtml"),
+                   update::formatReleaseNotesRichText(update::withoutVersionLead(entry.notes)));
         row.insert(QStringLiteral("isCurrent"), is_current);
         row.insert(QStringLiteral("isNew"), is_new);
         history.append(std::move(row));

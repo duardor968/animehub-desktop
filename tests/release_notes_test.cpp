@@ -355,6 +355,16 @@ private slots:
         }
     }
 
+    void versionLeadGoesWhereTheVersionIsTheHeading() {
+        QCOMPARE(withoutVersionLead(QStringLiteral("**AnimeHub 0.7.1**: agrupación.\n\n- Uno")),
+                 QStringLiteral("Agrupación.\n\n- Uno"));
+        QCOMPARE(withoutVersionLead(QStringLiteral("AnimeHub 0.7.1: *Horario*.")),
+                 QStringLiteral("*Horario*."));
+        for (const auto& other : {QStringLiteral("mejoras en AnimeHub 0.7.1: nada."),
+                                  QStringLiteral("- Uno"), QString()})
+            QCOMPARE(withoutVersionLead(other), other);
+    }
+
     void richTextFormatterHandlesRealMarkdownAndEscapesHtml() {
         QCOMPARE(formatReleaseNotesRichText(QStringLiteral("   \r\n\t  ")), QString());
 

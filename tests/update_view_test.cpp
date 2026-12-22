@@ -608,7 +608,9 @@ private slots:
         QVERIFY(r0.value(QStringLiteral("isCurrent")).toBool());
         QVERIFY(r0.value(QStringLiteral("isNew")).toBool());
         const QString html0 = r0.value(QStringLiteral("notesHtml")).toString();
-        QVERIFY(html0.contains(QStringLiteral("<b>AnimeHub 0.7.0</b>")));
+        // The card's heading already says the version.
+        QVERIFY(!html0.contains(QStringLiteral("AnimeHub 0.7.0")));
+        QVERIFY(html0.contains(QStringLiteral("Novedades &amp;")));
         QVERIFY(html0.contains(QStringLiteral("<code>aria2c</code>")));
         QVERIFY(html0.contains(QStringLiteral("&lt;script&gt;")));
         QVERIFY(!html0.contains(QStringLiteral("<script>")));

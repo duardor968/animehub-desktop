@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 
@@ -339,6 +340,16 @@ QString normalizeInitialLastSeen(const QString& stored_last_seen, const QString&
     }
     const QString prev = previousReleaseVersion(entries, current->toString());
     return prev.isEmpty() ? current->toString() : prev;
+}
+
+QString withoutVersionLead(const QString& notes) {
+    static const QRegularExpression kLead(
+        QStringLiteral(R"(^\s*\*{0,2}AnimeHub v?\d+\.\d+\.\d+\*{0,2}:\s*)"));
+    QString text = notes;
+    text.remove(kLead);
+    if (text.size() != notes.size() && !text.isEmpty())
+        text[0] = text[0].toUpper();
+    return text;
 }
 
 QString formatReleaseNotesRichText(const QString& markdown) {

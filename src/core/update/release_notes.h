@@ -48,6 +48,10 @@ loadBundledReleaseNotes(const QString& resource_path = QString(kDefaultReleaseNo
                                                bool existing_profile,
                                                const QList<ReleaseNoteEntry>& entries = {});
 
+// The notes without the "**AnimeHub 0.7.1**: " they open with, for where the version is already
+// the heading.
+[[nodiscard]] QString withoutVersionLead(const QString& notes);
+
 // Converts release-notes Markdown (`**bold**`, `*italic*`, `` `code` ``, `# ` headings, `- ` /
 // nested `  - ` lists, paragraphs) into HTML-escaped rich text safe for Qt Quick `Text.RichText`.
 [[nodiscard]] QString formatReleaseNotesRichText(const QString& markdown);
