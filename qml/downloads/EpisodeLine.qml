@@ -258,20 +258,16 @@ Item {
                 }
             }
 
-            ProgressBar {
+            TransferBar {
                 visible: root.running
                          || ((root.paused || root.waitingSchedule || root.waitingPausedQueue)
                              && root.progress > 0)
                 Layout.fillWidth: true
                 Layout.maximumWidth: 280
                 Layout.topMargin: 4
-                from: 0
-                to: 1
                 value: root.progress
-                // Fluent times its indeterminate sweep by initial width; wait until laid out.
-                indeterminate: root.running && root.progress === 0 && width > 0
-                palette.active.accent: root.running ? Theme.accent : Theme.warning
-                palette.inactive.accent: root.running ? Theme.accent : Theme.warning
+                busy: root.running && root.progress === 0
+                tone: root.running ? Theme.accent : Theme.warning
                 Accessible.name: root.cardsSubtitle
             }
         }
@@ -334,7 +330,8 @@ Item {
             Button {
                 id: cardForceButton
                 visible: !root.completed && root.canForce
-                highlighted: false
+                // Repeated on every queued episode: the exception, not the row's main action.
+                flat: true
                 display: AbstractButton.TextBesideIcon
                 text: root.narrow ? "Forzar" : "Forzar descarga"
                 icon.source: Theme.source(root.forceGlyph)
@@ -447,37 +444,16 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             spacing: 8
 
-            Item {
+            TransferBar {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
-                implicitHeight: 6
-
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    height: 5
-                    radius: 2
-                    color: Theme.stroke
-                    visible: !(root.running && root.progress === 0)
-
-                    Rectangle {
-                        width: parent.width * Math.max(0, Math.min(1, root.progress))
-                        height: parent.height
-                        radius: parent.radius
-                        color: root.completed ? Theme.success
-                               : root.failed ? Theme.danger
-                               : root.paused ? Theme.warning
-                               : Theme.accent
-                    }
-                }
-
-                ProgressBar {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    visible: root.running && root.progress === 0 && width > 0
-                    indeterminate: true
-                    Accessible.name: root.cardsSubtitle
-                }
+                value: root.progress
+                busy: root.running && root.progress === 0
+                tone: root.completed ? Theme.success
+                      : root.failed ? Theme.danger
+                      : root.paused ? Theme.warning
+                      : Theme.accent
+                Accessible.name: root.cardsSubtitle
             }
 
             Label {

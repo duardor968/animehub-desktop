@@ -38,14 +38,10 @@ Rectangle {
     readonly property string limitButtonText: settings.nativeLimitEnabled
                                               ? "Límite: " + settings.speedLimitText
                                               : "Limitar velocidad"
-    readonly property string summaryLine: downloads.headerActiveSummary !== ""
-                                          ? downloads.headerActiveSummary
-                                          : downloads.headerEpisode
-    readonly property string heroSubtitle: downloads.activeTransferCount > 0
-                                           ? (summaryLine + " · "
-                                              + downloads.activeTransferCount + "/"
-                                              + downloads.maxConcurrent + " en curso")
-                                           : summaryLine
+    // How many are under way is beside the graph ("En curso: 2/2").
+    readonly property string heroSubtitle: downloads.headerActiveSummary !== ""
+                                           ? downloads.headerActiveSummary
+                                           : downloads.headerEpisode
     readonly property color summaryColor: mode === DownloadsView.Failed ? Theme.danger
                                           : (mode === DownloadsView.Paused
                                              || (mode === DownloadsView.Waiting
@@ -826,7 +822,7 @@ Rectangle {
                         }
                     }
 
-                    // Live summary + "X/Y en curso" when transfers are active.
+                    // Live summary.
                     Label {
                         Layout.fillWidth: true
                         text: root.heroSubtitle
@@ -954,25 +950,18 @@ Rectangle {
                         Item { Layout.fillWidth: true }
                     }
 
-                    ProgressBar {
+                    TransferBar {
                         Layout.fillWidth: true
                         Layout.maximumWidth: 480
-                        Layout.topMargin: 2
+                        Layout.topMargin: 4
                         visible: root.mode !== DownloadsView.Failed || root.downloads.headerProgress > 0
-                        from: 0
-                        to: 1
                         value: root.downloads.headerProgress
-                        indeterminate: root.busy && width > 0
-                        palette.active.accent: root.mode === DownloadsView.Failed ? Theme.danger
-                                               : (root.mode === DownloadsView.Paused
-                                                  || (root.mode === DownloadsView.Waiting
-                                                      && root.downloads.scheduleBlocked)) ? Theme.warning
-                                               : Theme.accent
-                        palette.inactive.accent: root.mode === DownloadsView.Failed ? Theme.danger
-                                                 : (root.mode === DownloadsView.Paused
-                                                    || (root.mode === DownloadsView.Waiting
-                                                        && root.downloads.scheduleBlocked)) ? Theme.warning
-                                                 : Theme.accent
+                        busy: root.busy
+                        tone: root.mode === DownloadsView.Failed ? Theme.danger
+                              : (root.mode === DownloadsView.Paused
+                                 || (root.mode === DownloadsView.Waiting
+                                     && root.downloads.scheduleBlocked)) ? Theme.warning
+                              : Theme.accent
                         Accessible.name: root.heroSubtitle
                     }
 
@@ -1043,11 +1032,40 @@ Rectangle {
                                 required property string cancelText
                                 required property int cancelCount
                                 required property bool canPause
+                                required property bool canResume
                                 required property bool canRetryNow
                                 required property bool running
                                 required property bool hasForceable
 
                                 spacing: 4
+
+                                // This series alone, as the rows below; the strip pauses them all.
+                                ToolButton {
+                                    id: transport
+                                    readonly property bool pauses: actions.running && actions.canPause
+                                    visible: pauses || actions.canResume
+                                    icon.source: Theme.source(pauses ? Theme.icon.pause : Theme.icon.download)
+                                    icon.width: 14
+                                    icon.height: 14
+                                    display: AbstractButton.IconOnly
+                                    text: pauses ? "Pausar" : "Reanudar"
+                                    ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
+                                    ToolTip.delay: Theme.tooltipDelay
+                                    ToolTip.timeout: Theme.tooltipTimeout
+                                    ToolTip.text: text
+                                    Accessible.name: text + " " + actions.title
+                                    Accessible.onPressAction: transport.click()
+                                    Keys.onReturnPressed: event => {
+                                        event.accepted = true
+                                        transport.click()
+                                    }
+                                    Keys.onEnterPressed: event => {
+                                        event.accepted = true
+                                        transport.click()
+                                    }
+                                    onClicked: pauses ? root.downloads.pauseSeries(actions.slug)
+                                                      : root.downloads.resumeSeries(actions.slug)
+                                }
 
                                 ToolButton {
                                     id: more
@@ -1101,7 +1119,9 @@ Rectangle {
                 // Right telemetry block: C++ SpeedGraph + live speed + "En curso: X/Y" + session totals.
                 ColumnLayout {
                     id: telemetry
-                    Layout.preferredWidth: root.wide ? 292 : root.width >= 1000 ? 268 : 236
+                    // Fixed, or the graph would widen and shrink with the text beside it.
+                    Layout.fillWidth: false
+                    Layout.preferredWidth: root.wide ? 400 : root.width >= 1000 ? 340 : 236
                     Layout.minimumWidth: 212
                     Layout.alignment: Qt.AlignVCenter
                     spacing: 6

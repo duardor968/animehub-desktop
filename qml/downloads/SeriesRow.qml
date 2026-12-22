@@ -56,7 +56,10 @@ Item {
     // How far it steps aside while another row is dragged over it.
     property real displacement: 0
     readonly property string forceGlyph: Theme.icon.force
-    readonly property int actionsWidth: root.queued ? (root.compact ? 112 : 162) : 84
+    // Room for all three: "Forzar", pause or resume, and the menu.
+    readonly property int actionsWidth: root.queued ? (root.compact ? 128 : 196) : 84
+    // Yellow while paused by hand, as its episodes and the hero.
+    readonly property color barTone: root.canResume && !root.running ? Theme.warning : Theme.accent
     // The chevron's column, past the actions.
     readonly property int chevronRoom: 24
     readonly property bool narrow: width < 920
@@ -337,13 +340,13 @@ Item {
                     HoverHandler { id: activeEngineHover }
                 }
 
-                ProgressBar {
+                TransferBar {
                     Layout.fillWidth: true
                     Layout.maximumWidth: 400
-                    from: 0
-                    to: 1
+                    Layout.topMargin: 3
                     value: root.progress
-                    indeterminate: root.running && root.progress === 0 && width > 0
+                    busy: root.running && root.progress === 0
+                    tone: root.barTone
                     Accessible.name: root.activeSummaryLine
                 }
             }
@@ -602,19 +605,13 @@ Item {
                 Layout.leftMargin: 24
                 Layout.fillHeight: true
 
-                ProgressLine {
+                TransferBar {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
-                    implicitHeight: 4
-                    visible: root.queued && !(root.running && root.progress === 0)
+                    visible: root.queued
                     value: root.progress
-                }
-
-                ProgressBar {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    visible: root.queued && root.running && root.progress === 0 && width > 0
-                    indeterminate: true
+                    busy: root.running && root.progress === 0
+                    tone: root.barTone
                     Accessible.name: root.summary
                 }
 

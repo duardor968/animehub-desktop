@@ -379,17 +379,15 @@ FocusScope {
                 }
             }
 
-            // Fluent's bar while it transfers, no longer than a glance needs.
-            ProgressBar {
+            // While it transfers, no longer than a glance needs.
+            TransferBar {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.maximumWidth: 260
                 Layout.topMargin: 2
                 visible: row.transferring
-                from: 0
-                to: 1
                 value: row.downloadProgress
-                indeterminate: row.downloadState === "resolving" && width > 0
+                busy: row.downloadState === "resolving"
                 Accessible.name: row.downloadText
             }
         }
