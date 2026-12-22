@@ -902,6 +902,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         QList<int> matched;
         const bool group_named = named(group->title);
         bool group_ready = false;
+        bool group_fresh = false;
         for (const auto& slug : group->members) {
             const auto idx = entry_index_.constFind(slug);
             if (idx == entry_index_.cend())
@@ -911,6 +912,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             }
             if (shown(entries_[*idx], group_named)) {
                 matched.append(*idx);
+                group_fresh = group_fresh || entries_[*idx].newEpisodes > 0;
             }
         }
         std::ranges::sort(matched);
@@ -929,7 +931,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                      .posterUrl = poster,
                      .caption = caption,
                      .progress = -1.0,
-                     .fresh = false,
+                     // Folded, it speaks for its works; unfolded, each one shows its own.
+                     .fresh = group_fresh && !unfolded(group->id),
                      .favorite = false,
                      .group = group->id,
                      .isGroup = true,
@@ -941,6 +944,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                                      {QStringLiteral("title"), group->title},
                                      {QStringLiteral("posterUrl"), poster},
                                      {QStringLiteral("caption"), caption},
+                                     {QStringLiteral("fresh"), group_fresh},
                                      {QStringLiteral("progress"), -1.0}});
     }
 
@@ -1112,6 +1116,15 @@ int LibraryModel::indexOf(const QString& slug) const {
         }
     }
     return -1;
+}
+
+int LibraryModel::rowFor(const QString& slug) const {
+    const int row = indexOf(slug);
+    if (row >= 0 || slug.isEmpty())
+        return row;
+    const auto group = std::ranges::find_if(
+        franchises_, [&](const auto& franchise) { return franchise.members.contains(slug); });
+    return group == franchises_.end() ? -1 : indexOfGroup(group->id);
 }
 
 QString LibraryModel::slugAt(int row) const {

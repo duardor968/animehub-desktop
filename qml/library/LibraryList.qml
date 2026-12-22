@@ -51,13 +51,16 @@ Rectangle {
     property bool syncing: false
     property bool mutatingModel: false
     property real savedContentY: 0
+    // Where what the pane beside shows is in the list, whatever row the keyboard is on.
+    property int selectedRow: -1
 
     // The row of what the pane beside shows, set here rather than bound: the arrow keys move it
     // too, and a binding would be lost at the first.
     function syncCurrent(reveal) {
-        const nextIndex = selectedGroup ? model.indexOfGroup(selectedGroup) : model.indexOf(selectedSlug)
+        const nextIndex = selectedGroup ? model.indexOfGroup(selectedGroup) : model.rowFor(selectedSlug)
         syncing = true
         list.currentIndex = nextIndex
+        selectedRow = nextIndex
         syncing = false
         if (reveal && nextIndex >= 0)
             list.positionViewAtIndex(nextIndex, ListView.Contain)
@@ -513,14 +516,18 @@ Rectangle {
                 // top-level grouped rows reserve a 28×36 px chevron column so all posters align at x=38.
                 leftPadding: root.model.grouped ? (depth === 0 ? 8 : 38 + depth * 20) : 14
                 rightPadding: 8
-                highlighted: isGroup ? groupId === root.selectedGroup : slug === root.selectedSlug
+                // A folded franchise stands for the anime of its own that is open.
+                highlighted: isGroup ? groupId === root.selectedGroup
+                                       || (!expanded && !root.selectedGroup && root.selectedSlug !== ""
+                                           && index === root.selectedRow)
+                                     : slug === root.selectedSlug
                 // The list is the keyboard's stop; a click focuses the list on this row.
                 focusPolicy: Qt.NoFocus
                 onClicked: {
                     list.forceActiveFocus(Qt.MouseFocusReason)
                     root.activateRow(index, false)
                 }
-                Accessible.name: title + ", " + caption
+                Accessible.name: title + ", " + caption + (isGroup && fresh ? ", con episodios nuevos" : "")
                 ToolTip.visible: hovered && !chevronBtn.hovered && titleLabel.truncated
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout

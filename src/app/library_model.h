@@ -215,6 +215,8 @@ public:
     }
 
     Q_INVOKABLE int indexOf(const QString& slug) const;
+    // The row that stands for an anime: its own, or its franchise's while that is folded.
+    Q_INVOKABLE int rowFor(const QString& slug) const;
     Q_INVOKABLE QString slugAt(int row) const;
     Q_INVOKABLE bool contains(const QString& slug) const;
     // The breadcrumb's step between the library and an anime: its franchise, {id, title}. Empty

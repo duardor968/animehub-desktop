@@ -99,6 +99,7 @@ Item {
                 posterUrl: modelData.posterUrl
                 caption: modelData.caption
                 progress: modelData.progress
+                fresh: modelData.fresh ?? false
                 onClicked: {
                     grid.currentIndex = index
                     if (modelData.groupId)

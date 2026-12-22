@@ -516,6 +516,68 @@ private slots:
 
     // Franchises collapse and re-expand under active filters (Watching, search, onDiskOnly) and
     // respond to expandAll()/collapseAll() with accurate hasGroups/allExpanded notifications.
+    // Folded, a franchise stands for its works: it carries their new episodes and is the row of
+    // the one that is open. Unfolded, each work speaks for itself.
+    void foldedFranchiseStandsForItsWorks() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        const auto episodes = [](const QString& slug, int count) {
+            QList<api::Episode> list;
+            for (int n = 1; n <= count; ++n) {
+                api::Episode episode;
+                episode.id = slug + QString::number(n);
+                episode.number = n;
+                list.append(episode);
+            }
+            return list;
+        };
+        const QString first = QStringLiteral("show-1");
+        const QString second = QStringLiteral("show-2");
+        const auto group = repo.createFranchise(QStringLiteral("Show"));
+        QVERIFY(group);
+        for (const auto& slug : {first, second}) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = slug;
+            QVERIFY(repo.saveSnapshot(record));
+            QVERIFY(repo.setInLibrary(slug, true));
+            QVERIFY(repo.syncEpisodes(slug, episodes(slug, 1), false));
+            QVERIFY(repo.setFranchiseMember(*group, slug, true));
+        }
+        QVERIFY(repo.syncEpisodes(second, episodes(second, 2), true));
+
+        LibraryModel model(service, downloads, api);
+        const auto fresh = [&](int row) {
+            return model.data(model.index(row), LibraryModel::FreshRole).toBool();
+        };
+        const int row = model.indexOfGroup(*group);
+        QVERIFY(fresh(row));
+        QVERIFY(model.overview().first().toMap().value(QStringLiteral("fresh")).toBool());
+        QCOMPARE(model.indexOf(second), -1);
+        QCOMPARE(model.rowFor(second), row);
+
+        model.toggleGroup(*group);
+        QVERIFY(!fresh(model.indexOfGroup(*group)));
+        QVERIFY(!fresh(model.indexOf(first)));
+        QVERIFY(fresh(model.indexOf(second)));
+        QCOMPARE(model.rowFor(second), model.indexOf(second));
+        QCOMPARE(model.rowFor(QStringLiteral("elsewhere")), -1);
+        QCOMPARE(model.rowFor(QString()), -1);
+    }
+
     void franchiseCollapseUnderFiltersAndExpandCollapseAll() {
         auto opened = storage::Database::open(QStringLiteral(":memory:"));
         QVERIFY(opened);
