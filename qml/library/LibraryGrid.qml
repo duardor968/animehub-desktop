@@ -52,13 +52,14 @@ Item {
         cellWidth: (span + Theme.posterGap) / Theme.posterColumns(span)
         cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap)
 
+        // Inset by its first label: a GridView sets its header's x itself.
         header: RowLayout {
-            x: 4
-            width: grid.span
+            width: 4 + grid.span
             height: 76
             spacing: 8
 
             Label {
+                Layout.leftMargin: 4
                 text: root.title
                 color: Theme.ink
                 font.pixelSize: Theme.subtitle

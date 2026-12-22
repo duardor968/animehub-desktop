@@ -272,15 +272,16 @@ StackView {
             cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap)
             onAtYEndChanged: if (atYEnd) stack.catalog.loadMore()
 
+            // Padded, not placed: a GridView sets its header's x itself.
             header: Column {
-                x: grid.focusPad
-                width: grid.span
+                width: leftPadding + grid.span
+                leftPadding: grid.focusPad
                 topPadding: 12
                 bottomPadding: Theme.pad
                 spacing: Theme.section
 
                 Shelf {
-                    width: parent.width
+                    width: grid.span
                     visible: !stack.catalog.browsing && count > 0
                     count: model ? model.count : 0
                     title: "Episodios recientes"
@@ -291,7 +292,7 @@ StackView {
                 // The recent episodes on their way.
                 Column {
                     id: shelfShape
-                    width: parent.width
+                    width: grid.span
                     visible: !stack.catalog.browsing && stack.catalog.homeLoading
                              && stack.catalog.recentEpisodes.count === 0
                     spacing: 12
@@ -333,7 +334,7 @@ StackView {
                 }
 
                 Column {
-                    width: parent.width
+                    width: grid.span
                     spacing: 12
 
                     // As the Downloads headings: the count 8 px after the name, the line 12 px
