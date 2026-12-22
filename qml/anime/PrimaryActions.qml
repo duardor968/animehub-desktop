@@ -32,7 +32,9 @@ Row {
     // figure, not by a button that cannot be pressed; with no episodes there is nothing to press.
     readonly property bool pending: action === AnimeView.None
                                     && (!view.loaded || view.refreshing)
-    visible: pending || (action !== AnimeView.None && action !== AnimeView.Upcoming)
+    // A failed load is not on its way: the page says why beside its own retry.
+    visible: (pending && view.problem === "")
+             || (action !== AnimeView.None && action !== AnimeView.Upcoming)
     height: 34
     spacing: 8
 
