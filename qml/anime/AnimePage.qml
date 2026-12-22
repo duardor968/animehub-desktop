@@ -5,8 +5,8 @@ import AnimeHub
 
 // One anime, as Steam shows a game: the compact hero header, the sticky single-row action bar,
 // the episodes in pages of fifty beside a sticky right detail column (Sinopsis, Contenido sensible,
-// Detalles with AnimeAV1 attribution, trailer & source links) that stays cleanly below ActionBar
-// while scrolling and clears the Relacionados shelf at the foot.
+// Relacionados, Detalles with AnimeAV1 attribution, trailer & source links) that stays cleanly
+// below ActionBar while scrolling. Narrow windows and films keep Relacionados as a shelf at the foot.
 Item {
     id: page
 
@@ -33,9 +33,9 @@ Item {
                                                  : contentWidth
     readonly property bool hasLinks: view.trailerUrl.toString() !== "" || view.sourceUrl !== ""
     readonly property bool hasSideInfo: view.synopsis !== "" || view.mature
-                                        || view.hasDetails || hasLinks
-    // Natural bottom of the side column in ListView content coordinates at scroll 0, so the
-    // Relacionados shelf always starts cleanly underneath even on anime with few episodes.
+                                        || view.hasDetails || hasLinks || view.related.count > 0
+    // Natural bottom of the side column in ListView content coordinates at scroll 0, so the page
+    // always scrolls far enough to show all of it, even on anime with few episodes.
     readonly property real sideNaturalBottom: list.headerItem && twoColumns && hasSideInfo
                                               ? list.headerItem.y + list.headerItem.barY
                                                 + actionBar.unpinnedHeight + 20
@@ -158,6 +158,13 @@ Item {
         }
     }
 
+    // Main.qml opens it in the library when it is there, else in the catalog.
+    function openRelated(slug) {
+        const window = ApplicationWindow.window
+        if (window && typeof window.openAnime === "function")
+            window.openAnime(slug)
+    }
+
     // Rich detail block: selectable Sinopsis, optional Contenido sensible badge, borderless
     // Detalles key-value rows (including Puntuación (AnimeAV1)), and direct trailer/AnimeAV1 buttons.
     component DetailsColumn: ColumnLayout {
@@ -166,6 +173,9 @@ Item {
         property int synopsisLines: 10
         property Flickable scroller: null
         property real topClearance: 12
+        // Beside the episodes the related works are here, always on view; elsewhere, a shelf.
+        property bool withRelated: false
+        readonly property bool hasRelated: withRelated && page.view.related.count > 0
         readonly property bool hasTop: page.view.synopsis !== "" || page.view.mature
         readonly property bool hasBottom: page.view.hasDetails || page.hasLinks
         readonly property var detailCells: {
@@ -236,7 +246,43 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            visible: detailsRoot.hasTop && detailsRoot.hasBottom
+            visible: detailsRoot.hasRelated && detailsRoot.hasTop
+            Layout.preferredHeight: 1
+            color: Theme.stroke
+            opacity: 0.7
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: detailsRoot.hasRelated
+            spacing: 6
+
+            Label {
+                text: "Relacionados"
+                color: Theme.ink
+                font.pixelSize: Theme.body
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
+
+            RelatedList {
+                id: relatedList
+                Layout.fillWidth: true
+                works: page.view.related
+                onActivated: slug => page.openRelated(slug)
+                onKeyboardFocused: target => page.ensureVisibleIn(detailsRoot.scroller, target,
+                                                                  detailsRoot.topClearance, 16)
+
+                Connections {
+                    target: page.view
+                    function onSlugChanged() { relatedList.expanded = false }
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            visible: (detailsRoot.hasTop || detailsRoot.hasRelated) && detailsRoot.hasBottom
             Layout.preferredHeight: 1
             color: Theme.stroke
             opacity: 0.7
@@ -637,8 +683,9 @@ Item {
 
             readonly property AnimeView view: page.view
             readonly property real contentWidth: page.contentWidth
-            readonly property bool hasFullWidthFooter: related.visible
-            readonly property real fullWidthTop: y + related.y
+            // Beside the episodes the side column lists them instead.
+            readonly property bool relatedAtFoot: !page.twoColumns
+            function openRelated(slug) { page.openRelated(slug) }
 
             width: list.width
             // Below the side column when the episodes end before it does.
@@ -683,21 +730,17 @@ Item {
                 x: Theme.section
                 // Not `page.*`: inside a Shelf, `page` is its own paging function.
                 width: footerColumn.contentWidth
+                visible: footerColumn.relatedAtFoot && footerColumn.view.related.count > 0
                 title: "Relacionados"
                 model: footerColumn.view.related
-                onActivated: slug => {
-                    // Main.qml opens it in the library when it is there, else in the catalog.
-                    const window = ApplicationWindow.window
-                    if (window && typeof window.openAnime === "function")
-                        window.openAnime(slug)
-                }
+                onActivated: slug => footerColumn.openRelated(slug)
             }
         }
     }
 
     // Sticky right detail column: sits cleanly 20 px below ActionBar while scrolling episodes
-    // (ZERO overlap or horizontal slicing behind ActionBar), scrolls internally if taller than the
-    // viewport, and slides upward out of the way when the full-width Relacionados shelf arrives.
+    // (ZERO overlap or horizontal slicing behind ActionBar) and scrolls internally if taller than
+    // the viewport.
     Item {
         id: sideViewport
         // Left bleed (14 px) keeps expandButton's -10 px hover overhang + FocusFrame unclipped,
@@ -713,17 +756,13 @@ Item {
         height: Math.max(0, page.height - y - (page.selecting ? selectionBar.height + 24 : 0))
         clip: true
 
-        readonly property real shelfTopLocal: list.footerItem && list.footerItem.hasFullWidthFooter
-                                              ? (list.footerItem.fullWidthTop - list.contentY) - y
-                                              : height + 10000
         readonly property real desiredHeight: Math.min(Math.ceil(sideContent.implicitHeight) + 2 * focusPad,
                                                        Math.max(0, height - 28))
-        readonly property real maxYBeforeShelf: shelfTopLocal - desiredHeight - 24 + focusPad
 
         Flickable {
             id: sideFlick
             x: 0
-            y: Math.min(20 - sideViewport.focusPad, sideViewport.maxYBeforeShelf)
+            y: 20 - sideViewport.focusPad
             width: parent.width
             height: sideViewport.desiredHeight
             contentWidth: width
@@ -742,7 +781,8 @@ Item {
                 // Fixed 12 px right gutter keeps ScrollBar.vertical clear of text/buttons without
                 // creating a cyclic binding back to sideFlick.interactive.
                 width: Math.max(0, page.sideWidth - 12)
-                synopsisLines: 10
+                synopsisLines: 8
+                withRelated: true
                 scroller: sideFlick
                 topClearance: 12
             }

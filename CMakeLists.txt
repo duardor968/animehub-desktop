@@ -146,6 +146,7 @@ qt_add_qml_module(animehub-desktop
     qml/anime/Pager.qml
     qml/anime/PrimaryActions.qml
     qml/anime/RangeDialog.qml
+    qml/anime/RelatedList.qml
     qml/anime/SelectionBar.qml
     qml/catalog/CatalogPage.qml
     qml/components/AccentButton.qml

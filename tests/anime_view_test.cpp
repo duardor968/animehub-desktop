@@ -954,7 +954,8 @@ private slots:
 
     // Related cards merge outgoing and incoming relations in position order, invert incoming
     // labels to this anime's perspective, deduplicate by slug (keeping outgoing first), drop
-    // self-links, and remember incoming snapshots for instant navigation.
+    // self-links, date the works with a known year, and remember incoming snapshots for instant
+    // navigation.
     void relatedMergesOutgoingAndIncomingWithoutDuplicates() {
         testing::HttpTestServer server;
         QVERIFY(server.listen());
@@ -973,7 +974,7 @@ private slots:
             R"(],)"
             R"("incomingRelations":[)"
             R"({"kind":"SIDE_STORY","position":1,"anime":{"id":"23","slug":"main-parent","title":"Main Parent","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
-            R"({"kind":"SEQUEL","position":0,"anime":{"id":"10","slug":"season-1","title":"Show Season 1","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
+            R"({"kind":"SEQUEL","position":0,"anime":{"id":"10","slug":"season-1","title":"Show Season 1","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":"2024-01-08T00:00:00.000Z","mature":false}},)"
             R"({"kind":"PREQUEL","position":2,"anime":{"id":"22","slug":"season-3","title":"Season 3 Duplicate","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"UPCOMING","startDate":null,"mature":false}},)"
             R"({"kind":"PREQUEL","position":3,"anime":{"id":"24","slug":"season-4","title":"Season 4","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"UPCOMING","startDate":null,"mature":false}},)"
             R"({"kind":"MAIN_STORY","position":4,"anime":{"id":"25","slug":"spin-child","title":"Spin Child","synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,"category":null,"status":"FINISHED","startDate":null,"mature":false}},)"
@@ -998,7 +999,7 @@ private slots:
         const QList<std::pair<QString, QString>> expected{
             {QStringLiteral("season-3"), QStringLiteral("Secuela")},
             {QStringLiteral("ova-1"), QStringLiteral("Historia paralela")},
-            {QStringLiteral("season-1"), QStringLiteral("Precuela")},
+            {QStringLiteral("season-1"), QStringLiteral("Precuela · 2024")},
             {QStringLiteral("main-parent"), QStringLiteral("Historia principal")},
             {QStringLiteral("season-4"), QStringLiteral("Secuela")},
             {QStringLiteral("spin-child"), QStringLiteral("Historia paralela")},

@@ -358,10 +358,15 @@ void AnimeView::fetchDetail() {
                     return;
                 }
                 seen.insert(slug);
+                // "Precuela · 2020": the year tells apart seasons that share a name.
+                const auto& start = relation.anime.startDate;
                 cards.append({.slug = slug,
                               .title = relation.anime.title,
                               .posterUrl = relation.anime.posterUrl,
-                              .caption = relationLabel(kind)});
+                              .caption = start.isValid()
+                                             ? relationLabel(kind) + QStringLiteral(" · ") +
+                                                   QString::number(start.year())
+                                             : relationLabel(kind)});
             };
             for (const auto& relation : relations) {
                 append_card(relation, relation.kind);
