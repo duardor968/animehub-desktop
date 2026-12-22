@@ -109,6 +109,10 @@ void LibraryModel::setWindowShown(bool shown) {
 // refreshes wait for the network so a cached copy never flashes the stale warning strip.
 void LibraryModel::fetchSchedule() {
     schedule_fetch_elapsed_.restart();
+    if (schedule_failed_) {
+        schedule_failed_ = false;
+        emit scheduleChanged();
+    }
     const auto policy =
         schedule_loaded_ ? api::CachePolicy::NetworkElseCache : api::CachePolicy::CacheThenNetwork;
     api_.schedule(
@@ -119,6 +123,9 @@ void LibraryModel::fetchSchedule() {
                     schedule_stale_ = true;
                     schedule_unconfirmed_ = false;
                     rebuildSchedule(true);
+                } else if (!schedule_loaded_ && !schedule_failed_) {
+                    schedule_failed_ = true;
+                    emit scheduleChanged();
                 }
                 return; // the shelf keeps what it had; offline it may have nothing to show
             }
@@ -134,6 +141,7 @@ void LibraryModel::fetchSchedule() {
             schedule_stale_ = stale;
             schedule_unconfirmed_ = unconfirmed;
             schedule_loaded_ = true;
+            schedule_failed_ = false;
             rebuildSchedule(meta_changed);
         },
         policy);
@@ -142,7 +150,7 @@ void LibraryModel::fetchSchedule() {
 void LibraryModel::refreshSchedule() {
     tickClock();
     constexpr qint64 kRefreshThrottleMs = 30'000;
-    if (schedule_fetch_elapsed_.isValid() &&
+    if (!schedule_failed_ && schedule_fetch_elapsed_.isValid() &&
         schedule_fetch_elapsed_.elapsed() < kRefreshThrottleMs) {
         return;
     }

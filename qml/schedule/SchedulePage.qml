@@ -78,8 +78,10 @@ Item {
         }
         return n
     }
-    readonly property bool loadingInitial: library ? (!library.scheduleLoaded && totalUnfilteredCount === 0)
-                                                   : false
+    readonly property bool loaded: !library || library.scheduleLoaded || totalUnfilteredCount > 0
+    // The first load failed with no saved copy to show.
+    readonly property bool failed: !loaded && library.scheduleFailed
+    readonly property bool loadingInitial: !loaded && !failed
 
     Component.onCompleted: {
         if (library)
@@ -374,6 +376,58 @@ Item {
                 onWeekSelected: root.app.settings.scheduleViewMode = "week"
             }
 
+            // Why there is nothing, and the way out, as in the catalog.
+            Rectangle {
+                visible: root.failed
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                implicitHeight: failedRow.implicitHeight + 20
+                radius: Theme.radius
+                color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.30)
+
+                RowLayout {
+                    id: failedRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 10
+
+                    Glyph {
+                        glyph: Theme.icon.warning
+                        size: 14
+                        color: Theme.danger
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "No se pudo cargar el horario. Revisa la conexión."
+                        color: Theme.ink
+                        font.pixelSize: Theme.body
+                        wrapMode: Text.Wrap
+                    }
+
+                    Button {
+                        id: retryButton
+                        text: "Reintentar"
+                        Accessible.onPressAction: retryButton.click()
+                        Keys.onReturnPressed: event => {
+                            event.accepted = true
+                            retryButton.click()
+                        }
+                        Keys.onEnterPressed: event => {
+                            event.accepted = true
+                            retryButton.click()
+                        }
+                        onClicked: root.library.refreshSchedule()
+                    }
+                }
+            }
+
             // Initial loading indicator before first schedule response arrives.
             RowLayout {
                 visible: root.loadingInitial
@@ -397,7 +451,7 @@ Item {
             // Por día: cohesive elevated poster grid (left-aligned for any count 1..N).
             Grid {
                 id: dayGrid
-                visible: root.scope === "day" && !root.loadingInitial && root.activeDayItems.length > 0
+                visible: root.scope === "day" && root.loaded && root.activeDayItems.length > 0
                 Layout.fillWidth: true
                 Layout.topMargin: 2
 
@@ -434,7 +488,7 @@ Item {
 
             // Por día empty state.
             ColumnLayout {
-                visible: root.scope === "day" && !root.loadingInitial && root.activeDayItems.length === 0
+                visible: root.scope === "day" && root.loaded && root.activeDayItems.length === 0
                 Layout.fillWidth: true
                 Layout.topMargin: 20
                 spacing: 12
@@ -462,7 +516,7 @@ Item {
             // Semana: clean continuous vertical agenda in strict Mon..Sun order (zero nested boxes).
             ColumnLayout {
                 id: weekAgendaCol
-                visible: root.scope === "week" && !root.loadingInitial && root.totalFilteredCount > 0
+                visible: root.scope === "week" && root.loaded && root.totalFilteredCount > 0
                 Layout.fillWidth: true
                 Layout.topMargin: 2
                 spacing: 22
@@ -679,7 +733,7 @@ Item {
 
             // Semana empty state.
             ColumnLayout {
-                visible: root.scope === "week" && !root.loadingInitial && root.totalFilteredCount === 0
+                visible: root.scope === "week" && root.loaded && root.totalFilteredCount === 0
                 Layout.fillWidth: true
                 Layout.topMargin: 20
                 spacing: 12

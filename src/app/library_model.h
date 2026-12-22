@@ -68,6 +68,8 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(int todayWeekday READ todayWeekday NOTIFY scheduleChanged)
     Q_PROPERTY(bool scheduleStale READ scheduleStale NOTIFY scheduleChanged)
     Q_PROPERTY(bool scheduleLoaded READ scheduleLoaded NOTIFY scheduleChanged)
+    // Nothing to show: the first load failed and no copy was saved.
+    Q_PROPERTY(bool scheduleFailed READ scheduleFailed NOTIFY scheduleChanged)
     Q_PROPERTY(QString localTimeText READ localTimeText NOTIFY clockChanged)
     // Whether the window is on screen; pauses the clock timer while hidden in tray.
     Q_PROPERTY(bool windowShown READ windowShown WRITE setWindowShown NOTIFY windowShownChanged)
@@ -201,6 +203,9 @@ public:
     }
     [[nodiscard]] bool scheduleLoaded() const {
         return schedule_loaded_;
+    }
+    [[nodiscard]] bool scheduleFailed() const {
+        return schedule_failed_;
     }
     [[nodiscard]] QString localTimeText() const {
         return local_time_text_;
@@ -336,6 +341,7 @@ private:
     bool schedule_stale_ = false;       // refresh failed or server marked schedule stale
     bool schedule_unconfirmed_ = false; // initial cache copy painted while network is in flight
     bool schedule_loaded_ = false;
+    bool schedule_failed_ = false;
     QString local_time_text_;
     QElapsedTimer schedule_fetch_elapsed_;
     bool window_shown_ = true;

@@ -1125,12 +1125,28 @@ private slots:
             downloads::DownloadManager::Services{api, aria, mega, pixeldrain, queue, repo},
             [] { return downloads::DownloadSettings{}; });
 
+        // Nothing saved and the first load fails: it says so, and a retry is not throttled.
+        fail_schedule = true;
+        LibraryModel first_model(service, downloads, api);
+        first_model.start();
+        QVERIFY(!first_model.scheduleFailed());
+        QTRY_VERIFY(first_model.scheduleFailed());
+        QVERIFY(!first_model.scheduleLoaded());
+        fail_schedule = false;
+        first_model.refreshSchedule();
+        QVERIFY(!first_model.scheduleFailed());
+        QTRY_VERIFY(first_model.scheduleLoaded());
+        QVERIFY(!first_model.scheduleFailed());
+        QVERIFY(QDir(cache.path()).removeRecursively());
+        QVERIFY(QDir().mkpath(cache.path()));
+        const int before = server.count("/api/v1/schedule");
+
         // Prime disk cache with a clean first fetch.
         LibraryModel primer(service, downloads, api);
         primer.start();
         QTRY_VERIFY(primer.scheduleLoaded());
         QVERIFY(!primer.scheduleStale());
-        QCOMPARE(server.count("/api/v1/schedule"), 1);
+        QCOMPARE(server.count("/api/v1/schedule"), before + 1);
 
         // Cold model boot with warm disk cache while server is online: scheduleStale must NEVER
         // flip true on any scheduleChanged emission.
@@ -1142,7 +1158,7 @@ private slots:
             }
         });
         online_model.start();
-        QTRY_COMPARE(server.count("/api/v1/schedule"), 2);
+        QTRY_COMPARE(server.count("/api/v1/schedule"), before + 2);
         QTRY_VERIFY(online_model.scheduleLoaded());
         QVERIFY(!saw_stale_online);
         QVERIFY(!online_model.scheduleStale());
@@ -1153,7 +1169,7 @@ private slots:
         LibraryModel offline_model(service, downloads, api);
         offline_model.start();
         QTRY_VERIFY(offline_model.scheduleLoaded());
-        QTRY_COMPARE(server.count("/api/v1/schedule"), 3);
+        QTRY_COMPARE(server.count("/api/v1/schedule"), before + 3);
         QTRY_VERIFY(offline_model.scheduleStale());
     }
 
