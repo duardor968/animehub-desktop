@@ -150,6 +150,8 @@ ApplicationWindow {
     palette.disabled.accent: Theme.accentDisabled
     palette.highlight: Theme.accent
     palette.window: Theme.canvas
+    // What dims the window under a dialog and shades popups; Linux's own is light.
+    palette.shadow: "#000000"
 
     // Post-update version deferred while started hidden in the tray so the toast/dialog is seen.
     property string pendingPostUpdateVersion: ""
