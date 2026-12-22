@@ -52,14 +52,16 @@ Item {
     // The list comes back as it was left; the model corrects an unknown value. INI settings
     // come back as text.
     Component.onCompleted: {
-        app.library.filter = Number(app.settings.value("library/filter", 0))
+        app.library.filter = Number(app.settings.value("library/filter", 0)) || 0
         app.library.onDiskOnly = String(app.settings.value("library/onDiskOnly", false)) === "true"
         app.library.grouped = String(app.settings.value("library/grouped", true)) === "true"
     }
     Connections {
         target: page.app.library
         function onFilterChanged() {
-            page.app.settings.setValue("library/filter", page.app.library.filter)
+            // As a number: the enum itself reads back as nothing when the settings are rewritten
+            // before its type is known, and the filter was lost.
+            page.app.settings.setValue("library/filter", Number(page.app.library.filter))
             page.app.settings.setValue("library/onDiskOnly", page.app.library.onDiskOnly)
             page.app.settings.setValue("library/grouped", page.app.library.grouped)
         }
