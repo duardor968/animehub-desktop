@@ -1222,7 +1222,7 @@ private slots:
         QCOMPARE(f.settings->scheduleMode(), 0);
         QCOMPARE(f.settings->scheduleStartAtMs(), qint64{0});
         QVERIFY(!view.scheduleBlocked());
-        QCOMPARE(view.scheduleSummary(), QStringLiteral("Horario"));
+        QCOMPARE(view.scheduleSummary(), QStringLiteral("Programar"));
     }
 };
 QTEST_GUILESS_MAIN(DownloadsViewTest)
