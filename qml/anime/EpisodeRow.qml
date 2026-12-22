@@ -335,8 +335,9 @@ FocusScope {
                 }
             }
 
-            // Kept when empty: every title sits at one height. The check sits directly beside "Visto".
+            // Gone when empty, so the title alone sits centred. The check sits directly beside "Visto".
             RowLayout {
+                visible: row.date !== "" || row.watched || row.status !== "" || row.downloadText !== ""
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 6
