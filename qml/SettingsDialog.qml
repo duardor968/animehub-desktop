@@ -449,9 +449,9 @@ ModalDialog {
                         id: mpvConfigRow
                         visible: !dialog.windows && dialog.settings.player === "mpv"
                         label: "Configuración de mpv"
-                        info: "El perfil de AnimeHub añade atajos como los de PotPlayer, controles "
-                              + "modernos y miniaturas al pasar por la barra de tiempo, sin cambiar "
-                              + "~/.config/mpv."
+                        info: "El perfil de AnimeHub añade atajos como los de PotPlayer y, desde "
+                              + "mpv 0.40, controles modernos y miniaturas al pasar por la barra de "
+                              + "tiempo, sin cambiar ~/.config/mpv."
 
                         Choice {
                             model: ["Perfil de AnimeHub", "~/.config/mpv"]
