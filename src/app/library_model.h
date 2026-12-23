@@ -5,6 +5,7 @@
 #include "card_model.h"
 #include "downloads/download_manager.h"
 #include "library/library_service.h"
+#include "schedule.h"
 
 #include <QAbstractListModel>
 #include <QElapsedTimer>
@@ -211,6 +212,9 @@ public:
         return local_time_text_;
     }
     Q_INVOKABLE void refreshSchedule();
+    // The episode `slug` airs next by the schedule this model holds, as its page states it: none
+    // when it is not on it, or late by a copy that cannot tell late from aired.
+    [[nodiscard]] std::optional<schedule::Next> nextAiring(const QString& slug) const;
     [[nodiscard]] bool windowShown() const {
         return window_shown_;
     }
@@ -249,7 +253,12 @@ signals:
     void membershipChanged();
 
 private:
+    // Reads the whole list again: works joined or left, franchises changed.
     void reload();
+    // Applies what the library announced since the last turn: one work's row and cards each,
+    // or the whole list when its shape changed.
+    void applyChanges();
+    void recount();
     void rebuildRows(bool force_groups_emit = false);
     void rebuildShelves();
     void tickClock();
@@ -346,6 +355,8 @@ private:
     QElapsedTimer schedule_fetch_elapsed_;
     bool window_shown_ = true;
     bool started_ = false;
+    QSet<QString> changed_slugs_; // announced since the last turn
+    bool reload_pending_ = false; // the list's shape changed since then
     QTimer reload_timer_;
     QTimer rebuild_timer_; // a download came or went: what is missing changed
     QTimer franchise_timer_;

@@ -36,11 +36,15 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     : QAbstractListModel(parent), library_(library), downloads_(downloads), api_(api) {
     reload_timer_.setSingleShot(true);
     reload_timer_.setInterval(40);
-    connect(&reload_timer_, &QTimer::timeout, this, &LibraryModel::reload);
-    connect(&library_, &library::LibraryService::listChanged, &reload_timer_,
-            qOverload<>(&QTimer::start));
-    connect(&library_, &library::LibraryService::animeChanged, &reload_timer_,
-            qOverload<>(&QTimer::start));
+    connect(&reload_timer_, &QTimer::timeout, this, &LibraryModel::applyChanges);
+    connect(&library_, &library::LibraryService::listChanged, this, [this] {
+        reload_pending_ = true;
+        reload_timer_.start();
+    });
+    connect(&library_, &library::LibraryService::animeChanged, this, [this](const QString& slug) {
+        changed_slugs_.insert(slug);
+        reload_timer_.start();
+    });
     // A new episode moves its slot in the schedule.
     connect(&library_, &library::LibraryService::newEpisodes, this, &LibraryModel::fetchSchedule);
 
@@ -145,6 +149,20 @@ void LibraryModel::fetchSchedule() {
             rebuildSchedule(meta_changed);
         },
         policy);
+}
+
+std::optional<schedule::Next> LibraryModel::nextAiring(const QString& slug) const {
+    const auto slot = std::ranges::find(
+        schedule_, slug, [](const api::ScheduleEntry& entry) { return entry.anime.slug; });
+    if (slot == schedule_.end()) {
+        return std::nullopt;
+    }
+    auto next = schedule::next(*slot, QDateTime::currentDateTimeUtc());
+    // A copy from the cache, or one the server marks stale, cannot tell late from aired.
+    if (next && next->late && (schedule_stale_ || schedule_unconfirmed_)) {
+        return std::nullopt;
+    }
+    return next;
 }
 
 void LibraryModel::refreshSchedule() {
@@ -434,7 +452,58 @@ void LibraryModel::setSearch(const QString& search) {
     rebuildRows();
 }
 
+void LibraryModel::recount() {
+    archived_count_ = 0;
+    total_ = 0;
+    for (const auto& entry : std::as_const(entries_)) {
+        archived_count_ += entry.archived ? 1 : 0;
+        total_ += entry.archived == archived_only_ ? 1 : 0;
+    }
+}
+
+void LibraryModel::applyChanges() {
+    if (std::exchange(reload_pending_, false)) {
+        reload();
+        return;
+    }
+    const auto slugs = std::exchange(changed_slugs_, {});
+    const auto& repository = library_.repository();
+    bool touched = false;
+    for (const auto& slug : slugs) {
+        const auto listed = entry_index_.constFind(slug);
+        if (listed == entry_index_.cend()) {
+            // Not on the list: only joining the library brings it there.
+            const auto record = repository.anime(slug);
+            if (!record || (*record && (*record)->inLibrary)) {
+                reload();
+                return;
+            }
+            continue;
+        }
+        auto fresh = repository.entry(slug);
+        // Gone from the library, renamed (its place in the list) or unreadable: read it all.
+        if (!fresh || !*fresh || !(*fresh)->inLibrary ||
+            (*fresh)->title != entries_[*listed].title) {
+            reload();
+            return;
+        }
+        entries_[*listed] = std::move(**fresh);
+        touched = true;
+    }
+    if (!touched) {
+        return;
+    }
+    recount();
+    rebuildRows();
+    rebuildShelves();
+    rebuildFranchise();
+}
+
 void LibraryModel::reload() {
+    // Everything is read below: what was announced until now is in it.
+    reload_timer_.stop();
+    reload_pending_ = false;
+    changed_slugs_.clear();
     auto entries = library_.repository().entries(true);
     if (!entries) {
         qWarning("library list: %s", qPrintable(entries.error().message));
@@ -444,15 +513,11 @@ void LibraryModel::reload() {
     if (auto groups = library_.repository().franchises()) {
         franchises_ = std::move(*groups);
     }
-    archived_count_ = 0;
-    total_ = 0;
+    recount();
     QHash<QString, int> next_entry_index;
     next_entry_index.reserve(entries_.size());
     for (int i = 0; i < entries_.size(); ++i) {
-        const auto& entry = entries_[i];
-        archived_count_ += entry.archived ? 1 : 0;
-        total_ += entry.archived == archived_only_ ? 1 : 0;
-        next_entry_index.insert(entry.slug, i);
+        next_entry_index.insert(entries_[i].slug, i);
     }
     bool membership = (next_entry_index.size() != entry_index_.size());
     if (!membership) {

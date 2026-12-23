@@ -1367,6 +1367,214 @@ private slots:
         QCOMPARE(data_spy.at(0).at(0).toModelIndex().row(), 1);
         QCOMPARE(cards.rowCount(), 3);
     }
+
+    // A background refresh or a playback tick updates the work's row in place: no reset, no rows
+    // moved, inserted or removed, so the selection and the list's scroll stay where they were.
+    void backgroundChangesUpdateOneRowInPlace() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        const auto episodes_json = [](int count) {
+            QJsonArray items;
+            for (int number = 1; number <= count; ++number) {
+                items.append(QJsonObject{{QStringLiteral("id"), QString::number(number)},
+                                         {QStringLiteral("number"), number},
+                                         {QStringLiteral("title"), QJsonValue::Null},
+                                         {QStringLiteral("imageUrl"), QJsonValue::Null},
+                                         {QStringLiteral("publishedAt"), QJsonValue::Null}});
+            }
+            return QJsonDocument(QJsonObject{{QStringLiteral("data"), items},
+                                             {QStringLiteral("meta"),
+                                              QJsonObject{{QStringLiteral("page"), 1},
+                                                          {QStringLiteral("perPage"), 50},
+                                                          {QStringLiteral("totalPages"), 1},
+                                                          {QStringLiteral("totalRecords"), count},
+                                                          {QStringLiteral("firstNumber"), 1},
+                                                          {QStringLiteral("lastNumber"), count}}}})
+                .toJson(QJsonDocument::Compact);
+        };
+        for (const auto& slug : {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")}) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = slug.toUpper();
+            record.status = api::AnimeStatus::Airing;
+            QVERIFY(repo.saveSnapshot(record));
+            QVERIFY(repo.setInLibrary(slug, true));
+            QVERIFY(repo.syncEpisodes(slug, {{.id = QStringLiteral("1"), .number = 1}}, false));
+        }
+        server.json("/api/v1/anime/b",
+                    R"({"data":{"id":"b","slug":"b","title":"B","synopsis":"","posterUrl":null,)"
+                    R"("backdropUrl":null,"status":"AIRING","mature":false,"genres":[],)"
+                    R"("sourceUrl":"https://animeav1.com/media/b",)"
+                    R"("relations":[],"incomingRelations":[]}})");
+        server.json("/api/v1/anime/b/episodes", episodes_json(2));
+        LibraryModel model(service, downloads, api);
+        QCOMPARE(model.rowCount(), 3);
+        const int row = model.rowFor(QStringLiteral("b"));
+        QVERIFY(row >= 0);
+        const QPersistentModelIndex selected(model.index(row));
+        const auto caption = model.data(selected, LibraryModel::CaptionRole);
+
+        QSignalSpy reset_spy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy moved_spy(&model, &QAbstractItemModel::rowsMoved);
+        QSignalSpy inserted_spy(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed_spy(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy data_spy(&model, &QAbstractItemModel::dataChanged);
+        const auto row_updated = [&] {
+            for (const auto& args : data_spy) {
+                const auto top = args.at(0).toModelIndex().row();
+                const auto bottom = args.at(1).toModelIndex().row();
+                if (top <= row && row <= bottom && !args.at(2).value<QList<int>>().isEmpty()) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const auto stayed = [&] {
+            QCOMPARE(reset_spy.size(), 0);
+            QCOMPARE(moved_spy.size(), 0);
+            QCOMPARE(inserted_spy.size(), 0);
+            QCOMPARE(removed_spy.size(), 0);
+            QVERIFY(selected.isValid());
+            QCOMPARE(selected.row(), row);
+            QCOMPARE(model.slugAt(row), QStringLiteral("b"));
+        };
+
+        // The library's refresh finds a new episode.
+        service.refresh(QStringLiteral("b"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(row_updated(), 3000);
+        stayed();
+        QVERIFY(model.data(selected, LibraryModel::CaptionRole) != caption);
+
+        // The player saves the position every few seconds.
+        data_spy.clear();
+        QVERIFY(repo.setWatchState(QStringLiteral("b"), 1, library::WatchState::Watching, 60'000,
+                                   1'440'000));
+        service.announce(QStringLiteral("b"));
+        QTRY_VERIFY_WITH_TIMEOUT(row_updated(), 3000);
+        stayed();
+        for (const auto& args : data_spy) {
+            QCOMPARE(args.at(0).toModelIndex().row(), row); // that row alone
+        }
+
+        // A refresh that brings nothing new touches nothing.
+        data_spy.clear();
+        service.refresh(QStringLiteral("b"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(QStringLiteral("b")), 3000);
+        QTest::qWait(100);
+        stayed();
+        QCOMPARE(data_spy.size(), 0);
+    }
+
+    // The first season ends. The second one's refresh brings it, and the first one's own finds
+    // nothing new after: the list must show it from the former.
+    void relatedWorkUpdatedByAnothersRefreshShowsInTheList() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        const auto one = QStringLiteral("season-1");
+        const auto two = QStringLiteral("season-2");
+        QSignalSpy failed(&service, &library::LibraryService::refreshFailed);
+        const auto refresh = [&](const QString& slug) {
+            service.refresh(slug, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
+            QCOMPARE(failed.size(), 0);
+            QTest::qWait(60); // the list's own wait
+        };
+        const auto answers = [&server](const QString& title, const QString& status) {
+            const auto summary = [&](const QString& slug, const QString& name) {
+                return QJsonObject{
+                    {QStringLiteral("id"), slug},
+                    {QStringLiteral("slug"), slug},
+                    {QStringLiteral("title"), name},
+                    {QStringLiteral("synopsis"), QJsonValue::Null},
+                    {QStringLiteral("posterUrl"),
+                     QStringLiteral("https://cdn.example/%1-%2.webp").arg(slug, status)},
+                    {QStringLiteral("backdropUrl"), QJsonValue::Null},
+                    {QStringLiteral("status"), status},
+                    {QStringLiteral("mature"), false}};
+            };
+            const auto first = summary(QStringLiteral("season-1"), title);
+            const auto second = summary(QStringLiteral("season-2"), QStringLiteral("Season 2"));
+            const auto serve = [&server](QJsonObject anime, const char* links,
+                                         const QJsonObject& other) {
+                const auto path =
+                    "/api/v1/anime/" + anime.value(QStringLiteral("slug")).toString().toUtf8();
+                anime.insert(QStringLiteral("sourceUrl"), QStringLiteral("https://animeav1.com/"));
+                anime.insert(QStringLiteral("genres"), QJsonArray{});
+                anime.insert(QStringLiteral("relations"), QJsonArray{});
+                anime.insert(
+                    QLatin1StringView(links),
+                    QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("SEQUEL")},
+                                           {QStringLiteral("position"), 0},
+                                           {QStringLiteral("anime"), other}}});
+                server.json(path, QJsonDocument(QJsonObject{{QStringLiteral("data"), anime}})
+                                      .toJson(QJsonDocument::Compact));
+                server.json(path + "/episodes",
+                            R"({"data":[],"meta":{"page":1,"perPage":50,"totalPages":1,)"
+                            R"("totalRecords":0}})");
+            };
+            serve(first, "relations", second);
+            serve(second, "incomingRelations", first);
+        };
+        answers(QStringLiteral("Season 1"), QStringLiteral("AIRING"));
+        for (const auto& slug : {one, two}) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = slug;
+            QVERIFY(repo.saveSnapshot(record));
+            QVERIFY(repo.setInLibrary(slug, true));
+        }
+        // Named by hand: a new title of its first work does not rename it, which would have the
+        // whole list read again.
+        const auto group = repo.createFranchise(QStringLiteral("Saga"), one);
+        QVERIFY(group && repo.setFranchiseMember(*group, two, true));
+        LibraryModel model(service, downloads, api);
+        model.setGrouped(false);
+        refresh(one);
+        refresh(two);
+        const auto airing = [&model] {
+            return model.filterCounts().at(static_cast<int>(LibraryModel::Filter::Airing));
+        };
+        QCOMPARE(airing(), 2);
+
+        answers(QStringLiteral("The First Season"), QStringLiteral("FINISHED"));
+        refresh(two);
+        refresh(one);
+        const auto row = model.index(model.indexOf(one));
+        QCOMPARE(row.data(LibraryModel::TitleRole).toString(), QStringLiteral("The First Season"));
+        QCOMPARE(row.data(LibraryModel::PosterRole).toUrl(),
+                 QUrl(QStringLiteral("https://cdn.example/season-1-FINISHED.webp")));
+        QCOMPARE(airing(), 0);
+    }
 };
 
 QTEST_GUILESS_MAIN(LibraryModelTest)
