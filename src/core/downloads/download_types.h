@@ -31,7 +31,7 @@ enum class TaskIssue {
     None,
     NoSource,      // no native provider has the episode
     SourceRemoved, // the provider removed the file
-    Quota,         // MEGA transfer quota exhausted
+    Quota,         // MEGA's or transfer.it's transfer quota exhausted (see kTransferItQuota)
     RateLimited,   // AnimeHub API asked to slow down
     Network,       // AnimeHub API cannot be reached
     Connection,    // the file's server cannot be reached or cut the transfer
@@ -43,6 +43,8 @@ enum class TaskIssue {
 
 // The detail of a quota wait whose end MEGA stated, so a restart and the UI still know it.
 inline const auto kMegaStatedTime = QStringLiteral("mega-time-left");
+// The detail of a quota wait for transfer.it's quota, which is kept apart from MEGA's.
+inline const auto kTransferItQuota = QStringLiteral("transfer-it-quota");
 
 struct Task {
     qint64 id = 0;

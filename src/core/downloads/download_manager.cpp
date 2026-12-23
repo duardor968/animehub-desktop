@@ -65,6 +65,17 @@ bool inLine(const Task& task) {
     return task.state != TaskState::Completed && task.state != TaskState::Cancelled;
 }
 
+// A quota wait names its server: transfer.it's quota is its own, MEGA's covers the rest.
+bool waitsForTransferIt(const Task& task) {
+    return task.state == TaskState::Waiting && task.issue == TaskIssue::Quota &&
+           task.issueDetail == kTransferItQuota;
+}
+
+bool waitsForMega(const Task& task) {
+    return task.state == TaskState::Waiting && task.issue == TaskIssue::Quota &&
+           task.issueDetail != kTransferItQuota;
+}
+
 // A target path that already names its video, once a native source was found.
 bool hasVideoExtension(const QString& path) {
     static const QStringList kExtensions{
@@ -163,11 +174,13 @@ void DownloadManager::start(bool transfers) {
             }
             tasks_.insert(task.id, task);
             syncEpisodeIndex(task);
-            // MEGA's quota outlives a restart: what waits for it says until when MEGA is out.
-            if (task.state == TaskState::Waiting && task.issue == TaskIssue::Quota &&
-                task.retryAt > now && task.retryAt > mega_until_) {
+            // A quota outlives a restart: what waits for it says until when its server is out.
+            if (waitsForMega(task) && task.retryAt > now && task.retryAt > mega_until_) {
                 mega_until_ = task.retryAt;
                 mega_until_known_ = task.issueDetail == kMegaStatedTime;
+            } else if (waitsForTransferIt(task) && task.retryAt > now &&
+                       task.retryAt > transfer_it_until_) {
+                transfer_it_until_ = task.retryAt;
             }
         }
         if (!woken.isEmpty()) {
@@ -767,11 +780,11 @@ void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_lef
         time_left ? time_left->count()
                   : std::chrono::duration_cast<std::chrono::seconds>(kQuotaWait).count());
     mega_until_known_ = time_left.has_value();
-    // What waits for MEGA tries again when it frees.
+    // What waits for MEGA tries again when it frees; transfer.it's waits keep their own time.
     QList<Task> batch;
-    for (auto it = tasks_.constBegin(); it != tasks_.constEnd(); ++it) {
-        if (it->state == TaskState::Waiting && it->issue == TaskIssue::Quota) {
-            Task next = *it;
+    for (const auto& task : std::as_const(tasks_)) {
+        if (waitsForMega(task)) {
+            Task next = task;
             next.retryAt = mega_until_;
             next.issueDetail = mega_until_known_ ? kMegaStatedTime : QString();
             batch.append(next);
@@ -1282,14 +1295,22 @@ void DownloadManager::tryCandidate(qint64 id, quint64 generation,
         submitJd(id, candidates.mid(index));
         return;
     }
-    // Nothing else to try: an episode a quota holds waits until the first one frees.
-    const auto give_up = [this, id](TaskIssue issue) {
-        if (issue == TaskIssue::Quota && megaBlocked() &&
-            (!transferItBlocked() || mega_until_ <= transfer_it_until_)) {
+    // Nothing else to try: an episode a quota holds waits until the first of the quotas of its
+    // own servers frees, and the wait names that server.
+    const auto give_up = [this, id, &candidates](TaskIssue issue) {
+        const auto offers = [&candidates](api::Provider provider) {
+            return std::ranges::any_of(candidates, [provider](const api::ResolvedLink& link) {
+                return link.provider == provider;
+            });
+        };
+        const bool mega = issue == TaskIssue::Quota && megaBlocked() && offers(api::Provider::Mega);
+        const bool transfer_it =
+            issue == TaskIssue::Quota && transferItBlocked() && offers(api::Provider::TransferIt);
+        if (mega && (!transfer_it || mega_until_ <= transfer_it_until_)) {
             wait(id, TaskIssue::Quota, mega_until_,
                  mega_until_known_ ? kMegaStatedTime : QString());
-        } else if (issue == TaskIssue::Quota && transferItBlocked()) {
-            wait(id, TaskIssue::Quota, transfer_it_until_);
+        } else if (transfer_it) {
+            wait(id, TaskIssue::Quota, transfer_it_until_, kTransferItQuota);
         } else {
             fail(id, issue);
         }

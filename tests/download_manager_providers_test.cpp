@@ -193,6 +193,64 @@ private slots:
         QCOMPARE(f_.taskOf(*id)->retryAt, f_.manager->megaQuota()->until);
     }
 
+    // transfer.it's quota is its own: MEGA running out never moves a transfer.it wait, an
+    // episode only on MEGA never waits for transfer.it, and a restart keeps both apart.
+    void megaQuotaLeavesTransferItWaitsAtTheirOwnTime() {
+        auto mock_utc =
+            std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(12, 0, 0), QTimeZone::UTC);
+        f_.nowUtc = [mock_utc] { return *mock_utc; };
+        f_.restart();
+        f_.providers = {api::Provider::Mega, api::Provider::Pixeldrain, api::Provider::TransferIt};
+        f_.resolveTo(resolution({{"TRANSFERIT", transferUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.server->route("POST", "/cs", [this](const HttpTestServer::Request& request) {
+            if (request.query.contains("x=HJGrbGh1nZzI")) {
+                ++f_.transferCalls;
+                return HttpTestServer::Response{.body = "[{\"e\":-17,\"tl\":900}]"};
+            }
+            ++f_.megaCalls;
+            return HttpTestServer::Response{.body = "[{\"e\":-17,\"tl\":1800}]"};
+        });
+
+        const auto transfer_it =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(transfer_it);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*transfer_it)->state, TaskState::Waiting,
+                                  kDownloadTestTimeout);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*transfer_it)->retryAt), 900);
+        QCOMPARE(f_.taskOf(*transfer_it)->issueDetail, kTransferItQuota);
+        QVERIFY(!f_.manager->megaQuota());
+
+        const auto mega_only = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
+        QVERIFY(mega_only);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*mega_only)->state, TaskState::Waiting,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*mega_only)->issue, TaskIssue::Quota);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*mega_only)->retryAt), 1800);
+        QCOMPARE(f_.taskOf(*mega_only)->issueDetail, kMegaStatedTime);
+        QVERIFY(f_.manager->megaQuota() && f_.manager->megaQuota()->known);
+        QCOMPARE(f_.megaCalls, 1);
+        for (const auto& task : {*f_.taskOf(*transfer_it), **f_.repository->task(*transfer_it)}) {
+            QCOMPARE(mock_utc->secsTo(task.retryAt), 900);
+            QCOMPARE(task.issueDetail, kTransferItQuota);
+        }
+
+        f_.restart();
+        QVERIFY(f_.manager->megaQuota() && f_.manager->megaQuota()->known);
+        QCOMPARE(mock_utc->secsTo(f_.manager->megaQuota()->until), 1800);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*transfer_it)->retryAt), 900);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*mega_only)->retryAt), 1800);
+        // transfer.it is still out after the restart: a new episode waits without asking it.
+        const auto calls = f_.transferCalls;
+        const auto next = f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(next);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*next)->state, TaskState::Waiting,
+                                  kDownloadTestTimeout);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*next)->retryAt), 900);
+        QCOMPARE(f_.taskOf(*next)->issueDetail, kTransferItQuota);
+        QCOMPARE(f_.transferCalls, calls);
+    }
+
     void megaQuotaMovesTheEpisodeToTheNextServer() {
         auto mock_utc =
             std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(12, 0, 0), QTimeZone::UTC);
