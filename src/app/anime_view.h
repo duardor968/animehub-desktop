@@ -133,6 +133,7 @@ class AnimeView final : public QObject {
 
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY loadingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY loadingChanged)
+    // Where its downloads go; looked for again only when something can move it.
     Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY downloadFolderChanged)
     Q_PROPERTY(animehub::app::EpisodeModel* episodes READ episodes CONSTANT FINAL)
     Q_PROPERTY(animehub::app::CardModel* related READ related CONSTANT FINAL)
@@ -255,6 +256,14 @@ public:
     [[nodiscard]] CardModel* related() {
         return &related_;
     }
+    // For probes: how many times the folder was looked for on disk and in the library, and the
+    // group of properties of `notify` was read to tell whether it changed.
+    [[nodiscard]] int folderReads() const {
+        return folder_reads_;
+    }
+    template <typename Signal> [[nodiscard]] int groupReads(Signal notify) const {
+        return notifier_.reads(notify);
+    }
 
     Q_INVOKABLE void primary();
     Q_INVOKABLE void play(double number);
@@ -367,7 +376,15 @@ private:
     void fetchDetail();
     void readSchedule();
     void loadFailed();
-    void update();
+    // Something that can move the anime's folder changed: the next read of `downloadFolder`
+    // looks for it again (in the library and on disk), and a new one is announced.
+    void invalidateFolder();
+    // What of the anime itself places its folder: its title and year, which name it, and the
+    // files it has.
+    [[nodiscard]] QStringList folderInputs() const;
+    // Recomputes what `groups` (NotifySnapshot::mask) show and announces those that changed,
+    // once per event-loop turn.
+    void update(quint64 groups);
     void syncSynopsis();
     // Announces the groups of properties that changed since the last time.
     void notifyChanges();
@@ -404,6 +421,18 @@ private:
     std::function<void()> undo_;
     QTimer notify_timer_;
     NotifySnapshot notifier_;
+    struct Groups {
+        quint64 header = 0;
+        quint64 flags = 0;
+        quint64 action = 0;
+        quint64 loading = 0;
+        quint64 folder = 0;
+        quint64 all = 0;
+    } groups_;
+    quint64 dirty_ = 0;      // the groups to read on the next notifyChanges()
+    mutable QString folder_; // downloadFolder, native separators
+    mutable bool folder_stale_ = true;
+    mutable int folder_reads_ = 0;
     bool positioned_ = false;
     bool reading_ = false; // readLibrary() is reading the anime
     bool fetching_ = false;

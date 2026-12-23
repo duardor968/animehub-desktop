@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <string_view>
+#include <utility>
 
 namespace animehub::app {
 
@@ -252,7 +253,14 @@ QString percent(double fraction) {
 
 AnimeView::AnimeView(Services services, QObject* parent)
     : QObject(parent), services_(std::move(services)), episodes_(this), related_(this),
-      notifier_(staticMetaObject, {"slugChanged", "synopsisChanged"}) {
+      notifier_(staticMetaObject, {"slugChanged", "synopsisChanged"}),
+      groups_{.header = notifier_.mask(&AnimeView::headerChanged),
+              .flags = notifier_.mask(&AnimeView::flagsChanged),
+              .action = notifier_.mask(&AnimeView::actionChanged),
+              .loading = notifier_.mask(&AnimeView::loadingChanged),
+              .folder = notifier_.mask(&AnimeView::downloadFolderChanged)} {
+    groups_.all =
+        groups_.header | groups_.flags | groups_.action | groups_.loading | groups_.folder;
     // Downloads report progress several times a second: one repaint per event-loop turn.
     notify_timer_.setSingleShot(true);
     notify_timer_.setInterval(0);
@@ -272,39 +280,62 @@ AnimeView::AnimeView(Services services, QObject* parent)
                     loadFailed();
                 }
             });
-    const auto on_task = [this](qint64 id) {
+    // A download changes the main action and its figures, not the header; its progress ticks
+    // several times a second. The folder is looked for again only when a task can change it:
+    // a new one (of any series: their names must not collide) or one of this anime that moved
+    // to another state or path.
+    const auto on_task = [this](qint64 id, bool added) {
         const auto task = services_.downloads.task(id);
-        if (!task) {
+        if (!task || slug_.isEmpty()) {
             return;
         }
         if (task->slug != slug_) {
+            if (added) {
+                invalidateFolder();
+            }
             // Another series moving in the queue moves the next episode's place in it.
             if (summary_.place > 0) {
-                update();
+                update(groups_.action | groups_.loading);
             }
             return;
         }
         const auto known = std::ranges::find(tasks_, id, &downloads::Task::id);
+        const bool moved = added || known == tasks_.end() || known->state != task->state ||
+                           known->targetPath != task->targetPath ||
+                           known->engineDestination != task->engineDestination;
         if (known == tasks_.end()) {
             tasks_.append(*task);
         } else {
             *known = *task;
         }
         episodes_.setTask(*task);
-        update();
+        if (moved) {
+            invalidateFolder();
+        }
+        update(groups_.action | groups_.loading);
     };
-    connect(&services_.downloads, &downloads::DownloadManager::taskAdded, this, on_task);
-    connect(&services_.downloads, &downloads::DownloadManager::taskChanged, this, on_task);
+    connect(&services_.downloads, &downloads::DownloadManager::taskAdded, this,
+            [on_task](qint64 id) { on_task(id, true); });
+    connect(&services_.downloads, &downloads::DownloadManager::taskChanged, this,
+            [on_task](qint64 id) { on_task(id, false); });
     connect(&services_.downloads, &downloads::DownloadManager::taskRemoved, this, [this] {
+        if (slug_.isEmpty()) {
+            return;
+        }
         readTasks();
-        update();
+        invalidateFolder();
+        update(groups_.action | groups_.loading);
     });
-    connect(&services_.settings, &AppSettings::downloadDirectoryChanged, this, &AnimeView::update);
+    connect(&services_.settings, &AppSettings::downloadDirectoryChanged, this, [this] {
+        if (!slug_.isEmpty()) {
+            invalidateFolder();
+        }
+    });
     if (services_.schedule) {
         connect(services_.schedule, &LibraryModel::scheduleChanged, this, [this] {
             if (!slug_.isEmpty()) {
                 readSchedule();
-                update();
+                update(groups_.action | groups_.loading);
             }
         });
     }
@@ -325,6 +356,7 @@ void AnimeView::open(const QString& slug, const library::AnimeRecord& hint) {
     positioned_ = false;
     related_.setCards({});
     emit slugChanged();
+    invalidateFolder();
     readTasks();
     // Straight to the new list: an empty one in between cancels the rows being built.
     readLibrary();
@@ -341,7 +373,7 @@ void AnimeView::reload() {
     problem_.clear();
     fetchDetail();
     readSchedule();
-    update();
+    update(groups_.all);
 }
 
 void AnimeView::fetchDetail() {
@@ -394,7 +426,7 @@ void AnimeView::fetchDetail() {
                 fetching_ = false;
                 rememberRelated();
             }
-            update();
+            update(groups_.header | groups_.action | groups_.loading);
         });
 }
 
@@ -406,7 +438,7 @@ void AnimeView::loadFailed() {
     problem_ = episodes_.episodes().isEmpty()
                    ? QStringLiteral("No se pudo cargar este anime. Revisa la conexión.")
                    : QString();
-    update();
+    update(groups_.action | groups_.loading);
 }
 
 void AnimeView::rememberRelated() {
@@ -437,6 +469,7 @@ void AnimeView::readTasks() {
 
 void AnimeView::readLibrary() {
     const QScopedValueRollback reading(reading_, true);
+    const auto folder_before = folderInputs();
     auto entry = services_.library.repository().entry(slug_);
     if (entry && *entry) {
         record_ = **entry;
@@ -455,12 +488,35 @@ void AnimeView::readLibrary() {
         positioned_ = !episodes.isEmpty();
         episodes_.load(std::move(episodes), record_ ? record_->resumeNumber : std::nullopt);
     }
-    update();
+    if (folderInputs() != folder_before) {
+        invalidateFolder(); // a new title, year or files can move it; watching does not
+    }
+    update(groups_.all);
 }
 
-void AnimeView::update() {
-    syncSynopsis(); // at once, as before: an expanded synopsis collapses only when it changes
-    summary_ = summarize();
+QStringList AnimeView::folderInputs() const {
+    QStringList inputs{title(), QString::number(source().startYear.value_or(0))};
+    for (const auto& episode : episodes_.episodes()) {
+        if (!episode.filePath.isEmpty()) {
+            inputs.append(episode.filePath);
+        }
+    }
+    return inputs;
+}
+
+void AnimeView::invalidateFolder() {
+    folder_stale_ = true;
+    update(groups_.folder);
+}
+
+void AnimeView::update(quint64 groups) {
+    if (groups & groups_.header) {
+        syncSynopsis(); // at once, as before: an expanded synopsis collapses only when it changes
+    }
+    if (groups & groups_.action) {
+        summary_ = summarize();
+    }
+    dirty_ |= groups;
     if (!notify_timer_.isActive()) {
         notify_timer_.start();
     }
@@ -476,7 +532,7 @@ void AnimeView::syncSynopsis() {
 }
 
 void AnimeView::notifyChanges() {
-    notifier_.emitChanges(*this);
+    notifier_.emitChanges(*this, std::exchange(dirty_, 0));
 }
 
 AnimeView::Summary AnimeView::summarize() const {
@@ -954,7 +1010,12 @@ QString AnimeView::folderPath() const {
 }
 
 QString AnimeView::downloadFolder() const {
-    return QDir::toNativeSeparators(folderPath());
+    // Once for all the events of a turn: the first read after them looks for it.
+    if (std::exchange(folder_stale_, false)) {
+        folder_ = slug_.isEmpty() ? QString() : QDir::toNativeSeparators(folderPath());
+        ++folder_reads_;
+    }
+    return folder_;
 }
 
 double AnimeView::firstNumber() const {
@@ -1397,6 +1458,7 @@ void AnimeView::request(const QList<double>& numbers, bool selection) {
         return;
     }
     if (numbers.size() >= kConfirmFrom) {
+        invalidateFolder(); // where they go, as it is now
         emit downloadConfirmationNeeded(
             numbers,
             QStringLiteral("¿Descargar %1 episodios de %2?").arg(numbers.size()).arg(title()),

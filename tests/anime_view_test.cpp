@@ -669,6 +669,8 @@ private slots:
         const auto kept = f.root.filePath(QStringLiteral("Anime/a"));
         QVERIFY(QDir().mkpath(kept));
         QVERIFY(f.repo->setEpisodeFile(QStringLiteral("a"), 1, kept + QStringLiteral("/1.mkv"), 1));
+        // As a finished download is announced (AppController on taskCompleted).
+        f.library->announce(QStringLiteral("a"));
         QCOMPARE(f.view->downloadFolder(), QDir::toNativeSeparators(kept));
         QVERIFY(f.view->hasFolder());
     }
@@ -1074,21 +1076,90 @@ private slots:
         QSignalSpy folder_spy(f.view.get(), &AnimeView::downloadFolderChanged);
         const auto tasks = f.manager->tasks();
         QCOMPARE(tasks.size(), 1);
-        for (int tick = 0; tick < 5; ++tick) {
+        const auto header_reads = f.view->groupReads(&AnimeView::headerChanged);
+        const auto flags_reads = f.view->groupReads(&AnimeView::flagsChanged);
+        const auto folder_reads = f.view->folderReads();
+        const auto statements = f.db->statementCount();
+        constexpr int kTicks = 5;
+        for (int tick = 0; tick < kTicks; ++tick) {
+            const auto action_reads = f.view->groupReads(&AnimeView::actionChanged);
             emit f.manager->taskChanged(tasks.first().id);
+            // One turn each, as the ticks of a real transfer: the main action is read again.
+            QTRY_VERIFY(f.view->groupReads(&AnimeView::actionChanged) > action_reads);
         }
-        QTest::qWait(20);
         QCOMPARE(synopsis_spy.size(), 0);
         QCOMPARE(header_spy.size(), 0);
         QCOMPARE(flags_spy.size(), 0);
         QCOMPARE(action_spy.size(), 0);
         QCOMPARE(loading_spy.size(), 0);
         QCOMPARE(folder_spy.size(), 0);
+        // Nothing else is: no folder lookup, details or genres rebuilt.
+        QCOMPARE(f.view->groupReads(&AnimeView::headerChanged), header_reads);
+        QCOMPARE(f.view->groupReads(&AnimeView::flagsChanged), flags_reads);
+        QCOMPARE(f.view->folderReads(), folder_reads);
+        QCOMPARE(f.db->statementCount(), statements);
 
         f.view->setFavorite(true);
         QTRY_COMPARE(flags_spy.size(), 1);
         QCOMPARE(header_spy.size(), 0);
         QCOMPARE(synopsis_spy.size(), 0);
+        // A stored change reads every group once; a flag or a watched episode cannot move the
+        // folder, a file can.
+        QCOMPARE(f.view->groupReads(&AnimeView::headerChanged), header_reads + 1);
+        f.view->markWatched(1);
+        QTRY_COMPARE(f.view->groupReads(&AnimeView::headerChanged), header_reads + 2);
+        QCOMPARE(f.view->folderReads(), folder_reads);
+        QVERIFY(f.keep(3));
+        f.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(f.view->folderReads(), folder_reads + 1);
+    }
+
+    // The folder is looked for again when something can move it, once per turn however many
+    // events came: tasks queued (of any series), the download directory, a stored change.
+    void folderIsLookedForOnlyWhenItCanMove() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        QVERIFY(f.add(1, TaskState::Queued));
+        QVERIFY(f.add(2, TaskState::Queued));
+        f.show();
+        QTest::qWait(20);
+        QSignalSpy folder_spy(f.view.get(), &AnimeView::downloadFolderChanged);
+        const auto tasks = f.manager->tasks();
+        QCOMPARE(tasks.size(), 2);
+        auto reads = f.view->folderReads();
+
+        for (const auto& task : tasks) {
+            emit f.manager->taskAdded(task.id); // a batch queued in one turn
+        }
+        QTest::qWait(20);
+        QCOMPARE(f.view->folderReads(), reads + 1);
+        QCOMPARE(folder_spy.size(), 0); // the same folder
+
+        reads = f.view->folderReads();
+        const auto moved = f.root.filePath(QStringLiteral("Elsewhere"));
+        f.settings->setDownloadDirectory(moved);
+        QTRY_COMPARE(folder_spy.size(), 1);
+        QCOMPARE(f.view->folderReads(), reads + 1);
+        QCOMPARE(f.view->downloadFolder(),
+                 QDir::toNativeSeparators(QDir(moved).filePath(QStringLiteral("Anime"))));
+
+        // A new title names a new folder while nothing is in the old one.
+        const auto stored = f.repo->anime(QStringLiteral("a"));
+        QVERIFY(stored && *stored);
+        auto renamed = **stored;
+        renamed.title = QStringLiteral("Otro");
+        QVERIFY(f.repo->saveSnapshot(renamed));
+        f.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(f.view->downloadFolder(),
+                     QDir::toNativeSeparators(QDir(moved).filePath(QStringLiteral("Otro"))));
+
+        // With that name taken on disk, the year tells them apart.
+        QVERIFY(QDir().mkpath(QDir(moved).filePath(QStringLiteral("Otro"))));
+        renamed.startYear = 2031;
+        QVERIFY(f.repo->saveSnapshot(renamed));
+        f.library->announce(QStringLiteral("a"));
+        QTRY_COMPARE(f.view->downloadFolder(),
+                     QDir::toNativeSeparators(QDir(moved).filePath(QStringLiteral("Otro (2031)"))));
     }
 
     // The page reads the anime once when it is announced, also when it clears the new episodes
