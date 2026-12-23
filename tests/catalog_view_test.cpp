@@ -1,4 +1,5 @@
 #include "app/catalog_view.h"
+#include "downloads/aria2.h"
 #include "http_test_server.h"
 
 #include <QFile>

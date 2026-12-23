@@ -1,5 +1,6 @@
 #include "app/library_model.h"
 #include "app/schedule.h"
+#include "downloads/aria2.h"
 #include "http_test_server.h"
 
 #include <QJsonArray>

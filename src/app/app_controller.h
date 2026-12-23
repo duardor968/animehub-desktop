@@ -4,6 +4,7 @@
 #include "anime_view.h"
 #include "app_settings.h"
 #include "catalog_view.h"
+#include "downloads/aria2.h"
 #include "downloads_view.h"
 #include "jdownloader_view.h"
 #include "library_model.h"

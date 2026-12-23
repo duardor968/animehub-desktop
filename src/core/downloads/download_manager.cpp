@@ -2125,10 +2125,6 @@ void DownloadManager::cancel(qint64 id) {
     }
 }
 
-void DownloadManager::cancelTask(qint64 id) {
-    (void)cancelBatch({id});
-}
-
 bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
     if (!transfers_enabled_) {
         return false;

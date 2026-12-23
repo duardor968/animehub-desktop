@@ -1,6 +1,7 @@
 #include "app/anime_view.h"
 
 #include "api/response_cache.h"
+#include "downloads/aria2.h"
 #include "http_test_server.h"
 
 #include <QDir>

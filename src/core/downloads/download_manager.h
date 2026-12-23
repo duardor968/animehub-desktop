@@ -2,9 +2,6 @@
 #define ANIMEHUB_CORE_DOWNLOADS_MANAGER_H
 
 #include "api/api_client.h"
-// Kept for callers that wire Aria2 into DownloadManager::Services without including aria2.h
-// directly; DownloadManager itself depends only on ITransferEngine.
-#include "aria2.h"
 #include "download_repository.h"
 #include "download_scheduler.h"
 #include "jdownloader.h"
@@ -299,7 +296,6 @@ private:
     bool retryTask(qint64 id);
     bool forceOneTask(qint64 id);
     void requeueRetry(Task& task);
-    void cancelTask(qint64 id);
     bool cancelBatch(const QList<qint64>& ids);
     void requeue(qint64 id);
     void forgetCompleted(const QString& slug, const QList<double>& numbers);

@@ -1,3 +1,4 @@
+#include "downloads/aria2.h"
 #include "downloads/download_manager.h"
 #include "http_test_server.h"
 #include "remote/remote_service.h"
