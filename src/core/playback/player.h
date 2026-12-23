@@ -5,6 +5,7 @@
 #include "playlist_tracker.h"
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QLocalSocket>
 #include <QObject>
 #include <QPointer>
@@ -100,9 +101,13 @@ struct PotPlayerLaunch {
 // With settings.profileAsConfigDirectory, the profile is mpv's settings folder itself, and only
 // watch-later and caches go to <data>/mpv. Keys of one's own come with settings.userMpvConfig
 // (Linux): the user's own mpv, without any of this.
+//
+// A command line takes only so much (Windows, 32,767 characters): the episodes past that go to mpv
+// by IPC, as `appends`, once it answers. If it never does, it plays the ones it was started with.
 struct MpvLaunch {
     QStringList arguments;
-    QList<PlaylistItem> items;
+    QList<QJsonObject> appends;
+    QList<PlaylistItem> items; // all of them, in order
 };
 [[nodiscard]] MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& request,
                                   const PlayerSettings& settings, const QString& ipc_server);

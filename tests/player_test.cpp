@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -839,6 +840,116 @@ private slots:
         QCOMPARE(QDir(shots).entryList(QDir::Files, QDir::Name),
                  (QStringList{QStringLiteral("Clip_2 · Episodio 3,5 · 0 min 01 s (1).jpg"),
                               QStringLiteral("Clip_2 · Episodio 3,5 · 0 min 01 s (2).jpg")}));
+    }
+
+    // 500 episodes with long paths: mpv starts with the ones its command line takes and gets the
+    // rest once it answers, in order, each with its title, its next episode and its progress.
+    void playsALongSeriesWhole() {
+        const auto folder =
+            dir_->filePath(QStringLiteral("Año «100%» #1 & Co 'x' ") + QString(100, u'n'));
+        QVERIFY(QDir().mkpath(folder));
+        QStringList paths;
+        for (int number = 1; number <= 500; ++number) {
+            const auto path = QStringLiteral("%1/Episodio %2.mp4")
+                                  .arg(folder)
+                                  .arg(number, 4, 10, QLatin1Char('0'));
+            QVERIFY(QFile::copy(clip_, path));
+            QVERIFY(
+                library_->setEpisodeFile(QStringLiteral("clip"), number, path, QFile(path).size()));
+            paths.append(native(path));
+        }
+        // The first episode waits, repeating.
+        const auto config = headlessConfig(QStringLiteral("loop-file=inf\n"));
+        const auto profile = headlessProfile();
+        const PlayRequest request{.slug = QStringLiteral("clip"),
+                                  .number = 1,
+                                  .filePath = paths.first(),
+                                  .title = QStringLiteral("Clip · Episodio 1"),
+                                  .startMs = 1000};
+        QString server;
+        QStringList arguments;
+        PlayerSettings settings{.kind = PlayerKind::Bundled,
+                                .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                .configDirectory = config,
+                                .profileDirectory = profile,
+                                .episodeLabel = spanishEpisode,
+                                .startMpv = launcher(server, arguments)};
+        Player player(*library_, [&] { return settings; }, {});
+        QVERIFY(player.play(request));
+        QVERIFY(arguments.contains(paths.first()));
+        QVERIFY(!arguments.contains(paths.last()));
+        QVERIFY(arguments.join(QStringLiteral("\" \"")).size() < 32'000);
+        QCOMPARE(arguments.filter(QStringLiteral("--start=")).size(), 1);
+
+        MpvClient client;
+        int count = 0;
+        QString title;
+        QStringList notices;
+        QString path;
+        double position = -1;
+        QStringList playlist;
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (name == u"playlist-count") {
+                count = value.toInt();
+            } else if (name == u"path" && value.isString()) {
+                path = value.toString();
+                position = -1;
+            } else if (name == u"time-pos" && value.isDouble() && position < 0) {
+                position = value.toDouble();
+            } else if (name == u"media-title" && !value.toString().isEmpty()) {
+                title = value.toString();
+            } else if (name == u"user-data/animehub/next-notice" && !value.toString().isEmpty()) {
+                notices.append(value.toString());
+            } else if (name == u"playlist") {
+                playlist.clear();
+                for (const auto& entry : value.toArray()) {
+                    playlist.append(entry.toObject().value(u"filename").toString());
+                }
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        // It repeats: a check that fails must not leave it running.
+        const auto quit = qScopeGuard([&client] { client.send({QStringLiteral("quit")}); });
+        client.observe(1, QStringLiteral("playlist-count"));
+        client.observe(2, QStringLiteral("path"));
+        client.observe(3, QStringLiteral("time-pos"));
+        client.observe(4, QStringLiteral("media-title"));
+        client.observe(5, QStringLiteral("user-data/animehub/next-notice"));
+        QTRY_COMPARE_WITH_TIMEOUT(count, 500, 20'000);
+        client.observe(6, QStringLiteral("playlist"));
+        QTRY_COMPARE_WITH_TIMEOUT(playlist, paths, 10'000);
+        QCOMPARE(path, paths.first());
+        QCOMPARE(title, QStringLiteral("Clip · Episodio 1"));
+
+        // One that came by IPC, from its start and followed.
+        client.send({QStringLiteral("playlist-play-index"), 399});
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(400), library::WatchState::Watching, 10'000);
+        QTRY_COMPARE(path, paths.at(399));
+        QTRY_VERIFY(position >= 0);
+        QVERIFY2(position < 0.5, qPrintable(QString::number(position)));
+        QTRY_COMPARE(title, QStringLiteral("Clip · Episodio 400"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            notices.contains(QStringLiteral("Siguiente: Episodio 401 · Av Pág")), 10'000);
+        notices.clear();
+
+        // The last one, to its end: nothing comes next.
+        client.send({QStringLiteral("set_property"), QStringLiteral("loop-file"), false});
+        client.send({QStringLiteral("playlist-play-index"), 499});
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(500), library::WatchState::Watched, 20'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000);
+        QCOMPARE(title, QStringLiteral("Clip · Episodio 500"));
+        QCOMPARE(notices, QStringList());
+
+        // An mpv that never answers still got the episode asked for, at its minute.
+        settings.startMpv = [&](const QString&, const QStringList& given) {
+            arguments = given;
+            return true;
+        };
+        QVERIFY(player.play(request));
+        QVERIFY(player.isTracking());
+        const auto at = arguments.indexOf(paths.first());
+        QCOMPARE(arguments.mid(at - 4, 2),
+                 (QStringList{QStringLiteral("--{"), QStringLiteral("--start=1.0")}));
     }
 };
 

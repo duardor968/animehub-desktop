@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 
 namespace animehub::playback {
 namespace {
@@ -41,10 +42,19 @@ constexpr std::array kProfileFiles{
     QLatin1StringView("scripts/animehub/modernz/modernz-locale.json"),
     QLatin1StringView("fonts/modernz-icons.ttf")};
 
+// What mpv's command line may take. Windows allows 32,767 characters in all.
+constexpr qsizetype kCommandLineBudget = 30'000;
+
 // "Show · Episodio 3 · 12 min 34 s (1).jpg": the title AnimeHub gives the file, the minute, and a
 // number that tells apart the ones of the same second.
 QString screenshotName() {
     return QStringLiteral("%{media-title} · %wm min %wS s (%#01n)");
+}
+
+// The most a command line grows by with `argument`: a space, quotes, and an escape for each quote
+// and backslash in it.
+qsizetype commandLineCost(const QString& argument) {
+    return argument.size() + 3 + argument.count(u'"') + argument.count(u'\\');
 }
 
 // "/seek=hh:mm:ss", as PotPlayer takes a start position.
@@ -56,10 +66,15 @@ QString seekOption(qint64 ms) {
         .arg(total % 60, 2, 10, QLatin1Char('0'));
 }
 
-QByteArray command(const QJsonArray& arguments) {
-    return QJsonDocument(QJsonObject{{QStringLiteral("command"), arguments}})
+// A line for mpv's IPC server: `command`, a list or an object with its arguments by name.
+QByteArray ipcLine(const QJsonValue& command) {
+    return QJsonDocument(QJsonObject{{QStringLiteral("command"), command}})
                .toJson(QJsonDocument::Compact) +
            '\n';
+}
+
+QByteArray command(const QJsonArray& arguments) {
+    return ipcLine(arguments);
 }
 
 // Where mpv starts: an update replaces the folder of its executable, and a Linux user's own setup
@@ -88,6 +103,7 @@ bool countsAsWatched(qint64 position_ms, qint64 duration_ms) {
 struct Player::Session {
     PlayRequest request;
     QList<PlaylistItem> items;
+    QList<QJsonObject> appends; // for mpv's playlist once it answers
     // The item mpv plays, or -1 while it plays a file AnimeHub did not give it.
     qsizetype current = 0;
     QSet<qsizetype> watched; // items marked watched in this session
@@ -223,6 +239,7 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
 #endif
     auto launch = mpvLaunch(library_, request, settings, server);
     session->items = std::move(launch.items);
+    session->appends = std::move(launch.appends);
     const auto& arguments = launch.arguments;
     bool started = false;
     if (settings.startMpv) {
@@ -273,6 +290,9 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
         socket->write(command({QStringLiteral("observe_property"), 3, QStringLiteral("path")}));
         socket->write(command({QStringLiteral("observe_property"), 1, QStringLiteral("time-pos")}));
         socket->write(command({QStringLiteral("observe_property"), 2, QStringLiteral("duration")}));
+        for (const auto& append : std::exchange(session_->appends, {})) {
+            socket->write(ipcLine(append));
+        }
     });
     connect(socket, &QLocalSocket::disconnected, this, [this, socket, drain] {
         drain();
@@ -407,25 +427,52 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
         series.chop(suffix.size());
     }
     launch.items = playlistFor(library, request);
+    qsizetype length = commandLineCost(settings.mpvExecutable);
+    for (const auto& argument : std::as_const(launch.arguments)) {
+        length += commandLineCost(argument);
+    }
     for (qsizetype i = 0; i < launch.items.size(); ++i) {
         auto& item = launch.items[i];
         // Absolute, so no file name can be read as an option ("--" cannot end the options
         // here: each file carries its own between "--{" and "--}").
         item.filePath = QDir::toNativeSeparators(QFileInfo(item.filePath).absoluteFilePath());
-        launch.arguments << QStringLiteral("--{");
+        QList<std::pair<QString, QString>> options;
         if (i == 0 && request.startMs > 0) {
-            launch.arguments << QStringLiteral("--start=") +
-                                    QString::number(static_cast<double>(request.startMs) / 1000.0,
-                                                    'f', 1);
+            options.emplace_back(
+                QStringLiteral("start"),
+                QString::number(static_cast<double>(request.startMs) / 1000.0, 'f', 1));
         }
-        launch.arguments << QStringLiteral("--force-media-title=") +
-                                (i == 0 ? request.title
-                                        : series + QStringLiteral(" · ") + label(item.number));
+        options.emplace_back(QStringLiteral("force-media-title"),
+                             i == 0 ? request.title
+                                    : series + QStringLiteral(" · ") + label(item.number));
         if (with_profile && i + 1 < launch.items.size()) {
-            launch.arguments << QStringLiteral("--script-opts-append=animehub-next=") +
-                                    label(launch.items.at(i + 1).number);
+            options.emplace_back(QStringLiteral("script-opts-append"),
+                                 QStringLiteral("animehub-next=") +
+                                     label(launch.items.at(i + 1).number));
         }
-        launch.arguments << item.filePath << QStringLiteral("--}");
+
+        if (launch.appends.isEmpty()) {
+            QStringList file{QStringLiteral("--{")};
+            for (const auto& [name, value] : std::as_const(options)) {
+                file << QStringLiteral("--") + name + u'=' + value;
+            }
+            file << item.filePath << QStringLiteral("--}");
+            for (const auto& argument : std::as_const(file)) {
+                length += commandLineCost(argument);
+            }
+            if (i == 0 || length <= kCommandLineBudget) {
+                launch.arguments << file;
+                continue;
+            }
+        }
+        QJsonObject values;
+        for (const auto& [name, value] : std::as_const(options)) {
+            values.insert(name, value);
+        }
+        launch.appends.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("loadfile")},
+                                          {QStringLiteral("url"), item.filePath},
+                                          {QStringLiteral("flags"), QStringLiteral("append")},
+                                          {QStringLiteral("options"), values}});
     }
     return launch;
 }
@@ -499,6 +546,9 @@ void Player::handleMessage(const QByteArray& line) {
     } else if (event == u"end-file" && message.value(u"reason").toString() == u"eof") {
         session_->reachedEnd = true;
         save(true);
+    } else if (const auto error = message.value(u"error").toString();
+               !error.isEmpty() && error != u"success") {
+        qWarning("playback: mpv refused a command: %s", qUtf8Printable(error));
     }
 }
 
