@@ -30,12 +30,16 @@ constexpr auto kPotPlayerSampleInterval = std::chrono::seconds(1);
 constexpr QLatin1StringView kProfileConfig("mpv.conf");
 constexpr QLatin1StringView kProfileInput("input.conf");
 constexpr QLatin1StringView kProfileFonts("fonts");
-constexpr std::array kProfileScripts{QLatin1StringView("scripts/modernz.lua"),
-                                     QLatin1StringView("scripts/thumbfast.lua"),
-                                     QLatin1StringView("scripts/animehub.lua")};
+constexpr QLatin1StringView kProfileScript("scripts/animehub");
 constexpr std::array kProfileFiles{
-    kProfileConfig,     kProfileInput,      kProfileScripts[0],
-    kProfileScripts[1], kProfileScripts[2], QLatin1StringView("fonts/modernz-icons.ttf")};
+    kProfileConfig,
+    kProfileInput,
+    QLatin1StringView("scripts/animehub/main.lua"),
+    QLatin1StringView("scripts/animehub/thumbfast.lua"),
+    QLatin1StringView("scripts/animehub/modernz/main.lua"),
+    QLatin1StringView("scripts/animehub/modernz/modernz.lua"),
+    QLatin1StringView("scripts/animehub/modernz/modernz-locale.json"),
+    QLatin1StringView("fonts/modernz-icons.ttf")};
 
 // "/seek=hh:mm:ss", as PotPlayer takes a start position.
 QString seekOption(qint64 ms) {
@@ -358,11 +362,9 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
                 << QStringLiteral("--icc-cache-dir=") + writable(QStringLiteral("cache"));
         } else if (with_profile) {
             launch.arguments << QStringLiteral("--include=") + native(kProfileConfig)
-                             << QStringLiteral("--input-conf=") + native(kProfileInput);
-            for (const auto script : kProfileScripts) {
-                launch.arguments << QStringLiteral("--scripts-append=") + native(script);
-            }
-            launch.arguments << QStringLiteral("--osd-fonts-dir=") + native(kProfileFonts);
+                             << QStringLiteral("--input-conf=") + native(kProfileInput)
+                             << QStringLiteral("--scripts-append=") + native(kProfileScript)
+                             << QStringLiteral("--osd-fonts-dir=") + native(kProfileFonts);
         }
         // Seek-bar thumbnails from this same mpv, not whichever one is on PATH.
         if (with_profile && QFileInfo(settings.mpvExecutable).isAbsolute()) {

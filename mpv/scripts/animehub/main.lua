@@ -1,8 +1,21 @@
--- AnimeHub's next-episode notice. Near the end of an episode with another one after it in the
--- list AnimeHub gave mpv, says once which one comes next and the key that skips to it. AnimeHub
--- passes each file the label of the one after it ("animehub-next"); the last one gets none.
--- The text shown is also kept in the user-data/animehub/next-notice property.
+-- What AnimeHub adds to mpv: the on-screen controls this mpv can run and the
+-- next-episode notice.
 
+-- ModernZ and thumbfast need mpv 0.40; an older one (0.37 on Ubuntu 24.04), or one that does not
+-- say its version, keeps mpv's own controls.
+local directory = mp.get_script_directory()
+local major, minor = mp.get_property("mpv-version", ""):match("(%d+)%.(%d+)")
+if major and (tonumber(major) > 0 or tonumber(minor) >= 40) then
+    mp.commandv("load-script", directory .. "/modernz")
+    mp.commandv("load-script", directory .. "/thumbfast.lua")
+else
+    mp.set_property("osc", "yes")
+end
+
+-- Near the end of an episode with another one after it in the list AnimeHub gave mpv, says once
+-- which one comes next and the key that skips to it. AnimeHub passes each file the label of the
+-- one after it ("animehub-next"); the last one gets none. The text shown is also kept in the
+-- user-data/animehub/next-notice property.
 local lead_seconds = 75
 local shown = false
 

@@ -159,13 +159,10 @@ class PlayerTest final : public QObject {
     }
 
     // Each way the app points mpv at the profile: over the data folder (the bundled mpv, 0.42)
-    // and as mpv's own folder (Linux's system mpv, 0.37 on Ubuntu 24.04). The bundled mpv can
-    // take both; mpv before 0.38 lacks --osd-fonts-dir, so Linux runs only its own.
+    // and as mpv's own folder (Linux's system mpv, 0.37 on Ubuntu 24.04).
     static void profileModes() {
         QTest::addColumn<bool>("profileAsConfig");
-#ifdef Q_OS_WIN
         QTest::newRow("profile over the data folder") << false;
-#endif
         QTest::newRow("profile as mpv's folder") << true;
     }
 
@@ -173,8 +170,10 @@ class PlayerTest final : public QObject {
     QString fakeProfile() {
         const QDir profile(dir_->filePath(QStringLiteral("profile")));
         for (const auto* file :
-             {"mpv.conf", "input.conf", "scripts/modernz.lua", "scripts/thumbfast.lua",
-              "scripts/animehub.lua", "fonts/modernz-icons.ttf"}) {
+             {"mpv.conf", "input.conf", "scripts/animehub/main.lua",
+              "scripts/animehub/thumbfast.lua", "scripts/animehub/modernz/main.lua",
+              "scripts/animehub/modernz/modernz.lua",
+              "scripts/animehub/modernz/modernz-locale.json", "fonts/modernz-icons.ttf"}) {
             const auto path = profile.filePath(QString::fromLatin1(file));
             if (!QDir().mkpath(QFileInfo(path).absolutePath()) ||
                 !QFile(path).open(QIODevice::WriteOnly)) {
@@ -439,11 +438,7 @@ private slots:
             QStringLiteral("--include=") + native(profile + QStringLiteral("/mpv.conf")),
             QStringLiteral("--input-conf=") + native(profile + QStringLiteral("/input.conf")),
             QStringLiteral("--scripts-append=") +
-                native(profile + QStringLiteral("/scripts/modernz.lua")),
-            QStringLiteral("--scripts-append=") +
-                native(profile + QStringLiteral("/scripts/thumbfast.lua")),
-            QStringLiteral("--scripts-append=") +
-                native(profile + QStringLiteral("/scripts/animehub.lua")),
+                native(profile + QStringLiteral("/scripts/animehub")),
             QStringLiteral("--osd-fonts-dir=") + native(profile + QStringLiteral("/fonts")),
             QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
                 native(settings.mpvExecutable),
@@ -461,8 +456,8 @@ private slots:
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         QCOMPARE(launch.arguments, base + withProfile + list);
 
-        // Linux's system mpv, maybe 0.37: the profile is mpv's own folder, so its fonts load
-        // without --osd-fonts-dir (mpv 0.38); what mpv writes goes to the data folder.
+        // Linux's system mpv: the profile is mpv's own folder, fonts and scripts included; what
+        // mpv writes goes to the data folder.
         settings.profileAsConfigDirectory = true;
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         const QStringList asConfig = QStringList{
@@ -492,14 +487,14 @@ private slots:
 
         // A profile missing a file is left out whole: mpv still plays and is followed.
         settings.userMpvConfig = false;
-        QVERIFY(QFile::remove(profile + QStringLiteral("/scripts/thumbfast.lua")));
-        QTest::ignoreMessage(QtWarningMsg,
-                             QRegularExpression(QStringLiteral("lacks scripts/thumbfast\\.lua")));
+        QVERIFY(QFile::remove(profile + QStringLiteral("/scripts/animehub/thumbfast.lua")));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral(
+                                               "lacks scripts/animehub/thumbfast\\.lua")));
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         QCOMPARE(launch.arguments, base + expected.mid(1));
         settings.profileAsConfigDirectory = true;
-        QTest::ignoreMessage(QtWarningMsg,
-                             QRegularExpression(QStringLiteral("lacks scripts/thumbfast\\.lua")));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral(
+                                               "lacks scripts/animehub/thumbfast\\.lua")));
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         QCOMPARE(launch.arguments, base + expected.mid(1));
     }
@@ -552,6 +547,7 @@ private slots:
         QStringList notices;
         QJsonObject scriptOptions;
         QJsonArray bindings;
+        QString mpvVersion;
         client.onChange = [&](const QString& name, const QJsonValue& value) {
             if (name == u"path" && value.isString()) {
                 path = value.toString();
@@ -559,6 +555,8 @@ private slots:
                 scriptOptions = value.toObject();
             } else if (name == u"input-bindings" && value.isArray()) {
                 bindings = value.toArray();
+            } else if (name == u"mpv-version" && value.isString()) {
+                mpvVersion = value.toString();
             } else if (name == u"time-pos" && value.isDouble() && !path.isEmpty() &&
                        !firstPosition.contains(path)) {
                 firstPosition.insert(path, value.toDouble());
@@ -573,6 +571,7 @@ private slots:
         client.observe(3, QStringLiteral("user-data/animehub/next-notice"));
         client.observe(4, QStringLiteral("script-opts"));
         client.observe(5, QStringLiteral("input-bindings"));
+        client.observe(6, QStringLiteral("mpv-version"));
 
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(4), library::WatchState::Watched, 40'000);
         QCOMPARE(stateOf(1), library::WatchState::Watched);
@@ -620,19 +619,29 @@ private slots:
             {QStringLiteral("PGUP"), QStringLiteral("playlist-prev")},
             {QStringLiteral("PGDWN"), QStringLiteral("playlist-next")},
             {QStringLiteral("m"), QStringLiteral("cycle mute")},
+            {QStringLiteral("M"), QStringLiteral("cycle mute")},
         };
         for (const auto& [key, command] : keys) {
             QCOMPARE(boundTo(key), command);
         }
 
-        // ModernZ and thumbfast load from the profile without an error.
+        // The controls this mpv can run, without an error: ModernZ, in Spanish, and thumbfast from
+        // 0.40 on; before, mpv's own.
+        static const QRegularExpression kVersion(QStringLiteral(R"((\d+)\.(\d+))"));
+        const auto version = kVersion.match(mpvVersion);
+        QVERIFY2(version.hasMatch(), qPrintable(mpvVersion));
+        const bool modern = version.captured(1).toInt() > 0 || version.captured(2).toInt() >= 40;
         QFile file(log);
         QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
         const auto text = QString::fromUtf8(file.readAll());
-        QVERIFY(text.contains(QStringLiteral("modernz.lua")));
-        QVERIFY(text.contains(QStringLiteral("thumbfast.lua")));
+        QCOMPARE(text.contains(QStringLiteral("modernz.lua")) ||
+                     text.contains(QStringLiteral("modernz/main.lua")),
+                 modern);
+        QCOMPARE(text.contains(QStringLiteral("thumbfast.lua")), modern);
+        QCOMPARE(text.contains(QStringLiteral("@osc.lua")), !modern);
         static const QRegularExpression kError(
-            QStringLiteral(R"(\]\[[ef]\]\[(modernz|thumbfast|animehub|cplayer|input)\][^\n]*)"));
+            QStringLiteral(R"(\]\[([ef]\]\[(modernz|thumbfast|animehub|osc|cplayer|input)|)"
+                           R"(w\]\[modernz)\][^\n]*)"));
         const auto error = kError.match(text);
         QVERIFY2(!error.hasMatch(), qPrintable(error.captured()));
         // mpv wrote nothing in the profile, even when it is its settings folder.
