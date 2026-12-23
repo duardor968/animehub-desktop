@@ -596,6 +596,9 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     connect(&manager_, &downloads::DownloadManager::taskChanged, this, &DownloadsView::taskChanged);
     connect(&manager_, &downloads::DownloadManager::taskCompleted, this, full_later);
     connect(&manager_, &downloads::DownloadManager::megaQuotaChanged, this, full_later);
+    connect(&manager_, &downloads::DownloadManager::actionNotSaved, this, [this] {
+        emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
+    });
     connect(&manager_, &downloads::DownloadManager::queueStateChanged, this,
             &DownloadsView::reorderNow);
     connect(&manager_, &downloads::DownloadManager::scheduleStateChanged, this,
@@ -804,6 +807,7 @@ void DownloadsView::rebuild() {
         double fraction = 0;
         QDateTime retry_at;
         int files = 0;
+        int gone = 0;
         qint64 file_bytes = 0;
         QDateTime finished_at; // the last episode that finished
         DownloadSeriesRow row{.slug = group.slug,
@@ -815,6 +819,8 @@ void DownloadsView::rebuild() {
             const auto episode = series.episodes.constFind(task.number);
             const bool on_disk = task.state == TaskState::Completed &&
                                  episode != series.episodes.cend() && fileExists(episode->filePath);
+            const bool file_gone =
+                task.state == TaskState::Completed && !on_disk && !manager_.recordPending(task.id);
             if (!native(task) && task.issue == downloads::TaskIssue::Engine &&
                 (task.state == TaskState::Waiting || task.state == TaskState::Failed))
                 ++disconnected;
@@ -865,6 +871,7 @@ void DownloadsView::rebuild() {
                 partial += bytesOf(task);
                 partial_numbers.append(task.number);
             }
+            gone += file_gone ? 1 : 0;
             if (on_disk) {
                 ++files;
                 file_bytes += episode->fileSize;
@@ -888,21 +895,19 @@ void DownloadsView::rebuild() {
                  .image = episode != series.episodes.cend() ? episode->imageUrl : QUrl(),
                  .state = downloads::stateKey(task.state),
                  .stateGroup = stateGroupOf(task.state),
-                 .stateText = stateTextOf(task, on_disk, queue_running, schedule_blocked,
+                 .stateText = stateTextOf(task, !file_gone, queue_running, schedule_blocked,
                                           next_schedule_start),
                  .progress = fractionOf(task),
                  .percentText = percentTextOf(task, queue_running, schedule_blocked),
                  .speedText = task.state == TaskState::Downloading && task.bytesPerSecond > 0
                                   ? display::speed(task.bytesPerSecond)
                                   : QStringLiteral("—"),
-                 .sizeText = sizeTextOf(task, on_disk,
+                 .sizeText = sizeTextOf(task, !file_gone,
                                         episode != series.episodes.cend() ? episode->fileSize : 0),
                  .etaText = etaTextOf(task),
                  .provider = providerTextOf(task),
                  .filePath = on_disk ? episode->filePath : QString(),
-                 .detail = task.state == TaskState::Completed && !on_disk
-                               ? QStringLiteral("Archivo eliminado")
-                               : taskDetail(task),
+                 .detail = file_gone ? QStringLiteral("Archivo eliminado") : taskDetail(task),
                  .problem = task.state == TaskState::Failed,
                  .hasFile = on_disk,
                  .canPause = pausable(task, queue_running, schedule_blocked),
@@ -920,8 +925,8 @@ void DownloadsView::rebuild() {
         row.running = active > 0;
         row.activeCount = active;
         row.runningSpeedText = series_speed > 0 ? display::speed(series_speed) : QString();
-        row.goneCount = done - files;
-        row.filesGone = !group.inLine && done > 0 && files == 0;
+        row.goneCount = gone;
+        row.filesGone = !group.inLine && done > 0 && gone == done;
 
         const auto episodes = group.tasks.size();
         QStringList summary;
@@ -1576,26 +1581,28 @@ void DownloadsView::acceptOffer(bool never) {
     for (const auto server : match.servers) {
         settings_.setProviderEnabled(api::providerKey(server), true);
     }
+    QList<qint64> ids;
     for (const auto& task : match.tasks) {
-        manager_.retry(task.id);
+        ids.append(task.id);
     }
+    manager_.retryAll(ids);
 }
 
 void DownloadsView::retryWithJdownloader() {
-    int retried = 0;
+    QList<qint64> retried;
     for (const auto& task : manager_.tasks()) {
         if (task.state == TaskState::Failed && task.issue == downloads::TaskIssue::NoSource &&
             std::ranges::any_of(task.excludedServers, [](api::Provider server) {
                 return !downloads::DownloadManager::isNative(server);
             })) {
-            manager_.retry(task.id);
-            ++retried;
+            retried.append(task.id);
         }
     }
-    emit message(retried == 0 ? QStringLiteral("JDownloader conectado")
-                              : QStringLiteral("JDownloader conectado · ") +
-                                    count(retried, QStringLiteral("1 episodio en cola"),
-                                          QStringLiteral("%1 episodios en cola")),
+    manager_.retryAll(retried);
+    emit message(retried.isEmpty() ? QStringLiteral("JDownloader conectado")
+                                   : QStringLiteral("JDownloader conectado · ") +
+                                         count(retried.size(), QStringLiteral("1 episodio en cola"),
+                                               QStringLiteral("%1 episodios en cola")),
                  false);
 }
 
@@ -1632,9 +1639,13 @@ void DownloadsView::retryAllFailed() {
             slugs.append(task.slug);
         }
     }
-    for (const auto& slug : slugs) {
-        manager_.retryFailed(slug);
+    QList<qint64> ids;
+    for (const auto& task : manager_.tasks()) {
+        if (slugs.contains(task.slug)) {
+            ids.append(task.id);
+        }
     }
+    manager_.retryAll(ids);
 }
 
 void DownloadsView::toggleQueueRunning() {
@@ -1722,17 +1733,8 @@ void DownloadsView::moveSeries(int from, int to) {
 }
 
 // Cancelled episodes are not history worth keeping: they leave the list at once.
-void DownloadsView::forgetCancelled(const QString& slug) {
-    for (const auto& task : tasksOf(slug)) {
-        if (task.state == TaskState::Cancelled) {
-            manager_.forget(task.id);
-        }
-    }
-}
-
 void DownloadsView::cancelSeries(const QString& slug) {
-    manager_.cancelSeries(slug);
-    forgetCancelled(slug);
+    manager_.cancelSeries(slug, true);
 }
 
 void DownloadsView::forgetSeries(const QString& slug) {
@@ -1805,10 +1807,9 @@ void DownloadsView::downloadAgain(const QString& slug) {
         const auto episode = series.episodes.constFind(task.number);
         const bool on_disk = episode != series.episodes.cend() && !episode->filePath.isEmpty() &&
                              QFileInfo(episode->filePath).isFile();
-        if (task.state == TaskState::Completed && !on_disk) {
+        if (task.state == TaskState::Completed && !on_disk && !manager_.recordPending(task.id)) {
             numbers.append(task.number);
-            title = task.animeTitle;
-            manager_.forget(task.id); // its new download takes the row
+            title = task.animeTitle; // its new download takes the row
         }
     }
     if (numbers.isEmpty()) {
@@ -1829,14 +1830,13 @@ void DownloadsView::clearCompleted() {
     for (const auto& row : completed_.rows()) {
         slugs.append(row.slug);
     }
-    for (const auto& slug : slugs) {
-        manager_.forgetSeries(slug);
-    }
+    QList<qint64> ids;
     for (const auto& task : manager_.tasks()) {
-        if (task.state == TaskState::Cancelled) {
-            manager_.forget(task.id);
+        if (slugs.contains(task.slug) || task.state == TaskState::Cancelled) {
+            ids.append(task.id);
         }
     }
+    manager_.forgetAll(ids);
 }
 
 void DownloadsView::openSeriesFolder(const QString& slug) {
@@ -1876,10 +1876,7 @@ void DownloadsView::retry(qint64 id) {
 }
 
 void DownloadsView::cancel(qint64 id) {
-    manager_.cancel(id);
-    if (const auto task = manager_.task(id); task && task->state == TaskState::Cancelled) {
-        manager_.forget(id);
-    }
+    manager_.cancel(id, true);
 }
 
 void DownloadsView::forget(qint64 id) {

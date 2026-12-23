@@ -1,5 +1,6 @@
 #include "app/display.h"
 #include "app/downloads_view.h"
+#include "download_test_support.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 
@@ -502,6 +503,86 @@ private slots:
         QCOMPARE(f.manager->task(queued->id)->state, downloads::TaskState::Cancelled);
         view.resumeAll();
         QCOMPARE(f.manager->task(paused->id)->state, downloads::TaskState::Queued);
+    }
+
+    // Cancelling a series from the page: one transaction and one signal per episode.
+    void cancellingAHundredEpisodesIsOneTransaction() {
+        Fixture f;
+        QVERIFY(f.open());
+        for (int i = 1; i <= 100; ++i) {
+            QVERIFY(f.add(i, downloads::TaskState::Paused));
+        }
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QSignalSpy changed(f.manager.get(), &downloads::DownloadManager::taskChanged);
+        QSignalSpy removed(f.manager.get(), &downloads::DownloadManager::taskRemoved);
+        const auto db = f.root.filePath(QStringLiteral("library.sqlite3"));
+        const int before = animehub::testing::walCommitCount(db);
+        view.cancelSeries(f.anime.slug);
+        QCOMPARE(animehub::testing::walCommitCount(db) - before, 1);
+        QCOMPARE(changed.size() + removed.size(), 100);
+        QVERIFY(f.manager->tasks().isEmpty());
+        QVERIFY(f.queue->all()->isEmpty());
+    }
+
+    // What the person asks for and is not done is said every time, also after the first notice.
+    void anActionThatCannotBeSavedIsSaidEveryTime() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto paused = f.add(1, downloads::TaskState::Paused);
+        const auto queued = f.add(2, downloads::TaskState::Queued);
+        QVERIFY(paused && queued);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QSignalSpy message(&view, &app::DownloadsView::message);
+        QSignalSpy save_failed(f.manager.get(), &downloads::DownloadManager::saveFailed);
+        QVERIFY(f.db->run(
+            QStringLiteral("CREATE TEMP TRIGGER no_update BEFORE UPDATE ON download BEGIN SELECT "
+                           "RAISE(ABORT, 'disk full'); END")));
+        view.pause(queued->id); // applies; the window gives this first notice
+        QCOMPARE(save_failed.size(), 1);
+        QCOMPARE(message.size(), 0);
+        int said = 0;
+        for (const auto& action : std::initializer_list<std::function<void()>>{
+                 [&] { view.resume(paused->id); }, [&] { view.resume(paused->id); },
+                 [&] { view.resumeSeries(f.anime.slug); }, [&] { view.resumeAll(); },
+                 [&] { view.forceTask(paused->id); }, [&] { view.prioritize(f.anime.slug); }}) {
+            action();
+            QCOMPARE(message.size(), ++said);
+            QCOMPARE(message.last().first().toString(),
+                     QStringLiteral("No se pudo guardar la cola de descargas."));
+            QVERIFY(message.last().at(1).toBool());
+        }
+        QCOMPARE(f.manager->task(paused->id)->state, downloads::TaskState::Paused);
+        QCOMPARE(save_failed.size(), 1);
+    }
+
+    // Finished while the library cannot be written: its file is there, not "eliminado".
+    void anEpisodeTheLibraryCouldNotRecordYetIsNotSaidGone() {
+        Fixture f;
+        QVERIFY(f.open());
+        auto task = f.add(1, downloads::TaskState::Queued);
+        QVERIFY(task);
+        QVERIFY(QDir().mkpath(QFileInfo(task->targetPath).absolutePath()));
+        task->targetPath += QStringLiteral(".mp4");
+        task->bytesTotal = 5;
+        QFile file(task->targetPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("video"), 5);
+        file.close();
+        QVERIFY(f.queue->save(*task));
+        QVERIFY(f.db->run(QStringLiteral("PRAGMA busy_timeout = 60")));
+        auto other = storage::Database::open(f.root.filePath(QStringLiteral("library.sqlite3")));
+        QVERIFY(other);
+        QVERIFY((*other)->run(QStringLiteral("BEGIN IMMEDIATE")));
+        f.manager->start(true); // recognised as finished, and not recorded
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(f.manager->task(task->id)->state, downloads::TaskState::Completed);
+        const auto rows = view.completed();
+        using Role = app::DownloadSeriesModel::Role;
+        QCOMPARE(rows->rowCount(), 1);
+        QVERIFY(!rows->data(rows->index(0), Role::FilesGoneRole).toBool());
+        QVERIFY((*other)->run(QStringLiteral("ROLLBACK")));
     }
 
     // An episode only on servers JDownloader downloads, while it is not used, offers it: only
