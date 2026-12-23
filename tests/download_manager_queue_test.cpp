@@ -1255,6 +1255,57 @@ private slots:
         QCOMPARE(f_.taskOf(ep1)->state, TaskState::Queued);
     }
 
+    // Quitting AnimeHub asks the engine to save its session only while a native transfer has
+    // bytes in it (production passes save_session = true; tests elsewhere skip the wait).
+    void quittingSavesTheEngineSessionOnlyWithANativeTransfer() {
+        // Nothing transferring (only a finished episode): the engine stops at once.
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        const auto done = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(done);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*done)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        bool stopped = false;
+        f_.manager->shutdown([&] { stopped = true; });
+        QVERIFY(stopped);
+        QCOMPARE(f_.engine->shutdownCount(), 1);
+        QVERIFY(!f_.engine->lastSaveSession());
+
+        // A transfer in progress: the session is saved and the task goes back in line.
+        f_.restart();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        const auto running =
+            f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(running);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(*running)->state == TaskState::Downloading &&
+                                     f_.taskOf(*running)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        stopped = false;
+        f_.manager->shutdown([&] { stopped = true; });
+        QVERIFY(stopped);
+        QCOMPARE(f_.engine->shutdownCount(), 1);
+        QVERIFY(f_.engine->lastSaveSession());
+        QCOMPARE((**f_.repository->task(*running)).state, TaskState::Queued);
+
+        // A paused transfer still has bytes in the engine: its session is saved too.
+        f_.restart();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*running)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        const auto paused = f_.manager->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(paused);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(*paused)->state == TaskState::Downloading &&
+                                     f_.taskOf(*paused)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        f_.manager->pause(*paused);
+        QCOMPARE(f_.taskOf(*paused)->state, TaskState::Paused);
+        stopped = false;
+        f_.manager->shutdown([&] { stopped = true; });
+        QVERIFY(stopped);
+        QVERIFY(f_.engine->lastSaveSession());
+        QCOMPARE((**f_.repository->task(*paused)).state, TaskState::Paused);
+    }
+
 private:
     // Two MEGA episodes of Frieren transferring, with bytes on disk and the engine holding them.
     std::pair<qint64, qint64> startTwoMegaDownloads() {

@@ -78,16 +78,21 @@ public:
         inner_.status(gids, context, std::move(done));
     }
     void shutdown(std::function<void()> done, bool save_session = true) override {
+        last_save_session_ = save_session;
         inner_.shutdown(std::move(done), save_session);
     }
 
     [[nodiscard]] QString lastGid() const {
         return last_gid_;
     }
+    [[nodiscard]] bool lastSaveSession() const {
+        return last_save_session_;
+    }
 
 private:
     Aria2& inner_;
     QString last_gid_;
+    bool last_save_session_ = false;
 };
 
 } // namespace
@@ -391,9 +396,11 @@ private slots:
         const auto control = taskOf(id)->targetPath + QStringLiteral(".mega.aria2");
         QTRY_VERIFY_WITH_TIMEOUT(aria2ControlHasCompletedPiece(control), kAria2Timeout);
         const auto resumed_from = taskOf(id)->bytesDone;
+        // Quit as AnimeHub does: aria2 is asked to save its session before it exits.
         bool stopped = false;
-        manager_->shutdown([&] { stopped = true; }, false);
-        QTRY_VERIFY_WITH_TIMEOUT(stopped, 5000);
+        manager_->shutdown([&] { stopped = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(stopped, 10'000);
+        QVERIFY(spy_->lastSaveSession());
         manager_.reset();
         spy_.reset();
         aria2_.reset();
