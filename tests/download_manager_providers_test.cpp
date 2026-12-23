@@ -291,6 +291,65 @@ private slots:
         QCOMPARE(f_.transferCalls, calls);
     }
 
+    // transfer.it says when it frees after its episodes already wait: they take its time, in one
+    // transaction, and MEGA's waits keep theirs.
+    void transferItWaitsTakeTheTimeItStatesLater_data() {
+        QTest::addColumn<int>("left");
+        QTest::newRow("2 min") << 120;
+        QTest::newRow("3 h") << 10'800;
+    }
+    void transferItWaitsTakeTheTimeItStatesLater() {
+        QFETCH(const int, left);
+        auto mock_utc =
+            std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(12, 0, 0), QTimeZone::UTC);
+        f_.nowUtc = [mock_utc] { return *mock_utc; };
+        f_.maxConcurrent = 1;
+        f_.restart();
+        f_.providers = {api::Provider::Mega, api::Provider::Pixeldrain, api::Provider::TransferIt};
+        // An episode already waiting for MEGA.
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.server->route("POST", "/cs", [](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.body = "[{\"e\":-17,\"tl\":900}]"};
+        });
+        const auto mega = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
+        QVERIFY(mega);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*mega)->state, TaskState::Waiting,
+                                  kDownloadTestTimeout);
+
+        f_.resolveTo(resolution({{"TRANSFERIT", transferUrl()}}));
+        f_.serveTransferApi();
+        f_.server->route("GET", "/files/episode", [left](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{
+                .status = 509,
+                .headers = {{"X-MEGA-Time-Left", QByteArray::number(left)}},
+                .delayMs = 700};
+        });
+        f_.engine->setAutoFail(22, QStringLiteral("HTTP status 509"));
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2, 3}));
+        const auto waits = [&](double number) {
+            const auto task = f_.taskFor(kFrieren, number);
+            return task->state == TaskState::Waiting ? mock_utc->secsTo(task->retryAt) : -1;
+        };
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QTRY_COMPARE_WITH_TIMEOUT(waits(number), 1800, kDownloadTestTimeout);
+        }
+        const int before = walCommitCount(f_.dbPath);
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QTRY_COMPARE_WITH_TIMEOUT(waits(number), left, kDownloadTestTimeout);
+            const auto row = **f_.repository->task(f_.taskFor(kFrieren, number)->id);
+            QCOMPARE(mock_utc->secsTo(row.retryAt), left);
+            QCOMPARE(row.issueDetail, kTransferItQuota);
+        }
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*mega)->retryAt), 900);
+
+        // Once that time passes they are asked for again.
+        *mock_utc = mock_utc->addSecs(left + 1);
+        const auto calls = f_.transferCalls;
+        f_.manager->reconcileConcurrency();
+        QTRY_VERIFY_WITH_TIMEOUT(f_.transferCalls > calls, kDownloadTestTimeout);
+    }
+
     void megaQuotaMovesTheEpisodeToTheNextServer() {
         auto mock_utc =
             std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(12, 0, 0), QTimeZone::UTC);

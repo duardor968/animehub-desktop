@@ -773,6 +773,16 @@ void DownloadManager::transferItOverQuota(std::optional<std::chrono::seconds> ti
     transfer_it_until_ = currentUtcTime().addSecs(
         time_left ? time_left->count()
                   : std::chrono::duration_cast<std::chrono::seconds>(kQuotaWait).count());
+    // What waits for transfer.it tries again when it frees; MEGA's waits keep their own time.
+    QList<Task> batch;
+    for (const auto& task : std::as_const(tasks_)) {
+        if (waitsForTransferIt(task)) {
+            batch.append(task);
+            batch.last().retryAt = transfer_it_until_;
+        }
+    }
+    storeAll(batch);
+    pump();
 }
 
 void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_left) {
