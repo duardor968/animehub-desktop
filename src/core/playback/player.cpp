@@ -41,6 +41,12 @@ constexpr std::array kProfileFiles{
     QLatin1StringView("scripts/animehub/modernz/modernz-locale.json"),
     QLatin1StringView("fonts/modernz-icons.ttf")};
 
+// "Show · Episodio 3 · 12 min 34 s (1).jpg": the title AnimeHub gives the file, the minute, and a
+// number that tells apart the ones of the same second.
+QString screenshotName() {
+    return QStringLiteral("%{media-title} · %wm min %wS s (%#01n)");
+}
+
 // "/seek=hh:mm:ss", as PotPlayer takes a start position.
 QString seekOption(qint64 ms) {
     const qint64 total = ms / 1000;
@@ -56,7 +62,19 @@ QByteArray command(const QJsonArray& arguments) {
            '\n';
 }
 
+// Where mpv starts: an update replaces the folder of its executable, and a Linux user's own setup
+// may save its screenshots here.
+QString mpvWorkingDirectory() {
+    const auto pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    return QFileInfo(pictures).isDir() ? pictures : QDir::homePath();
+}
+
 } // namespace
+
+QString screenshotFolder() {
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation))
+        .filePath(QStringLiteral("AnimeHub"));
+}
 
 bool countsAsWatched(qint64 position_ms, qint64 duration_ms) {
     if (duration_ms <= 0 || position_ms <= 0) {
@@ -215,7 +233,7 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
         QProcess mpv;
         mpv.setProgram(settings.mpvExecutable);
         mpv.setArguments(arguments);
-        mpv.setWorkingDirectory(QFileInfo(settings.mpvExecutable).absolutePath());
+        mpv.setWorkingDirectory(mpvWorkingDirectory());
         mpv.setStandardInputFile(QProcess::nullDevice());
         mpv.setStandardOutputFile(QProcess::nullDevice());
         mpv.setStandardErrorFile(QProcess::nullDevice());
@@ -353,7 +371,12 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
         // A window from the start, and mpv quits at the end, so the episode counts as watched;
         // over any profile, as following the playback depends on them.
         launch.arguments << QStringLiteral("--force-window=immediate")
-                         << QStringLiteral("--keep-open=no");
+                         << QStringLiteral("--keep-open=no")
+                         // With "/": on Windows mpv creates only the last of the missing folders
+                         // of a path with "\\".
+                         << QStringLiteral("--screenshot-dir=") +
+                                QDir::fromNativeSeparators(settings.screenshotDirectory)
+                         << QStringLiteral("--screenshot-template=") + screenshotName();
         if (profile_as_config) {
             // mpv loads the profile as its own settings; what it writes goes to the data folder.
             launch.arguments

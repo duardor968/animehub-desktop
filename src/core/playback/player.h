@@ -31,6 +31,9 @@ struct PotPlayerControl {
 };
 [[nodiscard]] PotPlayerControl platformPotPlayer();
 
+// Pictures/AnimeHub, the user's.
+[[nodiscard]] QString screenshotFolder();
+
 struct PlayerSettings {
     PlayerKind kind = PlayerKind::Bundled;
     QString mpvExecutable;   // the bundled mpv
@@ -45,6 +48,8 @@ struct PlayerSettings {
     bool userMpvConfig = false;
     // "Episodio 12,5" for an episode number, as the app shows it.
     std::function<QString(double number)> episodeLabel;
+    // Where mpv saves the screenshots, unless it keeps the user's own setup.
+    QString screenshotDirectory = screenshotFolder();
     // Optional launcher override for mpv (used in tests to inject a deterministic IPC peer);
     // unset, Player runs `mpvExecutable` detached via QProcess.
     std::function<bool(const QString& program, const QStringList& arguments)> startMpv;

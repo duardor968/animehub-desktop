@@ -405,7 +405,8 @@ private slots:
                                 .mpvExecutable = dir_->filePath(QStringLiteral("mpv.exe")),
                                 .configDirectory = user,
                                 .profileDirectory = profile,
-                                .episodeLabel = spanishEpisode};
+                                .episodeLabel = spanishEpisode,
+                                .screenshotDirectory = QStringLiteral("/shots")};
         const PlayRequest request{.slug = QStringLiteral("clip"),
                                   .number = 1,
                                   .filePath = first,
@@ -428,12 +429,18 @@ private slots:
             native(last),
             QStringLiteral("--}"),
         };
-        const QStringList base{
-            QStringLiteral("--input-ipc-server=pipe"),
-            QStringLiteral("--config-dir=") + native(user),
-            QStringLiteral("--force-window=immediate"),
-            QStringLiteral("--keep-open=no"),
+        const QStringList screenshots{
+            QStringLiteral("--screenshot-dir=/shots"),
+            QStringLiteral("--screenshot-template=%{media-title} · %wm min %wS s (%#01n)"),
         };
+        const QStringList base =
+            QStringList{
+                QStringLiteral("--input-ipc-server=pipe"),
+                QStringLiteral("--config-dir=") + native(user),
+                QStringLiteral("--force-window=immediate"),
+                QStringLiteral("--keep-open=no"),
+            } +
+            screenshots;
         const QStringList withProfile{
             QStringLiteral("--include=") + native(profile + QStringLiteral("/mpv.conf")),
             QStringLiteral("--input-conf=") + native(profile + QStringLiteral("/input.conf")),
@@ -465,6 +472,8 @@ private slots:
             QStringLiteral("--config-dir=") + native(profile),
             QStringLiteral("--force-window=immediate"),
             QStringLiteral("--keep-open=no"),
+            screenshots.at(0),
+            screenshots.at(1),
             QStringLiteral("--watch-later-dir=") + native(user + QStringLiteral("/watch_later")),
             QStringLiteral("--gpu-shader-cache-dir=") + native(user + QStringLiteral("/cache")),
             QStringLiteral("--icc-cache-dir=") + native(user + QStringLiteral("/cache")),
@@ -786,6 +795,50 @@ private slots:
                  qPrintable(QStringLiteral("%1 < %2").arg(opened.at(2).second).arg(left)));
         QVERIFY2(opened.at(4).second < 0.4, qPrintable(QString::number(opened.at(4).second)));
         QCOMPARE(stateOf(1), library::WatchState::Watched);
+    }
+
+    // The screenshot of the on-screen button and of mpv's keys: in the folder of the user's
+    // pictures, with the anime, the episode and the minute.
+    void savesScreenshotsWithTheEpisodeAndTheMinute() {
+        const auto first = addEpisode(3.5);
+        const auto shots = dir_->filePath(QStringLiteral("Imágenes de mí/AnimeHub"));
+        const auto config = headlessConfig();
+        const auto profile = headlessProfile();
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .profileDirectory = profile,
+                                                .episodeLabel = spanishEpisode,
+                                                .screenshotDirectory = shots,
+                                                .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 3.5,
+                             .filePath = first,
+                             .title = QStringLiteral("Clip/2 · Episodio 3,5")}));
+        MpvClient client;
+        bool taken = false;
+        client.onChange = [&](const QString&, const QJsonValue& value) {
+            if (!taken && value.toDouble() >= 1.1) {
+                taken = true;
+                client.send({QStringLiteral("set_property"), QStringLiteral("pause"), true});
+                client.send({QStringLiteral("screenshot"), QStringLiteral("video")});
+                client.send({QStringLiteral("screenshot"), QStringLiteral("video")});
+                client.send({QStringLiteral("quit")});
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        client.observe(1, QStringLiteral("time-pos"));
+        QTRY_VERIFY_WITH_TIMEOUT(taken && !player.isTracking(), 20'000);
+        QCOMPARE(QDir(shots).entryList(QDir::Files, QDir::Name),
+                 (QStringList{QStringLiteral("Clip_2 · Episodio 3,5 · 0 min 01 s (1).jpg"),
+                              QStringLiteral("Clip_2 · Episodio 3,5 · 0 min 01 s (2).jpg")}));
     }
 };
 
