@@ -263,8 +263,7 @@ private:
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
     void setState(qint64 id, TaskState state);
     void store(const Task& task, bool announce = true);
-    void storeOrBatch(const Task& task, QList<Task>* batch);
-    void storeBatch(const QList<Task>& batch, bool announce = true);
+    bool storeBatch(const QList<Task>& batch, bool announce = true);
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
@@ -277,12 +276,15 @@ private:
     [[nodiscard]] int normalRunning() const;
 
     // The single-task steps behind the public calls; the callers pump once at the end.
-    bool pauseTask(qint64 id, bool with_all = false, QList<Task>* batch = nullptr);
-    bool resumeTask(qint64 id, QList<Task>* batch = nullptr);
+    bool pauseTask(qint64 id, bool with_all = false);
+    bool pauseBatch(const QList<qint64>& ids, bool with_all);
+    bool resumeTask(qint64 id);
+    bool resumeBatch(const QList<qint64>& ids);
     bool retryTask(qint64 id);
     bool forceOneTask(qint64 id);
     void requeueRetry(Task& task);
-    void cancelTask(qint64 id, QList<Task>* batch = nullptr);
+    void cancelTask(qint64 id);
+    bool cancelBatch(const QList<qint64>& ids);
     void requeue(qint64 id);
     void forgetCompleted(const QString& slug, const QList<double>& numbers);
 

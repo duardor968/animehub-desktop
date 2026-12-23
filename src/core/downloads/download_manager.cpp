@@ -289,27 +289,49 @@ void DownloadManager::syncForcedActiveCount(bool announce) {
 }
 
 void DownloadManager::holdNormalTasksForSchedule() {
-    QList<Task> batch;
+    struct PlannedHold {
+        Task task;
+        bool wasDownloading = false;
+    };
+    QList<PlannedHold> planned;
+    QList<Task> to_save;
     for (const auto id : tasks_.keys()) {
-        const auto it = tasks_.find(id);
-        if (it == tasks_.end() || it->forced || it->handedOver()) {
+        const auto it = tasks_.constFind(id);
+        if (it == tasks_.cend() || it->forced || it->handedOver()) {
             continue;
         }
-        if (it->state == TaskState::Downloading) {
+        if (it->state != TaskState::Downloading && it->state != TaskState::Resolving) {
+            continue;
+        }
+        Task next = *it;
+        next.bytesPerSecond = 0;
+        next.state = TaskState::Queued;
+        planned.append({next, it->state == TaskState::Downloading});
+        to_save.append(next);
+    }
+    if (to_save.isEmpty()) {
+        return;
+    }
+    if (auto saved = services_.repository.save(to_save); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+        return;
+    }
+    for (const auto& item : planned) {
+        const auto id = item.task.id;
+        if (item.wasDownloading) {
             if (const auto live = live_.find(id); live != live_.end() && !live->gid.isEmpty()) {
                 services_.transfer.pause(live->gid);
             }
-            it->bytesPerSecond = 0;
-            it->state = TaskState::Queued;
-            storeOrBatch(*it, &batch);
-        } else if (it->state == TaskState::Resolving) {
+        } else {
             ++live_[id].generation;
-            it->bytesPerSecond = 0;
-            it->state = TaskState::Queued;
-            storeOrBatch(*it, &batch);
         }
+        tasks_[id] = item.task;
+        syncEpisodeIndex(tasks_[id]);
     }
-    storeBatch(batch);
+    for (const auto& item : planned) {
+        emit taskChanged(item.task.id);
+    }
+    syncForcedActiveCount();
 }
 
 void DownloadManager::evaluateScheduleInternal(const QDateTime& now_local) {
@@ -376,6 +398,32 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
     if (stopping_ || (started_ && !transfers_enabled_)) {
         return;
     }
+    if (started_ && transfers_enabled_) {
+        QList<qint64> ids;
+        if (!running) {
+            for (const auto id : tasks_.keys()) {
+                const auto it = tasks_.constFind(id);
+                if (it != tasks_.cend() && !it->forced &&
+                    (it->state == TaskState::Downloading || it->state == TaskState::Resolving)) {
+                    ids.append(id);
+                }
+            }
+            if (!pauseBatch(ids, true)) {
+                return;
+            }
+        } else {
+            for (const auto id : tasks_.keys()) {
+                const auto it = tasks_.constFind(id);
+                if (it != tasks_.cend() && it->state == TaskState::Paused && it->pausedWithAll) {
+                    ids.append(id);
+                }
+            }
+            if (!resumeBatch(ids)) {
+                return;
+            }
+        }
+    }
+
     const bool was_running = queueRunning();
     queue_running_ = running;
     const bool queue_changed = (was_running != queueRunning());
@@ -391,47 +439,22 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
             next_schedule_change_ = eval.nextChangeLocal;
             schedule_changed = true;
         }
-        if (started_ && transfers_enabled_) {
-            QList<Task> batch;
-            for (const auto id : tasks_.keys()) {
-                const auto it = tasks_.find(id);
-                if (it == tasks_.end() || it->forced) {
-                    continue;
-                }
-                if (it->state == TaskState::Downloading || it->state == TaskState::Resolving) {
-                    pauseTask(id, true, &batch);
-                }
+    } else if (override_schedule) {
+        const auto now_local = currentLocalTime();
+        const auto schedule = settings_().schedule;
+        last_schedule_ = schedule;
+        has_last_schedule_ = true;
+        const auto eval = evaluate(schedule, now_local);
+        if (!eval.allowed) {
+            if (!schedule_overridden_ || schedule_blocked_ ||
+                schedule_override_until_ != eval.nextAllowedLocal) {
+                schedule_overridden_ = true;
+                schedule_override_until_ = eval.nextAllowedLocal;
+                schedule_blocked_ = false;
+                next_schedule_start_ = eval.nextAllowedLocal;
+                next_schedule_change_ = eval.nextChangeLocal;
+                schedule_changed = true;
             }
-            storeBatch(batch);
-        }
-    } else {
-        if (override_schedule) {
-            const auto now_local = currentLocalTime();
-            const auto schedule = settings_().schedule;
-            last_schedule_ = schedule;
-            has_last_schedule_ = true;
-            const auto eval = evaluate(schedule, now_local);
-            if (!eval.allowed) {
-                if (!schedule_overridden_ || schedule_blocked_ ||
-                    schedule_override_until_ != eval.nextAllowedLocal) {
-                    schedule_overridden_ = true;
-                    schedule_override_until_ = eval.nextAllowedLocal;
-                    schedule_blocked_ = false;
-                    next_schedule_start_ = eval.nextAllowedLocal;
-                    next_schedule_change_ = eval.nextChangeLocal;
-                    schedule_changed = true;
-                }
-            }
-        }
-        if (started_ && transfers_enabled_) {
-            QList<Task> batch;
-            for (const auto id : tasks_.keys()) {
-                const auto it = tasks_.find(id);
-                if (it != tasks_.end() && it->state == TaskState::Paused && it->pausedWithAll) {
-                    resumeTask(id, &batch);
-                }
-            }
-            storeBatch(batch);
         }
     }
 
@@ -746,14 +769,20 @@ void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_lef
     mega_until_known_ = time_left.has_value();
     // What waits for MEGA tries again when it frees.
     QList<Task> batch;
-    for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
+    for (auto it = tasks_.constBegin(); it != tasks_.constEnd(); ++it) {
         if (it->state == TaskState::Waiting && it->issue == TaskIssue::Quota) {
-            it->retryAt = mega_until_;
-            it->issueDetail = mega_until_known_ ? kMegaStatedTime : QString();
-            storeOrBatch(*it, &batch);
+            Task next = *it;
+            next.retryAt = mega_until_;
+            next.issueDetail = mega_until_known_ ? kMegaStatedTime : QString();
+            batch.append(next);
         }
     }
-    storeBatch(batch);
+    if (storeBatch(batch)) {
+        for (const auto& next : batch) {
+            tasks_[next.id] = next;
+            syncEpisodeIndex(tasks_[next.id]);
+        }
+    }
     emit megaQuotaChanged();
     pump();
 }
@@ -1825,21 +1854,13 @@ void DownloadManager::store(const Task& task, bool announce) {
     syncForcedActiveCount(announce);
 }
 
-void DownloadManager::storeOrBatch(const Task& task, QList<Task>* batch) {
-    if (batch) {
-        syncEpisodeIndex(task);
-        batch->append(task);
-        return;
-    }
-    store(task);
-}
-
-void DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
+bool DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
     if (batch.isEmpty()) {
-        return;
+        return true;
     }
     if (auto saved = services_.repository.save(batch); !saved) {
         qWarning("download queue: %s", qPrintable(saved.error().message));
+        return false;
     }
     if (announce) {
         for (const auto& task : batch) {
@@ -1847,6 +1868,7 @@ void DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
         }
     }
     syncForcedActiveCount(announce);
+    return true;
 }
 
 void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
@@ -1892,39 +1914,76 @@ void DownloadManager::pause(qint64 id) {
     }
 }
 
-bool DownloadManager::pauseTask(qint64 id, bool with_all, QList<Task>* batch) {
-    if (!transfers_enabled_)
-        return false;
-    const auto it = tasks_.find(id);
-    if (it == tasks_.end()) {
+bool DownloadManager::pauseTask(qint64 id, bool with_all) {
+    if (!transfers_enabled_) {
         return false;
     }
-    if (it->handedOver()) {
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() || it->handedOver()) {
         return false;
     }
-    switch (it->state) {
-    case TaskState::Downloading:
-        if (!live_[id].gid.isEmpty()) {
-            services_.transfer.pause(live_[id].gid);
+    const auto prev = it->state;
+    if (prev != TaskState::Downloading && prev != TaskState::Resolving &&
+        prev != TaskState::Queued && prev != TaskState::Waiting) {
+        return false;
+    }
+    return pauseBatch({id}, with_all);
+}
+
+bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
+    if (!transfers_enabled_) {
+        return false;
+    }
+    struct PlannedPause {
+        Task task;
+        bool wasDownloading = false;
+    };
+    QList<PlannedPause> planned;
+    QList<Task> to_save;
+    for (const auto id : ids) {
+        const auto it = tasks_.constFind(id);
+        if (it == tasks_.cend() || it->handedOver()) {
+            continue;
         }
-        it->bytesPerSecond = 0;
-        it->pausedWithAll = with_all;
-        it->forced = false;
-        it->state = TaskState::Paused;
-        storeOrBatch(*it, batch);
+        if (it->state != TaskState::Downloading && it->state != TaskState::Resolving &&
+            it->state != TaskState::Queued && it->state != TaskState::Waiting) {
+            continue;
+        }
+        Task next = *it;
+        const bool downloading = (it->state == TaskState::Downloading);
+        if (downloading) {
+            next.bytesPerSecond = 0;
+        }
+        next.pausedWithAll = with_all;
+        next.forced = false;
+        next.state = TaskState::Paused;
+        planned.append({next, downloading});
+        to_save.append(next);
+    }
+    if (to_save.isEmpty()) {
         return true;
-    case TaskState::Resolving:
-    case TaskState::Queued:
-    case TaskState::Waiting:
-        ++live_[id].generation;
-        it->pausedWithAll = with_all;
-        it->forced = false;
-        it->state = TaskState::Paused;
-        storeOrBatch(*it, batch);
-        return true;
-    default:
+    }
+    if (auto saved = services_.repository.save(to_save); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
         return false;
     }
+    for (const auto& item : planned) {
+        const auto id = item.task.id;
+        if (item.wasDownloading) {
+            if (const auto live = live_.find(id); live != live_.end() && !live->gid.isEmpty()) {
+                services_.transfer.pause(live->gid);
+            }
+        } else {
+            ++live_[id].generation;
+        }
+        tasks_[id] = item.task;
+        syncEpisodeIndex(tasks_[id]);
+    }
+    for (const auto& item : planned) {
+        emit taskChanged(item.task.id);
+    }
+    syncForcedActiveCount();
+    return true;
 }
 
 void DownloadManager::resume(qint64 id) {
@@ -1933,70 +1992,151 @@ void DownloadManager::resume(qint64 id) {
     }
 }
 
-bool DownloadManager::resumeTask(qint64 id, QList<Task>* batch) {
-    if (!transfers_enabled_)
-        return false;
-    const auto it = tasks_.find(id);
-    if (it == tasks_.end() || it->state != TaskState::Paused) {
+bool DownloadManager::resumeTask(qint64 id) {
+    if (!transfers_enabled_) {
         return false;
     }
-    it->pausedWithAll = false;
-    auto& live = live_[id];
-    if (!services_.transfer.isReady()) {
-        live.gid.clear();
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() || it->state != TaskState::Paused) {
+        return false;
     }
-    // Always transition through Queued so pump() enforces maxConcurrent and queue order,
-    // unpausing an existing transfer gid without spawning a duplicate transfer.
-    it->state = TaskState::Queued;
-    storeOrBatch(*it, batch);
+    return resumeBatch({id});
+}
+
+bool DownloadManager::resumeBatch(const QList<qint64>& ids) {
+    if (!transfers_enabled_) {
+        return false;
+    }
+    QList<Task> to_save;
+    for (const auto id : ids) {
+        const auto it = tasks_.constFind(id);
+        if (it == tasks_.cend() || it->state != TaskState::Paused) {
+            continue;
+        }
+        Task next = *it;
+        next.pausedWithAll = false;
+        // Always transition through Queued so pump() enforces maxConcurrent and queue order,
+        // unpausing an existing transfer gid without spawning a duplicate transfer.
+        next.state = TaskState::Queued;
+        to_save.append(next);
+    }
+    if (to_save.isEmpty()) {
+        return true;
+    }
+    if (auto saved = services_.repository.save(to_save); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+        return false;
+    }
+    const bool engine_ready = services_.transfer.isReady();
+    for (const auto& next : to_save) {
+        if (!engine_ready) {
+            live_[next.id].gid.clear();
+        }
+        tasks_[next.id] = next;
+        syncEpisodeIndex(tasks_[next.id]);
+    }
+    for (const auto& next : to_save) {
+        emit taskChanged(next.id);
+    }
+    syncForcedActiveCount();
     return true;
 }
 
 void DownloadManager::cancel(qint64 id) {
-    const auto it = tasks_.find(id);
-    if (it == tasks_.end() || finished(it->state)) {
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() || finished(it->state)) {
         return;
     }
-    cancelTask(id);
-    pump();
+    if (cancelBatch({id})) {
+        pump();
+    }
 }
 
-void DownloadManager::cancelTask(qint64 id, QList<Task>* batch) {
-    if (!transfers_enabled_)
-        return;
-    auto& task = tasks_[id];
-    if (task.handedOver()) {
-        if (task.engineJobId <= 0 || live_[id].jdBusy) {
-            task.enginePhase = QStringLiteral("cancel_requested");
-            storeOrBatch(task, batch);
-            return;
-        }
-        task.enginePhase = QStringLiteral("cancelling");
-        storeOrBatch(task, batch);
-        live_[id].jdBusy = true;
-        jdRequest(id, QStringLiteral("/linkgrabberv2/abort"), {task.engineJobId},
-                  [this, id](const auto&) { cancelJd(id); });
-        return;
+void DownloadManager::cancelTask(qint64 id) {
+    (void)cancelBatch({id});
+}
+
+bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
+    if (!transfers_enabled_) {
+        return false;
     }
-    if (task.engine != DownloadEngine::Native) {
-        dropStaging(id);
-    }
-    // The partial files go once the engine has let go of them, unless the episode was asked for
-    // again meanwhile: they are then that task's.
-    dropTransfer(id, [this, id, path = task.targetPath] {
-        const bool reused = std::ranges::any_of(tasks_, [id, &path](const Task& other) {
-            return other.id != id && !finished(other.state) && other.targetPath == path;
-        });
-        if (!reused) {
-            deletePartials(path);
+    enum class CancelKind { Native, JdDefer, JdAbort };
+    struct PlannedCancel {
+        Task task;
+        CancelKind kind = CancelKind::Native;
+        bool hasStaging = false;
+    };
+    QList<PlannedCancel> planned;
+    QList<Task> to_save;
+    const auto now = currentUtcTime();
+    for (const auto id : ids) {
+        const auto it = tasks_.constFind(id);
+        if (it == tasks_.cend() || !inLine(*it)) {
+            continue;
         }
-    });
-    task.state = TaskState::Cancelled;
-    task.forced = false;
-    task.bytesPerSecond = 0;
-    task.finishedAt = currentUtcTime();
-    storeOrBatch(task, batch);
-    live_.remove(id);
+        Task next = *it;
+        if (next.handedOver()) {
+            const bool busy_or_unconfirmed =
+                next.engineJobId <= 0 || (live_.contains(id) && live_.value(id).jdBusy);
+            next.enginePhase = busy_or_unconfirmed ? QStringLiteral("cancel_requested")
+                                                   : QStringLiteral("cancelling");
+            planned.append(
+                {next, busy_or_unconfirmed ? CancelKind::JdDefer : CancelKind::JdAbort, false});
+        } else {
+            const bool has_staging = next.engine != DownloadEngine::Native;
+            next.state = TaskState::Cancelled;
+            next.forced = false;
+            next.bytesPerSecond = 0;
+            next.finishedAt = now;
+            planned.append({next, CancelKind::Native, has_staging});
+        }
+        to_save.append(next);
+    }
+    if (to_save.isEmpty()) {
+        return true;
+    }
+    if (auto saved = services_.repository.save(to_save); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+        return false;
+    }
+    // Commit in-memory task state before side effects so reused-path checks see the full batch.
+    for (const auto& item : planned) {
+        tasks_[item.task.id] = item.task;
+        syncEpisodeIndex(tasks_[item.task.id]);
+    }
+    for (const auto& item : planned) {
+        const auto id = item.task.id;
+        switch (item.kind) {
+        case CancelKind::JdDefer:
+            break;
+        case CancelKind::JdAbort:
+            live_[id].jdBusy = true;
+            jdRequest(id, QStringLiteral("/linkgrabberv2/abort"), {item.task.engineJobId},
+                      [this, id](const auto&) { cancelJd(id); });
+            break;
+        case CancelKind::Native:
+            if (item.hasStaging) {
+                dropStaging(id);
+            }
+            // The partial files go once the engine has let go of them, unless the episode was
+            // asked for again meanwhile: they are then that task's.
+            dropTransfer(id, [this, id, path = item.task.targetPath] {
+                const bool reused = std::ranges::any_of(tasks_, [id, &path](const Task& other) {
+                    return other.id != id && !finished(other.state) && other.targetPath == path;
+                });
+                if (!reused) {
+                    deletePartials(path);
+                }
+            });
+            live_.remove(id);
+            break;
+        }
+    }
+    for (const auto& item : planned) {
+        emit taskChanged(item.task.id);
+    }
+    syncForcedActiveCount();
+    return true;
 }
 
 void DownloadManager::retry(qint64 id) {
@@ -2142,16 +2282,27 @@ void DownloadManager::clearFinished() {
 }
 
 void DownloadManager::pauseAll() {
-    QList<Task> batch;
-    for (const auto id : tasks_.keys()) {
-        pauseTask(id, true, &batch);
+    if (pauseBatch(tasks_.keys(), true)) {
+        pump();
     }
-    storeBatch(batch);
-    pump();
 }
 
 void DownloadManager::resumeAll() {
     if (!transfers_enabled_ || stopping_) {
+        return;
+    }
+    // What pausing all stopped goes on; what was paused on its own waits, unless nothing still
+    // paused was paused all together (one cancelled since keeps its mark).
+    const bool together = std::ranges::any_of(tasks_, [](const Task& task) {
+        return task.state == TaskState::Paused && task.pausedWithAll;
+    });
+    QList<qint64> ids;
+    for (const auto id : tasks_.keys()) {
+        if (!together || tasks_.value(id).pausedWithAll) {
+            ids.append(id);
+        }
+    }
+    if (!resumeBatch(ids)) {
         return;
     }
     const bool was_running = queueRunning();
@@ -2159,37 +2310,19 @@ void DownloadManager::resumeAll() {
     if (!was_running) {
         emit queueStateChanged();
     }
-    // What pausing all stopped goes on; what was paused on its own waits, unless nothing still
-    // paused was paused all together (one cancelled since keeps its mark).
-    const bool together = std::ranges::any_of(tasks_, [](const Task& task) {
-        return task.state == TaskState::Paused && task.pausedWithAll;
-    });
-    QList<Task> batch;
-    for (const auto id : tasks_.keys()) {
-        if (!together || tasks_.value(id).pausedWithAll) {
-            resumeTask(id, &batch);
-        }
-    }
-    storeBatch(batch);
     pump();
 }
 
 void DownloadManager::pauseSeries(const QString& slug) {
-    QList<Task> batch;
-    for (const auto id : idsOf(slug)) {
-        pauseTask(id, false, &batch);
+    if (pauseBatch(idsOf(slug), false)) {
+        pump();
     }
-    storeBatch(batch);
-    pump();
 }
 
 void DownloadManager::resumeSeries(const QString& slug) {
-    QList<Task> batch;
-    for (const auto id : idsOf(slug)) {
-        resumeTask(id, &batch);
+    if (resumeBatch(idsOf(slug))) {
+        pump();
     }
-    storeBatch(batch);
-    pump();
 }
 
 void DownloadManager::retryFailed(const QString& slug) {
@@ -2200,14 +2333,9 @@ void DownloadManager::retryFailed(const QString& slug) {
 }
 
 void DownloadManager::cancelSeries(const QString& slug) {
-    QList<Task> batch;
-    for (const auto id : idsOf(slug)) {
-        if (inLine(tasks_.value(id))) {
-            cancelTask(id, &batch);
-        }
+    if (cancelBatch(idsOf(slug))) {
+        pump();
     }
-    storeBatch(batch);
-    pump();
 }
 
 void DownloadManager::forgetSeries(const QString& slug) {
