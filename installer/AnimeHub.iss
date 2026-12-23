@@ -70,6 +70,7 @@ Name: "startup"; Description: "Abrir AnimeHub en la bandeja al iniciar Windows";
 ; staging. Keep {app}\engines\mpv untouched unless its pin actually changed (see NeedsMpvUpdate).
 Type: filesandordirs; Name: "{app}\.update"
 Type: filesandordirs; Name: "{app}\engines\aria2"
+Type: filesandordirs; Name: "{app}\engines\mpv-profile"
 Type: filesandordirs; Name: "{app}\iconengines"
 Type: filesandordirs; Name: "{app}\imageformats"
 Type: filesandordirs; Name: "{app}\licenses"
