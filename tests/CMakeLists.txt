@@ -111,6 +111,14 @@ if(WIN32)
 elseif(LINUX)
   target_link_libraries(anime-view-test PRIVATE Qt6::DBus)
 endif()
+animehub_add_test(incremental-updates-test incremental_updates_test.cpp ../src/app/anime_view.cpp ../src/app/library_model.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+target_include_directories(incremental-updates-test PRIVATE ../src)
+target_link_libraries(incremental-updates-test PRIVATE Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(incremental-updates-test PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(incremental-updates-test PRIVATE Qt6::DBus)
+endif()
 
 # Not a test: run by hand on a copy of a library to measure a background refresh (see its header).
 qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp
