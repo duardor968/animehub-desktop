@@ -719,6 +719,74 @@ private slots:
                  qPrintable(QString::number(positionOf(2))));
         QCOMPARE(stateOf(3), library::WatchState::Unwatched);
     }
+
+    // Going back to an episode goes on where it was left, not at the minute the player was opened
+    // with; one that ended starts over.
+    void goesBackToWhereAnEpisodeWasLeft() {
+        const auto first = addEpisode(1);
+        const auto second = addEpisode(2);
+        const auto config = headlessConfig();
+        const auto profile = headlessProfile();
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .profileDirectory = profile,
+                                                .episodeLabel = spanishEpisode,
+                                                .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 1,
+                             .filePath = first,
+                             .title = QStringLiteral("Clip · Episodio 1"),
+                             .startMs = 500}));
+        MpvClient client;
+        QString path;
+        QList<std::pair<QString, double>> opened; // each file and its first position
+        bool fresh = false;
+        double left = -1;
+        const auto press = [&client](const QString& key) {
+            client.send({QStringLiteral("keypress"), key});
+        };
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (name == u"path" && value.isString()) {
+                path = value.toString();
+                fresh = true;
+            } else if (name == u"time-pos" && value.isDouble()) {
+                const double position = value.toDouble();
+                if (fresh) {
+                    fresh = false;
+                    opened.append({path, position});
+                    if (path == native(second)) {
+                        press(QStringLiteral("PGUP")); // twice: off by mistake, then the end
+                    } else if (opened.size() == 5) {
+                        client.send({QStringLiteral("quit")});
+                    }
+                } else if (left < 0 && path == native(first) && position >= 2) {
+                    left = position;
+                    press(QStringLiteral("PGDWN"));
+                }
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        client.observe(1, QStringLiteral("path"));
+        client.observe(2, QStringLiteral("time-pos"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(opened.size() == 5 && !player.isTracking(), 20'000);
+        const QStringList order{opened.at(0).first, opened.at(1).first, opened.at(2).first,
+                                opened.at(3).first, opened.at(4).first};
+        QCOMPARE(order, (QStringList{native(first), native(second), native(first), native(second),
+                                     native(first)}));
+        QVERIFY2(opened.at(2).second >= left - 0.2,
+                 qPrintable(QStringLiteral("%1 < %2").arg(opened.at(2).second).arg(left)));
+        QVERIFY2(opened.at(4).second < 0.4, qPrintable(QString::number(opened.at(4).second)));
+        QCOMPARE(stateOf(1), library::WatchState::Watched);
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerTest)

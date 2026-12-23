@@ -1,5 +1,5 @@
--- What AnimeHub adds to mpv: the on-screen controls this mpv can run and the
--- next-episode notice.
+-- What AnimeHub adds to mpv: the on-screen controls this mpv can run, the place each episode was
+-- left at while the player is open, and the next-episode notice.
 
 -- ModernZ and thumbfast need mpv 0.40; an older one (0.37 on Ubuntu 24.04), or one that does not
 -- say its version, keeps mpv's own controls.
@@ -11,6 +11,44 @@ if major and (tonumber(major) > 0 or tonumber(minor) >= 40) then
 else
     mp.set_property("osc", "yes")
 end
+
+-- Going back to an episode (Re Pág) goes on where it was left, not at the minute AnimeHub opened
+-- the player with; a finished one starts over. Finished is what AnimeHub marks as watched (its
+-- countsAsWatched): the end, the last 10 %, or the last two minutes of more than ten.
+local places = {}
+local leaving = nil
+
+local function finished(position, duration)
+    return duration ~= nil and duration > 0
+        and (position >= duration * 0.9 or (duration > 600 and duration - position <= 120))
+end
+
+mp.add_hook("on_load", 50, function()
+    leaving = nil
+    local place = places[mp.get_property("path")]
+    if place then
+        mp.set_property("file-local-options/start", place)
+    end
+end)
+
+mp.add_hook("on_unload", 50, function()
+    leaving = {
+        path = mp.get_property("path"),
+        position = mp.get_property_number("time-pos"),
+        duration = mp.get_property_number("duration"),
+    }
+end)
+
+mp.register_event("end-file", function(event)
+    if not leaving or not leaving.path then
+        return -- it never opened
+    end
+    if event.reason == "eof" or (leaving.position and finished(leaving.position, leaving.duration)) then
+        places[leaving.path] = "none"
+    elseif leaving.position then
+        places[leaving.path] = string.format("%.3f", leaving.position)
+    end
+end)
 
 -- Near the end of an episode with another one after it in the list AnimeHub gave mpv, says once
 -- which one comes next and the key that skips to it. AnimeHub passes each file the label of the

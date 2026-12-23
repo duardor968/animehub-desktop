@@ -90,8 +90,8 @@ struct PotPlayerLaunch {
 // update of the app updates it, and AnimeHub never writes a file mpv reads. mpv writes in
 // settings.configDirectory (<data>/mpv). Pointed at that folder (the bundled mpv), mpv also
 // loads what is in it, then the profile on top: its mpv.conf over the options it sets, its
-// input.conf, its script (the controls this mpv can run and the next-episode notice, told each
-// file's next episode) and the controls' icon font.
+// input.conf, its script (the controls this mpv can run, the place of each episode while mpv is
+// open and the next-episode notice, told each file's next episode) and the controls' icon font.
 // With settings.profileAsConfigDirectory, the profile is mpv's settings folder itself, and only
 // watch-later and caches go to <data>/mpv. Keys of one's own come with settings.userMpvConfig
 // (Linux): the user's own mpv, without any of this.
