@@ -1,0 +1,1125 @@
+#include "download_test_support.h"
+
+#include <QSignalSpy>
+#include <QTest>
+#include <QTimeZone>
+
+using namespace animehub;
+using namespace animehub::downloads;
+using namespace animehub::testing;
+using namespace Qt::StringLiterals;
+
+// Fast in-memory DownloadManager suite covering queue order, concurrency, forced mode, schedule,
+// batched transactions, restart/recovery, and unified queue pause semantics.
+class DownloadManagerQueueTest final : public QObject {
+    Q_OBJECT
+
+    FakeDownloadFixture f_;
+
+private slots:
+    void init() {
+        f_.init();
+    }
+
+    void cleanup() {
+        f_.cleanup();
+    }
+
+    void defaultPathsKeepWorkIdentityAndReadableEpisodeNames() {
+        const auto root = QStringLiteral("D:/Multimedia/Anime");
+        const auto title = QStringLiteral("Kaguya-sama wa Kokurasetai: Ultra Romantic");
+        const auto folder = root + u'/' + util::workFolderName(title, 2022, u"kaguya"_s, 0);
+        QCOMPARE(folder, root + QStringLiteral("/Kaguya-sama wa Kokurasetai Ultra Romantic"));
+        const auto first = util::downloadBasePath(folder, title, 1);
+        QCOMPARE(first, folder + QStringLiteral("/Kaguya-sama wa Kokurasetai Ultra Romantic - 01"));
+        QVERIFY(util::downloadBasePath(folder, title, 1.5).endsWith(QStringLiteral(" - 01.5")));
+        QCOMPARE(util::workFolderName(title, 2022, u"kaguya"_s, 1),
+                 QStringLiteral("Kaguya-sama wa Kokurasetai Ultra Romantic (2022)"));
+        const auto suffixed = util::workFolderName(title, 2022, u"kaguya"_s, 2);
+        QVERIFY(suffixed.startsWith(QStringLiteral("Kaguya-sama wa Kokurasetai Ultra Romantic "
+                                                   "(2022) [")));
+        QVERIFY(suffixed != util::workFolderName(title, 2022, u"kaguya-2"_s, 2));
+        QCOMPARE(suffixed, util::workFolderName(title, 2022, u"kaguya"_s, 2)); // stable
+        QVERIFY(util::workFolderName(title, std::nullopt, u"kaguya"_s, 1).endsWith(u']'));
+        const auto long_title = QString(240, u'B');
+        for (int attempt = 0; attempt < 3; ++attempt)
+            QVERIFY(util::workFolderName(long_title, 2024, u"b"_s, attempt).size() <= 80);
+        const auto long_path = util::downloadBasePath(
+            root + u'/' + util::workFolderName(long_title, 2024, u"b"_s, 2), long_title, 123.5);
+        QVERIFY(long_path.size() + QStringLiteral(".webm.mega.aria2").size() < 260);
+        QVERIFY(QFileInfo(long_path).fileName().size() <= 120);
+        QCOMPARE(util::workFolderName(QStringLiteral("con"), std::nullopt, u"con"_s, 0),
+                 QStringLiteral("_con"));
+        QCOMPARE(util::workFolderName(QStringLiteral(" ?. "), std::nullopt, u"x"_s, 0),
+                 QStringLiteral("Anime"));
+        QCOMPARE(util::workFolderName(QStringLiteral("Muri Muri! (※Muri ja Nakatta!?)"),
+                                      std::nullopt, u"m"_s, 0),
+                 QStringLiteral("Muri Muri! (※Muri ja Nakatta!)"));
+        QCOMPARE(util::workFolderName(QStringLiteral("Kyouran Reijou Nia Liston Byoujaku Reijou "
+                                                     "ni Tensei shita Kamigoroshi no Bujin no "
+                                                     "Karei naru Musouroku"),
+                                      std::nullopt, u"k"_s, 0),
+                 QStringLiteral("Kyouran Reijou Nia Liston Byoujaku Reijou ni Tensei shita "
+                                "Kamigoroshi no Bujin"));
+        QCOMPARE(util::legacyWorkFolderName(u"kaguya-sama"_s), u"kaguya-sama"_s);
+        QVERIFY(util::legacyWorkFolderName(u"con"_s).startsWith(QStringLiteral("_con~")));
+        QVERIFY(util::legacyWorkFolderName(u"a:b"_s) != util::legacyWorkFolderName(u"a?b"_s));
+    }
+
+    void readOnlyStartupLoadsQueueWithoutWorkersOrFileMutations() {
+        bool stopped = false;
+        f_.manager->shutdown([&] { stopped = true; }, false);
+        QVERIFY(stopped);
+        f_.manager.reset();
+        f_.engine.reset();
+        auto seed =
+            f_.repository->create(kFrieren, 1, titleOf(kFrieren), api::Audio::Sub,
+                                  TaskOrigin::Manual, f_.root->filePath(QStringLiteral("keep")));
+        QVERIFY(seed);
+        seed->state = TaskState::Failed;
+        QVERIFY(f_.repository->save(*seed));
+        QFile partial(seed->targetPath + QStringLiteral(".part"));
+        QVERIFY(partial.open(QIODevice::WriteOnly));
+        partial.write("keep");
+        partial.close();
+        f_.makeManager(false);
+        QCOMPARE(f_.taskOf(seed->id)->state, TaskState::Failed);
+        f_.manager->retry(seed->id);
+        f_.manager->forget(seed->id);
+        f_.manager->cancel(seed->id);
+        f_.manager->prioritize(kFrieren);
+        QVERIFY(!f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual));
+        QCoreApplication::processEvents();
+        QVERIFY(!f_.engine->isReady());
+        QCOMPARE(f_.engine->startCount(), 0);
+        QVERIFY(QFileInfo::exists(partial.fileName()));
+        QCOMPARE(f_.taskOf(seed->id)->state, TaskState::Failed);
+        QCOMPARE(f_.server->requests().size(), 0);
+        QCOMPARE((**f_.repository->task(seed->id)).state, TaskState::Failed);
+    }
+
+    void remoteReplaySurvivesCancellationAndQueueCleanup() {
+        const auto request = QStringLiteral("remote-fixture-request");
+        DownloadSettings pinned{.directory = f_.root->filePath(QStringLiteral("Pinned")),
+                                .jdEndpoint = f_.server->url()};
+        const auto first = f_.manager->enqueueMany(kFrieren, {1, 2}, titleOf(kFrieren),
+                                                   TaskOrigin::Manual, request, pinned);
+        QVERIFY(first);
+        QCOMPARE(first->added, 2);
+        QCOMPARE(first->taskIds.size(), 2);
+        for (const auto id : first->taskIds)
+            f_.manager->cancel(id);
+        f_.manager->clearFinished();
+        QVERIFY(f_.manager->tasks().isEmpty());
+        pinned.directory = f_.root->filePath(QStringLiteral("Changed"));
+        pinned.engine = DownloadEngine::JDownloaderLocal;
+        pinned.audio = api::Audio::Dub; // replay after restart must retain the accepted SUB job
+        const auto replay = f_.manager->enqueueMany(kFrieren, {1, 2}, titleOf(kFrieren),
+                                                    TaskOrigin::Manual, request, pinned);
+        QVERIFY(replay);
+        QCOMPARE(replay->added, 0);
+        QCOMPARE(replay->restarted, 0);
+        QCOMPARE(replay->taskIds, first->taskIds);
+        QVERIFY(f_.manager->tasks().isEmpty());
+    }
+
+    void remoteCompletionReplayKeepsPinnedNativeDestination() {
+        f_.serveMegaApi();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        const auto request = QStringLiteral("remote-completed-fixture");
+        DownloadSettings pinned{.directory = f_.root->filePath(QStringLiteral("RemotePinned")),
+                                .jdEndpoint = f_.server->url()};
+        const auto first = f_.manager->enqueueMany(kFrieren, {1}, titleOf(kFrieren),
+                                                   TaskOrigin::Manual, request, pinned);
+        QVERIFY(first);
+        QCOMPARE(first->taskIds.size(), 1);
+        const auto id = first->taskIds.first();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        const auto original = f_.taskOf(id)->targetPath;
+        QVERIFY(original.startsWith(pinned.directory));
+        QCOMPARE(f_.taskOf(id)->remoteRequestId, request);
+        pinned.engine = DownloadEngine::JDownloaderLocal;
+        pinned.directory = f_.root->filePath(QStringLiteral("Changed"));
+        const auto replay = f_.manager->enqueueMany(kFrieren, {1}, titleOf(kFrieren),
+                                                    TaskOrigin::Manual, request, pinned);
+        QVERIFY(replay);
+        QCOMPARE(replay->added, 0);
+        QCOMPARE(replay->taskIds, first->taskIds);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Completed);
+        QCOMPARE(f_.taskOf(id)->targetPath, original);
+        QCOMPARE(f_.taskOf(id)->engine, DownloadEngine::Native);
+        QCOMPARE(f_.megaCalls, 1);
+    }
+
+    void finishesATransferThatCompletedWhileClosed() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        const auto folder = f_.downloadsDir + QStringLiteral("/Sousou no Frieren");
+        QVERIFY(QDir().mkpath(folder));
+        auto created = f_.repository->create(
+            kFrieren, 1, titleOf(kFrieren), api::Audio::Sub, TaskOrigin::Manual,
+            folder + QStringLiteral("/Sousou no Frieren - 01.mp4"));
+        QVERIFY(created);
+        created->provider = api::Provider::Mega;
+        created->sourceId = QStringLiteral("STRBjZya");
+        QVERIFY(f_.repository->save(*created));
+        FakeTransferEngine::writeBytes(created->targetPath + QStringLiteral(".mega"),
+                                       megaEncrypted());
+
+        f_.restart();
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, kDownloadTestTimeout);
+        QCOMPARE(f_.engine->addCount(), 0);
+        QCOMPARE(sha256File(created->targetPath), megaVectors().value(u"plainSha256").toString());
+    }
+
+    void downloadsAgainWhenTheFileIsCorrupt() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        auto broken = megaEncrypted();
+        broken[1000] = static_cast<char>(broken[1000] ^ 0x5a);
+        f_.engine->setAutoComplete(broken);
+        QSignalSpy failed(f_.manager.get(), &DownloadManager::taskFailed);
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::Integrity);
+        QCOMPARE(f_.megaCalls, 3);
+        QVERIFY(!QFileInfo::exists(f_.taskOf(id)->targetPath));
+    }
+
+    void refusesADuplicateAndKeepsTheQueueAcrossRestarts() {
+        f_.resolveTo(resolution({}));
+        const auto first = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto second = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QCOMPARE(*first, *second);
+        QCOMPARE(f_.repository->all()->size(), 1);
+    }
+
+    void runsTheQueueSeriesBySeriesInEpisodeOrder() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        const auto frieren = f_.enqueueMany(kFrieren, {3, 1, 2, 1});
+        QVERIFY(frieren);
+        QCOMPARE(frieren->added, 3);
+        QCOMPARE(frieren->restarted, 0);
+        QVERIFY(f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual));
+        QCOMPARE(f_.enqueueMany(kFrieren, {4})->added, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 5, kDownloadTestTimeout);
+        QCOMPARE(f_.resolved(),
+                 (QList<Episode>{
+                     {kFrieren, 1}, {kFrieren, 2}, {kFrieren, 3}, {kFrieren, 4}, {kBebop, 1}}));
+        for (const auto& task : f_.manager->tasks()) {
+            QCOMPARE(sha256File(task.targetPath), megaVectors().value(u"plainSha256").toString());
+        }
+    }
+
+    void queueingNeverStopsARunningTransfer() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        const auto running =
+            *f_.manager->enqueue(kFrieren, 5, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(running)->state == TaskState::Downloading &&
+                                     f_.taskOf(running)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        QCOMPARE(f_.enqueueMany(kFrieren, {1, 2})->added, 2);
+        QCOMPARE(f_.enqueueMany(kBebop, {1})->added, 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(running)->state, TaskState::Downloading);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Queued);
+        QCOMPARE(f_.listed(),
+                 (QList<Episode>{{kFrieren, 1}, {kFrieren, 2}, {kFrieren, 5}, {kBebop, 1}}));
+        QCOMPARE(f_.engine->addCount(), 1);
+    }
+
+    void reordersTheSeriesAndKeepsTheOrderAcrossRestarts() {
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QVERIFY(f_.enqueueMany(kDandadan, {2, 1}));
+        f_.manager->pauseAll();
+        QCOMPARE(f_.listed(),
+                 (QList<Episode>{
+                     {kFrieren, 1}, {kFrieren, 2}, {kBebop, 1}, {kDandadan, 1}, {kDandadan, 2}}));
+        f_.manager->reorder({kDandadan, QStringLiteral("unknown"), kFrieren});
+        const QList<Episode> reordered{
+            {kDandadan, 1}, {kDandadan, 2}, {kFrieren, 1}, {kFrieren, 2}, {kBebop, 1}};
+        QCOMPARE(f_.listed(), reordered);
+        f_.restart();
+        QCOMPARE(f_.listed(), reordered);
+        QVERIFY(f_.manager->enqueueMany(QStringLiteral("another"), {1}, QStringLiteral("Another"),
+                                        TaskOrigin::Manual));
+        QVERIFY(f_.enqueueMany(kFrieren, {3}));
+        f_.manager->pauseAll();
+        QCOMPARE(f_.listed(), (QList<Episode>{{kDandadan, 1},
+                                              {kDandadan, 2},
+                                              {kFrieren, 1},
+                                              {kFrieren, 2},
+                                              {kFrieren, 3},
+                                              {kBebop, 1},
+                                              {QStringLiteral("another"), 1}}));
+    }
+
+    void keepsTheSeriesTogetherInAQueueFromAnEarlierVersion() {
+        qint64 order = 0;
+        for (const auto& [slug, number] :
+             QList<Episode>{{kFrieren, 1}, {kBebop, 1}, {kFrieren, 5}}) {
+            auto task = f_.repository->create(
+                slug, number, titleOf(slug), api::Audio::Sub, TaskOrigin::Manual,
+                f_.downloadsDir + QStringLiteral("/%1 - %2").arg(slug).arg(number));
+            QVERIFY(task);
+            task->state = TaskState::Paused;
+            task->queueOrder = ++order;
+            QVERIFY(f_.repository->save(*task));
+        }
+        f_.restart();
+        f_.manager->cancel(f_.taskFor(kFrieren, 1)->id);
+        QCOMPARE(f_.listed(), (QList<Episode>{{kFrieren, 5}, {kBebop, 1}, {kFrieren, 1}}));
+    }
+
+    void pausesAndResumesASeries() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        QCOMPARE(f_.enqueueMany(kFrieren, {1, 2, 3})->added, 3);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->bytesDone > 0 &&
+                                     f_.taskFor(kFrieren, 2)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        f_.manager->pauseSeries(kFrieren);
+        for (const auto& task : f_.manager->tasks()) {
+            QCOMPARE(task.state, TaskState::Paused);
+        }
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskFor(kFrieren, 3)->state, TaskState::Paused);
+        QVERIFY(!f_.resolved().contains(Episode{kFrieren, 3}));
+
+        // Complete the two paused transfers once resumed, and auto-complete #3 on add.
+        f_.engine->setAutoComplete(megaEncrypted());
+        f_.manager->resumeSeries(kFrieren);
+        for (const auto& entry : f_.engine->entries()) {
+            f_.engine->complete(entry.gid, megaEncrypted());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kDownloadTestTimeout);
+        for (const auto& task : f_.manager->tasks()) {
+            QCOMPARE(sha256File(task.targetPath), megaVectors().value(u"plainSha256").toString());
+        }
+    }
+
+    void resumingAllLeavesWhatWasPausedOnItsOwn() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        f_.manager->pauseSeries(kBebop);
+        f_.manager->pauseAll();
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Paused);
+
+        f_.restart();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        f_.manager->resumeAll();
+        QVERIFY(f_.taskFor(kFrieren, 1)->state != TaskState::Paused);
+        QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Paused);
+
+        f_.manager->resumeAll();
+        QVERIFY(f_.taskFor(kBebop, 1)->state != TaskState::Paused);
+    }
+
+    void retriesTheFailedEpisodesOfASeries() {
+        f_.resolveTo(resolution({}));
+        f_.resolveTo(resolution({}), kBebop);
+        QSignalSpy failed(f_.manager.get(), &DownloadManager::taskFailed);
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 3, kDownloadTestTimeout);
+
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        f_.manager->retryFailed(kFrieren);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 2, kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Completed);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->state, TaskState::Completed);
+        QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Failed);
+
+        const auto again = f_.enqueueMany(kBebop, {1, 2});
+        QCOMPARE(again->added, 1);
+        QCOMPARE(again->restarted, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 4, kDownloadTestTimeout);
+    }
+
+    void cancellingASeriesRemovesItsPartialFilesOnly() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->bytesDone > 0, kDownloadTestTimeout);
+        f_.manager->prioritize(kBebop);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->bytesDone > 0, kDownloadTestTimeout);
+        const auto frieren_folder = QDir(f_.downloadsDir).filePath(titleOf(kFrieren));
+        QVERIFY(!leftovers(frieren_folder).isEmpty());
+
+        f_.manager->cancelSeries(kFrieren);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Cancelled);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->state, TaskState::Cancelled);
+        QTRY_VERIFY_WITH_TIMEOUT(leftovers(frieren_folder).isEmpty(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Downloading);
+        QVERIFY(!leftovers(QDir(f_.downloadsDir).filePath(titleOf(kBebop))).isEmpty());
+    }
+
+    void forgetsTheFinishedRowsOfASeries() {
+        const auto folder = f_.downloadsDir + QStringLiteral("/Sousou no Frieren");
+        QVERIFY(QDir().mkpath(folder));
+        const auto seed = [&](const QString& slug, double number, TaskState state) {
+            auto task = f_.repository->create(
+                slug, number, titleOf(slug), api::Audio::Sub, TaskOrigin::Manual,
+                folder + QStringLiteral("/%1 - %2.mp4").arg(slug).arg(number));
+            task->state = state;
+            task->finishedAt = QDateTime::currentDateTimeUtc();
+            QVERIFY(f_.repository->save(*task));
+        };
+        seed(kFrieren, 1, TaskState::Completed);
+        seed(kFrieren, 2, TaskState::Cancelled);
+        seed(kFrieren, 3, TaskState::Failed);
+        seed(kFrieren, 4, TaskState::Paused);
+        seed(kBebop, 1, TaskState::Completed);
+        const auto completed_file = folder + QStringLiteral("/sousou-no-frieren - 1.mp4");
+        const auto failed_partial = folder + QStringLiteral("/sousou-no-frieren - 3.mp4.mega");
+        for (const auto& path : {completed_file, failed_partial}) {
+            FakeTransferEngine::writeBytes(path, QByteArrayLiteral("x"));
+        }
+        f_.restart();
+
+        f_.manager->forgetSeries(kFrieren);
+        QCOMPARE(f_.listed(), (QList<Episode>{{kFrieren, 4}, {kBebop, 1}}));
+        QCOMPARE(f_.repository->all()->size(), 2);
+        QTRY_VERIFY(!QFileInfo::exists(failed_partial));
+        QVERIFY(QFileInfo::exists(completed_file));
+    }
+
+    void resumingMultiplePausedTasksRespectsMaxConcurrent() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        const auto enqueued = f_.enqueueMany(kFrieren, {1, 2, 3});
+        QVERIFY(enqueued);
+        QCOMPARE(enqueued->added, 3);
+
+        QHash<double, QString> gids;
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, number)->state ==
+                                             TaskState::Downloading &&
+                                         f_.taskFor(kFrieren, number)->bytesDone > 0,
+                                     kDownloadTestTimeout);
+            const auto active = f_.engine->activeGids();
+            QCOMPARE(active.size(), 1);
+            gids.insert(number, active.first());
+            f_.manager->pause(f_.taskFor(kFrieren, number)->id);
+            QCOMPARE(f_.taskFor(kFrieren, number)->state, TaskState::Paused);
+        }
+        QCOMPARE(f_.engine->pausedGids().size(), 3);
+
+        int peak_running = 0;
+        const auto count_running = [this] {
+            int active = 0;
+            for (const auto& task : f_.manager->tasks()) {
+                if (task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
+                    task.state == TaskState::Verifying) {
+                    ++active;
+                }
+            }
+            return active;
+        };
+        QObject guard;
+        connect(f_.manager.get(), &DownloadManager::taskChanged, &guard,
+                [&] { peak_running = std::max(peak_running, count_running()); });
+
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        f_.manager->resumeSeries(kFrieren);
+        peak_running = std::max(peak_running, count_running());
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Downloading);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->state, TaskState::Queued);
+        QCOMPARE(f_.taskFor(kFrieren, 3)->state, TaskState::Queued);
+
+        // Complete each unpaused gid in turn as DownloadManager promotes the next Queued episode.
+        f_.engine->complete(gids[1.0], megaEncrypted());
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Downloading,
+                                  kDownloadTestTimeout);
+        f_.engine->complete(gids[2.0], megaEncrypted());
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 3)->state, TaskState::Downloading,
+                                  kDownloadTestTimeout);
+        f_.engine->complete(gids[3.0], megaEncrypted());
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kDownloadTestTimeout);
+
+        QCOMPARE(peak_running, 1);
+        QCOMPARE(f_.resolved().size(), 3);
+        QCOMPARE(f_.engine->addCount(), 3);
+        for (const auto& task : f_.manager->tasks()) {
+            QCOMPARE(task.state, TaskState::Completed);
+            QCOMPARE(sha256File(task.targetPath), megaVectors().value(u"plainSha256").toString());
+        }
+    }
+
+    void raisingMaxConcurrentStartsWaitingTaskWithoutStoppingRunningOnLower() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        const auto enqueued = f_.enqueueMany(kFrieren, {1, 2});
+        QVERIFY(enqueued);
+        QCOMPARE(enqueued->added, 2);
+
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->state == TaskState::Downloading &&
+                                     f_.taskFor(kFrieren, 1)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->state, TaskState::Queued);
+
+        f_.maxConcurrent = 2;
+        f_.manager->reconcileConcurrency();
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state == TaskState::Downloading &&
+                                     f_.taskFor(kFrieren, 2)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Downloading);
+
+        // Lowering maxConcurrent must never stop already-running transfers.
+        f_.maxConcurrent = 1;
+        f_.manager->reconcileConcurrency();
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Downloading);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->state, TaskState::Downloading);
+        QCOMPARE(f_.engine->pauseCount(), 0);
+    }
+
+    void reEnqueuingCompletedEpisodeReplacesStaleCompletedRow() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        const auto first = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(first);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*first)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(QFile::remove(f_.taskOf(*first)->targetPath));
+
+        const auto second_batch = f_.enqueueMany(kFrieren, {1});
+        QVERIFY(second_batch);
+        QCOMPARE(second_batch->added, 1);
+        QVERIFY(!f_.taskOf(*first));
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QCOMPARE(f_.repository->all()->size(), 1);
+        const auto second_id = f_.manager->tasks().first().id;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(second_id)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QCOMPARE(f_.repository->all()->size(), 1);
+        QCOMPARE(sha256File(f_.taskOf(second_id)->targetPath),
+                 megaVectors().value(u"plainSha256").toString());
+
+        QVERIFY(QFile::remove(f_.taskOf(second_id)->targetPath));
+        const auto third = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(third);
+        QVERIFY(*third != second_id);
+        QVERIFY(!f_.taskOf(second_id));
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QCOMPARE(f_.repository->all()->size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*third)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QCOMPARE(f_.repository->all()->size(), 1);
+    }
+
+    void enqueueOnlyAndAutostartOffLeaveItemsQueuedWithZeroActive() {
+        const QByteArray payload(16 * 1024, 'A');
+        const auto expected_sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        f_.server->json("/api/file/pd1/info", QByteArrayLiteral("{\"name\":\"ep.mp4\",\"size\":") +
+                                                  QByteArray::number(payload.size()) + '}');
+        f_.resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}));
+        f_.resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}),
+                     kBebop);
+        f_.engine->setAutoComplete(payload);
+
+        const auto ep1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual,
+                                             EnqueuePolicy::EnqueueOnly);
+        QVERIFY(ep1);
+        const auto batch =
+            f_.manager->enqueueMany(kFrieren, {2, 3}, titleOf(kFrieren), TaskOrigin::Manual, {},
+                                    std::nullopt, EnqueuePolicy::EnqueueOnly);
+        QVERIFY(batch);
+        QCOMPARE(batch->added, 2);
+        QVERIFY(!batch->started);
+        QVERIFY(!f_.manager->queueRunning());
+        QCoreApplication::processEvents();
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QCOMPARE(f_.taskFor(kFrieren, number)->state, TaskState::Queued);
+            QVERIFY(!f_.taskFor(kFrieren, number)->forced);
+        }
+        QCOMPARE(f_.resolved().size(), 0);
+
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        f_.manager->setQueueRunning(true);
+        QVERIFY(f_.manager->queueRunning());
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kDownloadTestTimeout);
+        for (const double number : {1.0, 2.0, 3.0}) {
+            QCOMPARE(sha256File(f_.taskFor(kFrieren, number)->targetPath), expected_sha);
+        }
+
+        f_.enqueueStartsQueue = false;
+        const auto b1 = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual,
+                                            EnqueuePolicy::FollowSettings);
+        const auto b2 = f_.manager->enqueue(kBebop, 2, titleOf(kBebop), TaskOrigin::Manual,
+                                            EnqueuePolicy::FollowSettings);
+        QVERIFY(b1 && b2);
+        QVERIFY(!f_.manager->queueRunning());
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*b1)->state, TaskState::Queued);
+        QCOMPARE(f_.taskOf(*b2)->state, TaskState::Queued);
+        QCOMPARE(f_.resolved().size(), 3);
+
+        f_.manager->forceTask(*b1);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*b1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(!f_.taskOf(*b1)->forced);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*b2)->state, TaskState::Queued);
+
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*b2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+    }
+
+    void globalQueuePauseHoldsNormalTasksWhileForcedRunsInForcedOnlyMode() {
+        const QByteArray payload(64 * 1024, 'B');
+        const auto expected_sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        for (const auto* id : {"ep1", "ep2", "ep3", "epf"}) {
+            f_.server->json(QByteArrayLiteral("/api/file/") + id + "/info",
+                            QByteArrayLiteral("{\"name\":\"") + id +
+                                QByteArrayLiteral(".mp4\",\"size\":") +
+                                QByteArray::number(payload.size()) + '}');
+        }
+        f_.server->route(
+            "POST", "/api/v1/anime/" + kFrieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request& req) {
+                const auto number = QJsonDocument::fromJson(req.body)
+                                        .object()
+                                        .value(u"episodeNumbers")
+                                        .toArray()
+                                        .first()
+                                        .toInt();
+                const QString file_id = number == 1   ? QStringLiteral("ep1")
+                                        : number == 2 ? QStringLiteral("ep2")
+                                        : number == 3 ? QStringLiteral("ep3")
+                                                      : QStringLiteral("epf");
+                return HttpTestServer::Response{
+                    .body = resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/") + file_id}})};
+            });
+
+        f_.engine->setAddHandler(
+            [payload](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+                const auto url = entry.request.url.toString();
+                if (url.contains(u"/ep1") || url.contains(u"/epf")) {
+                    FakeTransferEngine::writeBytes(entry.partialPath, payload.left(32 * 1024));
+                    entry.status = ITransferEngine::Transfer::Status::Active;
+                    entry.completedBytes = 32 * 1024;
+                    entry.totalBytes = payload.size();
+                    entry.bytesPerSecond = 64 * 1024;
+                } else {
+                    FakeTransferEngine::writeBytes(entry.partialPath, payload);
+                    entry.status = ITransferEngine::Transfer::Status::Complete;
+                    entry.completedBytes = payload.size();
+                    entry.totalBytes = payload.size();
+                }
+                return std::nullopt;
+            });
+
+        const auto ep1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto epf = f_.manager->enqueue(kFrieren, 4, titleOf(kFrieren), TaskOrigin::Manual,
+                                             EnqueuePolicy::Force);
+        QVERIFY(ep1 && epf);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            f_.taskOf(*ep1)->state == TaskState::Downloading && f_.taskOf(*ep1)->bytesDone > 0 &&
+                f_.taskOf(*epf)->state == TaskState::Downloading && f_.taskOf(*epf)->bytesDone > 0,
+            kDownloadTestTimeout);
+        QCOMPARE(f_.manager->forcedActiveCount(), 1);
+        const auto ep1_gid = f_.engine->findGidByUrlContains(QStringLiteral("/ep1"));
+        const auto epf_gid = f_.engine->findGidByUrlContains(QStringLiteral("/epf"));
+        QVERIFY(!ep1_gid.isEmpty() && !epf_gid.isEmpty());
+
+        QSignalSpy queue_spy(f_.manager.get(), &DownloadManager::queueStateChanged);
+        f_.manager->setQueueRunning(false);
+        QVERIFY(!f_.manager->queueRunning());
+        QVERIFY(queue_spy.size() >= 1);
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Paused);
+        QVERIFY(f_.taskOf(*ep1)->pausedWithAll);
+        QCOMPARE(f_.taskOf(*epf)->state, TaskState::Downloading);
+        QVERIFY(f_.taskOf(*epf)->forced);
+
+        const auto ep2 = f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual,
+                                             EnqueuePolicy::FollowSettings);
+        QVERIFY(ep2);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Queued);
+
+        const auto ep3 = f_.manager->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual,
+                                             EnqueuePolicy::Force);
+        QVERIFY(ep3);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*ep3)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(!f_.taskOf(*ep3)->forced);
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Paused);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Queued);
+
+        f_.engine->complete(epf_gid, payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*epf)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->forcedActiveCount(), 0);
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Paused);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Queued);
+
+        const auto ep_manual = f_.manager->enqueue(kFrieren, 5, titleOf(kFrieren),
+                                                   TaskOrigin::Manual, EnqueuePolicy::Force);
+        QVERIFY(ep_manual);
+        QVERIFY(f_.taskOf(*ep_manual)->forced);
+        f_.manager->pause(*ep_manual);
+        QCOMPARE(f_.taskOf(*ep_manual)->state, TaskState::Paused);
+        QVERIFY(!f_.taskOf(*ep_manual)->forced);
+        QVERIFY(!(**f_.repository->task(*ep_manual)).forced);
+
+        f_.resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ep2")}}),
+                     kBebop);
+        const auto bebop_batch = f_.enqueueMany(kBebop, {1, 2});
+        QVERIFY(bebop_batch);
+        QVERIFY(!bebop_batch->started);
+        QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Queued);
+        QCOMPARE(f_.taskFor(kBebop, 2)->state, TaskState::Queued);
+        f_.manager->forceSeries(kBebop);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(!f_.taskFor(kBebop, 1)->forced);
+        QVERIFY(!f_.taskFor(kBebop, 2)->forced);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Queued);
+
+        f_.manager->setQueueRunning(true);
+        f_.engine->complete(ep1_gid, payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*ep1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*ep2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(sha256File(f_.taskOf(*ep1)->targetPath), expected_sha);
+        QCOMPARE(f_.taskOf(*ep_manual)->state, TaskState::Paused);
+    }
+
+    void forcedDownloadsRespectJd2SlotMathAndPersistence() {
+        f_.maxConcurrent = 2;
+        f_.maxExtraForced = 5;
+        const QByteArray payload(64 * 1024, 'C');
+        for (const auto* id : {"f1", "f2", "f3", "n4"}) {
+            f_.server->json(QByteArrayLiteral("/api/file/") + id + "/info",
+                            QByteArrayLiteral("{\"name\":\"") + id +
+                                QByteArrayLiteral(".mp4\",\"size\":") +
+                                QByteArray::number(payload.size()) + '}');
+        }
+        f_.server->route(
+            "POST", "/api/v1/anime/" + kFrieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request& req) {
+                const auto number = QJsonDocument::fromJson(req.body)
+                                        .object()
+                                        .value(u"episodeNumbers")
+                                        .toArray()
+                                        .first()
+                                        .toInt();
+                const QString file_id = number == 1   ? QStringLiteral("f1")
+                                        : number == 2 ? QStringLiteral("f2")
+                                        : number == 3 ? QStringLiteral("f3")
+                                                      : QStringLiteral("n4");
+                return HttpTestServer::Response{
+                    .body = resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/") + file_id}})};
+            });
+        f_.engine->setAutoHold(32 * 1024, payload.size());
+
+        const auto f1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual,
+                                            EnqueuePolicy::Force);
+        const auto f2 = f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual,
+                                            EnqueuePolicy::Force);
+        const auto f3 = f_.manager->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual,
+                                            EnqueuePolicy::Force);
+        const auto n4 = f_.manager->enqueue(kFrieren, 4, titleOf(kFrieren), TaskOrigin::Manual,
+                                            EnqueuePolicy::FollowSettings);
+        QVERIFY(f1 && f2 && f3 && n4);
+
+        QVERIFY((**f_.repository->task(*f1)).forced);
+        QVERIFY(!(**f_.repository->task(*n4)).forced);
+
+        QTRY_VERIFY_WITH_TIMEOUT(
+            f_.taskOf(*f1)->state == TaskState::Downloading && f_.taskOf(*f1)->bytesDone > 0 &&
+                f_.taskOf(*f2)->state == TaskState::Downloading && f_.taskOf(*f2)->bytesDone > 0 &&
+                f_.taskOf(*f3)->state == TaskState::Downloading && f_.taskOf(*f3)->bytesDone > 0,
+            kDownloadTestTimeout);
+        QCOMPARE(f_.manager->forcedActiveCount(), 3);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*n4)->state, TaskState::Queued);
+
+        // Finish forced #1 -> 2 forced still active (running == 2 >= 2) -> #4 STILL stays Queued.
+        f_.engine->complete(f_.engine->findGidByUrlContains(QStringLiteral("/f1")), payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*f1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(!f_.taskOf(*f1)->forced);
+        QCOMPARE(f_.manager->forcedActiveCount(), 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*n4)->state, TaskState::Queued);
+
+        // Finish forced #2 -> 1 forced active (running == 1 < 2) -> #4 starts immediately.
+        f_.engine->complete(f_.engine->findGidByUrlContains(QStringLiteral("/f2")), payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*f2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->forcedActiveCount(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(*n4)->state == TaskState::Downloading &&
+                                     f_.taskOf(*n4)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+
+        f_.engine->complete(f_.engine->findGidByUrlContains(QStringLiteral("/f3")), payload);
+        f_.engine->complete(f_.engine->findGidByUrlContains(QStringLiteral("/n4")), payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*f3)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*n4)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->forcedActiveCount(), 0);
+    }
+
+    void scheduleWindowClosePausesNormalWhileForcedFinishesAndReopenResumes() {
+        const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);
+        auto mock_now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(6, 58, 0), tz);
+        f_.nowLocal = [mock_now] { return *mock_now; };
+        f_.schedule.mode = ScheduleMode::Window;
+        f_.schedule.startMinute = 23 * 60;
+        f_.schedule.endMinute = 7 * 60;
+        f_.schedule.daysMask = kAllDaysMask;
+        f_.restart();
+
+        QVERIFY(!f_.manager->scheduleBlocked());
+        QVERIFY(!f_.manager->nextScheduleStart().isValid());
+
+        const QByteArray payload(64 * 1024, 'D');
+        const auto expected_sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        for (const auto* id : {"norm1", "forc1", "norm2"}) {
+            f_.server->json(QByteArrayLiteral("/api/file/") + id + "/info",
+                            QByteArrayLiteral("{\"name\":\"") + id +
+                                QByteArrayLiteral(".mp4\",\"size\":") +
+                                QByteArray::number(payload.size()) + '}');
+        }
+        f_.server->route(
+            "POST", "/api/v1/anime/" + kFrieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request& req) {
+                const auto number = QJsonDocument::fromJson(req.body)
+                                        .object()
+                                        .value(u"episodeNumbers")
+                                        .toArray()
+                                        .first()
+                                        .toInt();
+                const QString file_id = number == 1   ? QStringLiteral("norm1")
+                                        : number == 2 ? QStringLiteral("forc1")
+                                                      : QStringLiteral("norm2");
+                return HttpTestServer::Response{
+                    .body = resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/") + file_id}})};
+            });
+        f_.engine->setAddHandler(
+            [payload](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+                if (entry.request.url.toString().contains(u"/norm2")) {
+                    FakeTransferEngine::writeBytes(entry.partialPath, payload);
+                    entry.status = ITransferEngine::Transfer::Status::Complete;
+                    entry.completedBytes = payload.size();
+                    entry.totalBytes = payload.size();
+                } else {
+                    FakeTransferEngine::writeBytes(entry.partialPath, payload.left(32 * 1024));
+                    entry.status = ITransferEngine::Transfer::Status::Active;
+                    entry.completedBytes = 32 * 1024;
+                    entry.totalBytes = payload.size();
+                    entry.bytesPerSecond = 64 * 1024;
+                }
+                return std::nullopt;
+            });
+
+        const auto normal1 =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto forced1 = f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual,
+                                                 EnqueuePolicy::Force);
+        QVERIFY(normal1 && forced1);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(*normal1)->state == TaskState::Downloading &&
+                                     f_.taskOf(*normal1)->bytesDone > 0 &&
+                                     f_.taskOf(*forced1)->state == TaskState::Downloading &&
+                                     f_.taskOf(*forced1)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        const auto resolves_before_close = f_.resolved().size();
+        const auto norm1_gid = f_.engine->findGidByUrlContains(QStringLiteral("/norm1"));
+        const auto forc1_gid = f_.engine->findGidByUrlContains(QStringLiteral("/forc1"));
+
+        QSignalSpy sched_spy(f_.manager.get(), &DownloadManager::scheduleStateChanged);
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(7, 0, 0), tz);
+        f_.manager->evaluateSchedule();
+        QVERIFY(f_.manager->scheduleBlocked());
+        QCOMPARE(f_.manager->nextScheduleStart(),
+                 QDateTime(QDate(2026, 5, 1), QTime(23, 0, 0), tz));
+        QVERIFY(sched_spy.size() >= 1);
+        QCOMPARE(f_.taskOf(*normal1)->state, TaskState::Queued);
+        QCOMPARE(f_.taskOf(*normal1)->bytesPerSecond, 0);
+        QCOMPARE(f_.taskOf(*forced1)->state, TaskState::Downloading);
+        QCOMPARE(f_.engine->entry(norm1_gid)->status, ITransferEngine::Transfer::Status::Paused);
+
+        f_.engine->complete(forc1_gid, payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*forced1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(sha256File(f_.taskOf(*forced1)->targetPath), expected_sha);
+
+        const auto normal2 =
+            f_.manager->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(normal2);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*normal1)->state, TaskState::Queued);
+        QCOMPARE(f_.taskOf(*normal2)->state, TaskState::Queued);
+
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(23, 0, 0), tz);
+        f_.manager->evaluateSchedule();
+        QVERIFY(!f_.manager->scheduleBlocked());
+        QVERIFY(!f_.manager->nextScheduleStart().isValid());
+        QCOMPARE(f_.engine->entry(norm1_gid)->status, ITransferEngine::Transfer::Status::Active);
+        f_.engine->complete(norm1_gid, payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*normal1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*normal2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(sha256File(f_.taskOf(*normal1)->targetPath), expected_sha);
+        QCOMPARE(sha256File(f_.taskOf(*normal2)->targetPath), expected_sha);
+        QCOMPARE(f_.resolved().size(), resolves_before_close + 1);
+    }
+
+    void scheduleOverridePersistsUntilNextBoundaryAndOneShotExpiresOnce() {
+        const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);
+        auto mock_now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(14, 0, 0), tz);
+        f_.nowLocal = [mock_now] { return *mock_now; };
+        f_.schedule.mode = ScheduleMode::Window;
+        f_.schedule.startMinute = 23 * 60;
+        f_.schedule.endMinute = 7 * 60;
+        f_.schedule.daysMask = kAllDaysMask;
+        f_.restart();
+
+        QVERIFY(f_.manager->scheduleBlocked());
+        QVERIFY(!f_.manager->scheduleOverridden());
+
+        const QByteArray payload(64 * 1024, 'E');
+        f_.server->json("/api/file/ov1/info", QByteArrayLiteral("{\"name\":\"ov1.mp4\",\"size\":") +
+                                                  QByteArray::number(payload.size()) + '}');
+        f_.resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ov1")}}));
+        f_.engine->setAutoHold(32 * 1024, payload.size());
+
+        const auto ep1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(ep1);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Queued);
+
+        f_.manager->setQueueRunning(true, /*override_schedule=*/true);
+        QVERIFY(f_.manager->scheduleOverridden());
+        QVERIFY(!f_.manager->scheduleBlocked());
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(*ep1)->state == TaskState::Downloading &&
+                                     f_.taskOf(*ep1)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(14, 5, 0), tz);
+        f_.manager->evaluateSchedule();
+        QVERIFY(f_.manager->scheduleOverridden());
+        QVERIFY(!f_.manager->scheduleBlocked());
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Downloading);
+
+        *mock_now = QDateTime(QDate(2026, 5, 1), QTime(23, 0, 0), tz);
+        f_.manager->evaluateSchedule();
+        QVERIFY(!f_.manager->scheduleOverridden());
+        QVERIFY(!f_.manager->scheduleBlocked());
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Downloading);
+
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(7, 0, 0), tz);
+        f_.manager->evaluateSchedule();
+        QVERIFY(f_.manager->scheduleBlocked());
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Queued);
+
+        f_.schedule.mode = ScheduleMode::StartAt;
+        f_.schedule.startAtUtc = QDateTime(QDate(2026, 5, 2), QTime(21, 0, 0), QTimeZone::UTC);
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(22, 55, 0), tz);
+        QSignalSpy expired(f_.manager.get(), &DownloadManager::oneShotScheduleExpired);
+        f_.manager->evaluateSchedule();
+        QVERIFY(f_.manager->scheduleBlocked());
+        QCOMPARE(expired.size(), 0);
+
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(23, 0, 0), tz);
+        f_.manager->evaluateSchedule();
+        QVERIFY(!f_.manager->scheduleBlocked());
+        QCOMPARE(expired.size(), 1);
+
+        *mock_now = QDateTime(QDate(2026, 5, 2), QTime(23, 5, 0), tz);
+        f_.manager->evaluateSchedule();
+        QCOMPARE(expired.size(), 1);
+    }
+
+    void batchedOperationsWriteInOneTransactionEach() {
+        // Hold engine ready manually so pump() does not emit extra Resolving writes during batch
+        // measurements; every method below mutates 3..5 rows and must commit once in SQLite WAL.
+        f_.restart(true);
+        f_.engine->setAutoReady(false);
+
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2, 3}));
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        QCOMPARE(f_.manager->tasks().size(), 5);
+
+        // 1. pauseSeries(kFrieren): 3 rows -> 1 transaction.
+        int before = walCommitCount(f_.dbPath);
+        f_.manager->pauseSeries(kFrieren);
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        for (const double n : {1.0, 2.0, 3.0}) {
+            QCOMPARE(f_.taskFor(kFrieren, n)->state, TaskState::Paused);
+            QVERIFY(!f_.taskFor(kFrieren, n)->pausedWithAll);
+        }
+        QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Queued);
+
+        // 2. pauseAll(): 2 remaining Queued rows (Bebop 1, 2) -> 1 transaction.
+        before = walCommitCount(f_.dbPath);
+        f_.manager->pauseAll();
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        for (const double n : {1.0, 2.0}) {
+            QCOMPARE(f_.taskFor(kBebop, n)->state, TaskState::Paused);
+            QVERIFY(f_.taskFor(kBebop, n)->pausedWithAll);
+        }
+
+        // 3. resumeAll(): resumes Bebop 1, 2 (pausedWithAll) -> 1 transaction.
+        before = walCommitCount(f_.dbPath);
+        f_.manager->resumeAll();
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        for (const double n : {1.0, 2.0}) {
+            QCOMPARE(f_.taskFor(kBebop, n)->state, TaskState::Queued);
+            QVERIFY(!f_.taskFor(kBebop, n)->pausedWithAll);
+        }
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Paused);
+
+        // 4. cancelSeries(kFrieren): cancels all 3 Frieren rows -> 1 transaction.
+        before = walCommitCount(f_.dbPath);
+        f_.manager->cancelSeries(kFrieren);
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        for (const double n : {1.0, 2.0, 3.0}) {
+            QCOMPARE(f_.taskFor(kFrieren, n)->state, TaskState::Cancelled);
+        }
+
+        // 5. clearFinished(): deletes all 3 cancelled Frieren rows -> 1 transaction.
+        before = walCommitCount(f_.dbPath);
+        f_.manager->clearFinished();
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        QCOMPARE(f_.manager->tasks().size(), 2);
+        QCOMPARE(f_.repository->all()->size(), 2);
+    }
+
+    void engineFailureRequeuesDownloadingTasksAndRecoversOnRestart() {
+        auto mock_utc =
+            std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(12, 0, 0), QTimeZone::UTC);
+        f_.nowUtc = [mock_utc] { return *mock_utc; };
+        f_.restart();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->state == TaskState::Downloading &&
+                                     f_.taskOf(id)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        const int starts_before = f_.engine->startCount();
+
+        // Simulate an unexpected engine crash.
+        f_.engine->crash(QStringLiteral("engine exited unexpectedly"));
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Waiting);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::Engine);
+        QVERIFY(!f_.engine->isReady());
+
+        // Engine restarts automatically after engineRestartDelay; advancing the fake UTC clock past
+        // the retry backoff lets the task recover and complete cleanly.
+        f_.engine->setAutoComplete(megaEncrypted());
+        QTRY_VERIFY_WITH_TIMEOUT(f_.engine->startCount() > starts_before && f_.engine->isReady(),
+                                 kDownloadTestTimeout);
+        *mock_utc = f_.taskOf(id)->retryAt.addSecs(1);
+        f_.manager->reconcileConcurrency();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath),
+                 megaVectors().value(u"plainSha256").toString());
+    }
+
+    void queuePauseMatchesTrayAndPageSemantics() {
+        // Both tray "Pausar cola" and Descargas header "Pausar cola" drive setQueueRunning(false):
+        // normal active tasks pause with pausedWithAll=true in 1 transaction, forced downloads keep
+        // running, new normal enqueues stay Queued, and setQueueRunning(true) restores normal work.
+        f_.maxConcurrent = 3;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+
+        const auto n1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto n2 = f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto forced = f_.manager->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual,
+                                                EnqueuePolicy::Force);
+        QVERIFY(n1 && n2 && forced);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(*n1)->state == TaskState::Downloading &&
+                                     f_.taskOf(*n2)->state == TaskState::Downloading &&
+                                     f_.taskOf(*forced)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+
+        QSignalSpy queue_spy(f_.manager.get(), &DownloadManager::queueStateChanged);
+        const int before_wal = walCommitCount(f_.dbPath);
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(walCommitCount(f_.dbPath) - before_wal, 1);
+        QVERIFY(!f_.manager->queueRunning());
+        QVERIFY(queue_spy.size() >= 1);
+        QCOMPARE(f_.taskOf(*n1)->state, TaskState::Paused);
+        QVERIFY(f_.taskOf(*n1)->pausedWithAll);
+        QCOMPARE(f_.taskOf(*n2)->state, TaskState::Paused);
+        QVERIFY(f_.taskOf(*n2)->pausedWithAll);
+        QCOMPARE(f_.taskOf(*forced)->state, TaskState::Downloading);
+        QVERIFY(f_.taskOf(*forced)->forced);
+
+        // New normal enqueue while queue is paused must stay Queued (not auto-started).
+        const auto n4 = f_.manager->enqueue(kFrieren, 4, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(n4);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*n4)->state, TaskState::Queued);
+
+        // Resuming the queue restores normal downloads and completes all tasks.
+        f_.engine->setAutoComplete(megaEncrypted());
+        f_.manager->setQueueRunning(true);
+        QVERIFY(f_.manager->queueRunning());
+        for (const auto& entry : f_.engine->entries()) {
+            f_.engine->complete(entry.gid, megaEncrypted());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*n1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*n2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*forced)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*n4)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+    }
+};
+
+QTEST_GUILESS_MAIN(DownloadManagerQueueTest)
+#include "download_manager_queue_test.moc"

@@ -1,11 +1,14 @@
 find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
 
 qt_add_library(animehub-test-support STATIC
+  support/download_test_support.h
+  support/fake_transfer_engine.cpp
+  support/fake_transfer_engine.h
   support/http_test_server.cpp
   support/http_test_server.h
 )
 target_include_directories(animehub-test-support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support")
-target_link_libraries(animehub-test-support PUBLIC Qt6::Core Qt6::Network Qt6::Test)
+target_link_libraries(animehub-test-support PUBLIC animehub-core Qt6::Core Qt6::Network Qt6::Test)
 animehub_configure_target(animehub-test-support)
 
 # Offscreen tests find the system fonts through fontconfig on Linux; Windows points Qt at them.
@@ -45,6 +48,10 @@ target_link_libraries(update-manifest-test PRIVATE animehub-monocypher)
 animehub_add_test(release-notes-test release_notes_test.cpp)
 animehub_add_test(proxy-config-test proxy_config_test.cpp)
 animehub_add_test(download-scheduler-test download_scheduler_test.cpp)
+animehub_add_test(download-manager-queue-test download_manager_queue_test.cpp)
+animehub_add_test(download-manager-providers-test download_manager_providers_test.cpp)
+animehub_add_test(download-manager-jd-test download_manager_jd_test.cpp)
+animehub_add_test(download-manager-jd-launch-test download_manager_jd_launch_test.cpp)
 animehub_add_test(ahpack-test ahpack_test.cpp)
 target_link_libraries(ahpack-test PRIVATE animehub-monocypher)
 target_compile_definitions(ahpack-test PRIVATE
@@ -136,10 +143,12 @@ if(ANIMEHUB_TEST_ARIA2)
     )
   endforeach()
   # Schedule the longest suites first when ctest runs in parallel.
-  set_tests_properties(download-manager-test PROPERTIES COST 100)
-  set_tests_properties(player-test PROPERTIES COST 50)
+  set_tests_properties(player-test PROPERTIES COST 60)
+  set_tests_properties(download-manager-test PROPERTIES COST 50)
   set_tests_properties(aria2-test PROPERTIES COST 40)
 endif()
+set_tests_properties(download-manager-jd-launch-test PROPERTIES COST 80)
+set_tests_properties(download-manager-jd-test PROPERTIES COST 70)
 set_tests_properties(remote-service-test PROPERTIES COST 30)
 set_tests_properties(api-client-test anime-view-test qml-components-test PROPERTIES COST 20)
 

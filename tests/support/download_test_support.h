@@ -1,0 +1,566 @@
+#ifndef ANIMEHUB_TESTS_DOWNLOAD_TEST_SUPPORT_H
+#define ANIMEHUB_TESTS_DOWNLOAD_TEST_SUPPORT_H
+
+#include "downloads/download_manager.h"
+#include "fake_transfer_engine.h"
+#include "http_test_server.h"
+#include "util/file_names.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QTcpServer>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QtEndian>
+
+#include <list>
+#include <memory>
+
+namespace animehub::testing {
+
+inline constexpr int kDownloadTestTimeout = 10'000;
+inline const auto kFrieren = QStringLiteral("sousou-no-frieren");
+inline const auto kBebop = QStringLiteral("cowboy-bebop");
+inline const auto kDandadan = QStringLiteral("dandadan");
+
+using Episode = std::pair<QString, double>;
+
+inline QJsonObject megaVectors() {
+    static const QJsonObject cached = [] {
+        QFile file(QStringLiteral(ANIMEHUB_FIXTURES_DIR "/mega/vectors.json"));
+        if (!file.open(QIODevice::ReadOnly)) {
+            qFatal("missing MEGA vectors");
+        }
+        return QJsonDocument::fromJson(file.readAll()).object();
+    }();
+    return cached;
+}
+
+inline QByteArray megaPlaintext() {
+    static const QByteArray cached = [] {
+        QByteArray plain(megaVectors().value(u"size").toInteger(), Qt::Uninitialized);
+        for (qsizetype i = 0; i < plain.size(); ++i) {
+            plain[i] = static_cast<char>((i * 31 + 7) & 0xff);
+        }
+        return plain;
+    }();
+    return cached;
+}
+
+inline QByteArray megaEncrypted() {
+    static const QByteArray cached = [] {
+        auto data = megaPlaintext();
+        const auto link =
+            downloads::mega::parseFileLink(QUrl(QStringLiteral("https://mega.nz/file/STRBjZya#") +
+                                                megaVectors().value(u"linkKey").toString()));
+        const platform::Aes128 aes(link->key);
+        downloads::mega::applyKeystream(
+            {reinterpret_cast<std::uint8_t*>(data.data()), static_cast<std::size_t>(data.size())},
+            0, aes, link->nonce);
+        return data;
+    }();
+    return cached;
+}
+
+inline QString megaUrl() {
+    return QStringLiteral("https://mega.nz/file/STRBjZya#") +
+           megaVectors().value(u"linkKey").toString();
+}
+
+inline QString transferUrl() {
+    return QStringLiteral("https://transfer.it/t/HJGrbGh1nZzI");
+}
+
+inline QString sha256File(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(&file);
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+inline QByteArray resolution(const QList<std::pair<const char*, QString>>& links) {
+    QJsonArray array;
+    for (const auto& [provider, url] : links) {
+        array.append(QJsonObject{{QStringLiteral("provider"), QLatin1StringView(provider)},
+                                 {QStringLiteral("url"), url}});
+    }
+    const QJsonObject episode{{QStringLiteral("episodeNumber"), 1},
+                              {QStringLiteral("audio"), QStringLiteral("SUB")},
+                              {QStringLiteral("errorCode"), QJsonValue::Null},
+                              {QStringLiteral("links"), array}};
+    const QJsonObject root{
+        {QStringLiteral("data"),
+         QJsonObject{{QStringLiteral("packageName"), QStringLiteral("Sousou no Frieren")},
+                     {QStringLiteral("episodes"), QJsonArray{episode}}}}};
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+inline QString titleOf(const QString& slug) {
+    if (slug == kBebop) {
+        return QStringLiteral("Cowboy Bebop");
+    }
+    return slug == kDandadan ? QStringLiteral("Dandadan") : QStringLiteral("Sousou no Frieren");
+}
+
+inline QStringList leftovers(const QString& directory) {
+    QStringList found;
+    QDirIterator it(directory, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const auto path = it.next();
+        if (path.endsWith(u".mega") || path.endsWith(u".part") || path.endsWith(u".aria2")) {
+            found.append(path);
+        }
+    }
+    return found;
+}
+
+inline QUrl closedPort() {
+    QTcpServer probe;
+    probe.setProxy(QNetworkProxy::NoProxy);
+    if (!probe.listen(QHostAddress::LocalHost)) {
+        return {};
+    }
+    const auto port = probe.serverPort();
+    probe.close();
+    return QUrl(QStringLiteral("http://127.0.0.1:%1").arg(port));
+}
+
+// Counts committed SQLite transactions currently recorded in `<db_path>-wal`.
+// Each commit frame in SQLite's WAL format carries a non-zero `db_size` field matching the WAL
+// header's salt pair.
+inline int walCommitCount(const QString& db_path) {
+    QFile wal(db_path + QStringLiteral("-wal"));
+    if (!wal.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    const QByteArray bytes = wal.readAll();
+    if (bytes.size() < 32) {
+        return 0;
+    }
+    const auto* raw = reinterpret_cast<const uchar*>(bytes.constData());
+    const quint32 page_size = qFromBigEndian<quint32>(raw + 8);
+    const quint32 salt1 = qFromBigEndian<quint32>(raw + 16);
+    const quint32 salt2 = qFromBigEndian<quint32>(raw + 20);
+    if (page_size < 512) {
+        return 0;
+    }
+    const qsizetype frame_size = 24 + static_cast<qsizetype>(page_size);
+    int commits = 0;
+    for (qsizetype offset = 32; offset + frame_size <= bytes.size(); offset += frame_size) {
+        const auto* hdr = raw + offset;
+        const quint32 frame_salt1 = qFromBigEndian<quint32>(hdr + 8);
+        const quint32 frame_salt2 = qFromBigEndian<quint32>(hdr + 12);
+        if (frame_salt1 != salt1 || frame_salt2 != salt2) {
+            break;
+        }
+        const quint32 db_size = qFromBigEndian<quint32>(hdr + 4);
+        if (db_size > 0) {
+            ++commits;
+        }
+    }
+    return commits;
+}
+
+class FakeJd {
+public:
+    bool moved = false;
+    bool finished = false;
+    bool extracting = false;
+    bool extracted = false;
+    QString destination;
+    QString links;
+    int submissions = 0;
+    int removed = 0;
+    int submitDelay = 0;
+    bool scoped = true;
+    // Two links of one file from two servers, named apart: JDownloader takes them as mirrors once
+    // they share a name.
+    bool mirrors = false;
+    qint64 bytesLoaded = 2;
+    qint64 speed = 0;
+    QStringList renamed;
+
+    [[nodiscard]] QByteArray owned() const {
+        return mirrors ? "[88,89]&[]" : "[88]&[]";
+    }
+
+    void install(HttpTestServer& server) {
+        server.route("GET", "/linkgrabberv2/addLinks", [this](const auto& r) {
+            ++submissions;
+            const auto object =
+                QJsonDocument::fromJson(QUrl::fromPercentEncoding(r.query).toUtf8()).object();
+            destination = object.value(u"destinationFolder").toString();
+            links = object.value(u"links").toString();
+            scoped = scoped && object.value(u"assignJobID").toBool() &&
+                     !object.value(u"autostart").toBool();
+            return HttpTestServer::Response{.body = "{\"data\":{\"id\":77}}",
+                                            .delayMs = submitDelay};
+        });
+        server.route("GET", "/downloadsV2/queryLinks", [this](const auto& r) {
+            scoped = scoped && QUrl::fromPercentEncoding(r.query).contains(
+                                   QStringLiteral("\"jobUUIDs\":[77]"));
+            QJsonArray links;
+            if (moved)
+                links.append(QJsonObject{
+                    {QStringLiteral("uuid"), 88},
+                    {QStringLiteral("name"), QStringLiteral("a.mp4")},
+                    {QStringLiteral("finished"), finished},
+                    {QStringLiteral("running"), !finished},
+                    {QStringLiteral("bytesLoaded"), finished ? 8 : bytesLoaded},
+                    {QStringLiteral("bytesTotal"), 8},
+                    {QStringLiteral("speed"), speed},
+                    {QStringLiteral("extractionStatus"), extracting  ? QStringLiteral("RUNNING")
+                                                         : extracted ? QStringLiteral("SUCCESSFUL")
+                                                                     : QString()}});
+            // The mirror waits, and ends as "mirror finished" with the other.
+            if (moved && mirrors)
+                links.append(QJsonObject{{QStringLiteral("uuid"), 89},
+                                         {QStringLiteral("name"), QStringLiteral("a.mp4")},
+                                         {QStringLiteral("finished"), finished},
+                                         {QStringLiteral("running"), false},
+                                         {QStringLiteral("bytesLoaded"), 0},
+                                         {QStringLiteral("bytesTotal"), 8}});
+            return HttpTestServer::Response{
+                .body = QJsonDocument(QJsonObject{{QStringLiteral("data"), links}}).toJson()};
+        });
+        server.json("/linkgrabberv2/queryLinkCrawlerJobs",
+                    "{\"data\":[{\"jobId\":77,\"checking\":false,\"crawling\":false}]}");
+        server.route("GET", "/linkgrabberv2/queryLinks", [this](const auto& r) {
+            scoped = scoped && QUrl::fromPercentEncoding(r.query).contains(
+                                   QStringLiteral("\"jobUUIDs\":[77]"));
+            if (moved)
+                return HttpTestServer::Response{.body = "{\"data\":[]}"};
+            if (mirrors)
+                return HttpTestServer::Response{
+                    .body = "{\"data\":[{\"uuid\":88,\"name\":\"a.mp4\",\"availability\":"
+                            "\"ONLINE\",\"bytesTotal\":8},{\"uuid\":89,\"name\":\"B 01.mp4\","
+                            "\"availability\":\"ONLINE\",\"bytesTotal\":8},{\"uuid\":90,\"name\":"
+                            "\"c.mp4\",\"availability\":\"OFFLINE\"}]}"};
+            return HttpTestServer::Response{
+                .body = "{\"data\":[{\"uuid\":88,\"availability\":\"ONLINE\"}]}"};
+        });
+        server.route("GET", "/linkgrabberv2/renameLink", [this](const auto& r) {
+            renamed.append(QUrl::fromPercentEncoding(r.query));
+            return HttpTestServer::Response{.body = "{\"data\":null}"};
+        });
+        server.route("GET", "/linkgrabberv2/moveToDownloadlist", [this](const auto& r) {
+            scoped = scoped && QUrl::fromPercentEncoding(r.query).toLatin1() == owned();
+            moved = true;
+            return HttpTestServer::Response{.body = "{\"data\":null}"};
+        });
+        server.route("GET", "/downloadsV2/forceDownload", [this](const auto& r) {
+            scoped = scoped && QUrl::fromPercentEncoding(r.query).toLatin1() == owned();
+            return HttpTestServer::Response{.body = "{\"data\":null}"};
+        });
+        server.route("GET", "/linkgrabberv2/abort", [this](const auto& r) {
+            scoped = scoped && QUrl::fromPercentEncoding(r.query) == QStringLiteral("77");
+            return HttpTestServer::Response{.body = "{\"data\":true}"};
+        });
+        for (const auto& prefix : {QByteArray("/linkgrabberv2/"), QByteArray("/downloadsV2/")}) {
+            server.route("GET", prefix + "removeLinks", [this, prefix](const auto& r) {
+                // Offline mirrors leave the link grabber; a cancel takes the episode's own.
+                const auto query = QUrl::fromPercentEncoding(r.query).toLatin1();
+                scoped = scoped && (query == owned() || (mirrors && prefix == "/linkgrabberv2/" &&
+                                                         !moved && query == "[90]&[]"));
+                ++removed;
+                return HttpTestServer::Response{.body = "{\"data\":null}"};
+            });
+        }
+    }
+};
+
+// Reusable fixture for fast in-memory DownloadManager suites backed by FakeTransferEngine.
+struct FakeDownloadFixture {
+    std::unique_ptr<QTemporaryDir> root;
+    std::list<FakeJd> jds;
+    std::unique_ptr<HttpTestServer> server;
+    std::unique_ptr<QNetworkAccessManager> network;
+    std::unique_ptr<storage::Database> database;
+    std::unique_ptr<library::LibraryRepository> library;
+    std::unique_ptr<downloads::DownloadRepository> repository;
+    std::unique_ptr<api::ApiClient> api;
+    std::unique_ptr<downloads::mega::Api> mega;
+    std::unique_ptr<downloads::pixeldrain::Api> pixeldrain;
+    std::unique_ptr<FakeTransferEngine> engine;
+    std::unique_ptr<downloads::DownloadManager> manager;
+
+    QString downloadsDir;
+    QString dbPath;
+    int megaCalls = 0;
+    int transferCalls = 0;
+    int maxConcurrent = 2;
+    bool enqueueStartsQueue = true;
+    int maxExtraForced = downloads::kDefaultMaxExtraForced;
+    downloads::DownloadSchedule schedule;
+    std::function<QDateTime()> nowLocal;
+    std::function<QDateTime()> nowUtc;
+    downloads::DownloadEngine downloadEngine = downloads::DownloadEngine::Native;
+    downloads::DownloadEngine otherServers = downloads::DownloadEngine::Native;
+    QUrl jdEndpoint;
+    QString jdDevice;
+    QList<api::Provider> providers{api::Provider::Mega, api::Provider::Pixeldrain,
+                                   api::Provider::Mp4Upload};
+    std::function<bool()> launchJd;
+    int jdLaunches = 0;
+    QList<QDateTime> jdLaunchedAt;
+    std::chrono::milliseconds jdLaunchWait{60};
+    std::chrono::milliseconds jdStartPoll{10};
+    std::chrono::milliseconds pollInterval{10};
+    std::chrono::milliseconds jdPollInterval{15};
+    std::chrono::milliseconds engineRestartDelay{20};
+
+    void init(bool start_manager = true) {
+        root = std::make_unique<QTemporaryDir>();
+        downloadsDir = root->filePath(QStringLiteral("Anime"));
+        dbPath = root->filePath(QStringLiteral("library.sqlite3"));
+        server = std::make_unique<HttpTestServer>();
+        QVERIFY(server->listen());
+        network = std::make_unique<QNetworkAccessManager>();
+        network->setProxy(QNetworkProxy::NoProxy);
+        auto opened = storage::Database::open(dbPath);
+        QVERIFY(opened);
+        database = std::move(*opened);
+        library = std::make_unique<library::LibraryRepository>(*database);
+        repository = std::make_unique<downloads::DownloadRepository>(*database);
+        for (const auto& slug : {kFrieren, kBebop, kDandadan}) {
+            library::AnimeRecord anime;
+            anime.slug = slug;
+            anime.title = titleOf(slug);
+            QVERIFY(library->saveSnapshot(anime));
+        }
+        api = std::make_unique<api::ApiClient>(
+            *network, api::ApiClient::Options{.baseUrl = server->url(QStringLiteral("/api/v1/"))});
+        mega = std::make_unique<downloads::mega::Api>(*network, nullptr,
+                                                      server->url(QStringLiteral("/cs")));
+        pixeldrain = std::make_unique<downloads::pixeldrain::Api>(*network, nullptr, server->url());
+        megaCalls = 0;
+        transferCalls = 0;
+        maxConcurrent = 2;
+        enqueueStartsQueue = true;
+        maxExtraForced = downloads::kDefaultMaxExtraForced;
+        schedule = {};
+        nowLocal = {};
+        nowUtc = {};
+        downloadEngine = downloads::DownloadEngine::Native;
+        otherServers = downloads::DownloadEngine::Native;
+        jdEndpoint = server->url();
+        jdDevice.clear();
+        providers = {api::Provider::Mega, api::Provider::Pixeldrain, api::Provider::Mp4Upload};
+        launchJd = {};
+        jdLaunches = 0;
+        jdLaunchedAt.clear();
+        jdLaunchWait = std::chrono::milliseconds(60);
+        jdStartPoll = std::chrono::milliseconds(10);
+        pollInterval = std::chrono::milliseconds(10);
+        jdPollInterval = std::chrono::milliseconds(15);
+        engineRestartDelay = std::chrono::milliseconds(20);
+        if (start_manager) {
+            makeManager();
+        }
+    }
+
+    void cleanup() {
+        if (manager) {
+            bool stopped = false;
+            manager->shutdown([&] { stopped = true; }, false);
+            QVERIFY(stopped);
+        }
+        manager.reset();
+        engine.reset();
+        api.reset();
+        mega.reset();
+        pixeldrain.reset();
+        repository.reset();
+        library.reset();
+        database.reset();
+        network.reset();
+        server.reset();
+        jds.clear();
+        root.reset();
+    }
+
+    void makeManager(bool transfers = true, FakeTransferEngine::AddHandler handler = {}) {
+        engine = std::make_unique<FakeTransferEngine>();
+        if (handler) {
+            engine->setAddHandler(std::move(handler));
+        } else {
+            engine->setAutoComplete(megaEncrypted());
+        }
+        manager = std::make_unique<downloads::DownloadManager>(
+            downloads::DownloadManager::Services{
+                *api, *engine, *mega, *pixeldrain, *repository, *library, nullptr,
+                [this] {
+                    ++jdLaunches;
+                    jdLaunchedAt.append(nowUtc ? nowUtc() : QDateTime::currentDateTimeUtc());
+                    return launchJd && launchJd();
+                },
+                jdLaunchWait, pollInterval, jdPollInterval, nowLocal, nowUtc, jdStartPoll,
+                engineRestartDelay},
+            [this] {
+                return downloads::DownloadSettings{.directory = downloadsDir,
+                                                   .providers = providers,
+                                                   .maxConcurrent = maxConcurrent,
+                                                   .engine = downloadEngine,
+                                                   .otherServers = otherServers,
+                                                   .jdEndpoint = jdEndpoint,
+                                                   .jdDeviceId = jdDevice,
+                                                   .enqueueStartsQueue = enqueueStartsQueue,
+                                                   .maxExtraForced = maxExtraForced,
+                                                   .schedule = schedule};
+            });
+        manager->start(transfers);
+    }
+
+    void restart(bool transfers = true, FakeTransferEngine::AddHandler handler = {}) {
+        bool stopped = false;
+        manager->shutdown([&] { stopped = true; }, false);
+        QVERIFY(stopped);
+        manager.reset();
+        engine.reset();
+        makeManager(transfers, std::move(handler));
+    }
+
+    void serveMegaApi(int status = 200,
+                      const QList<std::pair<QByteArray, QByteArray>>& headers = {}) {
+        server->route("POST", "/cs", [this](const HttpTestServer::Request&) {
+            ++megaCalls;
+            const QJsonObject file{
+                {QStringLiteral("s"), megaVectors().value(u"size")},
+                {QStringLiteral("at"), megaVectors().value(u"attributes")},
+                {QStringLiteral("g"), server->url(QStringLiteral("/files/episode")).toString()}};
+            return HttpTestServer::Response{
+                .body = QJsonDocument(QJsonArray{file}).toJson(QJsonDocument::Compact)};
+        });
+        if (status != 200) {
+            server->route("GET", "/files/episode",
+                          [status, headers](const HttpTestServer::Request&) {
+                              return HttpTestServer::Response{.status = status, .headers = headers};
+                          });
+        }
+    }
+
+    void serveTransferApi() {
+        server->route("POST", "/cs", [this](const HttpTestServer::Request& request) {
+            const auto body = QJsonDocument::fromJson(request.body).array().first().toObject();
+            if (!request.query.contains("x=HJGrbGh1nZzI") || request.query.contains("p=")) {
+                return HttpTestServer::Response{.body = "[-9]"};
+            }
+            ++transferCalls;
+            if (body.value(u"a").toString() == u"f") {
+                const QJsonArray nodes{
+                    QJsonObject{{QStringLiteral("h"), QStringLiteral("folder01")},
+                                {QStringLiteral("t"), 1}},
+                    QJsonObject{{QStringLiteral("h"), QStringLiteral("filenode")},
+                                {QStringLiteral("t"), 0},
+                                {QStringLiteral("s"), megaVectors().value(u"size")},
+                                {QStringLiteral("a"), megaVectors().value(u"attributes")},
+                                {QStringLiteral("k"), megaVectors().value(u"linkKey")}}};
+                return HttpTestServer::Response{
+                    .body = QJsonDocument(QJsonArray{QJsonObject{{QStringLiteral("f"), nodes}}})
+                                .toJson(QJsonDocument::Compact)};
+            }
+            const QJsonObject file{
+                {QStringLiteral("s"), megaVectors().value(u"size")},
+                {QStringLiteral("g"), server->url(QStringLiteral("/files/episode")).toString()}};
+            return HttpTestServer::Response{
+                .body = QJsonDocument(QJsonArray{file}).toJson(QJsonDocument::Compact)};
+        });
+    }
+
+    void resolveTo(const QByteArray& body, const QString& slug = kFrieren) {
+        server->route("POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+                      [body](const HttpTestServer::Request&) {
+                          return HttpTestServer::Response{.body = body};
+                      });
+    }
+
+    [[nodiscard]] QStringList askedProviders() const {
+        QStringList out;
+        for (const auto& request : server->requests()) {
+            if (request.path.endsWith("/downloads/resolve")) {
+                out.clear();
+                for (const auto& provider :
+                     QJsonDocument::fromJson(request.body).object().value(u"providers").toArray()) {
+                    out.append(provider.toString());
+                }
+            }
+        }
+        return out;
+    }
+
+    [[nodiscard]] QList<bool> refreshes() const {
+        QList<bool> asked;
+        for (const auto& request : server->requests()) {
+            if (request.path.endsWith("/downloads/resolve")) {
+                asked.append(
+                    QJsonDocument::fromJson(request.body).object().value(u"refresh").toBool());
+            }
+        }
+        return asked;
+    }
+
+    [[nodiscard]] QStringList stagingFolders() const {
+        return QDir(QDir(downloadsDir).filePath(kFrieren))
+            .entryList({QStringLiteral(".jd-*")}, QDir::Dirs | QDir::Hidden);
+    }
+
+    [[nodiscard]] QList<Episode> resolved() const {
+        QList<Episode> episodes;
+        for (const auto& request : server->requests()) {
+            if (request.path.endsWith("/downloads/resolve")) {
+                const auto numbers = QJsonDocument::fromJson(request.body)
+                                         .object()
+                                         .value(u"episodeNumbers")
+                                         .toArray();
+                episodes.append({QString::fromLatin1(request.path.split('/').value(4)),
+                                 numbers.first().toDouble()});
+            }
+        }
+        return episodes;
+    }
+
+    [[nodiscard]] QList<Episode> listed() const {
+        QList<Episode> episodes;
+        for (const auto& task : manager->tasks()) {
+            episodes.append({task.slug, task.number});
+        }
+        return episodes;
+    }
+
+    [[nodiscard]] std::optional<downloads::Task> taskOf(qint64 id) const {
+        return manager->task(id);
+    }
+
+    [[nodiscard]] std::optional<downloads::Task> taskFor(const QString& slug, double number) const {
+        for (const auto& task : manager->tasks()) {
+            if (task.slug == slug && task.number == number) {
+                return task;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::expected<downloads::Enqueued, QString> enqueueMany(const QString& slug,
+                                                            const QList<double>& numbers) {
+        return manager->enqueueMany(slug, numbers, titleOf(slug), downloads::TaskOrigin::Manual);
+    }
+
+    [[nodiscard]] QString episodePath(const QString& slug, double number) const {
+        return util::downloadBasePath(QDir(downloadsDir).filePath(titleOf(slug)), titleOf(slug),
+                                      number);
+    }
+};
+
+} // namespace animehub::testing
+
+#endif // ANIMEHUB_TESTS_DOWNLOAD_TEST_SUPPORT_H

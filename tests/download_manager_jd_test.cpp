@@ -1,0 +1,649 @@
+#include "download_test_support.h"
+
+#include <QSignalSpy>
+#include <QTest>
+#include <QTimeZone>
+
+using namespace animehub;
+using namespace animehub::downloads;
+using namespace animehub::testing;
+using namespace Qt::StringLiterals;
+
+// Fast in-memory DownloadManager suite covering JDownloader / MyJDownloader hand-over, mirror
+// deduplication, extraction wait, launch retries, staging rollback, and unchanged-poll zero-write.
+class DownloadManagerJdTest final : public QObject {
+    Q_OBJECT
+
+    FakeDownloadFixture f_;
+
+private slots:
+    void init() {
+        f_.init();
+    }
+
+    void cleanup() {
+        f_.cleanup();
+    }
+
+    void jdReconcilesAfterRestartAndWaitsForExtraction() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        auto created = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(created);
+        const auto id = *created;
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->engineJobId, 77);
+        QCOMPARE(f_.taskOf(id)->engineLinkIds, QList<qint64>{88});
+        const auto destination = f_.taskOf(id)->engineDestination;
+        QCOMPARE(f_.taskOf(id)->targetPath, f_.episodePath(kFrieren, 1));
+        QVERIFY(destination.startsWith(QDir(f_.downloadsDir).filePath(titleOf(kFrieren))));
+        f_.downloadEngine = DownloadEngine::Native;
+        f_.restart();
+        QCOMPARE(f_.taskOf(id)->engine, DownloadEngine::JDownloaderLocal);
+        QCOMPARE(f_.taskOf(id)->engineDestination, destination);
+        QCOMPARE(jd.submissions, 1);
+        jd.finished = true;
+        jd.extracting = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->enginePhase, QStringLiteral("extracting"),
+                                  kDownloadTestTimeout);
+        QVERIFY(f_.taskOf(id)->state != TaskState::Completed);
+        QVERIFY(QDir(destination).mkpath(QStringLiteral("Extracted/Season 1")));
+        QFile media(QDir(destination).filePath(QStringLiteral("Extracted/episode.mkv")));
+        QVERIFY(media.open(QIODevice::WriteOnly));
+        QCOMPARE(media.write("12345678"), 8);
+        media.close();
+        jd.extracting = false;
+        jd.extracted = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(jd.submissions, 1);
+        QVERIFY(jd.scoped);
+        QVERIFY(f_.library->episodeLocations(kFrieren, 1)->size() == 1);
+        QCOMPARE(f_.taskOf(id)->targetPath, f_.episodePath(kFrieren, 1) + QStringLiteral(".mkv"));
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath),
+                 QString::fromLatin1(
+                     QCryptographicHash::hash("12345678", QCryptographicHash::Sha256).toHex()));
+        QVERIFY(!QFileInfo::exists(media.fileName()));
+        QVERIFY(!QFileInfo::exists(destination));
+        for (const auto& r : f_.server->requests()) {
+            QVERIFY(r.path != "/downloadcontroller/start" && r.path != "/downloadcontroller/stop" &&
+                    r.path != "/downloadcontroller/pause");
+        }
+    }
+
+    void jdCanonicalDestinationNeverOverwritesExistingCopy() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto created =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(created);
+        const auto id = *created;
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        const auto base = f_.taskOf(id)->targetPath;
+        QFile existing(base + QStringLiteral(".mkv"));
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        QCOMPARE(existing.write("old-copy"), 8);
+        existing.close();
+        const auto oldHash = sha256File(existing.fileName());
+        const auto stage = f_.taskOf(id)->engineDestination;
+        QFile media(QDir(stage).filePath(QStringLiteral("provider.mkv")));
+        QVERIFY(media.open(QIODevice::WriteOnly));
+        QCOMPARE(media.write("new-copy"), 8);
+        media.close();
+        const auto newHash = sha256File(media.fileName());
+        QVERIFY(QDir(stage).mkpath(QStringLiteral("Sample")));
+        QFile notes(QDir(stage).filePath(QStringLiteral("provider.nfo")));
+        QVERIFY(notes.open(QIODevice::WriteOnly));
+        QCOMPARE(notes.write("notes"), 5);
+        notes.close();
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->targetPath, base + QStringLiteral(" (2).mkv"));
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath), newHash);
+        QCOMPARE(sha256File(existing.fileName()), oldHash);
+        QVERIFY(!QFileInfo::exists(media.fileName()));
+        QVERIFY(QFileInfo::exists(notes.fileName()));
+        QVERIFY(QFileInfo(QDir(stage).filePath(QStringLiteral("Sample"))).isDir());
+        QCOMPARE(jd.submissions, 1);
+        QVERIFY(jd.scoped);
+    }
+
+    void jdTasksLeaveTheNativeSlotsFree() {
+        const DownloadManager::Services defaults{*f_.api,        *f_.engine,     *f_.mega,
+                                                 *f_.pixeldrain, *f_.repository, *f_.library};
+        QCOMPARE(defaults.jdPollInterval, std::chrono::seconds(5));
+        QVERIFY(defaults.jdPollInterval > defaults.pollInterval);
+        // Native polls at 10 ms while JD polls at 200 ms: verify JD keeps its slower cadence.
+        f_.pollInterval = std::chrono::milliseconds(10);
+        f_.jdPollInterval = std::chrono::milliseconds(200);
+        f_.restart();
+        f_.maxConcurrent = 1;
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto handed = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(handed);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        f_.downloadEngine = DownloadEngine::Native;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        const auto native = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
+        QVERIFY(native);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*native)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*handed)->state, TaskState::Downloading);
+        // Wait for one JD poll tick and verify the poll count only grew by 1..2 (not at native's
+        // 10 ms rate).
+        const auto before = f_.server->count("/downloadsV2/queryLinks");
+        QTRY_VERIFY_WITH_TIMEOUT(f_.server->count("/downloadsV2/queryLinks") >= before + 1,
+                                 kDownloadTestTimeout);
+        QVERIFY(f_.server->count("/downloadsV2/queryLinks") - before <= 2);
+    }
+
+    void jdJobWithoutFilesFailsAndARetryHandsItOverAgain() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.server->route("GET", "/linkgrabberv2/queryLinks", [](const auto&) {
+            return HttpTestServer::Response{.body = "{\"data\":[]}"};
+        });
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::SourceRemoved);
+        QCOMPARE(f_.taskOf(*id)->issueDetail,
+                 QStringLiteral("JDownloader no encontró ningún archivo en el enlace."));
+        QVERIFY(!f_.taskOf(*id)->handedOver());
+        QCOMPARE(jd.submissions, 1);
+
+        jd.install(*f_.server);
+        f_.manager->retry(*id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(jd.submissions, 2);
+        QCOMPARE(f_.taskOf(*id)->state, TaskState::Downloading);
+    }
+
+    void jdOrganizationFailurePreservesSourceAndRetriesSameJob() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto created =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(created);
+        const auto id = *created;
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        const auto base = f_.taskOf(id)->targetPath;
+        const auto stage = f_.taskOf(id)->engineDestination;
+        QFile media(QDir(stage).filePath(QStringLiteral("provider.mp4")));
+        QVERIFY(media.open(QIODevice::WriteOnly));
+        QCOMPARE(media.write("verified"), 8);
+        media.close();
+        const auto hash = sha256File(media.fileName());
+        QFile blocker(f_.root->filePath(QStringLiteral("blocked-directory")));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.write("file");
+        blocker.close();
+        bool stopped = false;
+        f_.manager->shutdown([&] { stopped = true; }, false);
+        QVERIFY(stopped);
+        auto pinned = *f_.taskOf(id);
+        pinned.targetPath = blocker.fileName() + QStringLiteral("/episode");
+        QVERIFY(f_.repository->save(pinned));
+        f_.manager.reset();
+        f_.engine.reset();
+        f_.makeManager();
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::Storage);
+        QCOMPARE(sha256File(media.fileName()), hash);
+        QVERIFY(f_.library->episodeLocations(kFrieren, 1)->isEmpty());
+        QCOMPARE(jd.submissions, 1);
+        pinned = *f_.taskOf(id);
+        pinned.targetPath = base;
+        QVERIFY(f_.repository->save(pinned));
+        f_.restart();
+        f_.manager->retry(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->targetPath, base + QStringLiteral(".mp4"));
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath), hash);
+        QCOMPARE(jd.submissions, 1);
+        QVERIFY(jd.scoped);
+    }
+
+    void jdCancellationDuringSubmissionWaitsForOwnedIds() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.submitDelay = 80;
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE(jd.submissions, 1);
+        f_.manager->cancel(*id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Cancelled,
+                                  kDownloadTestTimeout);
+        QVERIFY(jd.scoped);
+        QCOMPARE(jd.removed, 1);
+        QVERIFY(!jd.moved);
+    }
+
+    void jdFinishedWithoutLocalMediaDoesNotComplete() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        jd.finished = true;
+        QFile outside(f_.root->filePath(QStringLiteral("outside-owned.mp4")));
+        QVERIFY(outside.open(QIODevice::WriteOnly));
+        QCOMPARE(outside.write("outside!"), 8);
+        outside.close();
+        const auto outsideHash = sha256File(outside.fileName());
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::Storage);
+        QVERIFY(f_.library->episodeLocations(kFrieren, 1)->isEmpty());
+        QCOMPARE(jd.submissions, 1);
+        QCOMPARE(sha256File(outside.fileName()), outsideHash);
+    }
+
+    void jdUncertainSubmissionNeverResubmitsOnRestart() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        f_.server->route("GET", "/linkgrabberv2/addLinks", [](const auto&) {
+            return HttpTestServer::Response{.body = "{\"data\":null}"};
+        });
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QVERIFY(!f_.taskOf(*id)->engineSubmission.isEmpty());
+        f_.restart();
+        f_.manager->retry(*id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.server->count("/linkgrabberv2/addLinks"), 1);
+        QCOMPARE(f_.server->count("/api/v1/anime/sousou-no-frieren/downloads/resolve"), 1);
+    }
+
+    void episodeOnlyOnOtherServersGoesOnWithJDownloaderIntoTheLibrary() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        const auto mp4upload = QStringLiteral("https://www.mp4upload.com/abc123");
+        f_.resolveTo(resolution({{"MP4UPLOAD", mp4upload},
+                                 {"ONE_FICHIER", QStringLiteral("https://1fichier.com/?x")}}));
+        const auto created =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(created);
+        const auto id = *created;
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QCOMPARE(f_.server->count("/api/v1/anime/sousou-no-frieren/downloads/resolve"), 1);
+        QCOMPARE(f_.askedProviders(),
+                 (QStringList{QStringLiteral("MEGA"), QStringLiteral("PIXELDRAIN"),
+                              QStringLiteral("MP4UPLOAD"), QStringLiteral("TRANSFERIT"),
+                              QStringLiteral("ONE_FICHIER")}));
+        QCOMPARE(jd.links, mp4upload);
+        const auto handed = *f_.taskOf(id);
+        QCOMPARE(handed.engine, DownloadEngine::JDownloaderLocal);
+        QCOMPARE(handed.engineEndpoint, f_.server->url().toString());
+        QCOMPARE(handed.provider, api::Provider::Mp4Upload);
+        QCOMPARE(handed.state, TaskState::Downloading);
+        QVERIFY(handed.engineDestination.startsWith(
+            QDir(f_.downloadsDir).filePath(titleOf(kFrieren)) + QStringLiteral("/.jd-")));
+        QCOMPARE(QDir::fromNativeSeparators(jd.destination), handed.engineDestination);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->bytesTotal, 8, kDownloadTestTimeout);
+        QFile media(QDir(handed.engineDestination).filePath(QStringLiteral("abc123.mp4")));
+        QVERIFY(media.open(QIODevice::WriteOnly));
+        QCOMPARE(media.write("12345678"), 8);
+        media.close();
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        const auto path = f_.episodePath(kFrieren, 1) + QStringLiteral(".mp4");
+        QCOMPARE(f_.taskOf(id)->targetPath, path);
+        const auto episode = f_.library->episode(kFrieren, 1);
+        QVERIFY(episode && *episode);
+        QCOMPARE((*episode)->filePath, path);
+        QVERIFY(!QFileInfo::exists(handed.engineDestination));
+        QCOMPARE(jd.submissions, 1);
+        QVERIFY(jd.scoped);
+    }
+
+    void withoutJDownloaderAnEpisodeOnlyOnOtherServersFails() {
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"MP4UPLOAD", QStringLiteral("https://www.mp4upload.com/abc123")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::NoSource);
+        QCOMPARE(f_.taskOf(*id)->engine, DownloadEngine::Native);
+        QCOMPARE(f_.askedProviders(),
+                 (QStringList{QStringLiteral("MEGA"), QStringLiteral("PIXELDRAIN"),
+                              QStringLiteral("TRANSFERIT"), QStringLiteral("MP4UPLOAD"),
+                              QStringLiteral("ONE_FICHIER")}));
+        QCOMPARE(f_.taskOf(*id)->excludedServers, QList<api::Provider>{api::Provider::Mp4Upload});
+        QCOMPARE(jd.submissions, 0);
+    }
+
+    void anEpisodeOnlyOnServersTurnedOffNamesThem() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        f_.providers = {api::Provider::Mega, api::Provider::Pixeldrain};
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"ONE_FICHIER", QStringLiteral("https://1fichier.com/?x")},
+                        {"MP4UPLOAD", QStringLiteral("https://www.mp4upload.com/abc123")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::NoSource);
+        QCOMPARE(f_.taskOf(*id)->excludedServers,
+                 (QList<api::Provider>{api::Provider::OneFichier, api::Provider::Mp4Upload}));
+        QCOMPARE(jd.submissions, 0);
+        f_.resolveTo(resolution({}));
+        f_.manager->retry(*id);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            f_.server->count("/api/v1/anime/sousou-no-frieren/downloads/resolve"), 2,
+            kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QVERIFY(f_.taskOf(*id)->excludedServers.isEmpty());
+    }
+
+    void otherServersStopWithTheReasonWhenJDownloaderDoesNotAnswer() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        f_.jdEndpoint = closedPort();
+        QVERIFY(f_.jdEndpoint.isValid());
+        QVERIFY(f_.jdEndpoint.port() != 3128);
+        f_.resolveTo(
+            resolution({{"MP4UPLOAD", QStringLiteral("https://www.mp4upload.com/abc123")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::Engine);
+        QCOMPARE(
+            f_.taskOf(*id)->issueDetail,
+            QStringLiteral(
+                "JDownloader no responde en este PC. Activa su API local o usa MyJDownloader."));
+        QVERIFY(!f_.taskOf(*id)->handedOver());
+
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.jdEndpoint = f_.server->url();
+        f_.manager->retry(*id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(jd.submissions, 1);
+        QCOMPARE(f_.taskOf(*id)->engineEndpoint, f_.server->url().toString());
+        QCOMPARE(f_.jdLaunches, 1);
+    }
+
+    void otherServersThroughMyJDownloaderStopWithoutTheAccount() {
+        f_.otherServers = DownloadEngine::JDownloaderCloud;
+        f_.jdDevice = QStringLiteral("dev1");
+        f_.resolveTo(
+            resolution({{"MP4UPLOAD", QStringLiteral("https://www.mp4upload.com/abc123")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->engine, DownloadEngine::JDownloaderCloud);
+        QCOMPARE(f_.taskOf(*id)->issueDetail,
+                 QStringLiteral("Conecta tu cuenta de MyJDownloader en Ajustes."));
+        QVERIFY(!f_.taskOf(*id)->handedOver());
+    }
+
+    void megaQuotaHandsTheEpisodeToJDownloaderWithEveryServer() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        const auto pixeldrain = QStringLiteral("https://pixeldrain.com/u/abc123");
+        const auto mp4upload = QStringLiteral("https://www.mp4upload.com/abc123");
+        f_.resolveTo(resolution({{"MEGA", megaUrl()},
+                                 {"PIXELDRAIN", pixeldrain},
+                                 {"MP4UPLOAD", mp4upload},
+                                 {"ONE_FICHIER", QStringLiteral("https://1fichier.com/?x")}}));
+        f_.server->route("POST", "/cs", [](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.body = "[{\"e\":-17}]"};
+        });
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(jd.links, QStringList({megaUrl(), pixeldrain, mp4upload}).join(u'\n'));
+        QCOMPARE(f_.taskOf(*id)->engine, DownloadEngine::JDownloaderLocal);
+        QCOMPARE(f_.taskOf(*id)->detour, TaskIssue::Quota);
+        QVERIFY(f_.manager->megaQuota() && !f_.manager->megaQuota()->known);
+        QCOMPARE(jd.submissions, 1);
+        QVERIFY(jd.scoped);
+    }
+
+    void mirrorsShareOneNameAndCountOnce() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.mirrors = true;
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"MP4UPLOAD", QStringLiteral("https://www.mp4upload.com/abc123")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(jd.renamed, QStringList{QStringLiteral("89&\"a.mp4\"")});
+        QCOMPARE(jd.removed, 1);
+        QCOMPARE(f_.taskOf(*id)->engineLinkIds, (QList<qint64>{88, 89}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->bytesTotal, 8, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->bytesDone, 2);
+        QVERIFY(jd.scoped);
+    }
+
+    void startsJDownloaderWhenAHandOverFindsItClosed() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        f_.jdEndpoint = closedPort();
+        QVERIFY(f_.jdEndpoint.isValid());
+        QVERIFY(f_.jdEndpoint.port() != 3128);
+        HttpTestServer started;
+        FakeJd jd;
+        f_.launchJd = [&] {
+            jd.install(started);
+            return started.listen(static_cast<quint16>(f_.jdEndpoint.port()));
+        };
+        f_.resolveTo(
+            resolution({{"MP4UPLOAD", QStringLiteral("https://www.mp4upload.com/abc123")}}));
+        started.json("/jd/version", "{\"data\":1}");
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(f_.jdLaunches, 1);
+        QCOMPARE(jd.submissions, 1);
+        QCOMPARE(f_.taskOf(*id)->state, TaskState::Downloading);
+        QVERIFY(jd.scoped);
+        bool stopped = false;
+        f_.manager->shutdown([&] { stopped = true; }, false);
+        QVERIFY(stopped);
+        f_.manager.reset();
+        f_.makeManager();
+    }
+
+    void withoutJDownloaderTheQuotaEpisodeGoesOnNatively() {
+        f_.otherServers = DownloadEngine::JDownloaderLocal;
+        f_.jdEndpoint = closedPort();
+        QVERIFY(f_.jdEndpoint.isValid());
+        QVERIFY(f_.jdEndpoint.port() != 3128);
+        f_.resolveTo(
+            resolution({{"MEGA", megaUrl()},
+                        {"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/abc123")}}));
+        f_.server->route("POST", "/cs", [](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.body = "[{\"e\":-17,\"tl\":900}]"};
+        });
+        const auto data = megaPlaintext();
+        f_.server->json("/api/file/abc123/info",
+                        QByteArrayLiteral("{\"name\":\"a.mp4\",\"size\":") +
+                            QByteArray::number(data.size()) + '}');
+        f_.engine->setAutoHold(32 * 1024, data.size());
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Downloading,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->provider, api::Provider::Pixeldrain,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*id)->engine, DownloadEngine::Native);
+        QVERIFY(f_.taskOf(*id)->jdUnreachable);
+        QCOMPARE(f_.taskOf(*id)->detour, TaskIssue::Quota);
+        QCOMPARE(f_.jdLaunches, 1);
+
+        f_.engine->complete(f_.engine->findGidByUrlContains(QStringLiteral("/abc123")), data);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(leftovers(f_.downloadsDir).isEmpty());
+        QVERIFY(!QDir(QDir(f_.downloadsDir).filePath(titleOf(kFrieren)))
+                     .entryList({QStringLiteral(".jd-*")}, QDir::Dirs | QDir::Hidden)
+                     .size());
+    }
+
+    void jdMultiFileCompletionRegistersCleanlyAndDbFailureFailsComplete() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto handed = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(handed);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        const auto stage = f_.taskOf(*handed)->engineDestination;
+        for (const auto* name : {"part1.mp4", "part2.mkv"}) {
+            QFile media(QDir(stage).filePath(QString::fromLatin1(name)));
+            QVERIFY(media.open(QIODevice::WriteOnly));
+            QCOMPARE(media.write("12345678"), 8);
+            media.close();
+        }
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*handed)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        const auto locations = f_.library->episodeLocations(kFrieren, 1);
+        QVERIFY(locations);
+        QCOMPARE(locations->size(), 2);
+        QVERIFY(!QFileInfo::exists(stage));
+
+        // When setEpisodeFile fails during native complete(), the task must fail with Storage
+        // rather than falsely completing, while preserving the downloaded file on disk.
+        f_.downloadEngine = DownloadEngine::Native;
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/bebop1")}}),
+            kBebop);
+        f_.server->json("/api/file/bebop1/info", "{\"name\":\"b.mp4\",\"size\":8}");
+        f_.engine->setAddHandler([this](
+                                     FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            (void)f_.database->run(QStringLiteral("DELETE FROM anime WHERE slug = ?"), {kBebop});
+            FakeTransferEngine::writeBytes(entry.partialPath, QByteArrayLiteral("video123"));
+            entry.status = ITransferEngine::Transfer::Status::Complete;
+            entry.completedBytes = 8;
+            entry.totalBytes = 8;
+            return std::nullopt;
+        });
+        const auto native = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
+        QVERIFY(native);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*native)->state, TaskState::Failed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*native)->issue, TaskIssue::Storage);
+        QVERIFY(f_.taskOf(*native)->issueDetail.contains(
+            QStringLiteral("No se pudo guardar el vídeo en la biblioteca")));
+        QVERIFY(QFileInfo::exists(f_.episodePath(kBebop, 1) + QStringLiteral(".mp4")));
+    }
+
+    void jdMultiFileDbFailureRollsBackMovedFilesToStaging() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto handed = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(handed);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        const auto stage = f_.taskOf(*handed)->engineDestination;
+        QStringList staged_files;
+        for (const auto* name : {"part1.mp4", "part2.mkv"}) {
+            const auto path = QDir(stage).filePath(QString::fromLatin1(name));
+            QFile media(path);
+            QVERIFY(media.open(QIODevice::WriteOnly));
+            QCOMPARE(media.write("12345678"), 8);
+            media.close();
+            staged_files.append(path);
+        }
+        QVERIFY(f_.database->run(QStringLiteral("DELETE FROM anime WHERE slug = ?"), {kFrieren}));
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*handed)->state, TaskState::Failed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(*handed)->issue, TaskIssue::Storage);
+        QCOMPARE(f_.taskOf(*handed)->issueDetail,
+                 QStringLiteral("No se pudo guardar el vídeo en la biblioteca."));
+        for (const auto& path : staged_files) {
+            QVERIFY(QFileInfo::exists(path));
+        }
+        QVERIFY(!QFileInfo::exists(f_.episodePath(kFrieren, 1) + QStringLiteral(".mp4")));
+        QVERIFY(!QFileInfo::exists(f_.episodePath(kFrieren, 1) + QStringLiteral(".mkv")));
+    }
+
+    void observeJdSkipsDatabaseWritesWhenPollStateIsUnchanged() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.bytesLoaded = 2;
+        jd.speed = 100;
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto created =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(created);
+        const auto id = *created;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->bytesDone, 2, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->enginePhase, QStringLiteral("transferring"));
+
+        // Install a temp SQLite trigger to count every UPDATE on `download`.
+        QVERIFY(f_.database->run(QStringLiteral("CREATE TEMP TABLE jd_update_log (n INTEGER)")));
+        QVERIFY(f_.database->run(
+            QStringLiteral("CREATE TEMP TRIGGER jd_track_updates AFTER UPDATE ON download "
+                           "BEGIN INSERT INTO jd_update_log VALUES (1); END")));
+        const auto writeCount = [&] {
+            auto q = f_.database->run(QStringLiteral("SELECT COUNT(*) FROM jd_update_log"));
+            return q && q->next() ? q->value(0).toInt() : -1;
+        };
+
+        const int polls_before = f_.server->count("/downloadsV2/queryLinks");
+        const int wal_before = walCommitCount(f_.dbPath);
+        QSignalSpy changed(f_.manager.get(), &DownloadManager::taskChanged);
+
+        // Wait for at least 3 identical JD polls: zero DB updates, zero WAL commits, zero signals.
+        QTRY_VERIFY_WITH_TIMEOUT(f_.server->count("/downloadsV2/queryLinks") >= polls_before + 3,
+                                 kDownloadTestTimeout);
+        QCOMPARE(writeCount(), 0);
+        QCOMPARE(walCommitCount(f_.dbPath), wal_before);
+        QCOMPARE(changed.size(), 0);
+
+        // Speed-only change emits taskChanged (live telemetry) without writing to SQLite.
+        jd.speed = 250;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->bytesPerSecond, 250, kDownloadTestTimeout);
+        QCOMPARE(writeCount(), 0);
+        QCOMPARE(walCommitCount(f_.dbPath), wal_before);
+        QVERIFY(changed.size() >= 1);
+
+        // Progress change writes once to SQLite.
+        jd.bytesLoaded = 5;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->bytesDone, 5, kDownloadTestTimeout);
+        QCOMPARE(writeCount(), 1);
+        QCOMPARE(walCommitCount(f_.dbPath), wal_before + 1);
+    }
+};
+
+QTEST_GUILESS_MAIN(DownloadManagerJdTest)
+#include "download_manager_jd_test.moc"
