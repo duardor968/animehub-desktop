@@ -235,7 +235,7 @@ Item {
             bottomPadding: 0
             display: AbstractButton.IconOnly
             text: isRetry ? "Reintentar fallidos"
-                  : isQueueToggle ? (queueWillStart ? "Iniciar cola" : "Pausar cola")
+                  : isQueueToggle ? (queueWillStart ? "Reanudar cola" : "Pausar cola")
                   : "Reanudar todo"
             icon.source: Theme.source(isRetry ? Theme.icon.retry
                                       : isQueueToggle ? (queueWillStart ? Theme.icon.play

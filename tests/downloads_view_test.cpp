@@ -1,5 +1,6 @@
 #include "app/display.h"
 #include "app/downloads_view.h"
+#include "downloads/aria2.h"
 #include "http_test_server.h"
 
 #include <QDir>
@@ -1192,7 +1193,7 @@ private slots:
             view.headerTasks()->data(view.headerTasks()->index(0), ERole::StateTextRole).toString(),
             QStringLiteral("Esperando horario · 23:00"));
 
-        // Clicking "Iniciar cola" while schedule-blocked overrides until the next boundary.
+        // Clicking "Reanudar cola" while schedule-blocked overrides until the next boundary.
         view.toggleQueueRunning();
         QVERIFY(view.queueRunning());
         QVERIFY(!view.scheduleBlocked());
