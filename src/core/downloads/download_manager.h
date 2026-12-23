@@ -15,6 +15,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 
 #include <atomic>
@@ -90,6 +91,8 @@ public:
         std::chrono::milliseconds jdStartPoll = std::chrono::seconds(2);
         // Delay before restarting the transfer engine after an unexpected failure.
         std::chrono::milliseconds engineRestartDelay = std::chrono::seconds(5);
+        // How often a queue change that could not be saved is saved again.
+        std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -119,6 +122,10 @@ public:
     // Global queue switch (Start/Pause). Pausing stops active normal native tasks while keeping
     // forced tasks running. Starting resumes paused-with-all normal tasks and optionally overrides
     // an active schedule block until the next scheduled boundary.
+    //
+    // What lowers activity (pausing, the schedule window closing, cancelling) takes effect even
+    // when the queue cannot be saved; the save is retried and saveFailed() reports it once. What
+    // raises it (resuming, starting) happens only once saved: read queueRunning() afterwards.
     void setQueueRunning(bool running, bool override_schedule = false);
     void overrideScheduleUntilNextBoundary();
     void clearScheduleOverride();
@@ -189,6 +196,8 @@ signals:
     void queueStateChanged();
     void scheduleStateChanged();
     void oneShotScheduleExpired();
+    // The queue could not be saved; emitted once until a save goes through again.
+    void saveFailed(const QString& message);
 
 private:
     struct Live {
@@ -266,6 +275,11 @@ private:
     // Saves `batch` in one transaction, then puts it in memory and announces it: a taskChanged
     // slot reads what it names. False, with memory untouched, when the save fails.
     bool storeBatch(const QList<Task>& batch, bool announce = true);
+    // One transaction; a failure is logged and reported once through saveFailed().
+    bool persist(const QList<Task>& batch);
+    // For changes that lower activity and apply anyway: what fails to save is saved again later.
+    void persistOrRetry(const QList<Task>& batch);
+    void retryUnsaved();
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
@@ -314,6 +328,9 @@ private:
     QTimer poll_timer_;
     QTimer jd_poll_timer_;
     QTimer wake_timer_;
+    QTimer save_retry_timer_;
+    QSet<qint64> unsaved_; // tasks whose current state is not saved yet
+    bool save_failure_reported_ = false;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;

@@ -1631,19 +1631,18 @@ void DownloadsView::retryAllFailed() {
 
 void DownloadsView::toggleQueueRunning() {
     if (manager_.queueRunning() && !manager_.scheduleBlocked()) {
-        settings_.setQueueRunning(false);
         manager_.setQueueRunning(false);
     } else {
-        const bool override_schedule = manager_.scheduleBlocked();
-        settings_.setQueueRunning(true);
-        manager_.setQueueRunning(true, override_schedule);
+        manager_.setQueueRunning(true, manager_.scheduleBlocked());
     }
+    // What the queue did, not what was asked: resuming stays undone if it could not be saved.
+    settings_.setQueueRunning(manager_.queueRunning());
     reorderNow();
 }
 
 void DownloadsView::pauseQueue() {
-    settings_.setQueueRunning(false);
     manager_.setQueueRunning(false);
+    settings_.setQueueRunning(manager_.queueRunning());
     reorderNow();
 }
 

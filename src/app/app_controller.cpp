@@ -270,6 +270,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                                QFileInfo(executable).absolutePath());
             }},
         [this] { return settings_->downloads(); });
+    connect(downloads_.get(), &downloads::DownloadManager::saveFailed, this, [this] {
+        emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
+    });
     last_max_concurrent_ = settings_->maxConcurrent();
     connect(settings_.get(), &AppSettings::changed, this, [this] {
         const int next_concurrent = settings_->maxConcurrent();

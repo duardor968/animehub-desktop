@@ -323,6 +323,7 @@ struct FakeDownloadFixture {
     std::chrono::milliseconds pollInterval{10};
     std::chrono::milliseconds jdPollInterval{15};
     std::chrono::milliseconds engineRestartDelay{20};
+    std::chrono::milliseconds saveRetryInterval{20};
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -369,6 +370,7 @@ struct FakeDownloadFixture {
         pollInterval = std::chrono::milliseconds(10);
         jdPollInterval = std::chrono::milliseconds(15);
         engineRestartDelay = std::chrono::milliseconds(20);
+        saveRetryInterval = std::chrono::milliseconds(20);
         if (start_manager) {
             makeManager();
         }
@@ -410,7 +412,7 @@ struct FakeDownloadFixture {
                     return launchJd && launchJd();
                 },
                 jdLaunchWait, pollInterval, jdPollInterval, nowLocal, nowUtc, jdStartPoll,
-                engineRestartDelay},
+                engineRestartDelay, saveRetryInterval},
             [this] {
                 return downloads::DownloadSettings{.directory = downloadsDir,
                                                    .providers = providers,

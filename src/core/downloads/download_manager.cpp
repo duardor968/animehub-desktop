@@ -102,6 +102,9 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
     connect(&jd_poll_timer_, &QTimer::timeout, this, &DownloadManager::pollJdTasks);
     wake_timer_.setSingleShot(true);
     connect(&wake_timer_, &QTimer::timeout, this, &DownloadManager::pump);
+    save_retry_timer_.setSingleShot(true);
+    save_retry_timer_.setInterval(services_.saveRetryInterval);
+    connect(&save_retry_timer_, &QTimer::timeout, this, &DownloadManager::retryUnsaved);
     connect(&services_.transfer, &ITransferEngine::ready, this, &DownloadManager::pump);
     connect(&services_.transfer, &ITransferEngine::failed, this, [this](const QString& message) {
         if (stopping_) {
@@ -213,7 +216,9 @@ void DownloadManager::shutdown(std::function<void()> done, bool save_session) {
     poll_timer_.stop();
     jd_poll_timer_.stop();
     wake_timer_.stop();
+    save_retry_timer_.stop();
     QList<Task> requeued;
+    QSet<qint64> requeued_ids;
     bool had_native_transfer = false;
     for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
         const auto live = live_.find(it.key());
@@ -230,11 +235,21 @@ void DownloadManager::shutdown(std::function<void()> done, bool save_session) {
             it->state == TaskState::Verifying) {
             it->state = TaskState::Queued; // picked up again on the next start
             requeued.append(*it);
+            requeued_ids.insert(it.key());
+        }
+    }
+    // A last chance for what could not be saved while running.
+    for (const auto id : std::as_const(unsaved_)) {
+        if (const auto it = tasks_.constFind(id);
+            it != tasks_.cend() && !requeued_ids.contains(id)) {
+            requeued.append(*it);
         }
     }
     if (!requeued.isEmpty()) {
         if (auto saved = services_.repository.save(requeued); !saved) {
             qWarning("download queue: %s", qPrintable(saved.error().message));
+        } else {
+            unsaved_.clear();
         }
     }
     services_.transfer.shutdown(std::move(done), had_native_transfer && save_session);
@@ -325,10 +340,8 @@ void DownloadManager::holdNormalTasksForSchedule() {
     if (to_save.isEmpty()) {
         return;
     }
-    if (auto saved = services_.repository.save(to_save); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
-        return;
-    }
+    // The window closing lowers activity: it holds the tasks even if the queue cannot be saved.
+    persistOrRetry(to_save);
     for (const auto& item : planned) {
         const auto id = item.task.id;
         if (item.wasDownloading) {
@@ -421,9 +434,7 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
                     ids.append(id);
                 }
             }
-            if (!pauseBatch(ids, true)) {
-                return;
-            }
+            pauseBatch(ids, true); // applies even when it cannot be saved
         } else {
             for (const auto id : tasks_.keys()) {
                 const auto it = tasks_.constFind(id);
@@ -1874,8 +1885,7 @@ bool DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
     if (batch.isEmpty()) {
         return true;
     }
-    if (auto saved = services_.repository.save(batch); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
+    if (!persist(batch)) {
         return false;
     }
     for (const auto& task : batch) {
@@ -1889,6 +1899,51 @@ bool DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
     }
     syncForcedActiveCount(announce);
     return true;
+}
+
+bool DownloadManager::persist(const QList<Task>& batch) {
+    if (batch.isEmpty()) {
+        return true;
+    }
+    if (auto saved = services_.repository.save(batch); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+        if (!std::exchange(save_failure_reported_, true)) {
+            emit saveFailed(saved.error().message);
+        }
+        return false;
+    }
+    if (unsaved_.isEmpty()) {
+        save_failure_reported_ = false;
+    }
+    return true;
+}
+
+void DownloadManager::persistOrRetry(const QList<Task>& batch) {
+    if (persist(batch)) {
+        return;
+    }
+    for (const auto& task : batch) {
+        unsaved_.insert(task.id);
+    }
+    save_retry_timer_.start();
+}
+
+void DownloadManager::retryUnsaved() {
+    if (stopping_ || unsaved_.isEmpty()) {
+        return;
+    }
+    // Their state now, which may have moved on since the save that failed.
+    QList<Task> batch;
+    for (const auto id : std::as_const(unsaved_)) {
+        if (const auto it = tasks_.constFind(id); it != tasks_.cend()) {
+            batch.append(*it);
+        }
+    }
+    auto pending = std::exchange(unsaved_, {});
+    if (!persist(batch)) {
+        unsaved_ = std::move(pending);
+        save_retry_timer_.start();
+    }
 }
 
 void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
@@ -1983,10 +2038,8 @@ bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
     if (to_save.isEmpty()) {
         return true;
     }
-    if (auto saved = services_.repository.save(to_save); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
-        return false;
-    }
+    // Pausing lowers activity: it applies even if the queue cannot be saved.
+    persistOrRetry(to_save);
     for (const auto& item : planned) {
         const auto id = item.task.id;
         if (item.wasDownloading) {
@@ -2043,8 +2096,8 @@ bool DownloadManager::resumeBatch(const QList<qint64>& ids) {
     if (to_save.isEmpty()) {
         return true;
     }
-    if (auto saved = services_.repository.save(to_save); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
+    // Resuming raises activity: nothing goes on until it is saved.
+    if (!persist(to_save)) {
         return false;
     }
     const bool engine_ready = services_.transfer.isReady();
@@ -2115,10 +2168,8 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
     if (to_save.isEmpty()) {
         return true;
     }
-    if (auto saved = services_.repository.save(to_save); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
-        return false;
-    }
+    // Cancelling lowers activity: it applies even if the queue cannot be saved.
+    persistOrRetry(to_save);
     // Commit in-memory task state before side effects so reused-path checks see the full batch.
     for (const auto& item : planned) {
         tasks_[item.task.id] = item.task;
