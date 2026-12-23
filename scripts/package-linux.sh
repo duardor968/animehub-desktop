@@ -71,6 +71,10 @@ install -m 644 "$repository/packaging/THIRD-PARTY.txt" "$appdir/usr/bin/THIRD-PA
 install -D -m 644 "$repository/packaging/licenses/LGPL-3.0.txt" \
   "$appdir/usr/bin/licenses/Qt/LGPL-3.0.txt"
 install -D -m 644 "$build/icon-font/LICENSE.md" "$appdir/usr/bin/licenses/Uno.Fonts/LICENSE.md"
+# AnimeHub's profile for the system's mpv, where the app reads it: next to the executable.
+mkdir -p "$appdir/usr/bin/engines"
+cp -r "$build/engines/mpv-profile" "$appdir/usr/bin/engines/"
+chmod -R u=rwX,go=rX "$appdir/usr/bin/engines"
 icon="$stage/$app_id.png"
 install -m 644 "$repository/assets/animehub.png" "$icon"
 

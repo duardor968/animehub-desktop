@@ -28,6 +28,20 @@ mpv 0.42.0 (engines/mpv)
   Código fuente: https://github.com/mpv-player/mpv/releases/tag/v0.42.0
   Es la compilación oficial mpv-v0.42.0-x86_64-pc-windows-msvc sin cambios.
 
+ModernZ 0.3.3 (engines/mpv-profile/scripts/modernz.lua y fonts/modernz-icons.ttf)
+  Samillion y otros colaboradores; basado en el osc.lua de mpv.
+  Licencia: GNU Lesser General Public License, versión 2.1
+  (engines/mpv-profile/licenses/ModernZ/LICENSE.txt).
+  Código fuente: https://github.com/Samillion/ModernZ/releases/tag/v0.3.3, sin cambios.
+  Los iconos de su fuente vienen de Fluent System Icons de Microsoft Corporation (licencia
+  MIT, engines/mpv-profile/licenses/FluentSystemIcons/LICENSE.txt) y de Material Symbols de
+  Google (Apache License 2.0, engines/mpv-profile/licenses/MaterialSymbols/LICENSE.txt).
+
+thumbfast (engines/mpv-profile/scripts/thumbfast.lua)
+  po5 y otros colaboradores.
+  Licencia: Mozilla Public License 2.0 (engines/mpv-profile/licenses/thumbfast/LICENSE.txt).
+  Código fuente: https://github.com/po5/thumbfast, commit 330d25f, sin cambios.
+
 Biblioteca de ejecución de Microsoft Visual C++
   Microsoft Corporation. Se redistribuye según los términos de redistribución de
   Visual Studio.
@@ -46,7 +60,8 @@ Zstandard (zstd) 1.6.0
   paquetes de actualización .ahpack.
 
 Los paquetes de Linux (AppImage y .deb) no incluyen aria2, mpv ni la biblioteca de
-Visual C++: usan el aria2 y el mpv del sistema. Incluyen en cambio:
+Visual C++: usan el aria2 y el mpv del sistema, este con ModernZ y thumbfast mientras se use
+el perfil de AnimeHub. Incluyen en cambio:
 
 Uno Fluent Icons (la fuente de los iconos, en lugar de Segoe Fluent Icons)
   nventive y los colaboradores de Uno Platform.

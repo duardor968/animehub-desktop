@@ -76,6 +76,9 @@ if(ANIMEHUB_BUNDLE_ENGINES AND WIN32)
   include(cmake/Engines.cmake)
   animehub_stage_engines("${PROJECT_BINARY_DIR}/engines")
 endif()
+# AnimeHub's mpv profile, for the bundled mpv and for the system's on Linux.
+include(cmake/Pinned.cmake)
+animehub_stage_mpv_profile("${PROJECT_BINARY_DIR}/engines/mpv-profile")
 
 qt_add_executable(animehub-desktop WIN32
   src/app/ambient_palette.cpp
@@ -224,6 +227,7 @@ qt_add_resources(animehub-desktop release_notes
 )
 
 target_include_directories(animehub-desktop PRIVATE src/app)
+add_dependencies(animehub-desktop animehub-mpv-profile)
 if(WIN32)
   target_link_libraries(animehub-desktop PRIVATE dwmapi)
 elseif(LINUX)
