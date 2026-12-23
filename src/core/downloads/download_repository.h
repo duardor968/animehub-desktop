@@ -34,6 +34,7 @@ public:
     Stored<void> save(const Task& task);
     Stored<void> save(const QList<Task>& tasks); // in one transaction
     Stored<void> remove(qint64 id);
+    Stored<void> remove(const QList<qint64>& ids); // in one transaction
     // Active first in queue order, then finished ones, newest first.
     [[nodiscard]] Stored<QList<Task>> all() const;
     [[nodiscard]] Stored<std::optional<Task>> task(qint64 id) const;

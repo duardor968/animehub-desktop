@@ -91,8 +91,8 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
     connect(&jd_poll_timer_, &QTimer::timeout, this, &DownloadManager::pollJdTasks);
     wake_timer_.setSingleShot(true);
     connect(&wake_timer_, &QTimer::timeout, this, &DownloadManager::pump);
-    connect(&services_.aria2, &Aria2::ready, this, &DownloadManager::pump);
-    connect(&services_.aria2, &Aria2::failed, this, [this](const QString& message) {
+    connect(&services_.transfer, &ITransferEngine::ready, this, &DownloadManager::pump);
+    connect(&services_.transfer, &ITransferEngine::failed, this, [this](const QString& message) {
         if (stopping_) {
             return;
         }
@@ -108,9 +108,9 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
                 retryLater(it.key(), TaskIssue::Engine, message);
             }
         }
-        QTimer::singleShot(5s, this, [this] {
+        QTimer::singleShot(services_.engineRestartDelay, this, [this] {
             if (!stopping_ && hasPendingNativeWork()) {
-                ensureAria2Started();
+                ensureTransferEngineStarted();
             }
         });
     });
@@ -141,7 +141,7 @@ void DownloadManager::start(bool transfers) {
         }
     }
     if (auto all = services_.repository.all()) {
-        const auto now = QDateTime::currentDateTimeUtc();
+        const auto now = currentUtcTime();
         QList<Task> woken;
         for (auto task : *all) {
             // Earlier versions called a transfer cut by its server "network", as if AnimeHub had
@@ -185,12 +185,12 @@ void DownloadManager::start(bool transfers) {
     if (!transfers_enabled_)
         return;
     if (hasPendingNativeWork()) {
-        ensureAria2Started();
+        ensureTransferEngineStarted();
     }
     pump();
 }
 
-void DownloadManager::shutdown(std::function<void()> done) {
+void DownloadManager::shutdown(std::function<void()> done, bool save_session) {
     if (!transfers_enabled_) {
         stopping_ = true;
         done();
@@ -224,7 +224,7 @@ void DownloadManager::shutdown(std::function<void()> done) {
             qWarning("download queue: %s", qPrintable(saved.error().message));
         }
     }
-    services_.aria2.shutdown(std::move(done), had_native_transfer);
+    services_.transfer.shutdown(std::move(done), had_native_transfer && save_session);
 }
 
 void DownloadManager::reconcileConcurrency() {
@@ -274,6 +274,10 @@ QDateTime DownloadManager::currentLocalTime() const {
     return services_.nowLocal ? services_.nowLocal() : QDateTime::currentDateTime();
 }
 
+QDateTime DownloadManager::currentUtcTime() const {
+    return services_.nowUtc ? services_.nowUtc() : QDateTime::currentDateTimeUtc();
+}
+
 void DownloadManager::syncForcedActiveCount(bool announce) {
     const int active = forcedActiveCount();
     if (active != last_forced_active_) {
@@ -285,6 +289,7 @@ void DownloadManager::syncForcedActiveCount(bool announce) {
 }
 
 void DownloadManager::holdNormalTasksForSchedule() {
+    QList<Task> batch;
     for (const auto id : tasks_.keys()) {
         const auto it = tasks_.find(id);
         if (it == tasks_.end() || it->forced || it->handedOver()) {
@@ -292,18 +297,19 @@ void DownloadManager::holdNormalTasksForSchedule() {
         }
         if (it->state == TaskState::Downloading) {
             if (const auto live = live_.find(id); live != live_.end() && !live->gid.isEmpty()) {
-                services_.aria2.pause(live->gid);
+                services_.transfer.pause(live->gid);
             }
             it->bytesPerSecond = 0;
             it->state = TaskState::Queued;
-            store(*it);
+            storeOrBatch(*it, &batch);
         } else if (it->state == TaskState::Resolving) {
             ++live_[id].generation;
             it->bytesPerSecond = 0;
             it->state = TaskState::Queued;
-            store(*it);
+            storeOrBatch(*it, &batch);
         }
     }
+    storeBatch(batch);
 }
 
 void DownloadManager::evaluateScheduleInternal(const QDateTime& now_local) {
@@ -386,15 +392,17 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
             schedule_changed = true;
         }
         if (started_ && transfers_enabled_) {
+            QList<Task> batch;
             for (const auto id : tasks_.keys()) {
                 const auto it = tasks_.find(id);
                 if (it == tasks_.end() || it->forced) {
                     continue;
                 }
                 if (it->state == TaskState::Downloading || it->state == TaskState::Resolving) {
-                    pauseTask(id, true);
+                    pauseTask(id, true, &batch);
                 }
             }
+            storeBatch(batch);
         }
     } else {
         if (override_schedule) {
@@ -416,12 +424,14 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
             }
         }
         if (started_ && transfers_enabled_) {
+            QList<Task> batch;
             for (const auto id : tasks_.keys()) {
                 const auto it = tasks_.find(id);
                 if (it != tasks_.end() && it->state == TaskState::Paused && it->pausedWithAll) {
-                    resumeTask(id);
+                    resumeTask(id, &batch);
                 }
             }
+            storeBatch(batch);
         }
     }
 
@@ -644,12 +654,12 @@ bool DownloadManager::hasPendingNativeWork() const {
     });
 }
 
-void DownloadManager::ensureAria2Started() {
+void DownloadManager::ensureTransferEngineStarted() {
     if (!transfers_enabled_ || stopping_) {
         return;
     }
-    if (!services_.aria2.isActive()) {
-        services_.aria2.start();
+    if (!services_.transfer.isActive()) {
+        services_.transfer.start();
     }
 }
 
@@ -710,17 +720,17 @@ std::optional<DownloadManager::MegaQuota> DownloadManager::megaQuota() const {
 }
 
 bool DownloadManager::megaBlocked() const {
-    return mega_until_.isValid() && QDateTime::currentDateTimeUtc() < mega_until_;
+    return mega_until_.isValid() && currentUtcTime() < mega_until_;
 }
 
 bool DownloadManager::transferItBlocked() const {
-    return transfer_it_until_.isValid() && QDateTime::currentDateTimeUtc() < transfer_it_until_;
+    return transfer_it_until_.isValid() && currentUtcTime() < transfer_it_until_;
 }
 
 void DownloadManager::transferItOverQuota(std::optional<std::chrono::seconds> time_left) {
     if (!time_left && transferItBlocked())
         return;
-    transfer_it_until_ = QDateTime::currentDateTimeUtc().addSecs(
+    transfer_it_until_ = currentUtcTime().addSecs(
         time_left ? time_left->count()
                   : std::chrono::duration_cast<std::chrono::seconds>(kQuotaWait).count());
 }
@@ -730,18 +740,20 @@ void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_lef
     if (!time_left && megaBlocked()) {
         return;
     }
-    mega_until_ = QDateTime::currentDateTimeUtc().addSecs(
+    mega_until_ = currentUtcTime().addSecs(
         time_left ? time_left->count()
                   : std::chrono::duration_cast<std::chrono::seconds>(kQuotaWait).count());
     mega_until_known_ = time_left.has_value();
     // What waits for MEGA tries again when it frees.
+    QList<Task> batch;
     for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
         if (it->state == TaskState::Waiting && it->issue == TaskIssue::Quota) {
             it->retryAt = mega_until_;
             it->issueDetail = mega_until_known_ ? kMegaStatedTime : QString();
-            store(*it);
+            storeOrBatch(*it, &batch);
         }
     }
+    storeBatch(batch);
     emit megaQuotaChanged();
     pump();
 }
@@ -986,7 +998,7 @@ void DownloadManager::pump() {
     const auto now_local = currentLocalTime();
     evaluateScheduleInternal(now_local);
 
-    const auto now_utc = QDateTime::currentDateTimeUtc();
+    const auto now_utc = currentUtcTime();
     QDateTime next_wake_utc;
     if (mega_until_.isValid() && mega_until_ <= now_utc) {
         mega_until_ = {};
@@ -1051,7 +1063,7 @@ void DownloadManager::pump() {
             if (native) {
                 if (const auto live = live_.find(task.id);
                     live != live_.end() && !live->gid.isEmpty()) {
-                    services_.aria2.resume(live->gid);
+                    services_.transfer.resume(live->gid);
                     setState(task.id, TaskState::Downloading);
                     return;
                 }
@@ -1074,8 +1086,8 @@ void DownloadManager::pump() {
                 continue;
             }
             const bool native = task.engine == DownloadEngine::Native;
-            if (native && !services_.aria2.isReady()) {
-                ensureAria2Started();
+            if (native && !services_.transfer.isReady()) {
+                ensureTransferEngineStarted();
                 continue;
             }
             if (running(native) >= forced_limit) {
@@ -1092,8 +1104,8 @@ void DownloadManager::pump() {
                     continue;
                 }
                 const bool native = task.engine == DownloadEngine::Native;
-                if (native && !services_.aria2.isReady()) {
-                    ensureAria2Started();
+                if (native && !services_.transfer.isReady()) {
+                    ensureTransferEngineStarted();
                     continue;
                 }
                 if (running(native) >= limit) {
@@ -1189,8 +1201,7 @@ void DownloadManager::resolve(qint64 id) {
                 switch (error.kind) {
                 case api::ApiError::Kind::RateLimited:
                     wait(id, TaskIssue::RateLimited,
-                         QDateTime::currentDateTimeUtc().addSecs(
-                             std::max(error.retryAfter, 30s).count()));
+                         currentUtcTime().addSecs(std::max(error.retryAfter, 30s).count()));
                     return;
                 case api::ApiError::Kind::NotFound:
                 case api::ApiError::Kind::Contract:
@@ -1445,25 +1456,26 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
         return;
     }
     const auto generation = live.generation;
-    services_.aria2.add({.url = url,
-                         .directory = QDir::toNativeSeparators(target.absolutePath()),
-                         .fileName = QFileInfo(live.partialPath).fileName(),
-                         .connections = is_mega ? 4 : 2},
-                        this, [this, id, generation](const std::expected<QString, QString>& gid) {
-                            if (!isCurrent(id, generation, TaskState::Resolving)) {
-                                if (gid) {
-                                    services_.aria2.remove(*gid); // paused or cancelled meanwhile
-                                }
-                                return;
-                            }
-                            if (!gid) {
-                                retryLater(id, TaskIssue::Engine, gid.error());
-                                return;
-                            }
-                            live_[id].gid = *gid;
-                            setState(id, TaskState::Downloading);
-                            pump();
-                        });
+    services_.transfer.add(
+        {.url = url,
+         .directory = QDir::toNativeSeparators(target.absolutePath()),
+         .fileName = QFileInfo(live.partialPath).fileName(),
+         .connections = is_mega ? 4 : 2},
+        this, [this, id, generation](const std::expected<QString, QString>& gid) {
+            if (!isCurrent(id, generation, TaskState::Resolving)) {
+                if (gid) {
+                    services_.transfer.remove(*gid); // paused or cancelled meanwhile
+                }
+                return;
+            }
+            if (!gid) {
+                retryLater(id, TaskIssue::Engine, gid.error());
+                return;
+            }
+            live_[id].gid = *gid;
+            setState(id, TaskState::Downloading);
+            pump();
+        });
 }
 
 bool DownloadManager::connectJd(qint64 id, const DownloadSettings& settings) {
@@ -1514,13 +1526,13 @@ void DownloadManager::poll() {
     if (gids.isEmpty()) {
         return;
     }
-    services_.aria2.status(
+    services_.transfer.status(
         gids, this,
-        [this, owners](const std::expected<QList<Aria2::Transfer>, QString>& transfers) {
+        [this, owners](const std::expected<QList<ITransferEngine::Transfer>, QString>& transfers) {
             if (!transfers || stopping_) {
-                return; // the engine's own failure signal handles a dead aria2
+                return; // the engine's own failure signal handles a dead engine
             }
-            const auto now = QDateTime::currentDateTimeUtc();
+            const auto now = currentUtcTime();
             for (const auto& transfer : *transfers) {
                 const auto id = owners.value(transfer.gid);
                 auto task = tasks_.find(id);
@@ -1529,8 +1541,8 @@ void DownloadManager::poll() {
                     continue;
                 }
                 switch (transfer.status) {
-                case Aria2::Transfer::Status::Active:
-                case Aria2::Transfer::Status::Waiting: {
+                case ITransferEngine::Transfer::Status::Active:
+                case ITransferEngine::Transfer::Status::Waiting: {
                     task->bytesDone = transfer.completedBytes;
                     task->bytesPerSecond = transfer.bytesPerSecond;
                     if (transfer.totalBytes > 0) {
@@ -1546,25 +1558,25 @@ void DownloadManager::poll() {
                     emit taskChanged(id);
                     break;
                 }
-                case Aria2::Transfer::Status::Complete:
+                case ITransferEngine::Transfer::Status::Complete:
                     task->bytesDone = task->bytesTotal;
                     task->bytesPerSecond = 0;
                     finishTransfer(id);
                     break;
-                case Aria2::Transfer::Status::Error:
+                case ITransferEngine::Transfer::Status::Error:
                     transferFailed(id, transfer.errorCode, transfer.errorMessage);
                     break;
-                case Aria2::Transfer::Status::Removed:
-                case Aria2::Transfer::Status::Unknown:
+                case ITransferEngine::Transfer::Status::Removed:
+                case ITransferEngine::Transfer::Status::Unknown:
                     live_[id].gid.clear();
                     task->bytesPerSecond = 0;
-                    task->state = TaskState::Queued; // aria2 lost it; resume from the partial
+                    task->state = TaskState::Queued; // engine lost it; resume from the partial
                     store(*task);
                     pump();
                     break;
-                case Aria2::Transfer::Status::Paused:
+                case ITransferEngine::Transfer::Status::Paused:
                     // Heal any rapid pause->unpause RPC ordering race while Downloading.
-                    services_.aria2.resume(transfer.gid);
+                    services_.transfer.resume(transfer.gid);
                     break;
                 }
             }
@@ -1574,7 +1586,7 @@ void DownloadManager::poll() {
 void DownloadManager::finishTransfer(qint64 id) {
     auto& live = live_[id];
     if (!live.gid.isEmpty()) {
-        services_.aria2.remove(live.gid);
+        services_.transfer.remove(live.gid);
         live.gid.clear();
     }
     QFile::remove(live.partialPath + QStringLiteral(".aria2"));
@@ -1680,7 +1692,7 @@ void DownloadManager::complete(qint64 id, const QString& path, bool already_reco
     task.issue = TaskIssue::None;
     task.issueDetail.clear();
     task.detour = TaskIssue::None;
-    task.finishedAt = QDateTime::currentDateTimeUtc();
+    task.finishedAt = currentUtcTime();
     live_.remove(id);
     store(task);
     emit taskCompleted(id);
@@ -1690,7 +1702,7 @@ void DownloadManager::complete(qint64 id, const QString& path, bool already_reco
 void DownloadManager::transferFailed(qint64 id, int code, const QString& message) {
     auto& live = live_[id];
     if (!live.gid.isEmpty()) {
-        services_.aria2.remove(live.gid);
+        services_.transfer.remove(live.gid);
         live.gid.clear();
     }
     auto& task = tasks_[id];
@@ -1776,7 +1788,7 @@ void DownloadManager::retryLater(qint64 id, TaskIssue issue, const QString& deta
         return;
     }
     const auto delay = std::chrono::seconds(std::min(30 << (task.attempts - 1), 1800));
-    wait(id, issue, QDateTime::currentDateTimeUtc().addSecs(delay.count()), detail);
+    wait(id, issue, currentUtcTime().addSecs(delay.count()), detail);
 }
 
 void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
@@ -1787,7 +1799,7 @@ void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     task.issue = issue;
     task.issueDetail = detail;
     task.bytesPerSecond = 0;
-    task.finishedAt = QDateTime::currentDateTimeUtc();
+    task.finishedAt = currentUtcTime();
     if (task.engine != DownloadEngine::Native) {
         dropStaging(id);
     }
@@ -1813,6 +1825,30 @@ void DownloadManager::store(const Task& task, bool announce) {
     syncForcedActiveCount(announce);
 }
 
+void DownloadManager::storeOrBatch(const Task& task, QList<Task>* batch) {
+    if (batch) {
+        syncEpisodeIndex(task);
+        batch->append(task);
+        return;
+    }
+    store(task);
+}
+
+void DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
+    if (batch.isEmpty()) {
+        return;
+    }
+    if (auto saved = services_.repository.save(batch); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+    }
+    if (announce) {
+        for (const auto& task : batch) {
+            emit taskChanged(task.id);
+        }
+    }
+    syncForcedActiveCount(announce);
+}
+
 void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
     auto& live = live_[id];
     ++live.generation;
@@ -1820,7 +1856,7 @@ void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
         live.cancel->store(true);
     }
     if (!live.gid.isEmpty()) {
-        services_.aria2.remove(live.gid, this, std::move(stopped));
+        services_.transfer.remove(live.gid, this, std::move(stopped));
         live.gid.clear();
         return;
     }
@@ -1856,7 +1892,7 @@ void DownloadManager::pause(qint64 id) {
     }
 }
 
-bool DownloadManager::pauseTask(qint64 id, bool with_all) {
+bool DownloadManager::pauseTask(qint64 id, bool with_all, QList<Task>* batch) {
     if (!transfers_enabled_)
         return false;
     const auto it = tasks_.find(id);
@@ -1869,12 +1905,13 @@ bool DownloadManager::pauseTask(qint64 id, bool with_all) {
     switch (it->state) {
     case TaskState::Downloading:
         if (!live_[id].gid.isEmpty()) {
-            services_.aria2.pause(live_[id].gid);
+            services_.transfer.pause(live_[id].gid);
         }
         it->bytesPerSecond = 0;
         it->pausedWithAll = with_all;
         it->forced = false;
-        setState(id, TaskState::Paused);
+        it->state = TaskState::Paused;
+        storeOrBatch(*it, batch);
         return true;
     case TaskState::Resolving:
     case TaskState::Queued:
@@ -1882,7 +1919,8 @@ bool DownloadManager::pauseTask(qint64 id, bool with_all) {
         ++live_[id].generation;
         it->pausedWithAll = with_all;
         it->forced = false;
-        setState(id, TaskState::Paused);
+        it->state = TaskState::Paused;
+        storeOrBatch(*it, batch);
         return true;
     default:
         return false;
@@ -1895,7 +1933,7 @@ void DownloadManager::resume(qint64 id) {
     }
 }
 
-bool DownloadManager::resumeTask(qint64 id) {
+bool DownloadManager::resumeTask(qint64 id, QList<Task>* batch) {
     if (!transfers_enabled_)
         return false;
     const auto it = tasks_.find(id);
@@ -1904,12 +1942,13 @@ bool DownloadManager::resumeTask(qint64 id) {
     }
     it->pausedWithAll = false;
     auto& live = live_[id];
-    if (!services_.aria2.isReady()) {
+    if (!services_.transfer.isReady()) {
         live.gid.clear();
     }
     // Always transition through Queued so pump() enforces maxConcurrent and queue order,
-    // unpausing an existing aria2 gid without spawning a duplicate transfer.
-    setState(id, TaskState::Queued);
+    // unpausing an existing transfer gid without spawning a duplicate transfer.
+    it->state = TaskState::Queued;
+    storeOrBatch(*it, batch);
     return true;
 }
 
@@ -1922,18 +1961,18 @@ void DownloadManager::cancel(qint64 id) {
     pump();
 }
 
-void DownloadManager::cancelTask(qint64 id) {
+void DownloadManager::cancelTask(qint64 id, QList<Task>* batch) {
     if (!transfers_enabled_)
         return;
     auto& task = tasks_[id];
     if (task.handedOver()) {
         if (task.engineJobId <= 0 || live_[id].jdBusy) {
             task.enginePhase = QStringLiteral("cancel_requested");
-            store(task);
+            storeOrBatch(task, batch);
             return;
         }
         task.enginePhase = QStringLiteral("cancelling");
-        store(task);
+        storeOrBatch(task, batch);
         live_[id].jdBusy = true;
         jdRequest(id, QStringLiteral("/linkgrabberv2/abort"), {task.engineJobId},
                   [this, id](const auto&) { cancelJd(id); });
@@ -1942,7 +1981,7 @@ void DownloadManager::cancelTask(qint64 id) {
     if (task.engine != DownloadEngine::Native) {
         dropStaging(id);
     }
-    // The partial files go once aria2 has let go of them, unless the episode was asked for
+    // The partial files go once the engine has let go of them, unless the episode was asked for
     // again meanwhile: they are then that task's.
     dropTransfer(id, [this, id, path = task.targetPath] {
         const bool reused = std::ranges::any_of(tasks_, [id, &path](const Task& other) {
@@ -1955,8 +1994,8 @@ void DownloadManager::cancelTask(qint64 id) {
     task.state = TaskState::Cancelled;
     task.forced = false;
     task.bytesPerSecond = 0;
-    task.finishedAt = QDateTime::currentDateTimeUtc();
-    store(task);
+    task.finishedAt = currentUtcTime();
+    storeOrBatch(task, batch);
     live_.remove(id);
 }
 
@@ -2076,19 +2115,38 @@ void DownloadManager::forget(qint64 id) {
 }
 
 void DownloadManager::clearFinished() {
-    const auto ids = tasks_.keys();
-    for (const auto id : ids) {
-        const auto state = tasks_.value(id).state;
-        if (state == TaskState::Completed || state == TaskState::Cancelled) {
-            forget(id);
+    if (!transfers_enabled_) {
+        return;
+    }
+    QList<qint64> ids;
+    for (const auto& task : tasks_) {
+        if (task.state == TaskState::Completed || task.state == TaskState::Cancelled) {
+            ids.append(task.id);
         }
+    }
+    if (ids.isEmpty()) {
+        return;
+    }
+    if (auto removed = services_.repository.remove(ids); !removed) {
+        qWarning("download queue: %s", qPrintable(removed.error().message));
+        return;
+    }
+    for (const auto id : ids) {
+        if (const auto it = tasks_.find(id); it != tasks_.end()) {
+            removeFromEpisodeIndex(*it);
+            tasks_.erase(it);
+        }
+        live_.remove(id);
+        emit taskRemoved(id);
     }
 }
 
 void DownloadManager::pauseAll() {
+    QList<Task> batch;
     for (const auto id : tasks_.keys()) {
-        pauseTask(id, true);
+        pauseTask(id, true, &batch);
     }
+    storeBatch(batch);
     pump();
 }
 
@@ -2106,25 +2164,31 @@ void DownloadManager::resumeAll() {
     const bool together = std::ranges::any_of(tasks_, [](const Task& task) {
         return task.state == TaskState::Paused && task.pausedWithAll;
     });
+    QList<Task> batch;
     for (const auto id : tasks_.keys()) {
         if (!together || tasks_.value(id).pausedWithAll) {
-            resumeTask(id);
+            resumeTask(id, &batch);
         }
     }
+    storeBatch(batch);
     pump();
 }
 
 void DownloadManager::pauseSeries(const QString& slug) {
+    QList<Task> batch;
     for (const auto id : idsOf(slug)) {
-        pauseTask(id);
+        pauseTask(id, false, &batch);
     }
+    storeBatch(batch);
     pump();
 }
 
 void DownloadManager::resumeSeries(const QString& slug) {
+    QList<Task> batch;
     for (const auto id : idsOf(slug)) {
-        resumeTask(id);
+        resumeTask(id, &batch);
     }
+    storeBatch(batch);
     pump();
 }
 
@@ -2136,11 +2200,13 @@ void DownloadManager::retryFailed(const QString& slug) {
 }
 
 void DownloadManager::cancelSeries(const QString& slug) {
+    QList<Task> batch;
     for (const auto id : idsOf(slug)) {
         if (inLine(tasks_.value(id))) {
-            cancelTask(id);
+            cancelTask(id, &batch);
         }
     }
+    storeBatch(batch);
     pump();
 }
 

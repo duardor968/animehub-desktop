@@ -2,6 +2,8 @@
 #define ANIMEHUB_CORE_DOWNLOADS_MANAGER_H
 
 #include "api/api_client.h"
+// Kept for callers that wire Aria2 into DownloadManager::Services without including aria2.h
+// directly; DownloadManager itself depends only on ITransferEngine.
 #include "aria2.h"
 #include "download_repository.h"
 #include "download_scheduler.h"
@@ -9,6 +11,7 @@
 #include "library/library_repository.h"
 #include "mega.h"
 #include "pixeldrain.h"
+#include "transfer_engine.h"
 
 #include <QHash>
 #include <QObject>
@@ -65,7 +68,7 @@ class DownloadManager final : public QObject {
 public:
     struct Services {
         api::ApiClient& api;
-        Aria2& aria2;
+        ITransferEngine& transfer;
         mega::Api& mega;
         pixeldrain::Api& pixeldrain;
         DownloadRepository& repository;
@@ -76,11 +79,17 @@ public:
         std::function<bool()> launchJDownloader;
         // How long each start gets to open the API before the next one.
         std::chrono::milliseconds jdLaunchWait = std::chrono::seconds(40);
-        // How often aria2 and JDownloader are polled while transfers run.
+        // How often the transfer engine and JDownloader are polled while transfers run.
         std::chrono::milliseconds pollInterval = std::chrono::milliseconds(700);
         std::chrono::milliseconds jdPollInterval = std::chrono::seconds(5);
         // Optional local clock override for deterministic scheduler testing.
         std::function<QDateTime()> nowLocal;
+        // Optional UTC clock override for deterministic retry/quota/progress testing.
+        std::function<QDateTime()> nowUtc;
+        // How often a launching local JDownloader is probed until its API opens.
+        std::chrono::milliseconds jdStartPoll = std::chrono::seconds(2);
+        // Delay before restarting the transfer engine after an unexpected failure.
+        std::chrono::milliseconds engineRestartDelay = std::chrono::seconds(5);
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -98,8 +107,9 @@ public:
 
     // Read-only startup presents a cloned queue without resolving or controlling either engine.
     void start(bool transfers = true);
-    // Gives aria2 the chance to save resume data, then calls `done`.
-    void shutdown(std::function<void()> done);
+    // Gives the transfer engine the chance to save resume data (when `save_session` is true),
+    // then calls `done`.
+    void shutdown(std::function<void()> done, bool save_session = true);
     // Re-evaluates queued slots after concurrency settings change without stopping active
     // transfers.
     void reconcileConcurrency();
@@ -253,6 +263,8 @@ private:
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
     void setState(qint64 id, TaskState state);
     void store(const Task& task, bool announce = true);
+    void storeOrBatch(const Task& task, QList<Task>* batch);
+    void storeBatch(const QList<Task>& batch, bool announce = true);
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
@@ -265,22 +277,23 @@ private:
     [[nodiscard]] int normalRunning() const;
 
     // The single-task steps behind the public calls; the callers pump once at the end.
-    bool pauseTask(qint64 id, bool with_all = false);
-    bool resumeTask(qint64 id);
+    bool pauseTask(qint64 id, bool with_all = false, QList<Task>* batch = nullptr);
+    bool resumeTask(qint64 id, QList<Task>* batch = nullptr);
     bool retryTask(qint64 id);
     bool forceOneTask(qint64 id);
     void requeueRetry(Task& task);
-    void cancelTask(qint64 id);
+    void cancelTask(qint64 id, QList<Task>* batch = nullptr);
     void requeue(qint64 id);
     void forgetCompleted(const QString& slug, const QList<double>& numbers);
 
     [[nodiscard]] QDateTime currentLocalTime() const;
+    [[nodiscard]] QDateTime currentUtcTime() const;
     void evaluateScheduleInternal(const QDateTime& now_local);
     void holdNormalTasksForSchedule();
     void syncForcedActiveCount(bool announce = true);
 
     [[nodiscard]] bool hasPendingNativeWork() const;
-    void ensureAria2Started();
+    void ensureTransferEngineStarted();
     void syncEpisodeIndex(const Task& task);
     void removeFromEpisodeIndex(const Task& task);
 

@@ -363,6 +363,20 @@ Stored<void> DownloadRepository::remove(qint64 id) {
     return {};
 }
 
+Stored<void> DownloadRepository::remove(const QList<qint64>& ids) {
+    if (ids.isEmpty()) {
+        return {};
+    }
+    return database_.transaction([&]() -> Stored<void> {
+        for (const auto id : ids) {
+            if (auto removed = remove(id); !removed) {
+                return removed;
+            }
+        }
+        return {};
+    });
+}
+
 Stored<QList<Task>> DownloadRepository::all() const {
     auto query =
         database_.run(QStringLiteral("SELECT %1 FROM download ORDER BY "

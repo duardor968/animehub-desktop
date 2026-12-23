@@ -36,6 +36,7 @@ qt_add_library(animehub-core STATIC
   api/response_cache.h
   downloads/aria2.cpp
   downloads/aria2.h
+  downloads/transfer_engine.h
   downloads/download_scheduler.cpp
   downloads/download_scheduler.h
   downloads/jdownloader.cpp

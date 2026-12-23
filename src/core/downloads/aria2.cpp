@@ -81,7 +81,8 @@ void stripProxyEnvironment(QProcessEnvironment& env) {
 } // namespace
 
 Aria2::Aria2(QString executable, QByteArray user_agent, QObject* parent)
-    : QObject(parent), executable_(std::move(executable)), user_agent_(std::move(user_agent)) {
+    : ITransferEngine(parent), executable_(std::move(executable)),
+      user_agent_(std::move(user_agent)) {
     // JSON-RPC talks only to 127.0.0.1; never route loopback through a system or manual proxy.
     rpc_network_.setProxy(QNetworkProxy::NoProxy);
     platform::prepareHelperProcess(process_);

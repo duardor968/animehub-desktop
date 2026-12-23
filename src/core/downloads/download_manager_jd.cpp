@@ -15,11 +15,10 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// A JDownloader that AnimeHub started is looked at this often until its API opens. It is
-// started up to this many times for one hand-over (Services::jdLaunchWait apart): one that was
-// updating itself restarts meanwhile, and a start while it runs does nothing, as it allows one
-// instance.
-constexpr auto kJdStartPoll = 2s;
+// A JDownloader that AnimeHub started is looked at every `Services::jdStartPoll` until its API
+// opens. It is started up to this many times for one hand-over (`Services::jdLaunchWait` apart):
+// one that was updating itself restarts meanwhile, and a start while it runs does nothing, as it
+// allows one instance.
 constexpr int kJdLaunches = 3;
 
 // The folder JDownloader downloaded into goes once its videos have left it, but only if nothing
@@ -119,9 +118,8 @@ void DownloadManager::launchJd(qint64 id, const QString& path, const QJsonArray&
         store(tasks_[id]);
     }
     live.jdBusy = true;
-    awaitJd(id, live.generation,
-            QDateTime::currentDateTimeUtc().addMSecs(services_.jdLaunchWait.count()), path, params,
-            std::move(done));
+    awaitJd(id, live.generation, currentUtcTime().addMSecs(services_.jdLaunchWait.count()), path,
+            params, std::move(done));
 }
 
 void DownloadManager::awaitJd(qint64 id, quint64 generation, QDateTime deadline,
@@ -131,7 +129,8 @@ void DownloadManager::awaitJd(qint64 id, quint64 generation, QDateTime deadline,
         return !stopping_ && tasks_.contains(id) && live_.contains(id) &&
                live_[id].generation == generation && tasks_[id].active();
     };
-    const auto poll = std::min<std::chrono::milliseconds>(kJdStartPoll, services_.jdLaunchWait);
+    const auto poll =
+        std::min<std::chrono::milliseconds>(services_.jdStartPoll, services_.jdLaunchWait);
     QTimer::singleShot(poll, this, [=, this] {
         if (!current())
             return;
@@ -148,7 +147,7 @@ void DownloadManager::awaitJd(qint64 id, quint64 generation, QDateTime deadline,
                             jdRequest(id, path, params, done);
                             return;
                         }
-                        if (QDateTime::currentDateTimeUtc() >= deadline) {
+                        if (currentUtcTime() >= deadline) {
                             if (live_[id].jdLaunches < kJdLaunches) {
                                 launchJd(id, path, params, done);
                                 return;
@@ -179,7 +178,7 @@ void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
         task.state = TaskState::Cancelled;
         task.forced = false;
         task.bytesPerSecond = 0;
-        task.finishedAt = QDateTime::currentDateTimeUtc();
+        task.finishedAt = currentUtcTime();
         store(task);
         live_.remove(id);
         pump();
@@ -357,7 +356,7 @@ void DownloadManager::cancelJd(qint64 id, bool collector) {
                 task.forced = false;
                 task.enginePhase = u"cancelled"_s;
                 task.bytesPerSecond = 0;
-                task.finishedAt = QDateTime::currentDateTimeUtc();
+                task.finishedAt = currentUtcTime();
                 store(task);
                 live_.remove(id);
                 pump();
@@ -528,17 +527,30 @@ void DownloadManager::observeJd(qint64 id, const QJsonArray& links) {
     }
     if (received.isEmpty() ||
         (!task.engineLinkIds.isEmpty() && received.size() != task.engineLinkIds.size())) {
-        task.enginePhase = u"waiting"_s;
-        store(task);
+        if (task.enginePhase != u"waiting") {
+            task.enginePhase = u"waiting"_s;
+            store(task);
+        }
         return;
     }
-    if (task.engineLinkIds.isEmpty())
+    const bool links_changed = task.engineLinkIds.isEmpty();
+    if (links_changed)
         task.engineLinkIds = received;
+    const auto next_phase = extracting ? u"extracting"_s
+                            : running  ? u"transferring"_s
+                                       : u"waiting"_s;
+    const bool persisted_changed = links_changed || task.bytesDone != done ||
+                                   task.bytesTotal != total || task.enginePhase != next_phase;
+    const bool speed_changed = task.bytesPerSecond != speed;
     task.bytesDone = done;
     task.bytesTotal = total;
     task.bytesPerSecond = speed;
-    task.enginePhase = extracting ? u"extracting"_s : running ? u"transferring"_s : u"waiting"_s;
-    store(task);
+    task.enginePhase = next_phase;
+    if (persisted_changed) {
+        store(task);
+    } else if (speed_changed) {
+        emit taskChanged(id);
+    }
     if (!finished || running || extracting)
         return;
     const auto files = jd::verifiedMedia(task.engineDestination);
