@@ -28,6 +28,7 @@ constexpr qint64 kSpaceMargin = 256LL * 1024 * 1024;
 // Without MEGA's own time, when a quota-bound episode tries MEGA again.
 constexpr auto kQuotaWait = 30min;
 constexpr auto kProgressSaveInterval = 5s;
+const auto kQueueNotSaved = QStringLiteral("No se pudo guardar la cola de descargas.");
 // Every server AnimeHub knows: the API is asked for all of them, so an episode none of the
 // enabled ones has says where it is.
 constexpr std::array kKnownProviders{api::Provider::Mega, api::Provider::Pixeldrain,
@@ -76,6 +77,17 @@ bool waitsForMega(const Task& task) {
            task.issueDetail != kTransferItQuota;
 }
 
+// Back in line as if it had never failed nor waited.
+void clearForRetry(Task& task) {
+    task.attempts = 0;
+    task.issue = TaskIssue::None;
+    task.issueDetail.clear();
+    task.jdUnreachable = false;
+    task.retryAt = {};
+    task.finishedAt = {};
+    task.state = TaskState::Queued;
+}
+
 // A target path that already names its video, once a native source was found.
 bool hasVideoExtension(const QString& path) {
     static const QStringList kExtensions{
@@ -104,7 +116,11 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
     connect(&wake_timer_, &QTimer::timeout, this, &DownloadManager::pump);
     save_retry_timer_.setSingleShot(true);
     save_retry_timer_.setInterval(services_.saveRetryInterval);
-    connect(&save_retry_timer_, &QTimer::timeout, this, &DownloadManager::retryUnsaved);
+    connect(&save_retry_timer_, &QTimer::timeout, this, [this] {
+        if (!stopping_) {
+            flush(false);
+        }
+    });
     connect(&services_.transfer, &ITransferEngine::ready, this, &DownloadManager::pump);
     connect(&services_.transfer, &ITransferEngine::failed, this, [this](const QString& message) {
         if (stopping_) {
@@ -149,15 +165,19 @@ void DownloadManager::start(bool transfers) {
     }
     started_ = true;
     transfers_enabled_ = transfers;
-    if (transfers_enabled_) {
-        if (auto requeued = services_.repository.requeueInterrupted(); !requeued) {
-            qWarning("download queue: %s", qPrintable(requeued.error().message));
-        }
-    }
+    Plan plan;
+    QList<std::pair<qint64, QString>> complete_files;
     if (auto all = services_.repository.all()) {
         const auto now = currentUtcTime();
-        QList<Task> woken;
         for (auto task : *all) {
+            bool changed = false;
+            // Nothing transfers after a restart: what was in progress goes back in line.
+            if (transfers_enabled_ &&
+                (task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
+                 task.state == TaskState::Verifying)) {
+                task.state = TaskState::Queued;
+                changed = true;
+            }
             // Earlier versions called a transfer cut by its server "network", as if AnimeHub had
             // no connection: one with a server was cut by that server.
             if (task.issue == TaskIssue::Network && task.provider) {
@@ -171,12 +191,18 @@ void DownloadManager::start(bool transfers) {
                 task.issue = TaskIssue::None;
                 task.issueDetail.clear();
                 task.issueProvider.reset();
-                if (transfers_enabled_) {
-                    woken.append(task);
-                }
+                changed = true;
             }
             tasks_.insert(task.id, task);
             syncEpisodeIndex(task);
+            if (changed) {
+                edit(plan, task.id);
+            }
+            if (transfers_enabled_ && inLine(task) && task.state != TaskState::Failed) {
+                if (const auto path = finishedFile(task, task.bytesTotal)) {
+                    complete_files.append({task.id, *path});
+                }
+            }
             // A quota outlives a restart: what waits for it says until when its server is out.
             if (waitsForMega(task) && task.retryAt > now && task.retryAt > mega_until_) {
                 mega_until_ = task.retryAt;
@@ -186,17 +212,18 @@ void DownloadManager::start(bool transfers) {
                 transfer_it_until_ = task.retryAt;
             }
         }
-        if (!woken.isEmpty()) {
-            if (auto saved = services_.repository.save(woken); !saved) {
-                qWarning("download queue: %s", qPrintable(saved.error().message));
-            }
-        }
     }
-    // Earlier versions numbered every task on its own; a series now shares one place.
-    if (transfers_enabled_)
-        applySeriesOrder(seriesOrder(), false);
+    if (transfers_enabled_) {
+        // Earlier versions numbered every task on its own; a series now shares one place.
+        planOrder(plan, seriesOrder());
+        storeAll(plan.tasks.values(), false);
+    }
     syncForcedActiveCount(false);
     emit loaded();
+    // Finished, but closed before the queue could say so.
+    for (const auto& [id, path] : std::as_const(complete_files)) {
+        finish(id, path);
+    }
     evaluateScheduleInternal(currentLocalTime());
     if (!transfers_enabled_)
         return;
@@ -217,8 +244,6 @@ void DownloadManager::shutdown(std::function<void()> done, bool save_session) {
     jd_poll_timer_.stop();
     wake_timer_.stop();
     save_retry_timer_.stop();
-    QList<Task> requeued;
-    QSet<qint64> requeued_ids;
     bool had_native_transfer = false;
     for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
         const auto live = live_.find(it.key());
@@ -234,24 +259,11 @@ void DownloadManager::shutdown(std::function<void()> done, bool save_session) {
         if (it->state == TaskState::Downloading || it->state == TaskState::Resolving ||
             it->state == TaskState::Verifying) {
             it->state = TaskState::Queued; // picked up again on the next start
-            requeued.append(*it);
-            requeued_ids.insert(it.key());
+            unsaved_.insert(it.key());
         }
     }
-    // A last chance for what could not be saved while running.
-    for (const auto id : std::as_const(unsaved_)) {
-        if (const auto it = tasks_.constFind(id);
-            it != tasks_.cend() && !requeued_ids.contains(id)) {
-            requeued.append(*it);
-        }
-    }
-    if (!requeued.isEmpty()) {
-        if (auto saved = services_.repository.save(requeued); !saved) {
-            qWarning("download queue: %s", qPrintable(saved.error().message));
-        } else {
-            unsaved_.clear();
-        }
-    }
+    // Also the last chance for what could not be saved while running.
+    flush(true);
     services_.transfer.shutdown(std::move(done), had_native_transfer && save_session);
 }
 
@@ -341,7 +353,7 @@ void DownloadManager::holdNormalTasksForSchedule() {
         return;
     }
     // The window closing lowers activity: it holds the tasks even if the queue cannot be saved.
-    persistOrRetry(to_save);
+    keep({.changed = to_save});
     for (const auto& item : planned) {
         const auto id = item.task.id;
         if (item.wasDownloading) {
@@ -537,71 +549,62 @@ void DownloadManager::clearScheduleOverride() {
 }
 
 void DownloadManager::forceTask(qint64 id) {
-    if (forceOneTask(id)) {
-        pump();
-    }
+    forceBatch({id});
+    pump();
 }
 
 void DownloadManager::forceSeries(const QString& slug) {
-    bool changed = false;
-    for (const auto id : idsOf(slug)) {
-        changed = forceOneTask(id) || changed;
-    }
-    if (changed) {
-        pump();
-    }
+    forceBatch(idsOf(slug));
+    pump();
 }
 
-bool DownloadManager::forceOneTask(qint64 id) {
+void DownloadManager::forceBatch(const QList<qint64>& ids) {
     if (!transfers_enabled_ || stopping_) {
-        return false;
+        return;
     }
-    const auto it = tasks_.find(id);
-    if (it == tasks_.end()) {
-        return false;
+    act([this, &ids](bool resume) {
+        Plan plan;
+        for (const auto id : ids) {
+            planForce(plan, id, resume);
+        }
+        return plan;
+    });
+}
+
+void DownloadManager::planForce(Plan& plan, qint64 id, bool resume) const {
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() || !inLine(*it)) {
+        return;
     }
     switch (it->state) {
-    case TaskState::Completed:
-    case TaskState::Cancelled:
-        return false;
     case TaskState::Failed:
-        if (it->unconfirmed()) {
-            return false;
-        }
-        it->forced = true;
-        live_[id].refresh = true;
-        requeueRetry(*it);
-        return true;
     case TaskState::Waiting:
         if (it->unconfirmed()) {
-            return false;
+            return;
         }
-        it->forced = true;
-        if (it->issue == TaskIssue::Quota) {
-            liftMegaQuota();
-        } else {
-            requeueRetry(*it);
-        }
-        return true;
+        planRetry(plan, id);
+        break;
     case TaskState::Paused:
-        it->forced = true;
-        return resumeTask(id);
-    case TaskState::Queued:
-        if (!it->forced) {
-            it->forced = true;
-            store(*it);
+        if (!resume) {
+            return;
         }
-        return true;
-    case TaskState::Resolving:
-    case TaskState::Downloading:
-    case TaskState::Verifying:
-        if (!it->forced) {
-            it->forced = true;
-            store(*it);
+        planResume(plan, id);
+        break;
+    default:
+        if (it->forced) {
+            return;
         }
-        return true;
+        break;
     }
-    return false;
+    edit(plan, id).forced = true;
+}
+
+Task& DownloadManager::edit(Plan& plan, qint64 id) const {
+    auto it = plan.tasks.find(id);
+    if (it == plan.tasks.end()) {
+        it = plan.tasks.insert(id, tasks_.value(id));
+    }
+    return *it;
 }
 
 QList<Task> DownloadManager::tasks() const {
@@ -650,21 +653,11 @@ QStringList DownloadManager::seriesOrder() const {
 
 // Numbers the series 1, 2, 3... as in `order`; the tasks of a series share its number. A new
 // episode takes the number of its series, a new series a higher one: it goes last.
-void DownloadManager::applySeriesOrder(const QStringList& order, bool announce) {
-    QList<Task> moved;
-    for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
-        const qint64 place = order.indexOf(it->slug) + 1;
-        if (inLine(*it) && place > 0 && it->queueOrder != place) {
-            it->queueOrder = place;
-            moved.append(*it);
-        }
-    }
-    if (auto saved = services_.repository.save(moved); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
-    }
-    if (announce) {
-        for (const auto& task : moved) {
-            emit taskChanged(task.id);
+void DownloadManager::planOrder(Plan& plan, const QStringList& order) const {
+    for (const auto& task : tasks_) {
+        const qint64 place = order.indexOf(task.slug) + 1;
+        if (inLine(task) && place > 0 && task.queueOrder != place) {
+            edit(plan, task.id).queueOrder = place;
         }
     }
 }
@@ -801,7 +794,7 @@ void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_lef
             batch.append(next);
         }
     }
-    storeBatch(batch);
+    storeAll(batch);
     emit megaQuotaChanged();
     pump();
 }
@@ -815,6 +808,9 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     const bool hold_without_start =
         policy == EnqueuePolicy::EnqueueOnly ||
         (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue);
+    if (!settleEpisodes(slug, {number})) {
+        return std::unexpected(kQueueNotSaved);
+    }
     if (const auto existing = activeTaskFor(slug, number)) {
         if (policy == EnqueuePolicy::Force) {
             forceTask(existing->id);
@@ -824,14 +820,11 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
             queue_running_ = false;
             emit queueStateChanged();
         }
-        bool changed = false;
-        if (existing->state == TaskState::Failed) {
-            changed = retryTask(existing->id);
-        } else if (existing->state == TaskState::Paused) {
-            changed = resumeTask(existing->id);
-        }
-        if (changed && (!hold_without_start || queue_running_)) {
-            pump();
+        if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
+            restartBatch({existing->id});
+            if (!hold_without_start || queue_running_) {
+                pump();
+            }
         }
         return existing->id;
     }
@@ -842,14 +835,15 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     if (!folder)
         return std::unexpected(folder.error().message);
     const bool forced = (policy == EnqueuePolicy::Force);
+    const auto replaced = completedOf(slug, {number});
     auto created = services_.repository.create(slug, number, anime_title, settings.audio, origin,
                                                util::downloadBasePath(*folder, anime_title, number),
                                                settings.engine, settings.jdEndpoint.toString(),
-                                               settings.jdDeviceId, forced);
+                                               settings.jdDeviceId, forced, {.removed = replaced});
     if (!created) {
         return std::unexpected(created.error().message);
     }
-    forgetCompleted(slug, {number});
+    dropRows(replaced);
     tasks_.insert(created->id, *created);
     syncEpisodeIndex(*created);
     emit taskAdded(created->id);
@@ -881,6 +875,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     const bool hold_without_start =
         policy == EnqueuePolicy::EnqueueOnly ||
         (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue);
+    if (!settleEpisodes(slug, wanted)) {
+        return std::unexpected(kQueueNotSaved);
+    }
     if (!sourceRequestId.isEmpty()) {
         if (settings.directory.isEmpty())
             return std::unexpected(
@@ -905,13 +902,12 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             for (const auto& task : *created) {
                 created_numbers.append(task.number);
             }
-            forgetCompleted(slug, created_numbers);
+            forgetAll(completedOf(slug, created_numbers));
         }
+        QList<qint64> known;
         for (const auto id : *ids) {
             if (tasks_.contains(id)) {
-                if (forced) {
-                    forceOneTask(id);
-                }
+                known.append(id);
                 continue;
             }
             const auto saved = services_.repository.task(id);
@@ -922,6 +918,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
                 syncEpisodeIndex(**saved);
                 emit taskAdded(id);
             }
+        }
+        if (forced) {
+            forceBatch(known);
         }
         Enqueued remote_result{.added = static_cast<int>(created->size()), .taskIds = *ids};
         if (forced) {
@@ -939,23 +938,34 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         return remote_result;
     }
+    QList<qint64> known;
     QList<qint64> stopped;
-    QList<qint64> existing_force;
     QList<double> fresh;
     for (const auto number : wanted) {
         if (const auto existing = activeTaskFor(slug, number)) {
-            if (forced) {
-                existing_force.append(existing->id);
-            } else if (existing->state == TaskState::Failed ||
-                       existing->state == TaskState::Paused) {
+            known.append(existing->id);
+            if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
                 stopped.append(existing->id);
             }
         } else {
             fresh.append(number);
         }
     }
+    const auto restart = [this, &known, &stopped, forced](bool resume) {
+        Plan plan;
+        for (const auto id : forced ? known : stopped) {
+            if (forced) {
+                planForce(plan, id, resume);
+            } else {
+                planRestart(plan, id, resume);
+            }
+        }
+        return plan;
+    };
     Enqueued result;
-    if (!fresh.isEmpty()) {
+    if (fresh.isEmpty()) {
+        act(restart);
+    } else {
         if (settings.directory.isEmpty() || !QDir().mkpath(settings.directory)) {
             return std::unexpected(QStringLiteral("La carpeta de descargas no está disponible."));
         }
@@ -966,13 +976,18 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         for (const auto number : fresh) {
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
         }
+        // The new episodes, the ones that go on and the rows they replace: all or none.
+        const auto plan = restart(true);
+        const auto replaced = completedOf(slug, fresh);
         auto created = services_.repository.createMany(
             slug, episodes, anime_title, settings.audio, origin, settings.engine,
-            settings.jdEndpoint.toString(), settings.jdDeviceId, {}, forced);
+            settings.jdEndpoint.toString(), settings.jdDeviceId, {}, forced,
+            {.changed = plan.tasks.values(), .removed = replaced});
         if (!created) {
             return std::unexpected(created.error().message);
         }
-        forgetCompleted(slug, fresh);
+        markWritten({.changed = plan.tasks.values()});
+        dropRows(replaced);
         for (auto& task : *created) {
             tasks_.insert(task.id, task);
             syncEpisodeIndex(task);
@@ -980,38 +995,36 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             result.taskIds.append(task.id);
         }
         result.added = static_cast<int>(created->size());
+        apply(plan);
+    }
+    for (const auto id : std::as_const(stopped)) {
+        if (const auto state = tasks_.value(id).state;
+            state != TaskState::Failed && state != TaskState::Paused) {
+            ++result.restarted;
+        }
+    }
+    for (const auto id : forced ? known : stopped) {
+        if (const auto& task = tasks_.value(id);
+            forced ? task.forced
+                   : task.state != TaskState::Failed && task.state != TaskState::Paused) {
+            result.taskIds.append(id);
+        }
     }
     if (forced) {
-        for (const auto id : existing_force) {
-            const auto prev_state = tasks_.value(id).state;
-            if (forceOneTask(id)) {
-                if (prev_state == TaskState::Failed || prev_state == TaskState::Paused) {
-                    ++result.restarted;
-                }
-                result.taskIds.append(id);
-            }
-        }
         pump();
         result.started = true;
-    } else {
-        const bool held_idle = hold_without_start && normalRunning() == 0;
-        if (held_idle && queue_running_) {
+        return result;
+    }
+    if (hold_without_start && normalRunning() == 0) {
+        if (queue_running_) {
             queue_running_ = false;
             emit queueStateChanged();
         }
-        for (const auto id : stopped) {
-            if (tasks_.value(id).state == TaskState::Failed ? retryTask(id) : resumeTask(id)) {
-                ++result.restarted;
-                result.taskIds.append(id);
-            }
-        }
-        if (held_idle) {
-            result.started = false;
-        } else {
-            pump();
-            result.started = queueRunning() && scheduleAllowsNormal();
-        }
+        result.started = false;
+        return result;
     }
+    pump();
+    result.started = queueRunning() && scheduleAllowsNormal();
     return result;
 }
 
@@ -1065,17 +1078,19 @@ void DownloadManager::pump() {
                (!next_wake_utc.isValid() || transfer_it_until_ < next_wake_utc)) {
         next_wake_utc = transfer_it_until_;
     }
-    for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
-        if (it->state != TaskState::Waiting) {
+    QList<Task> woken;
+    for (const auto& task : std::as_const(tasks_)) {
+        if (task.state != TaskState::Waiting) {
             continue;
         }
-        if (!it->retryAt.isValid() || it->retryAt <= now_utc) {
-            it->state = TaskState::Queued;
-            store(*it);
-        } else if (!next_wake_utc.isValid() || it->retryAt < next_wake_utc) {
-            next_wake_utc = it->retryAt;
+        if (!task.retryAt.isValid() || task.retryAt <= now_utc) {
+            woken.append(task);
+            woken.last().state = TaskState::Queued;
+        } else if (!next_wake_utc.isValid() || task.retryAt < next_wake_utc) {
+            next_wake_utc = task.retryAt;
         }
     }
+    storeAll(woken);
     // At least once a minute: a timer may stop with the computer asleep, the wall clock does
     // not, and neither a retry wait nor a schedule boundary must outlast its time.
     std::optional<qint64> wake_delay_ms;
@@ -1480,6 +1495,13 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
         fail(id, TaskIssue::Storage, QStringLiteral("destination outside the download folder"));
         return;
     }
+    // Finished already, when the queue could not be saved: nothing is downloaded twice.
+    if (const auto path = finishedFile(task, size)) {
+        task.provider = provider;
+        task.sourceId = source_id;
+        complete(id, *path);
+        return;
+    }
     const QFileInfo target(task.targetPath);
     if (!QDir().mkpath(target.absolutePath())) {
         fail(id, TaskIssue::Storage, target.absolutePath());
@@ -1726,22 +1748,82 @@ void DownloadManager::verifyMega(qint64 id) {
     });
 }
 
-void DownloadManager::complete(qint64 id, const QString& path, bool already_recorded) {
-    auto& task = tasks_[id];
-    const auto size = QFileInfo(path).size();
-    if (!already_recorded) {
-        if (auto recorded = services_.library.setEpisodeFile(task.slug, task.number, path, size);
-            !recorded) {
-            qWarning("library: %s", qPrintable(recorded.error().message));
-            fail(id, TaskIssue::Storage,
-                 QStringLiteral("No se pudo guardar el vídeo en la biblioteca; está en ") +
-                     QDir::toNativeSeparators(path));
-            return;
+// A video takes its final name only once whole and checked, so one written since the episode was
+// asked for, with the size its server states, is this download's.
+std::optional<QString> DownloadManager::finishedFile(const Task& task, qint64 size) const {
+    if (task.engine != DownloadEngine::Native) {
+        // JDownloader's folder goes after its videos are in the library.
+        if (!task.handedOver() || QFileInfo::exists(task.engineDestination)) {
+            return std::nullopt;
         }
+        if (const auto files = services_.library.episodeLocations(task.slug, task.number)) {
+            for (const auto& file : *files) {
+                if (file.path.startsWith(QDir::cleanPath(task.targetPath), Qt::CaseInsensitive) &&
+                    QFileInfo(file.path).isFile()) {
+                    return file.path;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+    if (size <= 0 || !hasVideoExtension(task.targetPath)) {
+        return std::nullopt;
+    }
+    // The names util::uniquePath() gives.
+    const QFileInfo target(task.targetPath);
+    QFileInfo file = target;
+    for (int index = 2; file.isFile(); ++index) {
+        if (file.size() == size && file.lastModified() >= task.createdAt) {
+            return file.filePath();
+        }
+        file.setFile(target.dir().filePath(QStringLiteral("%1 (%2).%3")
+                                               .arg(target.completeBaseName())
+                                               .arg(index)
+                                               .arg(target.suffix())));
+    }
+    return std::nullopt;
+}
+
+DownloadManager::Recorded DownloadManager::record(const FinishedFile& file, bool wait) {
+    std::optional<DownloadRepository::WithoutWaiting> quick;
+    if (!wait) {
+        quick.emplace(services_.repository);
+    }
+    const auto store = [this, &file] {
+        return services_.library.setEpisodeFile(file.slug, file.number, file.path, file.size);
+    };
+    const auto recorded = store();
+    if (recorded) {
+        return Recorded::Yes;
+    }
+    qWarning("library: %s", qPrintable(recorded.error().message));
+    if (!services_.repository.canWrite()) {
+        return Recorded::Later;
+    }
+    // The database works: the library refuses this video, unless a lock has just ended.
+    return store() ? Recorded::Yes : Recorded::Refused;
+}
+
+void DownloadManager::complete(qint64 id, const QString& path, bool already_recorded) {
+    finish(id, path, already_recorded);
+    pump();
+}
+
+void DownloadManager::finish(qint64 id, const QString& path, bool already_recorded) {
+    auto& task = tasks_[id];
+    const FinishedFile file{
+        .slug = task.slug, .number = task.number, .path = path, .size = QFileInfo(path).size()};
+    const auto recorded = already_recorded ? Recorded::Yes : record(file, !savesPending());
+    if (recorded == Recorded::Refused) {
+        failUnrecorded(id, path);
+        return;
+    }
+    if (task.engine == DownloadEngine::Native) {
+        deletePartials(task.targetPath);
     }
     task.targetPath = path;
-    task.bytesDone = size;
-    task.bytesTotal = size;
+    task.bytesDone = file.size;
+    task.bytesTotal = file.size;
     task.bytesPerSecond = 0;
     task.state = TaskState::Completed;
     task.forced = false;
@@ -1750,9 +1832,20 @@ void DownloadManager::complete(qint64 id, const QString& path, bool already_reco
     task.detour = TaskIssue::None;
     task.finishedAt = currentUtcTime();
     live_.remove(id);
+    if (recorded == Recorded::Later) {
+        // Its row says it is finished only once the library has the video; taskCompleted() too.
+        unrecorded_.insert(id, file);
+    }
     store(task);
-    emit taskCompleted(id);
-    pump();
+    if (recorded == Recorded::Yes) {
+        emit taskCompleted(id);
+    }
+}
+
+void DownloadManager::failUnrecorded(qint64 id, const QString& path) {
+    fail(id, TaskIssue::Storage,
+         QStringLiteral("No se pudo guardar el vídeo en la biblioteca; está en ") +
+             QDir::toNativeSeparators(path));
 }
 
 void DownloadManager::transferFailed(qint64 id, int code, const QString& message) {
@@ -1871,23 +1964,14 @@ void DownloadManager::setState(qint64 id, TaskState state) {
 }
 
 void DownloadManager::store(const Task& task, bool announce) {
-    syncEpisodeIndex(task);
-    if (auto saved = services_.repository.save(task); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
-    }
-    if (announce) {
-        emit taskChanged(task.id);
-    }
-    syncForcedActiveCount(announce);
+    storeAll({task}, announce);
 }
 
-bool DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
+void DownloadManager::storeAll(const QList<Task>& batch, bool announce) {
     if (batch.isEmpty()) {
-        return true;
+        return;
     }
-    if (!persist(batch)) {
-        return false;
-    }
+    keep({.changed = batch});
     for (const auto& task : batch) {
         tasks_[task.id] = task;
         syncEpisodeIndex(task);
@@ -1898,52 +1982,205 @@ bool DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
         }
     }
     syncForcedActiveCount(announce);
-    return true;
 }
 
-bool DownloadManager::persist(const QList<Task>& batch) {
-    if (batch.isEmpty()) {
-        return true;
-    }
-    if (auto saved = services_.repository.save(batch); !saved) {
-        qWarning("download queue: %s", qPrintable(saved.error().message));
-        if (!std::exchange(save_failure_reported_, true)) {
-            emit saveFailed(saved.error().message);
+bool DownloadManager::act(const std::function<Plan(bool resume)>& build) {
+    auto plan = build(true);
+    bool refused = false;
+    if (!plan.tasks.isEmpty()) {
+        if (const auto saved = write({.changed = plan.tasks.values()}); !saved) {
+            refused = !plan.resumed.isEmpty();
+            if (refused) {
+                plan = build(false);
+                save_failure_reported_ = true;
+            }
+            hold({.changed = plan.tasks.values()}, saved.error().message);
+            if (refused) {
+                emit actionNotSaved();
+            }
         }
-        return false;
     }
-    if (unsaved_.isEmpty()) {
+    apply(plan);
+    return !refused;
+}
+
+void DownloadManager::apply(const Plan& plan) {
+    bool lifted = false;
+    if (plan.liftsQuotas) {
+        lifted = mega_until_.isValid();
+        mega_until_ = {};
+        mega_until_known_ = false;
+        transfer_it_until_ = {};
+        // As when the quota frees by itself: JDownloader gets another chance.
+        for (auto& task : tasks_) {
+            task.jdUnreachable = false;
+        }
+    }
+    const bool engine_ready = services_.transfer.isReady();
+    for (const auto& task : plan.tasks) {
+        if (plan.refreshed.contains(task.id)) {
+            live_[task.id].refresh = true;
+        }
+        if (plan.resumed.contains(task.id) && !engine_ready) {
+            live_[task.id].gid.clear();
+        }
+        if (plan.stopped.contains(task.id)) {
+            dropTransfer(task.id);
+        }
+        auto& current = tasks_[task.id];
+        current = task;
+        current.jdUnreachable = current.jdUnreachable && !plan.liftsQuotas;
+        syncEpisodeIndex(current);
+    }
+    for (const auto& task : plan.tasks) {
+        emit taskChanged(task.id);
+    }
+    syncForcedActiveCount();
+    if (lifted) {
+        emit megaQuotaChanged();
+    }
+}
+
+bool DownloadManager::recordPending(qint64 id) const {
+    return unrecorded_.contains(id);
+}
+
+bool DownloadManager::savesPending() const {
+    return !unsaved_.isEmpty() || !undeleted_.isEmpty() || !unrecorded_.isEmpty();
+}
+
+Stored<void> DownloadManager::write(const QueueWrite& changes) {
+    // While something is still to be saved, the database is known to refuse writes.
+    return write(changes, !savesPending());
+}
+
+Stored<void> DownloadManager::write(const QueueWrite& changes, bool wait) {
+    std::optional<DownloadRepository::WithoutWaiting> quick;
+    if (!wait) {
+        quick.emplace(services_.repository);
+    }
+    auto saved = services_.repository.write(changes);
+    if (saved) {
+        markWritten(changes);
+    }
+    return saved;
+}
+
+void DownloadManager::markWritten(const QueueWrite& changes) {
+    for (const auto& task : changes.changed) {
+        unsaved_.remove(task.id);
+    }
+    for (const auto id : changes.removed) {
+        undeleted_.remove(id);
+    }
+    if (!savesPending()) {
+        save_retry_timer_.stop();
         save_failure_reported_ = false;
     }
-    return true;
 }
 
-void DownloadManager::persistOrRetry(const QList<Task>& batch) {
-    if (persist(batch)) {
+void DownloadManager::keep(const QueueWrite& changes) {
+    if (changes.changed.isEmpty() && changes.removed.isEmpty()) {
         return;
     }
-    for (const auto& task : batch) {
+    // A video the library does not have yet is not finished for the database either.
+    const bool unrecorded = std::ranges::any_of(
+        changes.changed, [this](const Task& task) { return unrecorded_.contains(task.id); });
+    if (unrecorded) {
+        hold(changes, QStringLiteral("the library could not record a video"));
+    } else if (const auto saved = write(changes); !saved) {
+        hold(changes, saved.error().message);
+    }
+}
+
+void DownloadManager::hold(const QueueWrite& changes, const QString& reason) {
+    qWarning("download queue: %s", qPrintable(reason));
+    for (const auto& task : changes.changed) {
         unsaved_.insert(task.id);
     }
-    save_retry_timer_.start();
+    for (const auto id : changes.removed) {
+        unsaved_.remove(id);
+        undeleted_.insert(id, tasks_.value(id));
+    }
+    scheduleFlush();
+    if (!std::exchange(save_failure_reported_, true)) {
+        emit saveFailed(reason);
+    }
 }
 
-void DownloadManager::retryUnsaved() {
-    if (stopping_ || unsaved_.isEmpty()) {
-        return;
-    }
-    // Their state now, which may have moved on since the save that failed.
-    QList<Task> batch;
-    for (const auto id : std::as_const(unsaved_)) {
-        if (const auto it = tasks_.constFind(id); it != tasks_.cend()) {
-            batch.append(*it);
-        }
-    }
-    auto pending = std::exchange(unsaved_, {});
-    if (!persist(batch)) {
-        unsaved_ = std::move(pending);
+void DownloadManager::scheduleFlush() {
+    // Not started again by each new failure: the retry would never come.
+    if (savesPending() && !save_retry_timer_.isActive() && !stopping_) {
         save_retry_timer_.start();
     }
+}
+
+void DownloadManager::flush(bool wait) {
+    QList<qint64> recorded;
+    QList<std::pair<qint64, QString>> refused;
+    for (const auto id : unrecorded_.keys()) {
+        const auto file = unrecorded_.value(id);
+        const auto result = record(file, wait);
+        if (result == Recorded::Later) {
+            wait = false;
+            continue;
+        }
+        unrecorded_.remove(id);
+        if (result == Recorded::Yes) {
+            recorded.append(id);
+        } else if (tasks_.contains(id)) {
+            refused.append({id, file.path});
+        }
+    }
+    // Their state now, which may have moved on since the save that failed.
+    QueueWrite pending{.removed = undeleted_.keys()};
+    for (const auto id : std::as_const(unsaved_)) {
+        if (const auto it = tasks_.constFind(id);
+            it != tasks_.cend() && !unrecorded_.contains(id)) {
+            pending.changed.append(*it);
+        }
+    }
+    if (const auto saved = write(pending, wait);
+        !saved && pending.changed.size() + pending.removed.size() > 1) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+        // One row that cannot be saved does not hold back the rest.
+        for (const auto& task : std::as_const(pending.changed)) {
+            (void)write({.changed = {task}}, false);
+        }
+        for (const auto id : std::as_const(pending.removed)) {
+            (void)write({.removed = {id}}, false);
+        }
+    }
+    if (stopping_) {
+        return;
+    }
+    scheduleFlush();
+    for (const auto id : std::as_const(recorded)) {
+        if (tasks_.contains(id)) {
+            emit taskCompleted(id);
+        }
+    }
+    for (const auto& [id, path] : std::as_const(refused)) {
+        if (tasks_.contains(id)) {
+            failUnrecorded(id, path);
+        }
+    }
+}
+
+// A cancelled or removed row the database still has would refuse its episode's new one.
+bool DownloadManager::settleEpisodes(const QString& slug, const QList<double>& numbers) {
+    if (!savesPending()) {
+        return true;
+    }
+    flush(false);
+    const auto asked = [&slug, &numbers](const Task& task) {
+        return task.slug == slug && numbers.contains(task.number);
+    };
+    return std::ranges::none_of(undeleted_, asked) &&
+           std::ranges::none_of(unsaved_, [this, &asked](qint64 id) {
+               const auto task = tasks_.value(id);
+               return !inLine(task) && asked(task);
+           });
 }
 
 void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
@@ -2039,7 +2276,7 @@ bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
         return true;
     }
     // Pausing lowers activity: it applies even if the queue cannot be saved.
-    persistOrRetry(to_save);
+    keep({.changed = to_save});
     for (const auto& item : planned) {
         const auto id = item.task.id;
         if (item.wasDownloading) {
@@ -2060,72 +2297,50 @@ bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
 }
 
 void DownloadManager::resume(qint64 id) {
-    if (resumeTask(id)) {
+    if (resumeBatch({id})) {
         pump();
     }
-}
-
-bool DownloadManager::resumeTask(qint64 id) {
-    if (!transfers_enabled_) {
-        return false;
-    }
-    const auto it = tasks_.constFind(id);
-    if (it == tasks_.cend() || it->state != TaskState::Paused) {
-        return false;
-    }
-    return resumeBatch({id});
 }
 
 bool DownloadManager::resumeBatch(const QList<qint64>& ids) {
     if (!transfers_enabled_) {
         return false;
     }
-    QList<Task> to_save;
-    for (const auto id : ids) {
-        const auto it = tasks_.constFind(id);
-        if (it == tasks_.cend() || it->state != TaskState::Paused) {
-            continue;
+    return act([this, &ids](bool resume) {
+        Plan plan;
+        for (const auto id : ids) {
+            if (resume) {
+                planResume(plan, id);
+            }
         }
-        Task next = *it;
-        next.pausedWithAll = false;
-        // Always transition through Queued so pump() enforces maxConcurrent and queue order,
-        // unpausing an existing transfer gid without spawning a duplicate transfer.
-        next.state = TaskState::Queued;
-        to_save.append(next);
-    }
-    if (to_save.isEmpty()) {
-        return true;
-    }
-    // Resuming raises activity: nothing goes on until it is saved.
-    if (!persist(to_save)) {
-        return false;
-    }
-    const bool engine_ready = services_.transfer.isReady();
-    for (const auto& next : to_save) {
-        if (!engine_ready) {
-            live_[next.id].gid.clear();
-        }
-        tasks_[next.id] = next;
-        syncEpisodeIndex(tasks_[next.id]);
-    }
-    for (const auto& next : to_save) {
-        emit taskChanged(next.id);
-    }
-    syncForcedActiveCount();
-    return true;
+        return plan;
+    });
 }
 
-void DownloadManager::cancel(qint64 id) {
+void DownloadManager::planResume(Plan& plan, qint64 id) const {
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() || it->state != TaskState::Paused) {
+        return;
+    }
+    auto& task = edit(plan, id);
+    task.pausedWithAll = false;
+    // Always transition through Queued so pump() enforces maxConcurrent and queue order,
+    // unpausing an existing transfer gid without spawning a duplicate transfer.
+    task.state = TaskState::Queued;
+    plan.resumed.insert(id);
+}
+
+void DownloadManager::cancel(qint64 id, bool forget) {
     const auto it = tasks_.constFind(id);
     if (it == tasks_.cend() || finished(it->state)) {
         return;
     }
-    if (cancelBatch({id})) {
+    if (cancelBatch({id}, forget)) {
         pump();
     }
 }
 
-bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
+bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget) {
     if (!transfers_enabled_) {
         return false;
     }
@@ -2136,11 +2351,14 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
         bool hasStaging = false;
     };
     QList<PlannedCancel> planned;
-    QList<Task> to_save;
+    QueueWrite changes;
     const auto now = currentUtcTime();
     for (const auto id : ids) {
         const auto it = tasks_.constFind(id);
         if (it == tasks_.cend() || !inLine(*it)) {
+            if (forget && it != tasks_.cend() && it->state == TaskState::Cancelled) {
+                changes.removed.append(id);
+            }
             continue;
         }
         Task next = *it;
@@ -2158,14 +2376,15 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
             next.bytesPerSecond = 0;
             next.finishedAt = now;
             planned.append({next, CancelKind::Native, has_staging});
+            if (forget) {
+                changes.removed.append(id);
+                continue;
+            }
         }
-        to_save.append(next);
-    }
-    if (to_save.isEmpty()) {
-        return true;
+        changes.changed.append(next);
     }
     // Cancelling lowers activity: it applies even if the queue cannot be saved.
-    persistOrRetry(to_save);
+    keep(changes);
     // Commit in-memory task state before side effects so reused-path checks see the full batch.
     for (const auto& item : planned) {
         tasks_[item.task.id] = item.task;
@@ -2199,153 +2418,149 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids) {
             break;
         }
     }
-    for (const auto& item : planned) {
-        emit taskChanged(item.task.id);
+    for (const auto& task : std::as_const(changes.changed)) {
+        emit taskChanged(task.id);
     }
+    dropRows(changes.removed);
     syncForcedActiveCount();
     return true;
 }
 
 void DownloadManager::retry(qint64 id) {
-    if (retryTask(id)) {
-        pump();
-    }
+    retryAll({id});
 }
 
-bool DownloadManager::retryTask(qint64 id) {
-    if (!transfers_enabled_)
-        return false;
-    const auto it = tasks_.find(id);
-    if (it == tasks_.end() || (it->state != TaskState::Failed && it->state != TaskState::Waiting) ||
-        it->unconfirmed()) {
-        return false;
-    }
-    if (it->state == TaskState::Waiting && it->issue == TaskIssue::Quota) {
-        liftMegaQuota(); // it goes with every other episode waiting for MEGA
-        return true;
-    }
-    // A failed episode is looked for anew: the API may have stale links for it.
-    live_[id].refresh = it->state == TaskState::Failed;
-    requeueRetry(*it);
-    return true;
-}
-
-void DownloadManager::requeueRetry(Task& task) {
-    task.attempts = 0;
-    task.issue = TaskIssue::None;
-    task.issueDetail.clear();
-    task.jdUnreachable = false;
-    task.retryAt = {};
-    task.finishedAt = {};
-    setState(task.id, TaskState::Queued);
-}
-
-void DownloadManager::liftMegaQuota() {
+void DownloadManager::retryAll(const QList<qint64>& ids) {
     if (!transfers_enabled_)
         return;
-    const bool blocked = mega_until_.isValid();
-    mega_until_ = {};
-    mega_until_known_ = false;
-    transfer_it_until_ = {};
-    for (auto& task : tasks_) {
-        // As when the quota frees by itself: JDownloader gets another chance.
-        task.jdUnreachable = false;
+    act([this, &ids](bool) {
+        Plan plan;
+        for (const auto id : ids) {
+            planRetry(plan, id);
+        }
+        return plan;
+    });
+    pump();
+}
+
+void DownloadManager::planRetry(Plan& plan, qint64 id) const {
+    const auto it = tasks_.constFind(id);
+    if (it == tasks_.cend() ||
+        (it->state != TaskState::Failed && it->state != TaskState::Waiting) || it->unconfirmed()) {
+        return;
+    }
+    if (it->state == TaskState::Waiting && it->issue == TaskIssue::Quota) {
+        planQuotaLift(plan); // it goes with every other episode waiting for a quota
+        return;
+    }
+    // A failed episode is looked for anew: the API may have stale links for it.
+    if (it->state == TaskState::Failed) {
+        plan.refreshed.insert(id);
+    }
+    clearForRetry(edit(plan, id));
+}
+
+void DownloadManager::planQuotaLift(Plan& plan) const {
+    if (std::exchange(plan.liftsQuotas, true)) {
+        return;
+    }
+    for (const auto& task : tasks_) {
         if (task.state == TaskState::Waiting && task.issue == TaskIssue::Quota) {
-            requeueRetry(task);
+            clearForRetry(edit(plan, task.id));
         }
     }
-    if (blocked) {
-        emit megaQuotaChanged();
+}
+
+void DownloadManager::planRestart(Plan& plan, qint64 id, bool resume) const {
+    planRetry(plan, id);
+    if (resume) {
+        planResume(plan, id);
     }
+}
+
+void DownloadManager::restartBatch(const QList<qint64>& ids) {
+    act([this, &ids](bool resume) {
+        Plan plan;
+        for (const auto id : ids) {
+            planRestart(plan, id, resume);
+        }
+        return plan;
+    });
 }
 
 void DownloadManager::retryWaiting(const QString& slug) {
-    for (const auto id : idsOf(slug)) {
-        if (tasks_.value(id).state == TaskState::Waiting) {
-            retryTask(id);
-        }
-    }
-    pump();
+    auto ids = idsOf(slug);
+    ids.removeIf([this](qint64 id) { return tasks_.value(id).state != TaskState::Waiting; });
+    retryAll(ids);
 }
 
 void DownloadManager::retryMegaQuota() {
-    liftMegaQuota();
+    if (!transfers_enabled_)
+        return;
+    act([this](bool) {
+        Plan plan;
+        planQuotaLift(plan);
+        return plan;
+    });
     pump();
 }
 
-// The task gives up its slot. aria2 keeps the partial file and its control file, so the
-// transfer later continues where it stopped.
-void DownloadManager::requeue(qint64 id) {
-    if (!transfers_enabled_)
-        return;
-    dropTransfer(id);
-    auto& task = tasks_[id];
-    task.state = TaskState::Queued;
-    task.bytesPerSecond = 0;
-    store(task);
-}
-
-void DownloadManager::forgetCompleted(const QString& slug, const QList<double>& numbers) {
-    if (numbers.isEmpty()) {
-        return;
-    }
-    QList<qint64> stale;
+QList<qint64> DownloadManager::completedOf(const QString& slug,
+                                           const QList<double>& numbers) const {
+    QList<qint64> ids;
     for (const auto& task : tasks_) {
         if (task.state == TaskState::Completed && task.slug == slug &&
             numbers.contains(task.number)) {
-            stale.append(task.id);
+            ids.append(task.id);
         }
     }
-    for (const auto id : stale) {
-        forget(id);
-    }
+    return ids;
 }
 
 void DownloadManager::forget(qint64 id) {
+    forgetAll({id});
+}
+
+void DownloadManager::forgetAll(const QList<qint64>& ids) {
     if (!transfers_enabled_)
         return;
-    const auto it = tasks_.find(id);
-    if (it == tasks_.end() || !finished(it->state)) {
-        return;
+    QList<qint64> gone;
+    for (const auto id : ids) {
+        const auto it = tasks_.constFind(id);
+        if (it == tasks_.cend() || !finished(it->state)) {
+            continue;
+        }
+        if (it->state == TaskState::Failed) {
+            deletePartials(it->targetPath);
+        }
+        gone.append(id);
     }
-    if (it->state == TaskState::Failed) {
-        deletePartials(it->targetPath);
+    keep({.removed = gone});
+    dropRows(gone);
+}
+
+void DownloadManager::dropRows(const QList<qint64>& ids) {
+    for (const auto id : ids) {
+        if (const auto it = tasks_.find(id); it != tasks_.end()) {
+            removeFromEpisodeIndex(*it);
+            tasks_.erase(it);
+        }
+        unsaved_.remove(id);
+        live_.remove(id);
     }
-    if (auto removed = services_.repository.remove(id); !removed) {
-        qWarning("download queue: %s", qPrintable(removed.error().message));
-        return;
+    for (const auto id : ids) {
+        emit taskRemoved(id);
     }
-    removeFromEpisodeIndex(*it);
-    tasks_.erase(it);
-    live_.remove(id);
-    emit taskRemoved(id);
 }
 
 void DownloadManager::clearFinished() {
-    if (!transfers_enabled_) {
-        return;
-    }
     QList<qint64> ids;
     for (const auto& task : tasks_) {
         if (task.state == TaskState::Completed || task.state == TaskState::Cancelled) {
             ids.append(task.id);
         }
     }
-    if (ids.isEmpty()) {
-        return;
-    }
-    if (auto removed = services_.repository.remove(ids); !removed) {
-        qWarning("download queue: %s", qPrintable(removed.error().message));
-        return;
-    }
-    for (const auto id : ids) {
-        if (const auto it = tasks_.find(id); it != tasks_.end()) {
-            removeFromEpisodeIndex(*it);
-            tasks_.erase(it);
-        }
-        live_.remove(id);
-        emit taskRemoved(id);
-    }
+    forgetAll(ids);
 }
 
 void DownloadManager::pauseAll() {
@@ -2393,22 +2608,17 @@ void DownloadManager::resumeSeries(const QString& slug) {
 }
 
 void DownloadManager::retryFailed(const QString& slug) {
-    for (const auto id : idsOf(slug)) {
-        retryTask(id);
-    }
-    pump();
+    retryAll(idsOf(slug));
 }
 
-void DownloadManager::cancelSeries(const QString& slug) {
-    if (cancelBatch(idsOf(slug))) {
+void DownloadManager::cancelSeries(const QString& slug, bool forget) {
+    if (cancelBatch(idsOf(slug), forget)) {
         pump();
     }
 }
 
 void DownloadManager::forgetSeries(const QString& slug) {
-    for (const auto id : idsOf(slug)) {
-        forget(id);
-    }
+    forgetAll(idsOf(slug));
 }
 
 void DownloadManager::reorder(const QStringList& slugs) {
@@ -2426,7 +2636,11 @@ void DownloadManager::reorder(const QStringList& slugs) {
             order.append(slug);
         }
     }
-    applySeriesOrder(order);
+    act([this, &order](bool) {
+        Plan plan;
+        planOrder(plan, order);
+        return plan;
+    });
 }
 
 void DownloadManager::prioritize(const QString& slug) {
@@ -2437,10 +2651,21 @@ void DownloadManager::prioritize(const QString& slug) {
         return;
     }
     order.prepend(slug);
-    applySeriesOrder(order);
-    for (const auto id : idsOf(slug)) {
-        resumeTask(id);
-    }
+    act([this, &order, &slug](bool resume) {
+        Plan plan;
+        planOrder(plan, order);
+        if (resume) {
+            for (const auto id : idsOf(slug)) {
+                planResume(plan, id);
+            }
+        }
+        planRoom(plan, slug);
+        return plan;
+    });
+    pump();
+}
+
+void DownloadManager::planRoom(Plan& plan, const QString& slug) const {
     // It takes the native slots it can fill. A MEGA file being decrypted keeps its slot: that is
     // local work about to end. JDownloader's tasks hold none and give none.
     const int limit = std::max(1, settings_().maxConcurrent);
@@ -2454,7 +2679,7 @@ void DownloadManager::prioritize(const QString& slug) {
             continue;
         }
         const bool own = task.slug == slug;
-        switch (task.state) {
+        switch (plan.resumed.contains(task.id) ? TaskState::Queued : task.state) {
         case TaskState::Queued:
             own_queued += own ? 1 : 0;
             break;
@@ -2479,10 +2704,15 @@ void DownloadManager::prioritize(const QString& slug) {
         std::min(own_queued, std::max(0, limit - own_running - verifying - other_forced));
     int to_free = usable - std::max(0, limit - running(true));
     sortByQueue(others);
+    // The last in line gives way first. aria2 keeps the partial file and its control file, so the
+    // transfer later continues where it stopped.
     while (to_free-- > 0 && !others.isEmpty()) {
-        requeue(others.takeLast().id); // the last in line gives way first
+        const auto id = others.takeLast().id;
+        auto& task = edit(plan, id);
+        task.state = TaskState::Queued;
+        task.bytesPerSecond = 0;
+        plan.stopped.insert(id);
     }
-    pump();
 }
 
 } // namespace animehub::downloads

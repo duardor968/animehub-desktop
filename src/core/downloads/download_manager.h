@@ -11,11 +11,13 @@
 #include "transfer_engine.h"
 
 #include <QHash>
+#include <QMap>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace animehub::downloads {
@@ -120,9 +122,10 @@ public:
     // forced tasks running. Starting resumes paused-with-all normal tasks and optionally overrides
     // an active schedule block until the next scheduled boundary.
     //
-    // What lowers activity (pausing, the schedule window closing, cancelling) takes effect even
-    // when the queue cannot be saved; the save is retried and saveFailed() reports it once. What
-    // raises it (resuming, starting) happens only once saved: read queueRunning() afterwards.
+    // Resuming, forcing a paused episode included, happens only once saved: otherwise nothing
+    // changes and actionNotSaved() says so; read queueRunning() afterwards. Every other change
+    // takes effect even when the queue cannot be saved: the save is retried, also on shutdown(),
+    // and saveFailed() reports it once.
     void setQueueRunning(bool running, bool override_schedule = false);
     void overrideScheduleUntilNextBoundary();
     void clearScheduleOverride();
@@ -144,9 +147,12 @@ public:
                 EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
     void pause(qint64 id);
     void resume(qint64 id);
-    void cancel(qint64 id);
+    // `forget`: the cancelled episode leaves the list too, in the same transaction.
+    void cancel(qint64 id, bool forget = false);
     void retry(qint64 id);
+    void retryAll(const QList<qint64>& ids);
     void forget(qint64 id);
+    void forgetAll(const QList<qint64>& ids);
     void clearFinished();
     void pauseAll();
     void resumeAll();
@@ -160,7 +166,9 @@ public:
     // until the time it gives.
     void retryWaiting(const QString& slug);
     void retryMegaQuota();
-    void cancelSeries(const QString& slug); // every task not completed; partial files go
+    // Every task not completed; partial files go. `forget`: the series' cancelled rows leave the
+    // list too, in the same transaction.
+    void cancelSeries(const QString& slug, bool forget = false);
     void forgetSeries(const QString& slug); // completed, cancelled and failed rows leave the list
     // "Descargar ahora": the series goes first, its paused tasks go on, and it takes the running
     // slots it can use from the series last in line; those continue later from their partial
@@ -181,6 +189,8 @@ public:
     [[nodiscard]] QDateTime nextScheduleStart() const;
     [[nodiscard]] bool scheduleOverridden() const;
     [[nodiscard]] int forcedActiveCount() const;
+    // Completed, but the library could not record its video yet: that is tried again.
+    [[nodiscard]] bool recordPending(qint64 id) const;
 
 signals:
     void loaded(); // the queue saved by the previous session is ready
@@ -195,6 +205,9 @@ signals:
     void oneShotScheduleExpired();
     // The queue could not be saved; emitted once until a save goes through again.
     void saveFailed(const QString& message);
+    // What the person asked for was not done because it could not be saved. Emitted every time,
+    // in place of saveFailed().
+    void actionNotSaved();
 
 private:
     struct Live {
@@ -209,6 +222,26 @@ private:
         int jdLaunches = 0; // times this hand-over started JDownloader
         // The next request for its source asks the API to look again (a retry by the user).
         bool refresh = false;
+    };
+    // What one action changes, saved in one transaction before it is applied.
+    struct Plan {
+        QMap<qint64, Task> tasks; // as they end
+        QSet<qint64> resumed;     // go on only if the plan can be saved
+        QSet<qint64> refreshed;   // ask the API to look again
+        QSet<qint64> stopped;     // give up their transfer
+        bool liftsQuotas = false;
+    };
+    // A video on disk, for the library.
+    struct FinishedFile {
+        QString slug;
+        double number = 0;
+        QString path;
+        qint64 size = 0;
+    };
+    enum class Recorded {
+        Yes,
+        Refused, // the library does not take this video
+        Later,   // the database takes no writes now
     };
 
     void pump();
@@ -252,7 +285,12 @@ private:
     void cancelJd(qint64 id, bool collector = false);
     void finishTransfer(qint64 id);
     void verifyMega(qint64 id);
+    // The video this task already left under its final name, if the disk proves it.
+    [[nodiscard]] std::optional<QString> finishedFile(const Task& task, qint64 size) const;
+    Recorded record(const FinishedFile& file, bool wait);
     void complete(qint64 id, const QString& path, bool already_recorded = false);
+    void finish(qint64 id, const QString& path, bool already_recorded = false); // without pump()
+    void failUnrecorded(qint64 id, const QString& path);
     void transferFailed(qint64 id, int code, const QString& message);
     // MEGA said its quota ran out, with the time it frees if it said so.
     void megaOverQuota(std::optional<std::chrono::seconds> time_left);
@@ -261,22 +299,34 @@ private:
     // otherwise: each is skipped only while it said it ran out.
     void transferItOverQuota(std::optional<std::chrono::seconds> time_left);
     [[nodiscard]] bool transferItBlocked() const;
-    // MEGA is tried again at once: the episodes waiting for its quota go back in line.
-    void liftMegaQuota();
 
     void wait(qint64 id, TaskIssue issue, const QDateTime& until, const QString& detail = {});
     void retryLater(qint64 id, TaskIssue issue, const QString& detail = {});
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
     void setState(qint64 id, TaskState state);
     void store(const Task& task, bool announce = true);
-    // Saves `batch` in one transaction, then puts it in memory and announces it: a taskChanged
-    // slot reads what it names. False, with memory untouched, when the save fails.
-    bool storeBatch(const QList<Task>& batch, bool announce = true);
-    // One transaction; a failure is logged and reported once through saveFailed().
-    bool persist(const QList<Task>& batch);
-    // For changes that lower activity and apply anyway: what fails to save is saved again later.
-    void persistOrRetry(const QList<Task>& batch);
-    void retryUnsaved();
+    // Keeps `batch`, then puts it in memory and announces it: a taskChanged slot reads what it
+    // names.
+    void storeAll(const QList<Task>& batch, bool announce = true);
+    // One action: saves the plan and applies it. If it cannot be saved, `build(false)` gives what
+    // applies anyway, without what resumes, and that is kept. False when something was refused.
+    bool act(const std::function<Plan(bool resume)>& build);
+    void apply(const Plan& plan);
+
+    // Every change of the queue ends in keep(), or in write() when it must not happen unsaved.
+    // One transaction, applied by the caller only if it succeeds.
+    Stored<void> write(const QueueWrite& changes);
+    Stored<void> write(const QueueWrite& changes, bool wait);
+    void markWritten(const QueueWrite& changes);
+    // Saves the changes now or, if the database refuses, until it takes them.
+    void keep(const QueueWrite& changes);
+    void hold(const QueueWrite& changes, const QString& reason);
+    void scheduleFlush();
+    void flush(bool wait); // saves what is still to be saved
+    [[nodiscard]] bool savesPending() const;
+    // Whether the database can take new rows for these episodes: false while it still has the
+    // ones they replace.
+    bool settleEpisodes(const QString& slug, const QList<double>& numbers);
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
@@ -291,14 +341,25 @@ private:
     // The single-task steps behind the public calls; the callers pump once at the end.
     bool pauseTask(qint64 id, bool with_all = false);
     bool pauseBatch(const QList<qint64>& ids, bool with_all);
-    bool resumeTask(qint64 id);
     bool resumeBatch(const QList<qint64>& ids);
-    bool retryTask(qint64 id);
-    bool forceOneTask(qint64 id);
-    void requeueRetry(Task& task);
-    bool cancelBatch(const QList<qint64>& ids);
-    void requeue(qint64 id);
-    void forgetCompleted(const QString& slug, const QList<double>& numbers);
+    void forceBatch(const QList<qint64>& ids);
+    void restartBatch(const QList<qint64>& ids); // failed ones retry, paused ones go on
+    bool cancelBatch(const QList<qint64>& ids, bool forget);
+    [[nodiscard]] QList<qint64> completedOf(const QString& slug,
+                                            const QList<double>& numbers) const;
+    void dropRows(const QList<qint64>& ids); // from memory, once kept
+
+    // The task in the plan, taken from memory the first time.
+    Task& edit(Plan& plan, qint64 id) const;
+    void planResume(Plan& plan, qint64 id) const;
+    void planRetry(Plan& plan, qint64 id) const;
+    void planRestart(Plan& plan, qint64 id, bool resume) const;
+    void planForce(Plan& plan, qint64 id, bool resume) const;
+    // What waits for MEGA's or transfer.it's quota goes back in line at once.
+    void planQuotaLift(Plan& plan) const;
+    void planOrder(Plan& plan, const QStringList& order) const;
+    // The series' queued tasks take slots from the series last in line.
+    void planRoom(Plan& plan, const QString& slug) const;
 
     [[nodiscard]] QDateTime currentLocalTime() const;
     [[nodiscard]] QDateTime currentUtcTime() const;
@@ -314,7 +375,6 @@ private:
     [[nodiscard]] QList<qint64> idsOf(const QString& slug) const;
     void sortByQueue(QList<Task>& tasks) const;
     [[nodiscard]] QStringList seriesOrder() const;
-    void applySeriesOrder(const QStringList& order, bool announce = true);
 
     Services services_;
     std::function<DownloadSettings()> settings_;
@@ -325,7 +385,11 @@ private:
     QTimer jd_poll_timer_;
     QTimer wake_timer_;
     QTimer save_retry_timer_;
-    QSet<qint64> unsaved_; // tasks whose current state is not saved yet
+    // What the database does not have yet: the state of these tasks, the removal of these rows,
+    // and in the library, the videos of these finished tasks.
+    QSet<qint64> unsaved_;
+    QHash<qint64, Task> undeleted_;
+    QHash<qint64, FinishedFile> unrecorded_;
     bool save_failure_reported_ = false;
     QNetworkAccessManager jd_network_;
     bool started_ = false;

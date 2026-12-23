@@ -10,11 +10,31 @@ namespace animehub::downloads {
 
 using storage::Stored;
 
+// Rows that change and rows that go, together.
+struct QueueWrite {
+    QList<Task> changed;
+    QList<qint64> removed;
+};
+
 // The persistent download queue. It never stores URLs or link keys: a resumed task resolves its
 // source again.
 class DownloadRepository {
 public:
     explicit DownloadRepository(storage::Database& database);
+
+    // While it lives, a write that finds the database locked fails at once instead of holding
+    // the interface for SQLite's busy timeout. For what is tried again anyway.
+    class WithoutWaiting {
+    public:
+        explicit WithoutWaiting(DownloadRepository& repository);
+        ~WithoutWaiting();
+        WithoutWaiting(const WithoutWaiting&) = delete;
+        WithoutWaiting& operator=(const WithoutWaiting&) = delete;
+
+    private:
+        storage::Database& database_;
+        int timeout_ms_ = 0;
+    };
 
     // Fails when the episode already has an active task. A new task takes the place in the
     // queue of its series when the series is still in line; otherwise it goes last.
@@ -22,31 +42,33 @@ public:
                         api::Audio audio, TaskOrigin origin, const QString& target_path,
                         DownloadEngine engine = DownloadEngine::Native,
                         const QString& endpoint = {}, const QString& device = {},
-                        bool forced = false);
-    // Several episodes (number, target path) of one anime, all or none.
+                        bool forced = false, const QueueWrite& also = {});
+    // Several episodes (number, target path) of one anime, all or none. `also` is written first,
+    // in the same transaction.
     Stored<QList<Task>> createMany(const QString& slug,
                                    const QList<std::pair<double, QString>>& episodes,
                                    const QString& anime_title, api::Audio audio, TaskOrigin origin,
                                    DownloadEngine engine = DownloadEngine::Native,
                                    const QString& endpoint = {}, const QString& device = {},
-                                   const QString& sourceRequestId = {}, bool forced = false);
+                                   const QString& sourceRequestId = {}, bool forced = false,
+                                   const QueueWrite& also = {});
     [[nodiscard]] Stored<QList<qint64>> remoteTaskIds(const QString& sourceRequestId) const;
     Stored<void> save(const Task& task);
-    Stored<void> save(const QList<Task>& tasks); // in one transaction
-    Stored<void> remove(qint64 id);
-    Stored<void> remove(const QList<qint64>& ids); // in one transaction
+    Stored<void> write(const QueueWrite& changes); // in one transaction
+    // Whether the database takes writes at this moment, without waiting for a lock.
+    [[nodiscard]] bool canWrite();
     // Active first in queue order, then finished ones, newest first.
     [[nodiscard]] Stored<QList<Task>> all() const;
     [[nodiscard]] Stored<std::optional<Task>> task(qint64 id) const;
     [[nodiscard]] Stored<std::optional<Task>> activeFor(const QString& slug, double number,
                                                         api::Audio audio) const;
-    // After a restart nothing is transferring: those tasks go back to the queue.
-    Stored<int> requeueInterrupted();
     // Target and engine paths inside folder `from` move to `to`, finished tasks too; returns how
     // many tasks. Runs inside the caller's transaction.
     Stored<int> relocate(const QString& from, const QString& to);
 
 private:
+    Stored<void> writeRows(const QueueWrite& changes); // inside the caller's transaction
+
     storage::Database& database_;
 };
 

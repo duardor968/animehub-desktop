@@ -238,8 +238,9 @@ void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links)
     QStringList urls;
     for (const auto& link : links)
         urls.append(link.url.toString(QUrl::FullyEncoded));
-    // Write-ahead intent: an uncertain addLinks response must never cause a duplicate add.
-    if (!services_.repository.save(task)) {
+    // Write-ahead intent: an uncertain addLinks response must never cause a duplicate add. It waits
+    // for a lock to end: without it the episode fails.
+    if (!write({.changed = {task}}, true)) {
         task.engineSubmission.clear();
         fail(id, TaskIssue::Storage);
         return;
@@ -266,11 +267,7 @@ void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links)
             task.enginePhase =
                 task.enginePhase == u"cancel_requested" ? u"cancelling"_s : u"collecting"_s;
             task.state = TaskState::Downloading;
-            if (!services_.repository.save(task)) {
-                fail(id, TaskIssue::Storage);
-                return;
-            }
-            emit taskChanged(id);
+            store(task);
             pump();
         });
 }
@@ -454,10 +451,7 @@ void DownloadManager::keepMirrors(qint64 id, QJsonArray links) {
     auto& task = tasks_[id];
     task.engineLinkIds = keep;
     task.enginePhase = u"moving"_s;
-    if (!services_.repository.save(task)) {
-        fail(id, TaskIssue::Storage);
-        return;
-    }
+    store(task);
     prepareJd(id, drop, renames);
 }
 
@@ -565,6 +559,10 @@ void DownloadManager::observeJd(qint64 id, const QJsonArray& links) {
             .compare(staging.canonicalFilePath(), Qt::CaseInsensitive) != 0) {
         fail(id, TaskIssue::Storage,
              u"La carpeta de JDownloader lleva fuera de la carpeta de descargas."_s);
+        return;
+    }
+    // The library could not record them now: they stay in place until the next look.
+    if (!services_.repository.canWrite()) {
         return;
     }
     struct MovedFile {

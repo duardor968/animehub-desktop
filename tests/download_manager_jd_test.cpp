@@ -595,6 +595,68 @@ private slots:
         QVERIFY(!QFileInfo::exists(f_.episodePath(kFrieren, 1) + QStringLiteral(".mkv")));
     }
 
+    // The database is locked while JDownloader works and ends: nothing is sent twice, nothing
+    // fails, and the video is recorded once the lock goes.
+    void aLockedDatabaseOnlyDelaysTheEndOfAJDownloaderEpisode() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.submitDelay = 300;
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 1, kDownloadTestTimeout);
+        QVERIFY(f_.database->run(QStringLiteral("PRAGMA busy_timeout = 60")));
+        auto other = storage::Database::open(f_.dbPath);
+        QVERIFY(other);
+        QVERIFY((*other)->run(QStringLiteral("BEGIN IMMEDIATE")));
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QFile media(QDir(f_.taskOf(*id)->engineDestination).filePath(QStringLiteral("part1.mp4")));
+        QVERIFY(media.open(QIODevice::WriteOnly));
+        QCOMPARE(media.write("12345678"), 8);
+        media.close();
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->bytesDone, 8, kDownloadTestTimeout);
+        QTest::qWait(300);
+        QCOMPARE(f_.taskOf(*id)->state, TaskState::Downloading);
+        QVERIFY((*other)->run(QStringLiteral("ROLLBACK")));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE((**f_.repository->task(*id)).state, TaskState::Completed);
+        QCOMPARE(jd.submissions, 1);
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 1)->size(), 1);
+    }
+
+    // JDownloader's episode was recorded but its row was not saved before quitting.
+    void aRecordedJDownloaderEpisodeIsFinishedOnTheNextStart() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QFile media(QDir(f_.taskOf(*id)->engineDestination).filePath(QStringLiteral("part1.mp4")));
+        QVERIFY(media.open(QIODevice::WriteOnly));
+        QCOMPARE(media.write("12345678"), 8);
+        media.close();
+        QVERIFY(f_.database->run(
+            QStringLiteral("CREATE TEMP TRIGGER no_end BEFORE UPDATE ON download WHEN NEW.state = "
+                           "'completed' BEGIN SELECT RAISE(ABORT, 'disk full'); END")));
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        f_.manager->shutdown([] {}, false);
+        QVERIFY(f_.database->run(QStringLiteral("DROP TRIGGER temp.no_end")));
+        QCOMPARE((**f_.repository->task(*id)).state, TaskState::Downloading);
+        f_.makeManager();
+        QTest::qWait(200);
+        QCOMPARE(f_.taskOf(*id)->state, TaskState::Completed);
+        QCOMPARE(jd.submissions, 1);
+    }
+
     void observeJdSkipsDatabaseWritesWhenPollStateIsUnchanged() {
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();

@@ -1255,6 +1255,318 @@ private slots:
         QCOMPARE(f_.taskOf(ep1)->state, TaskState::Queued);
     }
 
+    // The database is locked as an episode ends: it is finished, said once, and saved when the
+    // lock goes, or recognised on the next start. It is never downloaded twice.
+    void finishingWhileTheDatabaseIsLockedNeverDownloadsAgain_data() {
+        QTest::addColumn<QString>("provider");
+        QTest::addColumn<bool>("untilQuit");
+        for (const auto* provider : {"MEGA", "PIXELDRAIN"}) {
+            QTest::addRow("%s, for a while", provider) << QString::fromLatin1(provider) << false;
+            QTest::addRow("%s, until quit", provider) << QString::fromLatin1(provider) << true;
+        }
+    }
+    void finishingWhileTheDatabaseIsLockedNeverDownloadsAgain() {
+        QFETCH(const QString, provider);
+        QFETCH(const bool, untilQuit);
+        const bool mega = provider == u"MEGA";
+        const auto payload = mega ? megaEncrypted() : megaPlaintext();
+        f_.resolveTo(
+            resolution({{mega ? "MEGA" : "PIXELDRAIN",
+                         mega ? megaUrl() : QStringLiteral("https://pixeldrain.com/u/abc123")}}));
+        f_.serveMegaApi();
+        f_.server->json("/api/file/abc123/info",
+                        "{\"name\":\"a.mp4\",\"size\":" + QByteArray::number(payload.size()) + '}');
+        f_.engine->setAutoHold(64 * 1024, payload.size());
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone > 0, kDownloadTestTimeout);
+        QTest::qWait(50);
+        QSignalSpy save_failed(f_.manager.get(), &DownloadManager::saveFailed);
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+
+        lockDatabase();
+        f_.engine->complete(f_.engine->activeGids().first(), payload);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QTest::qWait(100); // several retries, all silent
+        QCOMPARE(save_failed.size(), 1);
+        QCOMPARE((**f_.repository->task(id)).state, TaskState::Downloading);
+
+        if (untilQuit) {
+            f_.manager->shutdown([] {}, false);
+            unlockDatabase();
+            f_.makeManager();
+        } else {
+            unlockDatabase();
+            QTRY_COMPARE_WITH_TIMEOUT((**f_.repository->task(id)).state, TaskState::Completed,
+                                      kDownloadTestTimeout);
+            QCOMPARE(completed.size(), 1);
+            f_.restart();
+        }
+        QTest::qWait(200);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Completed);
+        QCOMPARE((**f_.repository->task(id)).state, TaskState::Completed);
+        QCOMPARE(f_.engine->addCount(), 0);
+        QCOMPARE(videos(), QStringList{QStringLiteral("Sousou no Frieren - 01.mp4")});
+        const auto episode = f_.library->episode(kFrieren, 1);
+        QVERIFY(episode && *episode);
+        QCOMPARE((*episode)->filePath, f_.taskOf(id)->targetPath);
+    }
+
+    // The row was never saved after the episode was asked for: its source says the size again.
+    void aFinishedVideoIsRecognisedOnceItsSourceStatesItsSize() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.manager->setQueueRunning(false);
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTest::qWait(20);
+        lockDatabase();
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        f_.manager->shutdown([] {}, false);
+        unlockDatabase();
+        QCOMPARE((**f_.repository->task(id)).bytesTotal, 0);
+        f_.makeManager();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(f_.engine->addCount(), 0);
+        QCOMPARE(videos(), QStringList{QStringLiteral("Sousou no Frieren - 01.mp4")});
+    }
+
+    // A video that was there before the episode was asked for is not this download's.
+    void anOlderVideoIsNotTakenForTheDownload() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        const auto older = f_.episodePath(kFrieren, 1) + QStringLiteral(".mp4");
+        QVERIFY(QDir().mkpath(QFileInfo(older).absolutePath()));
+        FakeTransferEngine::writeBytes(older, QByteArray(megaPlaintext().size(), 'x'));
+        QTest::qWait(20);
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(f_.engine->addCount(), 1);
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath),
+                 megaVectors().value(u"plainSha256").toString());
+        QCOMPARE(videos().size(), 2);
+    }
+
+    // Retrying, reordering and forcing while the database is locked reach it when the lock goes,
+    // or when quitting.
+    void actionsWhileTheDatabaseIsLockedAreSavedLater_data() {
+        QTest::addColumn<bool>("onQuit");
+        QTest::newRow("by the retry") << false;
+        QTest::newRow("on quit") << true;
+    }
+    void actionsWhileTheDatabaseIsLockedAreSavedLater() {
+        QFETCH(const bool, onQuit);
+        if (onQuit) {
+            f_.saveRetryInterval = std::chrono::minutes(1);
+            f_.restart();
+        }
+        f_.resolveTo(resolution({}));
+        const auto failed =
+            *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(failed)->state, TaskState::Failed,
+                                  kDownloadTestTimeout);
+        f_.manager->setQueueRunning(false);
+        f_.engine->setAutoReady(false); // nothing starts from here on
+        f_.engine->crash();
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        const auto forced = f_.taskFor(kBebop, 2)->id;
+        QSignalSpy save_failed(f_.manager.get(), &DownloadManager::saveFailed);
+
+        lockDatabase();
+        f_.manager->retry(failed);
+        f_.manager->reorder({kBebop, kFrieren});
+        f_.manager->forceTask(forced);
+        QCOMPARE(f_.taskOf(failed)->state, TaskState::Queued);
+        QCOMPARE(f_.listed().first(), Episode(kBebop, 1));
+        QVERIFY(f_.taskOf(forced)->forced);
+        QCOMPARE(save_failed.size(), 1);
+        QCOMPARE((**f_.repository->task(failed)).state, TaskState::Failed);
+        unlockDatabase();
+
+        if (!onQuit) {
+            QTRY_COMPARE_WITH_TIMEOUT((**f_.repository->task(failed)).state, TaskState::Queued,
+                                      kDownloadTestTimeout);
+        }
+        f_.restart(false);
+        QCOMPARE(f_.taskOf(failed)->state, TaskState::Queued);
+        QCOMPARE(f_.listed().first(), Episode(kBebop, 1));
+        QVERIFY(f_.taskOf(forced)->forced);
+    }
+
+    // The database is locked as AnimeHub starts: what was downloading goes on all the same.
+    void startingWithTheDatabaseLockedLeavesNothingStuck() {
+        const auto [ep1, ep2] = startTwoMegaDownloads();
+        f_.manager->shutdown([] {}, false);
+        for (const auto id : {ep1, ep2}) {
+            auto row = **f_.repository->task(id);
+            row.state = TaskState::Downloading;
+            QVERIFY(f_.repository->save(row));
+        }
+        lockDatabase();
+        f_.makeManager();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(ep1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(ep2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        unlockDatabase();
+        for (const auto id : {ep1, ep2}) {
+            QTRY_COMPARE_WITH_TIMEOUT((**f_.repository->task(id)).state, TaskState::Completed,
+                                      kDownloadTestTimeout);
+        }
+    }
+
+    // Forcing a paused episode resumes it: neither happens unless it can be saved.
+    void forcingAPausedEpisodeThatCannotBeSavedChangesNothing() {
+        f_.engine->setAutoReady(false);
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        const auto paused = f_.taskFor(kFrieren, 1)->id;
+        const auto queued = f_.taskFor(kFrieren, 2)->id;
+        f_.manager->pause(paused);
+        failQueueWrites(true);
+        f_.manager->forceTask(paused);
+        QVERIFY(!f_.taskOf(paused)->forced);
+        QCOMPARE(f_.taskOf(paused)->state, TaskState::Paused);
+        // In a series, what was not paused is forced and saved later.
+        f_.manager->forceSeries(kFrieren);
+        QVERIFY(!f_.taskOf(paused)->forced);
+        QCOMPARE(f_.taskOf(paused)->state, TaskState::Paused);
+        QVERIFY(f_.taskOf(queued)->forced);
+        failQueueWrites(false);
+        QTRY_VERIFY_WITH_TIMEOUT((**f_.repository->task(queued)).forced, kDownloadTestTimeout);
+        QVERIFY(!(**f_.repository->task(paused)).forced);
+        f_.manager->forceTask(paused);
+        QVERIFY((**f_.repository->task(paused)).forced);
+        QVERIFY(f_.taskOf(paused)->state != TaskState::Paused);
+    }
+
+    void anEpisodeWhoseCancellationIsUnsavedCanBeAskedForAgain() {
+        f_.saveRetryInterval = std::chrono::minutes(1);
+        f_.restart();
+        const auto [ep1, ep2] = startTwoMegaDownloads();
+        failQueueWrites(true);
+        f_.manager->cancel(ep1);
+        QCOMPARE(f_.taskOf(ep1)->state, TaskState::Cancelled);
+        // The queue still cannot be saved: it says so in words for the person.
+        const auto refused =
+            f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(!refused);
+        QCOMPARE(refused.error(), QStringLiteral("No se pudo guardar la cola de descargas."));
+        const auto refused_many = f_.enqueueMany(kFrieren, {1, 3});
+        QVERIFY(!refused_many);
+        QCOMPARE(refused_many.error(), QStringLiteral("No se pudo guardar la cola de descargas."));
+
+        failQueueWrites(false);
+        const auto again = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(again);
+        QVERIFY(*again != ep1);
+        QCOMPARE((**f_.repository->task(ep1)).state, TaskState::Cancelled);
+        QCOMPARE(f_.manager->activeTaskFor(kFrieren, 1)->id, *again);
+    }
+
+    // Pausing could not be saved; what is asked before the retry is what stays.
+    void theLastActionWinsOverAPendingSave() {
+        const auto [ep1, ep2] = startTwoMegaDownloads();
+        failQueueWrites(true);
+        f_.manager->pause(ep1);
+        f_.manager->pause(ep2);
+        failQueueWrites(false);
+        f_.manager->resume(ep1);
+        f_.manager->cancel(ep2);
+        QTest::qWait(200);
+        QCOMPARE(f_.taskOf(ep1)->state, TaskState::Downloading);
+        QCOMPARE((**f_.repository->task(ep1)).state, TaskState::Downloading);
+        QCOMPARE((**f_.repository->task(ep2)).state, TaskState::Cancelled);
+
+        // Paused, resumed and paused again with nothing saved in between.
+        failQueueWrites(true);
+        f_.manager->pause(ep1);
+        f_.manager->resume(ep1);
+        f_.manager->cancel(ep1);
+        failQueueWrites(false);
+        QTRY_COMPARE_WITH_TIMEOUT((**f_.repository->task(ep1)).state, TaskState::Cancelled,
+                                  kDownloadTestTimeout);
+    }
+
+    // One row the database never takes does not hold back the others.
+    void aRowThatCannotBeSavedDoesNotHoldBackTheRest() {
+        const auto [ep1, ep2] = startTwoMegaDownloads();
+        QVERIFY(f_.database->run(
+            QStringLiteral("CREATE TEMP TRIGGER one_row BEFORE UPDATE ON download WHEN NEW.id = %1 "
+                           "BEGIN SELECT RAISE(ABORT, 'no'); END")
+                .arg(ep1)));
+        f_.manager->pauseSeries(kFrieren);
+        QTRY_COMPARE_WITH_TIMEOUT((**f_.repository->task(ep2)).state, TaskState::Paused,
+                                  kDownloadTestTimeout);
+        QCOMPARE((**f_.repository->task(ep1)).state, TaskState::Downloading);
+        QVERIFY(f_.database->run(QStringLiteral("DROP TRIGGER temp.one_row")));
+        QTRY_COMPARE_WITH_TIMEOUT((**f_.repository->task(ep1)).state, TaskState::Paused,
+                                  kDownloadTestTimeout);
+    }
+
+    // A hundred episodes, one action: one transaction and one signal per episode.
+    void anActionCostsOneTransactionWhateverItsEpisodes() {
+        f_.engine->setAutoReady(false);
+        QList<double> numbers;
+        for (int i = 1; i <= 100; ++i) {
+            numbers.append(i);
+        }
+        QSignalSpy changed(f_.manager.get(), &DownloadManager::taskChanged);
+        QSignalSpy removed(f_.manager.get(), &DownloadManager::taskRemoved);
+        const auto cost = [&](const char* name, const std::function<void()>& action) {
+            changed.clear();
+            removed.clear();
+            const int before = walCommitCount(f_.dbPath);
+            action();
+            const int commits = walCommitCount(f_.dbPath) - before;
+            qInfo("%s: %d transactions, %d changed, %d removed", name, commits,
+                  static_cast<int>(changed.size()), static_cast<int>(removed.size()));
+            return std::tuple(commits, changed.size(), removed.size());
+        };
+        using Cost = std::tuple<int, qsizetype, qsizetype>;
+        const auto failAll = [&] {
+            f_.manager->shutdown([] {}, false);
+            for (auto row : *f_.repository->all()) {
+                row.state = TaskState::Failed;
+                row.issue = TaskIssue::SourceRemoved;
+                QVERIFY(f_.repository->save(row));
+            }
+        };
+
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QCOMPARE(cost("enqueue", [&] { QVERIFY(f_.enqueueMany(kFrieren, numbers)); }),
+                 Cost(1, 0, 0));
+        f_.manager->pauseSeries(kFrieren);
+        // The order of the other series changes too.
+        QCOMPARE(cost("prioritize paused", [&] { f_.manager->prioritize(kFrieren); }),
+                 Cost(1, 101, 0));
+        QCOMPARE(f_.taskFor(kFrieren, 100)->state, TaskState::Queued);
+        f_.manager->pauseSeries(kFrieren);
+        QCOMPARE(cost("ask again for paused",
+                      [&] { QCOMPARE(f_.enqueueMany(kFrieren, numbers)->restarted, 100); }),
+                 Cost(1, 100, 0));
+        f_.manager->pauseSeries(kFrieren);
+        QCOMPARE(cost("force", [&] { f_.manager->forceSeries(kFrieren); }), Cost(1, 100, 0));
+        QVERIFY(f_.taskFor(kFrieren, 100)->forced);
+
+        failAll();
+        f_.makeManager(true);
+        f_.engine->setAutoReady(false);
+        QSignalSpy retried(f_.manager.get(), &DownloadManager::taskChanged);
+        int before = walCommitCount(f_.dbPath);
+        f_.manager->retryFailed(kFrieren);
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        QCOMPARE(retried.size(), 100);
+
+        failAll();
+        f_.makeManager(true);
+        QSignalSpy gone(f_.manager.get(), &DownloadManager::taskRemoved);
+        before = walCommitCount(f_.dbPath);
+        f_.manager->forgetSeries(kFrieren);
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        QCOMPARE(gone.size(), 100);
+        QCOMPARE(f_.repository->all()->size(), 1);
+    }
+
     // Quitting AnimeHub asks the engine to save its session only while a native transfer has
     // bytes in it (production passes save_session = true; tests elsewhere skip the wait).
     void quittingSavesTheEngineSessionOnlyWithANativeTransfer() {
@@ -1328,6 +1640,30 @@ private:
             qFatal("downloads did not start");
         }
         return {*ep1, *ep2};
+    }
+
+    // Another program holds the database: every write fails once its wait is over.
+    std::unique_ptr<storage::Database> other_;
+    void lockDatabase() {
+        QVERIFY(f_.database->run(QStringLiteral("PRAGMA busy_timeout = 60")));
+        auto opened = storage::Database::open(f_.dbPath);
+        QVERIFY(opened);
+        other_ = std::move(*opened);
+        QVERIFY(other_->run(QStringLiteral("BEGIN IMMEDIATE")));
+    }
+    void unlockDatabase() {
+        QVERIFY(other_->run(QStringLiteral("ROLLBACK")));
+        other_.reset();
+    }
+
+    [[nodiscard]] QStringList videos() const {
+        QStringList names;
+        QDirIterator it(f_.downloadsDir, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            names.append(QFileInfo(it.next()).fileName());
+        }
+        names.sort();
+        return names;
     }
 
     // Makes every UPDATE of the queue fail, as a full disk or an I/O error would.
