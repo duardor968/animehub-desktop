@@ -69,6 +69,10 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     connect(&franchise_timer_, &QTimer::timeout, this, &LibraryModel::rebuildFranchise);
     connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this](qint64 id) {
         const auto task = downloads_.task(id);
+        // A cancelled episode is missing again, though its row may stay.
+        if (task && task->state == downloads::TaskState::Cancelled) {
+            rebuild_timer_.start();
+        }
         const auto* group = franchiseFor(selected_franchise_);
         if (task && group && group->members.contains(task->slug)) {
             franchise_timer_.start();

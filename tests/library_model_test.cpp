@@ -210,6 +210,47 @@ private slots:
         QCOMPARE(model.filterCounts().at(static_cast<int>(LibraryModel::Filter::All)), 1);
     }
 
+    // Cancelled from the anime's page, whose row stays in the queue: the episode is missing again.
+    void cancellingADownloadPutsItBackToDownload() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        library::AnimeRecord record;
+        record.slug = QStringLiteral("a");
+        record.title = QStringLiteral("A");
+        record.status = api::AnimeStatus::Airing;
+        QVERIFY(repo.saveSnapshot(record));
+        QVERIFY(repo.setInLibrary(record.slug, true));
+        QVERIFY(repo.syncEpisodes(record.slug, {{.id = QStringLiteral("a1"), .number = 1}}, false));
+        auto task =
+            queue.create(record.slug, 1, record.title, api::Audio::Sub,
+                         downloads::TaskOrigin::Manual, cache.filePath(QStringLiteral("a")));
+        QVERIFY(task);
+        task->state = downloads::TaskState::Paused;
+        QVERIFY(queue.save(*task));
+        LibraryModel model(service, downloads, api);
+        downloads.start(true);
+        QTRY_COMPARE(model.pendingCount(), 0); // on its way
+
+        downloads.cancel(task->id);
+        QVERIFY(downloads.task(task->id));
+        QTRY_COMPARE(model.pendingCount(), 1);
+        QCOMPARE(model.downloadCount(), 1);
+        downloads.shutdown([] {});
+    }
+
     // A franchise's page: its works by what sets them apart, where the user is with each, and
     // the main button going on with the one under way.
     void franchiseGoesOnWithTheWorkUnderWay() {
