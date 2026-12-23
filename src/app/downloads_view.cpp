@@ -1613,8 +1613,9 @@ void DownloadsView::pauseAll() {
 }
 
 void DownloadsView::resumeAll() {
-    settings_.setQueueRunning(true);
     manager_.resumeAll();
+    // As toggleQueueRunning(): what the queue did, not what was asked.
+    settings_.setQueueRunning(manager_.queueRunning());
 }
 
 void DownloadsView::retryAllFailed() {
