@@ -1,12 +1,18 @@
 #include "database.h"
 
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSqlError>
+#include <QThread>
 #include <QUuid>
 
 #include <array>
+#include <chrono>
+#include <filesystem>
+#include <system_error>
 
 namespace animehub::storage {
 namespace {
@@ -186,6 +192,45 @@ QString errorText(const QSqlError& error) {
     return error.text().trimmed();
 }
 
+// Tries `attempt` for a moment: an antivirus or a sync program may hold a file just written.
+bool insist(const std::function<bool()>& attempt) {
+    using namespace std::chrono_literals;
+    const QDeadlineTimer limit(1500ms);
+    while (!attempt()) {
+        if (limit.hasExpired()) {
+            return false;
+        }
+        QThread::sleep(50ms);
+    }
+    return true;
+}
+
+// Leaves a whole copy of the library at `copy`, named so only once it is whole: one cut halfway
+// would pass for a good one ever after.
+Stored<void> copyTo(const Database& database, const QString& copy) {
+    const auto held = [&copy](const QString& reason) {
+        return std::unexpected(
+            StorageError{QStringLiteral("the library's copy is busy (%1): %2").arg(copy, reason)});
+    };
+    const auto partial = copy + QStringLiteral(".tmp");
+    if (QFile left(partial); !insist([&left] { return !left.exists() || left.remove(); })) {
+        return held(left.errorString());
+    }
+    if (auto saved = database.run(QStringLiteral("VACUUM INTO ?"), {partial}); !saved) {
+        return std::unexpected(saved.error());
+    }
+    // Not QFile::rename(): when it cannot, it copies the file under its new name bit by bit.
+    std::error_code error;
+    if (!insist([&] {
+            std::filesystem::rename(QFileInfo(partial).filesystemFilePath(),
+                                    QFileInfo(copy).filesystemFilePath(), error);
+            return !error;
+        })) {
+        return held(QString::fromLocal8Bit(error.message()));
+    }
+    return {};
+}
+
 } // namespace
 
 qint64 nowMs() {
@@ -226,7 +271,7 @@ Stored<std::unique_ptr<Database>> Database::open(const QString& path) {
         path != QStringLiteral(":memory:")) {
         const auto copy = QStringLiteral("%1.schema-%2.bak").arg(path).arg(version);
         if (!QFileInfo::exists(copy)) {
-            if (auto saved = database->run(QStringLiteral("VACUUM INTO ?"), {copy}); !saved) {
+            if (auto saved = copyTo(*database, copy); !saved) {
                 return std::unexpected(saved.error());
             }
         }

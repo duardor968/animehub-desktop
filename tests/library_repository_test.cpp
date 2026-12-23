@@ -4,6 +4,7 @@
 #include "library/library_service.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -16,6 +17,7 @@
 #include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 using namespace animehub;
 using namespace animehub::library;
@@ -2775,7 +2777,12 @@ private slots:
             before = dump(database);
         }
         QVERIFY(before.size() > 40);
-        QVERIFY(!QFileInfo::exists(path + QStringLiteral(".schema-9.bak")));
+        const auto copy = path + QStringLiteral(".schema-9.bak");
+        QVERIFY(!QFileInfo::exists(copy));
+        // An update cut while it wrote the copy: what it left is not taken for one.
+        QFile partial(copy + QStringLiteral(".tmp"));
+        QVERIFY(partial.open(QIODevice::WriteOnly) && partial.write("SQLite format 3") > 0);
+        partial.close();
 
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
@@ -2787,8 +2794,8 @@ private slots:
             QVERIFY2(indexes.contains(index), qPrintable(index));
         }
         // The library as it was stays beside it, at its own version and with every row.
-        const auto copy = path + QStringLiteral(".schema-9.bak");
         QVERIFY(QFileInfo::exists(copy));
+        QVERIFY(!QFileInfo::exists(partial.fileName()));
         {
             auto raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("nine"));
             raw.setDatabaseName(copy);
@@ -2816,6 +2823,93 @@ private slots:
         QCOMPARE(repository.franchises()->first().members,
                  (QStringList{QStringLiteral("frieren"), QStringLiteral("frieren-2")}));
     }
+
+#ifdef Q_OS_WIN
+    // Another program (an antivirus, a sync client) holds the copy being made before an update:
+    // a moment of it is waited for; more says so, and leaves the library as it was. Elsewhere an
+    // open file can be renamed and removed.
+    void preMigrationCopyHeldByAnotherProgram() {
+        const auto old_library = [](const QString& path) {
+            auto opened = storage::Database::open(path);
+            QVERIFY(opened);
+            for (const auto& index : kNewIndexes) {
+                QVERIFY((*opened)->run(QStringLiteral("DROP INDEX %1").arg(index)));
+            }
+            QVERIFY((*opened)->run(QStringLiteral("PRAGMA user_version = 9")));
+        };
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("library.sqlite3"));
+        const auto copy = path + QStringLiteral(".schema-9.bak");
+        const auto partial = copy + QStringLiteral(".tmp");
+        old_library(path);
+        {
+            // What an earlier attempt left, held for good. Qt opens files without letting others
+            // rename or remove them.
+            QFile held(partial);
+            QVERIFY(held.open(QIODevice::ReadWrite) && held.write("SQLite format 3") > 0 &&
+                    held.flush());
+            QElapsedTimer clock;
+            clock.start();
+            const auto opened = storage::Database::open(path);
+            QVERIFY(!opened);
+            QVERIFY2(opened.error().message.contains(QStringLiteral("is busy")),
+                     qPrintable(opened.error().message));
+            QVERIFY2(clock.elapsed() >= 1000 && clock.elapsed() < 4000,
+                     qPrintable(QString::number(clock.elapsed())));
+            QVERIFY(!QFileInfo::exists(copy));
+
+            // Held only for a moment.
+            std::unique_ptr<QThread> release(QThread::create([&held] {
+                QThread::msleep(300);
+                held.close();
+            }));
+            release->start();
+            const auto later = storage::Database::open(path);
+            QVERIFY(release->wait());
+            QVERIFY2(later, why(later));
+            QCOMPARE((*later)->schemaVersion(), 10);
+            QVERIFY(QFileInfo::exists(copy));
+            QVERIFY(!QFileInfo::exists(partial));
+        }
+        // Held between being written and being named: whoever opens it as soon as it appears.
+        const auto hold_new = [&](int milliseconds) {
+            return std::unique_ptr<QThread>(QThread::create([partial, milliseconds] {
+                QFile held(partial);
+                while (!held.open(QIODevice::ReadOnly)) {
+                    if (QThread::currentThread()->isInterruptionRequested()) {
+                        return;
+                    }
+                }
+                QThread::msleep(milliseconds);
+            }));
+        };
+        for (const bool for_good : {false, true}) {
+            QVERIFY(QFile::remove(path) && QFile::remove(copy));
+            old_library(path);
+            auto holder = hold_new(for_good ? 5000 : 300);
+            holder->start();
+            const auto opened = storage::Database::open(path);
+            holder->requestInterruption();
+            QCOMPARE(QFileInfo::exists(copy), !for_good);
+            QCOMPARE(QFileInfo::exists(partial), for_good);
+            if (for_good) {
+                QVERIFY(!opened);
+                QVERIFY2(opened.error().message.contains(QStringLiteral("is busy")),
+                         qPrintable(opened.error().message));
+            } else {
+                QVERIFY2(opened, why(opened));
+                QCOMPARE((*opened)->schemaVersion(), 10);
+            }
+            QVERIFY(holder->wait());
+        }
+        // Free again: the next start makes the copy and updates.
+        const auto opened = storage::Database::open(path);
+        QVERIFY2(opened, why(opened));
+        QCOMPARE((*opened)->schemaVersion(), 10);
+        QVERIFY(QFileInfo::exists(copy));
+        QVERIFY(!QFileInfo::exists(partial));
+    }
+#endif
 
     // The lookups a background refresh and a broken image run use the schema-10 indexes.
     void indexesServeTheHotLookups() {

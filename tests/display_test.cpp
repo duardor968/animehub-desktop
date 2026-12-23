@@ -265,6 +265,11 @@ private slots:
             QStringLiteral("La biblioteca fue creada por una versión más reciente de AnimeHub."));
         QCOMPARE(display::storageError(QStringLiteral("database is locked")),
                  QStringLiteral("La biblioteca está ocupada. Vuelve a intentarlo."));
+        // Another program holds the copy made before updating the library.
+        QCOMPARE(display::storageError(QStringLiteral(
+                     "the library's copy is busy (C:/AnimeHub/library.sqlite3.schema-9.bak): "
+                     "Acceso denegado.")),
+                 QStringLiteral("La biblioteca está ocupada. Vuelve a intentarlo."));
         QCOMPARE(display::storageError(QStringLiteral("database or disk is full")),
                  QStringLiteral("No queda espacio en el disco."));
         QCOMPARE(
