@@ -2,7 +2,8 @@
 // library: SQL statements, list-model signals and requests. Not a test: it is run by hand on a
 // copy of a library, before and after a change to that path.
 //   .\scripts\run.ps1 out\build\windows-debug\library-refresh-probe.exe <library.sqlite3> [ticks]
-//       [service|full]
+//       [service|full|dump]
+// `dump` prints the list's rows (every franchise open) instead, to compare two builds.
 // The library is copied first; the copy is what changes. The API is a local server that answers
 // with what the copy already holds, so every tick is a refresh that finds nothing new.
 
@@ -147,12 +148,13 @@ int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
     const auto arguments = QCoreApplication::arguments();
     if (arguments.size() < 2 || !QFileInfo(arguments.at(1)).isFile()) {
-        std::fprintf(stderr,
-                     "usage: library-refresh-probe <library.sqlite3> [ticks] [service|full]\n");
+        std::fprintf(
+            stderr, "usage: library-refresh-probe <library.sqlite3> [ticks] [service|full|dump]\n");
         return 2;
     }
     const int ticks = arguments.size() > 2 ? std::max(1, arguments.at(2).toInt()) : 10;
     const bool full = arguments.size() <= 3 || arguments.at(3) != u"service";
+    const bool dump = arguments.size() > 3 && arguments.at(3) == u"dump";
 
     QTemporaryDir root;
     const auto copy = root.filePath(QStringLiteral("library.sqlite3"));
@@ -223,6 +225,19 @@ int main(int argc, char* argv[]) {
     QSignalSpy changed(&service, &library::LibraryService::animeChanged);
     QSignalSpy listed(&service, &library::LibraryService::listChanged);
     QTest::qWait(500);
+
+    if (dump) {
+        model->expandAll();
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const auto index = model->index(row);
+            std::printf("%d\t%s\t%lld\t%d\t%s\t%s\n", row, qPrintable(model->slugAt(row)),
+                        static_cast<long long>(model->groupAt(row)),
+                        model->data(index, app::LibraryModel::DepthRole).toInt(),
+                        qPrintable(model->data(index, app::LibraryModel::TitleRole).toString()),
+                        qPrintable(model->data(index, app::LibraryModel::CaptionRole).toString()));
+        }
+        return 0;
+    }
 
     std::printf("slug\tstatements\tanimeChanged\tlistChanged\trequests\tms\n");
     quint64 total = 0;
