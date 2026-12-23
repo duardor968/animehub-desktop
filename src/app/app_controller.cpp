@@ -675,7 +675,10 @@ void AppController::setupTray() {
                                                        &AppController::showRequested));
     // Matches the Downloads page's queue switch: pausing stops active normal transfers and
     // prevents new normal starts while keeping forced downloads running, persisted in settings.
-    auto* pause = tray_menu_->addAction(QStringLiteral("Pausar cola"));
+    const bool initially_running = downloads_view_->queueRunning();
+    auto* pause = tray_menu_->addAction(initially_running ? QStringLiteral("Pausar cola")
+                                                          : QStringLiteral("Reanudar cola"));
+    pause->setEnabled(paths_.transfers);
     connect(pause, &QAction::triggered, this, [this] {
         if (downloads_view_->queueRunning()) {
             downloads_view_->pauseQueue();
