@@ -263,6 +263,8 @@ private:
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
     void setState(qint64 id, TaskState state);
     void store(const Task& task, bool announce = true);
+    // Saves `batch` in one transaction, then puts it in memory and announces it: a taskChanged
+    // slot reads what it names. False, with memory untouched, when the save fails.
     bool storeBatch(const QList<Task>& batch, bool announce = true);
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});

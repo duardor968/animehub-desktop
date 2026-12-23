@@ -193,6 +193,46 @@ private slots:
         QCOMPARE(f_.taskOf(*id)->retryAt, f_.manager->megaQuota()->until);
     }
 
+    // The time MEGA states arrives after the episode already waits: every taskChanged slot reads
+    // that time from task(), as AnimeView does, not the one it replaces.
+    void taskChangedSlotsReadTheTimeMegaStatesLater() {
+        auto mock_utc =
+            std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(12, 0, 0), QTimeZone::UTC);
+        f_.nowUtc = [mock_utc] { return *mock_utc; };
+        f_.restart();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.server->route("GET", "/files/episode", [](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{
+                .status = 509, .headers = {{"X-MEGA-Time-Left", "600"}}, .delayMs = 1000};
+        });
+        f_.engine->setAutoFail(22, QStringLiteral("HTTP status 509"));
+        QList<QDateTime> seen;
+        QObject receiver;
+        connect(f_.manager.get(), &DownloadManager::taskChanged, &receiver, [&](qint64 changed) {
+            if (const auto task = f_.manager->task(changed);
+                task && task->state == TaskState::Waiting) {
+                seen.append(task->retryAt);
+            }
+        });
+
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Waiting, kDownloadTestTimeout);
+        // MEGA's own time is not in yet: the update below happens to a task already waiting.
+        QVERIFY(f_.manager->megaQuota() && !f_.manager->megaQuota()->known);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*id)->retryAt), 30 * 60);
+        QCOMPARE(seen.size(), 1);
+
+        QTRY_VERIFY_WITH_TIMEOUT(f_.manager->megaQuota() && f_.manager->megaQuota()->known,
+                                 kDownloadTestTimeout);
+        QCOMPARE(mock_utc->secsTo(f_.taskOf(*id)->retryAt), 600);
+        QCOMPARE(seen.size(), 2);
+        QCOMPARE(seen.last(), f_.taskOf(*id)->retryAt);
+        QCOMPARE((**f_.repository->task(*id)).retryAt, f_.taskOf(*id)->retryAt);
+        QCOMPARE(f_.taskOf(*id)->issueDetail, kMegaStatedTime);
+    }
+
     // transfer.it's quota is its own: MEGA running out never moves a transfer.it wait, an
     // episode only on MEGA never waits for transfer.it, and a restart keeps both apart.
     void megaQuotaLeavesTransferItWaitsAtTheirOwnTime() {

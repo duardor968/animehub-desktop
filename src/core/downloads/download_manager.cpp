@@ -790,12 +790,7 @@ void DownloadManager::megaOverQuota(std::optional<std::chrono::seconds> time_lef
             batch.append(next);
         }
     }
-    if (storeBatch(batch)) {
-        for (const auto& next : batch) {
-            tasks_[next.id] = next;
-            syncEpisodeIndex(tasks_[next.id]);
-        }
-    }
+    storeBatch(batch);
     emit megaQuotaChanged();
     pump();
 }
@@ -1882,6 +1877,10 @@ bool DownloadManager::storeBatch(const QList<Task>& batch, bool announce) {
     if (auto saved = services_.repository.save(batch); !saved) {
         qWarning("download queue: %s", qPrintable(saved.error().message));
         return false;
+    }
+    for (const auto& task : batch) {
+        tasks_[task.id] = task;
+        syncEpisodeIndex(task);
     }
     if (announce) {
         for (const auto& task : batch) {
