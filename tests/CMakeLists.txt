@@ -111,6 +111,22 @@ elseif(LINUX)
   target_link_libraries(anime-view-test PRIVATE Qt6::DBus)
 endif()
 
+# Not a test: run by hand on a copy of a library to measure a background refresh (see its header).
+qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp
+  ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
+  ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
+  ../src/app/app_settings.cpp)
+target_include_directories(library-refresh-probe PRIVATE ../src)
+target_link_libraries(library-refresh-probe PRIVATE animehub-core animehub-test-support Qt6::Test
+  Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(library-refresh-probe PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(library-refresh-probe PRIVATE Qt6::DBus)
+endif()
+animehub_configure_target(library-refresh-probe)
+set_target_properties(library-refresh-probe PROPERTIES WIN32_EXECUTABLE FALSE)
+
 # QML components on their own, as Qt Quick Test cases, in the style the app uses.
 find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest)
 qt_add_executable(qml-components-test qml_components_test.cpp support/noninteractive_guard.cpp)

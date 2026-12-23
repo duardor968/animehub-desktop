@@ -245,6 +245,7 @@ Stored<QSqlQuery> Database::run(const QString& sql, const QVariantList& bindings
     for (const auto& value : bindings) {
         query.addBindValue(value);
     }
+    ++statements_;
     if (!query.exec()) {
         return std::unexpected(StorageError{errorText(query.lastError())});
     }

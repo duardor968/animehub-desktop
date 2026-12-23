@@ -38,11 +38,17 @@ public:
     // Prepares and runs `sql` with positional bindings.
     Stored<QSqlQuery> run(const QString& sql, const QVariantList& bindings = {}) const;
 
+    // Statements run on this connection so far: what a code path costs, for tests and probes.
+    [[nodiscard]] quint64 statementCount() const {
+        return statements_;
+    }
+
 private:
     explicit Database(QString connection_name);
     Stored<void> migrate();
 
     QString connection_name_;
+    mutable quint64 statements_ = 0;
 };
 
 [[nodiscard]] qint64 nowMs();
