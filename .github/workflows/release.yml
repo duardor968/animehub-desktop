@@ -82,7 +82,14 @@ jobs:
           $install = Start-Process -FilePath $setup -Wait -PassThru `
             -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`""
           if ($install.ExitCode -ne 0) { throw "The installer failed with exit code $($install.ExitCode)." }
-          $expected = @("AnimeHub.exe", "LICENSE.txt", "THIRD-PARTY.txt", "engines\.pins", "engines\aria2\aria2c.exe", "engines\mpv\mpv.exe")
+          $expected = @("AnimeHub.exe", "LICENSE.txt", "THIRD-PARTY.txt", "engines\.pins", "engines\aria2\aria2c.exe", "engines\mpv\mpv.exe",
+            "engines\mpv-profile\mpv.conf", "engines\mpv-profile\input.conf",
+            "engines\mpv-profile\fonts\modernz-icons.ttf",
+            "engines\mpv-profile\scripts\animehub\main.lua",
+            "engines\mpv-profile\scripts\animehub\thumbfast.lua",
+            "engines\mpv-profile\scripts\animehub\modernz\main.lua",
+            "engines\mpv-profile\scripts\animehub\modernz\modernz.lua",
+            "engines\mpv-profile\scripts\animehub\modernz\modernz-locale.json")
           if (Test-Path -LiteralPath "out/package/AnimeHub/AnimeHubUpdater.exe") {
             $expected += "AnimeHubUpdater.exe"
           }

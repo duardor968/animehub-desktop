@@ -77,4 +77,4 @@ Compilada aquí, la carpeta `out/build/windows-release` es la aplicación y `.\s
 
 ## Licencia
 
-[GNU GPL v3 o posterior](LICENSE). aria2 (GPL-2.0-or-later) y mpv (GPL-2.0-or-later) se descargan en la compilación y se incluyen con sus licencias en `engines/`.
+[GNU GPL v3 o posterior](LICENSE). aria2 (GPL-2.0-or-later), mpv (GPL-2.0-or-later) y, para los controles de mpv, ModernZ (LGPL-2.1) y thumbfast (MPL-2.0) se descargan en la compilación y se incluyen con sus licencias en `engines/`; en Linux, solo ModernZ y thumbfast.
