@@ -5,7 +5,6 @@
 #include <QHash>
 #include <QImage>
 #include <QObject>
-#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QTimer>
@@ -17,13 +16,15 @@
 #include <memory>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace animehub::app {
 
 // Extracts dark-safe dominant ambient colours from a poster once off the UI thread, caches them
 // in memory and on disk, and notifies QML bindings through `revision` when new colours arrive.
-// A remote poster is read from the QML images' disk cache, where the page's own image puts it,
-// and downloaded only when it does not get there.
+// A remote poster is read through the QML image loader's network access, the only owner of the
+// images' disk cache: from that cache, from the answer to the page's own image, or from a single
+// download that the cache then keeps for that image.
 class AmbientPalette : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -49,24 +50,30 @@ public:
     Q_INVOKABLE QVariantMap colorsFor(const QUrl& posterUrl);
 
     [[nodiscard]] static Palette extractFromImage(const QImage& image);
-    // `image_cache`: the folder of the QML images' disk cache, only read here.
-    static void configure(QNetworkAccessManager* network, const QString& cache_file,
-                          const QString& image_cache = {});
+    // Where the extracted colours are kept between runs.
+    static void configure(const QString& cache_file);
+    // The QML image loader's network access, with its disk cache; called on its thread when it
+    // is created (QQmlNetworkAccessManagerFactory::create). Posters asked for before wait for it.
+    static void attachImageLoader(QNetworkAccessManager* network);
 
 signals:
     void revisionChanged();
 
 private:
     struct DispatchState;
+    struct ImageLoader;
 
     static void postResult(const std::shared_ptr<DispatchState>& state, const QString& key,
                            const Palette& palette, bool ok);
-    void applyConfiguration(QNetworkAccessManager* network, const QString& cache_file,
-                            const QString& image_cache);
-    // Looks for the poster in the images' cache, `attempt` times so far, then downloads it.
-    void fetch(const QString& key, const QUrl& url, int attempt);
-    void missed(const QString& key, const QUrl& url, int attempt);
-    void download(const QString& key, const QUrl& url);
+    static ImageLoader& imageLoader();
+    static void postToLoader(QNetworkAccessManager& network, const QUrl& url);
+    // On the loader's thread: waits for the page's image, or asks for the poster itself.
+    static void loadThroughLoader(QNetworkAccessManager& network, const QUrl& url);
+    static void loaderFinished(QNetworkAccessManager& network, QNetworkReply& reply);
+    void applyConfiguration(const QString& cache_file);
+    void askImageLoader(const QUrl& url);
+    // The poster's bytes from the image loader; empty when it could not be had.
+    void loaderAnswered(const QString& key, QByteArray bytes);
     void dispatchExtractFile(const QString& key, const QString& file_path);
     void dispatchExtractBytes(const QString& key, QByteArray data);
     void finishExtraction(const QString& key, const Palette& palette, bool ok);
@@ -75,9 +82,7 @@ private:
     void saveCache();
 
     std::shared_ptr<DispatchState> state_;
-    QPointer<QNetworkAccessManager> network_;
     QString cache_file_;
-    QString image_cache_;
     QHash<QString, Palette> cache_;
     std::deque<QString> order_;
     QSet<QString> pending_;

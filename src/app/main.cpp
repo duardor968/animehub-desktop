@@ -82,7 +82,8 @@ void suppressHeadlessErrorDialogs() {
 }
 
 // QML images go through a disk cache: covers and backdrops are immutable, so they load once.
-// Only the image loader (off the main thread) gets it; two caches must not share a folder.
+// Only the image loader (off the main thread) gets it; two caches must not share a folder, so
+// the ambient colours read their posters through that same network access.
 // Failed remote loads are reported back so stale library media URLs can self-heal via the API.
 class ImageCacheFactory final : public QQmlNetworkAccessManagerFactory {
 public:
@@ -129,6 +130,7 @@ public:
             cache->setCacheDirectory(directory_);
             cache->setMaximumCacheSize(768LL * 1024 * 1024);
             network->setCache(cache);
+            animehub::app::AmbientPalette::attachImageLoader(network);
         }
         if (on_failure_) {
             QObject::connect(network, &QNetworkAccessManager::finished, network,
@@ -449,14 +451,12 @@ int main(int argc, char* argv[]) {
         &app, &QGuiApplication::commitDataRequest, &controller,
         [&controller](QSessionManager&) { controller.quit(); }, Qt::DirectConnection);
 
-    // Declared before the engine so it outlives it.
-    const auto image_cache = QDir(paths.data).filePath(QStringLiteral("cache/images"));
-    // The ambient colours read the posters the QML images already cached.
     animehub::app::AmbientPalette::configure(
-        &controller.network(),
-        QDir(paths.data).filePath(QStringLiteral("cache/ambient-colors.json")), image_cache);
+        QDir(paths.data).filePath(QStringLiteral("cache/ambient-colors.json")));
+
+    // Declared before the engine so it outlives it.
     ImageCacheFactory images(
-        image_cache,
+        QDir(paths.data).filePath(QStringLiteral("cache/images")),
         [&controller](const QUrl& url) {
             QMetaObject::invokeMethod(
                 &controller, [&controller, url] { controller.reportBrokenMediaUrl(url); },

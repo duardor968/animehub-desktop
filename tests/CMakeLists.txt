@@ -84,7 +84,8 @@ set_tests_properties(input-modality-test PROPERTIES ENVIRONMENT
 )
 animehub_add_test(ambient-palette-test ambient_palette_test.cpp ../src/app/ambient_palette.cpp)
 target_include_directories(ambient-palette-test PRIVATE ../src)
-target_link_libraries(ambient-palette-test PRIVATE Qt6::Gui Qt6::Qml)
+# Qt Quick: a real Image loads the posters the colours share.
+target_link_libraries(ambient-palette-test PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick)
 animehub_add_test(app-settings-test app_settings_test.cpp ../src/app/app_settings.cpp)
 target_include_directories(app-settings-test PRIVATE ../src)
 target_link_libraries(app-settings-test PRIVATE Qt6::Qml)

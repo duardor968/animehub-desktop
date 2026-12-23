@@ -5,19 +5,24 @@
 #include <QColor>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
-#include <QNetworkReply>
-#include <QNetworkRequest>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQmlNetworkAccessManagerFactory>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QUrl>
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <vector>
 
 using animehub::app::AmbientPalette;
 using animehub::testing::HttpTestServer;
@@ -71,6 +76,27 @@ QImage makeTwoTonePoster() {
     return image;
 }
 
+// As main.cpp's ImageCacheFactory: the image loader's network access, off the main thread, gets
+// the disk cache and is handed to the ambient colours.
+class LoaderFactory final : public QQmlNetworkAccessManagerFactory {
+public:
+    explicit LoaderFactory(QString directory) : directory_(std::move(directory)) {}
+
+    QNetworkAccessManager* create(QObject* parent) override {
+        auto* network = new QNetworkAccessManager(parent);
+        if (QThread::currentThread() != qApp->thread()) {
+            auto* cache = new QNetworkDiskCache(network);
+            cache->setCacheDirectory(directory_);
+            network->setCache(cache);
+            AmbientPalette::attachImageLoader(network);
+        }
+        return network;
+    }
+
+private:
+    QString directory_;
+};
+
 } // namespace
 
 class AmbientPaletteTest final : public QObject {
@@ -78,7 +104,7 @@ class AmbientPaletteTest final : public QObject {
 
 private slots:
     void cleanup() {
-        AmbientPalette::configure(nullptr, QString());
+        AmbientPalette::configure(QString());
     }
 
     void solidColorsClampToDarkSafeBounds_data() {
@@ -198,7 +224,7 @@ private slots:
         const auto expected = AmbientPalette::extractFromImage(poster);
         const QUrl poster_url = QUrl::fromLocalFile(poster_path);
 
-        AmbientPalette::configure(nullptr, cache_path);
+        AmbientPalette::configure(cache_path);
         {
             AmbientPalette first;
             const QVariantMap initial = first.colorsFor(poster_url);
@@ -263,7 +289,8 @@ private slots:
         });
 
         QNetworkAccessManager network;
-        AmbientPalette::configure(&network, cache_path);
+        AmbientPalette::attachImageLoader(&network);
+        AmbientPalette::configure(cache_path);
 
         AmbientPalette palette;
         const QUrl url = server.url(QStringLiteral("/poster.png"));
@@ -287,15 +314,16 @@ private slots:
                 }
                 return QJsonDocument::fromJson(f.readAll()).isObject();
             }(),
-            2000);
+            5000);
     }
 
-    // The page's own image puts the poster in the QML images' disk cache: the colours come from
-    // there, not from a second download, also when that image arrives after the colours ask.
-    void postersComeFromTheImagesDiskCache() {
+    // The colours read their posters through the QML image loader's network access, which alone
+    // owns the images' disk cache: one download per poster, whoever asks first. The counts also
+    // tell where the colours came from: a poster that no cache keeps is served once only if they
+    // took the page's own answer, instead of waiting for it in the cache and downloading again.
+    void postersComeThroughTheImageLoader() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString images_dir = dir.filePath(QStringLiteral("images"));
         QByteArray png_bytes;
         {
             QBuffer buffer(&png_bytes);
@@ -304,55 +332,100 @@ private slots:
         }
         HttpTestServer server;
         QVERIFY(server.listen());
-        for (const QByteArray path : {"/shown.png", "/later.png", "/alone.png"}) {
-            server.route("GET", path, [png_bytes](const HttpTestServer::Request&) {
+        const auto serve = [&server, &png_bytes](const QByteArray& path,
+                                                 const QByteArray& cache_control) {
+            server.route("GET", path, [png_bytes, cache_control](const HttpTestServer::Request&) {
                 return HttpTestServer::Response{
                     .status = 200,
                     .body = png_bytes,
-                    .headers = {{"Content-Type", "image/png"},
-                                {"Cache-Control", "public, max-age=31536000, immutable"}}};
+                    .headers = {{"Content-Type", "image/png"}, {"Cache-Control", cache_control}}};
             });
-        }
-        // As ImageCacheFactory sets up the image loader's network access.
-        QNetworkAccessManager images;
-        auto* disk = new QNetworkDiskCache(&images);
-        disk->setCacheDirectory(images_dir);
-        images.setCache(disk);
-        const auto show = [&images](const QUrl& url) {
-            QNetworkReply* reply = images.get(QNetworkRequest(url));
-            QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
-            QCOMPARE(reply->error(), QNetworkReply::NoError);
-            reply->deleteLater();
         };
-        QNetworkAccessManager network; // the app's own, without a disk cache
-        AmbientPalette::configure(&network, dir.filePath(QStringLiteral("ambient-colors.json")),
-                                  images_dir);
+        constexpr QByteArrayView kImmutable = "public, max-age=31536000, immutable";
+        serve("/shown.png", kImmutable.toByteArray());
+        serve("/together.png", "no-store");
+        serve("/alone.png", kImmutable.toByteArray());
+        serve("/target.png", "no-store");
+        const auto target = server.url(QStringLiteral("/target.png")).toEncoded();
+        server.route("GET", "/moved.png", [target](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.status = 302, .headers = {{"Location", target}}};
+        });
+
+        LoaderFactory factory(dir.filePath(QStringLiteral("images")));
+        QQmlEngine engine;
+        engine.setNetworkAccessManagerFactory(&factory);
+        AmbientPalette::configure(dir.filePath(QStringLiteral("ambient-colors.json")));
         AmbientPalette palette;
+        std::vector<std::unique_ptr<QObject>> images;
+        // As the page shows a poster.
+        const auto show = [&engine, &images](const QUrl& url) {
+            QQmlComponent component(&engine);
+            component.setData("import QtQuick\nImage { asynchronous: true; source: \"" +
+                                  url.toEncoded() + "\" }",
+                              QUrl());
+            images.emplace_back(component.create());
+            QVERIFY2(images.back(), qPrintable(component.errorString()));
+        };
+        const auto loaded = [&images] {
+            return images.back()->property("status").toInt() == 1; // Image.Ready
+        };
         const auto ready = [&palette](const QUrl& url) {
             return palette.colorsFor(url).value(QStringLiteral("ready")).toBool();
         };
 
+        // Shown first: the colours read the loader's cache, without a second download.
         const QUrl shown = server.url(QStringLiteral("/shown.png"));
         show(shown);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded(), 5000);
         QCOMPARE(server.count("/shown.png"), 1);
         QVERIFY(!ready(shown));
         QTRY_VERIFY_WITH_TIMEOUT(ready(shown), 5000);
         QCOMPARE(server.count("/shown.png"), 1);
 
-        const QUrl later = server.url(QStringLiteral("/later.png"));
-        QVERIFY(!ready(later));
-        QTest::qWait(700);
-        show(later);
-        QTRY_VERIFY_WITH_TIMEOUT(ready(later), 5000);
-        QCOMPARE(server.count("/later.png"), 1);
+        // Asked in the same turn the page shows it, not cacheable: the image's answer serves both.
+        const QUrl together = server.url(QStringLiteral("/together.png"));
+        QVERIFY(!ready(together));
+        show(together);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(together), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded(), 5000);
+        QCOMPARE(server.count("/together.png"), 1);
 
-        // Nothing shows it: downloaded once, after giving the page's image its time.
+        // Nothing shows it: downloaded through the loader, whose cache serves an image shown later.
         const QUrl alone = server.url(QStringLiteral("/alone.png"));
         QVERIFY(!ready(alone));
-        QTest::qWait(1000);
-        QCOMPARE(server.count("/alone.png"), 0);
-        QTRY_VERIFY_WITH_TIMEOUT(ready(alone), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(alone), 5000);
         QCOMPARE(server.count("/alone.png"), 1);
+        show(alone);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded(), 5000);
+        QCOMPARE(server.count("/alone.png"), 1);
+
+        // Through a redirect, as the poster URL was asked for.
+        const QUrl moved = server.url(QStringLiteral("/moved.png"));
+        QVERIFY(!ready(moved));
+        show(moved);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(moved), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded(), 5000);
+        QCOMPARE(server.count("/moved.png"), 1);
+        QCOMPARE(server.count("/target.png"), 1);
+
+        // The page leaves before its image arrives: the colours ask for the poster themselves.
+        server.route("GET", "/left.png",
+                     [&server, png_bytes](const HttpTestServer::Request& request) {
+                         const bool first = server.count(request.path) == 1;
+                         return HttpTestServer::Response{
+                             .status = 200,
+                             .body = png_bytes,
+                             .headers = {{"Content-Type", "image/png"}},
+                             .bytesPerTick = first ? 16 : 0,
+                             .stallAfter = first ? 16 : -1}; // the page's never ends
+                     });
+        const QUrl left = server.url(QStringLiteral("/left.png"));
+        QVERIFY(!ready(left));
+        show(left);
+        QTRY_COMPARE_WITH_TIMEOUT(server.count("/left.png"), 1, 5000);
+        images.pop_back();
+        QTRY_VERIFY_WITH_TIMEOUT(ready(left), 5000);
+        QCOMPARE(server.count("/left.png"), 2);
     }
 };
 
