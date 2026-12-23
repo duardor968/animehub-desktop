@@ -58,8 +58,10 @@ Item {
     readonly property string forceGlyph: Theme.icon.force
     // Room for all three: "Forzar", pause or resume, and the menu.
     readonly property int actionsWidth: root.queued ? (root.compact ? 128 : 196) : 84
-    // Yellow while paused by hand, as its episodes and the hero.
-    readonly property color barTone: root.canResume && !root.running ? Theme.warning : Theme.accent
+    // Red once nothing runs and something failed; yellow while paused by hand, as its episodes and the hero.
+    readonly property color barTone: root.running ? Theme.accent
+                                     : root.failed > 0 ? Theme.danger
+                                     : root.canResume ? Theme.warning : Theme.accent
     // The chevron's column, past the actions.
     readonly property int chevronRoom: 24
     readonly property bool narrow: width < 920

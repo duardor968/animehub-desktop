@@ -389,6 +389,7 @@ FocusScope {
                 visible: row.transferring
                 value: row.downloadProgress
                 busy: row.downloadState === "resolving"
+                tone: row.downloadState === "paused" ? Theme.warning : Theme.accent
                 Accessible.name: row.downloadText
             }
         }
