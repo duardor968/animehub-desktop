@@ -2871,6 +2871,7 @@ private slots:
         QCOMPARE(changed.size(), 1);
         QCOMPARE(changed.first().first().toString(), slug);
         QCOMPARE(listed.size(), 0);
+        QCOMPARE(refreshed.size(), 1); // announced once: animeChanged says it
     }
 
     // Refreshing a work also stores what its answer says of the related ones: each library work

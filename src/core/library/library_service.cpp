@@ -391,6 +391,7 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
             const bool fresh = detail && detail->origin == api::Origin::Network;
             if (fresh) {
                 const auto before = storedDigest(slug);
+                bool announced = false;
                 if (auto saved = repository_.saveSnapshot(snapshotOf(detail->value), false);
                     !saved) {
                     qWarning("library: %s", qPrintable(saved.error().message));
@@ -398,10 +399,12 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
                     fresh_media_slugs_.insert(slug);
                     // A refresh still on its way compares with how it started, this included.
                     if (!refreshing_.contains(slug)) {
-                        announceIfChanged(slug, before);
+                        announced = announceIfChanged(slug, before);
                     }
                 }
-                emit refreshed(slug);
+                if (!announced) {
+                    emit refreshed(slug);
+                }
             }
             // A saved copy comes first; the network's answer, or its failure, is the last one.
             if (fresh || !detail) {
@@ -1297,25 +1300,29 @@ std::optional<QByteArray> LibraryService::storedDigest(const QString& slug) cons
     return stamp->digest;
 }
 
-void LibraryService::announceIfChanged(const QString& slug,
+bool LibraryService::announceIfChanged(const QString& slug,
                                        const std::optional<QByteArray>& before) {
     const auto now = repository_.contentStamp(slug);
     if (!now) {
         qWarning("library: %s", qPrintable(now.error().message));
         emit animeChanged(slug); // cannot tell: say it changed
-        return;
+        return true;
     }
     if (now->inLibrary && (!before || *before != now->digest)) {
         emit animeChanged(slug);
+        return true;
     }
+    return false;
 }
 
 void LibraryService::settle(const QString& slug) {
     const auto started = refresh_digests_.constFind(slug);
     const auto before = started != refresh_digests_.cend() ? *started : std::nullopt;
     refresh_digests_.remove(slug);
-    announceIfChanged(slug, before);
-    emit refreshed(slug);
+    // Once: a page showing it reads it on either signal.
+    if (!announceIfChanged(slug, before)) {
+        emit refreshed(slug);
+    }
 }
 
 void LibraryService::verifyFiles() {

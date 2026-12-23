@@ -1162,6 +1162,70 @@ private slots:
                      QDir::toNativeSeparators(QDir(moved).filePath(QStringLiteral("Otro (2031)"))));
     }
 
+    // A background refresh that changes the open anime announces it once: one read of the page,
+    // as one that changes nothing.
+    void refreshReadsThePageOnce() {
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        const auto episodes = [](int count) {
+            QByteArray data;
+            for (int number = 1; number <= count; ++number) {
+                data += (number > 1 ? "," : "") +
+                        QStringLiteral(R"({"id":"a%1","number":%1,"title":null,"imageUrl":null,)"
+                                       R"("publishedAt":null})")
+                            .arg(number)
+                            .toUtf8();
+            }
+            return QByteArray(R"({"data":[)") + data +
+                   QStringLiteral(R"(],"meta":{"page":1,"perPage":50,"totalPages":1,)"
+                                  R"("totalRecords":%1,"firstNumber":1,"lastNumber":%1}})")
+                       .arg(count)
+                       .toUtf8();
+        };
+        constexpr auto kDetail =
+            R"({"data":{"id":"1","slug":"a","title":"Anime",)"
+            R"("synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,)"
+            R"("category":{"id":"1","name":"TV Anime","slug":"tv-anime"},"status":"FINISHED",)"
+            R"("startDate":null,"endDate":null,"mature":false,"alternativeTitle":null,)"
+            R"("trailerUrl":"https://youtube.com/watch?v=test","nextEpisodeAt":null,)"
+            R"("episodeCount":3,"score":null,"votes":null,)"
+            R"("sourceUrl":"https://animeav1.com/media/a","genres":[],"relations":[]}})";
+        serve(server, "/api/v1/anime/a", kDetail, 0);
+        serve(server, "/api/v1/anime/a/episodes", episodes(3), 0);
+        Fixture f;
+        f.apiUrl = server.url(QStringLiteral("/api/v1/"));
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.view->refreshing(), 3000);
+        QCOMPARE(f.view->sourceUrl(), QStringLiteral("https://animeav1.com/media/a")); // read
+        QTest::qWait(20);
+        QSignalSpy reads(f.view->episodes(), &app::EpisodeModel::selectionChanged);
+        QSignalSpy changed(f.library.get(), &library::LibraryService::animeChanged);
+        QSignalSpy refreshed(f.library.get(), &library::LibraryService::refreshed);
+        QSignalSpy failed(f.library.get(), &library::LibraryService::refreshFailed);
+        const auto refresh = [&f] {
+            f.library->refresh(QStringLiteral("a"), false);
+            QVERIFY(f.library->isRefreshing(QStringLiteral("a")));
+            QTRY_VERIFY_WITH_TIMEOUT(!f.library->isRefreshing(QStringLiteral("a")), 3000);
+            QTest::qWait(20);
+        };
+
+        refresh(); // nothing new
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(server.count("/api/v1/anime/a/episodes"), 2);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(refreshed.size(), 1);
+        QCOMPARE(reads.size(), 1);
+
+        serve(server, "/api/v1/anime/a/episodes", episodes(4), 0);
+        refresh(); // one episode more
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(refreshed.size(), 1);
+        QCOMPARE(reads.size(), 2);
+        QCOMPARE(f.view->episodes()->episodes().size(), 4);
+    }
+
     // The page reads the anime once when it is announced, also when it clears the new episodes
     // it shows (which announces the anime again).
     void newEpisodesAreSeenWithOneRead() {

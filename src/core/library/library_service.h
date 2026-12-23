@@ -141,8 +141,9 @@ signals:
     // The library's shape changed: works joined or left it, were archived, or franchises and their
     // titles changed. A batch of changes (files checked at startup) says it once.
     void listChanged();
-    // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, whether anything
-    // changed or not and whether the anime is in the library or not: a page showing it reads it.
+    // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, without saying
+    // so with `animeChanged` (nothing changed, or the anime is not in the library): a page
+    // showing it reads it on either signal, once per event.
     void refreshed(const QString& slug);
     void refreshFailed(const QString& slug, const QString& message);
     void newEpisodes(const QString& slug, const QList<double>& numbers);
@@ -184,8 +185,9 @@ private:
     // What is stored about `slug` now, to tell later whether a refresh changed it; none when it
     // cannot be read, which counts as changed.
     [[nodiscard]] std::optional<QByteArray> storedDigest(const QString& slug) const;
-    // Announces `slug` when it is a library work and what is stored differs from `before`.
-    void announceIfChanged(const QString& slug, const std::optional<QByteArray>& before);
+    // Announces `slug` when it is a library work and what is stored differs from `before`;
+    // whether it did.
+    bool announceIfChanged(const QString& slug, const std::optional<QByteArray>& before);
     // The end of a refresh, whatever it brought: announced as above, and to the page that waits.
     void settle(const QString& slug);
     void handleRefreshFailure(const QString& slug, api::ApiError::Kind error_kind,
