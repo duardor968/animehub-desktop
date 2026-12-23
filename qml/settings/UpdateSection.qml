@@ -24,7 +24,7 @@ ColumnLayout {
 
     Connections {
         target: section.updater
-        function onChanged() {
+        function onStateChanged() {
             if (!section.canExpandNotes)
                 section.notesExpanded = false
         }

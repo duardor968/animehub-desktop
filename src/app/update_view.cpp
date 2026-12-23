@@ -72,12 +72,14 @@ UpdateView::UpdateView(update::UpdateService& service, AppSettings& settings,
                        std::function<int()> active_downloads, QObject* parent)
     : QObject(parent), service_(service), settings_(settings), open_url_(std::move(open_url)),
       active_downloads_(std::move(active_downloads)),
-      raw_release_notes_(update::loadBundledReleaseNotes()) {
+      raw_release_notes_(update::loadBundledReleaseNotes()),
+      notifier_(staticMetaObject, {"releaseNotesChanged"}) {
     rebuildReleaseNotes();
-    connect(&service_, &update::UpdateService::changed, this, &UpdateView::changed);
+    notifier_.emitChanges(*this); // what every group shows now; nothing listens yet
+    connect(&service_, &update::UpdateService::changed, this, &UpdateView::notifyChanges);
     connect(&service_, &update::UpdateService::releaseNotesStateChanged, this,
             &UpdateView::onReleaseNotesStateChanged);
-    connect(&settings_, &AppSettings::changed, this, &UpdateView::changed);
+    connect(&settings_, &AppSettings::updateModeChanged, this, &UpdateView::notifyChanges);
 }
 
 update::UpdateState UpdateView::effectiveState() const {
@@ -701,13 +703,17 @@ void UpdateView::requestRestartConfirmation() {
 }
 
 void UpdateView::notifyActiveDownloadsChanged() {
-    emit changed();
+    notifyChanges();
+}
+
+void UpdateView::notifyChanges() {
+    notifier_.emitChanges(*this);
 }
 
 void UpdateView::previewState(const QString& state_name, const QString& mode_name) {
     if (state_name.isEmpty()) {
         preview_.reset();
-        emit changed();
+        notifyChanges();
         return;
     }
     Preview p;
@@ -765,7 +771,7 @@ void UpdateView::previewState(const QString& state_name, const QString& mode_nam
     }
 
     preview_ = std::move(p);
-    emit changed();
+    notifyChanges();
 }
 
 } // namespace animehub::app

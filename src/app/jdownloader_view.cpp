@@ -17,7 +17,8 @@ JDownloaderView::JDownloaderView(AppSettings& settings, downloads::myjd::Client&
       credential_target_(std::move(credential_target)), system_(std::move(system)) {
     // Local API tests hit 127.0.0.1 and must bypass system or manual proxies.
     local_network_.setProxy(QNetworkProxy::NoProxy);
-    connect(&settings_, &AppSettings::changed, this, &JDownloaderView::changed);
+    connect(&settings_, &AppSettings::jdownloaderChanged, this, &JDownloaderView::changed);
+    connect(&settings_, &AppSettings::jdownloaderDeviceChanged, this, &JDownloaderView::changed);
 }
 
 QString JDownloaderView::executable() const {

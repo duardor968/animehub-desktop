@@ -164,7 +164,7 @@ Rectangle {
 
     Connections {
         target: root.settings
-        function onChanged() {
+        function onEnqueueStartsQueueChanged() {
             if (enqueueStartSwitch.checked !== root.settings.enqueueStartsQueue)
                 enqueueStartSwitch.checked = root.settings.enqueueStartsQueue
         }

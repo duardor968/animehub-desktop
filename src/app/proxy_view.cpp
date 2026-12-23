@@ -1,6 +1,5 @@
 #include "proxy_view.h"
 
-#include <QDir>
 #include <QElapsedTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -11,12 +10,12 @@
 namespace animehub::app {
 namespace {
 
-const auto kModeKey = QStringLiteral("proxy/mode");
-const auto kProtocolKey = QStringLiteral("proxy/protocol");
-const auto kHostKey = QStringLiteral("proxy/host");
-const auto kPortKey = QStringLiteral("proxy/port");
-const auto kAuthEnabledKey = QStringLiteral("proxy/authEnabled");
-const auto kUsernameKey = QStringLiteral("proxy/username");
+const auto kModeKey = QStringLiteral("mode");
+const auto kProtocolKey = QStringLiteral("protocol");
+const auto kHostKey = QStringLiteral("host");
+const auto kPortKey = QStringLiteral("port");
+const auto kAuthEnabledKey = QStringLiteral("authEnabled");
+const auto kUsernameKey = QStringLiteral("username");
 
 const auto kDefaultApiBase = QStringLiteral("https://animehub-api.duardo.dev/api/v1/");
 constexpr int kDefaultPort = 8080;
@@ -146,12 +145,10 @@ QString classifyProbeError(QNetworkReply::NetworkError error, int http_status,
 
 } // namespace
 
-ProxyView::ProxyView(QString data_dir, bool isolated, QUrl api_base_url, Dependencies deps,
-                     QObject* parent)
-    : QObject(parent), data_dir_(std::move(data_dir)),
-      credential_target_(network::proxyCredentialTarget(data_dir_, isolated)),
-      probe_url_(buildProbeUrl(api_base_url)), deps_(std::move(deps)),
-      settings_(QDir(data_dir_).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat) {
+ProxyView::ProxyView(AppSettings& settings, QString data_dir, bool isolated, QUrl api_base_url,
+                     Dependencies deps, QObject* parent)
+    : QObject(parent), credential_target_(network::proxyCredentialTarget(data_dir, isolated)),
+      probe_url_(buildProbeUrl(api_base_url)), deps_(std::move(deps)), settings_(settings) {
     if (!deps_.storeCredential) {
         deps_.storeCredential = [](const QString& target, const platform::Credential& credential) {
             return platform::storeCredential(target, credential);
@@ -358,16 +355,16 @@ void ProxyView::clearFeedback() {
 }
 
 void ProxyView::load() {
-    config_.mode = parseMode(settings_.value(kModeKey, QStringLiteral("system")).toString());
+    config_.mode = parseMode(settings_.proxyValue(kModeKey, QStringLiteral("system")).toString());
     config_.protocol =
-        parseProtocol(settings_.value(kProtocolKey, QStringLiteral("http")).toString());
-    config_.host = settings_.value(kHostKey).toString().trimmed();
+        parseProtocol(settings_.proxyValue(kProtocolKey, QStringLiteral("http")).toString());
+    config_.host = settings_.proxyValue(kHostKey).toString().trimmed();
     bool port_ok = false;
-    const int stored_port = settings_.value(kPortKey, kDefaultPort).toInt(&port_ok);
+    const int stored_port = settings_.proxyValue(kPortKey, kDefaultPort).toInt(&port_ok);
     config_.port = (port_ok && stored_port >= kMinPort && stored_port <= kMaxPort) ? stored_port
                                                                                    : kDefaultPort;
-    config_.authEnabled = settings_.value(kAuthEnabledKey, false).toBool();
-    config_.username = settings_.value(kUsernameKey).toString().trimmed();
+    config_.authEnabled = settings_.proxyValue(kAuthEnabledKey, false).toBool();
+    config_.username = settings_.proxyValue(kUsernameKey).toString().trimmed();
 
     password_.clear();
     has_stored_password_ = false;
@@ -384,13 +381,12 @@ void ProxyView::load() {
 }
 
 void ProxyView::persistNonSecretSettings() {
-    settings_.setValue(kModeKey, serializeMode(config_.mode));
-    settings_.setValue(kProtocolKey, serializeProtocol(config_.protocol));
-    settings_.setValue(kHostKey, config_.host);
-    settings_.setValue(kPortKey, config_.port);
-    settings_.setValue(kAuthEnabledKey, config_.authEnabled);
-    settings_.setValue(kUsernameKey, config_.username);
-    settings_.sync();
+    settings_.setProxyValues({{kModeKey, serializeMode(config_.mode)},
+                              {kProtocolKey, serializeProtocol(config_.protocol)},
+                              {kHostKey, config_.host},
+                              {kPortKey, config_.port},
+                              {kAuthEnabledKey, config_.authEnabled},
+                              {kUsernameKey, config_.username}});
 }
 
 void ProxyView::updateAria2Socks5Warning() {

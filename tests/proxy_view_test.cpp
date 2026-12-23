@@ -1,11 +1,14 @@
+#include "app/app_settings.h"
 #include "app/proxy_view.h"
 #include "http_test_server.h"
 
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QNetworkProxy>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -143,6 +146,8 @@ class ProxyViewTest final : public QObject {
 private slots:
     void persistsModesAndNeverWritesPasswordToIni() {
         QTemporaryDir root;
+        app::AppSettings settings(QDir(root.path()).filePath(QStringLiteral("settings.ini")),
+                                  root.path());
         QVERIFY(root.isValid());
         FakePlatform fake;
         fake.systemProxy = platform::SystemProxyInfo{
@@ -156,7 +161,7 @@ private slots:
         const auto ini_path = root.filePath(QStringLiteral("settings.ini"));
 
         {
-            ProxyView view(root.path(), false, {}, fake.makeDependencies());
+            ProxyView view(settings, root.path(), false, {}, fake.makeDependencies());
             QSignalSpy applied_spy(&view, &ProxyView::proxyApplied);
 
             // Default state is System with detected OS proxy summary.
@@ -219,7 +224,8 @@ private slots:
 
         // Reload in a fresh ProxyView: non-secret fields come from settings.ini, secret from store.
         {
-            ProxyView reloaded(root.path(), false, {}, fake.makeDependencies());
+            app::AppSettings reloaded_settings(ini_path, root.path());
+            ProxyView reloaded(reloaded_settings, root.path(), false, {}, fake.makeDependencies());
             QCOMPARE(reloaded.mode(), ProxyView::Mode::Manual);
             QCOMPARE(reloaded.protocol(), ProxyView::Protocol::Http);
             QCOMPARE(reloaded.host(), QStringLiteral("proxy.corp.lan"));
@@ -258,11 +264,13 @@ private slots:
 
     void validatesManualInputAndManagesKeyringLifecycle() {
         QTemporaryDir root;
+        app::AppSettings settings(QDir(root.path()).filePath(QStringLiteral("settings.ini")),
+                                  root.path());
         QVERIFY(root.isValid());
         FakePlatform fake;
         const auto isolated_key = network::proxyCredentialTarget(root.path(), true);
 
-        ProxyView view(root.path(), true, {}, fake.makeDependencies());
+        ProxyView view(settings, root.path(), true, {}, fake.makeDependencies());
         QSignalSpy applied_spy(&view, &ProxyView::proxyApplied);
 
         // Invalid inputs fail cleanly in Spanish without emitting proxyApplied or touching keyring.
@@ -341,6 +349,8 @@ private slots:
 
     void testsConnectionAgainstHttpTestServer() {
         QTemporaryDir root;
+        app::AppSettings settings(QDir(root.path()).filePath(QStringLiteral("settings.ini")),
+                                  root.path());
         QVERIFY(root.isValid());
         FakePlatform fake;
 
@@ -348,7 +358,7 @@ private slots:
         QVERIFY(server.listen());
         server.json("/api/v1/health/ready", R"({"status":"ok"})", 200);
 
-        ProxyView view(root.path(), true, server.url(QStringLiteral("/api/v1")),
+        ProxyView view(settings, root.path(), true, server.url(QStringLiteral("/api/v1")),
                        fake.makeDependencies());
         view.setMode(ProxyView::Mode::None);
 
@@ -391,6 +401,8 @@ private slots:
 
     void testsManualProxyAuth407AndSuccessWithoutLeakingPassword() {
         QTemporaryDir root;
+        app::AppSettings settings(QDir(root.path()).filePath(QStringLiteral("settings.ini")),
+                                  root.path());
         QVERIFY(root.isValid());
         FakePlatform fake;
 
@@ -399,7 +411,8 @@ private slots:
         LocalTestProxy proxy(expected_auth);
         QVERIFY(proxy.listen());
 
-        ProxyView view(root.path(), true, QUrl(QStringLiteral("http://example.invalid/api/v1")),
+        ProxyView view(settings, root.path(), true,
+                       QUrl(QStringLiteral("http://example.invalid/api/v1")),
                        fake.makeDependencies());
         view.setMode(ProxyView::Mode::None);
 
@@ -426,6 +439,26 @@ private slots:
         QVERIFY2(view.testMessage().startsWith(QStringLiteral("Conectado · ")),
                  qPrintable(view.testMessage()));
         QVERIFY(!view.testMessage().contains(QStringLiteral("SecretProxyPass!")));
+    }
+
+    // settings.ini has one owner: the proxy's preferences go through AppSettings, beside the rest.
+    void proxyPreferencesGoThroughTheAppSettings() {
+        QTemporaryDir root;
+        QTemporaryDir other;
+        const auto ini_path = root.filePath(QStringLiteral("settings.ini"));
+        app::AppSettings settings(ini_path, root.path());
+        FakePlatform fake;
+        ProxyView view(settings, other.path(), true, {}, fake.makeDependencies());
+        view.setMode(ProxyView::Mode::None);
+        settings.setDubbed(true);
+        QVERIFY(view.saveManual(ProxyView::Protocol::Socks5, QStringLiteral("127.0.0.1"), 1080,
+                                false, {}, {}, false));
+        QCOMPARE(settings.proxyValue(QStringLiteral("mode")).toString(), QStringLiteral("manual"));
+        QVERIFY(!QFileInfo::exists(QDir(other.path()).filePath(QStringLiteral("settings.ini"))));
+        const QSettings disk(ini_path, QSettings::IniFormat);
+        QCOMPARE(disk.value(QStringLiteral("proxy/mode")).toString(), QStringLiteral("manual"));
+        QCOMPARE(disk.value(QStringLiteral("proxy/host")).toString(), QStringLiteral("127.0.0.1"));
+        QVERIFY(disk.value(QStringLiteral("downloads/dubbed")).toBool());
     }
 };
 

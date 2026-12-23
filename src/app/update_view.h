@@ -2,6 +2,7 @@
 #define ANIMEHUB_APP_UPDATE_VIEW_H
 
 #include "app_settings.h"
+#include "notify_snapshot.h"
 #include "update/update_service.h"
 
 #include <QList>
@@ -23,32 +24,33 @@ class UpdateView final : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Provided by the application")
 
-    Q_PROPERTY(QString state READ state NOTIFY changed)
-    Q_PROPERTY(bool checking READ checking NOTIFY changed)
-    Q_PROPERTY(bool busy READ busy NOTIFY changed)
-    Q_PROPERTY(bool available READ available NOTIFY changed)
-    Q_PROPERTY(bool downloading READ downloading NOTIFY changed)
-    Q_PROPERTY(bool ready READ ready NOTIFY changed)
-    Q_PROPERTY(bool error READ error NOTIFY changed)
-    Q_PROPERTY(bool majorUpdate READ majorUpdate NOTIFY changed)
-    Q_PROPERTY(bool manualOnly READ manualOnly NOTIFY changed)
-    Q_PROPERTY(QString targetVersion READ targetVersion NOTIFY changed)
-    Q_PROPERTY(QString notes READ notes NOTIFY changed)
-    Q_PROPERTY(QUrl releaseUrl READ releaseUrl NOTIFY changed)
-    Q_PROPERTY(QUrl manualDownloadUrl READ manualDownloadUrl NOTIFY changed)
-    Q_PROPERTY(double progress READ progress NOTIFY changed)
-    Q_PROPERTY(int progressPercent READ progressPercent NOTIFY changed)
-    Q_PROPERTY(QString sizeText READ sizeText NOTIFY changed)
-    Q_PROPERTY(QString progressDetailText READ progressDetailText NOTIFY changed)
-    Q_PROPERTY(bool everChecked READ everChecked NOTIFY changed)
-    Q_PROPERTY(QString lastCheckedText READ lastCheckedText NOTIFY changed)
-    Q_PROPERTY(QString readySubtitleText READ readySubtitleText NOTIFY changed)
-    Q_PROPERTY(QString errorDetailText READ errorDetailText NOTIFY changed)
-    Q_PROPERTY(bool pillVisible READ pillVisible NOTIFY changed)
-    Q_PROPERTY(QString pillIcon READ pillIcon NOTIFY changed)
-    Q_PROPERTY(QString pillLabel READ pillLabel NOTIFY changed)
-    Q_PROPERTY(QString pillTooltip READ pillTooltip NOTIFY changed)
-    Q_PROPERTY(int activeDownloadsCount READ activeDownloadsCount NOTIFY changed)
+    Q_PROPERTY(QString state READ state NOTIFY stateChanged)
+    Q_PROPERTY(bool checking READ checking NOTIFY stateChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(bool available READ available NOTIFY stateChanged)
+    Q_PROPERTY(bool downloading READ downloading NOTIFY stateChanged)
+    Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
+    Q_PROPERTY(bool error READ error NOTIFY stateChanged)
+    Q_PROPERTY(bool majorUpdate READ majorUpdate NOTIFY stateChanged)
+    Q_PROPERTY(bool manualOnly READ manualOnly NOTIFY stateChanged)
+    Q_PROPERTY(QString targetVersion READ targetVersion NOTIFY stateChanged)
+    Q_PROPERTY(QString notes READ notes NOTIFY stateChanged)
+    Q_PROPERTY(QUrl releaseUrl READ releaseUrl NOTIFY stateChanged)
+    Q_PROPERTY(QUrl manualDownloadUrl READ manualDownloadUrl NOTIFY stateChanged)
+    Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
+    Q_PROPERTY(int progressPercent READ progressPercent NOTIFY progressChanged)
+    Q_PROPERTY(QString sizeText READ sizeText NOTIFY progressChanged)
+    Q_PROPERTY(QString progressDetailText READ progressDetailText NOTIFY progressChanged)
+    Q_PROPERTY(bool everChecked READ everChecked NOTIFY stateChanged)
+    Q_PROPERTY(QString lastCheckedText READ lastCheckedText NOTIFY stateChanged)
+    Q_PROPERTY(QString readySubtitleText READ readySubtitleText NOTIFY stateChanged)
+    Q_PROPERTY(QString errorDetailText READ errorDetailText NOTIFY stateChanged)
+    Q_PROPERTY(bool pillVisible READ pillVisible NOTIFY pillChanged)
+    Q_PROPERTY(QString pillIcon READ pillIcon NOTIFY pillChanged)
+    Q_PROPERTY(QString pillLabel READ pillLabel NOTIFY pillChanged)
+    Q_PROPERTY(QString pillTooltip READ pillTooltip NOTIFY pillChanged)
+    Q_PROPERTY(
+        int activeDownloadsCount READ activeDownloadsCount NOTIFY activeDownloadsCountChanged)
     Q_PROPERTY(
         QVariantList releaseNotesHistory READ releaseNotesHistory NOTIFY releaseNotesChanged FINAL)
     Q_PROPERTY(int unreadReleaseCount READ unreadReleaseCount NOTIFY releaseNotesChanged FINAL)
@@ -106,7 +108,7 @@ public:
 
     // Emits restartConfirmationRequested() for callers such as the tray menu or smoke capture.
     void requestRestartConfirmation();
-    // Notifies bindings when active download count changes.
+    // The downloads changed: announces the count, and what shows it, when it changed.
     void notifyActiveDownloadsChanged();
 
     // Translates technical updater errors into concise Spanish copy (never leaks raw English).
@@ -116,7 +118,11 @@ public:
     void previewState(const QString& state, const QString& mode = {});
 
 signals:
-    void changed();
+    // Where the update is: checking, available, downloading, ready, failed; and its details.
+    void stateChanged();
+    void progressChanged();
+    void pillChanged();
+    void activeDownloadsCountChanged();
     void releaseNotesChanged();
     void openAboutRequested();
     void restartConfirmationRequested();
@@ -150,6 +156,8 @@ private:
     [[nodiscard]] QString effectiveErrorMessage() const;
     void rebuildReleaseNotes();
     void onReleaseNotesStateChanged();
+    // Announces the groups of properties that changed since the last time.
+    void notifyChanges();
 
     update::UpdateService& service_;
     AppSettings& settings_;
@@ -157,6 +165,7 @@ private:
     std::function<int()> active_downloads_;
     std::optional<Preview> preview_;
     QList<update::ReleaseNoteEntry> raw_release_notes_;
+    NotifySnapshot notifier_;
     bool has_custom_release_notes_ = false;
     QVariantList release_notes_history_;
     int unread_release_count_ = 0;

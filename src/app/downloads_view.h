@@ -5,6 +5,7 @@
 #include "download_series_model.h"
 #include "downloads/download_manager.h"
 #include "library/library_service.h"
+#include "notify_snapshot.h"
 #include "playback/player.h"
 
 #include <QTimer>
@@ -32,64 +33,64 @@ class DownloadsView final : public QObject {
 
     // Whether pausing or resuming everything, or retrying the failures, has anything to act on.
     // What JDownloader already transfers is not AnimeHub's to pause.
-    Q_PROPERTY(bool canPauseAll READ canPauseAll NOTIFY summaryChanged)
-    Q_PROPERTY(bool canResumeAll READ canResumeAll NOTIFY summaryChanged)
-    Q_PROPERTY(bool canRetryFailed READ canRetryFailed NOTIFY summaryChanged)
+    Q_PROPERTY(bool canPauseAll READ canPauseAll NOTIFY controlsChanged)
+    Q_PROPERTY(bool canResumeAll READ canResumeAll NOTIFY controlsChanged)
+    Q_PROPERTY(bool canRetryFailed READ canRetryFailed NOTIFY controlsChanged)
 
     // JDownloader 2-style global queue state, scheduler, and concurrency telemetry.
-    Q_PROPERTY(bool queueRunning READ queueRunning NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(bool scheduleBlocked READ scheduleBlocked NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(bool scheduleOverridden READ scheduleOverridden NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(QString scheduleSummary READ scheduleSummary NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(QString scheduleWaitText READ scheduleWaitText NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(int activeTransferCount READ activeTransferCount NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(int forcedActiveCount READ forcedActiveCount NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(int maxConcurrent READ maxConcurrent NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(bool queueRunning READ queueRunning NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(bool scheduleBlocked READ scheduleBlocked NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(bool scheduleOverridden READ scheduleOverridden NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(QString scheduleSummary READ scheduleSummary NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(QString scheduleWaitText READ scheduleWaitText NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(int activeTransferCount READ activeTransferCount NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(int forcedActiveCount READ forcedActiveCount NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(int maxConcurrent READ maxConcurrent NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY controlsChanged FINAL)
 
     // The download on view at the top of the page.
-    Q_PROPERTY(Mode headerMode READ headerMode NOTIFY summaryChanged)
-    Q_PROPERTY(QString headerSlug READ headerSlug NOTIFY summaryChanged)
-    Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY summaryChanged)
-    Q_PROPERTY(QString headerEpisode READ headerEpisode NOTIFY summaryChanged)
-    Q_PROPERTY(QString headerDetail READ headerDetail NOTIFY summaryChanged)
+    Q_PROPERTY(Mode headerMode READ headerMode NOTIFY headerChanged)
+    Q_PROPERTY(QString headerSlug READ headerSlug NOTIFY headerChanged)
+    Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY headerChanged)
+    Q_PROPERTY(QString headerEpisode READ headerEpisode NOTIFY headerChanged)
+    Q_PROPERTY(QString headerDetail READ headerDetail NOTIFY headerChanged)
     // Concise single- or multi-episode summary for the Hero section.
-    Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY summaryChanged)
+    Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
     // What holds it back beyond a failure (MEGA's quota); empty when nothing.
-    Q_PROPERTY(QString headerNotice READ headerNotice NOTIFY summaryChanged)
-    Q_PROPERTY(double headerProgress READ headerProgress NOTIFY summaryChanged)
+    Q_PROPERTY(QString headerNotice READ headerNotice NOTIFY headerChanged)
+    Q_PROPERTY(double headerProgress READ headerProgress NOTIFY headerChanged)
     // Real backdrop URL of the hero anime when available (different from poster); empty otherwise.
-    Q_PROPERTY(QString headerBackdrop READ headerBackdrop NOTIFY summaryChanged)
+    Q_PROPERTY(QString headerBackdrop READ headerBackdrop NOTIFY headerChanged)
     // The series' poster, beside its title: the art behind is only ambience.
-    Q_PROPERTY(QUrl headerPoster READ headerPoster NOTIFY summaryChanged)
+    Q_PROPERTY(QUrl headerPoster READ headerPoster NOTIFY headerChanged)
     // True when the series shown in the header has only 1 unfinished episode.
-    Q_PROPERTY(bool headerSingleEpisode READ headerSingleEpisode NOTIFY summaryChanged)
+    Q_PROPERTY(bool headerSingleEpisode READ headerSingleEpisode NOTIFY headerChanged)
     // Total episodes listed in the hero series expansion.
-    Q_PROPERTY(int headerTaskCount READ headerTaskCount NOTIFY summaryChanged)
+    Q_PROPERTY(int headerTaskCount READ headerTaskCount NOTIFY headerChanged)
     // True when a JDownloader task is transferring or contributed to the latest speed sample.
-    Q_PROPERTY(bool jdActive READ jdActive NOTIFY summaryChanged)
+    Q_PROPERTY(bool jdActive READ jdActive NOTIFY jdActiveChanged)
 
     // The bar at the bottom of the window: shown while something is unfinished, counting only
     // active/pending work without mixing in completed items.
-    Q_PROPERTY(bool barVisible READ barVisible NOTIFY summaryChanged)
-    Q_PROPERTY(Mode barMode READ barMode NOTIFY summaryChanged)
-    Q_PROPERTY(QString barState READ barState NOTIFY summaryChanged)
-    Q_PROPERTY(bool barPaused READ barPaused NOTIFY summaryChanged)
-    Q_PROPERTY(bool barError READ barError NOTIFY summaryChanged)
-    Q_PROPERTY(QString barText READ barText NOTIFY summaryChanged)
-    Q_PROPERTY(QString barBannerText READ barBannerText NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(bool barWaitingSchedule READ barWaitingSchedule NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(bool barQueuePaused READ barQueuePaused NOTIFY summaryChanged FINAL)
-    Q_PROPERTY(QString barProblem READ barProblem NOTIFY summaryChanged)
-    Q_PROPERTY(QString barNotice READ barNotice NOTIFY summaryChanged)
-    Q_PROPERTY(double barProgress READ barProgress NOTIFY summaryChanged)
-    Q_PROPERTY(QString barPercent READ barPercent NOTIFY summaryChanged) // "45 %"; empty when none
-    Q_PROPERTY(QString barPercentText READ barPercentText NOTIFY summaryChanged)
+    Q_PROPERTY(bool barVisible READ barVisible NOTIFY barChanged)
+    Q_PROPERTY(Mode barMode READ barMode NOTIFY barChanged)
+    Q_PROPERTY(QString barState READ barState NOTIFY barChanged)
+    Q_PROPERTY(bool barPaused READ barPaused NOTIFY barChanged)
+    Q_PROPERTY(bool barError READ barError NOTIFY barChanged)
+    Q_PROPERTY(QString barText READ barText NOTIFY barChanged)
+    Q_PROPERTY(QString barBannerText READ barBannerText NOTIFY barChanged FINAL)
+    Q_PROPERTY(bool barWaitingSchedule READ barWaitingSchedule NOTIFY barChanged FINAL)
+    Q_PROPERTY(bool barQueuePaused READ barQueuePaused NOTIFY barChanged FINAL)
+    Q_PROPERTY(QString barProblem READ barProblem NOTIFY barChanged)
+    Q_PROPERTY(QString barNotice READ barNotice NOTIFY barChanged)
+    Q_PROPERTY(double barProgress READ barProgress NOTIFY barChanged)
+    Q_PROPERTY(QString barPercent READ barPercent NOTIFY barChanged) // "45 %"; empty when none
+    Q_PROPERTY(QString barPercentText READ barPercentText NOTIFY barChanged)
     Q_PROPERTY(QString barSpeedText READ barSpeedText NOTIFY speedChanged)
-    Q_PROPERTY(QUrl barPoster READ barPoster NOTIFY summaryChanged)
-    Q_PROPERTY(int activeSeriesCount READ activeSeriesCount NOTIFY summaryChanged)
-    Q_PROPERTY(int activeTaskCount READ activeTaskCount NOTIFY summaryChanged)
-    Q_PROPERTY(int pendingTaskCount READ pendingTaskCount NOTIFY summaryChanged)
+    Q_PROPERTY(QUrl barPoster READ barPoster NOTIFY barChanged)
+    Q_PROPERTY(int activeSeriesCount READ activeSeriesCount NOTIFY barChanged)
+    Q_PROPERTY(int activeTaskCount READ activeTaskCount NOTIFY barChanged)
+    Q_PROPERTY(int pendingTaskCount READ pendingTaskCount NOTIFY barChanged)
 
     // Total speed of the last minutes (bytes per second, oldest first) and the session's figures.
     Q_PROPERTY(QList<qreal> speedSamples READ speedSamples NOTIFY speedChanged)
@@ -129,6 +130,10 @@ public:
     DownloadsView(downloads::DownloadManager& manager, library::LibraryService& library,
                   playback::Player& player, AppSettings& settings, QObject* parent = nullptr,
                   Shell shell = {});
+
+    // Whether a path is on disk, as a file or as a folder (`directory`); tests count the looks.
+    using DiskProbe = std::function<bool(const QString& path, bool directory)>;
+    void setDiskProbe(DiskProbe probe);
 
     [[nodiscard]] DownloadSeriesModel* queue() {
         return &queue_;
@@ -359,7 +364,13 @@ public:
     Q_INVOKABLE void showFile(qint64 id);
 
 signals:
-    void summaryChanged();
+    // Pause, resume and retry everything, the queue's state, its schedule and its slots.
+    void controlsChanged();
+    // The download on view at the top of the page.
+    void headerChanged();
+    void jdActiveChanged();
+    // The bar at the bottom of the window and the counts it shows.
+    void barChanged();
     void speedChanged();
     void totalChanged();
     void message(const QString& text, bool problem);
@@ -423,6 +434,9 @@ private:
     [[nodiscard]] bool dirExists(const QString& path);
     [[nodiscard]] bool hasExistingFolder(const QList<downloads::Task>& tasks);
     void invalidateDiskCache();
+    // What is known of one series and its files; and of one task's file and folder.
+    void invalidateSeries(const QString& slug);
+    void invalidateTask(const downloads::Task& task);
     [[nodiscard]] bool computeJdActive() const;
     [[nodiscard]] std::optional<double> nextToWatch(const QString& slug,
                                                     const QList<downloads::Task>& tasks);
@@ -457,6 +471,8 @@ private:
     QHash<QString, SeriesInfo> infos_;
     QHash<QString, bool> file_exists_cache_;
     QHash<QString, bool> dir_exists_cache_;
+    DiskProbe disk_probe_;
+    NotifySnapshot notifier_;
     std::function<void()> undo_;
     bool completed_dirty_ = true;
     QTimer rebuild_timer_;

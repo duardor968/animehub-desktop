@@ -1,4 +1,5 @@
 #include "app/anime_view.h"
+#include "app/library_model.h"
 
 #include "api/response_cache.h"
 #include "downloads/aria2.h"
@@ -140,10 +141,11 @@ struct Fixture {
     // Without transfers there is no aria2, API or JDownloader traffic, and the queue refuses
     // new downloads as a test profile does. With them, aria2 is missing and the API a closed
     // port: a download is queued and then fails, without leaving the machine.
-    void show(const QString& slug = QStringLiteral("a"), bool transfers = false) {
+    void show(const QString& slug = QStringLiteral("a"), bool transfers = false,
+              const app::LibraryModel* schedule = nullptr) {
         manager->start(transfers);
         view = std::make_unique<AnimeView>(
-            app::Services{*api, *library, *manager, *player, *settings});
+            app::Services{*api, *library, *manager, *player, *settings, {}, schedule});
         view->open(slug);
     }
 
@@ -1023,7 +1025,7 @@ private slots:
         QCOMPARE((*remembered)->title, QStringLiteral("Show Season 1"));
     }
 
-    // Download/flag refreshes emit `changed()` without emitting `synopsisChanged()`, so an
+    // Download/flag refreshes notify their own groups without emitting `synopsisChanged()`, so an
     // expanded synopsis never collapses spontaneously; real synopsis changes still notify.
     void synopsisSignalStaysQuietAcrossUnrelatedUpdates() {
         Fixture f;
@@ -1038,11 +1040,13 @@ private slots:
         QCOMPARE(f.view->synopsis(), QStringLiteral("Párrafo uno.\n\nPárrafo dos."));
 
         QSignalSpy synopsis_spy(f.view.get(), &AnimeView::synopsisChanged);
-        QSignalSpy changed_spy(f.view.get(), &AnimeView::changed);
+        QSignalSpy flags_spy(f.view.get(), &AnimeView::flagsChanged);
+        QSignalSpy action_spy(f.view.get(), &AnimeView::actionChanged);
 
         f.view->setFavorite(true);
         f.view->download(1);
-        QTRY_VERIFY(changed_spy.size() > 0);
+        QTRY_VERIFY(flags_spy.size() > 0);
+        QTRY_VERIFY(action_spy.size() > 0);
         QCOMPARE(synopsis_spy.size(), 0);
 
         if (auto stored = f.repo->anime(QStringLiteral("a")); stored && *stored) {
@@ -1053,6 +1057,87 @@ private slots:
         f.library->announce(QStringLiteral("a"));
         QCOMPARE(synopsis_spy.size(), 1);
         QCOMPARE(f.view->synopsis(), QStringLiteral("Sinopsis actualizada."));
+    }
+
+    // A download's progress ticks several times a second: only what it changed is announced.
+    void progressTicksNotifyOnlyWhatChanged() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        QVERIFY(f.add(2, TaskState::Downloading, 450, 1000));
+        f.show();
+        QTest::qWait(20);
+        QSignalSpy synopsis_spy(f.view.get(), &AnimeView::synopsisChanged);
+        QSignalSpy header_spy(f.view.get(), &AnimeView::headerChanged);
+        QSignalSpy flags_spy(f.view.get(), &AnimeView::flagsChanged);
+        QSignalSpy action_spy(f.view.get(), &AnimeView::actionChanged);
+        QSignalSpy loading_spy(f.view.get(), &AnimeView::loadingChanged);
+        QSignalSpy folder_spy(f.view.get(), &AnimeView::downloadFolderChanged);
+        const auto tasks = f.manager->tasks();
+        QCOMPARE(tasks.size(), 1);
+        for (int tick = 0; tick < 5; ++tick) {
+            emit f.manager->taskChanged(tasks.first().id);
+        }
+        QTest::qWait(20);
+        QCOMPARE(synopsis_spy.size(), 0);
+        QCOMPARE(header_spy.size(), 0);
+        QCOMPARE(flags_spy.size(), 0);
+        QCOMPARE(action_spy.size(), 0);
+        QCOMPARE(loading_spy.size(), 0);
+        QCOMPARE(folder_spy.size(), 0);
+
+        f.view->setFavorite(true);
+        QTRY_COMPARE(flags_spy.size(), 1);
+        QCOMPARE(header_spy.size(), 0);
+        QCOMPARE(synopsis_spy.size(), 0);
+    }
+
+    // The page reads the anime once when it is announced, also when it clears the new episodes
+    // it shows (which announces the anime again).
+    void newEpisodesAreSeenWithOneRead() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Airing));
+        f.show();
+        QTest::qWait(20);
+        const auto announce_cost = [&f] {
+            const auto before = f.db->statementCount();
+            f.library->announce(QStringLiteral("a"));
+            return f.db->statementCount() - before;
+        };
+        const auto plain = announce_cost();
+        QVERIFY(f.repo->syncEpisodes(QStringLiteral("a"),
+                                     {{.id = QStringLiteral("a4"), .number = 4}}, true));
+        QCOMPARE((*f.repo->entry(QStringLiteral("a")))->newEpisodes, 1);
+        QSignalSpy reads(f.view->episodes(), &app::EpisodeModel::selectionChanged);
+        // Its own read, one more episode in it, and the update that clears it: nothing again.
+        QCOMPARE(announce_cost(), plain + 1);
+        QCOMPARE(reads.size(), 1);
+        QCOMPARE((*f.repo->entry(QStringLiteral("a")))->newEpisodes, 0);
+        QCOMPARE(f.view->episodes()->episodes().size(), 4);
+        QVERIFY(
+            std::ranges::none_of(f.view->episodes()->episodes(), &library::EpisodeRecord::isNew));
+    }
+
+    // The page takes the next airing from the home's schedule: opening it asks for none.
+    void openingAPageReusesTheHomesSchedule() {
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        QFile schedule(QStringLiteral(ANIMEHUB_FIXTURES_DIR "/api/schedule.json"));
+        QVERIFY(schedule.open(QIODevice::ReadOnly));
+        server.json("/api/v1/schedule", schedule.readAll());
+        Fixture f;
+        f.apiUrl = server.url(QStringLiteral("/api/v1/"));
+        QVERIFY(f.open(api::AnimeStatus::Airing));
+        app::LibraryModel home(*f.library, *f.manager, *f.api);
+        home.start();
+        QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/schedule"), 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(home.scheduleLoaded(), 3000);
+        f.show(QStringLiteral("a"), false, &home);
+        f.view->open(QStringLiteral("b"));
+        f.view->open(QStringLiteral("a"));
+        f.view->reload();
+        QTRY_VERIFY_WITH_TIMEOUT(server.count("/api/v1/anime/a") >= 2, 3000);
+        QTest::qWait(50);
+        QCOMPARE(server.count("/api/v1/schedule"), 1);
     }
 };
 

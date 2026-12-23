@@ -3,14 +3,59 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
 
+#include <algorithm>
+#include <memory>
+#include <vector>
+
 using namespace animehub;
 using app::AppSettings;
 using downloads::DownloadEngine;
+
+namespace {
+
+// Every change signal of AppSettings, counted by name.
+class SettingsSignals {
+public:
+    explicit SettingsSignals(const AppSettings& settings,
+                             std::initializer_list<const char*> skip = {}) {
+        const auto& meta = AppSettings::staticMetaObject;
+        for (int index = meta.methodOffset(); index < meta.methodCount(); ++index) {
+            const auto method = meta.method(index);
+            if (method.methodType() != QMetaMethod::Signal ||
+                std::ranges::any_of(skip,
+                                    [&](const char* name) { return method.name() == name; })) {
+                continue;
+            }
+            spies_.emplace_back(method.name(), std::make_unique<QSignalSpy>(&settings, method));
+        }
+    }
+    [[nodiscard]] qsizetype size() const {
+        qsizetype total = 0;
+        for (const auto& [name, spy] : spies_) {
+            total += spy->size();
+        }
+        return total;
+    }
+    [[nodiscard]] qsizetype count(const char* name) const {
+        for (const auto& [signal, spy] : spies_) {
+            if (signal == name) {
+                return spy->size();
+            }
+        }
+        return -1;
+    }
+
+private:
+    std::vector<std::pair<QByteArray, std::unique_ptr<QSignalSpy>>> spies_;
+};
+
+} // namespace
 
 class AppSettingsTest final : public QObject {
     Q_OBJECT
@@ -21,7 +66,8 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        // A speed limit says so alone.
+        SettingsSignals changed_spy(settings, {"speedLimitChanged"});
         QSignalSpy limit_spy(&settings, &AppSettings::speedLimitChanged);
 
         QVERIFY(!settings.nativeLimitEnabled());
@@ -220,7 +266,7 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        SettingsSignals changed_spy(settings);
 
         // Defaults.
         QCOMPARE(settings.downloadEpisodesStyle(), QStringLiteral("cards"));
@@ -232,6 +278,9 @@ private slots:
         settings.setScheduleViewMode(QStringLiteral("week"));
         settings.setScheduleFollowingOnly(true);
         QCOMPARE(changed_spy.size(), 3);
+        QCOMPARE(changed_spy.count("downloadEpisodesStyleChanged"), 1);
+        QCOMPARE(changed_spy.count("scheduleViewModeChanged"), 1);
+        QCOMPARE(changed_spy.count("scheduleFollowingOnlyChanged"), 1);
 
         // Redundant writes emit no signal.
         settings.setDownloadEpisodesStyle(QStringLiteral("compact"));
@@ -276,7 +325,7 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        SettingsSignals changed_spy(settings);
 
         // Default is Auto.
         QCOMPARE(settings.updateMode(), AppSettings::UpdateMode::Auto);
@@ -285,6 +334,7 @@ private slots:
         settings.setUpdateMode(AppSettings::UpdateMode::NotifyOnly);
         QCOMPARE(settings.updateMode(), AppSettings::UpdateMode::NotifyOnly);
         QCOMPARE(changed_spy.size(), 1);
+        QCOMPARE(changed_spy.count("updateModeChanged"), 1);
         // Redundant write emits no signal.
         settings.setUpdateMode(AppSettings::UpdateMode::NotifyOnly);
         QCOMPARE(changed_spy.size(), 1);
@@ -328,7 +378,7 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        SettingsSignals changed_spy(settings);
 
         // Backwards-compatible defaults.
         QVERIFY(!settings.autoOpenReleaseNotes());
@@ -348,6 +398,7 @@ private slots:
         settings.setMaxConcurrent(5);
         QCOMPARE(settings.maxConcurrent(), 5);
         QCOMPARE(changed_spy.size(), 3);
+        QCOMPARE(changed_spy.count("maxConcurrentChanged"), 3);
         settings.setMaxConcurrent(5);
         QCOMPARE(changed_spy.size(), 3);
 
@@ -355,6 +406,9 @@ private slots:
         settings.setQueueRunning(false);
         settings.setEnqueueStartsQueue(false);
         QCOMPARE(changed_spy.size(), 6);
+        QCOMPARE(changed_spy.count("autoOpenReleaseNotesChanged"), 1);
+        QCOMPARE(changed_spy.count("queueRunningChanged"), 1);
+        QCOMPARE(changed_spy.count("enqueueStartsQueueChanged"), 1);
 
         // Redundant writes emit no signal.
         settings.setAutoOpenReleaseNotes(true);
@@ -376,7 +430,7 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        SettingsSignals changed_spy(settings);
 
         // Defaults.
         QCOMPARE(settings.scheduleMode(), 0);
@@ -393,6 +447,7 @@ private slots:
         settings.setScheduleDaysMask(0x1F);
         settings.setScheduleMode(1);
         QCOMPARE(changed_spy.size(), 4);
+        QCOMPARE(changed_spy.count("scheduleChanged"), 4);
 
         const auto window_sched = settings.downloadSchedule();
         QCOMPARE(window_sched.mode, downloads::ScheduleMode::Window);
@@ -474,13 +529,14 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        SettingsSignals changed_spy(settings);
 
         QVERIFY(!settings.includeSpinOffs());
         QVERIFY(!settings.includeAlternatives());
 
         settings.setIncludeSpinOffs(true);
         QCOMPARE(changed_spy.size(), 1);
+        QCOMPARE(changed_spy.count("relationPolicyChanged"), 1);
         QVERIFY(settings.includeSpinOffs());
         QVERIFY(!settings.includeAlternatives());
 
@@ -510,17 +566,63 @@ private slots:
         QVERIFY(root.isValid());
         const auto path = root.filePath(QStringLiteral("settings.ini"));
         AppSettings settings(path, root.path());
-        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        SettingsSignals changed_spy(settings);
         QVERIFY(!settings.userMpvConfig());
 
         settings.setUserMpvConfig(true);
         settings.setUserMpvConfig(true);
         QCOMPARE(changed_spy.size(), 1);
+        QCOMPARE(changed_spy.count("userMpvConfigChanged"), 1);
         QVERIFY(AppSettings(path, root.path()).userMpvConfig());
 
         settings.setUserMpvConfig(false);
         QCOMPARE(changed_spy.size(), 2);
         QVERIFY(!AppSettings(path, root.path()).userMpvConfig());
+    }
+
+    // Each setting names itself; a change made of several writes is one sync and one signal each.
+    void changesAreAnnouncedByWhatChanged() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        {
+            SettingsSignals spy(settings);
+            settings.setDubbed(true);
+            QCOMPARE(spy.size(), 1);
+            QCOMPARE(spy.count("dubbedChanged"), 1);
+        }
+        {
+            SettingsSignals spy(settings);
+            settings.setJdownloader(AppSettings::JDownloader::Local);
+            QCOMPARE(spy.count("jdownloaderChanged"), 1);
+            QCOMPARE(spy.count("providersChanged"), 1); // MP4Upload and 1Fichier can be used
+            QCOMPARE(spy.size(), 2);
+            settings.setPreferredJDownloader(true);
+            QCOMPARE(spy.count("jdownloaderChanged"), 2);
+            QCOMPARE(spy.size(), 3);
+        }
+        {
+            SettingsSignals spy(settings);
+            settings.setJdownloaderDevice(QStringLiteral("device-1"));
+            QCOMPARE(spy.size(), 1);
+            QCOMPARE(spy.count("jdownloaderDeviceChanged"), 1);
+        }
+        {
+            SettingsSignals spy(settings);
+            settings.setScheduleWindow(60, 120, 0x03);
+            QCOMPARE(spy.size(), 1);
+            QCOMPARE(spy.count("scheduleChanged"), 1);
+        }
+        // A batch is on disk when its signals arrive.
+        QObject receiver;
+        bool stored = false;
+        QObject::connect(&settings, &AppSettings::jdownloaderChanged, &receiver, [&] {
+            stored = QSettings(path, QSettings::IniFormat).value("jdownloader/mode").toString() ==
+                     u"off";
+        });
+        settings.setJdownloader(AppSettings::JDownloader::Off);
+        QVERIFY(stored);
     }
 };
 

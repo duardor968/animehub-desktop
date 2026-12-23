@@ -1,6 +1,7 @@
 #include "anime_view.h"
 
 #include "display.h"
+#include "library_model.h"
 #include "shell.h"
 
 #include <QDesktopServices>
@@ -9,6 +10,7 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSet>
 
 #include <algorithm>
@@ -249,18 +251,21 @@ QString percent(double fraction) {
 } // namespace
 
 AnimeView::AnimeView(Services services, QObject* parent)
-    : QObject(parent), services_(std::move(services)), episodes_(this), related_(this) {
+    : QObject(parent), services_(std::move(services)), episodes_(this), related_(this),
+      notifier_(staticMetaObject, {"slugChanged", "synopsisChanged"}) {
     // Downloads report progress several times a second: one repaint per event-loop turn.
     notify_timer_.setSingleShot(true);
     notify_timer_.setInterval(0);
-    connect(&notify_timer_, &QTimer::timeout, this, &AnimeView::changed);
+    connect(&notify_timer_, &QTimer::timeout, this, &AnimeView::notifyChanges);
 
-    connect(&services_.library, &library::LibraryService::animeChanged, this,
-            [this](const QString& slug) {
-                if (slug == slug_) {
-                    readLibrary();
-                }
-            });
+    const auto on_stored = [this](const QString& slug) {
+        // What readLibrary() itself stores (the new episodes seen) is already in what it read.
+        if (slug == slug_ && !reading_) {
+            readLibrary();
+        }
+    };
+    connect(&services_.library, &library::LibraryService::animeChanged, this, on_stored);
+    connect(&services_.library, &library::LibraryService::refreshed, this, on_stored);
     connect(&services_.library, &library::LibraryService::refreshFailed, this,
             [this](const QString& slug, const QString&) {
                 if (slug == slug_) {
@@ -294,7 +299,15 @@ AnimeView::AnimeView(Services services, QObject* parent)
         readTasks();
         update();
     });
-    connect(&services_.settings, &AppSettings::changed, this, &AnimeView::update);
+    connect(&services_.settings, &AppSettings::downloadDirectoryChanged, this, &AnimeView::update);
+    if (services_.schedule) {
+        connect(services_.schedule, &LibraryModel::scheduleChanged, this, [this] {
+            if (!slug_.isEmpty()) {
+                readSchedule();
+                update();
+            }
+        });
+    }
 }
 
 void AnimeView::open(const QString& slug, const library::AnimeRecord& hint) {
@@ -316,7 +329,9 @@ void AnimeView::open(const QString& slug, const library::AnimeRecord& hint) {
     // Straight to the new list: an empty one in between cancels the rows being built.
     readLibrary();
     reload();
-    emit changed(); // at once: the page never shows the previous anime
+    // At once: the page never shows the previous anime.
+    notify_timer_.stop();
+    notifyChanges();
 }
 
 void AnimeView::reload() {
@@ -325,7 +340,7 @@ void AnimeView::reload() {
     }
     problem_.clear();
     fetchDetail();
-    fetchSchedule();
+    readSchedule();
     update();
 }
 
@@ -383,29 +398,8 @@ void AnimeView::fetchDetail() {
         });
 }
 
-void AnimeView::fetchSchedule() {
-    const auto generation = generation_;
-    services_.api.schedule(
-        this,
-        [this, generation](const api::Result<api::Schedule>& result) {
-            if (generation != generation_ || !result) {
-                return;
-            }
-            const auto& entries = result->value.entries;
-            const auto slot = std::ranges::find(
-                entries, slug_, [](const api::ScheduleEntry& entry) { return entry.anime.slug; });
-            auto next = slot == entries.end()
-                            ? std::nullopt
-                            : schedule::next(*slot, QDateTime::currentDateTimeUtc());
-            // A cached or server-stale schedule cannot tell a late episode from one already out.
-            if (next && next->late &&
-                (result->origin == api::Origin::Cache || result->value.stale)) {
-                next.reset();
-            }
-            next_airing_ = next;
-            update();
-        },
-        api::CachePolicy::CacheThenNetwork);
+void AnimeView::readSchedule() {
+    next_airing_ = services_.schedule ? services_.schedule->nextAiring(slug_) : std::nullopt;
 }
 
 void AnimeView::loadFailed() {
@@ -417,20 +411,18 @@ void AnimeView::loadFailed() {
 
 void AnimeView::rememberRelated() {
     // A related anime opens with its poster and title at once, as one from the catalog does.
-    const auto remember = [this](const QList<api::Relation>& list) {
-        for (const auto& relation : list) {
-            const auto& slug = relation.anime.slug;
-            if (slug.isEmpty() || slug == slug_) {
-                continue;
-            }
-            const auto known = services_.library.repository().anime(slug);
-            if (known && !*known) {
-                report(services_.library.remember(library::snapshotOf(relation.anime)));
+    // Those already saved keep what they have.
+    QList<library::AnimeRecord> snapshots;
+    for (const auto* list : {&detail_->relations, &detail_->incomingRelations}) {
+        for (const auto& relation : *list) {
+            if (!relation.anime.slug.isEmpty() && relation.anime.slug != slug_) {
+                snapshots.append(library::snapshotOf(relation.anime));
             }
         }
-    };
-    remember(detail_->relations);
-    remember(detail_->incomingRelations);
+    }
+    if (const auto saved = services_.library.rememberNew(snapshots); !saved) {
+        report(std::unexpected(saved.error()));
+    }
 }
 
 void AnimeView::readTasks() {
@@ -444,9 +436,15 @@ void AnimeView::readTasks() {
 }
 
 void AnimeView::readLibrary() {
+    const QScopedValueRollback reading(reading_, true);
     auto entry = services_.library.repository().entry(slug_);
     if (entry && *entry) {
         record_ = **entry;
+    }
+    if (record_ && record_->inLibrary && record_->newEpisodes > 0) {
+        // The page shows them: no longer news, in the list read below too.
+        report(services_.library.seen(slug_));
+        record_->newEpisodes = 0;
     }
     auto list = services_.library.repository().episodes(slug_);
     auto episodes = list ? std::move(*list) : QList<library::EpisodeRecord>();
@@ -457,14 +455,11 @@ void AnimeView::readLibrary() {
         positioned_ = !episodes.isEmpty();
         episodes_.load(std::move(episodes), record_ ? record_->resumeNumber : std::nullopt);
     }
-    if (record_ && record_->inLibrary && record_->newEpisodes > 0) {
-        report(services_.library.seen(slug_)); // the page shows them; no longer news
-    }
     update();
 }
 
 void AnimeView::update() {
-    syncSynopsis();
+    syncSynopsis(); // at once, as before: an expanded synopsis collapses only when it changes
     summary_ = summarize();
     if (!notify_timer_.isActive()) {
         notify_timer_.start();
@@ -478,6 +473,10 @@ void AnimeView::syncSynopsis() {
     }
     last_synopsis_ = current;
     emit synopsisChanged();
+}
+
+void AnimeView::notifyChanges() {
+    notifier_.emitChanges(*this);
 }
 
 AnimeView::Summary AnimeView::summarize() const {

@@ -1,13 +1,13 @@
 #ifndef ANIMEHUB_APP_PROXY_VIEW_H
 #define ANIMEHUB_APP_PROXY_VIEW_H
 
+#include "app_settings.h"
 #include "network/proxy_config.h"
 #include "platform/credentials.h"
 #include "platform/system_proxy.h"
 
 #include <QObject>
 #include <QPointer>
-#include <QSettings>
 #include <QString>
 #include <QUrl>
 #include <QtQmlIntegration>
@@ -21,8 +21,9 @@ class QNetworkReply;
 namespace animehub::app {
 
 // Network proxy preferences and live connection probe for Ajustes -> Red.
-// Non-secret settings live under `[proxy]` in `<dataDir>/settings.ini`; the optional password is
-// kept exclusively in the OS credential store under `network::proxyCredentialTarget(...)`.
+// Non-secret settings live under `[proxy]` in settings.ini, through AppSettings; the optional
+// password is kept exclusively in the OS credential store under
+// `network::proxyCredentialTarget(...)`.
 class ProxyView final : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -61,8 +62,8 @@ public:
         std::function<platform::SystemProxyInfo(const QUrl& target_url)> resolveSystemProxy;
     };
 
-    ProxyView(QString data_dir, bool isolated, QUrl api_base_url = {}, Dependencies deps = {},
-              QObject* parent = nullptr);
+    ProxyView(AppSettings& settings, QString data_dir, bool isolated, QUrl api_base_url = {},
+              Dependencies deps = {}, QObject* parent = nullptr);
     ~ProxyView() override;
 
     [[nodiscard]] Mode mode() const;
@@ -146,12 +147,11 @@ private:
     [[nodiscard]] static QUrl buildProbeUrl(const QUrl& api_base_url);
     [[nodiscard]] static QString translateValidationError(const QString& raw);
 
-    QString data_dir_;
     QString credential_target_;
     QUrl probe_url_;
     int test_timeout_ms_ = 8'000;
     Dependencies deps_;
-    QSettings settings_;
+    AppSettings& settings_;
 
     network::ProxyConfig config_;
     QString password_;

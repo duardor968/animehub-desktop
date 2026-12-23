@@ -577,7 +577,12 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
                              playback::Player& player, AppSettings& settings, QObject* parent,
                              Shell shell)
     : QObject(parent), manager_(manager), library_(library), player_(player), settings_(settings),
-      shell_(std::move(shell)) {
+      shell_(std::move(shell)), disk_probe_([](const QString& path, bool directory) {
+          const QFileInfo file(path);
+          return directory ? file.isDir() : file.isFile();
+      }),
+      notifier_(staticMetaObject,
+                {"speedChanged", "totalChanged", "offerChanged", "windowShownChanged"}) {
     rebuild_timer_.setSingleShot(true);
     rebuild_timer_.setInterval(60);
     connect(&rebuild_timer_, &QTimer::timeout, this, &DownloadsView::rebuild);
@@ -586,16 +591,37 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         completed_dirty_ = true;
         rebuild_timer_.start();
     };
+    // A task's file and folder are looked at again when that task changes, not on every change.
+    const auto task_later = [this](qint64 id) {
+        if (const auto task = manager_.task(id)) {
+            invalidateTask(*task);
+        }
+        completed_dirty_ = true;
+        rebuild_timer_.start();
+    };
     connect(&manager_, &downloads::DownloadManager::loaded, this, full_later);
-    connect(&manager_, &downloads::DownloadManager::taskAdded, this, full_later);
-    connect(&manager_, &downloads::DownloadManager::taskRemoved, this,
-            [this, full_later](qint64 id) {
-                seen_.remove(id);
-                full_later();
-            });
+    connect(&manager_, &downloads::DownloadManager::taskAdded, this, task_later);
+    connect(&manager_, &downloads::DownloadManager::taskRemoved, this, [this](qint64 id) {
+        seen_.remove(id);
+        // Cancelling may take an empty folder with it; the folders are few, the files many.
+        dir_exists_cache_.clear();
+        completed_dirty_ = true;
+        rebuild_timer_.start();
+    });
     connect(&manager_, &downloads::DownloadManager::taskChanged, this, &DownloadsView::taskChanged);
-    connect(&manager_, &downloads::DownloadManager::taskCompleted, this, full_later);
-    connect(&manager_, &downloads::DownloadManager::megaQuotaChanged, this, full_later);
+    // The library has the video now, maybe long after the episode finished (recordPending()):
+    // what is known of the series is from before.
+    connect(&manager_, &downloads::DownloadManager::taskCompleted, this, [this](qint64 id) {
+        if (const auto task = manager_.task(id)) {
+            invalidateSeries(task->slug);
+        }
+        completed_dirty_ = true;
+        rebuild_timer_.start();
+    });
+    connect(&manager_, &downloads::DownloadManager::megaQuotaChanged, this, [this] {
+        completed_dirty_ = true;
+        rebuild_timer_.start();
+    });
     connect(&manager_, &downloads::DownloadManager::actionNotSaved, this, [this] {
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
     });
@@ -607,12 +633,14 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         settings_.clearOneShotSchedule();
         reorderNow();
     });
-    connect(&manager_, &downloads::DownloadManager::taskFailed, this, [this] {
-        invalidateDiskCache();
+    connect(&manager_, &downloads::DownloadManager::taskFailed, this, [this](qint64 id) {
+        if (const auto task = manager_.task(id)) {
+            invalidateTask(*task);
+        }
         completed_dirty_ = true;
         considerOffer();
     });
-    connect(&settings_, &AppSettings::changed, this, [this] {
+    const auto on_queue_settings = [this] {
         const auto next_schedule = settings_.downloadSchedule();
         const bool schedule_changed = (next_schedule != last_schedule_);
         const bool concurrent_changed = (max_concurrent_ != settings_.maxConcurrent());
@@ -623,15 +651,20 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         if (schedule_changed || concurrent_changed) {
             reorderNow();
         }
-    });
-    connect(&library_, &library::LibraryService::animeChanged, this,
-            [this, full_later](const QString& slug) {
-                infos_.remove(slug);
-                full_later();
-            });
-    connect(&library_, &library::LibraryService::listChanged, this, [this, full_later] {
-        infos_.clear();
-        full_later();
+    };
+    connect(&settings_, &AppSettings::scheduleChanged, this, on_queue_settings);
+    connect(&settings_, &AppSettings::maxConcurrentChanged, this, on_queue_settings);
+    // Only a series on this page matters; the list's shape (franchises, archive) does not.
+    connect(&library_, &library::LibraryService::animeChanged, this, [this](const QString& slug) {
+        const auto tasks = tasksOf(slug);
+        invalidateSeries(slug);
+        if (tasks.isEmpty()) {
+            return;
+        }
+        if (std::ranges::any_of(tasks, [](const Task& task) { return !inLine(task.state); })) {
+            completed_dirty_ = true;
+        }
+        rebuild_timer_.start();
     });
 
     last_schedule_ = settings_.downloadSchedule();
@@ -642,6 +675,11 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     rebuild();
 }
 
+void DownloadsView::setDiskProbe(DiskProbe probe) {
+    disk_probe_ = std::move(probe);
+    invalidateDiskCache();
+}
+
 bool DownloadsView::fileExists(const QString& path) {
     if (path.isEmpty()) {
         return false;
@@ -649,7 +687,7 @@ bool DownloadsView::fileExists(const QString& path) {
     if (const auto it = file_exists_cache_.constFind(path); it != file_exists_cache_.cend()) {
         return *it;
     }
-    const bool exists = QFileInfo(path).isFile();
+    const bool exists = disk_probe_(path, false);
     file_exists_cache_.insert(path, exists);
     return exists;
 }
@@ -661,7 +699,7 @@ bool DownloadsView::dirExists(const QString& path) {
     if (const auto it = dir_exists_cache_.constFind(path); it != dir_exists_cache_.cend()) {
         return *it;
     }
-    const bool exists = QFileInfo(path).isDir();
+    const bool exists = disk_probe_(path, true);
     dir_exists_cache_.insert(path, exists);
     return exists;
 }
@@ -678,6 +716,30 @@ bool DownloadsView::hasExistingFolder(const QList<Task>& tasks) {
 void DownloadsView::invalidateDiskCache() {
     file_exists_cache_.clear();
     dir_exists_cache_.clear();
+}
+
+void DownloadsView::invalidateSeries(const QString& slug) {
+    if (const auto known = infos_.constFind(slug); known != infos_.cend()) {
+        for (const auto& episode : known->episodes) {
+            file_exists_cache_.remove(episode.filePath);
+        }
+        infos_.erase(known);
+    }
+    for (const auto& task : manager_.tasks()) {
+        if (task.slug == slug) {
+            dir_exists_cache_.remove(QFileInfo(task.targetPath).absolutePath());
+        }
+    }
+}
+
+void DownloadsView::invalidateTask(const Task& task) {
+    dir_exists_cache_.remove(QFileInfo(task.targetPath).absolutePath());
+    if (const auto known = infos_.constFind(task.slug); known != infos_.cend()) {
+        if (const auto episode = known->episodes.constFind(task.number);
+            episode != known->episodes.cend()) {
+            file_exists_cache_.remove(episode->filePath);
+        }
+    }
 }
 
 bool DownloadsView::computeJdActive() const {
@@ -1255,15 +1317,6 @@ void DownloadsView::rebuild() {
     jd_downloading_ = jd_downloading;
     const bool jd_active = computeJdActive();
     const bool can_resume = paused > 0 || (!queue_running && queued > 0);
-    const bool changed =
-        header != header_ || bar != bar_ || can_pause_all_ != can_pause ||
-        can_resume_all_ != can_resume || can_retry_failed_ != can_retry ||
-        jd_active_ != jd_active || queue_running_ != queue_running ||
-        schedule_blocked_ != schedule_blocked || schedule_overridden_ != schedule_overridden ||
-        schedule_summary_ != schedule_summary || schedule_wait_text_ != schedule_wait_text ||
-        active_transfer_count_ != active_native_count ||
-        forced_active_count_ != forced_active_count || max_concurrent_ != max_concurrent ||
-        active_slots_text_ != active_slots_text;
     header_ = std::move(header);
     bar_ = std::move(bar);
     can_pause_all_ = can_pause;
@@ -1281,9 +1334,7 @@ void DownloadsView::rebuild() {
     jd_active_ = jd_active;
     speed_ = speed;
     native_speed_ = native_speed;
-    if (changed) {
-        emit summaryChanged();
-    }
+    notifier_.emitChanges(*this);
 
     bool sampled = false;
     if (speed_ > 0 && !sample_timer_.isActive()) {
@@ -1310,7 +1361,7 @@ void DownloadsView::taskChanged(qint64 id) {
     const auto last = seen_.constFind(id);
     const bool state_changed = (last == seen_.cend() || last->state != task->state);
     if (state_changed) {
-        invalidateDiskCache();
+        invalidateTask(*task);
         completed_dirty_ = true;
     } else if (task->state != TaskState::Downloading) {
         completed_dirty_ = true;
@@ -1349,7 +1400,7 @@ void DownloadsView::recordSpeedSample(qint64 total, qint64 native) {
     const bool jd_active = computeJdActive();
     if (jd_active_ != jd_active) {
         jd_active_ = jd_active;
-        emit summaryChanged();
+        notifier_.emitChanges(*this);
     }
 }
 

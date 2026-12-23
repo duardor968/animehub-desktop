@@ -268,7 +268,7 @@ ModalDialog {
 
                     Connections {
                         target: dialog.app.settings
-                        function onChanged() { deviceBox.syncDevice() }
+                        function onJdownloaderDeviceChanged() { deviceBox.syncDevice() }
                     }
                 }
             }

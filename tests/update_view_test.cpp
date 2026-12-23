@@ -711,6 +711,46 @@ private slots:
         QVERIFY(!view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QString());
     }
+
+    // The downloads bar changes several times a second: the updater announces only what moved.
+    void activeDownloadsAnnounceOnlyTheirCount() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        InstallContext ctx;
+        ctx.installDir = temp.filePath(QStringLiteral("install"));
+        ctx.dataDir = temp.filePath(QStringLiteral("data"));
+        ctx.currentVersion = SemVer{0, 4, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+        ctx.apiBaseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/api/v1/"));
+        QNetworkAccessManager network;
+        UpdateService svc(network, ctx);
+        AppSettings settings(temp.filePath(QStringLiteral("settings.ini")), temp.path());
+        int active_downloads = 2;
+        UpdateView view(svc, settings, [](const QUrl&) {}, [&] { return active_downloads; });
+        QSignalSpy state_spy(&view, &UpdateView::stateChanged);
+        QSignalSpy progress_spy(&view, &UpdateView::progressChanged);
+        QSignalSpy pill_spy(&view, &UpdateView::pillChanged);
+        QSignalSpy count_spy(&view, &UpdateView::activeDownloadsCountChanged);
+
+        view.notifyActiveDownloadsChanged();
+        view.notifyActiveDownloadsChanged();
+        QCOMPARE(count_spy.size(), 0);
+        QCOMPARE(state_spy.size(), 0);
+
+        active_downloads = 3;
+        view.notifyActiveDownloadsChanged();
+        QCOMPARE(count_spy.size(), 1);
+        QCOMPARE(view.activeDownloadsCount(), 3);
+        QCOMPARE(state_spy.size(), 0);
+        QCOMPARE(progress_spy.size(), 0);
+        QCOMPARE(pill_spy.size(), 0);
+
+        // The update mode is the only setting it shows.
+        settings.setDubbed(true);
+        QCOMPARE(state_spy.size() + pill_spy.size(), 0);
+        settings.setUpdateMode(AppSettings::UpdateMode::Manual);
+        QVERIFY(state_spy.size() + pill_spy.size() > 0);
+    }
 };
 
 QTEST_GUILESS_MAIN(UpdateViewTest)

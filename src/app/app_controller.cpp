@@ -187,7 +187,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
     }
     if (!paths_.apiBase.isEmpty())
         api_options.baseUrl = paths_.apiBase;
-    proxy_view_ = std::make_unique<ProxyView>(paths_.data, paths_.isolated, api_options.baseUrl);
+    proxy_view_ =
+        std::make_unique<ProxyView>(*settings_, paths_.data, paths_.isolated, api_options.baseUrl);
     network::applyProxy(network_, proxy_view_->currentConfig(), proxy_view_->currentPassword());
     api_ = std::make_unique<api::ApiClient>(network_, api_options);
     library_ = std::make_unique<library::LibraryService>(
@@ -274,7 +275,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
     });
     last_max_concurrent_ = settings_->maxConcurrent();
-    connect(settings_.get(), &AppSettings::changed, this, [this] {
+    connect(settings_.get(), &AppSettings::maxConcurrentChanged, this, [this] {
         const int next_concurrent = settings_->maxConcurrent();
         if (next_concurrent != last_max_concurrent_) {
             last_max_concurrent_ = next_concurrent;
@@ -321,7 +322,12 @@ AppController::AppController(AppPaths paths, QObject* parent)
         remote_service_->keepCredentialsInProfile();
     remote_view_ = std::make_unique<RemoteView>(*remote_service_);
     publishRemoteProfiles();
-    connect(settings_.get(), &AppSettings::changed, this, &AppController::publishRemoteProfiles);
+    // What the remote profile is made of: the engine, its connection, the folder and the audio.
+    for (const auto signal :
+         {&AppSettings::downloadDirectoryChanged, &AppSettings::dubbedChanged,
+          &AppSettings::jdownloaderChanged, &AppSettings::jdownloaderDeviceChanged}) {
+        connect(settings_.get(), signal, this, &AppController::publishRemoteProfiles);
+    }
     player_ = std::make_unique<playback::Player>(
         *library_repository_,
         [this] {
@@ -366,8 +372,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                                   QDesktopServices::openUrl(url);
                                               }
                                           }};
-    const Services services{*api_, *library_, *downloads_, *player_, *settings_, anime_shell};
     library_model_ = std::make_unique<LibraryModel>(*library_, *downloads_, *api_);
+    const Services services{*api_,      *library_,   *downloads_,         *player_,
+                            *settings_, anime_shell, library_model_.get()};
     catalog_view_ = std::make_unique<CatalogView>(*api_, *library_model_);
     downloads_view_ = std::make_unique<DownloadsView>(
         *downloads_, *library_, *player_, *settings_, nullptr,
@@ -419,9 +426,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
             }
         },
         [this] { return downloads_view_ ? downloads_view_->activeTaskCount() : 0; });
-    connect(downloads_view_.get(), &DownloadsView::summaryChanged, update_view_.get(),
+    connect(downloads_view_.get(), &DownloadsView::barChanged, update_view_.get(),
             &UpdateView::notifyActiveDownloadsChanged);
-    connect(settings_.get(), &AppSettings::changed, this, [this] {
+    connect(settings_.get(), &AppSettings::updateModeChanged, this, [this] {
         const auto prev_mode = update_service_->updateMode();
         const auto next_mode = toCoreUpdateMode(settings_->updateMode());
         update_service_->setUpdateMode(next_mode);
@@ -429,6 +436,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
             !paths_.isolated && !paths_.smoke) {
             update_service_->startBackgroundChecks();
         }
+    });
+    connect(settings_.get(), &AppSettings::relationPolicyChanged, this, [this] {
         const bool next_spinoffs = settings_->includeSpinOffs();
         const bool next_alternatives = settings_->includeAlternatives();
         if (next_spinoffs != last_include_spinoffs_ ||

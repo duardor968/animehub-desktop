@@ -6,6 +6,7 @@
 #include "downloads/download_manager.h"
 #include "episode_model.h"
 #include "library/library_service.h"
+#include "notify_snapshot.h"
 #include "playback/player.h"
 #include "schedule.h"
 
@@ -18,6 +19,8 @@
 #include <functional>
 
 namespace animehub::app {
+
+class LibraryModel;
 
 struct Services {
     struct Shell {
@@ -32,6 +35,8 @@ struct Services {
     playback::Player& player;
     AppSettings& settings;
     Shell shell{};
+    // The weekly schedule the home already holds; none: no next airing.
+    const LibraryModel* schedule = nullptr;
 };
 
 // One anime's page: its details, the user's flags, the main action and the figures beside it,
@@ -43,92 +48,92 @@ class AnimeView final : public QObject {
     QML_UNCREATABLE("Created by AppController")
 
     Q_PROPERTY(QString slug READ slug NOTIFY slugChanged)
-    Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
-    Q_PROPERTY(QString title READ title NOTIFY changed)
-    Q_PROPERTY(QString alternativeTitle READ alternativeTitle NOTIFY changed)
+    Q_PROPERTY(bool loaded READ loaded NOTIFY headerChanged)
+    Q_PROPERTY(QString title READ title NOTIFY headerChanged)
+    Q_PROPERTY(QString alternativeTitle READ alternativeTitle NOTIFY headerChanged)
     Q_PROPERTY(QString synopsis READ synopsis NOTIFY synopsisChanged)
-    Q_PROPERTY(QUrl posterUrl READ posterUrl NOTIFY changed)
-    Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY changed)
+    Q_PROPERTY(QUrl posterUrl READ posterUrl NOTIFY headerChanged)
+    Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY headerChanged)
     // "9,1 (48 mil)": score and votes; empty without a score.
-    Q_PROPERTY(QString score READ score NOTIFY changed)
+    Q_PROPERTY(QString score READ score NOTIFY headerChanged)
     // "7,4": Spanish-formatted score alone; empty when missing or <= 0.
-    Q_PROPERTY(QString scoreText READ scoreText NOTIFY changed)
+    Q_PROPERTY(QString scoreText READ scoreText NOTIFY headerChanged)
     // "1.842 votos" / "1 voto"; empty when votes <= 0.
-    Q_PROPERTY(QString votesText READ votesText NOTIFY changed)
+    Q_PROPERTY(QString votesText READ votesText NOTIFY headerChanged)
     // Explicit attribution for the community score shown on the detail panel.
     Q_PROPERTY(QString scoreSource READ scoreSource CONSTANT)
     // "TV · 2023 · Finalizado · 28 episodios"
-    Q_PROPERTY(QString facts READ facts NOTIFY changed)
+    Q_PROPERTY(QString facts READ facts NOTIFY headerChanged)
     // "En emisión", "Finalizado", "Próximamente", "En pausa", or empty if unknown.
-    Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY headerChanged)
     // "airing", "finished", "upcoming", "paused", or empty.
-    Q_PROPERTY(QString statusTone READ statusTone NOTIFY changed)
+    Q_PROPERTY(QString statusTone READ statusTone NOTIFY headerChanged)
     // Plain metadata without status: "TV · 2026 · 8 episodios" or "Película · 2024".
-    Q_PROPERTY(QString metaLine READ metaLine NOTIFY changed)
-    Q_PROPERTY(QString genres READ genres NOTIFY changed)
+    Q_PROPERTY(QString metaLine READ metaLine NOTIFY headerChanged)
+    Q_PROPERTY(QString genres READ genres NOTIFY headerChanged)
     // Interactive genre chips: [{name, slug}] from API detail, or slugified fallback offline.
-    Q_PROPERTY(QVariantList genreChips READ genreChips NOTIFY changed)
+    Q_PROPERTY(QVariantList genreChips READ genreChips NOTIFY headerChanged)
     // Link to the anime on AnimeAV1 (empty offline or when unavailable).
-    Q_PROPERTY(QString sourceUrl READ sourceUrl NOTIFY changed)
-    Q_PROPERTY(bool mature READ mature NOTIFY changed)
+    Q_PROPERTY(QString sourceUrl READ sourceUrl NOTIFY headerChanged)
+    Q_PROPERTY(bool mature READ mature NOTIFY headerChanged)
     // Semantic status chip only (empty when status is unknown): [{text, tone}].
-    Q_PROPERTY(QVariantList chips READ chips NOTIFY changed)
+    Q_PROPERTY(QVariantList chips READ chips NOTIFY headerChanged)
     // Structured metadata rows for the page's side column: [{label, name, value, icon?}], empty
     // omitted.
-    Q_PROPERTY(QVariantList details READ details NOTIFY changed)
-    Q_PROPERTY(bool hasDetails READ hasDetails NOTIFY changed)
-    Q_PROPERTY(QUrl trailerUrl READ trailerUrl NOTIFY changed)
+    Q_PROPERTY(QVariantList details READ details NOTIFY headerChanged)
+    Q_PROPERTY(bool hasDetails READ hasDetails NOTIFY headerChanged)
+    Q_PROPERTY(QUrl trailerUrl READ trailerUrl NOTIFY headerChanged)
     // A film or any work of one episode: no episode list.
-    Q_PROPERTY(bool single READ single NOTIFY changed)
+    Q_PROPERTY(bool single READ single NOTIFY headerChanged)
     // Airing or upcoming: new episodes can still arrive.
-    Q_PROPERTY(bool airing READ airing NOTIFY changed)
-    Q_PROPERTY(bool inLibrary READ inLibrary NOTIFY changed)
-    Q_PROPERTY(bool favorite READ favorite NOTIFY changed)
-    Q_PROPERTY(bool notify READ notify NOTIFY changed)
-    Q_PROPERTY(bool autoDownload READ autoDownload NOTIFY changed)
+    Q_PROPERTY(bool airing READ airing NOTIFY headerChanged)
+    Q_PROPERTY(bool inLibrary READ inLibrary NOTIFY flagsChanged)
+    Q_PROPERTY(bool favorite READ favorite NOTIFY flagsChanged)
+    Q_PROPERTY(bool notify READ notify NOTIFY flagsChanged)
+    Q_PROPERTY(bool autoDownload READ autoDownload NOTIFY flagsChanged)
 
     // Dual-Role main action: Play/Rewatch when the target episode is on disk (paired with the
     // secondary batch download SplitButton whenever others are missing); otherwise stays on global
     // DownloadAll while unqueued episodes remain, switching to PauseAll/ResumeAll/Failed only once
     // every missing episode is already in the queue. Single-episode works follow their one task.
-    Q_PROPERTY(PrimaryAction primaryAction READ primaryAction NOTIFY changed)
-    Q_PROPERTY(QString primaryText READ primaryText NOTIFY changed)
-    Q_PROPERTY(bool primaryEnabled READ primaryEnabled NOTIFY changed)
+    Q_PROPERTY(PrimaryAction primaryAction READ primaryAction NOTIFY actionChanged)
+    Q_PROPERTY(QString primaryText READ primaryText NOTIFY actionChanged)
+    Q_PROPERTY(bool primaryEnabled READ primaryEnabled NOTIFY actionChanged)
     // What a press does to the download, in full: "Pausar la descarga del episodio 9". Empty
     // when the text says it all.
-    Q_PROPERTY(QString primaryHint READ primaryHint NOTIFY changed)
+    Q_PROPERTY(QString primaryHint READ primaryHint NOTIFY actionChanged)
     // Share of that episode's file already transferred (Downloading, Paused, PauseAll, ResumeAll).
-    Q_PROPERTY(double primaryProgress READ primaryProgress NOTIFY changed)
+    Q_PROPERTY(double primaryProgress READ primaryProgress NOTIFY actionChanged)
     // True when primaryAction is Play or Rewatch and unqueued episodes remain to download.
-    Q_PROPERTY(bool showSecondaryDownload READ showSecondaryDownload NOTIFY changed)
+    Q_PROPERTY(bool showSecondaryDownload READ showSecondaryDownload NOTIFY actionChanged)
     // Label for the batch download SplitButton: "Descargar ep. 5", "Descargar restantes (7)", or
     // "Descargar todo (8)".
-    Q_PROPERTY(QString batchDownloadText READ batchDownloadText NOTIFY changed)
+    Q_PROPERTY(QString batchDownloadText READ batchDownloadText NOTIFY actionChanged)
     // Episodes neither on disk nor on their way; of those, the unwatched ones. As a label
     // names them: "ep. 9", "7 episodios".
-    Q_PROPERTY(int missingCount READ missingCount NOTIFY changed)
-    Q_PROPERTY(QString missingText READ missingText NOTIFY changed)
-    Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY changed)
-    Q_PROPERTY(double firstMissing READ firstMissing NOTIFY changed)
-    Q_PROPERTY(double firstNumber READ firstNumber NOTIFY changed)
-    Q_PROPERTY(double lastNumber READ lastNumber NOTIFY changed)
-    Q_PROPERTY(bool hasDownloads READ hasDownloads NOTIFY changed) // unfinished ones
-    Q_PROPERTY(bool watchedOnDisk READ watchedOnDisk NOTIFY changed)
-    Q_PROPERTY(int onDiskCount READ onDiskCount NOTIFY changed)
+    Q_PROPERTY(int missingCount READ missingCount NOTIFY actionChanged)
+    Q_PROPERTY(QString missingText READ missingText NOTIFY actionChanged)
+    Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY actionChanged)
+    Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
+    Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
+    Q_PROPERTY(double lastNumber READ lastNumber NOTIFY actionChanged)
+    Q_PROPERTY(bool hasDownloads READ hasDownloads NOTIFY actionChanged) // unfinished ones
+    Q_PROPERTY(bool watchedOnDisk READ watchedOnDisk NOTIFY actionChanged)
+    Q_PROPERTY(int onDiskCount READ onDiskCount NOTIFY actionChanged)
     // Something is watched or under way.
-    Q_PROPERTY(bool started READ started NOTIFY changed)
-    Q_PROPERTY(double watchedProgress READ watchedProgress NOTIFY changed)
+    Q_PROPERTY(bool started READ started NOTIFY actionChanged)
+    Q_PROPERTY(double watchedProgress READ watchedProgress NOTIFY actionChanged)
     // The series' downloads: some transferring or waiting their turn, or all of them paused.
-    Q_PROPERTY(bool downloadRunning READ downloadRunning NOTIFY changed)
-    Q_PROPERTY(bool downloadPaused READ downloadPaused NOTIFY changed)
-    Q_PROPERTY(int failedCount READ failedCount NOTIFY changed)
+    Q_PROPERTY(bool downloadRunning READ downloadRunning NOTIFY actionChanged)
+    Q_PROPERTY(bool downloadPaused READ downloadPaused NOTIFY actionChanged)
+    Q_PROPERTY(int failedCount READ failedCount NOTIFY actionChanged)
     // The figures beside the main button, each only when it applies, in the order they give
     // way to a narrow window: [{caption, value, progress (< 0: no bar), problem}].
-    Q_PROPERTY(QVariantList figures READ figures NOTIFY changed)
+    Q_PROPERTY(QVariantList figures READ figures NOTIFY actionChanged)
 
-    Q_PROPERTY(bool refreshing READ refreshing NOTIFY changed)
-    Q_PROPERTY(QString problem READ problem NOTIFY changed)
-    Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY changed)
+    Q_PROPERTY(bool refreshing READ refreshing NOTIFY loadingChanged)
+    Q_PROPERTY(QString problem READ problem NOTIFY loadingChanged)
+    Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY downloadFolderChanged)
     Q_PROPERTY(animehub::app::EpisodeModel* episodes READ episodes CONSTANT FINAL)
     Q_PROPERTY(animehub::app::CardModel* related READ related CONSTANT FINAL)
 
@@ -302,7 +307,14 @@ public:
 signals:
     void slugChanged();
     void synopsisChanged();
-    void changed();
+    // The header: titles, artwork, score, facts, genres, status.
+    void headerChanged();
+    // In the library, favorite, notices, automatic download.
+    void flagsChanged();
+    // The main action, the figures beside it and the episode counts.
+    void actionChanged();
+    void loadingChanged();
+    void downloadFolderChanged();
     // A short outcome for the user; `problem` marks failures.
     void message(const QString& text, bool problem);
     // A change that did not ask first; `undo()` reverts it.
@@ -353,10 +365,12 @@ private:
     void readLibrary();
     void readTasks();
     void fetchDetail();
-    void fetchSchedule();
+    void readSchedule();
     void loadFailed();
     void update();
     void syncSynopsis();
+    // Announces the groups of properties that changed since the last time.
+    void notifyChanges();
     void report(const storage::Stored<void>& result);
     void request(const QList<double>& numbers, bool selection = false);
     [[nodiscard]] const library::AnimeRecord& source() const;
@@ -380,7 +394,7 @@ private:
     library::AnimeRecord hint_;
     std::optional<library::LibraryEntry> record_;
     std::optional<api::AnimeDetail> detail_;
-    std::optional<schedule::Next> next_airing_; // from the weekly schedule, as on the home
+    std::optional<schedule::Next> next_airing_; // from the home's weekly schedule
     QList<downloads::Task> tasks_;              // every task of this anime, finished ones too
     EpisodeModel episodes_;
     CardModel related_;
@@ -389,7 +403,9 @@ private:
     QString problem_;
     std::function<void()> undo_;
     QTimer notify_timer_;
+    NotifySnapshot notifier_;
     bool positioned_ = false;
+    bool reading_ = false; // readLibrary() is reading the anime
     bool fetching_ = false;
     quint64 generation_ = 0;
 };

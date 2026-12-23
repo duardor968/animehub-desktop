@@ -10,6 +10,8 @@
 #include <QVariantList>
 #include <QtQmlIntegration>
 
+#include <optional>
+
 namespace animehub::app {
 
 // Preferences the user sets, persisted in settings.ini next to the library.
@@ -18,63 +20,74 @@ class AppSettings final : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Provided by the application")
 
+    Q_PROPERTY(QString downloadDirectory READ downloadDirectory WRITE setDownloadDirectory NOTIFY
+                   downloadDirectoryChanged)
+    Q_PROPERTY(QString nativeDownloadDirectory READ nativeDownloadDirectory NOTIFY
+                   downloadDirectoryChanged)
     Q_PROPERTY(
-        QString downloadDirectory READ downloadDirectory WRITE setDownloadDirectory NOTIFY changed)
-    Q_PROPERTY(QString nativeDownloadDirectory READ nativeDownloadDirectory NOTIFY changed)
-    Q_PROPERTY(QStringList providerOrder READ providerOrder WRITE setProviderOrder NOTIFY changed)
+        QStringList providerOrder READ providerOrder WRITE setProviderOrder NOTIFY providersChanged)
     // Ajustes' provider switches, MEGA to 1Fichier: [{key, name, checked, enabled, reason}].
     // MP4Upload and 1Fichier are off and unavailable while JDownloader is not used; the last
     // usable one on cannot go off. `reason` says why a switch cannot be used.
-    Q_PROPERTY(QVariantList providerSwitches READ providerSwitches NOTIFY changed)
-    Q_PROPERTY(bool dubbed READ dubbed WRITE setDubbed NOTIFY changed)
-    Q_PROPERTY(int maxConcurrent READ maxConcurrent WRITE setMaxConcurrent NOTIFY changed)
+    Q_PROPERTY(QVariantList providerSwitches READ providerSwitches NOTIFY providersChanged)
+    Q_PROPERTY(bool dubbed READ dubbed WRITE setDubbed NOTIFY dubbedChanged)
+    Q_PROPERTY(
+        int maxConcurrent READ maxConcurrent WRITE setMaxConcurrent NOTIFY maxConcurrentChanged)
     Q_PROPERTY(bool nativeLimitEnabled READ nativeLimitEnabled WRITE setNativeLimitEnabled NOTIFY
                    speedLimitChanged)
     Q_PROPERTY(
         int nativeLimitKBps READ nativeLimitKBps WRITE setNativeLimitKBps NOTIFY speedLimitChanged)
     Q_PROPERTY(QString speedLimitText READ speedLimitText NOTIFY speedLimitChanged)
     // "mpv" (bundled), "potplayer" (only while it is installed) or "system".
-    Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY changed)
+    Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY playerChanged)
     Q_PROPERTY(bool potPlayerFound READ potPlayerFound CONSTANT)
     // Linux: the system's mpv keeps the user's own ~/.config/mpv instead of AnimeHub's profile.
-    Q_PROPERTY(bool userMpvConfig READ userMpvConfig WRITE setUserMpvConfig NOTIFY changed FINAL)
-    Q_PROPERTY(bool notifications READ notifications WRITE setNotifications NOTIFY changed)
+    Q_PROPERTY(bool userMpvConfig READ userMpvConfig WRITE setUserMpvConfig NOTIFY
+                   userMpvConfigChanged FINAL)
     Q_PROPERTY(
-        bool includeSpinOffs READ includeSpinOffs WRITE setIncludeSpinOffs NOTIFY changed FINAL)
+        bool notifications READ notifications WRITE setNotifications NOTIFY notificationsChanged)
+    Q_PROPERTY(bool includeSpinOffs READ includeSpinOffs WRITE setIncludeSpinOffs NOTIFY
+                   relationPolicyChanged FINAL)
     Q_PROPERTY(bool includeAlternatives READ includeAlternatives WRITE setIncludeAlternatives NOTIFY
-                   changed FINAL)
-    Q_PROPERTY(bool startWithWindows READ startWithWindows WRITE setStartWithWindows NOTIFY changed)
+                   relationPolicyChanged FINAL)
+    Q_PROPERTY(bool startWithWindows READ startWithWindows WRITE setStartWithWindows NOTIFY
+                   startWithWindowsChanged)
     Q_PROPERTY(bool isolated READ isolated CONSTANT)
     // JDownloader also downloads MEGA and Pixeldrain; only while it is used.
     Q_PROPERTY(bool preferredJDownloader READ preferredJDownloader WRITE setPreferredJDownloader
-                   NOTIFY changed)
-    Q_PROPERTY(QString jdEndpoint READ jdEndpoint WRITE setJdEndpoint NOTIFY changed)
-    Q_PROPERTY(QString jdExecutable READ jdExecutable WRITE setJdExecutable NOTIFY changed)
-    Q_PROPERTY(CloseAction closeAction READ closeAction WRITE setCloseAction NOTIFY changed)
-    Q_PROPERTY(UpdateMode updateMode READ updateMode WRITE setUpdateMode NOTIFY changed)
-    Q_PROPERTY(JDownloader jdownloader READ jdownloader WRITE setJdownloader NOTIFY changed)
+                   NOTIFY jdownloaderChanged)
+    Q_PROPERTY(QString jdEndpoint READ jdEndpoint WRITE setJdEndpoint NOTIFY jdownloaderChanged)
     Q_PROPERTY(
-        QString jdownloaderDevice READ jdownloaderDevice WRITE setJdownloaderDevice NOTIFY changed)
+        QString jdExecutable READ jdExecutable WRITE setJdExecutable NOTIFY jdownloaderChanged)
+    Q_PROPERTY(
+        CloseAction closeAction READ closeAction WRITE setCloseAction NOTIFY closeActionChanged)
+    Q_PROPERTY(UpdateMode updateMode READ updateMode WRITE setUpdateMode NOTIFY updateModeChanged)
+    Q_PROPERTY(
+        JDownloader jdownloader READ jdownloader WRITE setJdownloader NOTIFY jdownloaderChanged)
+    Q_PROPERTY(QString jdownloaderDevice READ jdownloaderDevice WRITE setJdownloaderDevice NOTIFY
+                   jdownloaderDeviceChanged)
     Q_PROPERTY(QString downloadEpisodesStyle READ downloadEpisodesStyle WRITE
-                   setDownloadEpisodesStyle NOTIFY changed)
-    Q_PROPERTY(
-        QString scheduleViewMode READ scheduleViewMode WRITE setScheduleViewMode NOTIFY changed)
+                   setDownloadEpisodesStyle NOTIFY downloadEpisodesStyleChanged)
+    Q_PROPERTY(QString scheduleViewMode READ scheduleViewMode WRITE setScheduleViewMode NOTIFY
+                   scheduleViewModeChanged)
     Q_PROPERTY(bool scheduleFollowingOnly READ scheduleFollowingOnly WRITE setScheduleFollowingOnly
-                   NOTIFY changed)
+                   NOTIFY scheduleFollowingOnlyChanged)
     Q_PROPERTY(bool autoOpenReleaseNotes READ autoOpenReleaseNotes WRITE setAutoOpenReleaseNotes
-                   NOTIFY changed FINAL)
-    Q_PROPERTY(bool queueRunning READ queueRunning WRITE setQueueRunning NOTIFY changed FINAL)
-    Q_PROPERTY(bool enqueueStartsQueue READ enqueueStartsQueue WRITE setEnqueueStartsQueue NOTIFY
-                   changed FINAL)
-    Q_PROPERTY(int scheduleMode READ scheduleMode WRITE setScheduleMode NOTIFY changed FINAL)
-    Q_PROPERTY(int scheduleStartMinute READ scheduleStartMinute WRITE setScheduleStartMinute NOTIFY
-                   changed FINAL)
-    Q_PROPERTY(int scheduleEndMinute READ scheduleEndMinute WRITE setScheduleEndMinute NOTIFY
-                   changed FINAL)
+                   NOTIFY autoOpenReleaseNotesChanged FINAL)
     Q_PROPERTY(
-        int scheduleDaysMask READ scheduleDaysMask WRITE setScheduleDaysMask NOTIFY changed FINAL)
+        bool queueRunning READ queueRunning WRITE setQueueRunning NOTIFY queueRunningChanged FINAL)
+    Q_PROPERTY(bool enqueueStartsQueue READ enqueueStartsQueue WRITE setEnqueueStartsQueue NOTIFY
+                   enqueueStartsQueueChanged FINAL)
+    Q_PROPERTY(
+        int scheduleMode READ scheduleMode WRITE setScheduleMode NOTIFY scheduleChanged FINAL)
+    Q_PROPERTY(int scheduleStartMinute READ scheduleStartMinute WRITE setScheduleStartMinute NOTIFY
+                   scheduleChanged FINAL)
+    Q_PROPERTY(int scheduleEndMinute READ scheduleEndMinute WRITE setScheduleEndMinute NOTIFY
+                   scheduleChanged FINAL)
+    Q_PROPERTY(int scheduleDaysMask READ scheduleDaysMask WRITE setScheduleDaysMask NOTIFY
+                   scheduleChanged FINAL)
     Q_PROPERTY(qint64 scheduleStartAtMs READ scheduleStartAtMs WRITE setScheduleStartAtMs NOTIFY
-                   changed FINAL)
+                   scheduleChanged FINAL)
 
 public:
     enum class CloseAction { Ask, Tray, Quit };
@@ -201,12 +214,59 @@ public:
     Q_INVOKABLE QVariant value(const QString& key, const QVariant& fallback = {}) const;
     Q_INVOKABLE void setValue(const QString& key, const QVariant& value);
 
+    // The proxy's preferences (`[proxy]`), kept by ProxyView: settings.ini has this one owner.
+    [[nodiscard]] QVariant proxyValue(const QString& key, const QVariant& fallback = {}) const;
+    void setProxyValues(const QVariantMap& values);
+
 signals:
-    void changed();
+    void downloadDirectoryChanged();
+    // The servers' order and switches; also when JDownloader comes or goes.
+    void providersChanged();
+    void dubbedChanged();
+    void maxConcurrentChanged();
     void speedLimitChanged();
+    void playerChanged();
+    void userMpvConfigChanged();
+    void notificationsChanged();
+    void relationPolicyChanged();
+    void startWithWindowsChanged();
+    // How JDownloader is reached, whether it downloads everything, its address and program.
+    void jdownloaderChanged();
+    void jdownloaderDeviceChanged();
+    void closeActionChanged();
+    void updateModeChanged();
+    void downloadEpisodesStyleChanged();
+    void scheduleViewModeChanged();
+    void scheduleFollowingOnlyChanged();
+    void autoOpenReleaseNotesChanged();
+    void queueRunningChanged();
+    void enqueueStartsQueueChanged();
+    // When the queue may download: always, a window of hours and days, or from a moment on.
+    void scheduleChanged();
 
 private:
+    using Signal = void (AppSettings::*)();
+    // Writes `value` under `key` when it differs and announces what it changed; inside a Batch,
+    // once at its end with one sync.
     void write(const QString& key, const QVariant& value);
+    void flush();
+    // Several writes, one sync and each signal once.
+    class Batch {
+    public:
+        explicit Batch(AppSettings& settings) : settings_(settings) {
+            ++settings_.batch_depth_;
+        }
+        ~Batch() {
+            if (--settings_.batch_depth_ == 0) {
+                settings_.flush();
+            }
+        }
+        Batch(const Batch&) = delete;
+        Batch& operator=(const Batch&) = delete;
+
+    private:
+        AppSettings& settings_;
+    };
     // MEGA and Pixeldrain always; the others only through JDownloader.
     [[nodiscard]] bool usable(api::Provider provider) const;
     // Whether `disabled` leaves a usable server on.
@@ -217,6 +277,10 @@ private:
     mutable QSettings settings_;
     QString default_download_directory_;
     bool isolated_ = false;
+    int batch_depth_ = 0;
+    bool unsynced_ = false;
+    QList<Signal> pending_;
+    mutable std::optional<bool> pot_player_found_; // asked once: the registry is slow
 };
 
 } // namespace animehub::app

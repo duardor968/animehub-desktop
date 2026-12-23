@@ -73,6 +73,16 @@ struct Fixture {
         return server.count("/api/v1/anime/a/downloads/resolve");
     }
 
+    // How soon what the database refused is saved again.
+    std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
+
+    [[nodiscard]] downloads::DownloadManager::Services services() const {
+        downloads::DownloadManager::Services services{*api,        *aria,  *mega,
+                                                      *pixeldrain, *queue, *repo};
+        services.saveRetryInterval = saveRetryInterval;
+        return services;
+    }
+
     bool open() {
         if (!server.listen()) {
             return false;
@@ -93,8 +103,7 @@ struct Fixture {
         mega = std::make_unique<downloads::mega::Api>(network);
         pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
         manager = std::make_unique<downloads::DownloadManager>(
-            downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
-            [this] { return downloads::DownloadSettings{.providers = providers}; });
+            services(), [this] { return downloads::DownloadSettings{.providers = providers}; });
         player = std::make_unique<playback::Player>(
             *repo, [] { return playback::PlayerSettings{}; }, [](const QString&) { return false; });
         settings = std::make_unique<app::AppSettings>(root.filePath(QStringLiteral("settings.ini")),
@@ -149,8 +158,7 @@ struct Fixture {
             manager->shutdown([] {});
         }
         manager = std::make_unique<downloads::DownloadManager>(
-            downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
-            [this] { return downloads::DownloadSettings{.providers = providers}; });
+            services(), [this] { return downloads::DownloadSettings{.providers = providers}; });
         manager->start(transfers);
     }
 
@@ -585,6 +593,48 @@ private slots:
         QVERIFY((*other)->run(QStringLiteral("ROLLBACK")));
     }
 
+    // Recorded later, the page looks for its video again by itself.
+    void anEpisodeRecordedLaterShowsItsFile() {
+        Fixture f;
+        f.saveRetryInterval = std::chrono::milliseconds(20);
+        QVERIFY(f.open());
+        auto task = f.add(1, downloads::TaskState::Queued);
+        QVERIFY(task);
+        QVERIFY(QDir().mkpath(QFileInfo(task->targetPath).absolutePath()));
+        task->targetPath += QStringLiteral(".mp4");
+        task->bytesTotal = 5;
+        QFile file(task->targetPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("video"), 5);
+        file.close();
+        QVERIFY(f.queue->save(*task));
+        QVERIFY(f.db->run(QStringLiteral("PRAGMA busy_timeout = 20")));
+        auto other = storage::Database::open(f.root.filePath(QStringLiteral("library.sqlite3")));
+        QVERIFY(other);
+        QVERIFY((*other)->run(QStringLiteral("BEGIN IMMEDIATE")));
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto episode = [&view, &task] {
+            for (const auto& row : view.completed()->rows()) {
+                for (const auto& episode : row.episodes) {
+                    if (episode.id == task->id) {
+                        return episode;
+                    }
+                }
+            }
+            return app::DownloadEpisodeRow{};
+        };
+        QVERIFY(f.manager->recordPending(task->id));
+        QCOMPARE(episode().id, task->id);
+        QVERIFY(!episode().hasFile);
+
+        QVERIFY((*other)->run(QStringLiteral("ROLLBACK")));
+        QTRY_VERIFY(!f.manager->recordPending(task->id));
+        QTRY_VERIFY(episode().hasFile);
+        QCOMPARE(episode().filePath, task->targetPath);
+        QVERIFY(episode().detail != QStringLiteral("Archivo eliminado"));
+    }
+
     // An episode only on servers JDownloader downloads, while it is not used, offers it: only
     // while the window shows and once a session. Connected, the episode goes again; only on a
     // server turned off, it offers turning it on, which "No volver a mostrar" keeps away.
@@ -696,8 +746,10 @@ private slots:
         QCOMPARE(notify_name("nativeSpeedSamples"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("nativeSpeedText"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("jdSpeedText"), QByteArray("speedChanged"));
-        QCOMPARE(notify_name("jdActive"), QByteArray("summaryChanged"));
-        QCOMPARE(notify_name("headerSingleEpisode"), QByteArray("summaryChanged"));
+        QCOMPARE(notify_name("jdActive"), QByteArray("jdActiveChanged"));
+        QCOMPARE(notify_name("headerSingleEpisode"), QByteArray("headerChanged"));
+        QCOMPARE(notify_name("barProgress"), QByteArray("barChanged"));
+        QCOMPARE(notify_name("canPauseAll"), QByteArray("controlsChanged"));
 
         QCOMPARE(view.speedSamples().size(), 60);
         QCOMPARE(view.nativeSpeedSamples().size(), 60);
@@ -706,7 +758,9 @@ private slots:
 
         QSignalSpy speed_spy(&view, &app::DownloadsView::speedChanged);
         QSignalSpy total_spy(&view, &app::DownloadsView::totalChanged);
-        QSignalSpy summary_spy(&view, &app::DownloadsView::summaryChanged);
+        QSignalSpy summary_spy(&view, &app::DownloadsView::jdActiveChanged);
+        QSignalSpy bar_spy(&view, &app::DownloadsView::barChanged);
+        QSignalSpy header_spy(&view, &app::DownloadsView::headerChanged);
 
         view.recordSpeedSample(3'500'000, 1'500'000);
         QCOMPARE(speed_spy.size(), 1);
@@ -727,6 +781,69 @@ private slots:
         QCOMPARE(summary_spy.size(), 2);
         QCOMPARE(view.jdSpeedText(), QStringLiteral("0 KB/s"));
         QVERIFY(!view.jdActive());
+        // The speed says nothing to the bar's other parts nor the header.
+        QCOMPARE(bar_spy.size(), 0);
+        QCOMPARE(header_spy.size(), 0);
+    }
+
+    // Files and folders are looked at again for what changed: not for an anime without
+    // downloads, only that series' for one with them, only that task's when a task moves.
+    void diskIsLookedAtForWhatChanged() {
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(f.addOnDisk(1, 100'000'000));
+        QVERIFY(f.addOnDisk(2, 100'000'000));
+        library::AnimeRecord other;
+        other.slug = QStringLiteral("b");
+        other.title = QStringLiteral("B");
+        QVERIFY(f.repo->saveSnapshot(other));
+        const auto b_task = f.addFor(other.slug, other.title, 1, downloads::TaskState::Completed);
+        QVERIFY(b_task);
+        QVERIFY(QDir().mkpath(QFileInfo(b_task->targetPath).absolutePath()));
+        QFile b_file(b_task->targetPath);
+        QVERIFY(b_file.open(QIODevice::WriteOnly));
+        b_file.close();
+        QVERIFY(f.repo->setEpisodeFile(other.slug, 1, b_task->targetPath, 0));
+        library::AnimeRecord unrelated;
+        unrelated.slug = QStringLiteral("c");
+        unrelated.title = QStringLiteral("C");
+        QVERIFY(f.repo->saveSnapshot(unrelated));
+        QVERIFY(f.repo->setInLibrary(unrelated.slug, true));
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QStringList looked;
+        view.setDiskProbe([&looked](const QString& path, bool directory) {
+            looked.append(path);
+            const QFileInfo file(path);
+            return directory ? file.isDir() : file.isFile();
+        });
+        view.setWindowShown(false);
+        view.setWindowShown(true); // everything once: the user may have moved files meanwhile
+        QTRY_VERIFY(!looked.isEmpty());
+        QTest::qWait(100);
+        QVERIFY(looked.size() >= 5); // a's two files and folder, b's file and folder
+        QCOMPARE(view.completed()->rows().size(), 2);
+
+        looked.clear();
+        f.library->announce(unrelated.slug);
+        QTest::qWait(150);
+        QCOMPARE(looked, QStringList());
+
+        f.library->announce(f.anime.slug); // the player saved a position
+        QTRY_VERIFY(!looked.isEmpty());
+        QTest::qWait(100);
+        for (const auto& path : std::as_const(looked)) {
+            QVERIFY2(path.contains(QStringLiteral("/Anime/a")), qPrintable(path));
+        }
+
+        looked.clear();
+        emit f.manager->taskChanged(b_task->id);
+        QTRY_VERIFY(!looked.isEmpty());
+        QTest::qWait(100);
+        for (const auto& path : std::as_const(looked)) {
+            QVERIFY2(path.contains(QStringLiteral("/Anime/b")), qPrintable(path));
+        }
+        QVERIFY(looked.size() <= 2); // its file and its folder
     }
 
     void headerSingleEpisodeAndJdActiveFromTasks() {

@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 #include <QLocale>
 #include <QStandardPaths>
 #include <QTime>
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 
 namespace animehub::app {
 namespace {
@@ -61,9 +63,53 @@ const auto kJDownloaderDevice = QStringLiteral("jdownloader/device");
 // JDownloader as the engine of every download, and how it was reached then.
 const auto kJDownloaderEngine = QStringLiteral("downloads/jdownloader");
 const auto kJDownloaderCloud = QStringLiteral("jdownloader/cloudEngine");
+const auto kJDownloaderEndpoint = QStringLiteral("jdownloader/endpoint");
+const auto kJDownloaderExecutable = QStringLiteral("jdownloader/executable");
 const auto kDownloadEpisodesStyle = QStringLiteral("ui/downloadEpisodesStyle");
 const auto kScheduleViewMode = QStringLiteral("ui/scheduleViewMode");
 const auto kScheduleFollowingOnly = QStringLiteral("ui/scheduleFollowingOnly");
+
+// What changes when `key` does.
+QList<void (AppSettings::*)()> signalsFor(const QString& key) {
+    using S = AppSettings;
+    static const QHash<QString, QList<void (S::*)()>> kSignals{
+        {kDownloadDirectory, {&S::downloadDirectoryChanged}},
+        {kProviders, {&S::providersChanged}},
+        {kDisabledProviders, {&S::providersChanged}},
+        {kDubbed, {&S::dubbedChanged}},
+        {kConcurrent, {&S::maxConcurrentChanged}},
+        {kQueueRunning, {&S::queueRunningChanged}},
+        {kEnqueueStartsQueue, {&S::enqueueStartsQueueChanged}},
+        {kScheduleMode, {&S::scheduleChanged}},
+        {kScheduleStartMinute, {&S::scheduleChanged}},
+        {kScheduleEndMinute, {&S::scheduleChanged}},
+        {kScheduleDaysMask, {&S::scheduleChanged}},
+        {kScheduleStartAtMs, {&S::scheduleChanged}},
+        {kNativeLimitEnabled, {&S::speedLimitChanged}},
+        {kNativeLimitKBps, {&S::speedLimitChanged}},
+        {kPlayer, {&S::playerChanged}},
+        {kUserMpvConfig, {&S::userMpvConfigChanged}},
+        {kNotifications, {&S::notificationsChanged}},
+        {kIncludeSpinOffs, {&S::relationPolicyChanged}},
+        {kIncludeAlternatives, {&S::relationPolicyChanged}},
+        {kCloseAction, {&S::closeActionChanged}},
+        {kUpdateMode, {&S::updateModeChanged}},
+        {kAutoOpenReleaseNotes, {&S::autoOpenReleaseNotesChanged}},
+        // The servers JDownloader brings depend on how it is reached.
+        {kJDownloader, {&S::jdownloaderChanged, &S::providersChanged}},
+        {kJDownloaderCloud, {&S::jdownloaderChanged}},
+        {kJDownloaderEngine, {&S::jdownloaderChanged}},
+        {kJDownloaderEndpoint, {&S::jdownloaderChanged}},
+        {kJDownloaderExecutable, {&S::jdownloaderChanged}},
+        {kJDownloaderDevice, {&S::jdownloaderDeviceChanged}},
+        {kDownloadEpisodesStyle, {&S::downloadEpisodesStyleChanged}},
+        {kScheduleViewMode, {&S::scheduleViewModeChanged}},
+        {kScheduleFollowingOnly, {&S::scheduleFollowingOnlyChanged}},
+    };
+    return kSignals.value(key); // notices already shown and the proxy's keys: no property
+}
+
+const auto kProxyGroup = QStringLiteral("proxy/");
 
 } // namespace
 
@@ -76,8 +122,24 @@ void AppSettings::write(const QString& key, const QVariant& value) {
         return;
     }
     settings_.setValue(key, value);
-    settings_.sync();
-    emit changed();
+    unsynced_ = true;
+    for (const auto signal : signalsFor(key)) {
+        if (!pending_.contains(signal)) {
+            pending_.append(signal);
+        }
+    }
+    if (batch_depth_ == 0) {
+        flush();
+    }
+}
+
+void AppSettings::flush() {
+    if (std::exchange(unsynced_, false)) {
+        settings_.sync();
+    }
+    for (const auto signal : std::exchange(pending_, {})) {
+        emit(this->*signal)();
+    }
 }
 
 QString AppSettings::downloadDirectory() const {
@@ -140,9 +202,7 @@ void AppSettings::setMaxConcurrent(int count) {
     if (clamped == maxConcurrent()) {
         return;
     }
-    settings_.setValue(kConcurrent, clamped);
-    settings_.sync();
-    emit changed();
+    write(kConcurrent, clamped);
 }
 
 bool AppSettings::nativeLimitEnabled() const {
@@ -153,9 +213,7 @@ void AppSettings::setNativeLimitEnabled(bool enabled) {
     if (enabled == nativeLimitEnabled()) {
         return;
     }
-    settings_.setValue(kNativeLimitEnabled, enabled);
-    settings_.sync();
-    emit speedLimitChanged();
+    write(kNativeLimitEnabled, enabled);
 }
 
 int AppSettings::nativeLimitKBps() const {
@@ -168,9 +226,7 @@ void AppSettings::setNativeLimitKBps(int rate) {
     if (clamped == nativeLimitKBps()) {
         return;
     }
-    settings_.setValue(kNativeLimitKBps, clamped);
-    settings_.sync();
-    emit speedLimitChanged();
+    write(kNativeLimitKBps, clamped);
 }
 
 QString AppSettings::speedLimitText() const {
@@ -205,7 +261,10 @@ void AppSettings::setPlayer(const QString& player) {
 }
 
 bool AppSettings::potPlayerFound() const {
-    return !platform::potPlayerExecutable().isEmpty();
+    if (!pot_player_found_) {
+        pot_player_found_ = !platform::potPlayerExecutable().isEmpty();
+    }
+    return *pot_player_found_;
 }
 
 playback::PlayerKind AppSettings::playerKind() const {
@@ -255,7 +314,7 @@ void AppSettings::setStartWithWindows(bool enabled) {
         return;
     }
     platform::setAutostartCommand(enabled ? startCommand() : QString());
-    emit changed();
+    emit startWithWindowsChanged();
 }
 
 AppSettings::CloseAction AppSettings::closeAction() const {
@@ -339,6 +398,7 @@ AppSettings::JDownloader AppSettings::jdownloader() const {
 }
 
 void AppSettings::setJdownloader(JDownloader mode) {
+    const Batch batch(*this);
     write(kJDownloader, mode == JDownloader::Local    ? QStringLiteral("local")
                         : mode == JDownloader::Remote ? QStringLiteral("remote")
                                                       : QStringLiteral("off"));
@@ -397,9 +457,7 @@ void AppSettings::setAutoOpenReleaseNotes(bool enabled) {
     if (enabled == autoOpenReleaseNotes()) {
         return;
     }
-    settings_.setValue(kAutoOpenReleaseNotes, enabled);
-    settings_.sync();
-    emit changed();
+    write(kAutoOpenReleaseNotes, enabled);
 }
 
 bool AppSettings::includeSpinOffs() const {
@@ -410,9 +468,7 @@ void AppSettings::setIncludeSpinOffs(bool enabled) {
     if (enabled == includeSpinOffs()) {
         return;
     }
-    settings_.setValue(kIncludeSpinOffs, enabled);
-    settings_.sync();
-    emit changed();
+    write(kIncludeSpinOffs, enabled);
 }
 
 bool AppSettings::includeAlternatives() const {
@@ -423,9 +479,7 @@ void AppSettings::setIncludeAlternatives(bool enabled) {
     if (enabled == includeAlternatives()) {
         return;
     }
-    settings_.setValue(kIncludeAlternatives, enabled);
-    settings_.sync();
-    emit changed();
+    write(kIncludeAlternatives, enabled);
 }
 
 bool AppSettings::queueRunning() const {
@@ -436,9 +490,7 @@ void AppSettings::setQueueRunning(bool running) {
     if (running == queueRunning()) {
         return;
     }
-    settings_.setValue(kQueueRunning, running);
-    settings_.sync();
-    emit changed();
+    write(kQueueRunning, running);
 }
 
 bool AppSettings::enqueueStartsQueue() const {
@@ -449,9 +501,7 @@ void AppSettings::setEnqueueStartsQueue(bool enabled) {
     if (enabled == enqueueStartsQueue()) {
         return;
     }
-    settings_.setValue(kEnqueueStartsQueue, enabled);
-    settings_.sync();
-    emit changed();
+    write(kEnqueueStartsQueue, enabled);
 }
 
 int AppSettings::scheduleMode() const {
@@ -465,9 +515,7 @@ void AppSettings::setScheduleMode(int mode) {
     if (sanitized == scheduleMode()) {
         return;
     }
-    settings_.setValue(kScheduleMode, sanitized);
-    settings_.sync();
-    emit changed();
+    write(kScheduleMode, sanitized);
 }
 
 int AppSettings::scheduleStartMinute() const {
@@ -481,9 +529,7 @@ void AppSettings::setScheduleStartMinute(int minute) {
     if (clamped == scheduleStartMinute()) {
         return;
     }
-    settings_.setValue(kScheduleStartMinute, clamped);
-    settings_.sync();
-    emit changed();
+    write(kScheduleStartMinute, clamped);
 }
 
 int AppSettings::scheduleEndMinute() const {
@@ -497,9 +543,7 @@ void AppSettings::setScheduleEndMinute(int minute) {
     if (clamped == scheduleEndMinute()) {
         return;
     }
-    settings_.setValue(kScheduleEndMinute, clamped);
-    settings_.sync();
-    emit changed();
+    write(kScheduleEndMinute, clamped);
 }
 
 int AppSettings::scheduleDaysMask() const {
@@ -516,9 +560,7 @@ void AppSettings::setScheduleDaysMask(int mask) {
     if (sanitized == 0 || sanitized == scheduleDaysMask()) {
         return;
     }
-    settings_.setValue(kScheduleDaysMask, sanitized);
-    settings_.sync();
-    emit changed();
+    write(kScheduleDaysMask, sanitized);
 }
 
 qint64 AppSettings::scheduleStartAtMs() const {
@@ -532,9 +574,7 @@ void AppSettings::setScheduleStartAtMs(qint64 epochMs) {
     if (sanitized == scheduleStartAtMs()) {
         return;
     }
-    settings_.setValue(kScheduleStartAtMs, sanitized);
-    settings_.sync();
-    emit changed();
+    write(kScheduleStartAtMs, sanitized);
 }
 
 downloads::DownloadSchedule AppSettings::downloadSchedule() const {
@@ -553,34 +593,22 @@ downloads::DownloadSchedule AppSettings::downloadSchedule() const {
 }
 
 void AppSettings::clearOneShotSchedule() {
-    bool dirty = false;
+    const Batch batch(*this);
     if (scheduleStartAtMs() != 0) {
-        settings_.setValue(kScheduleStartAtMs, qint64{0});
-        dirty = true;
+        write(kScheduleStartAtMs, qint64{0});
     }
     if (scheduleMode() == 2) {
-        settings_.setValue(kScheduleMode, 0);
-        dirty = true;
-    }
-    if (dirty) {
-        settings_.sync();
-        emit changed();
+        write(kScheduleMode, 0);
     }
 }
 
 void AppSettings::setScheduleAlways() {
-    bool dirty = false;
+    const Batch batch(*this);
     if (scheduleStartAtMs() != 0) {
-        settings_.setValue(kScheduleStartAtMs, qint64{0});
-        dirty = true;
+        write(kScheduleStartAtMs, qint64{0});
     }
     if (scheduleMode() != 0) {
-        settings_.setValue(kScheduleMode, 0);
-        dirty = true;
-    }
-    if (dirty) {
-        settings_.sync();
-        emit changed();
+        write(kScheduleMode, 0);
     }
 }
 
@@ -590,30 +618,21 @@ void AppSettings::setScheduleWindow(int startMinute, int endMinute, int daysMask
     const int masked_days = daysMask & static_cast<int>(downloads::kAllDaysMask);
     const int clamped_days =
         masked_days == 0 ? static_cast<int>(downloads::kAllDaysMask) : masked_days;
-    bool dirty = false;
+    const Batch batch(*this);
     if (scheduleStartMinute() != clamped_start) {
-        settings_.setValue(kScheduleStartMinute, clamped_start);
-        dirty = true;
+        write(kScheduleStartMinute, clamped_start);
     }
     if (scheduleEndMinute() != clamped_end) {
-        settings_.setValue(kScheduleEndMinute, clamped_end);
-        dirty = true;
+        write(kScheduleEndMinute, clamped_end);
     }
     if (scheduleDaysMask() != clamped_days) {
-        settings_.setValue(kScheduleDaysMask, clamped_days);
-        dirty = true;
+        write(kScheduleDaysMask, clamped_days);
     }
     if (scheduleStartAtMs() != 0) {
-        settings_.setValue(kScheduleStartAtMs, qint64{0});
-        dirty = true;
+        write(kScheduleStartAtMs, qint64{0});
     }
     if (scheduleMode() != 1) {
-        settings_.setValue(kScheduleMode, 1);
-        dirty = true;
-    }
-    if (dirty) {
-        settings_.sync();
-        emit changed();
+        write(kScheduleMode, 1);
     }
 }
 
@@ -621,18 +640,12 @@ void AppSettings::setScheduleStartInMinutes(int minutes) {
     const qint64 clamped = std::max(1, minutes);
     const qint64 target_ms =
         QDateTime::currentDateTimeUtc().addSecs(clamped * 60).toMSecsSinceEpoch();
-    bool dirty = false;
+    const Batch batch(*this);
     if (scheduleStartAtMs() != target_ms) {
-        settings_.setValue(kScheduleStartAtMs, target_ms);
-        dirty = true;
+        write(kScheduleStartAtMs, target_ms);
     }
     if (scheduleMode() != 2) {
-        settings_.setValue(kScheduleMode, 2);
-        dirty = true;
-    }
-    if (dirty) {
-        settings_.sync();
-        emit changed();
+        write(kScheduleMode, 2);
     }
 }
 
@@ -645,18 +658,12 @@ void AppSettings::setScheduleStartAtLocalTime(int hour, int minute) {
         target = QDateTime(now.date().addDays(1), QTime(h, m, 0, 0), QTimeZone::LocalTime);
     }
     const qint64 target_ms = target.toUTC().toMSecsSinceEpoch();
-    bool dirty = false;
+    const Batch batch(*this);
     if (scheduleStartAtMs() != target_ms) {
-        settings_.setValue(kScheduleStartAtMs, target_ms);
-        dirty = true;
+        write(kScheduleStartAtMs, target_ms);
     }
     if (scheduleMode() != 2) {
-        settings_.setValue(kScheduleMode, 2);
-        dirty = true;
-    }
-    if (dirty) {
-        settings_.sync();
-        emit changed();
+        write(kScheduleMode, 2);
     }
 }
 
@@ -774,12 +781,12 @@ void AppSettings::setPreferredJDownloader(bool value) {
         return;
     }
     // How it is reached is its own setting, kept when JDownloader stops being the engine.
+    const Batch batch(*this);
     setJdownloader(reach);
     write(kJDownloaderEngine, value);
 }
 QString AppSettings::jdEndpoint() const {
-    return settings_
-        .value(QStringLiteral("jdownloader/endpoint"), QStringLiteral("http://127.0.0.1:3128"))
+    return settings_.value(kJDownloaderEndpoint, QStringLiteral("http://127.0.0.1:3128"))
         .toString();
 }
 void AppSettings::setJdEndpoint(const QString& value) {
@@ -787,13 +794,13 @@ void AppSettings::setJdEndpoint(const QString& value) {
     if (url.scheme() == QStringLiteral("http") &&
         (url.host() == QStringLiteral("127.0.0.1") || url.host() == QStringLiteral("::1")) &&
         url.userInfo().isEmpty())
-        write(QStringLiteral("jdownloader/endpoint"), url.toString());
+        write(kJDownloaderEndpoint, url.toString());
 }
 QString AppSettings::jdExecutable() const {
-    return settings_.value(QStringLiteral("jdownloader/executable")).toString();
+    return settings_.value(kJDownloaderExecutable).toString();
 }
 void AppSettings::setJdExecutable(const QString& value) {
-    write(QStringLiteral("jdownloader/executable"), value);
+    write(kJDownloaderExecutable, value);
 }
 int AppSettings::remoteProfileRevision(const QByteArray& fingerprint) {
     auto revision = settings_.value(QStringLiteral("remote/profileRevision"), 0).toInt();
@@ -818,6 +825,17 @@ QVariant AppSettings::value(const QString& key, const QVariant& fallback) const 
 
 void AppSettings::setValue(const QString& key, const QVariant& value) {
     settings_.setValue(QStringLiteral("ui/") + key, value);
+}
+
+QVariant AppSettings::proxyValue(const QString& key, const QVariant& fallback) const {
+    return settings_.value(kProxyGroup + key, fallback);
+}
+
+void AppSettings::setProxyValues(const QVariantMap& values) {
+    const Batch batch(*this);
+    for (const auto& [key, value] : values.asKeyValueRange()) {
+        write(kProxyGroup + key, value);
+    }
 }
 
 } // namespace animehub::app
