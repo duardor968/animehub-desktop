@@ -114,6 +114,7 @@ qt_add_executable(animehub-desktop WIN32
   src/app/remote_view.cpp
   src/app/remote_view.h
   src/app/main.cpp
+  src/app/notify_snapshot.h
   src/app/schedule.cpp
   src/app/schedule.h
   src/app/shell.cpp
