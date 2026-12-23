@@ -10,10 +10,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSet>
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QUrl>
 #include <QUuid>
+
+#include <algorithm>
+#include <array>
 
 namespace animehub::playback {
 namespace {
@@ -21,6 +25,17 @@ namespace {
 constexpr int kConnectAttempts = 75; // 15 s for mpv to open its pipe
 constexpr qint64 kSaveIntervalMs = 5000;
 constexpr auto kPotPlayerSampleInterval = std::chrono::seconds(1);
+
+// AnimeHub's mpv profile, as the build stages it (mpv/ in the sources, ModernZ and thumbfast).
+constexpr QLatin1StringView kProfileConfig("mpv.conf");
+constexpr QLatin1StringView kProfileInput("input.conf");
+constexpr QLatin1StringView kProfileFonts("fonts");
+constexpr std::array kProfileScripts{QLatin1StringView("scripts/modernz.lua"),
+                                     QLatin1StringView("scripts/thumbfast.lua"),
+                                     QLatin1StringView("scripts/animehub.lua")};
+constexpr std::array kProfileFiles{
+    kProfileConfig,     kProfileInput,      kProfileScripts[0],
+    kProfileScripts[1], kProfileScripts[2], QLatin1StringView("fonts/modernz-icons.ttf")};
 
 // "/seek=hh:mm:ss", as PotPlayer takes a start position.
 QString seekOption(qint64 ms) {
@@ -50,6 +65,10 @@ bool countsAsWatched(qint64 position_ms, qint64 duration_ms) {
 
 struct Player::Session {
     PlayRequest request;
+    QList<PlaylistItem> items;
+    // The item mpv plays, or -1 while it plays a file AnimeHub did not give it.
+    qsizetype current = 0;
+    QSet<qsizetype> watched; // items marked watched in this session
     QString pipeName;
     QLocalSocket socket;
     QByteArray buffer;
@@ -57,7 +76,6 @@ struct Player::Session {
     qint64 durationMs = 0;
     qint64 savedPositionMs = -1;
     QDateTime savedAt;
-    bool watched = false;
     bool reachedEnd = false;
     bool connected = false;
     int attempts = 0;
@@ -166,7 +184,9 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
         }
         endSession();
     }
-    QDir().mkpath(settings.configDirectory);
+    if (!settings.userMpvConfig) {
+        QDir().mkpath(settings.configDirectory);
+    }
     auto session = std::make_unique<Session>();
     session->request = request;
     const auto name = QStringLiteral("animehub-mpv-") + QUuid::createUuid().toString(QUuid::Id128);
@@ -179,19 +199,9 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
         QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)).filePath(name);
     const auto server = session->pipeName;
 #endif
-    QStringList arguments = {
-        QStringLiteral("--input-ipc-server=") + server,
-        QStringLiteral("--force-window=immediate"),
-        QStringLiteral("--keep-open=no"),
-        QStringLiteral("--config-dir=") + QDir::toNativeSeparators(settings.configDirectory),
-        QStringLiteral("--force-media-title=") + request.title,
-    };
-    if (request.startMs > 0) {
-        arguments.append(QStringLiteral("--start=") +
-                         QString::number(static_cast<double>(request.startMs) / 1000.0, 'f', 1));
-    }
-    // "--" ends the options: a file name can never be read as one.
-    arguments << QStringLiteral("--") << QDir::toNativeSeparators(request.filePath);
+    auto launch = mpvLaunch(library_, request, settings, server);
+    session->items = std::move(launch.items);
+    const auto& arguments = launch.arguments;
     bool started = false;
     if (settings.startMpv) {
         started = settings.startMpv(settings.mpvExecutable, arguments);
@@ -237,6 +247,8 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
             return;
         }
         session_->connected = true;
+        // The file first: a position is only ever taken for the file it belongs to.
+        socket->write(command({QStringLiteral("observe_property"), 3, QStringLiteral("path")}));
         socket->write(command({QStringLiteral("observe_property"), 1, QStringLiteral("time-pos")}));
         socket->write(command({QStringLiteral("observe_property"), 2, QStringLiteral("duration")}));
     });
@@ -266,9 +278,9 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
     return {};
 }
 
-PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayRequest& request) {
-    QStringList files{QDir::toNativeSeparators(request.filePath)};
-    PotPlayerLaunch launch{.folders = {QFileInfo(request.filePath).absolutePath()}};
+QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayRequest& request) {
+    QList<PlaylistItem> items{
+        {.number = request.number, .filePath = QDir::toNativeSeparators(request.filePath)}};
     if (const auto episodes = library.episodes(request.slug)) {
         auto later = *episodes;
         std::ranges::sort(later, {}, &library::EpisodeRecord::number);
@@ -277,11 +289,21 @@ PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayR
                 episode.filePath.isEmpty() || !QFileInfo(episode.filePath).isFile()) {
                 continue;
             }
-            files.append(QDir::toNativeSeparators(episode.filePath));
-            if (const auto folder = QFileInfo(episode.filePath).absolutePath();
-                !launch.folders.contains(folder)) {
-                launch.folders.append(folder);
-            }
+            items.append(
+                {.number = episode.number, .filePath = QDir::toNativeSeparators(episode.filePath)});
+        }
+    }
+    return items;
+}
+
+PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayRequest& request) {
+    PotPlayerLaunch launch;
+    QStringList files;
+    for (const auto& item : playlistFor(library, request)) {
+        files.append(item.filePath);
+        if (const auto folder = QFileInfo(item.filePath).absolutePath();
+            !launch.folders.contains(folder)) {
+            launch.folders.append(folder);
         }
     }
     // Its own process, so the window followed is this playback's.
@@ -290,6 +312,86 @@ PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayR
         launch.arguments.append(seekOption(request.startMs));
     }
     launch.arguments << files;
+    return launch;
+}
+
+MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& request,
+                    const PlayerSettings& settings, const QString& ipc_server) {
+    MpvLaunch launch;
+    launch.arguments = {QStringLiteral("--input-ipc-server=") + ipc_server};
+    const QDir profile(settings.profileDirectory);
+    bool with_profile = !settings.userMpvConfig && !settings.profileDirectory.isEmpty();
+    if (with_profile) {
+        for (const auto& file : kProfileFiles) {
+            if (!QFileInfo(profile.filePath(file)).isFile()) {
+                // A broken installation still plays, as plain mpv.
+                qWarning("playback: the mpv profile in %s lacks %s",
+                         qPrintable(QDir::toNativeSeparators(profile.path())),
+                         qUtf8Printable(QString(file)));
+                with_profile = false;
+                break;
+            }
+        }
+    }
+    if (!settings.userMpvConfig) {
+        const auto native = [&profile](QLatin1StringView file) {
+            return QDir::toNativeSeparators(profile.filePath(file));
+        };
+        // A window from the start, and mpv quits at the end, so the episode counts as watched;
+        // over any profile, as following the playback depends on them.
+        launch.arguments << QStringLiteral("--config-dir=") +
+                                QDir::toNativeSeparators(settings.configDirectory)
+                         << QStringLiteral("--force-window=immediate")
+                         << QStringLiteral("--keep-open=no");
+        if (with_profile) {
+            launch.arguments << QStringLiteral("--include=") + native(kProfileConfig);
+            // A hand-made input.conf in the user's folder replaces AnimeHub's keys whole.
+            if (!QFileInfo::exists(QDir(settings.configDirectory).filePath(kProfileInput))) {
+                launch.arguments << QStringLiteral("--input-conf=") + native(kProfileInput);
+            }
+            for (const auto script : kProfileScripts) {
+                launch.arguments << QStringLiteral("--scripts-append=") + native(script);
+            }
+            launch.arguments << QStringLiteral("--osd-fonts-dir=") + native(kProfileFonts);
+            // Seek-bar thumbnails from this same mpv, not whichever one is on PATH.
+            if (QFileInfo(settings.mpvExecutable).isAbsolute()) {
+                launch.arguments << QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
+                                        QDir::toNativeSeparators(settings.mpvExecutable);
+            }
+        }
+    }
+
+    const auto label = [&settings](double number) {
+        return settings.episodeLabel ? settings.episodeLabel(number)
+                                     : QStringLiteral("Episodio ") + QString::number(number);
+    };
+    // "Show · Episodio 3" for the next ones, from the series name the first one's title carries.
+    QString series = request.title;
+    if (const auto suffix = QStringLiteral(" · ") + label(request.number);
+        series.endsWith(suffix)) {
+        series.chop(suffix.size());
+    }
+    launch.items = playlistFor(library, request);
+    for (qsizetype i = 0; i < launch.items.size(); ++i) {
+        auto& item = launch.items[i];
+        // Absolute, so no file name can be read as an option ("--" cannot end the options
+        // here: each file carries its own between "--{" and "--}").
+        item.filePath = QDir::toNativeSeparators(QFileInfo(item.filePath).absoluteFilePath());
+        launch.arguments << QStringLiteral("--{");
+        if (i == 0 && request.startMs > 0) {
+            launch.arguments << QStringLiteral("--start=") +
+                                    QString::number(static_cast<double>(request.startMs) / 1000.0,
+                                                    'f', 1);
+        }
+        launch.arguments << QStringLiteral("--force-media-title=") +
+                                (i == 0 ? request.title
+                                        : series + QStringLiteral(" · ") + label(item.number));
+        if (with_profile && i + 1 < launch.items.size()) {
+            launch.arguments << QStringLiteral("--script-opts-append=animehub-next=") +
+                                    label(launch.items.at(i + 1).number);
+        }
+        launch.arguments << item.filePath << QStringLiteral("--}");
+    }
     return launch;
 }
 
@@ -349,10 +451,11 @@ void Player::handleMessage(const QByteArray& line) {
     if (event == u"property-change") {
         const auto name = message.value(u"name").toString();
         const auto value = message.value(u"data");
-        if (!value.isDouble()) {
-            return;
-        }
-        if (name == u"time-pos") {
+        if (name == u"path" && value.isString()) {
+            followFile(value.toString());
+        } else if (!value.isDouble()) {
+            return; // between two files, or not known yet
+        } else if (name == u"time-pos") {
             session_->positionMs = static_cast<qint64>(value.toDouble() * 1000.0);
             save(false);
         } else if (name == u"duration") {
@@ -364,9 +467,36 @@ void Player::handleMessage(const QByteArray& line) {
     }
 }
 
+void Player::followFile(const QString& path) {
+    auto& s = *session_;
+    const auto key = [](const QString& file) {
+        const auto clean = QDir::cleanPath(QDir::fromNativeSeparators(file));
+#ifdef Q_OS_WIN
+        return clean.toCaseFolded();
+#else
+        return clean;
+#endif
+    };
+    const auto played = key(path);
+    const auto found = std::ranges::find_if(
+        s.items, [&](const PlaylistItem& item) { return key(item.filePath) == played; });
+    const qsizetype index = found == s.items.cend() ? -1 : found - s.items.cbegin();
+    if (index == s.current) {
+        return;
+    }
+    save(true); // the one it left, where it was
+    s.current = index;
+    s.positionMs = -1;
+    s.savedPositionMs = -1;
+    s.savedAt = {};
+    s.reachedEnd = false;
+    // The duration stays until mpv tells the new file's: the same one, between episodes, is not
+    // always told again.
+}
+
 void Player::save(bool final_save) {
     auto& s = *session_;
-    if (s.watched || (!s.reachedEnd && s.positionMs < 0)) {
+    if (s.current < 0 || s.watched.contains(s.current) || (!s.reachedEnd && s.positionMs < 0)) {
         return;
     }
     const auto now = QDateTime::currentDateTimeUtc();
@@ -376,18 +506,20 @@ void Player::save(bool final_save) {
     }
     s.savedAt = now;
     s.savedPositionMs = s.positionMs;
+    const auto number = s.items.at(s.current).number;
     const bool watched = s.reachedEnd || countsAsWatched(s.positionMs, s.durationMs);
     const auto stored =
-        watched
-            ? library_.setWatchState(s.request.slug, s.request.number, library::WatchState::Watched)
-            : library_.setWatchState(s.request.slug, s.request.number,
-                                     library::WatchState::Watching, s.positionMs, s.durationMs);
+        watched ? library_.setWatchState(s.request.slug, number, library::WatchState::Watched)
+                : library_.setWatchState(s.request.slug, number, library::WatchState::Watching,
+                                         s.positionMs, s.durationMs);
     if (!stored) {
         qWarning("playback: %s", qPrintable(stored.error().message));
         return;
     }
-    s.watched = watched;
-    emit progressChanged(s.request.slug, s.request.number);
+    if (watched) {
+        s.watched.insert(s.current);
+    }
+    emit progressChanged(s.request.slug, number);
 }
 
 void Player::endSession() {

@@ -325,13 +325,20 @@ AppController::AppController(AppPaths paths, QObject* parent)
     player_ = std::make_unique<playback::Player>(
         *library_repository_,
         [this] {
-            return playback::PlayerSettings{.kind = settings_->playerKind(),
-                                            .mpvExecutable = mpvExecutable(paths_.engines),
-                                            .configDirectory =
-                                                QDir(paths_.data).filePath(QStringLiteral("mpv")),
-                                            .potPlayerExecutable = platform::potPlayerExecutable(),
-                                            .potPlayer = playback::platformPotPlayer(),
-                                            .systemApplication = platform::defaultApplication};
+            return playback::PlayerSettings{
+                .kind = settings_->playerKind(),
+                .mpvExecutable = mpvExecutable(paths_.engines),
+                .configDirectory = QDir(paths_.data).filePath(QStringLiteral("mpv")),
+                // Shipped next to the executable, so an update of the app updates it.
+                .profileDirectory = QDir(paths_.engines).filePath(QStringLiteral("mpv-profile")),
+#ifdef Q_OS_LINUX
+                // Only the system's mpv may keep its user's setup; the bundled one is AnimeHub's.
+                .userMpvConfig = settings_->userMpvConfig(),
+#endif
+                .episodeLabel = display::episode,
+                .potPlayerExecutable = platform::potPlayerExecutable(),
+                .potPlayer = playback::platformPotPlayer(),
+                .systemApplication = platform::defaultApplication};
         },
         [this](const QString& path) {
             return !paths_.isolated && !paths_.smoke && shell::open(path);

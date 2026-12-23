@@ -142,6 +142,11 @@ if(ANIMEHUB_TEST_ARIA2)
       ANIMEHUB_MPV_EXECUTABLE="${ANIMEHUB_TEST_MPV}"
     )
   endforeach()
+  # With AnimeHub's mpv profile as the build stages it.
+  add_dependencies(player-test animehub-mpv-profile)
+  target_compile_definitions(player-test PRIVATE
+    ANIMEHUB_MPV_PROFILE="${PROJECT_BINARY_DIR}/engines/mpv-profile"
+  )
   # Schedule the longest suites first when ctest runs in parallel.
   set_tests_properties(player-test PROPERTIES COST 60)
   set_tests_properties(download-manager-test PROPERTIES COST 50)

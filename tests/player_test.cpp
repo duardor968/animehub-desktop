@@ -2,16 +2,90 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLocale>
+#include <QProcess>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 
+#include <utility>
+
 using namespace animehub;
 using namespace animehub::playback;
+
+namespace {
+
+QString spanishEpisode(double number) {
+    return QStringLiteral("Episodio ") + QLocale(QLocale::Spanish, QLocale::Spain).toString(number);
+}
+
+QString native(const QString& path) {
+    return QDir::toNativeSeparators(path);
+}
+
+// What QLocalSocket takes for the server mpv was told to open.
+QString socketName(const QString& server) {
+#ifdef Q_OS_WIN
+    constexpr QLatin1StringView prefix("\\\\.\\pipe\\");
+    return server.startsWith(prefix) ? server.mid(prefix.size()) : server;
+#else
+    return server;
+#endif
+}
+
+// A second client on the IPC server of the mpv AnimeHub started: what a person does with the
+// keys, and what mpv shows, without a window.
+class MpvClient final {
+public:
+    bool connectTo(const QString& name) {
+        if (socket_.state() == QLocalSocket::ConnectedState) {
+            return true;
+        }
+        socket_.abort();
+        socket_.connectToServer(name);
+        if (!socket_.waitForConnected(200)) {
+            return false;
+        }
+        QObject::connect(&socket_, &QLocalSocket::readyRead, &socket_, [this] {
+            buffer_ += socket_.readAll();
+            qsizetype newline = 0;
+            while ((newline = buffer_.indexOf('\n')) >= 0) {
+                const auto message = QJsonDocument::fromJson(buffer_.left(newline)).object();
+                buffer_.remove(0, newline + 1);
+                if (message.value(u"event").toString() == u"property-change" && onChange) {
+                    onChange(message.value(u"name").toString(), message.value(u"data"));
+                }
+            }
+        });
+        return true;
+    }
+    void send(const QJsonArray& command) {
+        socket_.write(QJsonDocument(QJsonObject{{QStringLiteral("command"), command}})
+                          .toJson(QJsonDocument::Compact) +
+                      '\n');
+        socket_.flush();
+    }
+    void observe(int id, const QString& property) {
+        send({QStringLiteral("observe_property"), id, property});
+    }
+
+    std::function<void(const QString& name, const QJsonValue& value)> onChange;
+
+private:
+    QLocalSocket socket_;
+    QByteArray buffer_;
+};
+
+} // namespace
 
 class PlayerTest final : public QObject {
     Q_OBJECT
@@ -37,6 +111,56 @@ class PlayerTest final : public QObject {
     library::WatchState stateOf(double number) const {
         const auto episode = library_->episode(QStringLiteral("clip"), number);
         return episode && *episode ? (*episode)->state : library::WatchState::Unwatched;
+    }
+
+    qint64 positionOf(double number) const {
+        const auto episode = library_->episode(QStringLiteral("clip"), number);
+        return episode && *episode ? (*episode)->positionMs : -1;
+    }
+
+    // The clip on disk as episode `number` of the library's "clip".
+    QString addEpisode(double number) {
+        const auto path = dir_->filePath(QStringLiteral("clip %1.mp4").arg(number));
+        if (!QFile::copy(clip_, path) ||
+            !library_->setEpisodeFile(QStringLiteral("clip"), number, path, QFile(path).size())) {
+            qFatal("cannot add an episode");
+        }
+        return path;
+    }
+
+    // A profile with every file mpvLaunch looks for, all empty.
+    QString fakeProfile() {
+        const QDir profile(dir_->filePath(QStringLiteral("profile")));
+        for (const auto* file :
+             {"mpv.conf", "input.conf", "scripts/modernz.lua", "scripts/thumbfast.lua",
+              "scripts/animehub.lua", "fonts/modernz-icons.ttf"}) {
+            const auto path = profile.filePath(QString::fromLatin1(file));
+            if (!QDir().mkpath(QFileInfo(path).absolutePath()) ||
+                !QFile(path).open(QIODevice::WriteOnly)) {
+                qFatal("cannot write the profile");
+            }
+        }
+        return profile.path();
+    }
+
+    // The real mpv started detached, as the app does, and the server it was told to open.
+    std::function<bool(const QString&, const QStringList&)> launcher(QString& server,
+                                                                     QStringList& arguments) {
+        return [&server, &arguments](const QString& program, const QStringList& given) {
+            arguments = given;
+            for (const auto& argument : given) {
+                if (argument.startsWith(QStringLiteral("--input-ipc-server="))) {
+                    server = argument.mid(QStringLiteral("--input-ipc-server=").size());
+                }
+            }
+            QProcess mpv;
+            mpv.setProgram(program);
+            mpv.setArguments(given);
+            mpv.setStandardInputFile(QProcess::nullDevice());
+            mpv.setStandardOutputFile(QProcess::nullDevice());
+            mpv.setStandardErrorFile(QProcess::nullDevice());
+            return mpv.startDetached();
+        };
     }
 
 private slots:
@@ -223,6 +347,286 @@ private slots:
         QVERIFY(!result.error().contains(QStringLiteral("reproductor incluido")));
         QVERIFY(result.error().contains(QStringLiteral("mpv")));
 #endif
+    }
+
+    // What mpv is started with: the episode and the later ones on disk not watched yet, each with
+    // its title, the first at the minute left; AnimeHub's profile from the app's folder, its keys
+    // unless the user has their own; on Linux's own setup, nothing but the IPC and the list.
+    void startsMpvWithTheEpisodesStillToWatch() {
+        const auto first = addEpisode(1);
+        const auto watched = addEpisode(2);
+        const auto half = addEpisode(3.5);
+        const auto last = addEpisode(4);
+        QVERIFY(library_->setWatchState(QStringLiteral("clip"), 2, library::WatchState::Watched));
+        const auto profile = fakeProfile();
+        const auto user = dir_->filePath(QStringLiteral("user"));
+        QVERIFY(QDir().mkpath(user));
+        PlayerSettings settings{.kind = PlayerKind::Bundled,
+                                .mpvExecutable = dir_->filePath(QStringLiteral("mpv.exe")),
+                                .configDirectory = user,
+                                .profileDirectory = profile,
+                                .episodeLabel = spanishEpisode};
+        const PlayRequest request{.slug = QStringLiteral("clip"),
+                                  .number = 1,
+                                  .filePath = first,
+                                  .title = QStringLiteral("Clip · Episodio 1"),
+                                  .startMs = 83'400};
+        const QStringList list{
+            QStringLiteral("--{"),
+            QStringLiteral("--start=83.4"),
+            QStringLiteral("--force-media-title=Clip · Episodio 1"),
+            QStringLiteral("--script-opts-append=animehub-next=Episodio 3,5"),
+            native(first),
+            QStringLiteral("--}"),
+            QStringLiteral("--{"),
+            QStringLiteral("--force-media-title=Clip · Episodio 3,5"),
+            QStringLiteral("--script-opts-append=animehub-next=Episodio 4"),
+            native(half),
+            QStringLiteral("--}"),
+            QStringLiteral("--{"),
+            QStringLiteral("--force-media-title=Clip · Episodio 4"),
+            native(last),
+            QStringLiteral("--}"),
+        };
+        const QStringList base{
+            QStringLiteral("--input-ipc-server=pipe"),
+            QStringLiteral("--config-dir=") + native(user),
+            QStringLiteral("--force-window=immediate"),
+            QStringLiteral("--keep-open=no"),
+        };
+        const QStringList withProfile{
+            QStringLiteral("--include=") + native(profile + QStringLiteral("/mpv.conf")),
+            QStringLiteral("--input-conf=") + native(profile + QStringLiteral("/input.conf")),
+            QStringLiteral("--scripts-append=") +
+                native(profile + QStringLiteral("/scripts/modernz.lua")),
+            QStringLiteral("--scripts-append=") +
+                native(profile + QStringLiteral("/scripts/thumbfast.lua")),
+            QStringLiteral("--scripts-append=") +
+                native(profile + QStringLiteral("/scripts/animehub.lua")),
+            QStringLiteral("--osd-fonts-dir=") + native(profile + QStringLiteral("/fonts")),
+            QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
+                native(settings.mpvExecutable),
+        };
+
+        auto launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        QCOMPARE(launch.arguments, base + withProfile + list);
+        QCOMPARE(launch.items.size(), 3);
+        QCOMPARE(launch.items.at(1).number, 3.5);
+        QCOMPARE(launch.items.at(2).filePath, native(last));
+        QVERIFY(!launch.arguments.contains(native(watched)));
+
+        // A hand-made input.conf of the user's replaces AnimeHub's keys.
+        QVERIFY(QFile(user + QStringLiteral("/input.conf")).open(QIODevice::WriteOnly));
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        auto expected = base + withProfile + list;
+        expected.removeAt(base.size() + 1);
+        QCOMPARE(launch.arguments, expected);
+
+        // The user's own mpv setup (Linux): only the IPC server, the start, the titles and the
+        // list; no next-episode notice, as AnimeHub's script is not there.
+        settings.userMpvConfig = true;
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        expected = QStringList{QStringLiteral("--input-ipc-server=pipe")} + list;
+        expected.removeAll(QStringLiteral("--script-opts-append=animehub-next=Episodio 3,5"));
+        expected.removeAll(QStringLiteral("--script-opts-append=animehub-next=Episodio 4"));
+        QCOMPARE(launch.arguments, expected);
+        QCOMPARE(launch.items.size(), 3);
+
+        // A profile missing a file is left out whole: mpv still plays and is followed.
+        settings.userMpvConfig = false;
+        QVERIFY(QFile::remove(profile + QStringLiteral("/scripts/thumbfast.lua")));
+        QTest::ignoreMessage(QtWarningMsg,
+                             QRegularExpression(QStringLiteral("lacks scripts/thumbfast\\.lua")));
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        QCOMPARE(launch.arguments, base + expected.mid(1));
+    }
+
+    // The real mpv with AnimeHub's profile, headless, through the whole list: the first episode
+    // from the minute left and the next ones from the start, each one followed and marked
+    // watched when it ends, and the next-episode notice once on each but the last.
+    void followsMpvThroughTheEpisodesItGoesOnTo() {
+        const auto first = addEpisode(1);
+        addEpisode(2);
+        const auto half = addEpisode(3.5);
+        const auto last = addEpisode(4);
+        QVERIFY(library_->setWatchState(QStringLiteral("clip"), 2, library::WatchState::Watched));
+        const auto log = dir_->filePath(QStringLiteral("mpv.log"));
+        const auto config = headlessConfig(QStringLiteral("log-file=") + log + u'\n');
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                              .configDirectory = config,
+                              .profileDirectory = QStringLiteral(ANIMEHUB_MPV_PROFILE),
+                              .episodeLabel = spanishEpisode,
+                              .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 1,
+                             .filePath = first,
+                             .title = QStringLiteral("Clip · Episodio 1"),
+                             .startMs = 1000}));
+        QVERIFY(arguments.contains(QStringLiteral("--include=") +
+                                   native(QStringLiteral(ANIMEHUB_MPV_PROFILE "/mpv.conf"))));
+
+        MpvClient client;
+        QString path;
+        QHash<QString, double> firstPosition; // the first position seen on each file
+        QStringList notices;
+        QJsonObject scriptOptions;
+        QJsonArray bindings;
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (name == u"path" && value.isString()) {
+                path = value.toString();
+            } else if (name == u"script-opts" && value.isObject()) {
+                scriptOptions = value.toObject();
+            } else if (name == u"input-bindings" && value.isArray()) {
+                bindings = value.toArray();
+            } else if (name == u"time-pos" && value.isDouble() && !path.isEmpty() &&
+                       !firstPosition.contains(path)) {
+                firstPosition.insert(path, value.toDouble());
+            } else if (name == u"user-data/animehub/next-notice" && value.isString() &&
+                       !value.toString().isEmpty()) {
+                notices.append(value.toString());
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        client.observe(1, QStringLiteral("path"));
+        client.observe(2, QStringLiteral("time-pos"));
+        client.observe(3, QStringLiteral("user-data/animehub/next-notice"));
+        client.observe(4, QStringLiteral("script-opts"));
+        client.observe(5, QStringLiteral("input-bindings"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(4), library::WatchState::Watched, 40'000);
+        QCOMPARE(stateOf(1), library::WatchState::Watched);
+        QCOMPARE(stateOf(3.5), library::WatchState::Watched);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000); // mpv quit after the last one
+        QVERIFY2(firstPosition.value(native(first)) >= 0.9,
+                 qPrintable(QString::number(firstPosition.value(native(first)))));
+        QVERIFY2(firstPosition.contains(native(half)) && firstPosition.value(native(half)) < 0.9,
+                 qPrintable(QString::number(firstPosition.value(native(half), -1))));
+        QCOMPARE(notices, (QStringList{QStringLiteral("Siguiente: Episodio 3,5 · Av Pág"),
+                                       QStringLiteral("Siguiente: Episodio 4 · Av Pág")}));
+
+        // The profile's options reach mpv whole: the accent, quoted for its "#", and thumbfast's
+        // mpv, a path with a colon.
+        QCOMPARE(scriptOptions.value(u"modernz-seekbarfg_color").toString(),
+                 QStringLiteral("#2f81f7"));
+        QCOMPARE(scriptOptions.value(u"thumbfast-mpv_path").toString(),
+                 native(QStringLiteral(ANIMEHUB_MPV_EXECUTABLE)));
+
+        // PotPlayer's keys, from the profile's input.conf over mpv's defaults.
+        const auto boundTo = [&bindings](const QString& key) {
+            for (const auto& entry : std::as_const(bindings)) {
+                const auto binding = entry.toObject();
+                if (binding.value(u"key").toString() == key &&
+                    binding.value(u"section").toString() == u"default" &&
+                    !binding.value(u"is_weak").toBool()) {
+                    return binding.value(u"cmd").toString();
+                }
+            }
+            return QString();
+        };
+        const QList<std::pair<QString, QString>> keys{
+            {QStringLiteral("ENTER"), QStringLiteral("cycle fullscreen")},
+            {QStringLiteral("MBTN_LEFT_DBL"), QStringLiteral("cycle fullscreen")},
+            {QStringLiteral("ESC"), QStringLiteral("set fullscreen no")},
+            {QStringLiteral("SPACE"), QStringLiteral("cycle pause")},
+            {QStringLiteral("LEFT"), QStringLiteral("seek -5")},
+            {QStringLiteral("RIGHT"), QStringLiteral("seek 5")},
+            {QStringLiteral("Ctrl+LEFT"), QStringLiteral("seek -30")},
+            {QStringLiteral("Ctrl+RIGHT"), QStringLiteral("seek 30")},
+            {QStringLiteral("UP"), QStringLiteral("add volume 5")},
+            {QStringLiteral("DOWN"), QStringLiteral("add volume -5")},
+            {QStringLiteral("WHEEL_UP"), QStringLiteral("add volume 5")},
+            {QStringLiteral("WHEEL_DOWN"), QStringLiteral("add volume -5")},
+            {QStringLiteral("PGUP"), QStringLiteral("playlist-prev")},
+            {QStringLiteral("PGDWN"), QStringLiteral("playlist-next")},
+            {QStringLiteral("m"), QStringLiteral("cycle mute")},
+        };
+        for (const auto& [key, command] : keys) {
+            QCOMPARE(boundTo(key), command);
+        }
+
+        // ModernZ and thumbfast load from the profile without an error.
+        QFile file(log);
+        QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto text = QString::fromUtf8(file.readAll());
+        QVERIFY(text.contains(QStringLiteral("modernz.lua")));
+        QVERIFY(text.contains(QStringLiteral("thumbfast.lua")));
+        static const QRegularExpression kError(
+            QStringLiteral(R"(\]\[[ef]\]\[(modernz|thumbfast|animehub|cplayer|input)\][^\n]*)"));
+        const auto error = kError.match(text);
+        QVERIFY2(!error.hasMatch(), qPrintable(error.captured()));
+    }
+
+    // Skipping to the next episode (Av Pág) and closing mpv halfway: each episode is saved where
+    // it was left (the library then keeps only the last one in progress), and the one never
+    // reached stays as it was.
+    void savesEachEpisodeWhereMpvLeftIt() {
+        const auto first = addEpisode(1);
+        const auto second = addEpisode(2);
+        addEpisode(3);
+        const auto config = headlessConfig();
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                              .configDirectory = config,
+                              .profileDirectory = QStringLiteral(ANIMEHUB_MPV_PROFILE),
+                              .episodeLabel = spanishEpisode,
+                              .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 1,
+                             .filePath = first,
+                             .title = QStringLiteral("Clip · Episodio 1")}));
+        // Between two saves of the first episode five seconds go by: only leaving it saves it
+        // past its first second.
+        qint64 firstLeftAt = -1;
+        QObject::connect(&player, &Player::progressChanged, &player,
+                         [&](const QString&, double number) {
+                             if (number == 1 && stateOf(1) == library::WatchState::Watching) {
+                                 firstLeftAt = positionOf(1);
+                             }
+                         });
+        MpvClient client;
+        QString path;
+        bool skipped = false;
+        bool closed = false;
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (name == u"path" && value.isString()) {
+                path = value.toString();
+            } else if (name == u"time-pos" && value.toDouble() >= 1.5) {
+                if (!skipped && path == native(first)) {
+                    skipped = true;
+                    client.send({QStringLiteral("playlist-next")});
+                } else if (!closed && path == native(second)) {
+                    closed = true;
+                    client.send({QStringLiteral("quit")});
+                }
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        client.observe(1, QStringLiteral("path"));
+        client.observe(2, QStringLiteral("time-pos"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(closed && !player.isTracking(), 20'000);
+        QVERIFY2(firstLeftAt >= 1000 && firstLeftAt < 3000,
+                 qPrintable(QString::number(firstLeftAt)));
+        QCOMPARE(stateOf(1), library::WatchState::Unwatched);
+        QCOMPARE(stateOf(2), library::WatchState::Watching);
+        QVERIFY2(positionOf(2) >= 1000 && positionOf(2) < 3000,
+                 qPrintable(QString::number(positionOf(2))));
+        QCOMPARE(stateOf(3), library::WatchState::Unwatched);
     }
 };
 

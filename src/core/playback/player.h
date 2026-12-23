@@ -35,6 +35,13 @@ struct PlayerSettings {
     PlayerKind kind = PlayerKind::Bundled;
     QString mpvExecutable;   // the bundled mpv
     QString configDirectory; // mpv's own settings, separate from any user mpv setup
+    // AnimeHub's mpv profile, shipped read-only with the app (see mpvLaunch); empty, none.
+    QString profileDirectory;
+    // Linux: the system's mpv keeps the user's own ~/.config/mpv, and gets only the IPC server,
+    // the start position, the titles and the playlist.
+    bool userMpvConfig = false;
+    // "Episodio 12,5" for an episode number, as the app shows it.
+    std::function<QString(double number)> episodeLabel;
     // Optional launcher override for mpv (used in tests to inject a deterministic IPC peer);
     // unset, Player runs `mpvExecutable` detached via QProcess.
     std::function<bool(const QString& program, const QStringList& arguments)> startMpv;
@@ -53,9 +60,19 @@ struct PlayRequest {
     qint64 startMs = 0;
 };
 
+// One file of a playlist handed to an external player.
+struct PlaylistItem {
+    double number = 0;
+    QString filePath; // native separators, as the player gets it
+};
+
+// What an external player plays for `request`: the episode and then the next ones on disk not
+// watched yet, in order, which it goes on to by itself.
+[[nodiscard]] QList<PlaylistItem> playlistFor(library::LibraryRepository& library,
+                                              const PlayRequest& request);
+
 // How PotPlayer is started for `request`: in its own process ("/new"), at the start position,
-// with the episode and then the next ones on disk not watched yet, in order, which it goes on
-// to by itself. `folders` holds where those files are, for following its window.
+// with playlistFor(request). `folders` holds where those files are, for following its window.
 struct PotPlayerLaunch {
     QStringList arguments;
     QStringList folders;
@@ -63,15 +80,32 @@ struct PotPlayerLaunch {
 [[nodiscard]] PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library,
                                               const PlayRequest& request);
 
+// How mpv is started for `request`, reporting to the IPC server `ipc_server`: with
+// playlistFor(request), each file with its own title and the first one at the start position.
+//
+// With AnimeHub's profile (settings.profileDirectory), mpv keeps its settings in
+// settings.configDirectory (<data>/mpv: where mpv writes, and where anything the user adds by
+// hand still loads) and reads the profile straight from the app's folder, so an update of the
+// app updates it and AnimeHub never writes over a file of the user's: its mpv.conf is applied
+// over the user's for the options it sets; its input.conf, unless the user has one there; its
+// scripts (ModernZ, thumbfast and the next-episode notice, told each file's next episode) and
+// the controller's icon font. With settings.userMpvConfig, none of that: the user's own mpv.
+struct MpvLaunch {
+    QStringList arguments;
+    QList<PlaylistItem> items;
+};
+[[nodiscard]] MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& request,
+                                  const PlayerSettings& settings, const QString& ipc_server);
+
 // Whether a stop at `position` of `duration` counts as watched: the last 10 %, or the last two
 // minutes of an episode longer than ten (ending and preview).
 [[nodiscard]] bool countsAsWatched(qint64 position_ms, qint64 duration_ms);
 
-// Plays downloaded episodes outside AnimeHub. The bundled mpv reports its position over IPC, so
-// progress and "watched" are exact. PotPlayer, chosen or the system's player for the file, gets
-// the episode and the next unwatched ones on disk as its list, and its window is followed while
-// it goes through them. Any other system player only marks the episode watched when it opens.
-// Closing AnimeHub never stops a video.
+// Plays downloaded episodes outside AnimeHub. mpv and PotPlayer (chosen, or the system's player
+// for the file) get the episode and the next unwatched ones on disk as their list. mpv reports
+// the file it plays and its position over IPC, so each episode's progress and "watched" are
+// exact; PotPlayer's window is followed while it goes through them. Any other system player only
+// marks the episode watched when it opens. Closing AnimeHub never stops a video.
 class Player final : public QObject {
     Q_OBJECT
 
@@ -102,6 +136,8 @@ private:
     // closes as when its window is closed.
     void closePlaylist();
     void handleMessage(const QByteArray& line);
+    // mpv went on to `path`: the item it left is saved, and positions go to the one it plays.
+    void followFile(const QString& path);
     void save(bool final_save);
     void endSession();
 
