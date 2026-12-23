@@ -37,6 +37,9 @@ struct PlayerSettings {
     QString configDirectory; // mpv's own settings, separate from any user mpv setup
     // AnimeHub's mpv profile, shipped read-only with the app (see mpvLaunch); empty, none.
     QString profileDirectory;
+    // The profile is mpv's own settings folder, for an mpv older than 0.38 (Linux: the system's,
+    // 0.37 on Ubuntu 24.04), which cannot be pointed at the profile's fonts any other way.
+    bool profileAsConfigDirectory = false;
     // Linux: the system's mpv keeps the user's own ~/.config/mpv, and gets only the IPC server,
     // the start position, the titles and the playlist.
     bool userMpvConfig = false;
@@ -83,13 +86,14 @@ struct PotPlayerLaunch {
 // How mpv is started for `request`, reporting to the IPC server `ipc_server`: with
 // playlistFor(request), each file with its own title and the first one at the start position.
 //
-// With AnimeHub's profile (settings.profileDirectory), mpv keeps its settings in
-// settings.configDirectory (<data>/mpv: where mpv writes, and where anything the user adds by
-// hand still loads) and reads the profile straight from the app's folder, so an update of the
-// app updates it and AnimeHub never writes over a file of the user's: its mpv.conf is applied
-// over the user's for the options it sets; its input.conf, unless the user has one there; its
-// scripts (ModernZ, thumbfast and the next-episode notice, told each file's next episode) and
-// the controller's icon font. With settings.userMpvConfig, none of that: the user's own mpv.
+// AnimeHub's profile (settings.profileDirectory) is read straight from the app's folder, so an
+// update of the app updates it, and AnimeHub never writes a file mpv reads. mpv writes in
+// settings.configDirectory (<data>/mpv). Pointed at that folder (the bundled mpv), mpv also
+// loads what is in it, then the profile on top: its mpv.conf over the options it sets, its
+// input.conf, its scripts (ModernZ, thumbfast and the next-episode notice, told each file's next
+// episode) and the controller's icon font. With settings.profileAsConfigDirectory, the profile
+// is mpv's settings folder itself, and only watch-later and caches go to <data>/mpv. Keys of
+// one's own come with settings.userMpvConfig (Linux): the user's own mpv, without any of this.
 struct MpvLaunch {
     QStringList arguments;
     QList<PlaylistItem> items;

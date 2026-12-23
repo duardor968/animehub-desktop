@@ -337,27 +337,37 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
         const auto native = [&profile](QLatin1StringView file) {
             return QDir::toNativeSeparators(profile.filePath(file));
         };
+        const QDir config(settings.configDirectory);
+        const auto writable = [&config](const QString& folder) {
+            return QDir::toNativeSeparators(config.filePath(folder));
+        };
+        const bool profile_as_config = with_profile && settings.profileAsConfigDirectory;
+        launch.arguments << QStringLiteral("--config-dir=") +
+                                (profile_as_config
+                                     ? QDir::toNativeSeparators(profile.path())
+                                     : QDir::toNativeSeparators(settings.configDirectory));
         // A window from the start, and mpv quits at the end, so the episode counts as watched;
         // over any profile, as following the playback depends on them.
-        launch.arguments << QStringLiteral("--config-dir=") +
-                                QDir::toNativeSeparators(settings.configDirectory)
-                         << QStringLiteral("--force-window=immediate")
+        launch.arguments << QStringLiteral("--force-window=immediate")
                          << QStringLiteral("--keep-open=no");
-        if (with_profile) {
-            launch.arguments << QStringLiteral("--include=") + native(kProfileConfig);
-            // A hand-made input.conf in the user's folder replaces AnimeHub's keys whole.
-            if (!QFileInfo::exists(QDir(settings.configDirectory).filePath(kProfileInput))) {
-                launch.arguments << QStringLiteral("--input-conf=") + native(kProfileInput);
-            }
+        if (profile_as_config) {
+            // mpv loads the profile as its own settings; what it writes goes to the data folder.
+            launch.arguments
+                << QStringLiteral("--watch-later-dir=") + writable(QStringLiteral("watch_later"))
+                << QStringLiteral("--gpu-shader-cache-dir=") + writable(QStringLiteral("cache"))
+                << QStringLiteral("--icc-cache-dir=") + writable(QStringLiteral("cache"));
+        } else if (with_profile) {
+            launch.arguments << QStringLiteral("--include=") + native(kProfileConfig)
+                             << QStringLiteral("--input-conf=") + native(kProfileInput);
             for (const auto script : kProfileScripts) {
                 launch.arguments << QStringLiteral("--scripts-append=") + native(script);
             }
             launch.arguments << QStringLiteral("--osd-fonts-dir=") + native(kProfileFonts);
-            // Seek-bar thumbnails from this same mpv, not whichever one is on PATH.
-            if (QFileInfo(settings.mpvExecutable).isAbsolute()) {
-                launch.arguments << QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
-                                        QDir::toNativeSeparators(settings.mpvExecutable);
-            }
+        }
+        // Seek-bar thumbnails from this same mpv, not whichever one is on PATH.
+        if (with_profile && QFileInfo(settings.mpvExecutable).isAbsolute()) {
+            launch.arguments << QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
+                                    QDir::toNativeSeparators(settings.mpvExecutable);
         }
     }
 
@@ -478,9 +488,10 @@ void Player::followFile(const QString& path) {
 #endif
     };
     const auto played = key(path);
+    const auto& items = s.items;
     const auto found = std::ranges::find_if(
-        s.items, [&](const PlaylistItem& item) { return key(item.filePath) == played; });
-    const qsizetype index = found == s.items.cend() ? -1 : found - s.items.cbegin();
+        items, [&](const PlaylistItem& item) { return key(item.filePath) == played; });
+    const qsizetype index = found == items.cend() ? -1 : found - items.cbegin();
     if (index == s.current) {
         return;
     }
@@ -490,8 +501,13 @@ void Player::followFile(const QString& path) {
     s.savedPositionMs = -1;
     s.savedAt = {};
     s.reachedEnd = false;
-    // The duration stays until mpv tells the new file's: the same one, between episodes, is not
-    // always told again.
+    s.durationMs = 0;
+    // Asked again: two episodes of the same length can go by without mpv telling it anew.
+    if (s.socket.state() == QLocalSocket::ConnectedState) {
+        s.socket.write(command({QStringLiteral("unobserve_property"), 2}));
+        s.socket.write(
+            command({QStringLiteral("observe_property"), 2, QStringLiteral("duration")}));
+    }
 }
 
 void Player::save(bool final_save) {

@@ -1,6 +1,7 @@
 #include "playback/player.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -126,6 +127,46 @@ class PlayerTest final : public QObject {
             qFatal("cannot add an episode");
         }
         return path;
+    }
+
+    // A copy of the profile the build stages, without a window or sound, and every file in it.
+    QString headlessProfile(const QString& extra = {}) {
+        const QDir staged(QStringLiteral(ANIMEHUB_MPV_PROFILE));
+        const QDir copy(dir_->filePath(
+            QStringLiteral("profile-%1").arg(QRandomGenerator::global()->generate())));
+        for (const auto& file : profileFiles(staged.path())) {
+            const auto target = copy.filePath(staged.relativeFilePath(file));
+            if (!QDir().mkpath(QFileInfo(target).absolutePath()) || !QFile::copy(file, target)) {
+                qFatal("cannot copy the profile");
+            }
+        }
+        QFile conf(copy.filePath(QStringLiteral("mpv.conf")));
+        if (!conf.open(QIODevice::Append)) {
+            qFatal("cannot write the profile's mpv.conf");
+        }
+        conf.write("\nvo=null\nao=null\n" + extra.toUtf8());
+        return copy.path();
+    }
+
+    static QStringList profileFiles(const QString& folder) {
+        QStringList files;
+        QDirIterator it(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            files.append(it.next());
+        }
+        files.sort();
+        return files;
+    }
+
+    // Each way the app points mpv at the profile: over the data folder (the bundled mpv, 0.42)
+    // and as mpv's own folder (Linux's system mpv, 0.37 on Ubuntu 24.04). The bundled mpv can
+    // take both; mpv before 0.38 lacks --osd-fonts-dir, so Linux runs only its own.
+    static void profileModes() {
+        QTest::addColumn<bool>("profileAsConfig");
+#ifdef Q_OS_WIN
+        QTest::newRow("profile over the data folder") << false;
+#endif
+        QTest::newRow("profile as mpv's folder") << true;
     }
 
     // A profile with every file mpvLaunch looks for, all empty.
@@ -415,12 +456,29 @@ private slots:
         QCOMPARE(launch.items.at(2).filePath, native(last));
         QVERIFY(!launch.arguments.contains(native(watched)));
 
-        // A hand-made input.conf of the user's replaces AnimeHub's keys.
+        // An input.conf of the user's in the data folder does not take AnimeHub's keys away.
         QVERIFY(QFile(user + QStringLiteral("/input.conf")).open(QIODevice::WriteOnly));
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
-        auto expected = base + withProfile + list;
-        expected.removeAt(base.size() + 1);
-        QCOMPARE(launch.arguments, expected);
+        QCOMPARE(launch.arguments, base + withProfile + list);
+
+        // Linux's system mpv, maybe 0.37: the profile is mpv's own folder, so its fonts load
+        // without --osd-fonts-dir (mpv 0.38); what mpv writes goes to the data folder.
+        settings.profileAsConfigDirectory = true;
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        const QStringList asConfig = QStringList{
+            QStringLiteral("--input-ipc-server=pipe"),
+            QStringLiteral("--config-dir=") + native(profile),
+            QStringLiteral("--force-window=immediate"),
+            QStringLiteral("--keep-open=no"),
+            QStringLiteral("--watch-later-dir=") + native(user + QStringLiteral("/watch_later")),
+            QStringLiteral("--gpu-shader-cache-dir=") + native(user + QStringLiteral("/cache")),
+            QStringLiteral("--icc-cache-dir=") + native(user + QStringLiteral("/cache")),
+            QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
+                native(settings.mpvExecutable),
+        };
+        QCOMPARE(launch.arguments, asConfig + list);
+        settings.profileAsConfigDirectory = false;
+        auto expected = list;
 
         // The user's own mpv setup (Linux): only the IPC server, the start, the titles and the
         // list; no next-episode notice, as AnimeHub's script is not there.
@@ -439,6 +497,15 @@ private slots:
                              QRegularExpression(QStringLiteral("lacks scripts/thumbfast\\.lua")));
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         QCOMPARE(launch.arguments, base + expected.mid(1));
+        settings.profileAsConfigDirectory = true;
+        QTest::ignoreMessage(QtWarningMsg,
+                             QRegularExpression(QStringLiteral("lacks scripts/thumbfast\\.lua")));
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        QCOMPARE(launch.arguments, base + expected.mid(1));
+    }
+
+    void followsMpvThroughTheEpisodesItGoesOnTo_data() {
+        profileModes();
     }
 
     // The real mpv with AnimeHub's profile, headless, through the whole list: the first episode
@@ -450,19 +517,23 @@ private slots:
         const auto half = addEpisode(3.5);
         const auto last = addEpisode(4);
         QVERIFY(library_->setWatchState(QStringLiteral("clip"), 2, library::WatchState::Watched));
+        QFETCH(bool, profileAsConfig);
         const auto log = dir_->filePath(QStringLiteral("mpv.log"));
-        const auto config = headlessConfig(QStringLiteral("log-file=") + log + u'\n');
+        const auto config = headlessConfig();
+        const auto profile = headlessProfile(QStringLiteral("log-file=") + log + u'\n');
+        const auto before = profileFiles(profile);
         QString server;
         QStringList arguments;
         Player player(*library_,
                       [&] {
-                          return PlayerSettings{
-                              .kind = PlayerKind::Bundled,
-                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
-                              .configDirectory = config,
-                              .profileDirectory = QStringLiteral(ANIMEHUB_MPV_PROFILE),
-                              .episodeLabel = spanishEpisode,
-                              .startMpv = launcher(server, arguments)};
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .profileDirectory = profile,
+                                                .profileAsConfigDirectory = profileAsConfig,
+                                                .episodeLabel = spanishEpisode,
+                                                .startMpv = launcher(server, arguments)};
                       },
                       {});
         QVERIFY(player.play({.slug = QStringLiteral("clip"),
@@ -470,8 +541,10 @@ private slots:
                              .filePath = first,
                              .title = QStringLiteral("Clip · Episodio 1"),
                              .startMs = 1000}));
-        QVERIFY(arguments.contains(QStringLiteral("--include=") +
-                                   native(QStringLiteral(ANIMEHUB_MPV_PROFILE "/mpv.conf"))));
+        QVERIFY(arguments.contains(profileAsConfig
+                                       ? QStringLiteral("--config-dir=") + native(profile)
+                                       : QStringLiteral("--include=") +
+                                             native(profile + QStringLiteral("/mpv.conf"))));
 
         MpvClient client;
         QString path;
@@ -562,27 +635,36 @@ private slots:
             QStringLiteral(R"(\]\[[ef]\]\[(modernz|thumbfast|animehub|cplayer|input)\][^\n]*)"));
         const auto error = kError.match(text);
         QVERIFY2(!error.hasMatch(), qPrintable(error.captured()));
+        // mpv wrote nothing in the profile, even when it is its settings folder.
+        QCOMPARE(profileFiles(profile), before);
     }
 
     // Skipping to the next episode (Av Pág) and closing mpv halfway: each episode is saved where
     // it was left (the library then keeps only the last one in progress), and the one never
     // reached stays as it was.
+    void savesEachEpisodeWhereMpvLeftIt_data() {
+        profileModes();
+    }
+
     void savesEachEpisodeWhereMpvLeftIt() {
+        QFETCH(bool, profileAsConfig);
         const auto first = addEpisode(1);
         const auto second = addEpisode(2);
         addEpisode(3);
         const auto config = headlessConfig();
+        const auto profile = headlessProfile();
         QString server;
         QStringList arguments;
         Player player(*library_,
                       [&] {
-                          return PlayerSettings{
-                              .kind = PlayerKind::Bundled,
-                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
-                              .configDirectory = config,
-                              .profileDirectory = QStringLiteral(ANIMEHUB_MPV_PROFILE),
-                              .episodeLabel = spanishEpisode,
-                              .startMpv = launcher(server, arguments)};
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .profileDirectory = profile,
+                                                .profileAsConfigDirectory = profileAsConfig,
+                                                .episodeLabel = spanishEpisode,
+                                                .startMpv = launcher(server, arguments)};
                       },
                       {});
         QVERIFY(player.play({.slug = QStringLiteral("clip"),

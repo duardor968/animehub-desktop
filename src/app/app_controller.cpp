@@ -332,7 +332,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
                 // Shipped next to the executable, so an update of the app updates it.
                 .profileDirectory = QDir(paths_.engines).filePath(QStringLiteral("mpv-profile")),
 #ifdef Q_OS_LINUX
-                // Only the system's mpv may keep its user's setup; the bundled one is AnimeHub's.
+                // The system's mpv may be 0.37 (Ubuntu 24.04). Only it may keep its user's setup;
+                // the bundled one is AnimeHub's.
+                .profileAsConfigDirectory = true,
                 .userMpvConfig = settings_->userMpvConfig(),
 #endif
                 .episodeLabel = display::episode,
