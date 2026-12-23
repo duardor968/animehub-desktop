@@ -1119,6 +1119,88 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*n4)->state, TaskState::Completed,
                                   kDownloadTestTimeout);
     }
+
+    void failedBatchSavePreservesMemoryStateAndDiskPartials() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+
+        const auto ep1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        const auto ep2 = f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(ep1 && ep2);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            f_.taskOf(*ep1)->state == TaskState::Downloading && f_.taskOf(*ep1)->bytesDone > 0 &&
+                f_.taskOf(*ep2)->state == TaskState::Downloading && f_.taskOf(*ep2)->bytesDone > 0,
+            kDownloadTestTimeout);
+        const auto partial1 = f_.taskOf(*ep1)->targetPath + QStringLiteral(".mega");
+        const auto ctrl1 = partial1 + QStringLiteral(".aria2");
+        QVERIFY(QFileInfo::exists(partial1));
+        QVERIFY(QFileInfo::exists(ctrl1));
+
+        // Fail every SQLite UPDATE on `download` (simulates disk-full / I/O error mid-transaction).
+        const auto enableFailTrigger = [&] {
+            QVERIFY(f_.database->run(
+                QStringLiteral("CREATE TEMP TRIGGER fail_download_update BEFORE UPDATE ON download "
+                               "BEGIN SELECT RAISE(ABORT, 'disk full'); END")));
+        };
+        const auto disableFailTrigger = [&] {
+            QVERIFY(f_.database->run(QStringLiteral("DROP TRIGGER temp.fail_download_update")));
+        };
+
+        enableFailTrigger();
+        QSignalSpy changed(f_.manager.get(), &DownloadManager::taskChanged);
+        QSignalSpy queue_spy(f_.manager.get(), &DownloadManager::queueStateChanged);
+
+        // 1. cancelSeries fails transaction: no state mutation, no transfer drop, no partial
+        // delete.
+        f_.manager->cancelSeries(kFrieren);
+        QCoreApplication::processEvents();
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Downloading);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Downloading);
+        QCOMPARE((**f_.repository->task(*ep1)).state, TaskState::Downloading);
+        QCOMPARE((**f_.repository->task(*ep2)).state, TaskState::Downloading);
+        QVERIFY(f_.manager->activeTaskFor(kFrieren, 1).has_value());
+        QCOMPARE(f_.engine->removeCount(), 0);
+        QVERIFY(QFileInfo::exists(partial1));
+        QVERIFY(QFileInfo::exists(ctrl1));
+        QCOMPARE(changed.size(), 0);
+
+        // 2. pauseSeries, pauseAll and setQueueRunning(false) leave memory, engine & DB intact.
+        f_.manager->pauseSeries(kFrieren);
+        f_.manager->pauseAll();
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Downloading);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Downloading);
+        QCOMPARE((**f_.repository->task(*ep1)).state, TaskState::Downloading);
+        QVERIFY(f_.manager->queueRunning());
+        QCOMPARE(f_.engine->pauseCount(), 0);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(queue_spy.size(), 0);
+
+        // 3. Re-enable writes, pause cleanly, then fail UPDATE during
+        // resumeAll/setQueueRunning(true).
+        disableFailTrigger();
+        f_.manager->setQueueRunning(false);
+        QVERIFY(!f_.manager->queueRunning());
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Paused);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Paused);
+        QCOMPARE((**f_.repository->task(*ep1)).state, TaskState::Paused);
+
+        enableFailTrigger();
+        changed.clear();
+        queue_spy.clear();
+        f_.manager->resumeAll();
+        f_.manager->setQueueRunning(true);
+        QVERIFY(!f_.manager->queueRunning());
+        QCOMPARE(f_.taskOf(*ep1)->state, TaskState::Paused);
+        QCOMPARE(f_.taskOf(*ep2)->state, TaskState::Paused);
+        QCOMPARE((**f_.repository->task(*ep1)).state, TaskState::Paused);
+        QCOMPARE(f_.engine->resumeCount(), 0);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(queue_spy.size(), 0);
+
+        disableFailTrigger();
+    }
 };
 
 QTEST_GUILESS_MAIN(DownloadManagerQueueTest)

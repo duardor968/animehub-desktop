@@ -118,9 +118,9 @@ private slots:
                                                  *f_.pixeldrain, *f_.repository, *f_.library};
         QCOMPARE(defaults.jdPollInterval, std::chrono::seconds(5));
         QVERIFY(defaults.jdPollInterval > defaults.pollInterval);
-        // Native polls at 10 ms while JD polls at 200 ms: verify JD keeps its slower cadence.
+        // Native polls at 10 ms while JD polls at 250 ms: verify JD keeps its slower cadence.
         f_.pollInterval = std::chrono::milliseconds(10);
-        f_.jdPollInterval = std::chrono::milliseconds(200);
+        f_.jdPollInterval = std::chrono::milliseconds(250);
         f_.restart();
         f_.maxConcurrent = 1;
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
@@ -139,12 +139,13 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*native)->state, TaskState::Completed,
                                   kDownloadTestTimeout);
         QCOMPARE(f_.taskOf(*handed)->state, TaskState::Downloading);
-        // Wait for one JD poll tick and verify the poll count only grew by 1..2 (not at native's
-        // 10 ms rate).
-        const auto before = f_.server->count("/downloadsV2/queryLinks");
-        QTRY_VERIFY_WITH_TIMEOUT(f_.server->count("/downloadsV2/queryLinks") >= before + 1,
-                                 kDownloadTestTimeout);
-        QVERIFY(f_.server->count("/downloadsV2/queryLinks") - before <= 2);
+        // Measure the real interval between two consecutive timer-driven JD polls.
+        const auto start = jd.queryLinksTimesMs.size();
+        QTRY_VERIFY_WITH_TIMEOUT(jd.queryLinksTimesMs.size() >= start + 2, kDownloadTestTimeout);
+        const qint64 interval_ms = jd.queryLinksTimesMs[start + 1] - jd.queryLinksTimesMs[start];
+        // Allow 25 ms Windows coarse-timer jitter below 250 ms (still >20x slower than 10 ms).
+        QVERIFY2(interval_ms >= 225,
+                 qPrintable(QStringLiteral("JD poll interval was %1 ms").arg(interval_ms)));
     }
 
     void jdJobWithoutFilesFailsAndARetryHandsItOverAgain() {

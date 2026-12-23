@@ -37,6 +37,59 @@ bool aria2ControlHasCompletedPiece(const QString& path) {
     return (static_cast<uchar>(raw[34]) & 0x80u) != 0;
 }
 
+// Thin pass-through over real Aria2 that records the latest gid for status inspection in tests.
+class Aria2Spy final : public ITransferEngine {
+public:
+    explicit Aria2Spy(Aria2& inner, QObject* parent = nullptr)
+        : ITransferEngine(parent), inner_(inner) {
+        connect(&inner_, &ITransferEngine::ready, this, &ITransferEngine::ready);
+        connect(&inner_, &ITransferEngine::failed, this, &ITransferEngine::failed);
+    }
+
+    void start() override {
+        inner_.start();
+    }
+    [[nodiscard]] bool isReady() const override {
+        return inner_.isReady();
+    }
+    [[nodiscard]] bool isActive() const override {
+        return inner_.isActive();
+    }
+    void add(const Request& request, QObject* context, AddDone done) override {
+        inner_.add(request, context,
+                   [this, done = std::move(done)](const std::expected<QString, QString>& gid) {
+                       if (gid) {
+                           last_gid_ = *gid;
+                       }
+                       done(gid);
+                   });
+    }
+    void pause(const QString& gid) override {
+        inner_.pause(gid);
+    }
+    void resume(const QString& gid) override {
+        inner_.resume(gid);
+    }
+    void remove(const QString& gid, QObject* context = nullptr,
+                std::function<void()> stopped = {}) override {
+        inner_.remove(gid, context, std::move(stopped));
+    }
+    void status(const QStringList& gids, QObject* context, StatusDone done) override {
+        inner_.status(gids, context, std::move(done));
+    }
+    void shutdown(std::function<void()> done, bool save_session = true) override {
+        inner_.shutdown(std::move(done), save_session);
+    }
+
+    [[nodiscard]] QString lastGid() const {
+        return last_gid_;
+    }
+
+private:
+    Aria2& inner_;
+    QString last_gid_;
+};
+
 } // namespace
 
 // Real-aria2 integration suite against the local HTTP test server (proxy mode none).
@@ -55,6 +108,7 @@ class DownloadManagerAria2Test final : public QObject {
     std::unique_ptr<mega::Api> mega_;
     std::unique_ptr<pixeldrain::Api> pixeldrain_;
     std::unique_ptr<Aria2> aria2_;
+    std::unique_ptr<Aria2Spy> spy_;
     std::unique_ptr<DownloadManager> manager_;
     QString downloads_;
     int max_concurrent_ = 2;
@@ -149,9 +203,10 @@ class DownloadManagerAria2Test final : public QObject {
         aria2_ = std::make_unique<Aria2>(*network_, QStringLiteral(ANIMEHUB_ARIA2_EXECUTABLE),
                                          "AnimeHub-Desktop-Test");
         aria2_->setProxy(network::ProxyConfig{.mode = network::ProxyMode::None});
+        spy_ = std::make_unique<Aria2Spy>(*aria2_);
         manager_ = std::make_unique<DownloadManager>(
             DownloadManager::Services{*api_,
-                                      *aria2_,
+                                      *spy_,
                                       *mega_,
                                       *pixeldrain_,
                                       *repository_,
@@ -205,6 +260,7 @@ private slots:
         manager_->shutdown([&] { stopped = true; }, false);
         QTRY_VERIFY_WITH_TIMEOUT(stopped, 5000);
         manager_.reset();
+        spy_.reset();
         aria2_.reset();
         api_.reset();
         mega_.reset();
@@ -274,11 +330,36 @@ private slots:
         QSignalSpy completed(manager_.get(), &DownloadManager::taskCompleted);
         const auto id = *manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
         QTRY_VERIFY_WITH_TIMEOUT(taskOf(id)->bytesDone > 0, kAria2Timeout);
+        const auto gid = spy_->lastGid();
+        QVERIFY(!gid.isEmpty());
         manager_->pause(id);
         QCOMPARE(taskOf(id)->state, TaskState::Paused);
-        const auto paused_at = taskOf(id)->bytesDone;
-        QCoreApplication::processEvents();
-        QCOMPARE(taskOf(id)->bytesDone, paused_at);
+        // Wait for aria2 itself to report Paused before checking bytes and resuming.
+        const auto queryAria2 = [&]() -> std::optional<Aria2::Transfer> {
+            QObject receiver;
+            std::optional<Aria2::Transfer> result;
+            bool answered = false;
+            aria2_->status({gid}, &receiver, [&](const auto& transfers) {
+                answered = true;
+                if (transfers && !transfers->isEmpty()) {
+                    result = transfers->first();
+                }
+            });
+            if (!QTest::qWaitFor([&] { return answered; }, 2000)) {
+                return std::nullopt;
+            }
+            return result;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const auto st = queryAria2();
+                return st && st->status == Aria2::Transfer::Status::Paused;
+            }(),
+            kAria2Timeout);
+        const auto paused_status = queryAria2();
+        QVERIFY(paused_status && paused_status->status == Aria2::Transfer::Status::Paused);
+        const auto paused_at = paused_status->completedBytes;
+        QCOMPARE(queryAria2()->completedBytes, paused_at);
         // Asking for the episode again resumes the same task.
         QCOMPARE(*manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual), id);
         QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, kAria2Timeout);
@@ -314,6 +395,7 @@ private slots:
         manager_->shutdown([&] { stopped = true; }, false);
         QTRY_VERIFY_WITH_TIMEOUT(stopped, 5000);
         manager_.reset();
+        spy_.reset();
         aria2_.reset();
         QCOMPARE(leftovers(downloads_).size(), 2);
 

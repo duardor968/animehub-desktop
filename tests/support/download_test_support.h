@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -189,12 +190,15 @@ public:
     qint64 bytesLoaded = 2;
     qint64 speed = 0;
     QStringList renamed;
+    QElapsedTimer clock;
+    QList<qint64> queryLinksTimesMs;
 
     [[nodiscard]] QByteArray owned() const {
         return mirrors ? "[88,89]&[]" : "[88]&[]";
     }
 
     void install(HttpTestServer& server) {
+        clock.start();
         server.route("GET", "/linkgrabberv2/addLinks", [this](const auto& r) {
             ++submissions;
             const auto object =
@@ -207,6 +211,7 @@ public:
                                             .delayMs = submitDelay};
         });
         server.route("GET", "/downloadsV2/queryLinks", [this](const auto& r) {
+            queryLinksTimesMs.append(clock.elapsed());
             scoped = scoped && QUrl::fromPercentEncoding(r.query).contains(
                                    QStringLiteral("\"jobUUIDs\":[77]"));
             QJsonArray links;
