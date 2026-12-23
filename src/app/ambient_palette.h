@@ -22,6 +22,8 @@ namespace animehub::app {
 
 // Extracts dark-safe dominant ambient colours from a poster once off the UI thread, caches them
 // in memory and on disk, and notifies QML bindings through `revision` when new colours arrive.
+// A remote poster is read from the QML images' disk cache, where the page's own image puts it,
+// and downloaded only when it does not get there.
 class AmbientPalette : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -47,7 +49,9 @@ public:
     Q_INVOKABLE QVariantMap colorsFor(const QUrl& posterUrl);
 
     [[nodiscard]] static Palette extractFromImage(const QImage& image);
-    static void configure(QNetworkAccessManager* network, const QString& cache_file);
+    // `image_cache`: the folder of the QML images' disk cache, only read here.
+    static void configure(QNetworkAccessManager* network, const QString& cache_file,
+                          const QString& image_cache = {});
 
 signals:
     void revisionChanged();
@@ -57,7 +61,12 @@ private:
 
     static void postResult(const std::shared_ptr<DispatchState>& state, const QString& key,
                            const Palette& palette, bool ok);
-    void applyConfiguration(QNetworkAccessManager* network, const QString& cache_file);
+    void applyConfiguration(QNetworkAccessManager* network, const QString& cache_file,
+                            const QString& image_cache);
+    // Looks for the poster in the images' cache, `attempt` times so far, then downloads it.
+    void fetch(const QString& key, const QUrl& url, int attempt);
+    void missed(const QString& key, const QUrl& url, int attempt);
+    void download(const QString& key, const QUrl& url);
     void dispatchExtractFile(const QString& key, const QString& file_path);
     void dispatchExtractBytes(const QString& key, QByteArray data);
     void finishExtraction(const QString& key, const Palette& palette, bool ok);
@@ -68,6 +77,7 @@ private:
     std::shared_ptr<DispatchState> state_;
     QPointer<QNetworkAccessManager> network_;
     QString cache_file_;
+    QString image_cache_;
     QHash<QString, Palette> cache_;
     std::deque<QString> order_;
     QSet<QString> pending_;

@@ -9,6 +9,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
@@ -285,6 +288,71 @@ private slots:
                 return QJsonDocument::fromJson(f.readAll()).isObject();
             }(),
             2000);
+    }
+
+    // The page's own image puts the poster in the QML images' disk cache: the colours come from
+    // there, not from a second download, also when that image arrives after the colours ask.
+    void postersComeFromTheImagesDiskCache() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString images_dir = dir.filePath(QStringLiteral("images"));
+        QByteArray png_bytes;
+        {
+            QBuffer buffer(&png_bytes);
+            QVERIFY(buffer.open(QIODevice::WriteOnly));
+            QVERIFY(makeTwoTonePoster().save(&buffer, "PNG"));
+        }
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        for (const QByteArray path : {"/shown.png", "/later.png", "/alone.png"}) {
+            server.route("GET", path, [png_bytes](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .status = 200,
+                    .body = png_bytes,
+                    .headers = {{"Content-Type", "image/png"},
+                                {"Cache-Control", "public, max-age=31536000, immutable"}}};
+            });
+        }
+        // As ImageCacheFactory sets up the image loader's network access.
+        QNetworkAccessManager images;
+        auto* disk = new QNetworkDiskCache(&images);
+        disk->setCacheDirectory(images_dir);
+        images.setCache(disk);
+        const auto show = [&images](const QUrl& url) {
+            QNetworkReply* reply = images.get(QNetworkRequest(url));
+            QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
+            QCOMPARE(reply->error(), QNetworkReply::NoError);
+            reply->deleteLater();
+        };
+        QNetworkAccessManager network; // the app's own, without a disk cache
+        AmbientPalette::configure(&network, dir.filePath(QStringLiteral("ambient-colors.json")),
+                                  images_dir);
+        AmbientPalette palette;
+        const auto ready = [&palette](const QUrl& url) {
+            return palette.colorsFor(url).value(QStringLiteral("ready")).toBool();
+        };
+
+        const QUrl shown = server.url(QStringLiteral("/shown.png"));
+        show(shown);
+        QCOMPARE(server.count("/shown.png"), 1);
+        QVERIFY(!ready(shown));
+        QTRY_VERIFY_WITH_TIMEOUT(ready(shown), 5000);
+        QCOMPARE(server.count("/shown.png"), 1);
+
+        const QUrl later = server.url(QStringLiteral("/later.png"));
+        QVERIFY(!ready(later));
+        QTest::qWait(700);
+        show(later);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(later), 5000);
+        QCOMPARE(server.count("/later.png"), 1);
+
+        // Nothing shows it: downloaded once, after giving the page's image its time.
+        const QUrl alone = server.url(QStringLiteral("/alone.png"));
+        QVERIFY(!ready(alone));
+        QTest::qWait(1000);
+        QCOMPARE(server.count("/alone.png"), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(alone), 10000);
+        QCOMPARE(server.count("/alone.png"), 1);
     }
 };
 

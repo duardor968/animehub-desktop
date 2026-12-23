@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSaveFile>
@@ -36,6 +37,10 @@ constexpr int kHueBuckets = 12;
 constexpr int kMaxCacheEntries = 500;
 constexpr int kSaveDebounceMs = 500;
 constexpr int kNetworkTimeoutMs = 15000;
+// The page shows the poster too: its image usually reaches the cache within a few seconds.
+constexpr int kCacheLooks = 8;
+constexpr int kCacheLookIntervalMs = 500;
+constexpr int kMaxRedirects = 4;
 
 constexpr float kNeutralHueDeg = 215.0f;
 constexpr float kNeutralSat = 0.14f;
@@ -51,12 +56,47 @@ constexpr float kTertiaryValMax = 86.0f / 255.0f;   // <= 0.34 after 8-bit quant
 struct SharedConfig {
     QPointer<QNetworkAccessManager> network;
     QString cache_file;
+    QString image_cache;
     std::vector<QPointer<AmbientPalette>> instances;
 };
 
 SharedConfig& sharedConfig() {
     static SharedConfig config;
     return config;
+}
+
+// What the images' disk cache holds for `url`, through its redirects; empty when nothing.
+// Read-only: the image loader's cache owns the folder and its size.
+QByteArray cachedImage(const QString& directory, QUrl url) {
+    QNetworkDiskCache cache;
+    cache.setCacheDirectory(directory);
+    for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+        const auto meta = cache.metaData(url);
+        if (!meta.isValid()) {
+            return {};
+        }
+        const int status =
+            meta.attributes().value(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status >= 300 && status < 400) {
+            QByteArray location;
+            for (const auto& [name, value] : meta.rawHeaders()) {
+                if (name.compare("location", Qt::CaseInsensitive) == 0) {
+                    location = value;
+                }
+            }
+            if (location.isEmpty()) {
+                return {};
+            }
+            url = url.resolved(QUrl::fromEncoded(location));
+            continue;
+        }
+        if (status != 0 && status != 200) {
+            return {};
+        }
+        const std::unique_ptr<QIODevice> data(cache.data(url));
+        return data ? data->readAll() : QByteArray();
+    }
+    return {};
 }
 
 AmbientPalette::Palette fallbackPalette() {
@@ -156,6 +196,7 @@ AmbientPalette::AmbientPalette(QObject* parent)
     config.instances.emplace_back(this);
     network_ = config.network;
     cache_file_ = config.cache_file;
+    image_cache_ = config.image_cache;
     if (!cache_file_.isEmpty()) {
         loadCache();
     }
@@ -176,24 +217,29 @@ AmbientPalette::~AmbientPalette() {
     }
 }
 
-void AmbientPalette::configure(QNetworkAccessManager* network, const QString& cache_file) {
+void AmbientPalette::configure(QNetworkAccessManager* network, const QString& cache_file,
+                               const QString& image_cache) {
     auto& config = sharedConfig();
     config.network = network;
     config.cache_file = cache_file;
+    config.image_cache = image_cache;
     std::erase_if(config.instances,
                   [](const QPointer<AmbientPalette>& ptr) { return ptr.isNull(); });
     for (const auto& instance : config.instances) {
         if (instance) {
-            instance->applyConfiguration(network, cache_file);
+            instance->applyConfiguration(network, cache_file, image_cache);
         }
     }
 }
 
-void AmbientPalette::applyConfiguration(QNetworkAccessManager* network, const QString& cache_file) {
-    const bool network_became_ready = network_.isNull() && network != nullptr;
+void AmbientPalette::applyConfiguration(QNetworkAccessManager* network, const QString& cache_file,
+                                        const QString& image_cache) {
+    const bool network_became_ready = (network_.isNull() && network != nullptr) ||
+                                      (image_cache_.isEmpty() && !image_cache.isEmpty());
     const bool file_changed = cache_file_ != cache_file;
     network_ = network;
     cache_file_ = cache_file;
+    image_cache_ = image_cache;
 
     bool loaded_any = false;
     if (file_changed && !cache_file_.isEmpty()) {
@@ -223,33 +269,77 @@ QVariantMap AmbientPalette::colorsFor(const QUrl& posterUrl) {
                 dispatchExtractFile(key, file_path);
             }
         } else if (posterUrl.scheme() == u"http" || posterUrl.scheme() == u"https") {
-            if (network_) {
+            if (network_ || !image_cache_.isEmpty()) {
                 pending_.insert(key);
-                QNetworkRequest request(posterUrl);
-                request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
-                                     QNetworkRequest::PreferCache);
-                request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                                     QNetworkRequest::NoLessSafeRedirectPolicy);
-                request.setTransferTimeout(kNetworkTimeoutMs);
-                QNetworkReply* reply = network_->get(request);
-                connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
-                connect(reply, &QNetworkReply::finished, this, [this, reply, key]() {
-                    if (reply->error() != QNetworkReply::NoError) {
-                        finishExtraction(key, fallbackPalette(), false);
-                        return;
-                    }
-                    QByteArray data = reply->readAll();
-                    if (data.isEmpty()) {
-                        finishExtraction(key, fallbackPalette(), false);
-                        return;
-                    }
-                    dispatchExtractBytes(key, std::move(data));
-                });
+                fetch(key, posterUrl, 0);
             }
         }
     }
 
     return paletteToMap(fallbackPalette(), false);
+}
+
+void AmbientPalette::fetch(const QString& key, const QUrl& url, int attempt) {
+    if (image_cache_.isEmpty()) {
+        download(key, url);
+        return;
+    }
+    const auto state = state_;
+    QThreadPool::globalInstance()->start([state, key, url, attempt, directory = image_cache_]() {
+        const QImage image = QImage::fromData(cachedImage(directory, url));
+        if (!image.isNull()) {
+            postResult(state, key, extractFromImage(image), true);
+            return;
+        }
+        std::lock_guard lock(state->mutex);
+        if (QPointer<AmbientPalette> owner = state->owner) {
+            QMetaObject::invokeMethod(
+                owner.data(),
+                [owner, key, url, attempt]() {
+                    if (owner) {
+                        owner->missed(key, url, attempt);
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
+
+void AmbientPalette::missed(const QString& key, const QUrl& url, int attempt) {
+    if (attempt + 1 < kCacheLooks) {
+        QTimer::singleShot(kCacheLookIntervalMs, this,
+                           [this, key, url, attempt] { fetch(key, url, attempt + 1); });
+    } else if (network_) {
+        download(key, url); // nothing showed it, or its image could not be cached
+    } else {
+        finishExtraction(key, fallbackPalette(), false);
+    }
+}
+
+void AmbientPalette::download(const QString& key, const QUrl& url) {
+    if (!network_) {
+        finishExtraction(key, fallbackPalette(), false);
+        return;
+    }
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    QNetworkReply* reply = network_->get(request);
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key]() {
+        if (reply->error() != QNetworkReply::NoError) {
+            finishExtraction(key, fallbackPalette(), false);
+            return;
+        }
+        QByteArray data = reply->readAll();
+        if (data.isEmpty()) {
+            finishExtraction(key, fallbackPalette(), false);
+            return;
+        }
+        dispatchExtractBytes(key, std::move(data));
+    });
 }
 
 AmbientPalette::Palette AmbientPalette::extractFromImage(const QImage& image) {

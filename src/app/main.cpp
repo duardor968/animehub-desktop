@@ -449,13 +449,14 @@ int main(int argc, char* argv[]) {
         &app, &QGuiApplication::commitDataRequest, &controller,
         [&controller](QSessionManager&) { controller.quit(); }, Qt::DirectConnection);
 
+    // Declared before the engine so it outlives it.
+    const auto image_cache = QDir(paths.data).filePath(QStringLiteral("cache/images"));
+    // The ambient colours read the posters the QML images already cached.
     animehub::app::AmbientPalette::configure(
         &controller.network(),
-        QDir(paths.data).filePath(QStringLiteral("cache/ambient-colors.json")));
-
-    // Declared before the engine so it outlives it.
+        QDir(paths.data).filePath(QStringLiteral("cache/ambient-colors.json")), image_cache);
     ImageCacheFactory images(
-        QDir(paths.data).filePath(QStringLiteral("cache/images")),
+        image_cache,
         [&controller](const QUrl& url) {
             QMetaObject::invokeMethod(
                 &controller, [&controller, url] { controller.reportBrokenMediaUrl(url); },
