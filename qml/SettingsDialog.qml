@@ -422,10 +422,11 @@ ModalDialog {
                         label: "Reproductor"
                         info: dialog.windows
                               ? "El reproductor incluido y PotPlayer guardan el minuto en el que te "
-                                + "quedas, y PotPlayer sigue con los siguientes episodios descargados. "
+                                + "quedas y siguen con los siguientes episodios descargados. "
                                 + "Con otra aplicación de Windows, abrir un episodio lo marca como visto."
-                              : "mpv guarda el minuto en el que te quedas. Con la aplicación "
-                                + "predeterminada, abrir un episodio lo marca como visto."
+                              : "mpv guarda el minuto en el que te quedas y sigue con los siguientes "
+                                + "episodios descargados. Con la aplicación predeterminada, abrir un "
+                                + "episodio lo marca como visto."
 
                         // PotPlayer only while it is installed.
                         Choice {
@@ -440,6 +441,23 @@ ModalDialog {
                             syncedIndex: Math.max(0, keys.indexOf(dialog.settings.player))
                             onActivated: index => dialog.settings.player = keys[index]
                             Accessible.name: "Reproductor"
+                        }
+                    }
+
+                    // The system's mpv on Linux: AnimeHub's profile or the user's own setup.
+                    SettingRow {
+                        id: mpvConfigRow
+                        visible: !dialog.windows && dialog.settings.player === "mpv"
+                        label: "Configuración de mpv"
+                        info: "El perfil de AnimeHub añade atajos como los de PotPlayer, controles "
+                              + "modernos y miniaturas al pasar por la barra de tiempo, sin cambiar "
+                              + "~/.config/mpv."
+
+                        Choice {
+                            model: ["Perfil de AnimeHub", "~/.config/mpv"]
+                            syncedIndex: dialog.settings.userMpvConfig ? 1 : 0
+                            onActivated: index => dialog.settings.userMpvConfig = index === 1
+                            Accessible.name: mpvConfigRow.label
                         }
                     }
 
