@@ -271,6 +271,10 @@ QString issue(const downloads::Task& task) {
         task.issue == downloads::TaskIssue::Connection && server) {
         return QStringLiteral("Se cortó la conexión con %1.").arg(provider(*server));
     }
+    if (task.issue == downloads::TaskIssue::Quota &&
+        task.issueDetail == downloads::kTransferItQuota) {
+        return QStringLiteral("%1 llegó a su límite.").arg(provider(api::Provider::TransferIt));
+    }
     return issue(task.issue);
 }
 

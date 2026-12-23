@@ -406,6 +406,44 @@ private slots:
         QCOMPARE(view.current()->rows().first().episodes.at(1).detail, QStringLiteral("En cola"));
     }
 
+    // transfer.it's quota is its own: its wait never reads as MEGA's nor borrows MEGA's time.
+    void transferItQuotaIsNotSaidAsMegas() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto wait = [&f](const QString& slug, const QString& detail,
+                               qint64 seconds) -> std::optional<downloads::Task> {
+            auto task =
+                f.queue->create(slug, 1, slug.toUpper(), api::Audio::Sub,
+                                downloads::TaskOrigin::Manual, f.root.filePath(slug + u'1'));
+            if (!task)
+                return std::nullopt;
+            task->state = downloads::TaskState::Waiting;
+            task->issue = downloads::TaskIssue::Quota;
+            task->issueDetail = detail;
+            task->retryAt = QDateTime::currentDateTimeUtc().addSecs(seconds);
+            if (!f.queue->save(*task))
+                return std::nullopt;
+            return *task;
+        };
+        const auto transfer_it = wait(QStringLiteral("a"), downloads::kTransferItQuota, 600);
+        const auto mega = wait(QStringLiteral("b"), downloads::kMegaStatedTime, 3600);
+        QVERIFY(transfer_it && mega);
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.headerSlug(), QStringLiteral("a"));
+        QCOMPARE(view.headerNotice(), QString());
+        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 1 · Se reintenta a las ") +
+                                          app::display::time(transfer_it->retryAt));
+        const auto shown = view.current()->rows();
+        QCOMPARE(shown.first().episodes.first().detail,
+                 QStringLiteral("transfer.it llegó a su límite. Se reintenta a las %1.")
+                     .arg(app::display::time(transfer_it->retryAt)));
+        QCOMPARE(shown.first().notice, QString());
+        const auto queued = view.queue()->rows();
+        QCOMPARE(queued.size(), 1);
+        QVERIFY(queued.first().notice.startsWith(QStringLiteral("MEGA llegó a su límite")));
+    }
+
     // The bar shows unambiguous active copy (never counting already-completed episodes as "X de
     // Y").
     void barCountsTheLineAsSteam() {

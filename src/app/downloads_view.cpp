@@ -504,11 +504,17 @@ QString headerActiveSummaryOf(DownloadsView::Mode mode, const Task* subject,
     return QStringLiteral("%1 con error").arg(hero_failed);
 }
 
+bool waitsForTransferIt(const Task& task) {
+    return task.state == TaskState::Waiting && task.issue == downloads::TaskIssue::Quota &&
+           task.issueDetail == downloads::kTransferItQuota;
+}
+
 // Why an episode does not go as it should while MEGA's quota lasts, and what it does meanwhile.
 QString noticeFor(const Task& task,
                   const std::optional<downloads::DownloadManager::MegaQuota>& quota) {
     using downloads::TaskIssue;
-    if (!quota || !task.active()) {
+    // A wait for transfer.it's own quota says so in its row: MEGA's time is not its time.
+    if (!quota || !task.active() || waitsForTransferIt(task)) {
         return {};
     }
     QStringList meanwhile;
@@ -534,8 +540,9 @@ QString noticeFor(const Task& task,
 QString headerDetailOf(const Task& task) {
     // MEGA's quota and its time are the notice above: one time for one wait.
     if (task.state == TaskState::Waiting && native(task)) {
-        return task.issue == downloads::TaskIssue::Quota ? QStringLiteral("En espera")
-                                                         : display::retry(task.retryAt);
+        return task.issue == downloads::TaskIssue::Quota && !waitsForTransferIt(task)
+                   ? QStringLiteral("En espera")
+                   : display::retry(task.retryAt);
     }
     if (!native(task) || task.state != TaskState::Downloading) {
         return taskDetail(task);
