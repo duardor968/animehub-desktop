@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <utility>
 
 namespace animehub::library {
 namespace {
@@ -122,7 +123,16 @@ Stored<void> LibraryService::changed(Stored<void> result, const QString& slug, b
 }
 
 Stored<void> LibraryService::remember(const AnimeRecord& snapshot) {
-    return changed(repository_.saveSnapshot(snapshot, false), snapshot.slug);
+    const auto before = storedDigest(snapshot.slug);
+    auto saved = repository_.saveSnapshot(snapshot, false);
+    if (saved) {
+        announceIfChanged(snapshot.slug, before);
+    }
+    return saved;
+}
+
+Stored<int> LibraryService::rememberNew(const QList<AnimeRecord>& snapshots) {
+    return repository_.rememberNew(snapshots);
 }
 
 Stored<void> LibraryService::add(const AnimeRecord& snapshot) {
@@ -167,31 +177,30 @@ Stored<void> LibraryService::setFlag(const QString& slug, Flag flag, bool value)
 }
 
 Stored<void> LibraryService::markWatched(const QString& slug, double number) {
-    return changed(repository_.setWatchState(slug, number, WatchState::Watched), slug, true);
+    return changed(repository_.setWatchState(slug, number, WatchState::Watched), slug);
 }
 
 Stored<void> LibraryService::markUnwatched(const QString& slug, double number) {
-    return changed(repository_.setWatchState(slug, number, WatchState::Unwatched), slug, true);
+    return changed(repository_.setWatchState(slug, number, WatchState::Unwatched), slug);
 }
 
 Stored<void> LibraryService::markWatching(const QString& slug, double number, qint64 position_ms) {
     const auto episode = repository_.episode(slug, number);
     const qint64 duration = episode && *episode ? (*episode)->durationMs : 0;
     return changed(
-        repository_.setWatchState(slug, number, WatchState::Watching, position_ms, duration), slug,
-        true);
+        repository_.setWatchState(slug, number, WatchState::Watching, position_ms, duration), slug);
 }
 
 Stored<void> LibraryService::markWatchedThrough(const QString& slug, double number) {
-    return changed(repository_.setWatchedThrough(slug, number), slug, true);
+    return changed(repository_.setWatchedThrough(slug, number), slug);
 }
 
 Stored<void> LibraryService::markAllUnwatched(const QString& slug) {
-    return changed(repository_.setAllUnwatched(slug), slug, true);
+    return changed(repository_.setAllUnwatched(slug), slug);
 }
 
 Stored<void> LibraryService::seen(const QString& slug) {
-    return changed(repository_.clearNew(slug), slug, true);
+    return changed(repository_.clearNew(slug), slug);
 }
 
 Stored<Trashed> LibraryService::trashWatched(const QString& slug) {
@@ -305,7 +314,6 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
     }
     if (touched) {
         emit animeChanged(slug);
-        emit listChanged();
     }
     if (error) {
         return std::unexpected(*error);
@@ -337,7 +345,6 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
     }
     if (restored > 0) {
         emit animeChanged(slug);
-        emit listChanged();
     }
     if (error) {
         return std::unexpected(*error);
@@ -354,6 +361,7 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
         return;
     }
     refreshing_.insert(slug);
+    refresh_digests_.insert(slug, storedDigest(slug));
     if (full_episodes) {
         full_episodes_refreshing_.insert(slug);
     }
@@ -363,6 +371,7 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
             if (!detail) {
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
+                settle(slug);
                 emit refreshFailed(slug, detail.error().message);
                 handleRefreshFailure(slug, detail.error().kind, detail.error().retryAfter);
                 return;
@@ -381,13 +390,18 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
          shown = std::move(shown)](const api::Result<api::AnimeDetail>& detail) {
             const bool fresh = detail && detail->origin == api::Origin::Network;
             if (fresh) {
+                const auto before = storedDigest(slug);
                 if (auto saved = repository_.saveSnapshot(snapshotOf(detail->value), false);
                     !saved) {
                     qWarning("library: %s", qPrintable(saved.error().message));
                 } else {
                     fresh_media_slugs_.insert(slug);
+                    // A refresh still on its way compares with how it started, this included.
+                    if (!refreshing_.contains(slug)) {
+                        announceIfChanged(slug, before);
+                    }
                 }
-                emit animeChanged(slug);
+                emit refreshed(slug);
             }
             // A saved copy comes first; the network's answer, or its failure, is the last one.
             if (fresh || !detail) {
@@ -401,8 +415,10 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
             }
         },
         api::CachePolicy::CacheThenNetwork);
+    // The page waits for the episodes: the ones it asks for now, or those already on their way.
     if (!refreshing_.contains(slug)) {
         refreshing_.insert(slug);
+        refresh_digests_.insert(slug, storedDigest(slug));
         const auto start = episodesStart(slug);
         if (start.page == 1) {
             full_episodes_refreshing_.insert(slug);
@@ -413,12 +429,14 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
 
 void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes) {
     const auto& slug = detail.slug;
+    const auto franchises_before = repository_.franchiseStamp();
     if (const auto discovered = repository_.discoverFranchiseRelations(detail, relation_policy_);
         !discovered) {
         qWarning("library: %s", qPrintable(discovered.error().message));
     } else {
         fresh_media_slugs_.insert(slug);
-        QStringList all_discovered = *discovered;
+        QStringList all_discovered = discovered->added;
+        QStringList updated = discovered->changed;
         bool group_created = false;
         if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
             qWarning("library: %s", qPrintable(grouped.error().message));
@@ -438,21 +456,35 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
                 !second_pass) {
                 qWarning("library: %s", qPrintable(second_pass.error().message));
             } else {
-                for (const auto& added : *second_pass) {
+                for (const auto& added : second_pass->added) {
                     if (!all_discovered.contains(added)) {
                         all_discovered.append(added);
                     }
                 }
+                updated += second_pass->changed;
             }
         }
         for (const auto& added : all_discovered) {
             emit animeChanged(added);
         }
+        // Its answer also updated the works it links to: their own refresh, later, finds that
+        // already stored and says nothing.
+        updated.removeDuplicates();
+        for (const auto& related : std::as_const(updated)) {
+            if (!all_discovered.contains(related)) {
+                emit animeChanged(related);
+            }
+        }
         recordFranchiseNotifications(all_discovered);
-        emit listChanged(); // franchises or auto-titles may have changed
+        // Works joined, a franchise was born, or an automatic title followed an earlier work.
+        const auto franchises_after = repository_.franchiseStamp();
+        if (!all_discovered.isEmpty() || group_created || !franchises_before || !franchises_after ||
+            *franchises_before != *franchises_after) {
+            emit listChanged();
+        }
         enqueueFranchiseExpansion(slug, all_discovered, group_created, true);
     }
-    emit animeChanged(slug);
+    // The anime itself is announced once its episodes are in, if anything changed.
     const auto start = episodesStart(slug);
     const int first_page = full_episodes ? 1 : start.page;
     if (first_page == 1) {
@@ -481,7 +513,7 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 held_.remove(slug);
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
-                emit animeChanged(slug);
+                settle(slug);
                 emit refreshFailed(slug, result.error().message);
                 handleRefreshFailure(slug, result.error().kind, result.error().retryAfter);
                 return;
@@ -504,13 +536,14 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
             if (!stored) {
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
+                settle(slug);
                 emit refreshFailed(slug, stored.error().message);
                 handleRefreshFailure(slug, api::ApiError::Kind::Server, {});
                 return;
             }
             added += *stored;
             if (!last) {
-                emit animeChanged(slug); // the first pages show while the rest arrive
+                emit refreshed(slug); // a page shows the first pages while the rest arrive
                 fetchEpisodes(slug, page + 1, flag_new, added);
                 return;
             }
@@ -529,7 +562,7 @@ void LibraryService::storeHeld(const QString& slug) {
             held_.remove(slug);
             refreshing_.remove(slug);
             full_episodes_refreshing_.remove(slug);
-            emit animeChanged(slug);
+            settle(slug);
             flushSettledFranchiseNotifications();
             scheduleMediaRepairDrain();
         }
@@ -540,6 +573,7 @@ void LibraryService::storeHeld(const QString& slug) {
     if (!stored) {
         refreshing_.remove(slug);
         full_episodes_refreshing_.remove(slug);
+        settle(slug);
         emit refreshFailed(slug, stored.error().message);
         flushSettledFranchiseNotifications();
         scheduleMediaRepairDrain();
@@ -555,8 +589,7 @@ void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QLi
     if (full_episodes_refreshing_.remove(slug)) {
         full_episodes_synced_.insert(slug);
     }
-    emit animeChanged(slug);
-    emit listChanged();
+    settle(slug);
     if (flag_new && !added.isEmpty()) {
         emit newEpisodes(slug, added);
     }
@@ -1254,7 +1287,35 @@ void LibraryService::tripMediaRepairBreaker(std::chrono::milliseconds duration) 
 
 void LibraryService::announce(const QString& slug) {
     emit animeChanged(slug);
-    emit listChanged();
+}
+
+std::optional<QByteArray> LibraryService::storedDigest(const QString& slug) const {
+    const auto stamp = repository_.contentStamp(slug);
+    if (!stamp) {
+        return std::nullopt;
+    }
+    return stamp->digest;
+}
+
+void LibraryService::announceIfChanged(const QString& slug,
+                                       const std::optional<QByteArray>& before) {
+    const auto now = repository_.contentStamp(slug);
+    if (!now) {
+        qWarning("library: %s", qPrintable(now.error().message));
+        emit animeChanged(slug); // cannot tell: say it changed
+        return;
+    }
+    if (now->inLibrary && (!before || *before != now->digest)) {
+        emit animeChanged(slug);
+    }
+}
+
+void LibraryService::settle(const QString& slug) {
+    const auto started = refresh_digests_.constFind(slug);
+    const auto before = started != refresh_digests_.cend() ? *started : std::nullopt;
+    refresh_digests_.remove(slug);
+    announceIfChanged(slug, before);
+    emit refreshed(slug);
 }
 
 void LibraryService::verifyFiles() {

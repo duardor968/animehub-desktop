@@ -13,6 +13,7 @@
 #include <QSignalSpy>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -209,6 +210,65 @@ QByteArray animeJsonWithRelations(const QString& slug, const QString& title,
         .toJson(QJsonDocument::Compact);
 }
 
+// Two episodes as the API pages them, the second one new.
+constexpr auto kTwoEpisodes =
+    R"({"data":[{"id":"1","number":1,"title":null,"imageUrl":null,"publishedAt":null},)"
+    R"({"id":"2","number":2,"title":null,"imageUrl":null,"publishedAt":null}],)"
+    R"("meta":{"page":1,"perPage":50,"totalPages":1,"totalRecords":2,"firstNumber":1,)"
+    R"("lastNumber":2}})";
+
+// The schema-10 indexes, as sqlite_master names them.
+const QStringList kNewIndexes{QStringLiteral("anime_library"), QStringLiteral("anime_poster"),
+                              QStringLiteral("anime_backdrop"),
+                              QStringLiteral("anime_relation_target"),
+                              QStringLiteral("episode_image")};
+
+QStringList indexesOf(const storage::Database& database) {
+    QStringList names;
+    if (auto query = database.run(
+            QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name"))) {
+        while (query->next()) {
+            names.append(query->value(0).toString());
+        }
+    }
+    return names;
+}
+
+QString queryPlan(const storage::Database& database, const QString& sql,
+                  const QVariantList& bindings) {
+    QStringList steps;
+    if (auto query = database.run(QStringLiteral("EXPLAIN QUERY PLAN ") + sql, bindings)) {
+        while (query->next()) {
+            steps.append(query->value(3).toString());
+        }
+    }
+    return steps.join(QStringLiteral(" | "));
+}
+
+// Every row of the tables a library keeps, as text: what a migration must leave as it was.
+QStringList dump(const storage::Database& database) {
+    QStringList rows;
+    for (const auto* table : {"anime", "episode", "anime_relation", "franchise", "franchise_member",
+                              "media_file", "episode_file", "download"}) {
+        auto query = database.run(
+            QStringLiteral("SELECT * FROM %1 ORDER BY 1, 2").arg(QLatin1StringView(table)));
+        if (!query) {
+            rows.append(
+                QStringLiteral("%1: %2").arg(QLatin1StringView(table), query.error().message));
+            continue;
+        }
+        while (query->next()) {
+            QStringList values;
+            for (int column = 0; column < query->record().count(); ++column) {
+                const auto value = query->value(column);
+                values.append(value.isNull() ? QStringLiteral("NULL") : value.toString());
+            }
+            rows.append(QLatin1StringView(table) + u':' + values.join(u'|'));
+        }
+    }
+    return rows;
+}
+
 } // namespace
 
 class LibraryRepositoryTest final : public QObject {
@@ -243,7 +303,7 @@ private slots:
     }
 
     void migratesToTheCurrentSchema() {
-        QCOMPARE(database_->schemaVersion(), 9);
+        QCOMPARE(database_->schemaVersion(), 10);
     }
 
     void fileReferenceLookupUsesTheReverseIndex() {
@@ -299,7 +359,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         const auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 9);
+        QCOMPARE(database.schemaVersion(), 10);
         // The library as it was before the migration stays beside it.
         const auto copy = QStringLiteral("%1.schema-%2.bak").arg(path).arg(version);
         QVERIFY(QFileInfo::exists(copy));
@@ -724,12 +784,12 @@ private slots:
         const auto second = repository_->createFranchise(QStringLiteral("Second"));
         QVERIFY(first && second);
         const auto detail = detailOf(anchor.slug, {relationTo(slug)});
-        QCOMPARE(*repository_->discoverFranchiseRelations(detail), QStringList{slug});
+        QCOMPARE(repository_->discoverFranchiseRelations(detail)->added, QStringList{slug});
         QVERIFY(repository_->setFranchiseMember(*first, slug, false));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(repository_->franchises()->first().members, QStringList{anchor.slug});
         QVERIFY(repository_->setFranchiseMember(*second, slug, true));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QVERIFY(repository_->saveSnapshot(frieren()));
         const auto groups = repository_->franchises();
         QCOMPARE(groups->at(0).id, *first);
@@ -768,7 +828,7 @@ private slots:
             detail.relations.append(relation);
         const auto discovered = repository_->discoverFranchiseRelations(detail);
         QVERIFY(discovered);
-        QCOMPARE(*discovered, QStringList{relation.anime.slug});
+        QCOMPARE(discovered->added, QStringList{relation.anime.slug});
         const auto added = repository_->anime(relation.anime.slug);
         QVERIFY(added && *added);
         QVERIFY((*added)->inLibrary);
@@ -777,13 +837,13 @@ private slots:
         QVERIFY(!(*added)->autoDownload);
         QVERIFY(repository_->episodes(relation.anime.slug)->isEmpty());
         QCOMPARE(repository_->franchises()->first().title, QStringLiteral("My group"));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QVERIFY(repository_->removePersonalRecord(relation.anime.slug));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QVERIFY(!(*repository_->anime(relation.anime.slug))->inLibrary);
         QVERIFY(repository_->setInLibrary(relation.anime.slug, true));
         QVERIFY((*repository_->anime(relation.anime.slug))->notify);
-        QCOMPARE(repository_->discoverFranchiseRelations(detail)->size(), 1);
+        QCOMPARE(repository_->discoverFranchiseRelations(detail)->added.size(), 1);
     }
 
     void newSeasonJoinsWithoutUndoingManualExclusion() {
@@ -793,10 +853,10 @@ private slots:
         const auto group = repository_->createFranchise(QStringLiteral("Personal"), old);
         QVERIFY(group);
         const auto detail = detailOf(old, {relationTo(season)});
-        QCOMPARE(*repository_->discoverFranchiseRelations(detail), QStringList{season});
+        QCOMPARE(repository_->discoverFranchiseRelations(detail)->added, QStringList{season});
         QVERIFY(inLibrary(season));
         QVERIFY(repository_->setFranchiseMember(*group, season, false));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(repository_->franchises()->first().members, QStringList{old});
     }
 
@@ -817,16 +877,16 @@ private slots:
         QVERIFY(repository_->setFranchiseMember(*first, frieren().slug, true));
         QVERIFY(repository_->setFranchiseMember(*second, other.slug, true));
         auto detail = detailOf(crossover.slug, {});
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         detail.relations = {relationTo(frieren().slug, api::RelationKind::Prequel),
                             relationTo(other.slug, api::RelationKind::SideStory)};
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(repository_->franchises()->size(), 2);
         QCOMPARE(repository_->franchises()->at(0).members, QStringList{frieren().slug});
         QCOMPARE(repository_->franchises()->at(1).members, QStringList{other.slug});
         // A non-followed neighboring group still prevents an automatic merge.
         QVERIFY(repository_->setFlag(other.slug, Flag::Notify, false));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(repository_->franchises()->size(), 2);
         QCOMPARE(repository_->franchises()->at(0).members, QStringList{frieren().slug});
         QCOMPARE(repository_->franchises()->at(1).members, QStringList{other.slug});
@@ -844,13 +904,13 @@ private slots:
         const auto detail = detailOf(QStringLiteral("catalog-only"),
                                      {relationTo(old, api::RelationKind::Prequel),
                                       relationTo(side.slug, api::RelationKind::SideStory)});
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QVERIFY(!inLibrary(detail.slug));
         QCOMPARE(storedRelations(), 0);
         // In the library without notices or downloads, it is not followed either.
         QVERIFY(repository_->setInLibrary(detail.slug, true));
         QVERIFY(repository_->setFlag(detail.slug, Flag::Notify, false));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(storedRelations(), 0);
         QCOMPARE(repository_->franchises()->first().members, QStringList{old});
     }
@@ -888,14 +948,14 @@ private slots:
         const auto joined = repository_->discoverFranchiseRelations(
             detailOf(old, {relationTo(QStringLiteral("related"), relation_kind)}));
         QVERIFY2(joined, why(joined));
-        QCOMPARE(joined->size(), installment ? 1 : 0);
+        QCOMPARE(joined->added.size(), installment ? 1 : 0);
         QCOMPARE(repository_->entries(true)->size(), installment ? 3 : 2);
         QCOMPARE(repository_->franchises()->first().members.size(), installment ? 2 : 1);
 
         QVERIFY(repository_
                     ->discoverFranchiseRelations(detailOf(
                         solo.slug, {relationTo(QStringLiteral("solo-related"), relation_kind)}))
-                    ->isEmpty());
+                    ->added.isEmpty());
         QVERIFY(!inLibrary(QStringLiteral("solo-related")));
         QCOMPARE(storedRelations(), installment ? 2 : 0);
     }
@@ -920,7 +980,7 @@ private slots:
             detailOf(old, {relationTo(QStringLiteral("spin-off"), api::RelationKind::SpinOff)});
         detail.incomingRelations.append(
             relationTo(QStringLiteral("spin-off"), api::RelationKind::SpinOff));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(storedRelations(), 0);
     }
 
@@ -931,16 +991,16 @@ private slots:
         const auto group = repository_->createFranchise(QStringLiteral("Personal"), old);
         QVERIFY(group);
         const auto detail = detailOf(old, {relationTo(season)});
-        QCOMPARE(*repository_->discoverFranchiseRelations(detail), QStringList{season});
+        QCOMPARE(repository_->discoverFranchiseRelations(detail)->added, QStringList{season});
         QVERIFY(repository_->removePersonalRecord(season));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QVERIFY(!inLibrary(season));
         QCOMPARE(repository_->franchises()->first().members, QStringList{old});
         // An explicit personal correction is allowed; its manual exclusion then wins.
         QVERIFY(repository_->setFranchiseMember(*group, season, true));
         QCOMPARE(repository_->franchises()->first().members, (QStringList{season, old}));
         QVERIFY(repository_->setFranchiseMember(*group, season, false));
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QCOMPARE(repository_->franchises()->first().members, QStringList{old});
     }
 
@@ -961,7 +1021,7 @@ private slots:
         // No franchise to join: none is created.
         for (const auto& slug : {first, other.slug})
             QVERIFY(repository_->discoverFranchiseRelations(detailOf(slug, {relationTo(sequel)}))
-                        ->isEmpty());
+                        ->added.isEmpty());
         QCOMPARE(storedRelations(), 2);
         QVERIFY(!inLibrary(sequel));
         QVERIFY(repository_->franchises()->isEmpty());
@@ -970,7 +1030,7 @@ private slots:
         const auto two = repository_->createFranchise(QStringLiteral("Two"), other.slug);
         QVERIFY(one && two);
         const auto detail = detailOf(first, {relationTo(sequel)});
-        QVERIFY(repository_->discoverFranchiseRelations(detail)->isEmpty());
+        QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
         QVERIFY(!inLibrary(sequel));
         QCOMPARE(memberships(), 0);
         QCOMPARE(repository_->franchises()->size(), 2);
@@ -978,7 +1038,7 @@ private slots:
         QCOMPARE(repository_->franchises()->at(1).members, QStringList{other.slug});
         // With one franchise left, the same refresh adds it there.
         QVERIFY(repository_->setFranchiseMember(*two, other.slug, false));
-        QCOMPARE(*repository_->discoverFranchiseRelations(detail), QStringList{sequel});
+        QCOMPARE(repository_->discoverFranchiseRelations(detail)->added, QStringList{sequel});
         QCOMPARE(repository_->franchises()->at(0).members, (QStringList{sequel, first}));
     }
 
@@ -1548,7 +1608,11 @@ private slots:
         service.repairMediaUrl(dead_poster); // deduplicated while in flight
         QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/noblesse"), 1, 3000);
         QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(owned.slug), 3000);
-        QVERIFY(!changed.isEmpty());
+        // The repaired work is announced once; its sequel joining the library reshapes the list.
+        QCOMPARE(
+            std::ranges::count_if(
+                changed, [&](const QList<QVariant>& args) { return args.first() == owned.slug; }),
+            1);
         QVERIFY(!listed.isEmpty());
 
         const auto updated = repository_->anime(owned.slug);
@@ -1768,8 +1832,8 @@ private slots:
                                  relationTo(legacy_stub.slug, api::RelationKind::SideStory)});
         const auto discovered = repository_->discoverFranchiseRelations(detail);
         QVERIFY2(discovered, why(discovered));
-        QVERIFY(discovered->contains(QStringLiteral("brand-new-sequel")));
-        QVERIFY(discovered->contains(legacy_stub.slug));
+        QVERIFY(discovered->added.contains(QStringLiteral("brand-new-sequel")));
+        QVERIFY(discovered->added.contains(legacy_stub.slug));
 
         // Full detail subject gets refreshed_at; newly discovered and legacy unsynced stubs stay
         // unrefreshed!
@@ -2639,6 +2703,417 @@ private slots:
             inLibrary(QStringLiteral("drip-b-spinoff")) &&
                 (*repository_->anime(QStringLiteral("drip-b-spinoff")))->refreshedAt.isValid(),
             3000);
+    }
+
+    // RED ZONE: the user's library, opened by this version for the first time.
+    void migratesASchemaNineLibraryKeepingEveryRowAndAddingTheIndexes() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("library.sqlite3"));
+        QStringList before;
+        {
+            auto opened = storage::Database::open(path);
+            QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
+            auto& database = **opened;
+            LibraryRepository repository(database);
+            // A followed franchise of two seasons, one archived, with progress, files and a
+            // download; a related work outside the library; episodes with thumbnails.
+            for (const auto& [slug, title, year] :
+                 {std::tuple{QStringLiteral("frieren"), QStringLiteral("Sousou no Frieren"), 2023},
+                  std::tuple{QStringLiteral("frieren-2"), QStringLiteral("Sousou no Frieren 2"),
+                             2026},
+                  std::tuple{QStringLiteral("frieren-recap"), QStringLiteral("Frieren Recap"),
+                             2024}}) {
+                auto record = frieren();
+                record.slug = slug;
+                record.title = title;
+                record.startYear = year;
+                record.posterUrl = QUrl(QStringLiteral("https://cdn.example/posters/") + slug);
+                record.backdropUrl = QUrl(QStringLiteral("https://cdn.example/backdrops/") + slug);
+                QVERIFY(repository.saveSnapshot(record, true));
+            }
+            QVERIFY(repository.setInLibrary(QStringLiteral("frieren"), true));
+            QVERIFY(repository.setInLibrary(QStringLiteral("frieren-2"), true));
+            QVERIFY(repository.setArchived(QStringLiteral("frieren"), true));
+            QVERIFY(repository.setFlag(QStringLiteral("frieren-2"), Flag::Favorite, true));
+            QList<api::Episode> list;
+            for (int number = 1; number <= 28; ++number) {
+                list.append(
+                    {.id = QString::number(number),
+                     .number = static_cast<double>(number),
+                     .title = QStringLiteral("Episodio %1").arg(number),
+                     .imageUrl =
+                         QUrl(QStringLiteral("https://cdn.example/thumbs/%1.webp").arg(number))});
+            }
+            QVERIFY(repository.syncEpisodes(QStringLiteral("frieren"), list, false));
+            QVERIFY(repository.syncEpisodes(QStringLiteral("frieren-2"), list.mid(0, 4), true));
+            QVERIFY(repository.setWatchedThrough(QStringLiteral("frieren"), 12));
+            QVERIFY(repository.setWatchState(QStringLiteral("frieren"), 13, WatchState::Watching,
+                                             61'000, 1'440'000));
+            QVERIFY(repository.setEpisodeFile(QStringLiteral("frieren"), 13,
+                                              dir.filePath(QStringLiteral("Frieren - 13.mp4")),
+                                              734'003'200));
+            for (const auto* target : {"frieren-2", "frieren-recap"}) {
+                QVERIFY(database.run(QStringLiteral("INSERT INTO anime_relation (source_slug, "
+                                                    "target_slug) VALUES ('frieren', ?)"),
+                                     {QString::fromLatin1(target)}));
+            }
+            const auto franchise = repository.createFranchise(QStringLiteral("Sousou no Frieren"));
+            QVERIFY(franchise);
+            QVERIFY(repository.setFranchiseMember(*franchise, QStringLiteral("frieren"), true));
+            QVERIFY(repository.setFranchiseMember(*franchise, QStringLiteral("frieren-2"), true));
+            QVERIFY(database.run(
+                QStringLiteral("INSERT INTO download (slug, number, anime_title, state, "
+                               "target_path, queue_order, created_at, updated_at) VALUES (?, ?, "
+                               "?, 'paused', ?, 1, 1000, 1000)"),
+                {QStringLiteral("frieren-2"), 3, QStringLiteral("Sousou no Frieren 2"),
+                 dir.filePath(QStringLiteral("Frieren 2 - 03"))}));
+            // Back to schema 9 as 0.7.1 left it: its tables, without the new indexes.
+            for (const auto& index : kNewIndexes) {
+                QVERIFY(database.run(QStringLiteral("DROP INDEX %1").arg(index)));
+            }
+            QVERIFY(database.run(QStringLiteral("PRAGMA user_version = 9")));
+            before = dump(database);
+        }
+        QVERIFY(before.size() > 40);
+        QVERIFY(!QFileInfo::exists(path + QStringLiteral(".schema-9.bak")));
+
+        auto opened = storage::Database::open(path);
+        QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
+        auto& database = **opened;
+        QCOMPARE(database.schemaVersion(), 10);
+        QCOMPARE(dump(database), before);
+        const auto indexes = indexesOf(database);
+        for (const auto& index : kNewIndexes) {
+            QVERIFY2(indexes.contains(index), qPrintable(index));
+        }
+        // The library as it was stays beside it, at its own version and with every row.
+        const auto copy = path + QStringLiteral(".schema-9.bak");
+        QVERIFY(QFileInfo::exists(copy));
+        {
+            auto raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("nine"));
+            raw.setDatabaseName(copy);
+            QVERIFY(raw.open());
+            QSqlQuery query(raw);
+            QVERIFY(query.exec(QStringLiteral("PRAGMA user_version")) && query.next());
+            QCOMPARE(query.value(0).toInt(), 9);
+            query.finish();
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("nine"));
+        {
+            auto saved = storage::Database::open(copy);
+            QVERIFY(saved);
+            // Opening the copy migrates the copy; its rows are what the library had.
+            QCOMPARE(dump(**saved), before);
+        }
+        const LibraryRepository repository(database);
+        const auto entry = repository.entry(QStringLiteral("frieren"));
+        QVERIFY(entry && *entry);
+        QVERIFY((*entry)->archived);
+        QCOMPARE((*entry)->watchedEpisodes, 12);
+        QCOMPARE((*entry)->resumeNumber, std::optional<double>(13));
+        QCOMPARE(repository.franchises()->size(), 1);
+        QCOMPARE(repository.franchises()->first().members,
+                 (QStringList{QStringLiteral("frieren"), QStringLiteral("frieren-2")}));
+    }
+
+    // The lookups a background refresh and a broken image run use the schema-10 indexes.
+    void indexesServeTheHotLookups() {
+        const auto plans = QList<std::pair<QString, QString>>{
+            {QStringLiteral("SELECT slug FROM anime WHERE in_library = 1 AND archived = 0"),
+             QStringLiteral("anime_library")},
+            {QStringLiteral("SELECT source_slug FROM anime_relation WHERE target_slug = ?"),
+             QStringLiteral("anime_relation_target")},
+            // As LibraryRepository::mediaOwners asks: by the URL, the library filter after it.
+            {QStringLiteral("SELECT slug FROM anime WHERE +in_library = 1 AND (poster_url = ? OR "
+                            "backdrop_url = ?)"),
+             QStringLiteral("anime_backdrop")},
+            {QStringLiteral("SELECT e.slug FROM episode e JOIN anime a ON a.slug = e.slug WHERE "
+                            "+a.in_library = 1 AND e.image_url = ?"),
+             QStringLiteral("episode_image")},
+        };
+        for (const auto& [sql, index] : plans) {
+            const auto bindings = QVariantList(sql.count(u'?'), QStringLiteral("x"));
+            const auto plan = queryPlan(*database_, sql, bindings);
+            qInfo("%s\n    -> %s", qPrintable(sql), qPrintable(plan));
+            QVERIFY2(plan.contains(index), qPrintable(plan));
+        }
+    }
+
+    void unchangedRefreshSaysNothingAndAChangedOneNamesItsWork() {
+        const auto slug = frieren().slug;
+        QVERIFY(repository_->setInLibrary(slug, true));
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        server.json("/api/v1/anime/sousou-no-frieren", fixture("anime.json"));
+        server.json("/api/v1/anime/sousou-no-frieren/episodes", kOneEpisode);
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        const auto refresh = [&] {
+            service.refresh(slug, false);
+            QVERIFY(service.isRefreshing(slug));
+            QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
+        };
+        // The first answer brings what the snapshot lacked: the work changed.
+        refresh();
+        QSignalSpy changed(&service, &LibraryService::animeChanged);
+        QSignalSpy listed(&service, &LibraryService::listChanged);
+        QSignalSpy refreshed(&service, &LibraryService::refreshed);
+
+        refresh();
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(listed.size(), 0);
+        QCOMPARE(refreshed.size(), 1); // a page showing it still learns the refresh ended
+
+        server.json("/api/v1/anime/sousou-no-frieren/episodes", kTwoEpisodes);
+        refresh();
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(changed.first().first().toString(), slug);
+        QCOMPARE(listed.size(), 0);
+    }
+
+    // Refreshing a work also stores what its answer says of the related ones: each library work
+    // that changed is announced then, once, as its own refresh later finds nothing new.
+    void refreshAnnouncesTheRelatedWorksItUpdates() {
+        const auto one = QStringLiteral("season-1");
+        const auto two = QStringLiteral("season-2");
+        const auto outside = QStringLiteral("recap");
+        for (const auto& slug : {one, two, outside}) {
+            auto record = frieren();
+            record.slug = slug;
+            record.title = slug;
+            record.status = api::AnimeStatus::Airing;
+            QVERIFY(repository_->saveSnapshot(record));
+        }
+        for (const auto& slug : {one, two}) {
+            QVERIFY(repository_->setInLibrary(slug, true));
+        }
+        // The person took it out: linked, stored and never in the library.
+        QVERIFY(repository_->removePersonalRecord(outside));
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        const auto serve = [&server](const QString& slug, const QString& title,
+                                     const QList<QJsonObject>& related) {
+            auto detail = QJsonDocument::fromJson(animeJsonWithRelations(slug, title, {})).object();
+            auto data = detail.value(QStringLiteral("data")).toObject();
+            QJsonArray relations;
+            for (const auto& anime : related) {
+                relations.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("SEQUEL")},
+                                             {QStringLiteral("position"), 0},
+                                             {QStringLiteral("anime"), anime}});
+            }
+            data.insert(QStringLiteral("relations"), relations);
+            detail.insert(QStringLiteral("data"), data);
+            server.json("/api/v1/anime/" + slug.toUtf8(),
+                        QJsonDocument(detail).toJson(QJsonDocument::Compact));
+            server.json("/api/v1/anime/" + slug.toUtf8() + "/episodes", kOneEpisode);
+        };
+        const auto summary = [](const QString& slug, const QString& title, const QString& poster) {
+            return QJsonObject{{QStringLiteral("id"), slug},
+                               {QStringLiteral("slug"), slug},
+                               {QStringLiteral("title"), title},
+                               {QStringLiteral("synopsis"), QJsonValue::Null},
+                               {QStringLiteral("posterUrl"), poster},
+                               {QStringLiteral("backdropUrl"), QJsonValue::Null},
+                               {QStringLiteral("status"), QStringLiteral("FINISHED")},
+                               {QStringLiteral("mature"), false}};
+        };
+        const auto poster = QStringLiteral("https://cdn.example/season-1-b.webp");
+        serve(two, two,
+              {summary(one, QStringLiteral("Season 1"), poster),
+               summary(outside, QStringLiteral("Recap"), poster)});
+        serve(one, QStringLiteral("Season 1"), {});
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        QStringList changed;
+        QObject::connect(&service, &LibraryService::animeChanged, &service,
+                         [&changed](const QString& slug) { changed.append(slug); });
+        const auto refresh = [&](const QString& slug) {
+            changed.clear();
+            service.refresh(slug, false);
+            QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
+        };
+
+        refresh(two);
+        const auto stored = repository_->anime(one);
+        QVERIFY(stored && *stored);
+        QCOMPARE((*stored)->title, QStringLiteral("Season 1"));
+        QCOMPARE((*stored)->status, api::AnimeStatus::Finished);
+        QCOMPARE((*stored)->posterUrl, QUrl(poster));
+        QCOMPARE(changed.count(one), 1);
+        QCOMPARE(changed.count(two), 1);
+        // Stored too, but not in the library: no one shows it.
+        QCOMPARE((*repository_->anime(outside))->title, QStringLiteral("Recap"));
+        QVERIFY(!inLibrary(outside));
+        QCOMPARE(changed.size(), 2);
+
+        // The same answer again changes nothing.
+        refresh(two);
+        QCOMPARE(changed, QStringList{});
+    }
+
+    void refreshOfAWorkOutsideTheLibrarySaysNothing() {
+        const auto slug = frieren().slug;
+        QVERIFY(!inLibrary(slug));
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        server.json("/api/v1/anime/sousou-no-frieren", fixture("anime.json"));
+        server.json("/api/v1/anime/sousou-no-frieren/episodes", kTwoEpisodes);
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        QSignalSpy changed(&service, &LibraryService::animeChanged);
+        QSignalSpy listed(&service, &LibraryService::listChanged);
+
+        service.refresh(slug, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
+        QCOMPARE(repository_->episodes(slug)->size(), 2); // stored all the same
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(listed.size(), 0);
+    }
+
+    // The finished drip of 0.7.1 keeps its cadence; a tick that finds nothing new says nothing.
+    void finishedDripAnnouncesOnlyTheWorkThatChanged() {
+        const auto stale = [&](const QString& slug) {
+            const auto day_ago = QDateTime::currentDateTimeUtc().addDays(-2).toMSecsSinceEpoch();
+            QVERIFY(
+                database_->run(QStringLiteral("UPDATE anime SET refreshed_at = ? WHERE slug = ?"),
+                               {day_ago, slug}));
+        };
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        const QStringList slugs{QStringLiteral("drip-a"), QStringLiteral("drip-b")};
+        for (const auto& slug : slugs) {
+            auto record = frieren();
+            record.slug = slug;
+            record.title = slug;
+            QVERIFY(repository_->saveSnapshot(record, true));
+            QVERIFY(repository_->setInLibrary(slug, true));
+            server.json("/api/v1/anime/" + slug.toUtf8(), animeJsonWithRelations(slug, slug, {}));
+            server.json("/api/v1/anime/" + slug.toUtf8() + "/episodes", kOneEpisode);
+        }
+        QNetworkAccessManager network;
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
+        LibraryService service(*repository_, api);
+        service.setMaintenancePolicy({
+            .sweepSpacing = std::chrono::milliseconds{10},
+            .finishedSweepSpacing = std::chrono::milliseconds{15},
+            .finishedRefreshAge = std::chrono::hours(24),
+            .finishedSweepBatch = 0,
+        });
+        const auto drip = [&](int requests) {
+            for (const auto& slug : slugs) {
+                stale(slug);
+            }
+            service.sweep();
+            QTRY_COMPARE_WITH_TIMEOUT(server.count("/api/v1/anime/drip-b"), requests, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(QStringLiteral("drip-b")), 3000);
+            QTest::qWait(50);
+        };
+        drip(1); // the server's copy replaces the snapshot's
+        QSignalSpy changed(&service, &LibraryService::animeChanged);
+        QSignalSpy listed(&service, &LibraryService::listChanged);
+
+        drip(2);
+        QCOMPARE(server.count("/api/v1/anime/drip-a"), 2);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(listed.size(), 0);
+
+        server.json("/api/v1/anime/drip-b/episodes", kTwoEpisodes);
+        drip(3);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(changed.first().first().toString(), QStringLiteral("drip-b"));
+        QCOMPARE(listed.size(), 0);
+    }
+
+    void resyncingTheSameEpisodesWritesNothing() {
+        const auto slug = frieren().slug;
+        QList<api::Episode> list;
+        for (int number = 1; number <= 50; ++number) {
+            list.append({.id = QString::number(number),
+                         .number = static_cast<double>(number),
+                         .title = QStringLiteral("Episodio %1").arg(number)});
+        }
+        QVERIFY(repository_->syncEpisodes(slug, list, false));
+        const auto digest = repository_->contentStamp(slug)->digest;
+        const auto statements = database_->statementCount();
+        const auto again = repository_->syncEpisodes(slug, list, true);
+        QVERIFY(again);
+        QVERIFY(again->isEmpty());
+        // One read of what is stored and the sync time; no episode written again.
+        QVERIFY2(database_->statementCount() - statements <= 3,
+                 qPrintable(QString::number(database_->statementCount() - statements)));
+        QCOMPARE(repository_->contentStamp(slug)->digest, digest);
+
+        list[4].title = QStringLiteral("Otro título");
+        list.append({.id = QStringLiteral("51"), .number = 51});
+        const auto changed = repository_->syncEpisodes(slug, list, true);
+        QVERIFY(changed);
+        QCOMPARE(*changed, QList<double>{51});
+        QCOMPARE((*repository_->episode(slug, 5))->title, QStringLiteral("Otro título"));
+        QVERIFY((*repository_->episode(slug, 51))->isNew);
+        QVERIFY(!(*repository_->episode(slug, 5))->isNew);
+    }
+
+    void rememberingRelatedWorksKeepsWhatIsSaved() {
+        auto known = frieren();
+        known.title = QStringLiteral("Otro título");
+        auto related = frieren();
+        related.slug = QStringLiteral("frieren-2");
+        related.title = QStringLiteral("Sousou no Frieren 2");
+        const auto added = repository_->rememberNew({known, related, AnimeRecord{}});
+        QVERIFY2(added, why(added));
+        QCOMPARE(*added, 1);
+        QCOMPARE((*repository_->anime(frieren().slug))->title, frieren().title);
+        QCOMPARE((*repository_->anime(QStringLiteral("frieren-2")))->title, related.title);
+        QVERIFY(!inLibrary(QStringLiteral("frieren-2")));
+    }
+
+    void markingEverythingUnwatchedIsActivity() {
+        const auto slug = frieren().slug;
+        QVERIFY(repository_->setInLibrary(slug, true));
+        QVERIFY(repository_->syncEpisodes(slug, episodes(3), false));
+        QVERIFY(repository_->setWatchedThrough(slug, 3));
+        QVERIFY(database_->run(
+            QStringLiteral("UPDATE anime SET last_activity_at = 1000 WHERE slug = ?"), {slug}));
+        const auto started = QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+
+        QVERIFY(repository_->setAllUnwatched(slug));
+        auto query = database_->run(
+            QStringLiteral("SELECT last_activity_at FROM anime WHERE slug = ?"), {slug});
+        QVERIFY(query && query->next());
+        QVERIFY2(query->value(0).toLongLong() >= started, qPrintable(query->value(0).toString()));
+        QCOMPARE((*repository_->entry(slug))->watchedEpisodes, 0);
+    }
+
+    void franchisesListTheirIncludedMembersInOneRead() {
+        for (const auto* slug : {"b-one", "b-two", "a-one", "lonely"}) {
+            auto record = frieren();
+            record.slug = QString::fromLatin1(slug);
+            record.title = record.slug;
+            QVERIFY(repository_->saveSnapshot(record));
+        }
+        const auto b = repository_->createFranchise(QStringLiteral("beta"));
+        const auto a = repository_->createFranchise(QStringLiteral("Alpha"));
+        const auto empty = repository_->createFranchise(QStringLiteral("gamma"));
+        QVERIFY(a && b && empty);
+        QVERIFY(repository_->setFranchiseMember(*b, QStringLiteral("b-two"), true));
+        QVERIFY(repository_->setFranchiseMember(*b, QStringLiteral("b-one"), true));
+        QVERIFY(repository_->setFranchiseMember(*a, QStringLiteral("a-one"), true));
+        QVERIFY(repository_->setFranchiseMember(*b, QStringLiteral("b-two"), false));
+        const auto statements = database_->statementCount();
+        const auto list = repository_->franchises();
+        QVERIFY(list);
+        QCOMPARE(database_->statementCount() - statements, 1);
+        QCOMPARE(list->size(), 3);
+        QCOMPARE(list->at(0).title, QStringLiteral("Alpha"));
+        QCOMPARE(list->at(0).members, QStringList{QStringLiteral("a-one")});
+        QCOMPARE(list->at(1).title, QStringLiteral("beta"));
+        QCOMPARE(list->at(1).members, QStringList{QStringLiteral("b-one")});
+        QCOMPARE(list->at(2).title, QStringLiteral("gamma"));
+        QVERIFY(list->at(2).members.isEmpty());
     }
 };
 

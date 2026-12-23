@@ -60,6 +60,9 @@ public:
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
     // Remembers the metadata of an anime seen in the catalog without adding it.
     Stored<void> remember(const AnimeRecord& snapshot);
+    // Remembers the anime not stored yet (a page's related works), all at once; none of them is
+    // a library work, so nothing is announced.
+    Stored<int> rememberNew(const QList<AnimeRecord>& snapshots);
 
     Stored<void> markWatched(const QString& slug, double number);
     Stored<void> markUnwatched(const QString& slug, double number);
@@ -132,8 +135,15 @@ public:
     void announce(const QString& slug);
 
 signals:
+    // What is stored about a library work changed: its record, episodes, files or membership.
+    // A refresh that finds nothing new, or a work outside the library, says nothing.
     void animeChanged(const QString& slug);
+    // The library's shape changed: works joined or left it, were archived, or franchises and their
+    // titles changed. A batch of changes (files checked at startup) says it once.
     void listChanged();
+    // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, whether anything
+    // changed or not and whether the anime is in the library or not: a page showing it reads it.
+    void refreshed(const QString& slug);
     void refreshFailed(const QString& slug, const QString& message);
     void newEpisodes(const QString& slug, const QList<double>& numbers);
     void newFranchiseMembers(const QStringList& slugs);
@@ -171,6 +181,13 @@ private:
     void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
+    // What is stored about `slug` now, to tell later whether a refresh changed it; none when it
+    // cannot be read, which counts as changed.
+    [[nodiscard]] std::optional<QByteArray> storedDigest(const QString& slug) const;
+    // Announces `slug` when it is a library work and what is stored differs from `before`.
+    void announceIfChanged(const QString& slug, const std::optional<QByteArray>& before);
+    // The end of a refresh, whatever it brought: announced as above, and to the page that waits.
+    void settle(const QString& slug);
     void handleRefreshFailure(const QString& slug, api::ApiError::Kind error_kind,
                               std::chrono::seconds retry_after);
     void enqueueFranchiseExpansion(const QString& root_slug, const QStringList& discovered,
@@ -214,6 +231,8 @@ private:
     QDateTime media_repair_paused_until_;
     int media_repair_consecutive_failures_ = 0;
     QHash<QString, int> shown_details_; // a page's detail requests on their way, by anime
+    // What was stored when each refresh started; none when it could not be read.
+    QHash<QString, std::optional<QByteArray>> refresh_digests_;
     QHash<QString, Held> held_;
     QTimer recent_timer_;
     QTimer startup_sweep_timer_;

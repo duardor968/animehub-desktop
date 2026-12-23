@@ -37,6 +37,9 @@ public:
 
     // Prepares and runs `sql` with positional bindings.
     Stored<QSqlQuery> run(const QString& sql, const QVariantList& bindings = {}) const;
+    // A statement prepared once for a loop, then run with each set of positional bindings.
+    [[nodiscard]] Stored<QSqlQuery> prepare(const QString& sql) const;
+    Stored<void> execute(QSqlQuery& query, const QVariantList& bindings) const;
 
     // Statements run on this connection so far: what a code path costs, for tests and probes.
     [[nodiscard]] quint64 statementCount() const {

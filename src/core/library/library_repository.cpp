@@ -3,6 +3,7 @@
 #include "util/file_names.h"
 #include "work_folders.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -212,7 +213,14 @@ void applyBestLocation(const QList<EpisodeLocation>& locations, EpisodeRecord& e
 
 LibraryRepository::LibraryRepository(storage::Database& database) : database_(database) {}
 
-Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& s, bool mark_refreshed) {
+Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& snapshot, bool mark_refreshed) {
+    if (auto written = writeSnapshot(snapshot, mark_refreshed); !written) {
+        return std::unexpected(written.error());
+    }
+    return {};
+}
+
+Stored<bool> LibraryRepository::writeSnapshot(const AnimeRecord& s, bool mark_refreshed) {
     const QVariant refreshed_at =
         mark_refreshed ? QVariant(nowMs()) : QVariant(QMetaType::fromType<qint64>());
     const auto result =
@@ -233,6 +241,17 @@ ON CONFLICT(slug) DO UPDATE SET
     genres = COALESCE(NULLIF(excluded.genres, ''), genres),
     start_year = COALESCE(excluded.start_year, start_year),
     refreshed_at = COALESCE(excluded.refreshed_at, refreshed_at)
+WHERE excluded.refreshed_at IS NOT NULL
+   OR title <> excluded.title
+   OR status <> excluded.status
+   OR alternative_title <> COALESCE(NULLIF(excluded.alternative_title, ''), alternative_title)
+   OR synopsis <> COALESCE(NULLIF(excluded.synopsis, ''), synopsis)
+   OR poster_url <> COALESCE(NULLIF(excluded.poster_url, ''), poster_url)
+   OR backdrop_url <> COALESCE(NULLIF(excluded.backdrop_url, ''), backdrop_url)
+   OR category <> COALESCE(NULLIF(excluded.category, ''), category)
+   OR genres <> COALESCE(NULLIF(excluded.genres, ''), genres)
+   OR episode_count IS NOT COALESCE(excluded.episode_count, episode_count)
+   OR start_year IS NOT COALESCE(excluded.start_year, start_year)
 )sql"),
                       {s.slug, s.title, s.alternativeTitle, s.synopsis, s.posterUrl.toString(),
                        s.backdropUrl.toString(), s.category, api::statusKey(s.status),
@@ -240,7 +259,111 @@ ON CONFLICT(slug) DO UPDATE SET
     if (!result) {
         return std::unexpected(result.error());
     }
-    return {};
+    return result->numRowsAffected() > 0;
+}
+
+Stored<int> LibraryRepository::rememberNew(const QList<AnimeRecord>& snapshots) {
+    int added = 0;
+    const auto stored = database_.transaction([&]() -> Stored<void> {
+        auto insert = database_.prepare(QStringLiteral(R"sql(
+INSERT INTO anime (slug, title, alternative_title, synopsis, poster_url, backdrop_url, category,
+                   status, episode_count, genres, start_year)
+VALUES (?, ?, COALESCE(?, ''), COALESCE(?, ''), COALESCE(?, ''), COALESCE(?, ''),
+        COALESCE(?, ''), ?, ?, COALESCE(?, ''), ?)
+ON CONFLICT(slug) DO NOTHING
+)sql"));
+        if (!insert) {
+            return std::unexpected(insert.error());
+        }
+        for (const auto& s : snapshots) {
+            if (s.slug.isEmpty()) {
+                continue;
+            }
+            if (auto done = database_.execute(
+                    *insert,
+                    {s.slug, s.title, s.alternativeTitle, s.synopsis, s.posterUrl.toString(),
+                     s.backdropUrl.toString(), s.category, api::statusKey(s.status),
+                     nullable(s.episodeCount), s.genres, nullable(s.startYear)});
+                !done) {
+                return done;
+            }
+            added += std::max(0, insert->numRowsAffected());
+        }
+        return {};
+    });
+    if (!stored) {
+        return std::unexpected(stored.error());
+    }
+    return added;
+}
+
+namespace {
+
+// One value of a digest: its text, or a mark for NULL, then a separator no text holds.
+void addToDigest(QCryptographicHash& hash, const QVariant& value) {
+    if (value.isNull()) {
+        hash.addData(QByteArrayView("\x1e"));
+    } else {
+        hash.addData(value.toString().toUtf8());
+    }
+    hash.addData(QByteArrayView("\x1f"));
+}
+
+} // namespace
+
+Stored<ContentStamp> LibraryRepository::contentStamp(const QString& slug) const {
+    // Everything a page or the list shows of the anime; when it was last refreshed is not.
+    auto anime = database_.run(
+        QStringLiteral("SELECT title, alternative_title, synopsis, poster_url, backdrop_url, "
+                       "category, status, episode_count, genres, start_year, in_library, added_at, "
+                       "favorite, notify, auto_download, last_activity_at, archived FROM anime "
+                       "WHERE slug = ?"),
+        {slug});
+    if (!anime) {
+        return std::unexpected(anime.error());
+    }
+    if (!anime->next()) {
+        return ContentStamp{};
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    const int anime_columns = anime->record().count();
+    for (int column = 0; column < anime_columns; ++column) {
+        addToDigest(hash, anime->value(column));
+    }
+    const bool in_library = anime->value(10).toBool();
+    anime->finish();
+    auto episodes = database_.run(
+        QStringLiteral("SELECT number, title, image_url, published_at, is_new, state, position_ms, "
+                       "duration_ms, state_at, file_path, file_size, source_episode_id FROM "
+                       "episode WHERE slug = ? ORDER BY number"),
+        {slug});
+    if (!episodes) {
+        return std::unexpected(episodes.error());
+    }
+    const int episode_columns = episodes->record().count();
+    while (episodes->next()) {
+        for (int column = 0; column < episode_columns; ++column) {
+            addToDigest(hash, episodes->value(column));
+        }
+        hash.addData(QByteArrayView("\x1d"));
+    }
+    return ContentStamp{.inLibrary = in_library, .digest = hash.result()};
+}
+
+Stored<QByteArray> LibraryRepository::franchiseStamp() const {
+    auto query = database_.run(QStringLiteral(
+        "SELECT f.id, f.title, m.slug FROM franchise f LEFT JOIN franchise_member m ON "
+        "m.franchise_id = f.id AND m.included = 1 ORDER BY f.id, m.slug"));
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    while (query->next()) {
+        for (int column = 0; column < 3; ++column) {
+            addToDigest(hash, query->value(column));
+        }
+    }
+    return hash.result();
 }
 
 Stored<void> LibraryRepository::setInLibrary(const QString& slug, bool in_library) {
@@ -406,14 +529,16 @@ Stored<QList<MediaOwner>> LibraryRepository::mediaOwners(const QUrl& url) const 
     if (text.isEmpty()) {
         return QList<MediaOwner>{};
     }
+    // Found by the URL's indexes; `+` keeps the planner off the library index, which nearly
+    // every row matches.
     auto query = database_.run(QStringLiteral(R"sql(
 SELECT slug, MAX(from_episode) FROM (
     SELECT slug, 0 AS from_episode FROM anime
-    WHERE in_library = 1 AND (poster_url = ? OR backdrop_url = ?)
+    WHERE +in_library = 1 AND (poster_url = ? OR backdrop_url = ?)
     UNION ALL
     SELECT e.slug, 1 AS from_episode FROM episode e
     JOIN anime a ON a.slug = e.slug
-    WHERE a.in_library = 1 AND e.image_url = ?
+    WHERE +a.in_library = 1 AND e.image_url = ?
 )
 GROUP BY slug
 ORDER BY slug
@@ -589,18 +714,28 @@ Stored<QList<double>> LibraryRepository::syncEpisodes(const QString& slug,
                                                       bool flag_new) {
     QList<double> added;
     auto stored = database_.transaction([&]() -> Stored<void> {
-        const auto now = nowMs();
-        for (const auto& episode : episodes) {
-            auto exists =
-                database_.run(QStringLiteral("SELECT 1 FROM episode WHERE slug = ? AND number = ?"),
-                              {slug, episode.number});
-            if (!exists) {
-                return std::unexpected(exists.error());
-            }
-            const bool known = exists->next();
-            exists->finish();
-            auto written = database_.run(
-                QStringLiteral(R"sql(
+        // What is stored, read once: an episode the list brings unchanged is not written again.
+        struct Known {
+            QString title;
+            QString image;
+            QVariant published;
+            QString id;
+        };
+        QHash<double, Known> known;
+        auto rows = database_.run(QStringLiteral("SELECT number, title, image_url, published_at, "
+                                                 "source_episode_id FROM episode WHERE slug = ?"),
+                                  {slug});
+        if (!rows) {
+            return std::unexpected(rows.error());
+        }
+        while (rows->next()) {
+            known.insert(rows->value(0).toDouble(), {.title = rows->value(1).toString(),
+                                                     .image = rows->value(2).toString(),
+                                                     .published = rows->value(3),
+                                                     .id = rows->value(4).toString()});
+        }
+        rows->finish();
+        auto upsert = database_.prepare(QStringLiteral(R"sql(
 INSERT INTO episode (slug, number, title, image_url, published_at, known_at, is_new, source_episode_id)
 VALUES (?, ?, COALESCE(?, ''), COALESCE(?, ''), ?, ?, ?, COALESCE(?, ''))
 ON CONFLICT(slug, number) DO UPDATE SET
@@ -608,13 +743,39 @@ ON CONFLICT(slug, number) DO UPDATE SET
     image_url = excluded.image_url,
     published_at = COALESCE(excluded.published_at, published_at),
     source_episode_id = COALESCE(NULLIF(excluded.source_episode_id, ''), source_episode_id)
-)sql"),
-                {slug, episode.number, episode.title, episode.imageUrl.toString(),
-                 nullable(episode.publishedAt), now, flag_new && !known ? 1 : 0, episode.id});
-            if (!written) {
-                return std::unexpected(written.error());
+)sql"));
+        if (!upsert) {
+            return std::unexpected(upsert.error());
+        }
+        const auto now = nowMs();
+        for (const auto& episode : episodes) {
+            const auto image = episode.imageUrl.toString();
+            const auto published = nullable(episode.publishedAt);
+            const auto current = known.find(episode.number);
+            const bool is_known = current != known.end();
+            // The same values the upsert below would leave: nothing to write.
+            if (is_known && current->title == episode.title && current->image == image &&
+                (published.isNull() ||
+                 (!current->published.isNull() &&
+                  current->published.toLongLong() == published.toLongLong())) &&
+                (episode.id.isEmpty() || current->id == episode.id)) {
+                continue;
             }
-            if (!known) {
+            if (auto written = database_.execute(
+                    *upsert, {slug, episode.number, episode.title, image, published, now,
+                              flag_new && !is_known ? 1 : 0, episode.id});
+                !written) {
+                return written;
+            }
+            const Known now_stored{
+                .title = episode.title,
+                .image = image,
+                .published = published.isNull() && is_known ? current->published : published,
+                .id = episode.id.isEmpty() && is_known ? current->id : episode.id};
+            if (is_known) {
+                *current = now_stored;
+            } else {
+                known.insert(episode.number, now_stored);
                 added.append(episode.number);
             }
         }
@@ -765,13 +926,15 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
 }
 
 Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
-    auto result = database_.run(QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, "
-                                               "state_at = ? WHERE slug = ?"),
-                                {nowMs(), slug});
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    return {};
+    return database_.transaction([&]() -> Stored<void> {
+        auto result = database_.run(QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, "
+                                                   "state_at = ? WHERE slug = ?"),
+                                    {nowMs(), slug});
+        if (!result) {
+            return std::unexpected(result.error());
+        }
+        return touch(slug); // like any other change of what is watched
+    });
 }
 
 Stored<void> LibraryRepository::setEpisodeFile(const QString& slug, double number,
@@ -888,23 +1051,20 @@ Stored<qint64> LibraryRepository::createFranchise(const QString& title) {
 }
 
 Stored<QList<FranchiseRecord>> LibraryRepository::franchises() const {
-    auto result = database_.run(
-        QStringLiteral("SELECT id, title FROM franchise ORDER BY title COLLATE NOCASE, id"));
+    auto result = database_.run(QStringLiteral(
+        "SELECT f.id, f.title, m.slug FROM franchise f LEFT JOIN franchise_member m ON "
+        "m.franchise_id = f.id AND m.included = 1 ORDER BY f.title COLLATE NOCASE, f.id, m.slug"));
     if (!result)
         return std::unexpected(result.error());
     QList<FranchiseRecord> records;
     while (result->next()) {
-        FranchiseRecord record{.id = result->value(0).toLongLong(),
-                               .title = result->value(1).toString()};
-        auto members =
-            database_.run(QStringLiteral("SELECT slug FROM franchise_member WHERE franchise_id = ? "
-                                         "AND included = 1 ORDER BY slug"),
-                          {record.id});
-        if (!members)
-            return std::unexpected(members.error());
-        while (members->next())
-            record.members.append(members->value(0).toString());
-        records.append(std::move(record));
+        const auto id = result->value(0).toLongLong();
+        if (records.isEmpty() || records.last().id != id) {
+            records.append({.id = id, .title = result->value(1).toString()});
+        }
+        if (!result->value(2).isNull()) {
+            records.last().members.append(result->value(2).toString());
+        }
     }
     return records;
 }
@@ -1032,9 +1192,10 @@ Stored<qint64> LibraryRepository::createFranchise(const QString& title,
     return id;
 }
 
-Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
-                                                                  RelationPolicy policy) {
-    QStringList added;
+Stored<DiscoveredRelations>
+LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
+                                              RelationPolicy policy) {
+    DiscoveredRelations found;
     const auto applied = database_.transaction([&]() -> Stored<void> {
         if (auto snapshot = saveSnapshot(snapshotOf(detail)); !snapshot)
             return snapshot;
@@ -1092,8 +1253,18 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
                 return {};
             // Neighbor summaries do not carry their own relations; never stamp refreshed_at
             // so newly discovered stubs stay eligible for immediate BFS expansion and sweep.
-            if (auto saved = saveSnapshot(snapshotOf(relation.anime), false); !saved)
-                return saved;
+            const auto written = writeSnapshot(snapshotOf(relation.anime), false);
+            if (!written)
+                return std::unexpected(written.error());
+            if (*written && !found.changed.contains(relation.anime.slug)) {
+                auto listed =
+                    database_.run(QStringLiteral("SELECT in_library FROM anime WHERE slug = ?"),
+                                  {relation.anime.slug});
+                if (!listed)
+                    return std::unexpected(listed.error());
+                if (listed->next() && listed->value(0).toBool())
+                    found.changed.append(relation.anime.slug);
+            }
             auto edge = database_.run(
                 QStringLiteral(
                     "INSERT OR IGNORE INTO anime_relation(source_slug, target_slug) VALUES (?, ?)"),
@@ -1208,7 +1379,8 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
             if (!personal)
                 return std::unexpected(personal.error());
             touched_franchises.insert(admission.group);
-            added.append(admission.slug);
+            found.added.append(admission.slug);
+            found.changed.removeAll(admission.slug);
         }
         auto subject_franchise = database_.run(
             QStringLiteral("SELECT franchise_id FROM franchise_member WHERE slug = ? AND "
@@ -1227,7 +1399,7 @@ Stored<QStringList> LibraryRepository::discoverFranchiseRelations(const api::Ani
     });
     if (!applied)
         return std::unexpected(applied.error());
-    return added;
+    return found;
 }
 
 Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {

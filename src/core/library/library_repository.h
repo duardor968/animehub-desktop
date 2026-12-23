@@ -22,6 +22,18 @@ struct RelationPolicy {
     bool operator==(const RelationPolicy&) const = default;
 };
 
+// A digest of what is stored about one anime and its episodes, refresh timestamps aside: two
+// equal digests mean a refresh changed nothing anyone sees.
+struct ContentStamp {
+    bool inLibrary = false;
+    QByteArray digest; // empty when the anime is not stored
+};
+
+struct DiscoveredRelations {
+    QStringList added;   // works that joined the library, or its franchise
+    QStringList changed; // other library works whose title, status or artwork was updated
+};
+
 struct GroupLinkedResult {
     int created = 0;            // newly created franchises
     QStringList admitted;       // non-library works promoted to in_library = 1
@@ -38,6 +50,12 @@ public:
     // `mark_refreshed` is false (e.g. a relation summary stub whose detail has not been fetched),
     // new rows leave `refreshed_at` unset and existing rows preserve their timestamp.
     Stored<void> saveSnapshot(const AnimeRecord& snapshot, bool mark_refreshed = true);
+    // Stores the snapshots of anime not stored yet, in one transaction (a page's related works);
+    // known ones stay as they are. Returns how many were new.
+    Stored<int> rememberNew(const QList<AnimeRecord>& snapshots);
+    [[nodiscard]] Stored<ContentStamp> contentStamp(const QString& slug) const;
+    // A digest of every franchise's title and included members: equal digests, same grouping.
+    [[nodiscard]] Stored<QByteArray> franchiseStamp() const;
     Stored<void> setInLibrary(const QString& slug, bool in_library);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
 
@@ -61,10 +79,11 @@ public:
     // From the detail of an anime the user follows (nothing otherwise): updates its included
     // relation edges (core installments plus optional spin-offs/alternatives per `policy`), then
     // adds related works that belong to exactly one personal group and keeps auto-created
-    // franchise titles synced with their earliest member. Returns newly added slugs; never changes
-    // existing manual membership or download settings.
-    Stored<QStringList> discoverFranchiseRelations(const api::AnimeDetail& detail,
-                                                   RelationPolicy policy = {});
+    // franchise titles synced with their earliest member. Its answer also carries those works'
+    // summaries, which are stored too. Never changes existing manual membership or download
+    // settings.
+    Stored<DiscoveredRelations> discoverFranchiseRelations(const api::AnimeDetail& detail,
+                                                           RelationPolicy policy = {});
     // Followed works linked via `anime_relation` (whether to other followed works or to unexcluded
     // non-library works), none of them in a franchise nor near one, form a new franchise named
     // after the earliest member. Any linked unexcluded non-library works are promoted into the
@@ -122,6 +141,8 @@ public:
     Stored<int> resetLegacyRelationStubsOnce();
 
 private:
+    // saveSnapshot(); whether it wrote anything: one that brings nothing new does not.
+    Stored<bool> writeSnapshot(const AnimeRecord& snapshot, bool mark_refreshed);
     Stored<void> writeFranchiseMember(qint64 id, const QString& slug, bool included);
     Stored<void> syncAutoFranchiseTitle(qint64 franchise_id);
     Stored<void> ensureEpisode(const QString& slug, double number);

@@ -171,6 +171,15 @@ CREATE TABLE maintenance (
     R"sql(
 ALTER TABLE download ADD COLUMN forced INTEGER NOT NULL DEFAULT 0;
 )sql",
+    // The library list, a work's incoming relations and a broken image's owners are looked up
+    // without reading every row.
+    R"sql(
+CREATE INDEX anime_library ON anime(in_library, archived);
+CREATE INDEX anime_poster ON anime(poster_url);
+CREATE INDEX anime_backdrop ON anime(backdrop_url);
+CREATE INDEX anime_relation_target ON anime_relation(target_slug);
+CREATE INDEX episode_image ON episode(image_url);
+)sql",
 };
 
 QString errorText(const QSqlError& error) {
@@ -250,6 +259,25 @@ Stored<QSqlQuery> Database::run(const QString& sql, const QVariantList& bindings
         return std::unexpected(StorageError{errorText(query.lastError())});
     }
     return query;
+}
+
+Stored<QSqlQuery> Database::prepare(const QString& sql) const {
+    QSqlQuery query(connection());
+    if (!query.prepare(sql)) {
+        return std::unexpected(StorageError{errorText(query.lastError())});
+    }
+    return query;
+}
+
+Stored<void> Database::execute(QSqlQuery& query, const QVariantList& bindings) const {
+    for (qsizetype index = 0; index < bindings.size(); ++index) {
+        query.bindValue(static_cast<int>(index), bindings.at(index));
+    }
+    ++statements_;
+    if (!query.exec()) {
+        return std::unexpected(StorageError{errorText(query.lastError())});
+    }
+    return {};
 }
 
 Stored<void> Database::transaction(const std::function<Stored<void>()>& body) {
