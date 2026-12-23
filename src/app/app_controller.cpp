@@ -673,13 +673,14 @@ void AppController::setupTray() {
     tray_menu_ = std::make_unique<QMenu>();
     tray_menu_->setDefaultAction(tray_menu_->addAction(QStringLiteral("Abrir AnimeHub"), this,
                                                        &AppController::showRequested));
-    // As the Downloads page's button: pausing goes first while anything can be paused.
-    auto* pause = tray_menu_->addAction(QStringLiteral("Pausar las descargas"));
+    // Matches the Downloads page's queue switch: pausing stops active normal transfers and
+    // prevents new normal starts while keeping forced downloads running, persisted in settings.
+    auto* pause = tray_menu_->addAction(QStringLiteral("Pausar cola"));
     connect(pause, &QAction::triggered, this, [this] {
-        if (downloads_view_->canPauseAll()) {
-            downloads_view_->pauseAll();
+        if (downloads_view_->queueRunning()) {
+            downloads_view_->pauseQueue();
         } else {
-            downloads_view_->resumeAll();
+            downloads_view_->toggleQueueRunning();
         }
     });
     auto* update_action = tray_menu_->addAction(QString());
@@ -696,9 +697,9 @@ void AppController::setupTray() {
         }
     });
     connect(tray_menu_.get(), &QMenu::aboutToShow, this, [this, pause, update_action] {
-        pause->setText(downloads_view_->canPauseAll() ? QStringLiteral("Pausar las descargas")
-                                                      : QStringLiteral("Reanudar las descargas"));
-        pause->setEnabled(downloads_view_->canPauseAll() || downloads_view_->canResumeAll());
+        const bool running = downloads_view_->queueRunning();
+        pause->setText(running ? QStringLiteral("Pausar cola") : QStringLiteral("Reanudar cola"));
+        pause->setEnabled(paths_.transfers);
         const bool ready = update_service_ && update_service_->isReadyToApply() &&
                            !update_service_->availableVersion().isEmpty();
         update_action->setVisible(ready);
