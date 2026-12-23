@@ -1525,7 +1525,8 @@ private slots:
         using Cost = std::tuple<int, qsizetype, qsizetype>;
         const auto failAll = [&] {
             f_.manager->shutdown([] {}, false);
-            for (auto row : *f_.repository->all()) {
+            const auto rows = f_.repository->all();
+            for (auto row : *rows) {
                 row.state = TaskState::Failed;
                 row.issue = TaskIssue::SourceRemoved;
                 QVERIFY(f_.repository->save(row));
