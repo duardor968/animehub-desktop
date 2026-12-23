@@ -36,6 +36,8 @@ class AppSettings final : public QObject {
     // "mpv" (bundled), "potplayer" (only while it is installed) or "system".
     Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY changed)
     Q_PROPERTY(bool potPlayerFound READ potPlayerFound CONSTANT)
+    // Linux: the system's mpv keeps the user's own ~/.config/mpv instead of AnimeHub's profile.
+    Q_PROPERTY(bool userMpvConfig READ userMpvConfig WRITE setUserMpvConfig NOTIFY changed FINAL)
     Q_PROPERTY(bool notifications READ notifications WRITE setNotifications NOTIFY changed)
     Q_PROPERTY(
         bool includeSpinOffs READ includeSpinOffs WRITE setIncludeSpinOffs NOTIFY changed FINAL)
@@ -124,6 +126,8 @@ public:
     void setPlayer(const QString& player);
     [[nodiscard]] bool potPlayerFound() const;
     [[nodiscard]] playback::PlayerKind playerKind() const;
+    [[nodiscard]] bool userMpvConfig() const;
+    void setUserMpvConfig(bool enabled);
     [[nodiscard]] bool notifications() const;
     void setNotifications(bool enabled);
     [[nodiscard]] bool includeSpinOffs() const;

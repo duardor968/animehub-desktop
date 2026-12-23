@@ -503,6 +503,25 @@ private slots:
         QVERIFY(!after_disable.includeSpinOffs());
         QVERIFY(after_disable.includeAlternatives());
     }
+
+    // AnimeHub's mpv profile unless the user keeps their own setup (Linux).
+    void userMpvConfigPersists() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        QSignalSpy changed_spy(&settings, &AppSettings::changed);
+        QVERIFY(!settings.userMpvConfig());
+
+        settings.setUserMpvConfig(true);
+        settings.setUserMpvConfig(true);
+        QCOMPARE(changed_spy.size(), 1);
+        QVERIFY(AppSettings(path, root.path()).userMpvConfig());
+
+        settings.setUserMpvConfig(false);
+        QCOMPARE(changed_spy.size(), 2);
+        QVERIFY(!AppSettings(path, root.path()).userMpvConfig());
+    }
 };
 
 QTEST_GUILESS_MAIN(AppSettingsTest)

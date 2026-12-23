@@ -46,6 +46,7 @@ constexpr int kMaxNativeLimitKBps = 1'000'000;
 const auto kPlayer = QStringLiteral("playback/player");
 // Earlier versions only told the system's player from the bundled one.
 const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
+const auto kUserMpvConfig = QStringLiteral("playback/userMpvConfig");
 const auto kNotifications = QStringLiteral("notifications/enabled");
 const auto kIncludeSpinOffs = QStringLiteral("library/includeSpinOffs");
 const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
@@ -212,6 +213,14 @@ playback::PlayerKind AppSettings::playerKind() const {
     return chosen == u"potplayer" ? playback::PlayerKind::PotPlayer
            : chosen == u"system"  ? playback::PlayerKind::System
                                   : playback::PlayerKind::Bundled;
+}
+
+bool AppSettings::userMpvConfig() const {
+    return settings_.value(kUserMpvConfig, false).toBool();
+}
+
+void AppSettings::setUserMpvConfig(bool enabled) {
+    write(kUserMpvConfig, enabled);
 }
 
 bool AppSettings::notifications() const {
