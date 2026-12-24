@@ -6,7 +6,7 @@ import AnimeHub.Controls
 // The bar at the foot of the window while something is unfinished, on every page but Descargas,
 // which says all of it: what is downloading, how far (a line along its edge) and what went wrong.
 // The bar opens Descargas; its button does the one thing that applies to the queue.
-Item {
+FocusScope {
     id: root
 
     required property DownloadsView downloads

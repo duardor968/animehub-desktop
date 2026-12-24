@@ -38,8 +38,10 @@ ApplicationWindow {
         if (travelling)
             return
         const now = here()
-        if (historyIndex >= 0 && JSON.stringify(history[historyIndex]) === JSON.stringify(now))
+        if (historyIndex >= 0 && JSON.stringify(history[historyIndex]) === JSON.stringify(now)) {
+            leaving = null
             return
+        }
         if (leaving && historyIndex >= 0)
             focusAt[historyIndex] = leaving
         leaving = null
@@ -93,9 +95,16 @@ ApplicationWindow {
     // only while the keyboard is in use (InputModality).
     function openingReason() {
         const item = activeFocusItem
-        if (!travelling && item)
+        if (!travelling && !leaving && item) {
             leaving = { item: item }
+            rememberLater.restart()
+        }
         return InputModality.reason
+    }
+    // The keyboard from what goes out of view to the tab of the page there, until something in it
+    // asks for it.
+    function takeKeyboard() {
+        tabs.itemAt(tabs.currentIndex).forceActiveFocus(openingReason())
     }
     // Places change after the click that changes them: one record per move, not per property.
     Timer {
@@ -405,6 +414,7 @@ ApplicationWindow {
         id: downloadBar
         downloads: window.app.downloads
         visible: window.app.downloads.barVisible && tabs.currentIndex !== 3
+        onVisibleChanged: if (!visible && activeFocus) window.takeKeyboard()
         onClicked: window.showPage(3)
     }
 

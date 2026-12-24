@@ -759,6 +759,25 @@ def keyboard(app):
     back = episodes([tab("la ficha", "Shift+Tab") for _ in range(26)])
     expect(back == list(range(8, 0, -1)), f"up the episodes, not {back}")
 
+    # What leaves the view lets go of the keyboard: Return changes nothing unseen.
+    def on(label):
+        return label in (app.focus() or {"labels": []})["labels"]
+
+    app.key("Ctrl+1", "Esc")
+    app.anime(SERIES)
+    for _ in range(40):
+        if on("Añadir a favoritos"):
+            break
+        app.key("Tab")
+    expect(on("Añadir a favoritos"), "the favourite with the keyboard")
+    app.key("Ctrl+3")
+    expect(on("Horario"), f"the tab of the page there with the keyboard, not {app.focus()}")
+    app.key("Return", "Alt+Left")
+    expect(on("Añadir a favoritos"), f"the favourite as it was, not {app.focus()}")
+    app.key("Alt+Left")
+    expect(app.sees(like="Para ver"), "Inicio one place back")
+    expect(app.focus()["shown"], f"the keyboard in sight in Inicio, not {app.focus()}")
+
     app.key("Ctrl+,")
     for category in ("Reproducción", "Biblioteca", "Apariencia", "Descargas", "Red",
                      "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip

@@ -14,5 +14,7 @@ Loader {
     active: false
     visible: shown
     onShownChanged: if (shown) active = true
+    // What leaves the view lets go of the keyboard: nothing answers unseen.
+    onVisibleChanged: if (!visible && activeFocus) ApplicationWindow.window?.takeKeyboard()
     Component.onCompleted: if (shown) active = true
 }
