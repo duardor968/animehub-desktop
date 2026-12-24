@@ -24,10 +24,10 @@ ModalDialog {
     function glyphOf(id) {
         return ({ "page.library": Theme.icon.library, "page.catalog": Theme.icon.grid,
                   "page.schedule": Theme.icon.schedule, "page.downloads": Theme.icon.download,
-                  "page.storage": "eda2", "page.history": "e81c", "page.statistics": "e9d2",
+                  "page.storage": "eda2", "page.history": Theme.icon.history, "page.statistics": "e9d2",
                   "page.year": Theme.icon.star, "filter.archive": "e7b8", "downloads.folder": Theme.icon.folder,
                   "queue.toggle": app.downloads.queueRunning ? Theme.icon.pause : Theme.icon.play,
-                  "catalog.search": "e721" })[id]
+                  "catalog.search": Theme.icon.search })[id]
                ?? (id.startsWith("filter.") ? Theme.icon.list : Theme.icon.settings)
     }
 
@@ -218,7 +218,7 @@ ModalDialog {
                 x: 20
                 anchors.verticalCenter: parent.verticalCenter
                 size: 18
-                source: "image://glyph/e721"
+                source: Theme.source(Theme.icon.search)
                 color: Tokens.secondary
             }
             BusyIndicator {

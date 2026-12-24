@@ -56,8 +56,8 @@ Item {
         Piece {
             visible: bar.known && bar.other > 0
             width: bar.room * bar.other
-            upper: Tokens.contrast ? Tokens.contrastFaint : Tokens.dark ? "#73737c" : "#a3a3ae"
-            lower: Tokens.contrast ? Tokens.contrastFaint : Tokens.dark ? "#56565e" : "#8c8c98"
+            upper: Tokens.contrast || Tokens.dark ? Tokens.neutral : Qt.lighter(Tokens.neutral, 1.15)
+            lower: Tokens.contrast || !Tokens.dark ? Tokens.neutral : Qt.darker(Tokens.neutral, 1.32)
         }
         // The free space is a hollow: darker where the light does not reach.
         Rectangle {

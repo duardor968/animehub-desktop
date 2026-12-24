@@ -32,6 +32,6 @@ MenuItem {
         x: entry.width - width - 14
         y: (entry.height - height) / 2
         size: 13
-        source: "image://glyph/e73e"
+        source: Theme.source(Theme.icon.check)
     }
 }

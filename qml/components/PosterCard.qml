@@ -51,7 +51,7 @@ Card {
             width: frame.width - 16
             height: 40
             radius: 8
-            color: Tokens.dark ? "#34343a" : "#c4c4cd"
+            color: Tokens.pile
             border.width: Tokens.outline
             border.color: Tokens.contrastInk
         }

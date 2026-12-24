@@ -130,7 +130,7 @@ Item {
             onArt: root.onArt
             text: root.settings.nativeLimitEnabled ? "Límite: " + root.settings.speedLimitText : "Limitar velocidad"
             checked: root.settings.nativeLimitEnabled
-            icon.source: Theme.source("ec4a")
+            icon.source: Theme.source(Theme.icon.speed)
             icon.width: 14
             icon.height: 14
             Accessible.name: root.settings.nativeLimitEnabled ? "Límite de velocidad: " + root.settings.speedLimitText : text

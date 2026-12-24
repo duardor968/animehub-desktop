@@ -137,7 +137,7 @@ Flickable {
                 objectName: "shareYear"
                 visible: root.told
                 highlighted: true
-                icon.source: Theme.source("e72d")
+                icon.source: Theme.source(Theme.icon.share)
                 text: "Compartir"
                 Accessible.description: "Guardar o copiar la imagen de " + root.view.year
                 onClicked: image.open()

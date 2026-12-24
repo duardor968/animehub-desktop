@@ -24,7 +24,7 @@ ModalDialog {
 
     ColumnLayout {
         width: dialog.availableWidth
-        spacing: Theme.pad
+        spacing: 16
         // Enter on the check box takes the main button too.
         Keys.onReturnPressed: event => {
             event.accepted = true
@@ -38,8 +38,6 @@ ModalDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            color: Theme.ink
-            font.pixelSize: Theme.body
             text: "Las descargas y los avisos siguen en segundo plano."
                   + (dialog.app.quitNote !== "" ? " " + dialog.app.quitNote : "")
         }

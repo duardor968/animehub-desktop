@@ -227,7 +227,7 @@ Item {
         y: root.topInset + Math.max(24, (parent.height - root.topInset - height) * 0.4)
         width: Math.min(parent.width - 2 * root.sidePadding, 480)
         visible: root.history.active && !list.visible
-        glyph: root.history.empty ? "e81c" : Theme.icon.warning
+        glyph: root.history.empty ? Theme.icon.history : Theme.icon.warning
         title: root.history.empty ? root.history.emptyText : "No se pudo leer el historial"
         detail: root.history.empty ? "Lo que veas aparecerá aquí, día a día." : ""
         action: root.history.empty ? "" : "Reintentar"

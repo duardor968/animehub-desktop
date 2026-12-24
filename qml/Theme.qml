@@ -2,31 +2,11 @@ pragma Singleton
 import QtQuick
 import AnimeHub.Controls
 
-// The app's icons and measures. Its colours are the style's (Tokens, in AnimeHub.Controls): these
-// names only serve the pages still to be redesigned, and go with them.
+// The app's icons and the measures of its posters; colours, sizes and times are the style's (Tokens,
+// in AnimeHub.Controls).
 QtObject {
-    readonly property color canvas: Tokens.canvas
-    readonly property color pane: Tokens.canvas
-    readonly property color surface: Tokens.base
-    readonly property color raised: Tokens.contrast ? Tokens.canvas : Tokens.dark ? "#1b1b1e" : "#ebebef"
-    readonly property color hover: Tokens.contrast ? Tokens.canvas : Tokens.dark ? "#26262a" : "#e0e0e5"
-    readonly property color stroke: Tokens.hairline
-    readonly property color ink: Tokens.ink
-    readonly property color muted: Tokens.muted
-    readonly property color accent: Tokens.accent
-    readonly property color accentText: Tokens.accentText
-    readonly property color accentInk: Tokens.accentInk
-    readonly property color hoverSubtle: Tokens.layer(0.06)
-    readonly property color pressSubtle: Tokens.layer(0.035)
-    readonly property color success: Tokens.success
-    readonly property color warning: Tokens.warning
-    readonly property color danger: Tokens.danger
-
     readonly property int pad: 16
     readonly property int section: 32
-    readonly property int radiusSm: 6
-    readonly property int radius: Tokens.fieldRadius
-    readonly property int radiusLg: Tokens.pictureRadius
 
     // Posters keep near one width in every row and grid: the columns change, not the size.
     readonly property int posterWidth: 150
@@ -42,13 +22,6 @@ QtObject {
     function posterCardHeight(cardWidth) { return Math.round(cardWidth * 1.42) + posterTextHeight }
 
     readonly property int micro: 11
-    readonly property int caption: Tokens.metaSize
-    readonly property int small: 13
-    readonly property int body: Tokens.bodySize
-    readonly property int subheading: 15
-    readonly property int subtitle: 18
-    readonly property int heading: Tokens.sectionSize
-    readonly property int title: Tokens.titleSize
 
     readonly property int tooltipDelay: Tokens.tooltipDelay
     readonly property int tooltipTimeout: Tokens.tooltipTimeout
@@ -89,7 +62,6 @@ QtObject {
         readonly property string openExternal: "e8a7"
         readonly property string schedule: "e787"
         readonly property string trash: "e74d"
-        readonly property string undo: "e7a7"
         readonly property string multiSelect: "e762"
         readonly property string chevronLeft: "e76b"
         readonly property string chevronRight: "e76c"
@@ -100,6 +72,10 @@ QtObject {
         readonly property string update: "e777"
         readonly property string force: "e945"
         readonly property string offline: "f384"
+        readonly property string speed: "ec4a"
+        readonly property string search: "e721"
+        readonly property string share: "e72d"
+        readonly property string history: "e81c"
     }
     readonly property IconCodes icon: IconCodes {}
 }

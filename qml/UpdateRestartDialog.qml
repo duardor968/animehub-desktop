@@ -21,15 +21,14 @@ ModalDialog {
     Label {
         width: 412
         wrapMode: Text.Wrap
-        color: Theme.muted
-        font.pixelSize: Theme.small
+        color: Tokens.muted
         lineHeight: 1.4
         text: dialog.activeCount === 1
               ? "Tienes 1 descarga en curso. Se pausará al reiniciar y continuará sola al "
-                + "volver a abrir AnimeHub. Si hay un vídeo abierto en mpv, no se detendrá."
+                + "volver a abrir AnimeHub. Si hay un vídeo abierto en el reproductor, no se detendrá."
               : "Tienes " + dialog.activeCount + " descargas en curso. Se pausarán al "
                 + "reiniciar y continuarán solas al volver a abrir AnimeHub. Si hay un "
-                + "vídeo abierto en mpv, no se detendrá."
+                + "vídeo abierto en el reproductor, no se detendrá."
     }
 
     // Windows order: primary action on the left, secondary on the right.

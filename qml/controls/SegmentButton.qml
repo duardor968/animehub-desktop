@@ -48,7 +48,7 @@ T.AbstractButton {
         implicitWidth: 48
         implicitHeight: 30
         radius: height / 2
-        color: control.selected ? (Tokens.contrast ? (control.enabled ? Tokens.contrastPick : Tokens.contrastBase) : Tokens.dark ? Tokens.layer(0.16) : "#ffffff")
+        color: control.selected ? (Tokens.contrast ? (control.enabled ? Tokens.contrastPick : Tokens.contrastBase) : Tokens.dark ? Tokens.layer(0.16) : Tokens.overlay)
                : Tokens.layer(control.down ? 0.04 : control.hovered ? 0.06 : 0)
         border.width: control.selected && (Tokens.contrast || !Tokens.dark) ? 1 : 0
         border.color: Tokens.contrast ? Tokens.outlineOf(control.enabled) : Tokens.hairline

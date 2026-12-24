@@ -34,6 +34,10 @@ QtObject {
     readonly property color overlay: contrast ? contrastBase : dark ? "#1e1e22" : "#ffffff"
     readonly property color overlayEdge: contrast ? contrastInk : dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.12)
     readonly property color hairline: contrast ? contrastInk : dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.10)
+    // The rest of a whole, beside what is AnimeHub's.
+    readonly property color neutral: contrast ? contrastFaint : dark ? "#73737c" : "#8c8c98"
+    // The edge of what is under a pile's first picture.
+    readonly property color pile: contrast ? contrastBase : dark ? "#34343a" : "#c4c4cd"
     // Where a picture will be.
     readonly property color placeholder: contrast ? contrastBase : dark ? "#1b1b1e" : "#e2e2e7"
     readonly property color shadow: dark ? "#000000" : "#1a1a26"

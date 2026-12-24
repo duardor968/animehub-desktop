@@ -168,7 +168,7 @@ Item {
             }
             Key {
                 visible: page.storage.diskOtherText !== ""
-                tone: Tokens.contrast ? Tokens.contrastFaint : Tokens.dark ? "#73737c" : "#8c8c98"
+                tone: Tokens.neutral
                 name: "Otros archivos"
                 figure: page.storage.diskOtherText
             }
