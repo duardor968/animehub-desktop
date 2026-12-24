@@ -1483,14 +1483,39 @@ void AnimeView::setInLibrary(bool value) {
     const bool auto_download = record_->autoDownload;
     const bool watch_later = record_->watchLater;
     const auto audio = record_->audio;
+    // The next episodes would be downloaded again if their files and marks did not come back.
+    auto saved = backUp([](const library::EpisodeRecord& episode) {
+        return episode.state != WatchState::Unwatched;
+    });
+    QList<std::pair<double, library::EpisodeLocation>> files;
+    for (const auto& episode : episodes_.episodes()) {
+        if (episode.filePath.isEmpty()) {
+            continue;
+        }
+        if (const auto places =
+                services_.library.repository().episodeLocations(slug_, episode.number)) {
+            for (const auto& file : *places) {
+                files.append({episode.number, file});
+            }
+        }
+    }
+    const auto ahead =
+        services_.keepAhead ? services_.keepAhead->memory(slug_) : downloads::KeepAhead::Memory{};
     const auto result = services_.library.remove(slug_);
     report(result);
     if (!result) {
         return;
     }
-    undo_ = [this, slug = slug_, auto_download, watch_later, audio] {
+    undo_ = [this, slug = slug_, auto_download, watch_later, audio, saved = std::move(saved),
+             files = std::move(files), ahead] {
         auto& repository = services_.library.repository();
         report(repository.setInLibrary(slug, true));
+        for (const auto& [number, file] : files) {
+            report(repository.setEpisodeFile(slug, number, file.path, file.size));
+        }
+        if (!saved.episodes.isEmpty()) {
+            report(repository.restoreWatch(saved));
+        }
         if (auto_download) {
             report(repository.setFlag(slug, library::Flag::AutoDownload, true));
         }
@@ -1499,6 +1524,9 @@ void AnimeView::setInLibrary(bool value) {
         }
         if (audio) {
             report(repository.setAudio(slug, audio));
+        }
+        if (ahead.rule.episodes > 0) {
+            report(services_.keepAhead->restore(slug, ahead));
         }
         services_.library.announce(slug);
     };
@@ -1688,18 +1716,33 @@ AnimeView::backUp(const std::function<bool(const library::EpisodeRecord&)>& chos
     return std::move(*backup);
 }
 
-void AnimeView::offerUndo(const QString& text, library::WatchBackup backup, bool watch_later) {
+void AnimeView::offerUndo(const QString& text, library::WatchBackup backup, bool watch_later,
+                          bool only_binned) {
     if (backup.episodes.isEmpty()) {
         return;
     }
-    undo_ = [this, backup = std::move(backup), watch_later] {
+    // What the mark sends to the bin by itself goes in its notice and comes back with it.
+    const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
+    if (only_binned && !binned) {
+        return;
+    }
+    undo_ = [this, backup = std::move(backup), watch_later, binned] {
         report(services_.library.restoreWatch(backup));
         if (watch_later) { // after them: an episode watched ends it
             report(services_.library.repository().setWatchLater(backup.slug, true));
             services_.library.announce(backup.slug);
         }
+        if (binned) {
+            sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files.size());
+        }
     };
-    emit undoable(text);
+    emit undoable(!binned
+                      ? text
+                      : text + QStringLiteral(". ") +
+                            (binned->count == 1
+                                 ? QStringLiteral("1 movido a la Papelera")
+                                 : QStringLiteral("%1 movidos a la Papelera").arg(binned->count)) +
+                            QStringLiteral(" · ") + display::bytes(binned->bytes));
 }
 
 void AnimeView::undo() {
@@ -1709,8 +1752,20 @@ void AnimeView::undo() {
 }
 
 void AnimeView::markWatched(double number) {
+    auto saved = backUp([number](const library::EpisodeRecord& episode) {
+        return episode.number == number && episode.state != WatchState::Watched;
+    });
+    const bool later = watchLater();
     joinLibrary();
-    report(services_.library.markWatched(slug_, number));
+    const auto result = services_.library.markWatched(slug_, number);
+    report(result);
+    if (result) {
+        // Undone where it was made, it needs no notice unless it sent something to the bin.
+        offerUndo(single() ? QStringLiteral("Marcado como visto")
+                           : QStringLiteral("Episodio %1 marcado como visto")
+                                 .arg(display::episodeNumber(number)),
+                  std::move(saved), later, true);
+    }
 }
 
 void AnimeView::markUnwatched(double number) {
@@ -1878,20 +1933,22 @@ void AnimeView::offerRestore(const QString& text, QList<library::TrashedFile> fi
         return;
     }
     undo_ = [this, slug = slug_, files = std::move(files)] {
-        const auto restored = services_.library.restore(slug, files);
-        if (!restored) {
-            emit message(QStringLiteral("No se pudo guardar el cambio: ") +
-                             display::storageError(restored.error().message),
-                         true);
-        } else if (const auto missing = files.size() - *restored; missing > 0) {
-            emit message(
-                missing == 1
-                    ? QStringLiteral("Un archivo ya no está en la Papelera.")
-                    : QStringLiteral("%1 archivos ya no están en la Papelera.").arg(missing),
-                true);
-        }
+        sayRestored(services_.library.restore(slug, files), files.size());
     };
     emit undoable(text);
+}
+
+void AnimeView::sayRestored(const library::Stored<int>& restored, qsizetype files) {
+    if (!restored) {
+        emit message(QStringLiteral("No se pudo guardar el cambio: ") +
+                         display::storageError(restored.error().message),
+                     true);
+    } else if (const auto missing = files - *restored; missing > 0) {
+        emit message(missing == 1
+                         ? QStringLiteral("Un archivo ya no está en la Papelera.")
+                         : QStringLiteral("%1 archivos ya no están en la Papelera.").arg(missing),
+                     true);
+    }
 }
 
 void AnimeView::showFile(double number) {

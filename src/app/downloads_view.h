@@ -363,8 +363,8 @@ public:
     // Drag and drop in "A continuación": the series at `from` goes to `to`.
     Q_INVOKABLE void moveSeries(int from, int to);
     // Out of the list at once with one notice and its undo, whatever their state: what was not
-    // finished stops and loses its partial files, and the videos stay. The rest of the removals
-    // below are the same for part of a series.
+    // finished stops, its partial files go once the undo is no longer offered, and the videos
+    // stay. The rest of the removals below are the same for part of a series.
     Q_INVOKABLE void removeDownloads(const QList<qint64>& ids);
     Q_INVOKABLE void removeSeries(const QStringList& slugs);
     // The series' unfinished episodes.
@@ -543,7 +543,6 @@ private:
     NotifySnapshot notifier_;
     std::function<void()> undo_;
     downloads::KeepAhead* keep_ahead_ = nullptr;
-    QList<downloads::BinnedEpisodes> binned_; // not said yet
     bool completed_dirty_ = true;
     QTimer rebuild_timer_;
 

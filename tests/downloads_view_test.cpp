@@ -1951,8 +1951,12 @@ private slots:
         const auto bin = f.root.filePath(QStringLiteral("bin.mp4"));
         f.library = std::make_unique<library::LibraryService>(
             *f.repo, *f.api, nullptr,
-            [&bin](const QString& path) {
-                return QFile::rename(path, bin) ? std::optional(bin) : std::nullopt;
+            [&bin](const QString& path,
+                   qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
+                if (!QFile::rename(path, bin)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return bin;
             },
             [](const QString& from, const QString& path) { return QFile::rename(from, path); });
         const auto task = f.addOnDisk(1, 5);
@@ -1971,8 +1975,15 @@ private slots:
         QCOMPARE(view.completed()->rows().first().filesOnDisk, 1);
     }
 
-    // The notice waits for the person to look, and one tells of all that went meanwhile.
+    // The notice waits for the person to look, also if AnimeHub closes meanwhile, and one tells of
+    // all that went.
+    void whatTheWindowOfEpisodesBinnedIsToldOnceSeen_data() {
+        QTest::addColumn<bool>("restarted");
+        QTest::newRow("in the same session") << false;
+        QTest::newRow("at the next start") << true;
+    }
     void whatTheWindowOfEpisodesBinnedIsToldOnceSeen() {
+        QFETCH(bool, restarted);
         Fixture f;
         QVERIFY(f.open());
         const auto slug = f.anime.slug;
@@ -1980,10 +1991,14 @@ private slots:
         QDir().mkpath(f.root.filePath(QStringLiteral("bin")));
         f.library = std::make_unique<library::LibraryService>(
             *f.repo, *f.api, nullptr,
-            [&f](const QString& path) {
+            [&f](const QString& path,
+                 qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
                 const auto to =
                     f.root.filePath(QStringLiteral("bin/") + QFileInfo(path).fileName());
-                return QFile::rename(path, to) ? std::optional(to) : std::nullopt;
+                if (!QFile::rename(path, to)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return to;
             },
             [](const QString& from, const QString& path) { return QFile::rename(from, path); });
         QList<QString> paths;
@@ -1991,37 +2006,49 @@ private slots:
             paths.append(f.addOnDisk(number, 5)->targetPath);
         }
         f.manager->start(true);
-        downloads::KeepAhead keep({.database = *f.db,
-                                   .library = *f.library,
-                                   .downloads = *f.manager,
-                                   .settings =
-                                       [&f] {
-                                           return downloads::DownloadSettings{
-                                               .directory =
-                                                   f.root.filePath(QStringLiteral("Anime"))};
-                                       },
-                                   .inUse = [](const QString&) { return false; }});
-        keep.start();
-        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
-        view.setKeepAhead(keep);
-        QSignalSpy undoable(&view, &app::DownloadsView::undoable);
-        QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
-        QVERIFY(keep.setRule(slug, {.episodes = 1, .binWatched = true}));
+        std::unique_ptr<downloads::KeepAhead> keep;
+        std::unique_ptr<app::DownloadsView> view;
+        QStringList told;
+        const auto open = [&] {
+            view.reset();
+            keep = std::make_unique<downloads::KeepAhead>(downloads::KeepAhead::Services{
+                .database = *f.db,
+                .library = *f.library,
+                .downloads = *f.manager,
+                .settings =
+                    [&f] {
+                        return downloads::DownloadSettings{
+                            .directory = f.root.filePath(QStringLiteral("Anime"))};
+                    },
+                .inUse = [](const QString&) { return false; }});
+            view = std::make_unique<app::DownloadsView>(*f.manager, *f.library, *f.player,
+                                                        *f.settings);
+            view->setKeepAhead(*keep);
+            connect(view.get(), &app::DownloadsView::undoable, view.get(),
+                    [&told](const QString& text) { told.append(text); });
+            keep->start();
+        };
+        open();
+        QSignalSpy binned(keep.get(), &downloads::KeepAhead::binned);
+        QVERIFY(keep->setRule(slug, {.episodes = 1, .binWatched = true}));
         for (const double number : {1, 2, 3}) {
             QVERIFY(f.library->markWatched(slug, number));
             QTRY_COMPARE(binned.size(), int(number) - 1);
         }
-        QCOMPARE(undoable.size(), 0); // hidden, behind the player
-        view.setWindowShown(true);
-        QCOMPARE(undoable.size(), 1);
-        QCOMPARE(undoable.first().first().toString(),
+        if (restarted) {
+            open();
+        }
+        QCOMPARE(told.size(), 0); // hidden, behind the player
+        view->setWindowShown(true);
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(told.first(),
                  QStringLiteral("2 episodios vistos de A movidos a la Papelera · 0 KB"));
         QVERIFY(!QFile::exists(paths[0]) && !QFile::exists(paths[1]) && QFile::exists(paths[2]));
-        view.undo();
+        view->undo();
         QVERIFY(QFile::exists(paths[0]) && QFile::exists(paths[1]));
-        view.setWindowShown(false);
-        view.setWindowShown(true);
-        QCOMPARE(undoable.size(), 1);
+        view->setWindowShown(false);
+        view->setWindowShown(true);
+        QCOMPARE(told.size(), 1);
     }
 
     // A view keeps the delegates of the rows that stay, whatever leaves, arrives or moves.

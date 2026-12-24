@@ -504,8 +504,12 @@ private:
     [[nodiscard]] library::WatchBackup
     backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen);
     // `watch_later`: the mark took it out of "Ver más tarde"; undone, it goes back.
-    void offerUndo(const QString& text, library::WatchBackup backup, bool watch_later = false);
+    // `only_binned`: nothing is said unless the mark sent watched episodes to the bin.
+    void offerUndo(const QString& text, library::WatchBackup backup, bool watch_later = false,
+                   bool only_binned = false);
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
+    // Of `files` in the bin, those that did not come back.
+    void sayRestored(const library::Stored<int>& restored, qsizetype files);
     // Says it when a change of the person's record (a mark, a score) brought it in.
     void announceJoined(bool was_in_library);
 

@@ -2330,11 +2330,10 @@ void DownloadsView::sayMissingInBin(qsizetype missing) {
 void DownloadsView::setKeepAhead(downloads::KeepAhead& keep_ahead) {
     keep_ahead_ = &keep_ahead;
     connect(&keep_ahead, &downloads::KeepAhead::binned, this,
-            [this](const downloads::BinnedEpisodes& episodes) {
+            [this](const downloads::BinnedEpisodes&) {
                 invalidateDiskCache();
                 completed_dirty_ = true;
                 rebuildLater();
-                binned_.append(episodes);
                 tellBinned();
             });
     if (auto* application = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
@@ -2343,15 +2342,18 @@ void DownloadsView::setKeepAhead(downloads::KeepAhead& keep_ahead) {
     }
 }
 
-// It happens as an episode ends, with the player in front: the notice waits for the window, so
-// that its undo can be used.
+// It happens as an episode ends, with the player in front: the notice waits for the window, also
+// that of the next session, so that its undo can be used.
 void DownloadsView::tellBinned() {
     const auto* application = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
-    if (binned_.isEmpty() || !window_shown_ ||
+    if (!keep_ahead_ || !window_shown_ ||
         (application && QGuiApplication::applicationState() != Qt::ApplicationActive)) {
         return;
     }
-    auto told = std::exchange(binned_, {});
+    auto told = keep_ahead_->takeUntold();
+    if (told.isEmpty()) {
+        return;
+    }
     int episodes = 0;
     qint64 bytes = 0;
     bool can_undo = false;

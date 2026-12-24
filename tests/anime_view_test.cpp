@@ -1465,6 +1465,91 @@ private slots:
         QCOMPARE(other.keepAhead(), 1);
         f.view.reset();
     }
+
+    // With the watched ones going to the bin by themselves, a mark by hand gives one notice and
+    // its undo brings back both. Out of the library and back, the window is as it was.
+    void whatKeepingTheNextOnesDoesIsUndoneWithItsCause() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Airing, 1, 4));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        const auto bin = f.root.filePath(QStringLiteral("bin"));
+        QVERIFY(QDir().mkpath(bin) && QDir().mkpath(f.downloads));
+        f.library = std::make_unique<library::LibraryService>(
+            *f.repo, *f.api, nullptr,
+            [&bin](const QString& path,
+                   qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
+                const auto to = QDir(bin).filePath(QFileInfo(path).fileName());
+                return QFile::rename(path, to) ? std::expected<QString, platform::TrashProblem>(to)
+                                               : std::unexpected(platform::TrashProblem::Refused);
+            },
+            [](const QString& from, const QString& path) { return QFile::rename(from, path); });
+        const auto slug = QStringLiteral("a");
+        const auto path = [&f](int number) {
+            return QDir(f.downloads).filePath(QStringLiteral("a%1.mkv").arg(number));
+        };
+        for (int number = 1; number <= 4; ++number) {
+            QFile file(path(number));
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(QByteArray(2048, 'v')) > 0);
+            file.close();
+            QVERIFY(f.repo->setEpisodeFile(slug, number, path(number), 2048));
+        }
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        downloads::KeepAhead keep(
+            {.database = *f.db,
+             .library = *f.library,
+             .downloads = *f.manager,
+             .settings = [&f] { return downloads::DownloadSettings{.directory = f.downloads}; },
+             .inUse = [](const QString&) { return false; }});
+        keep.start();
+        app::Services services{*f.api, *f.library, *f.manager, *f.player, *f.settings};
+        services.keepAhead = &keep;
+        f.view = std::make_unique<AnimeView>(services);
+        f.view->open(slug);
+        f.view->setKeepAhead(1);
+        QSignalSpy undoable(f.view.get(), &AnimeView::undoable);
+        QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
+        f.view->markWatched(1);
+        QCOMPARE(undoable.size(), 0); // as always
+        f.view->setBinWatched(true);
+
+        f.view->markWatched(2);
+        QCOMPARE(undoable.size(), 1);
+        QCOMPARE(undoable.last().first().toString(),
+                 QStringLiteral("Episodio 2 marcado como visto. 1 movido a la Papelera · 2 KB"));
+        QVERIFY(!QFile::exists(path(1)));
+        f.view->undo();
+        QVERIFY(QFile::exists(path(1)));
+        const auto state = [&f, &slug](int number) {
+            return f.repo->episodes(slug)->at(number - 1).state;
+        };
+        QCOMPARE(state(1), library::WatchState::Watched);
+        QCOMPARE(state(2), library::WatchState::Unwatched);
+
+        f.view->markWatchedThrough(3);
+        QCOMPARE(undoable.last().first().toString(),
+                 QStringLiteral("Episodios 1–3 marcados como vistos. 2 movidos a la Papelera · "
+                                "4 KB"));
+        f.view->undo();
+        QVERIFY(QFile::exists(path(1)) && QFile::exists(path(2)));
+        QCOMPARE(state(2), library::WatchState::Unwatched);
+        QCOMPARE(binned.size(), 0);
+
+        // Out of the library: the switches, the marks and the files come back with it.
+        keep.setRule(slug, {.episodes = 2, .binWatched = true}).value();
+        f.view->setInLibrary(false);
+        QTRY_COMPARE(f.view->keepAhead(), 0);
+        QVERIFY(!f.view->binWatched());
+        f.view->undo();
+        QCOMPARE(f.view->keepAhead(), 2);
+        QVERIFY(f.view->binWatched());
+        QCOMPARE(state(1), library::WatchState::Watched);
+        QTRY_COMPARE(f.view->keepAhead(), 2);
+        QTest::qWait(0);
+        QVERIFY(f.manager->tasks().isEmpty()); // 2 and 3 are on disk
+        QCOMPARE(f.repo->episodes(slug)->at(2).filePath, path(3));
+        f.view.reset();
+    }
 };
 
 QTEST_GUILESS_MAIN(AnimeViewTest)

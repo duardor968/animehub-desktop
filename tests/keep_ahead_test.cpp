@@ -1,5 +1,6 @@
 #include "download_test_support.h"
 #include "downloads/keep_ahead.h"
+#include "folder_link.h"
 
 #include <QSignalSpy>
 #include <QTest>
@@ -20,18 +21,25 @@ class KeepAheadTest final : public QObject {
     std::unique_ptr<KeepAhead> keep_;
     QStringList open_; // the files another program has open
     qint64 room_ = 0;
+    QList<qint64> beside_; // what each trip to the bin said the same action had moved
 
 private slots:
     void init() {
         f_.init();
         open_.clear();
         room_ = 1LL << 40;
+        beside_.clear();
         QDir().mkpath(f_.root->filePath(u"bin"_s));
         library_ = std::make_unique<library::LibraryService>(
             *f_.library, *f_.api, nullptr,
-            [this](const QString& path) -> std::optional<QString> {
+            [this](const QString& path,
+                   qint64 beside) -> std::expected<QString, platform::TrashProblem> {
+                beside_.append(beside);
                 const auto bin = f_.root->filePath(u"bin/"_s + QFileInfo(path).fileName());
-                return QFile::rename(path, bin) ? std::optional(bin) : std::nullopt;
+                if (!QFile::rename(path, bin)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return bin;
             },
             [](const QString& bin, const QString& path) { return QFile::rename(bin, path); });
         QVERIFY(f_.library->setInLibrary(kFrieren, true));
@@ -103,9 +111,39 @@ private slots:
         makeKeepAhead();
         settle();
         QCOMPARE(keep_->rule(kFrieren), (KeepAheadRule{.episodes = 2, .binWatched = true}));
-        QCOMPARE(queued(), (QList<double>{1})); // starting queues nothing
+        // The start makes up for what is missing, but for what was refused.
+        QCOMPARE(queued(), (QList<double>{1, 3}));
+        makeKeepAhead();
+        settle();
+        QCOMPARE(queued(), (QList<double>{1, 3}));
         watch(1);
         QCOMPARE(queued(), (QList<double>{1, 3, 4}));
+    }
+
+    // Red zone: closed before the window moved, it moves at the next start.
+    void anEpisodeFinishedRightBeforeClosingStillBringsTheNext() {
+        store(1);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        QVERIFY(queued().isEmpty());
+        QVERIFY(library_->markWatched(kFrieren, 1));
+        restart(); // no turn of the event loop in between
+        QCOMPARE(queued(), (QList<double>{2}));
+        restart();
+        QCOMPARE(queued(), (QList<double>{2}));
+    }
+
+    // Red zone: nor does closing right then forget what the person deleted.
+    void anEpisodeDeletedRightBeforeClosingStaysDeleted() {
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(library_->trashFiles(kFrieren, {2}));
+        restart();
+        QVERIFY(!queued().contains(2));
+        watch(1);
+        QCOMPARE(queued(), (QList<double>{3, 4}));
     }
 
     // Red zone: what the person took away does not come back by itself.
@@ -199,11 +237,144 @@ private slots:
         QCOMPARE(queued(), (QList<double>{2, 3}));
     }
 
+    void roomMadeWhileClosedIsUsedAtTheNextStart() {
+        store(1, 1000);
+        room_ = 0;
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
+        restart();
+        QVERIFY(queued().isEmpty());
+        room_ = 1LL << 40;
+        restart();
+        QCOMPARE(queued(), (QList<double>{2, 3}));
+    }
+
+    // The part that fits comes, the rest when there is room, and none twice.
+    void whatDoesNotFitWaitsForItsRoom() {
+        constexpr qint64 margin = 256LL * 1024 * 1024;
+        store(1, 1000);
+        room_ = margin + 2500; // for one and its decrypted copy
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 4}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{2}));
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{2})); // the one in the queue still needs its room
+        room_ = margin + 3500;
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{2, 3}));
+        room_ = 1LL << 40;
+        restart();
+        QCOMPARE(queued(), (QList<double>{2, 3, 4}));
+    }
+
+    void aDownloadThatDidNotFitHoldsBackTheRestUntilItWould() {
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        auto task = *f_.manager->task(taskId(1));
+        task.state = TaskState::Failed;
+        task.issue = TaskIssue::NoSpace;
+        task.issueDetail = u"5000000000"_s;
+        QVERIFY(f_.repository->save(task));
+        room_ = 4'000'000'000;
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        restart();
+        QCOMPARE(queued(), (QList<double>{1}));
+        room_ = 6'000'000'000;
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{1, 2}));
+    }
+
+    void aWorkSavedForLaterWaitsUntilItIsFollowed() {
+        QVERIFY(f_.library->setWatchLater(kFrieren, true));
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(queued().isEmpty());
+        restart();
+        QVERIFY(queued().isEmpty());
+        QVERIFY(library_->follow(kFrieren));
+        settle();
+        QCOMPARE(queued(), (QList<double>{1, 2}));
+    }
+
+    // Red zone: AnimeHub starts without the disk of its downloads. That deletes nothing and
+    // refuses nothing; back, the files are the library's and the watched ones may go.
+    void aDiskThatIsNotThereChangesNothing_data() {
+        QTest::addColumn<bool>("linked"); // the series alone, behind a link
+        QTest::addColumn<bool>("restarted");
+        QTest::newRow("the download folder") << false << true;
+        QTest::newRow("a series on another disk") << true << true;
+        QTest::newRow("while AnimeHub runs") << false << false;
+    }
+    void aDiskThatIsNotThereChangesNothing() {
+        QFETCH(bool, linked);
+        QFETCH(bool, restarted);
+        auto disk = f_.downloadsDir;
+        if (linked) {
+            disk = f_.root->filePath(u"Other disk"_s);
+            QVERIFY(QDir().mkpath(disk));
+            QVERIFY(QDir().mkpath(f_.downloadsDir));
+            QVERIFY(linkFolder(disk, QFileInfo(pathOf(1)).absolutePath()));
+        }
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        settle();
+        watch(1);
+        QVERIFY(QDir().rename(disk, disk + u" away"_s));
+        if (restarted) {
+            restart();
+        }
+        library_->verifyFiles();
+        settle();
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QCOMPARE(refused().size(), 3); // where they were
+        QVERIFY(queued().isEmpty());
+        if (restarted) {
+            restart();
+        }
+        QVERIFY(queued().isEmpty());
+
+        QVERIFY(QDir().rename(disk + u" away"_s, disk));
+        if (restarted) {
+            restart();
+        } else {
+            library_->announce(kFrieren);
+            settle();
+        }
+        QCOMPARE(refused(), QStringList{});
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 3)->size(), 1);
+        QVERIFY(queued().isEmpty());
+        watch(2);
+        QVERIFY(!QFile::exists(pathOf(1)));
+        QVERIFY(QFile::exists(pathOf(2)) && QFile::exists(pathOf(3)));
+    }
+
+    void whatWasDeletedWhileItsDiskWasAwayIsNotWanted() {
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        const auto away = f_.downloadsDir + u" away"_s;
+        QVERIFY(QDir().rename(f_.downloadsDir, away));
+        library_->verifyFiles();
+        settle();
+        QVERIFY(QDir().rename(away, f_.downloadsDir));
+        QVERIFY(QFile::remove(pathOf(1)));
+        restart();
+        QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
+        QVERIFY(queued().isEmpty()); // 2 is the next one
+    }
+
     void theSeriesOwnAudioIsAskedFor() {
         QVERIFY(f_.database->run(u"UPDATE anime SET audio = 'DUB' WHERE slug = ?"_s, {kFrieren}));
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
         settle();
         QCOMPARE(f_.manager->task(taskId(1))->audio, api::Audio::Dub);
+        QVERIFY(f_.library->setAudio(kFrieren, std::nullopt)); // as Ajustes says
+        watch(1);
+        QCOMPARE(f_.manager->task(taskId(2))->audio, api::Audio::Sub);
     }
 
     void newEpisodesCountOnceWithAutomaticDownloads() {
@@ -277,6 +448,72 @@ private slots:
         QVERIFY(!queued().contains(1));
         QVERIFY(!queued().contains(2));
         QCOMPARE(refused(), (QStringList{u"keep_ahead.keep/%1/1"_s.arg(kFrieren)}));
+    }
+
+    // Closed before anyone saw the notice, it is given at the next start, with its undo.
+    void whatWentToTheBinIsRememberedUntilTold() {
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        watch(1);
+        watch(2);
+        watch(3);
+        restart();
+        auto told = keep_->takeUntold();
+        QCOMPARE(told.size(), 2);
+        QCOMPARE(told.first().title, titleOf(kFrieren));
+        QCOMPARE(told.first().count, 1);
+        QCOMPARE(told.first().bytes, 100);
+        QCOMPARE(told.first().files.first().number, 1);
+        QCOMPARE(*keep_->bringBack(told.first()), 1);
+        QVERIFY(QFile::exists(pathOf(1)));
+        restart();
+        QVERIFY(keep_->takeUntold().isEmpty()); // told
+    }
+
+    void whatCameBackByItselfIsNotTold() {
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        watch(1);
+        watch(2);
+        restart();
+        QVERIFY(library_->markUnwatched(kFrieren, 1));
+        settle();
+        QVERIFY(QFile::exists(pathOf(1)));
+        QVERIFY(keep_->takeUntold().isEmpty());
+    }
+
+    // A mark by hand: its notice says what went, and its undo leaves everything as it was.
+    void aMarkByHandKnowsWhatItSentToTheBin() {
+        for (const double number : {1, 2, 3, 4}) {
+            store(number, 100 * qint64(number));
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        watch(1);
+        QSignalSpy signalled(keep_.get(), &KeepAhead::binned);
+        const auto before = f_.library->backUpWatch(kFrieren, {2, 3});
+        QVERIFY(before);
+        QVERIFY(library_->markWatchedThrough(kFrieren, 3));
+        beside_.clear();
+        const auto binned = keep_->lookNow(kFrieren);
+        QVERIFY(binned);
+        QCOMPARE(binned->count, 2);
+        QCOMPARE(binned->bytes, 300);
+        QCOMPARE(beside_, (QList<qint64>{0, 100})); // the bin knows what the first one took
+        settle();
+        QCOMPARE(signalled.size(), 0);
+        QVERIFY(keep_->takeUntold().isEmpty());
+
+        QVERIFY(library_->restoreWatch(*before));
+        QCOMPARE(*keep_->bringBack(*binned, false), 2);
+        settle();
+        QVERIFY(QFile::exists(pathOf(1)) && QFile::exists(pathOf(2)));
+        QCOMPARE(refused(), QStringList{});
+        watch(2);
+        QVERIFY(!QFile::exists(pathOf(1))); // as it would have the first time
+        QVERIFY(!keep_->lookNow(kBebop));
     }
 
     // Red zone: with 1 and 5 on disk, finishing 5 would send 1 to the bin, but for each of these.
@@ -409,6 +646,15 @@ private slots:
     }
 
 private:
+    // AnimeHub closes and starts again.
+    void restart() {
+        keep_.reset();
+        f_.restart();
+        f_.manager->setQueueRunning(false);
+        makeKeepAhead();
+        settle();
+    }
+
     void makeKeepAhead(bool acts = true) {
         keep_ = std::make_unique<KeepAhead>(KeepAhead::Services{
             .database = *f_.database,
@@ -481,7 +727,8 @@ private:
         auto rows = f_.database->run(
             u"SELECT name FROM maintenance WHERE name LIKE 'keep%' ORDER BY name"_s);
         while (rows && rows->next()) {
-            if (!rows->value(0).toString().startsWith(u"keep_ahead.bin/")) {
+            // Not the switch, nor the notices to give.
+            if (!rows->value(0).toString().startsWith(u"keep_ahead.bin")) {
                 names.append(rows->value(0).toString());
             }
         }
