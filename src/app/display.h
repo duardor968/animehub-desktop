@@ -3,9 +3,12 @@
 
 #include "api/api_types.h"
 #include "downloads/download_types.h"
+#include "library/library_service.h"
 
 #include <QDateTime>
 #include <QString>
+
+#include <map>
 
 // Spanish wording shared by the views: numbers, sizes, durations and states.
 namespace animehub::app::display {
@@ -30,6 +33,10 @@ namespace animehub::app::display {
 [[nodiscard]] QString storageError(const QString& raw);
 // Translates raw aria2 speed-limit RPC/network errors into Spanish (never leaks raw English).
 [[nodiscard]] QString speedLimitError(const QString& raw);
+// Why files were left on disk, together: "2 en uso, 1 no cabe en la Papelera"; and as what came
+// of moving them: "Un archivo sigue en el disco: no cabe en la Papelera.". Empty with none.
+[[nodiscard]] QString keptText(const std::map<library::Kept, int>& kept);
+[[nodiscard]] QString leftOnDisk(const std::map<library::Kept, int>& kept);
 [[nodiscard]] QString status(api::AnimeStatus status);
 // What the work is, as cards name it: "TV" for "TV Anime", since everything here is anime.
 [[nodiscard]] QString category(const QString& name);

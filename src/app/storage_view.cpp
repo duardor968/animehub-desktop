@@ -33,34 +33,6 @@ QString episodes(int count) {
     return count == 1 ? QStringLiteral("1 episodio") : QStringLiteral("%1 episodios").arg(count);
 }
 
-// Why watched files stay: "2 en la cola de descargas, 1 fuera de la carpeta de descargas".
-QString keptText(const std::map<Kept, int>& kept) {
-    QStringList parts;
-    for (const auto& [reason, count] : kept) {
-        const auto why = [reason] {
-            switch (reason) {
-            case Kept::Unwatched:
-                return QStringLiteral("sin ver");
-            case Kept::Shared:
-                return QStringLiteral("con varios episodios en un archivo");
-            case Kept::Queued:
-                return QStringLiteral("en la cola de descargas");
-            case Kept::Outside:
-                return QStringLiteral("fuera de la carpeta de descargas");
-            case Kept::InUse:
-                return QStringLiteral("en uso");
-            case Kept::Missing:
-                break; // nothing to keep
-            }
-            return QString();
-        }();
-        if (!why.isEmpty()) {
-            parts.append(QStringLiteral("%1 %2").arg(QString::number(count), why));
-        }
-    }
-    return parts.join(QStringLiteral(", "));
-}
-
 } // namespace
 
 StorageView::StorageView(library::LibraryService& library, const LibraryModel& model,
@@ -345,7 +317,7 @@ void StorageView::prepare(const std::function<bool(const QString& slug)>& chosen
         ++count;
         bytes += file.size;
     }
-    const auto stays = keptText(kept);
+    const auto stays = display::keptText(kept);
     if (count == 0) {
         pending_.clear();
         emit pendingChanged();
@@ -409,7 +381,7 @@ void StorageView::finished(const library::Cleanup& result) {
     if (active_) {
         refresh();
     }
-    const auto kept = keptText(result.kept);
+    const auto kept = display::keptText(result.kept);
     if (!result.error.isEmpty()) {
         emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                          display::storageError(result.error),
@@ -427,15 +399,9 @@ void StorageView::finished(const library::Cleanup& result) {
         display::bytes(result.bytes) +
         (kept.isEmpty() ? QString()
                         : QStringLiteral(". Se quedan en disco: ") + kept + QLatin1Char('.'));
-    cleaned_ = result.files;
-    if (std::ranges::any_of(cleaned_, [](const library::CleanedFile& cleaned) {
-            return !cleaned.file.trashPath.isEmpty();
-        })) {
-        emit undoable(text);
-    } else {
-        cleaned_.clear(); // the bin did not say where it keeps them
-        emit message(text, false);
-    }
+    cleaned_.append({.text = text, .files = result.files});
+    emit undoChanged();
+    emit undoable(text);
 }
 
 void StorageView::undo() {
@@ -443,8 +409,10 @@ void StorageView::undo() {
         return;
     }
     done_ = 0;
-    moving_ = static_cast<int>(cleaned_.size());
-    cleaner_.restore(std::exchange(cleaned_, {}));
+    const auto last = cleaned_.takeLast();
+    moving_ = static_cast<int>(last.files.size());
+    cleaner_.restore(last.files);
+    emit undoChanged();
     emit busyChanged();
 }
 
@@ -466,6 +434,10 @@ void StorageView::restored(int count, int missing, const QString& error) {
                                 : QStringLiteral("%1 episodios recuperados").arg(count),
                      false);
     }
+}
+
+QString StorageView::undoText() const {
+    return cleaned_.isEmpty() ? QString() : cleaned_.last().text;
 }
 
 QString StorageView::busyText() const {

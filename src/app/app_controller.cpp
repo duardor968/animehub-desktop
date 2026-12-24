@@ -210,9 +210,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
     api_ = std::make_unique<api::ApiClient>(network_, api_options);
     // By value: the storage cleanup calls them on a worker.
     library::LibraryService::MoveToTrash move_to_trash =
-        [isolated = paths_.isolated](const QString& path) -> std::optional<QString> {
+        [isolated = paths_.isolated](
+            const QString& path) -> std::expected<QString, platform::TrashProblem> {
         if (isolated)
-            return std::nullopt;
+            return std::unexpected(platform::TrashProblem::Refused);
         return platform::moveToTrash(path);
     };
     library::LibraryService::RestoreFromTrash restore_from_trash =
@@ -221,10 +222,11 @@ AppController::AppController(AppPaths paths, QObject* parent)
         };
 #ifndef QT_NO_DEBUG
     if (!paths_.testTrash.isEmpty()) {
-        move_to_trash = [trash = paths_.testTrash](const QString& path) -> std::optional<QString> {
+        move_to_trash = [trash = paths_.testTrash](
+                            const QString& path) -> std::expected<QString, platform::TrashProblem> {
             const auto moved = QDir(trash).filePath(QFileInfo(path).fileName());
             if (!QDir().mkpath(trash) || !QFile::rename(path, moved))
-                return std::nullopt;
+                return std::unexpected(platform::TrashProblem::Refused);
             return moved;
         };
         restore_from_trash = [](const QString& source, const QString& destination) {
@@ -235,6 +237,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
     library_ = std::make_unique<library::LibraryService>(*library_repository_, *api_, nullptr,
                                                          std::move(move_to_trash),
                                                          std::move(restore_from_trash));
+    library_->setDownloadDirectory([this] { return settings_->downloadDirectory(); });
     last_include_spinoffs_ = settings_->includeSpinOffs();
     last_include_alternatives_ = settings_->includeAlternatives();
     library_->setRelationPolicy({.includeSpinOffs = last_include_spinoffs_,

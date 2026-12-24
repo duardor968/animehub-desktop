@@ -1807,8 +1807,7 @@ void AnimeView::trashFile(double number) {
                          display::storageError(trashed.error().message),
                      true);
     } else if (trashed->failed > 0) {
-        emit message(QStringLiteral("No se pudo mover el archivo a la Papelera: está en uso."),
-                     true);
+        emit message(display::leftOnDisk(trashed->kept), true);
     } else {
         offerRestore(single() ? QStringLiteral("Archivo en la Papelera")
                               : display::episode(number) + QStringLiteral(" en la Papelera"),
@@ -1831,11 +1830,7 @@ void AnimeView::trashWatched() {
                      true);
         return;
     }
-    const auto kept =
-        trashed->failed == 0 ? QString()
-        : trashed->failed == 1
-            ? QStringLiteral("Un archivo sigue en el disco: está en uso.")
-            : QStringLiteral("%1 archivos siguen en el disco: están en uso.").arg(trashed->failed);
+    const auto kept = display::leftOnDisk(trashed->kept);
     if (trashed->count == 0) {
         if (!kept.isEmpty()) {
             emit message(kept, true);
@@ -1852,9 +1847,8 @@ void AnimeView::trashWatched() {
                  trashed->files);
 }
 
-// Files the bin said where it keeps can come back with "Deshacer".
+// Files in the bin can come back with "Deshacer".
 void AnimeView::offerRestore(const QString& text, QList<library::TrashedFile> files) {
-    files.removeIf([](const library::TrashedFile& file) { return file.trashPath.isEmpty(); });
     if (files.isEmpty()) {
         emit message(text, false);
         return;

@@ -50,6 +50,9 @@ class StorageView final : public QAbstractListModel {
     // What a cleanup is about to move, to be shown before confirm(): {question, detail, kept,
     // items: [{title, text}]}. `kept`: the watched ones that stay, and why. Empty without one.
     Q_PROPERTY(QVariantMap pending READ pending NOTIFY pendingChanged)
+    // The cleanup undo() takes back, as it was announced: "3 episodios en la Papelera · 1 GB".
+    // The one before it is next; empty without any left.
+    Q_PROPERTY(QString undoText READ undoText NOTIFY undoChanged)
 
 public:
     enum class Sort { Size, Recoverable, Title, LastWatched };
@@ -111,6 +114,8 @@ public:
         return pending_;
     }
 
+    [[nodiscard]] QString undoText() const;
+
     Q_INVOKABLE void select(const QString& slug, bool selected);
     Q_INVOKABLE void selectAll(bool selected);
     // Prepares `pending` with the watched files of these anime, or of all; confirm() moves exactly
@@ -120,7 +125,7 @@ public:
     Q_INVOKABLE void cleanAll();
     Q_INVOKABLE void confirm();
     Q_INVOKABLE void dismiss();
-    // Brings back what the last cleanup moved, as far as the bin still has it.
+    // Brings back what the last cleanup not undone yet moved, as far as the bin still has it.
     Q_INVOKABLE void undo();
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
@@ -133,6 +138,7 @@ signals:
     void sortChanged();
     void busyChanged();
     void pendingChanged();
+    void undoChanged();
     void message(const QString& text, bool problem);
     // Files went to the bin; undo() brings them back.
     void undoable(const QString& text);
@@ -186,7 +192,11 @@ private:
     int moving_ = 0;
     QVariantMap pending_;
     QStringList pending_paths_;
-    QList<library::CleanedFile> cleaned_; // by the last cleanup, for undo()
+    struct Cleaned {
+        QString text;
+        QList<library::CleanedFile> files;
+    };
+    QList<Cleaned> cleaned_; // for undo(), the last one at the end
     QTimer refresh_timer_;
 };
 

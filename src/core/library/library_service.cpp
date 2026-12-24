@@ -1,7 +1,7 @@
 #include "library_service.h"
 
 #include "platform/file_use.h"
-#include "platform/trash.h"
+#include "util/file_names.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -322,6 +322,58 @@ void LibraryService::undoHistory(int removal, QObject* context,
                                });
 }
 
+std::expected<QString, Kept> LibraryService::Disk::toBin(const QString& path) const {
+    if (inUse(path)) {
+        return std::unexpected(Kept::InUse);
+    }
+    auto place = moveToTrash(path);
+    if (!place) {
+        switch (place.error()) {
+        case platform::TrashProblem::TooBig:
+            return std::unexpected(Kept::TooBig);
+        case platform::TrashProblem::NoBin:
+            return std::unexpected(Kept::NoBin);
+        case platform::TrashProblem::Refused:
+            return std::unexpected(Kept::InUse);
+        }
+    }
+    if (place->isEmpty()) {
+        return std::unexpected(Kept::InUse);
+    }
+    return *std::move(place);
+}
+
+NameSakes::NameSakes(const QList<StoredFile>& files) {
+    by_name_.reserve(files.size());
+    for (const auto& file : files) {
+        by_name_.insert(QFileInfo(file.path).fileName().toCaseFolded(), file.path);
+    }
+}
+
+QStringList NameSakes::of(const QString& path) const {
+    auto paths = by_name_.values(QFileInfo(path).fileName().toCaseFolded());
+    paths.removeAll(path);
+    return paths;
+}
+
+bool isSameFile(const QString& path, const QString& other) {
+    const auto real = util::realPath(path);
+    return !real.isEmpty() && real.compare(util::realPath(other), util::kPathCase) == 0;
+}
+
+void LibraryService::leaveFolder(const QString& folder) const {
+    const QFileInfo info(folder);
+    // A link is not what its video left empty: the person made it.
+    if (info.isSymLink() || info.isJunction() ||
+        (download_directory_ && QDir(folder) == QDir(download_directory_()))) {
+        return;
+    }
+    if (QDir(folder).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System |
+                             QDir::NoDotAndDotDot)) {
+        QDir().rmdir(folder);
+    }
+}
+
 Stored<Trashed> LibraryService::trashWatched(const QString& slug, const QList<double>& keep) {
     return trash(
         slug,
@@ -348,6 +400,10 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
     // several episodes or works, and the selection must cover every one of its mappings.
     QSet<QString> protected_paths;
     QSet<QString> checked_paths;
+    const auto stored = repository_.storedFiles();
+    if (!stored)
+        return std::unexpected(stored.error());
+    const NameSakes name_sakes(*stored);
     for (const auto& episode : *episodes) {
         if (!chosen(episode))
             continue;
@@ -358,9 +414,17 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
             if (checked_paths.contains(location.path))
                 continue;
             checked_paths.insert(location.path);
-            const auto mappings = repository_.episodeFileMappings(location.path);
+            auto mappings = repository_.episodeFileMappings(location.path);
             if (!mappings)
                 return std::unexpected(mappings.error());
+            for (const auto& other : name_sakes.of(location.path)) {
+                if (!isSameFile(location.path, other))
+                    continue;
+                const auto more = repository_.episodeFileMappings(other);
+                if (!more)
+                    return std::unexpected(more.error());
+                mappings->append(*more);
+            }
             for (const auto& [mapped_slug, mapped_number] : *mappings) {
                 const auto mapped = repository_.episode(mapped_slug, mapped_number);
                 if (!mapped)
@@ -401,10 +465,10 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
             }
             if (file.exists()) {
                 const auto size = file.size();
-                const auto trash_path =
-                    disk_.inUse(location.path) ? std::nullopt : disk_.moveToTrash(location.path);
+                const auto trash_path = disk_.toBin(location.path);
                 if (!trash_path) {
                     ++trashed.failed;
+                    ++trashed.kept[trash_path.error()];
                     continue;
                 }
                 ++trashed.count;
@@ -424,16 +488,12 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
         if (error)
             break;
     }
-    // A work's folder its last file left goes too; anything still in it keeps it.
     QSet<QString> folders;
     for (const auto& file : std::as_const(trashed.files)) {
         folders.insert(QFileInfo(file.path).absolutePath());
     }
     for (const auto& folder : std::as_const(folders)) {
-        if (QDir(folder).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System |
-                                 QDir::NoDotAndDotDot)) {
-            QDir().rmdir(folder);
-        }
+        leaveFolder(folder);
     }
     if (touched) {
         emit animeChanged(slug);
@@ -449,9 +509,6 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
     QSet<QString> restored_paths;
     std::optional<storage::StorageError> error;
     for (const auto& file : files) {
-        if (file.trashPath.isEmpty()) {
-            continue;
-        }
         if (!restored_paths.contains(file.path)) {
             // Its folder may have gone with its last file.
             QDir().mkpath(QFileInfo(file.path).absolutePath());

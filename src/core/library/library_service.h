@@ -3,19 +3,24 @@
 
 #include "api/api_client.h"
 #include "library_repository.h"
+#include "platform/trash.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMultiHash>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
 
 #include <chrono>
+#include <expected>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace animehub::library {
 
@@ -23,17 +28,43 @@ namespace animehub::library {
 struct TrashedFile {
     double number = 0;
     QString path;
-    QString trashPath; // empty when the bin did not say
+    QString trashPath;
     qint64 size = 0;
 };
 
-// Files moved to the Recycle Bin. `failed` ones are still on disk (in use, no permission).
+// Why a file is left where it is.
+enum class Kept {
+    Unwatched, // an episode it holds is not watched
+    Shared,    // it holds several episodes, or serves several works
+    Queued,    // one of its episodes is in the download queue
+    Outside,   // it is not in the downloads folder
+    InUse,     // a program has it open, or the system did not let it go
+    TooBig,    // it does not fit in what is left of the bin
+    NoBin,     // its disk has no bin
+    Missing,   // it is not on disk
+};
+
+// Files moved to the Recycle Bin. `failed` ones are still on disk, `kept` says why.
 struct Trashed {
     int count = 0;
     qint64 bytes = 0;
     int failed = 0;
+    std::map<Kept, int> kept;
     QList<TrashedFile> files;
 };
+
+// The paths of the library that may lead to one same file through a link on their way: those of
+// one same file name. Which ones do, the disk says.
+class NameSakes {
+public:
+    explicit NameSakes(const QList<StoredFile>& files);
+    // `path` itself is not among them.
+    [[nodiscard]] QStringList of(const QString& path) const;
+
+private:
+    QMultiHash<QString, QString> by_name_;
+};
+[[nodiscard]] bool isSameFile(const QString& path, const QString& other);
 
 // The library's rules on top of its storage: keeping snapshots and episode lists in sync with
 // the API, manual watch-state edits, and noticing episodes that appear while AnimeHub runs.
@@ -41,9 +72,10 @@ class LibraryService final : public QObject {
     Q_OBJECT
 
 public:
-    // Moving a file to the Recycle Bin (where it went, nothing when it stays) and back; tests
-    // put something harmless in their place.
-    using MoveToTrash = std::function<std::optional<QString>(const QString& path)>;
+    // Moving a file to the Recycle Bin (where it went, or why it stays) and back; tests put
+    // something harmless in their place.
+    using MoveToTrash =
+        std::function<std::expected<QString, platform::TrashProblem>(const QString& path)>;
     using RestoreFromTrash = std::function<bool(const QString& trash_path, const QString& path)>;
 
     // Whether a program has the file open.
@@ -54,6 +86,10 @@ public:
         MoveToTrash moveToTrash;
         RestoreFromTrash restoreFromTrash;
         InUse inUse;
+
+        // The one way a file of the library leaves its place. Without knowing where it went, it
+        // did not go.
+        [[nodiscard]] std::expected<QString, Kept> toBin(const QString& path) const;
     };
 
     LibraryService(LibraryRepository& repository, api::ApiClient& api, QObject* parent = nullptr,
@@ -68,6 +104,13 @@ public:
     [[nodiscard]] const Disk& disk() const {
         return disk_;
     }
+
+    // The folder downloads go to, which stays when its last file goes.
+    void setDownloadDirectory(std::function<QString()> directory) {
+        download_directory_ = std::move(directory);
+    }
+    // A work's folder its last file left goes too; anything still in it keeps it.
+    void leaveFolder(const QString& folder) const;
 
     Stored<void> add(const AnimeRecord& snapshot);
     // Keeps the anime for some other time, joining the library if it is not there: nothing of it
@@ -257,6 +300,7 @@ private:
     LibraryRepository& repository_;
     api::ApiClient& api_;
     Disk disk_;
+    std::function<QString()> download_directory_;
     MaintenancePolicy policy_;
     RelationPolicy relation_policy_;
     QSet<QString> refreshing_;

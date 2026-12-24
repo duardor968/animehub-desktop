@@ -212,6 +212,63 @@ QString speedLimitError(const QString& raw) {
     return QStringLiteral("No se pudo aplicar el límite de velocidad en el motor de descargas.");
 }
 
+namespace {
+
+QString left(library::Kept reason, int count) {
+    using library::Kept;
+    switch (reason) {
+    case Kept::Unwatched:
+        return QStringLiteral("sin ver");
+    case Kept::Shared:
+        return QStringLiteral("con varios episodios en un archivo");
+    case Kept::Queued:
+        return QStringLiteral("en la cola de descargas");
+    case Kept::Outside:
+        return QStringLiteral("fuera de la carpeta de descargas");
+    case Kept::InUse:
+        return QStringLiteral("en uso");
+    case Kept::TooBig:
+        return count == 1 ? QStringLiteral("no cabe en la Papelera")
+                          : QStringLiteral("no caben en la Papelera");
+    case Kept::NoBin:
+        return QStringLiteral("en un disco sin Papelera");
+    case Kept::Missing:
+        break; // nothing is left
+    }
+    return {};
+}
+
+} // namespace
+
+QString keptText(const std::map<library::Kept, int>& kept) {
+    QStringList parts;
+    for (const auto& [reason, count] : kept) {
+        if (const auto why = left(reason, count); !why.isEmpty()) {
+            parts.append(QStringLiteral("%1 %2").arg(QString::number(count), why));
+        }
+    }
+    return parts.join(QStringLiteral(", "));
+}
+
+QString leftOnDisk(const std::map<library::Kept, int>& kept) {
+    int files = 0;
+    for (const auto& [reason, count] : kept) {
+        files += count;
+    }
+    if (files == 0) {
+        return {};
+    }
+    const auto [reason, count] = *kept.begin();
+    // Being somewhere, and not fitting: "está en uso", "no cabe en la Papelera".
+    const auto why = kept.size() > 1                   ? keptText(kept)
+                     : reason == library::Kept::TooBig ? left(reason, count)
+                     : count == 1 ? QStringLiteral("está ") + left(reason, count)
+                                  : QStringLiteral("están ") + left(reason, count);
+    return (files == 1 ? QStringLiteral("Un archivo sigue en el disco: ")
+                       : QStringLiteral("%1 archivos siguen en el disco: ").arg(files)) +
+           why + u'.';
+}
+
 QString status(api::AnimeStatus status) {
     switch (status) {
     case api::AnimeStatus::Airing:

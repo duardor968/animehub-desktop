@@ -13,16 +13,6 @@
 
 namespace animehub::library {
 
-// Why the cleanup leaves a file where it is.
-enum class Kept {
-    Unwatched, // an episode it holds is not watched
-    Shared,    // it holds several episodes, or serves several works
-    Queued,    // one of its episodes is in the download queue
-    Outside,   // it is not in the downloads folder
-    InUse,     // a program has it open, or it cannot be moved
-    Missing,   // it is not on disk
-};
-
 struct CleanupRules {
     QString downloadDirectory;
     // Whether the episode has a download not finished yet.
@@ -30,7 +20,7 @@ struct CleanupRules {
 };
 
 // What keeps a file from being cleaned as far as the library and its path say; nothing: it can go.
-// The disk has the last word (Missing, InUse), looked at when its turn comes.
+// The disk has the last word (a link, the bin), looked at when its turn comes.
 [[nodiscard]] std::optional<Kept> keptBecause(const StoredFile& file, const CleanupRules& rules);
 
 // A file of the cleanup in the bin, with the episode it was.
@@ -74,7 +64,6 @@ private:
 
     void cleanNext();
     void restoreNext();
-    void leaveFolder(const QString& folder);
     void announce();
 
     LibraryService& library_;

@@ -1804,21 +1804,22 @@ void DownloadsView::trashSeries(const QString& slug) {
         emit message(display::storageError(trashed.error().message), true);
         return;
     }
-    if (trashed->failed > 0) {
-        emit message(count(trashed->failed,
-                           QStringLiteral("Un archivo sigue en el disco: está en uso."),
-                           QStringLiteral("%1 archivos siguen en el disco: están en uso.")),
-                     true);
+    const auto kept = display::leftOnDisk(trashed->kept);
+    if (trashed->count == 0 && !kept.isEmpty()) {
+        emit message(kept, true);
         return;
     }
     invalidateDiskCache();
     completed_dirty_ = true;
-    manager_.forgetSeries(slug);
+    if (kept.isEmpty()) {
+        manager_.forgetSeries(slug);
+    }
+    // What did go can come back, also when something stayed.
     const auto text = count(trashed->count, QStringLiteral("1 episodio movido a la Papelera"),
                             QStringLiteral("%1 episodios movidos a la Papelera")) +
-                      QStringLiteral(" · ") + display::bytes(trashed->bytes);
+                      QStringLiteral(" · ") + display::bytes(trashed->bytes) +
+                      (kept.isEmpty() ? QString() : QStringLiteral(". ") + kept);
     auto files = trashed->files;
-    files.removeIf([](const library::TrashedFile& file) { return file.trashPath.isEmpty(); });
     if (files.isEmpty()) {
         emit message(text, false);
         return;

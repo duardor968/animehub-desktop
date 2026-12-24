@@ -133,6 +133,40 @@ private slots:
         QVERIFY(!page.view->busy());
     }
 
+    // Each cleanup keeps its undo, the last one first; and why the bin did not take a file is said.
+    void undoesEachCleanup() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        QVERIFY(fixture.add(kB, QStringLiteral("Bnime"), 2, 2));
+        const auto a1 = fixture.keep(kA, 1);
+        const auto b1 = fixture.keep(kB, 1);
+        page.show();
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        QSignalSpy said(page.view.get(), &StorageView::message);
+        for (const auto& slug : {kA, kB}) {
+            page.view->clean({slug});
+            page.view->confirm();
+            QVERIFY(undoable.wait());
+            QCOMPARE(page.view->undoText(), undoable.last().first().toString());
+        }
+        fixture.keep(kB, 2);
+        fixture.bin_answer = std::unexpected(platform::TrashProblem::TooBig);
+        page.view->clean({kB});
+        page.view->confirm();
+        QVERIFY(said.wait());
+        QCOMPARE(said.takeFirst().first().toString(),
+                 QStringLiteral("No se movió nada a la Papelera: 1 no cabe en la Papelera."));
+
+        page.view->undo();
+        QVERIFY(said.wait());
+        QVERIFY(QFile::exists(b1) && !QFile::exists(a1));
+        page.view->undo();
+        QVERIFY(said.wait());
+        QVERIFY(QFile::exists(a1));
+        QCOMPARE(page.view->undoText(), QString());
+    }
+
     void cleansOnlyTheChosenOnes() {
         Page page;
         auto& fixture = page.fixture;

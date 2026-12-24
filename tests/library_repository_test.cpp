@@ -651,13 +651,16 @@ private slots:
         QStringList moved;
         LibraryService service(
             *repository_, api, nullptr,
-            [&](const QString& path) -> std::optional<QString> {
+            [&](const QString& path) -> std::expected<QString, platform::TrashProblem> {
                 if (path == paths[2]) {
-                    return std::nullopt;
+                    return std::unexpected(platform::TrashProblem::Refused);
                 }
                 moved.append(path);
                 const auto trash_path = bin.filePath(QFileInfo(path).fileName());
-                return QFile::rename(path, trash_path) ? std::optional(trash_path) : std::nullopt;
+                if (!QFile::rename(path, trash_path)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return trash_path;
             },
             [](const QString& trash_path, const QString& path) {
                 return QFile::rename(trash_path, path);
@@ -887,8 +890,11 @@ private slots:
         api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:9/"))});
         LibraryService service(
             *repository_, api, nullptr,
-            [&](const QString& original) -> std::optional<QString> {
-                return QFile::rename(original, bin) ? std::optional(bin) : std::nullopt;
+            [&](const QString& original) -> std::expected<QString, platform::TrashProblem> {
+                if (!QFile::rename(original, bin)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return bin;
             },
             [](const QString& original, const QString& destination) {
                 return QFile::rename(original, destination);

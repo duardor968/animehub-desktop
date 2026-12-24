@@ -62,6 +62,8 @@ struct Fixture {
     // The servers the downloads use, as AppSettings would give them.
     QList<api::Provider> providers{api::Provider::Mega, api::Provider::Pixeldrain};
 
+    QStringList open_files;
+
     // The episode's sources are on these servers.
     void serve(const QStringList& servers) {
         server.route("POST", "/api/v1/anime/a/downloads/resolve",
@@ -97,7 +99,18 @@ struct Fixture {
         api = std::make_unique<api::ApiClient>(
             network, api::ApiClient::Options{.baseUrl = server.url(QStringLiteral("/api/v1/")),
                                              .cacheDirectory = root.path()});
-        library = std::make_unique<library::LibraryService>(*repo, *api);
+        library = std::make_unique<library::LibraryService>(
+            *repo, *api, nullptr,
+            [this](const QString& path) -> std::expected<QString, platform::TrashProblem> {
+                const auto kept =
+                    root.filePath(QStringLiteral("bin-") + QFileInfo(path).fileName());
+                if (!QFile::rename(path, kept)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return kept;
+            },
+            [](const QString& from, const QString& to) { return QFile::rename(from, to); },
+            [this](const QString& path) { return open_files.contains(path); });
         aria = std::make_unique<downloads::Aria2>(
             network, root.filePath(QStringLiteral("missing/aria2c.exe")), QByteArray("test"));
         mega = std::make_unique<downloads::mega::Api>(network);
@@ -319,6 +332,28 @@ private slots:
         QVERIFY(!series.filesGone);
         QVERIFY(series.episodes.first().hasFile);
         QVERIFY(!view.barVisible());
+    }
+
+    // One file in use does not cost the undo of the others, nor the row of the series.
+    void movingASeriesToTheBinUndoesWhatWent() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto playing = f.addOnDisk(1, 5);
+        const auto idle = f.addOnDisk(2, 5);
+        QVERIFY(playing && idle);
+        f.open_files.append(playing->targetPath);
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QSignalSpy undoable(&view, &app::DownloadsView::undoable);
+        view.trashSeries(f.anime.slug);
+        QCOMPARE(undoable.size(), 1);
+        QCOMPARE(undoable.first().first().toString(),
+                 QStringLiteral("1 episodio movido a la Papelera · ") + app::display::bytes(5) +
+                     QStringLiteral(". Un archivo sigue en el disco: está en uso."));
+        QVERIFY(QFile::exists(playing->targetPath) && !QFile::exists(idle->targetPath));
+        QCOMPARE(view.completed()->rows().size(), 1);
+        view.undo();
+        QVERIFY(QFile::exists(idle->targetPath));
     }
 
     // Dark Summoner's case: its videos were deleted and its folder is empty. The row says so,

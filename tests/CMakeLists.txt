@@ -6,6 +6,7 @@ qt_add_library(animehub-test-support STATIC
   support/fake_anilist.h
   support/fake_transfer_engine.cpp
   support/fake_transfer_engine.h
+  support/folder_link.h
   support/http_test_server.cpp
   support/http_test_server.h
   support/library_test_support.h
@@ -240,4 +241,5 @@ elseif(WIN32)
     ANIMEHUB_INSTALLER_SCRIPT="${PROJECT_SOURCE_DIR}/installer/AnimeHub.iss"
   )
   target_link_libraries(notifier-test PRIVATE advapi32 ole32 oleaut32 runtimeobject)
+  animehub_add_test(trash-test trash_win_test.cpp)
 endif()

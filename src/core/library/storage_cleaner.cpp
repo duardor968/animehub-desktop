@@ -58,6 +58,7 @@ std::optional<Kept> keptBecause(const StoredFile& file, const CleanupRules& rule
 struct StorageCleaner::Job {
     CleanupRules rules;
     QStringList paths;
+    NameSakes nameSakes{{}};
     QList<CleanedFile> files; // to restore
     qsizetype next = 0;
     Cleanup result;
@@ -79,6 +80,11 @@ void StorageCleaner::clean(const QStringList& paths, CleanupRules rules) {
     job_ = std::make_unique<Job>();
     job_->rules = std::move(rules);
     job_->paths = paths;
+    if (const auto files = library_.repository().storedFiles()) {
+        job_->nameSakes = NameSakes(*files);
+    } else {
+        job_->result.error = files.error().message;
+    }
     cleanNext();
 }
 
@@ -113,23 +119,26 @@ void StorageCleaner::cleanNext() {
         };
         offThread(
             this,
-            [path = file.path, root = job.rules.downloadDirectory,
-             disk = library_.disk()]() -> Moved {
+            [path = file.path, others = job.nameSakes.of(file.path),
+             root = job.rules.downloadDirectory, disk = library_.disk()]() -> Moved {
                 const QFileInfo info(path);
                 if (!info.isFile()) {
                     return {.kept = Kept::Missing};
                 }
-                // A link inside the folder to something out of it.
-                if (!util::isInside(info.canonicalFilePath(), QDir(root).canonicalPath())) {
+                // A link inside the folder to something out of it. What cannot be told stays.
+                if (!util::isInside(util::realPath(path), util::realPath(root))) {
                     return {.kept = Kept::Outside};
                 }
-                const auto size = info.size();
-                if (disk.inUse(path)) {
-                    return {.kept = Kept::InUse};
+                // Another episode's too, by another way to it.
+                if (std::ranges::any_of(others, [&path](const QString& other) {
+                        return isSameFile(path, other);
+                    })) {
+                    return {.kept = Kept::Shared};
                 }
-                const auto trash_path = disk.moveToTrash(path);
+                const auto size = info.size();
+                const auto trash_path = disk.toBin(path);
                 if (!trash_path) {
-                    return {.kept = Kept::InUse};
+                    return {.kept = trash_path.error()};
                 }
                 return {.trashPath = *trash_path, .size = size};
             },
@@ -155,7 +164,10 @@ void StorageCleaner::cleanNext() {
                         !removed) {
                         result.error = removed.error().message;
                     }
-                    leaveFolder(QFileInfo(file.path).absolutePath());
+                    if (const auto folder = QFileInfo(file.path).absolutePath();
+                        QDir(folder) != QDir(job_->rules.downloadDirectory)) {
+                        library_.leaveFolder(folder);
+                    }
                 }
                 emit progress(static_cast<int>(job_->next), static_cast<int>(job_->paths.size()));
                 cleanNext();
@@ -165,15 +177,6 @@ void StorageCleaner::cleanNext() {
     announce();
     const auto result = std::exchange(job_, nullptr)->result;
     emit cleaned(result);
-}
-
-// A work's folder its last file left goes too; anything still in it keeps it.
-void StorageCleaner::leaveFolder(const QString& folder) {
-    if (QDir(folder) != QDir(job_->rules.downloadDirectory) &&
-        QDir(folder).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System |
-                             QDir::NoDotAndDotDot)) {
-        QDir().rmdir(folder);
-    }
 }
 
 void StorageCleaner::restore(const QList<CleanedFile>& files) {
@@ -189,10 +192,6 @@ void StorageCleaner::restoreNext() {
     auto& job = *job_;
     while (job.next < job.files.size() && job.error.isEmpty()) {
         const auto cleaned = job.files.at(job.next++);
-        if (cleaned.file.trashPath.isEmpty()) {
-            ++job.missing; // the bin did not say where it keeps it
-            continue;
-        }
         offThread(
             this,
             [file = cleaned.file, disk = library_.disk()] {
@@ -204,7 +203,7 @@ void StorageCleaner::restoreNext() {
             [this, cleaned](bool back) {
                 if (!back) {
                     ++job_->missing;
-                    leaveFolder(QFileInfo(cleaned.file.path).absolutePath());
+                    library_.leaveFolder(QFileInfo(cleaned.file.path).absolutePath());
                 } else {
                     ++job_->restored;
                     if (job_->touched != cleaned.slug) {

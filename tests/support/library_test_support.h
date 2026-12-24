@@ -13,7 +13,9 @@
 #include <QSet>
 #include <QTemporaryDir>
 
+#include <expected>
 #include <memory>
+#include <optional>
 
 namespace animehub::testing {
 
@@ -25,6 +27,8 @@ struct LibraryFixture {
     QString bin = root.filePath(QStringLiteral("bin"));
     QMutex lock; // the cleanup asks from a worker
     QSet<QString> open_files;
+    // What the bin answers instead of taking a file.
+    std::optional<std::expected<QString, platform::TrashProblem>> bin_answer;
     std::unique_ptr<storage::Database> db;
     std::unique_ptr<library::LibraryRepository> repo;
     std::unique_ptr<downloads::DownloadRepository> queue;
@@ -50,17 +54,24 @@ struct LibraryFixture {
             network, api::ApiClient::Options{.baseUrl = url, .cacheDirectory = root.path()});
         service = std::make_unique<library::LibraryService>(
             *repo, *api, nullptr,
-            [this](const QString& path) -> std::optional<QString> {
+            [this](const QString& path) -> std::expected<QString, platform::TrashProblem> {
                 const QMutexLocker locked(&lock);
+                if (bin_answer) {
+                    return *bin_answer;
+                }
                 const auto kept = QDir(bin).filePath(QString::number(++moved_) + u'-' +
                                                      QFileInfo(path).fileName());
-                return QFile::rename(path, kept) ? std::optional(kept) : std::nullopt;
+                if (!QFile::rename(path, kept)) {
+                    return std::unexpected(platform::TrashProblem::Refused);
+                }
+                return kept;
             },
             [](const QString& from, const QString& to) { return QFile::rename(from, to); },
             [this](const QString& path) {
                 const QMutexLocker locked(&lock);
                 return open_files.contains(path);
             });
+        service->setDownloadDirectory([this] { return downloads; });
         aria = std::make_unique<downloads::Aria2>(
             network, root.filePath(QStringLiteral("missing/aria2c.exe")), QByteArray("test"));
         mega = std::make_unique<downloads::mega::Api>(network);

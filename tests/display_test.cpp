@@ -11,6 +11,20 @@ class DisplayTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void saysWhyFilesAreLeftOnDisk() {
+        using library::Kept;
+        QCOMPARE(display::leftOnDisk({}), QString());
+        QCOMPARE(display::leftOnDisk({{Kept::TooBig, 1}}),
+                 QStringLiteral("Un archivo sigue en el disco: no cabe en la Papelera."));
+        QCOMPARE(display::leftOnDisk({{Kept::TooBig, 2}}),
+                 QStringLiteral("2 archivos siguen en el disco: no caben en la Papelera."));
+        QCOMPARE(display::leftOnDisk({{Kept::NoBin, 1}}),
+                 QStringLiteral("Un archivo sigue en el disco: está en un disco sin Papelera."));
+        QCOMPARE(display::leftOnDisk({{Kept::InUse, 2}, {Kept::TooBig, 1}}),
+                 QStringLiteral("3 archivos siguen en el disco: 2 en uso, 1 no cabe en la "
+                                "Papelera."));
+    }
+
     // One way of saying a day across the app: today and tomorrow by name, the weekday within the
     // coming week, the date from then on; always as the start of a line.
     void daysReadOneWay_data() {
