@@ -1381,8 +1381,11 @@ private slots:
             return model.agenda().first().toMap().value(QStringLiteral("items")).toList();
         };
         QCOMPARE(today().size(), 1);
-        QCOMPARE(today().first().toMap().value(QStringLiteral("slug")).toString(),
-                 QStringLiteral("followed-today"));
+        const auto entry = today().first().toMap();
+        QCOMPARE(entry.value(QStringLiteral("slug")).toString(), QStringLiteral("followed-today"));
+        QCOMPARE(
+            app::display::shortEpisode(entry.value(QStringLiteral("episodeNumber")).toDouble()),
+            entry.value(QStringLiteral("episodeText")).toString());
 
         // Weekly schedule includes ALL 5 catalog entries in strict Mon..Sun (0..6) order.
         const auto weekly = model.weeklySchedule();

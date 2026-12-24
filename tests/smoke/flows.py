@@ -1013,6 +1013,11 @@ def playlist_cards(app):
         app.until(f"«{said}»", lambda said=said: app.sees(said))
         expect(app.js("app.upNext.rowOf(%r, 9)" % slugify("Ō")) == 0, "the ninth in the list")
         app.js("app.upNext.clear()")
+    app.page("Biblioteca")
+    app.click(like="Ō, Ep. 9", in_={"type": "UpcomingAgenda"}, right=True)
+    app.choose("Añadir a la lista de reproducción")
+    app.until("Inicio's agenda too", lambda: app.js("app.upNext.count") == 1)
+    expect(app.js("app.upNext.rowOf(%r, 9)" % slugify("Ō")) == 0, "the ninth from Inicio's agenda")
 
 
 @flow("playlist-long", prepare=lambda run, profile: write_playlist(

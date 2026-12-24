@@ -415,9 +415,11 @@ Item {
         veil: Math.max(page.veil, rail.visible ? rail.veil : 0)
     }
 
-    // What WorkMenu takes, from a card's model. Only one still to download is about its episode.
+    // What WorkMenu takes, from a card's model or the agenda's. About its episode is one still to
+    // download, and one of the agenda once out.
     function workOf(item) {
+        const out = item.state === "aired" || item.state === "finale"
         return { slug: item.slug, title: item.title, posterUrl: item.posterUrl,
-                 episode: item.action === "download" ? item.episode : -1 }
+                 episode: out ? item.episodeNumber : item.action === "download" ? item.episode : -1 }
     }
 }

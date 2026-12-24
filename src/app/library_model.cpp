@@ -1215,6 +1215,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
             {QStringLiteral("posterUrl"), airing.entry->posterUrl},
             {QStringLiteral("time"), display::time(next.at)},
             {QStringLiteral("slotMinutes"), due.time().hour() * 60 + due.time().minute()},
+            {QStringLiteral("episodeNumber"), next.number},
             {QStringLiteral("episodeText"), display::shortEpisode(next.number)},
             {QStringLiteral("state"), state},
             {QStringLiteral("stateLabel"),
