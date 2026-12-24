@@ -128,29 +128,15 @@ FocusScope {
 
     ToolButton {
         id: action
-        // The same words as in Descargas, where a closed schedule leaves «Pausar cola» beside
-        // «Iniciar ahora».
-        readonly property string step: root.failed ? (root.downloads.canRetryFailed ? "retry" : "")
-            : !root.downloads.queueRunning ? "resume"
-            : root.downloads.scheduleBlocked ? "now"
-            : !root.active && root.downloads.canResumeAll ? "all" : "pause"
-
         anchors.right: parent.right
         anchors.rightMargin: 10
         anchors.verticalCenter: parent.verticalCenter
-        visible: step !== ""
+        // Failures that cannot be tried again leave nothing to do from here.
+        visible: !root.failed || root.downloads.queueAction === DownloadsView.Retry
         display: AbstractButton.IconOnly
-        text: ({ retry: "Reintentar fallidos", now: "Iniciar ahora", resume: "Reanudar cola",
-                 pause: "Pausar cola", all: "Reanudar todo" })[step] ?? ""
-        icon.source: Theme.source(({ retry: Theme.icon.retry, now: Theme.icon.play, resume: Theme.icon.play,
-                                     pause: Theme.icon.pause, all: Theme.icon.play })[step] ?? "")
-        onClicked: {
-            if (step === "retry")
-                root.downloads.retryAllFailed()
-            else if (step === "all")
-                root.downloads.resumeAll()
-            else
-                root.downloads.toggleQueueRunning()
-        }
+        text: root.downloads.queueActionText
+        icon.source: Theme.source(root.downloads.queueAction === DownloadsView.Retry ? Theme.icon.retry
+                                  : root.downloads.queueStarts ? Theme.icon.play : Theme.icon.pause)
+        onClicked: root.downloads.toggleQueueRunning()
     }
 }

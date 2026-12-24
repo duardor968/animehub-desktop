@@ -41,15 +41,16 @@ class DownloadsView final : public QObject {
     // JDownloader 2-style global queue state, scheduler, and concurrency telemetry.
     Q_PROPERTY(bool queueRunning READ queueRunning NOTIFY controlsChanged FINAL)
     // What toggleQueueRunning() does now, with the one name every surface gives it: "Pausar cola",
-    // "Reanudar cola" or, waiting for its schedule, "Iniciar ahora". `queueStarts`: it starts.
+    // "Reanudar cola", "Iniciar ahora" while it waits for its schedule, "Reanudar todo" when all
+    // that is left was paused by hand, "Reintentar fallidos" when it only has failures.
+    // `queueStarts`: something starts.
+    Q_PROPERTY(QueueAction queueAction READ queueAction NOTIFY controlsChanged FINAL)
     Q_PROPERTY(QString queueActionText READ queueActionText NOTIFY controlsChanged FINAL)
     Q_PROPERTY(bool queueStarts READ queueStarts NOTIFY controlsChanged FINAL)
     Q_PROPERTY(bool scheduleBlocked READ scheduleBlocked NOTIFY controlsChanged FINAL)
     Q_PROPERTY(bool scheduleOverridden READ scheduleOverridden NOTIFY controlsChanged FINAL)
     Q_PROPERTY(QString scheduleSummary READ scheduleSummary NOTIFY controlsChanged FINAL)
     Q_PROPERTY(QString scheduleWaitText READ scheduleWaitText NOTIFY controlsChanged FINAL)
-    Q_PROPERTY(int activeTransferCount READ activeTransferCount NOTIFY controlsChanged FINAL)
-    Q_PROPERTY(int forcedActiveCount READ forcedActiveCount NOTIFY controlsChanged FINAL)
     Q_PROPERTY(int maxConcurrent READ maxConcurrent NOTIFY controlsChanged FINAL)
     Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY controlsChanged FINAL)
     // Nothing transfers and some episode waits for the connection to come back.
@@ -63,8 +64,6 @@ class DownloadsView final : public QObject {
     // The figures of what the series on view transfers: "42 % · 3,2 MB/s · 77 MB de 183 MB · quedan
     // 33 s", or each episode's percentage when there are several. Empty when nothing of it runs.
     Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
-    // What holds it back beyond a failure (MEGA's quota); empty when nothing.
-    Q_PROPERTY(QString headerNotice READ headerNotice NOTIFY headerChanged)
     Q_PROPERTY(double headerProgress READ headerProgress NOTIFY headerChanged)
     // Real backdrop URL of the hero anime when available (different from poster); empty otherwise.
     Q_PROPERTY(QString headerBackdrop READ headerBackdrop NOTIFY headerChanged)
@@ -127,6 +126,8 @@ public:
         Failed,  // only failed downloads are left
     };
     Q_ENUM(Mode)
+    enum class QueueAction { Pause, Resume, Now, All, Retry };
+    Q_ENUM(QueueAction)
     enum class Offer { None, JDownloader, Servers };
     // Where a series or an episode goes in line: to an end, or past the one next to it.
     enum class Move { First, Up, Down, Last };
@@ -177,9 +178,12 @@ public:
     [[nodiscard]] bool queueRunning() const {
         return queue_running_;
     }
+    [[nodiscard]] QueueAction queueAction() const {
+        return queue_action_;
+    }
     [[nodiscard]] QString queueActionText() const;
     [[nodiscard]] bool queueStarts() const {
-        return !queue_running_ || schedule_blocked_;
+        return queue_action_ != QueueAction::Pause;
     }
     [[nodiscard]] bool scheduleBlocked() const {
         return schedule_blocked_;
@@ -192,12 +196,6 @@ public:
     }
     [[nodiscard]] QString scheduleWaitText() const {
         return schedule_wait_text_;
-    }
-    [[nodiscard]] int activeTransferCount() const {
-        return active_transfer_count_;
-    }
-    [[nodiscard]] int forcedActiveCount() const {
-        return forced_active_count_;
     }
     [[nodiscard]] int maxConcurrent() const {
         return max_concurrent_;
@@ -224,9 +222,6 @@ public:
     }
     [[nodiscard]] QString headerActiveSummary() const {
         return header_.activeSummary;
-    }
-    [[nodiscard]] QString headerNotice() const {
-        return header_.notice;
     }
     [[nodiscard]] double headerProgress() const {
         return header_.progress;
@@ -355,12 +350,10 @@ public:
     // "Reintentar ahora": what waits tries again at once; what waits for MEGA's quota lifts it
     // for every episode (DownloadManager::retryWaiting).
     Q_INVOKABLE void retryWaiting(const QString& slug);
-    Q_INVOKABLE void retryMegaQuota();
     // What waits for the connection tries again at once.
     Q_INVOKABLE void retryOffline();
     // The action of a series' problems (DownloadProblem::action) on every episode it is for.
     Q_INVOKABLE void fixProblem(const QString& slug, const QString& action);
-    Q_INVOKABLE void prioritize(const QString& slug);
     // `Up` and `Down` go past the series shown next to it in its section, `First` and `Last` to
     // the ends of the whole line; an episode moves among its series' unfinished ones.
     Q_INVOKABLE void move(const QString& slug, animehub::app::DownloadsView::Move where);
@@ -429,7 +422,6 @@ private:
         QString title;
         QString detail;
         QString activeSummary;
-        QString notice;
         double progress = 0;
         QString backdrop;
         QUrl poster;
@@ -555,13 +547,12 @@ private:
     bool can_pause_all_ = false;
     bool can_resume_all_ = false;
     bool can_retry_failed_ = false;
+    QueueAction queue_action_ = QueueAction::Pause;
     bool queue_running_ = true;
     bool schedule_blocked_ = false;
     bool schedule_overridden_ = false;
     QString schedule_summary_;
     QString schedule_wait_text_;
-    int active_transfer_count_ = 0;
-    int forced_active_count_ = 0;
     int max_concurrent_ = 2;
     QString active_slots_text_;
     bool offline_ = false;

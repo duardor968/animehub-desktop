@@ -459,7 +459,7 @@ ApplicationWindow {
         function onQueuedHeld(slug, count) {
             toast.show(count === 1 ? "Episodio añadido a la cola"
                                    : count + " episodios añadidos a la cola",
-                       false, "Forzar", () => window.app.downloads.forceSeries(slug))
+                       false, "Forzar descarga", () => window.app.downloads.forceSeries(slug))
         }
         function onAddedToLibrary(slug, title) {
             toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))

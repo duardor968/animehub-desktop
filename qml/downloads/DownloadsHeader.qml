@@ -19,12 +19,9 @@ Item {
     signal folderRequested()
 
     readonly property bool narrow: width < 900
-    // Every episode left was paused one by one: the queue runs, and has nothing to do.
-    readonly property bool idle: downloads.queueRunning && !downloads.scheduleBlocked && downloads.canResumeAll
-                                 && !downloads.canPauseAll
-
     function openLimit() { limit.open() }
-    function focusFirst(reason) { queueButton.forceActiveFocus(reason) }
+    // With nothing in line the queue has no button to press.
+    function focusFirst(reason) { (queueButton.enabled ? queueButton : scheduleButton).forceActiveFocus(reason) }
 
     implicitHeight: notices.y + (notices.height > 0 ? notices.height : -22)
 
@@ -59,7 +56,8 @@ Item {
             onArt: root.onArt
             enabled: root.downloads.queueStarts || root.downloads.pendingTaskCount > 0
             text: root.downloads.queueActionText
-            icon.source: Theme.source(root.downloads.queueStarts ? Theme.icon.play : Theme.icon.pause)
+            icon.source: Theme.source(root.downloads.queueAction === DownloadsView.Retry ? Theme.icon.retry
+                                      : root.downloads.queueStarts ? Theme.icon.play : Theme.icon.pause)
             icon.width: 14
             icon.height: 14
             onClicked: root.downloads.toggleQueueRunning()
@@ -214,7 +212,7 @@ Item {
     ActionMenu {
         id: pageMenu
 
-        entries: [startsEntry, resumeEntry, pauseEntry, retryEntry, folderEntry]
+        entries: [startsEntry, queueEntry, resumeEntry, pauseEntry, retryEntry, folderEntry]
 
         MenuEntry {
             id: startsEntry
@@ -224,22 +222,29 @@ Item {
             text: "Encolar e iniciar"
             onTriggered: root.settings.enqueueStartsQueue = !root.settings.enqueueStartsQueue
         }
+        // What the button does not do now.
+        MenuEntry {
+            id: queueEntry
+            wanted: root.downloads.queueAction === DownloadsView.Retry && !root.downloads.queueRunning
+            text: "Reanudar cola"
+            onTriggered: root.downloads.resumeAll()
+        }
         MenuEntry {
             id: resumeEntry
-            wanted: root.idle
+            wanted: root.downloads.queueAction === DownloadsView.Pause && root.downloads.canResumeAll
+                    && !root.downloads.canPauseAll
             text: "Reanudar todo"
             onTriggered: root.downloads.resumeAll()
         }
-        // Out of its hours the button starts it now.
         MenuEntry {
             id: pauseEntry
-            wanted: root.downloads.queueRunning && root.downloads.scheduleBlocked
+            wanted: root.downloads.queueRunning && root.downloads.queueStarts
             text: "Pausar cola"
             onTriggered: root.downloads.pauseQueue()
         }
         MenuEntry {
             id: retryEntry
-            wanted: root.downloads.canRetryFailed
+            wanted: root.downloads.canRetryFailed && root.downloads.queueAction !== DownloadsView.Retry
             text: "Reintentar fallidos"
             onTriggered: root.downloads.retryAllFailed()
         }

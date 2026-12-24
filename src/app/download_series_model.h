@@ -15,7 +15,6 @@ struct DownloadEpisodeRow {
     QString label;      // "Episodio 7"
     QString title;      // episode title from library, if known
     QUrl image;         // the episode's still (also exposed as stillUrl)
-    QString state;      // downloads::stateKey
     QString stateGroup; // "completed", "running", "queued", "paused", "failed"
     QString stateText;  // "Descargando", "Completado", "En cola", "En pausa", "Error"
     double progress = 0;
@@ -27,7 +26,7 @@ struct DownloadEpisodeRow {
     QString filePath;    // path on disk when completed and present; empty otherwise
     QString detail;      // display::download
     bool problem = false;
-    bool hasFile = false; // completed and still on disk (also exposed as canPlay)
+    bool hasFile = false; // completed and still on disk
     bool canPause = false;
     bool canResume = false;
     bool canRetry = false;
@@ -68,7 +67,6 @@ struct DownloadSeriesRow {
     QString amountText;
     double progress = 0;
     int failed = 0;
-    QString failedText; // "1 con error"
     // The reasons, failures first, and all of them in one line for the folded row: the only
     // one in full, several counted ("2 sin espacio en el disco · 1 retirado del servidor").
     QList<DownloadProblem> problems;
@@ -78,8 +76,8 @@ struct DownloadSeriesRow {
     bool canRetry = false;
     bool canRetryNow = false; // some episode waits to try again by itself
     QString engineLine;       // as its episodes', when JDownloader downloads some of them
-    bool first = false;       // first in line
-    bool last = false;        // last in line
+    bool first = false;       // going to the front of the line would change nothing
+    bool last = false;        // nor going to its end
     bool canMoveUp = false;   // another series of its section goes before it
     bool canMoveDown = false;
     QString cancelText;  // what cancelling deletes, said in full; empty when nothing
@@ -119,7 +117,6 @@ public:
         TitleRole,
         ImageRole,
         StillUrlRole,
-        StateRole,
         StateGroupRole,
         StateTextRole,
         ProgressRole,
@@ -132,7 +129,6 @@ public:
         DetailRole,
         ProblemRole,
         HasFileRole,
-        CanPlayRole,
         PartialRole,
         CanPauseRole,
         CanResumeRole,
@@ -181,7 +177,6 @@ public:
         AmountTextRole,
         ProgressRole,
         FailedRole,
-        FailedTextRole,
         CanPauseRole,
         CanResumeRole,
         FirstRole,
@@ -211,7 +206,6 @@ public:
         ProblemActionTextRole,
         EpisodesRole,
         TasksRole,
-        TaskCountRole,
     };
 
     using QAbstractListModel::QAbstractListModel;

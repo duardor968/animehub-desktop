@@ -120,8 +120,6 @@ QVariant DownloadEpisodesModel::data(const QModelIndex& index, int role) const {
     case ImageRole:
     case StillUrlRole:
         return row.image;
-    case StateRole:
-        return row.state;
     case StateGroupRole:
         return row.stateGroup;
     case StateTextRole:
@@ -145,7 +143,6 @@ QVariant DownloadEpisodesModel::data(const QModelIndex& index, int role) const {
     case ProblemRole:
         return row.problem;
     case HasFileRole:
-    case CanPlayRole:
         return row.hasFile;
     case CanPauseRole:
         return row.canPause;
@@ -180,7 +177,6 @@ QHash<int, QByteArray> DownloadEpisodesModel::roleNames() const {
                                                {TitleRole, "title"},
                                                {ImageRole, "image"},
                                                {StillUrlRole, "stillUrl"},
-                                               {StateRole, "taskState"},
                                                {StateGroupRole, "stateGroup"},
                                                {StateTextRole, "stateText"},
                                                {ProgressRole, "progress"},
@@ -193,7 +189,6 @@ QHash<int, QByteArray> DownloadEpisodesModel::roleNames() const {
                                                {DetailRole, "detail"},
                                                {ProblemRole, "problem"},
                                                {HasFileRole, "hasFile"},
-                                               {CanPlayRole, "canPlay"},
                                                {CanPauseRole, "canPause"},
                                                {CanResumeRole, "canResume"},
                                                {CanRetryRole, "canRetry"},
@@ -289,8 +284,6 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
         return row.progress;
     case FailedRole:
         return row.failed;
-    case FailedTextRole:
-        return row.failedText;
     case CanPauseRole:
         return row.canPause;
     case CanResumeRole:
@@ -354,8 +347,6 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
     case EpisodesRole:
     case TasksRole:
         return QVariant::fromValue(episodes_.value(row.slug));
-    case TaskCountRole:
-        return static_cast<int>(row.episodes.size());
     default:
         return {};
     }
@@ -370,7 +361,6 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {AmountTextRole, "amountText"},
                                                {ProgressRole, "progress"},
                                                {FailedRole, "failed"},
-                                               {FailedTextRole, "failedText"},
                                                {CanPauseRole, "canPause"},
                                                {CanResumeRole, "canResume"},
                                                {CanRetryRole, "canRetry"},
@@ -398,8 +388,7 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {ProblemActionRole, "problemAction"},
                                                {ProblemActionTextRole, "problemActionText"},
                                                {EpisodesRole, "episodes"},
-                                               {TasksRole, "tasks"},
-                                               {TaskCountRole, "taskCount"}};
+                                               {TasksRole, "tasks"}};
     return kRoles;
 }
 

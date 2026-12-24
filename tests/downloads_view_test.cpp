@@ -405,7 +405,6 @@ private slots:
         QVERIFY(quota && quota->known);
         const auto said = QStringLiteral("MEGA llegó a su límite · se libera a las ") +
                           app::display::time(waiting->retryAt);
-        QCOMPARE(view.headerNotice(), said);
         QCOMPARE(view.barNotice(), said);
         QCOMPARE(view.current()->rows().first().notice, said);
         QCOMPARE(view.current()->rows().first().episodes.first().detail, said);
@@ -449,7 +448,7 @@ private slots:
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.headerSlug(), QStringLiteral("a"));
-        QCOMPARE(view.headerNotice(), QString());
+        QCOMPARE(view.current()->rows().first().notice, QString());
         QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 1 · Se reintenta a las ") +
                                           app::display::time(own->retryAt));
         // The page's bar still says what holds MEGA back.
@@ -484,7 +483,7 @@ private slots:
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.headerSlug(), QStringLiteral("a"));
-        QCOMPARE(view.headerNotice(), QString());
+        QCOMPARE(view.current()->rows().first().notice, QString());
         QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 1 · Se reintenta a las ") +
                                           app::display::time(transfer_it->retryAt));
         const auto shown = view.current()->rows();
@@ -509,8 +508,8 @@ private slots:
         QVERIFY(f.queue->save(*done));
         auto running = f.add(2, downloads::TaskState::Downloading);
         QVERIFY(running);
-        running->bytesDone = 45;
-        running->bytesTotal = 100;
+        running->bytesDone = 45'000'000;
+        running->bytesTotal = 100'000'000;
         QVERIFY(f.queue->save(*running));
         QVERIFY(f.add(3, downloads::TaskState::Failed));
         f.manager->start(false); // the state stays as stored: nothing transfers
@@ -535,7 +534,7 @@ private slots:
         QCOMPARE(on_view.summary, QStringLiteral("Descargando ep. 2"));
         QVERIFY2(on_view.amountText.startsWith(QStringLiteral("1 de 3 descargados")),
                  qPrintable(on_view.amountText));
-        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 2 · 0 KB de 0 KB"));
+        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 2 · 45 MB de 100 MB"));
         QCOMPARE(view.barProblem(), QStringLiteral("1 con error"));
         QCOMPARE(view.barPoster(), f.anime.posterUrl);
     }
@@ -598,7 +597,7 @@ private slots:
         for (const auto& action : std::initializer_list<std::function<void()>>{
                  [&] { view.resume(paused->id); }, [&] { view.resume(paused->id); },
                  [&] { view.resumeSeries(f.anime.slug); }, [&] { view.resumeAll(); },
-                 [&] { view.forceTask(paused->id); }, [&] { view.prioritize(f.anime.slug); }}) {
+                 [&] { view.forceTask(paused->id); }, [&] { view.forceSeries(f.anime.slug); }}) {
             action();
             QCOMPARE(message.size(), ++said);
             QCOMPARE(message.last().first().toString(),
@@ -977,7 +976,7 @@ private slots:
         QCOMPARE(tasks->data(ep1, Role::SpeedTextRole).toString(), QStringLiteral("—"));
         QCOMPARE(tasks->data(ep1, Role::SizeTextRole).toString(),
                  QStringLiteral("442 MB · En disco"));
-        QVERIFY(tasks->data(ep1, Role::CanPlayRole).toBool());
+        QVERIFY(tasks->data(ep1, Role::HasFileRole).toBool());
         QVERIFY(!tasks->data(ep1, Role::FilePathRole).toString().isEmpty());
         QVERIFY(!tasks->data(ep1, Role::CanCancelRole).toBool());
 
@@ -991,7 +990,7 @@ private slots:
         QCOMPARE(tasks->data(ep6, Role::SizeTextRole).toString(),
                  QStringLiteral("288 MB de 450 MB"));
         QCOMPARE(tasks->data(ep6, Role::ProviderRole).toString(), QStringLiteral("MEGA"));
-        QVERIFY(!tasks->data(ep6, Role::CanPlayRole).toBool());
+        QVERIFY(!tasks->data(ep6, Role::HasFileRole).toBool());
         QVERIFY(tasks->data(ep6, Role::FilePathRole).toString().isEmpty());
         QVERIFY(tasks->data(ep6, Role::CanPauseRole).toBool());
         QVERIFY(tasks->data(ep6, Role::CanCancelRole).toBool());
@@ -1041,7 +1040,7 @@ private slots:
         QCOMPARE(view.headerTaskCount(), 4);
         QCOMPARE(view.headerTasks()->rowCount(), 4);
         QCOMPARE(view.headerActiveSummary(),
-                 QStringLiteral("Ep. 4 (64 %) y Ep. 5 (29 %) · 1 de 4 completados"));
+                 QStringLiteral("Ep. 4 (64 %) y Ep. 5 (29 %) · 1 de 4 descargados"));
     }
 
     // 2 animes downloading in parallel: activeSeriesCount == 2, barText leads with
@@ -1091,7 +1090,7 @@ private slots:
             using SRole = app::DownloadSeriesModel::Role;
             using ERole = app::DownloadEpisodesModel::Role;
             const auto active_idx = view.active()->index(0);
-            QCOMPARE(view.active()->data(active_idx, SRole::TaskCountRole).toInt(), 2);
+            QCOMPARE(view.active()->rows().first().episodes.size(), 2);
             QCOMPARE(view.active()->data(active_idx, SRole::ActiveCountRole).toInt(), 1);
             auto* active_tasks = view.active()
                                      ->data(active_idx, SRole::TasksRole)
@@ -1350,7 +1349,6 @@ private slots:
             {
                 app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
 
-                QCOMPARE(view.activeTransferCount(), 2);
                 QCOMPARE(view.maxConcurrent(), 2);
                 QCOMPARE(view.activeSlotsText(), QStringLiteral("En curso: 2/2"));
                 QVERIFY(
@@ -1364,8 +1362,7 @@ private slots:
             f.reloadManager(false);
             app::DownloadsView forced_view(*f.manager, *f.library, *f.player, *f.settings);
 
-            QCOMPARE(forced_view.activeTransferCount(), 3);
-            QCOMPARE(forced_view.forcedActiveCount(), 1);
+            QCOMPARE(forced_view.current()->rows().first().forcedCount, 1);
             QCOMPARE(forced_view.maxConcurrent(), 2);
             QCOMPARE(forced_view.activeSlotsText(), QStringLiteral("En curso: 3/2"));
             QVERIFY(!forced_view.activeSlotsText().contains(QStringLiteral("cupos"),
@@ -1557,6 +1554,121 @@ private slots:
         view.clearScheduleOverride();
         view.pauseQueue();
         QCOMPARE(view.queueActionText(), QStringLiteral("Reanudar cola"));
+    }
+
+    // What was paused one by one, or all together, starts with the queue's own button, and what
+    // failed is tried again with it: one name on the page, the bar and the tray.
+    void theQueuesButtonMovesWhatIsLeft() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto one = f.add(1, downloads::TaskState::Queued);
+        const auto other = f.add(2, downloads::TaskState::Queued);
+        QVERIFY(one && other);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        using Action = app::DownloadsView::QueueAction;
+        const auto states = [&] {
+            return QList{f.manager->task(one->id)->state, f.manager->task(other->id)->state};
+        };
+        using State = downloads::TaskState;
+        QCOMPARE(view.queueAction(), Action::Pause);
+        view.pause(one->id);
+        QCOMPARE(view.queueAction(), Action::Pause); // the other one goes on
+        view.pause(other->id);
+        QVERIFY(view.queueRunning());
+        QTRY_COMPARE(view.queueAction(), Action::All);
+        QCOMPARE(view.queueActionText(), QStringLiteral("Reanudar todo"));
+        QVERIFY(view.queueStarts());
+        view.toggleQueueRunning();
+        QCOMPARE(states(), (QList{State::Queued, State::Queued}));
+        QTRY_COMPARE(view.queueActionText(), QStringLiteral("Pausar cola"));
+        // The whole queue stopped is another thing: what was paused by hand stays so.
+        view.pause(one->id);
+        view.toggleQueueRunning();
+        QTRY_COMPARE(view.queueAction(), Action::Resume);
+        view.toggleQueueRunning();
+        QCOMPARE(states(), (QList{State::Paused, State::Queued}));
+
+        Fixture failed;
+        QVERIFY(failed.open());
+        const auto lost = failed.add(1, State::Failed);
+        QVERIFY(lost);
+        failed.manager->start(true);
+        app::DownloadsView left(*failed.manager, *failed.library, *failed.player, *failed.settings);
+        QCOMPARE(left.queueAction(), Action::Retry);
+        QCOMPARE(left.queueActionText(), QStringLiteral("Reintentar fallidos"));
+        left.toggleQueueRunning();
+        QVERIFY(failed.manager->task(lost->id)->state != State::Failed);
+        QTRY_COMPARE(left.queueActionText(), QStringLiteral("Pausar cola"));
+    }
+
+    // Under a kilobyte nothing has begun: its size is said, never "0 KB de".
+    void whatHasNotBegunOnlySaysItsSize() {
+        Fixture f;
+        QVERIFY(f.open());
+        for (const auto& [number, state, done] :
+             {std::tuple{1, downloads::TaskState::Downloading, 0},
+              {2, downloads::TaskState::Queued, 400},
+              {3, downloads::TaskState::Paused, 500}}) {
+            auto task = f.add(number, state);
+            QVERIFY(task);
+            task->bytesDone = done;
+            task->bytesTotal = 300'000'000;
+            QVERIFY(f.queue->save(*task));
+        }
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto& row = view.current()->rows().first();
+        QCOMPARE(row.amountText, QStringLiteral("900 MB"));
+        QCOMPARE(row.progress, 0.0);
+        QCOMPARE(row.cancelText, QString()); // nothing worth asking about
+        QVERIFY(view.headerActiveSummary().endsWith(QStringLiteral("300 MB")));
+        QStringList said{row.amountText, row.summary, view.headerActiveSummary(),
+                         view.headerDetail(), view.barText()};
+        for (const auto& episode : row.episodes) {
+            QCOMPARE(episode.sizeText, QStringLiteral("300 MB"));
+            said.append(episode.percentText);
+        }
+        for (const auto& text : std::as_const(said)) {
+            QVERIFY2(!text.contains(QStringLiteral("0 KB")), qPrintable(text));
+        }
+    }
+
+    // "Mover al principio" and "Mover al final" are there while they change something: past a
+    // series whose every episode is already coming down there is nobody to go before.
+    void theEndsOfTheLineAreWhereNothingWouldChange() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto anime = [&f](const char* name) {
+            const auto slug = QString::fromLatin1(name);
+            return f.repo->saveSnapshot({.slug = slug, .title = slug.toUpper()}).has_value();
+        };
+        const auto add = [&f](const char* name, double number, downloads::TaskState state) {
+            const auto slug = QString::fromLatin1(name);
+            return f.addFor(slug, slug.toUpper(), number, state).has_value();
+        };
+        using State = downloads::TaskState;
+        QVERIFY(anime("b") && anime("c"));
+        QVERIFY(add("a", 1, State::Downloading));
+        QVERIFY(add("b", 1, State::Queued) && add("c", 1, State::Queued));
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.current()->rows().first().slug, QStringLiteral("a"));
+        const auto ends = [&view](qsizetype index) {
+            const auto& row = view.queue()->rows()[index];
+            return QPair{row.first, row.last};
+        };
+        QCOMPARE(view.queue()->rows().size(), 2);
+        QCOMPARE(ends(0), QPair(true, false));
+        QCOMPARE(ends(1), QPair(false, true));
+
+        // With another episode of the one on top still to come, the next series can go before it.
+        QVERIFY(add("a", 2, State::Queued));
+        f.reloadManager();
+        app::DownloadsView longer(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(longer.queue()->rows().size(), 2);
+        QVERIFY(!longer.queue()->rows().first().first);
+        QVERIFY(longer.current()->rows().first().first);
     }
 
     void aLineThatNobodyPausedIsQueued() {
@@ -1788,8 +1900,12 @@ private slots:
         QTRY_VERIFY(!view.offline());
         QVERIFY(!controls.isEmpty());
         // What waits for MEGA goes on waiting.
-        QCOMPARE(view.current()->rows().first().episodes.last().state, QStringLiteral("waiting"));
-        QCOMPARE(view.current()->rows().first().episodes.first().state, QStringLiteral("queued"));
+        const auto state = [&](qsizetype index) {
+            const auto id = view.current()->rows().first().episodes[index].id;
+            return f.manager->task(id)->state;
+        };
+        QCOMPARE(state(1), downloads::TaskState::Waiting);
+        QCOMPARE(state(0), downloads::TaskState::Queued);
     }
 
     // Dragged out of the page: the videos there are, not the ones someone deleted.

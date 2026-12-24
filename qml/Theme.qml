@@ -21,7 +21,6 @@ QtObject {
     readonly property color success: Tokens.success
     readonly property color warning: Tokens.warning
     readonly property color danger: Tokens.danger
-    readonly property color limitLine: Tokens.danger
 
     readonly property int pad: 16
     readonly property int section: 32
