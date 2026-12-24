@@ -277,13 +277,6 @@ private slots:
         QCOMPARE(display::remainingPhrase(7200), QStringLiteral("quedan 2 h"));
         QCOMPARE(display::remainingPhrase(7200, true), QStringLiteral("Quedan 2 h"));
 
-        QCOMPARE(display::shortRemaining(0), QString());
-        QCOMPARE(display::shortRemaining(1), QStringLiteral("1 s"));
-        QCOMPARE(display::shortRemaining(45), QStringLiteral("45 s"));
-        QCOMPARE(display::shortRemaining(60), QStringLiteral("1 min"));
-        QCOMPARE(display::shortRemaining(3600), QStringLiteral("1 h"));
-        QCOMPARE(display::shortRemaining(7200), QStringLiteral("2 h"));
-
         QCOMPARE(display::shortRemainingPhrase(0), QString());
         QCOMPARE(display::shortRemainingPhrase(1), QStringLiteral("queda 1 s"));
         QCOMPARE(display::shortRemainingPhrase(2), QStringLiteral("quedan 2 s"));

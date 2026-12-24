@@ -22,7 +22,7 @@ struct DownloadEpisodeRow {
     QString percentText; // "64 %", "100 %", "En cola", "En pausa", "Error", "—"
     QString speedText;   // "6,8 MB/s" or "—"
     QString sizeText;    // "288 MB / 450 MB" or "442 MB · En disco" or "—"
-    QString etaText;     // "24 s", "4 min"; empty when unknown
+    QString etaText;     // "quedan 24 s", "queda 1 min"; empty when unknown
     QString provider;    // "MEGA", "Pixeldrain", "JDownloader"; empty when unknown
     QString filePath;    // path on disk when completed and present; empty otherwise
     QString detail;      // display::download
@@ -60,8 +60,12 @@ struct DownloadSeriesRow {
     QString title;
     QUrl poster;
     QString backdrop; // real backdrop URL when different from poster; empty otherwise
-    // In line, "3 de 12 · 1,1 GB de 4,2 GB"; completed, "3 episodios · 286 MB · hoy 13:04".
+    // What it does and with which episodes: "Descargando ep. 9 · 2 en cola", "En pausa · Ep. 1 a
+    // 3"; those with a problem alone, for `problemText` goes with it: "Ep. 10 · 2 en cola".
+    // Completed, "3 episodios · 286 MB · hoy 13:04".
     QString summary;
+    // In line, what there is of it: "3 de 12 descargados · 1,1 GB de 4,2 GB".
+    QString amountText;
     double progress = 0;
     int failed = 0;
     QString failedText; // "1 con error"
@@ -174,6 +178,7 @@ public:
         PosterRole,
         BackdropRole,
         SummaryRole,
+        AmountTextRole,
         ProgressRole,
         FailedRole,
         FailedTextRole,

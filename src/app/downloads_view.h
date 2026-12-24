@@ -52,14 +52,16 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(int forcedActiveCount READ forcedActiveCount NOTIFY controlsChanged FINAL)
     Q_PROPERTY(int maxConcurrent READ maxConcurrent NOTIFY controlsChanged FINAL)
     Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY controlsChanged FINAL)
+    // Nothing transfers and some episode waits for the connection to come back.
+    Q_PROPERTY(bool offline READ offline NOTIFY controlsChanged FINAL)
 
     // The download on view at the top of the page.
     Q_PROPERTY(Mode headerMode READ headerMode NOTIFY headerChanged)
     Q_PROPERTY(QString headerSlug READ headerSlug NOTIFY headerChanged)
     Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY headerChanged)
-    Q_PROPERTY(QString headerEpisode READ headerEpisode NOTIFY headerChanged)
     Q_PROPERTY(QString headerDetail READ headerDetail NOTIFY headerChanged)
-    // Concise single- or multi-episode summary for the Hero section.
+    // The figures of what the series on view transfers: "42 % · 3,2 MB/s · 77 MB de 183 MB · quedan
+    // 33 s", or each episode's percentage when there are several. Empty when nothing of it runs.
     Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
     // What holds it back beyond a failure (MEGA's quota); empty when nothing.
     Q_PROPERTY(QString headerNotice READ headerNotice NOTIFY headerChanged)
@@ -204,6 +206,10 @@ public:
         return active_slots_text_;
     }
 
+    [[nodiscard]] bool offline() const {
+        return offline_;
+    }
+
     [[nodiscard]] Mode headerMode() const {
         return header_.mode;
     }
@@ -212,9 +218,6 @@ public:
     }
     [[nodiscard]] QString headerTitle() const {
         return header_.title;
-    }
-    [[nodiscard]] QString headerEpisode() const {
-        return header_.episode;
     }
     [[nodiscard]] QString headerDetail() const {
         return header_.detail;
@@ -353,6 +356,8 @@ public:
     // for every episode (DownloadManager::retryWaiting).
     Q_INVOKABLE void retryWaiting(const QString& slug);
     Q_INVOKABLE void retryMegaQuota();
+    // What waits for the connection tries again at once.
+    Q_INVOKABLE void retryOffline();
     // The action of a series' problems (DownloadProblem::action) on every episode it is for.
     Q_INVOKABLE void fixProblem(const QString& slug, const QString& action);
     Q_INVOKABLE void prioritize(const QString& slug);
@@ -379,6 +384,9 @@ public:
     // The series' completed episodes whose files are gone go in line again.
     Q_INVOKABLE void downloadAgain(const QString& slug);
     Q_INVOKABLE void openSeriesFolder(const QString& slug);
+    // The finished videos of a series that are on disk, or only that of one of its downloads, for
+    // dragging them out.
+    [[nodiscard]] Q_INVOKABLE QList<QUrl> files(const QString& slug, qint64 only = 0) const;
     // Plays the series' next episode to watch among the downloaded ones.
     Q_INVOKABLE void watchNext(const QString& slug);
 
@@ -419,7 +427,6 @@ private:
         Mode mode = Mode::Idle;
         QString slug;
         QString title;
-        QString episode;
         QString detail;
         QString activeSummary;
         QString notice;
@@ -472,7 +479,6 @@ private:
     struct Worded {
         QList<downloads::Task> tasks;
         DownloadSeriesRow row;
-        QString amounts; // "3 de 12 descargados · 1,1 GB de 4,2 GB", for the header
     };
 
     void rebuild();
@@ -558,6 +564,7 @@ private:
     int forced_active_count_ = 0;
     int max_concurrent_ = 2;
     QString active_slots_text_;
+    bool offline_ = false;
     downloads::DownloadSchedule last_schedule_;
     bool jd_downloading_ = false;
     bool jd_active_ = false;

@@ -283,6 +283,8 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
         return row.backdrop;
     case SummaryRole:
         return row.summary;
+    case AmountTextRole:
+        return row.amountText;
     case ProgressRole:
         return row.progress;
     case FailedRole:
@@ -365,6 +367,7 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {PosterRole, "poster"},
                                                {BackdropRole, "backdrop"},
                                                {SummaryRole, "summary"},
+                                               {AmountTextRole, "amountText"},
                                                {ProgressRole, "progress"},
                                                {FailedRole, "failed"},
                                                {FailedTextRole, "failedText"},

@@ -100,16 +100,6 @@ QString remainingPhrase(qint64 seconds, bool capitalized) {
     return (hours == 1 ? singular : plural) + duration;
 }
 
-QString shortRemaining(qint64 seconds) {
-    if (seconds <= 0) {
-        return {};
-    }
-    if (seconds < 60) {
-        return QStringLiteral("%1 s").arg(seconds);
-    }
-    return remaining(seconds);
-}
-
 QString shortRemainingPhrase(qint64 seconds) {
     if (seconds <= 0) {
         return {};

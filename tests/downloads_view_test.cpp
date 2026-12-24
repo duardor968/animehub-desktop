@@ -530,11 +530,11 @@ private slots:
         QCOMPARE(view.pendingTaskCount(), 2);
         QCOMPARE(view.headerTaskCount(), 3);
         QCOMPARE(view.headerTasks()->rowCount(), 3);
-        // The top of the page: the series' figures on its line, the episode's under the bar,
-        // each named once.
-        QVERIFY2(view.headerEpisode().startsWith(QStringLiteral("1 de 3 descargados")),
-                 qPrintable(view.headerEpisode()));
-        QVERIFY(!view.headerEpisode().contains(QStringLiteral("Episodio")));
+        // The top of the page: what it does, and what there is of the series.
+        const auto on_view = view.current()->rows().first();
+        QCOMPARE(on_view.summary, QStringLiteral("Descargando ep. 2"));
+        QVERIFY2(on_view.amountText.startsWith(QStringLiteral("1 de 3 descargados")),
+                 qPrintable(on_view.amountText));
         QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 2 · 0 KB de 0 KB"));
         QCOMPARE(view.barProblem(), QStringLiteral("1 con error"));
         QCOMPARE(view.barPoster(), f.anime.posterUrl);
@@ -958,7 +958,7 @@ private slots:
         QCOMPARE(view.pendingTaskCount(), 1);
         QCOMPARE(view.headerBackdrop(), QStringLiteral("https://img.test/backdrop.webp"));
         QCOMPARE(view.headerTaskCount(), 2);
-        QCOMPARE(view.headerActiveSummary(), QStringLiteral("Ep. 6 · 64 % · 288 MB de 450 MB"));
+        QCOMPARE(view.headerActiveSummary(), QStringLiteral("64 % · 288 MB de 450 MB"));
 
         view.recordSpeedSample(6'800'000, 6'800'000);
         QCOMPARE(view.barSpeedText(), QStringLiteral("6,8 MB/s"));
@@ -1199,7 +1199,7 @@ private slots:
         queued_one.manager->start(false);
         app::DownloadsView queued_one_view(*queued_one.manager, *queued_one.library,
                                            *queued_one.player, *queued_one.settings);
-        QCOMPARE(queued_one_view.barText(), QStringLiteral("En cola · 1 episodio pendiente"));
+        QCOMPARE(queued_one_view.barText(), QStringLiteral("En cola · 1 episodio"));
 
         // Error singular (1 completed + 1 failed).
         Fixture err_one;
@@ -1706,6 +1706,107 @@ private slots:
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.current()->rows().first().problemText, two);
         QCOMPARE(view.current()->rows().first().problems.first().count, 2);
+    }
+
+    // A row in line says what its series does and with which episodes; what there is of it apart.
+    void aSeriesInLineSaysWhatItDoes_data() {
+        using downloads::TaskState;
+        QTest::addColumn<QList<int>>("states"); // of the episodes, from the first
+        QTest::addColumn<bool>("queueRunning");
+        QTest::addColumn<QString>("summary");
+        QTest::addColumn<QString>("amount");
+        const auto row = [](const char* name, const QList<TaskState>& states, const char* summary,
+                            const char* amount = "1,0 GB", bool running = true) {
+            QList<int> values;
+            for (const auto state : states) {
+                values.append(int(state));
+            }
+            QTest::newRow(name) << values << running << QString::fromUtf8(summary)
+                                << QString::fromUtf8(amount);
+        };
+        constexpr auto kQueued = TaskState::Queued;
+        constexpr auto kPaused = TaskState::Paused;
+        constexpr auto kFailed = TaskState::Failed;
+        constexpr auto kDone = TaskState::Completed;
+        row("one in line", {kQueued}, "En cola · Ep. 1", "500 MB");
+        row("two in line", {kQueued, kQueued}, "En cola · Ep. 1 y 2");
+        row("a run", {kDone, kQueued, kQueued, kQueued}, "En cola · Ep. 2 a 4",
+            "1 de 4 descargados · 500 MB de 2,0 GB");
+        row("apart", {kQueued, kDone, kQueued, kDone, kQueued}, "En cola · Ep. 1, 3 y 5",
+            "2 de 5 descargados · 1,0 GB de 2,5 GB");
+        row("many apart", {kQueued, kDone, kQueued, kQueued, kDone, kQueued},
+            "En cola · 4 episodios", "2 de 6 descargados · 1,0 GB de 3,0 GB");
+        row("paused", {kPaused, kPaused, kPaused}, "En pausa · Ep. 1 a 3", "1,5 GB");
+        row("some paused", {kQueued, kPaused}, "En cola · Ep. 1 · 1 en pausa");
+        row("queue on hold", {kQueued, kQueued}, "Cola en pausa · Ep. 1 y 2", "1,0 GB", false);
+        // The reason goes before: "No queda espacio en el disco · Ep. 1 · 2 en cola".
+        row("failed", {kFailed, kQueued, kQueued}, "Ep. 1 · 2 en cola", "1,5 GB");
+    }
+    void aSeriesInLineSaysWhatItDoes() {
+        QFETCH(QList<int>, states);
+        QFETCH(bool, queueRunning);
+        QFETCH(QString, summary);
+        QFETCH(QString, amount);
+        Fixture f;
+        QVERIFY(f.open());
+        double number = 0;
+        for (const auto state : std::as_const(states)) {
+            auto task = f.add(++number, static_cast<downloads::TaskState>(state));
+            QVERIFY(task);
+            task->bytesTotal = 500'000'000;
+            if (task->state == downloads::TaskState::Completed) {
+                task->bytesDone = task->bytesTotal;
+            }
+            QVERIFY(f.queue->save(*task));
+        }
+        if (!queueRunning) {
+            f.manager->setQueueRunning(false);
+        }
+        f.manager->start(!queueRunning); // on hold, nothing goes out
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto series = view.current()->rows().first();
+        QCOMPARE(series.summary, summary);
+        QCOMPARE(series.amountText, amount);
+    }
+
+    void withoutAConnectionItSaysSoAndTriesAgain() {
+        Fixture f;
+        QVERIFY(f.open());
+        for (const double number : {1, 2}) {
+            auto task = f.add(number, downloads::TaskState::Waiting);
+            QVERIFY(task);
+            task->issue = number == 1 ? downloads::TaskIssue::Network : downloads::TaskIssue::Quota;
+            task->retryAt = QDateTime::currentDateTime().addSecs(3600);
+            QVERIFY(f.queue->save(*task));
+        }
+        f.manager->setQueueRunning(false); // nothing goes out
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QVERIFY(view.offline());
+        QSignalSpy controls(&view, &app::DownloadsView::controlsChanged);
+        view.retryOffline();
+        QTRY_VERIFY(!view.offline());
+        QVERIFY(!controls.isEmpty());
+        // What waits for MEGA goes on waiting.
+        QCOMPARE(view.current()->rows().first().episodes.last().state, QStringLiteral("waiting"));
+        QCOMPARE(view.current()->rows().first().episodes.first().state, QStringLiteral("queued"));
+    }
+
+    // Dragged out of the page: the videos there are, not the ones someone deleted.
+    void aFinishedSeriesGivesItsVideos() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto first = f.addOnDisk(1, 100);
+        const auto second = f.addOnDisk(2, 100);
+        QVERIFY(first && second);
+        QVERIFY(QFile::remove(second->targetPath));
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const QList<QUrl> there{QUrl::fromLocalFile(first->targetPath)};
+        QCOMPARE(view.files(f.anime.slug), there);
+        QCOMPARE(view.files(f.anime.slug, first->id), there);
+        QVERIFY(view.files(f.anime.slug, second->id).isEmpty());
+        QVERIFY(view.files(QStringLiteral("other")).isEmpty());
     }
 
     void severalReasonsReadInOneLine() {
