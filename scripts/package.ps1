@@ -77,6 +77,17 @@ foreach ($folder in "engines", "iconengines", "imageformats", "platforms", "qml"
                     "styles", "tls") {
     Copy-Item -LiteralPath (Join-Path $build $folder) -Destination $stage -Recurse
 }
+# CMake builds the controls module in qml\controls, among what windeployqt puts in qml: its
+# objects are already in AnimeHub.exe.
+$moduleBuild = Join-Path $stage "qml\controls"
+if (Test-Path -LiteralPath $moduleBuild) { Remove-Item -LiteralPath $moduleBuild -Recurse -Force }
+$leftovers = Get-ChildItem -LiteralPath $stage -Recurse -Force | Where-Object {
+    $_.Name -in "CMakeFiles", "cmake_install.cmake" -or
+    $_.Extension -in ".obj", ".lib", ".exp", ".ilk", ".pdb", ".cpp"
+}
+if ($leftovers) {
+    throw "The package would carry build files: $(($leftovers | Select-Object -First 5).FullName -join ', ')"
+}
 # Ensure engines\.pins stays in the staged folder so Inno Setup's NeedsMpvUpdate can detect
 # whether mpv actually changed between versions.
 $enginePins = Join-Path $build "engines\.pins"
@@ -199,12 +210,15 @@ if ($pack) {
             } else {
                 $BaseUrl.TrimEnd('/')
             }
+            $notes = Join-Path $repository "docs\novedades\$version.md"
+            $notesArgs = if (Test-Path -LiteralPath $notes) { @("--notes-file", $notes) } else { @() }
             & $python $updateTool sign-manifest `
                 --platform win64 `
                 --version $version `
                 --pack $pack `
                 --installer $setup `
                 --base-url $manifestBaseUrl `
+                @notesArgs `
                 --output $manifest
             if ($LASTEXITCODE -ne 0) {
                 throw "scripts\update-tool.py sign-manifest failed with exit code $LASTEXITCODE."
