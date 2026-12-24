@@ -2,6 +2,7 @@
 
 #include "display.h"
 
+#include <QSet>
 #include <QVariantMap>
 
 #include <algorithm>
@@ -39,7 +40,16 @@ CatalogView::CatalogView(api::ApiClient& api, const LibraryModel& library, QObje
     query_.order = kDefaultOrder;
     debounce_.setSingleShot(true);
     debounce_.setInterval(350);
-    connect(&debounce_, &QTimer::timeout, this, &CatalogView::reload);
+    connect(&debounce_, &QTimer::timeout, this, [this] {
+        if (!upToDate()) {
+            reload();
+            return;
+        }
+        // Typed back to what is on view: nothing to ask.
+        loading_ = false;
+        refreshing_ = false;
+        emit stateChanged();
+    });
     clock_.setInterval(kClockInterval);
     connect(&clock_, &QTimer::timeout, this, &CatalogView::showRecent);
     connect(&library, &LibraryModel::membershipChanged, this, [this] {
@@ -163,12 +173,28 @@ void CatalogView::showRecent() {
     }
 }
 
+QString CatalogView::since() const {
+    return saved_at_.isValid() ? LibraryModel::since(saved_at_, QDateTime::currentDateTimeUtc())
+                               : QString();
+}
+
+bool CatalogView::upToDate() const {
+    return shown_ && shown_->search.simplified() == query_.search.simplified() &&
+           shown_->status == query_.status && shown_->genres == query_.genres &&
+           shown_->order == query_.order;
+}
+
 void CatalogView::setSearch(const QString& search) {
     if (query_.search == search) {
         return;
     }
     query_.search = search;
+    // An answer still on its way is for another search, and no page follows until this one's.
+    ++generation_;
+    loading_ = true;
     refreshing_ = true;
+    problem_.clear();
+    problem_below_ = false;
     emit queryChanged();
     emit stateChanged();
     debounce_.start();
@@ -259,14 +285,12 @@ void CatalogView::reload() {
         fetchHome();
     }
     ++generation_;
-    page_ = 0;
-    total_pages_ = 0;
     refreshing_ = true;
     fetch(1);
 }
 
 void CatalogView::loadMore() {
-    if (!loading_ && hasMore()) {
+    if (!loading_ && !refreshing_ && hasMore()) {
         fetch(page_ + 1);
     }
 }
@@ -289,34 +313,52 @@ void CatalogView::fetch(int page) {
                 // A first page that failed leaves what was on view: the previous results,
                 // dimmed, or this query's from the cache, with the reason above them.
                 problem_below_ = page > 1;
-                problem_ =
-                    result.error().kind == api::ApiError::Kind::RateLimited
-                        ? QStringLiteral("Demasiadas búsquedas seguidas. Espera un momento.")
-                        : QStringLiteral("No se pudo cargar el catálogo. Revisa la conexión.");
+                problem_ = result.error().kind == api::ApiError::Kind::RateLimited
+                               ? QStringLiteral("Demasiadas búsquedas seguidas. Espera un momento.")
+                               : LibraryModel::reasonOf(result.error());
                 emit stateChanged();
                 return;
             }
             if (page == 1) {
                 refreshing_ = false;
+                shown_ = query_;
+                saved_at_ = {};
+            }
+            if (result->origin == api::Origin::Cache &&
+                (!saved_at_.isValid() || result->savedAt < saved_at_)) {
+                saved_at_ = result->savedAt;
             }
             const auto& value = result->value;
+            // An anime added meanwhile pushes the rest on: the last ones of a page come again at
+            // the start of the next.
+            QSet<QString> listed;
+            if (page > 1) {
+                for (const auto& card : results_.cards()) {
+                    listed.insert(card.slug);
+                }
+            }
             QList<Card> cards;
             for (const auto& anime : value.items) {
                 remember(anime);
+                if (listed.contains(anime.slug)) {
+                    continue;
+                }
+                listed.insert(anime.slug);
                 cards.append({.slug = anime.slug,
                               .title = anime.title,
                               .posterUrl = anime.posterUrl,
                               .caption = captionOf(anime)});
             }
+            // Before the cards: the page asks for more as soon as it has room for them.
+            page_ = page;
+            total_pages_ = value.totalPages;
+            total_ = value.totalRecords;
+            capped_ = value.capped;
             if (page == 1) {
                 results_.setCards(std::move(cards));
             } else {
                 results_.append(cards);
             }
-            page_ = page;
-            total_pages_ = value.totalPages;
-            total_ = value.totalRecords;
-            capped_ = value.capped;
             if (genres_.isEmpty() && !value.genres.isEmpty()) {
                 for (const auto& genre : value.genres) {
                     genres_.append(QVariantMap{{QStringLiteral("slug"), genre.slug},
@@ -325,6 +367,9 @@ void CatalogView::fetch(int page) {
                 emit genresChanged();
             }
             emit stateChanged();
+            if (page == 1) {
+                emit resultsReplaced();
+            }
         });
 }
 

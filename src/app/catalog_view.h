@@ -54,9 +54,12 @@ class CatalogView final : public QObject {
     Q_PROPERTY(int total READ total NOTIFY stateChanged)
     // The source stops counting at 1000 matches: `total` is then a lower bound.
     Q_PROPERTY(bool capped READ capped NOTIFY stateChanged)
+    // Why the last page did not come: "Revisa la conexión."
     Q_PROPERTY(QString problem READ problem NOTIFY stateChanged)
     // The problem came with a later page: it belongs where the list stops, not above it.
     Q_PROPERTY(bool problemBelow READ problemBelow NOTIFY stateChanged)
+    // When what is on view was saved ("las 10:41", "ayer") while the network does not answer.
+    Q_PROPERTY(QString since READ since NOTIFY stateChanged)
     // The recent episodes have not arrived yet.
     Q_PROPERTY(bool homeLoading READ homeLoading NOTIFY stateChanged)
     Q_PROPERTY(animehub::app::CardModel* results READ results CONSTANT FINAL)
@@ -103,6 +106,7 @@ public:
     [[nodiscard]] bool problemBelow() const {
         return problem_below_;
     }
+    [[nodiscard]] QString since() const;
     [[nodiscard]] bool homeLoading() const {
         return home_loading_;
     }
@@ -133,15 +137,20 @@ signals:
     void queryChanged();
     void genresChanged();
     void stateChanged();
+    // The results start over, for another question or the same one: the page goes to their start.
+    void resultsReplaced();
 
 private:
     void fetchHome();
     void showRecent();
     void fetch(int page);
     void remember(const api::AnimeSummary& anime);
+    // The results on view are this query's; a space more in the search changes nothing.
+    [[nodiscard]] bool upToDate() const;
 
     api::ApiClient& api_;
     api::CatalogQuery query_;
+    std::optional<api::CatalogQuery> shown_; // whose results are on view
     QVariantList genres_;
     CatalogCards results_;
     CatalogCards recent_episodes_;
@@ -161,6 +170,7 @@ private:
     bool home_failed_ = false;
     QString problem_;
     bool problem_below_ = false;
+    QDateTime saved_at_; // of the oldest page on view that came from the cache
     quint64 generation_ = 0;
 };
 

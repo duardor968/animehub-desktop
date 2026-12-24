@@ -3,9 +3,15 @@
 #include "http_test_server.h"
 
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrlQuery>
+
+#include <algorithm>
 
 using namespace animehub;
 using animehub::testing::HttpTestServer;
@@ -18,6 +24,34 @@ QByteArray fixture(const char* name) {
         qFatal("missing fixture %s", name);
     }
     return file.readAll();
+}
+
+int pageOf(const HttpTestServer::Request& request) {
+    return QUrlQuery(QString::fromLatin1(request.query))
+        .queryItemValue(QStringLiteral("page"))
+        .toInt();
+}
+
+// A page of the catalog with `count` anime, numbered from `first`.
+HttpTestServer::Response catalogPage(int page, int pages, int first, int count) {
+    QJsonArray data;
+    for (int number = first; number < first + count; ++number) {
+        const auto slug = QStringLiteral("anime-%1").arg(number);
+        data.append(QJsonObject{{QStringLiteral("id"), slug},
+                                {QStringLiteral("slug"), slug},
+                                {QStringLiteral("title"), slug},
+                                {QStringLiteral("status"), QStringLiteral("AIRING")},
+                                {QStringLiteral("mature"), false}});
+    }
+    auto body = QJsonDocument::fromJson(fixture("catalog.json")).object();
+    auto meta = body.value(QStringLiteral("meta")).toObject();
+    meta.insert(QStringLiteral("page"), page);
+    meta.insert(QStringLiteral("totalPages"), pages);
+    meta.insert(QStringLiteral("totalRecords"), pages * 20);
+    body.insert(QStringLiteral("data"), data);
+    body.insert(QStringLiteral("meta"), meta);
+    return {.body = QJsonDocument(body).toJson(),
+            .headers = {{"Content-Type", "application/json"}}};
 }
 
 // The catalog page over a local API and an in-memory library with one anime of the catalog.
@@ -172,6 +206,118 @@ private slots:
         QVERIFY(!view.problemBelow());
         QVERIFY(view.refreshing());
         QCOMPARE(view.results()->rowCount(), before);
+        QCOMPARE(view.problem(),
+                 QStringLiteral("El servidor de AnimeHub no responde bien. Prueba en unos "
+                                "minutos."));
+        // Nothing follows the results of another question.
+        const auto asked = f.server.count("/api/v1/catalog");
+        view.loadMore();
+        QCOMPARE(f.server.count("/api/v1/catalog"), asked);
+        QVERIFY(!view.loading());
+    }
+
+    // The whole catalog, walked to its end while the page asks for more at every change: each page
+    // is asked for once, and an anime that comes in two of them shows once.
+    void everyPageIsAskedOnce() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        constexpr int kPages = 12;
+        f.server.route("GET", "/api/v1/catalog", [](const HttpTestServer::Request& request) {
+            const int page = pageOf(request);
+            // The first of each page is the last of the one before.
+            return catalogPage(page, kPages, page == 1 ? 1 : (page - 1) * 20, 20 + (page > 1));
+        });
+        app::CatalogView view(*f.api, *f.library);
+        connect(&view, &app::CatalogView::stateChanged, &view, [&] { view.loadMore(); });
+        connect(view.results(), &QAbstractItemModel::rowsInserted, &view, [&] { view.loadMore(); });
+        view.start();
+        QTRY_COMPARE(view.results()->rowCount(), kPages * 20);
+        QTRY_VERIFY(!view.loading());
+        view.loadMore();
+        QVERIFY(!view.loading());
+        QHash<int, int> asked;
+        for (const auto& request : f.server.requests()) {
+            if (request.path == "/api/v1/catalog") {
+                ++asked[pageOf(request)];
+            }
+        }
+        QCOMPARE(asked.size(), kPages);
+        QVERIFY(std::ranges::all_of(asked, [](int times) { return times == 1; }));
+        QSet<QString> slugs;
+        for (const auto& card : view.results()->cards()) {
+            slugs.insert(card.slug);
+        }
+        QCOMPARE(slugs.size(), kPages * 20);
+    }
+
+    // The answer of an earlier search that takes its time never shows, not even while the later one
+    // is still being typed; and going back to what is on view asks for nothing.
+    void aSlowSearchNeverReplacesALaterOne() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        f.server.route("GET", "/api/v1/catalog", [](const HttpTestServer::Request& request) {
+            const auto search = QUrlQuery(QString::fromLatin1(request.query))
+                                    .queryItemValue(QStringLiteral("search"));
+            auto response = catalogPage(1, 1, 1, search.isEmpty() ? 20 : int(search.size()));
+            response.delayMs = search == u"slow" ? 700 : 0;
+            return response;
+        });
+        app::CatalogView view(*f.api, *f.library);
+        view.start();
+        QTRY_COMPARE(view.results()->rowCount(), 20);
+
+        QList<int> seen;
+        connect(view.results(), &app::CardModel::countChanged, &view,
+                [&] { seen.append(view.results()->rowCount()); });
+        view.setSearch(QStringLiteral("slow"));
+        QTRY_COMPARE(f.server.count("/api/v1/catalog"), 2);
+        view.setSearch(QStringLiteral("slower"));
+        QVERIFY(view.refreshing());
+        // Typing: the next page of what is on view does not come under the new search.
+        view.loadMore();
+        QTRY_COMPARE(view.results()->rowCount(), 6);
+        QVERIFY(!view.refreshing());
+        QTest::qWait(500); // past the slow answer
+        QCOMPARE(view.results()->rowCount(), 6);
+        QCOMPARE(seen, QList<int>{6});
+        QCOMPARE(f.server.count("/api/v1/catalog"), 3);
+
+        view.setSearch(QStringLiteral("slowe"));
+        view.setSearch(QStringLiteral("slower "));
+        QVERIFY(view.refreshing());
+        QTRY_VERIFY(!view.refreshing());
+        QVERIFY(!view.loading());
+        QCOMPARE(f.server.count("/api/v1/catalog"), 3);
+    }
+
+    // Without connection, what was saved says since when; the network takes the notice away.
+    void savedResultsSayWhenTheyAreFrom() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        bool down = false;
+        f.server.route("GET", "/api/v1/catalog", [&down](const HttpTestServer::Request&) {
+            auto response = catalogPage(1, 1, 1, 5);
+            response.drop = down;
+            return response;
+        });
+        app::CatalogView view(*f.api, *f.library);
+        view.start();
+        QTRY_COMPARE(view.results()->rowCount(), 5);
+        QCOMPARE(view.since(), QString());
+        down = true;
+        view.reload();
+        QTRY_VERIFY(!view.loading());
+        QVERIFY(view.since().startsWith(QStringLiteral("la")));
+        QVERIFY(view.problem().isEmpty());
+        QCOMPARE(view.results()->rowCount(), 5);
+        view.setGenre(QStringLiteral("drama"));
+        QTRY_VERIFY(!view.loading());
+        QCOMPARE(view.problem(), QStringLiteral("Revisa la conexión."));
+        down = false;
+        view.reload();
+        QTRY_VERIFY(!view.loading());
+        QCOMPARE(view.since(), QString());
+        QVERIFY(view.problem().isEmpty());
     }
 };
 
