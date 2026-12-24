@@ -424,8 +424,19 @@ ApplicationWindow {
                                          || (libraryPage?.selected ?? "") !== ""
                                             && window.app.libraryAnime.episodes.selectedCount > 0))
             || (tabs.currentIndex === 1 && catalogPage?.selectionBarVisible === true)
-        bottomInset: (downloadBar.visible ? downloadBar.height : 0)
-                     + (selectionBarVisible ? 68 : 0) + 24
+        // Over a dialog it goes to the top of the window: a dialog has its buttons at its foot. It
+        // stays there until it leaves, should the dialog close before.
+        property bool above: false
+        function settle() {
+            if (window.modalLayers > 0)
+                above = true
+            else if (!visible)
+                above = false
+        }
+        Component.onCompleted: window.modalLayersChanged.connect(settle)
+        onVisibleChanged: settle()
+        bottomInset: above ? (parent?.height ?? 0) - height - 8
+                           : (downloadBar.visible ? downloadBar.height : 0) + (selectionBarVisible ? 68 : 0) + 24
     }
 
     Connections {
