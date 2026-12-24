@@ -1,6 +1,7 @@
 #include "app/focus_path.h"
 
 #include <QQmlComponent>
+#include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -22,6 +23,7 @@ class FocusPathTest final : public QObject {
 
 private slots:
     void init() {
+        engine_.rootContext()->setContextProperty(QStringLiteral("index"), 1); // as a page made by a Repeater has
         QQmlComponent component(&engine_);
         component.setData(R"(
             import QtQuick

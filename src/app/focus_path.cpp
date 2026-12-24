@@ -25,8 +25,13 @@ void orderRows(const QQuickItem* view) {
     if (!content) {
         return;
     }
+    // Asked first: the index they would find is the one of a row that holds the whole list.
+    const auto* header = view->property("headerItem").value<QQuickItem*>();
     const auto* footer = view->property("footerItem").value<QQuickItem*>();
-    const auto place = [footer](const QQuickItem* item) {
+    const auto place = [header, footer](const QQuickItem* item) {
+        if (item == header) {
+            return -1;
+        }
         if (item == footer) {
             return std::numeric_limits<int>::max();
         }
