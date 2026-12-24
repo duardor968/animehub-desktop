@@ -223,7 +223,8 @@ QString pathKey(const QString& path) {
     return normalizedPath(path).toCaseFolded();
 }
 
-void applyBestLocation(const QList<EpisodeLocation>& locations, EpisodeRecord& episode) {
+template <typename Episode>
+void applyBestLocation(const QList<EpisodeLocation>& locations, Episode& episode) {
     episode.filePath.clear();
     episode.fileSize = 0;
     if (locations.isEmpty()) {
@@ -1090,6 +1091,56 @@ Stored<QList<EpisodeRecord>> LibraryRepository::episodes(const QString& slug) co
         }
     }
     return episodes;
+}
+
+Stored<QHash<QString, QList<EpisodeState>>>
+LibraryRepository::episodeStates(const QStringList& slugs) const {
+    QHash<QString, QList<EpisodeState>> works;
+    if (slugs.isEmpty()) {
+        return works;
+    }
+    const auto chosen = QStringList(slugs.size(), QStringLiteral("?")).join(u',');
+    const QVariantList bindings(slugs.cbegin(), slugs.cend());
+    auto query = database_.run(
+        QStringLiteral("SELECT slug, number, state, state_at FROM episode WHERE slug IN (%1) "
+                       "ORDER BY slug, number")
+            .arg(chosen),
+        bindings);
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    while (query->next()) {
+        works[query->value(0).toString()].append(
+            {.number = query->value(1).toDouble(),
+             .state = static_cast<WatchState>(std::clamp(query->value(2).toInt(), 0, 2)),
+             .stateAt = timeAt(query->value(3))});
+    }
+    query->finish();
+    auto files = database_.run(
+        QStringLiteral("SELECT e.slug, e.number, f.path, f.size FROM episode_file e JOIN "
+                       "media_file f ON f.id = e.file_id WHERE e.slug IN (%1) ORDER BY f.id")
+            .arg(chosen),
+        bindings);
+    if (!files) {
+        return std::unexpected(files.error());
+    }
+    QHash<QString, QHash<double, QList<EpisodeLocation>>> locations;
+    while (files->next()) {
+        locations[files->value(0).toString()][files->value(1).toDouble()].append(
+            {files->value(2).toString(), files->value(3).toLongLong()});
+    }
+    for (const auto& [slug, stored] : std::as_const(locations).asKeyValueRange()) {
+        const auto work = works.find(slug);
+        if (work == works.end()) {
+            continue;
+        }
+        for (auto& episode : *work) {
+            if (const auto own = stored.constFind(episode.number); own != stored.cend()) {
+                applyBestLocation(*own, episode);
+            }
+        }
+    }
+    return works;
 }
 
 Stored<std::optional<EpisodeRecord>> LibraryRepository::episode(const QString& slug,

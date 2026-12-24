@@ -93,6 +93,15 @@ struct EpisodeRecord {
     qint64 fileSize = 0;
 };
 
+// What is watched and stored of an episode, for whoever looks at many works at once.
+struct EpisodeState {
+    double number = 0;
+    WatchState state = WatchState::Unwatched;
+    QDateTime stateAt;
+    QString filePath;
+    qint64 fileSize = 0;
+};
+
 // A video on disk and every episode it holds.
 struct StoredFile {
     struct Episode {

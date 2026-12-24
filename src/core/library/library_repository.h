@@ -144,6 +144,9 @@ public:
     Stored<QList<double>> syncEpisodes(const QString& slug, const QList<api::Episode>& episodes,
                                        bool flag_new);
     [[nodiscard]] Stored<QList<EpisodeRecord>> episodes(const QString& slug) const;
+    // By slug, in the order of episodes(); as many queries for any number of works.
+    [[nodiscard]] Stored<QHash<QString, QList<EpisodeState>>>
+    episodeStates(const QStringList& slugs) const;
     [[nodiscard]] Stored<std::optional<EpisodeRecord>> episode(const QString& slug,
                                                                double number) const;
 
