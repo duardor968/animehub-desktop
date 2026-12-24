@@ -227,7 +227,9 @@ public:
 
     // The folder under `directory` for the work's new episodes (see `library::workFolder`).
     [[nodiscard]] Stored<QString> workFolder(const QString& directory, const QString& slug,
-                                             const QString& title) const;
+                                             const QString& title, bool on_disk = true) const;
+    // Whether `folder` holds what is another work's (see `library::holdsOthers`).
+    [[nodiscard]] Stored<bool> holdsOthers(const QString& folder, const QString& slug) const;
     // Stored file paths inside folder `from` move to `to`; returns how many. Guarded by a SQLite
     // savepoint so it is atomic both standalone and inside a caller's transaction.
     Stored<int> relocateFiles(const QString& from, const QString& to);

@@ -2255,8 +2255,12 @@ Stored<void> LibraryRepository::importEpisodeFile(const QString& slug, double nu
 }
 
 Stored<QString> LibraryRepository::workFolder(const QString& directory, const QString& slug,
-                                              const QString& title) const {
-    return library::workFolder(database_, directory, slug, title);
+                                              const QString& title, bool on_disk) const {
+    return library::workFolder(database_, directory, slug, title, on_disk);
+}
+
+Stored<bool> LibraryRepository::holdsOthers(const QString& folder, const QString& slug) const {
+    return library::holdsOthers(database_, folder, slug);
 }
 
 Stored<int> LibraryRepository::relocateFiles(const QString& from, const QString& to) {

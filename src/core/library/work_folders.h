@@ -12,11 +12,18 @@ using storage::Stored;
 
 // Where a work's new episodes go under the download directory: the folder there that already
 // holds its files or unfinished downloads (the one with most of them), so a retitle never splits
-// a series. Otherwise a new folder named by its clean title; with its year, then a short suffix,
-// when another work or a folder AnimeHub does not know already has that name.
+// a series. Otherwise a folder named by its clean title; with its year, then a short suffix, when
+// another work or a folder AnimeHub does not know already has that name. One AnimeHub does not
+// know is the work's when it holds an episode under the name a download gives it and no other
+// work of the library goes by that name: a restored copy may know none of its files.
+// Without `on_disk`, while the disk is away, only what the library and the queue say counts.
 [[nodiscard]] Stored<QString> workFolder(const storage::Database& database,
                                          const QString& directory, const QString& slug,
-                                         const QString& title);
+                                         const QString& title, bool on_disk = true);
+
+// Whether `folder` has videos of a work other than `slug`, or downloads on their way to it.
+[[nodiscard]] Stored<bool> holdsOthers(const storage::Database& database, const QString& folder,
+                                       const QString& slug);
 
 struct FolderMove {
     QString slug;

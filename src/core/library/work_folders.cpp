@@ -7,9 +7,11 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 
 namespace animehub::library {
@@ -24,6 +26,7 @@ struct WorkPath {
     QString path;
     bool unfinished = false;
     bool handedOver = false; // JDownloader may be writing in its folder
+    bool download = false;   // the queue says so, not the library
 };
 
 // Every path the library and the download queue store, with the work it belongs to.
@@ -43,10 +46,11 @@ Stored<QList<WorkPath>> workPaths(const storage::Database& database) {
     while (tasks->next()) {
         const bool unfinished = tasks->value(3).toBool();
         const bool handed = unfinished && tasks->value(4).toBool();
-        paths.append({tasks->value(0).toString(), tasks->value(1).toString(), unfinished, handed});
+        paths.append(
+            {tasks->value(0).toString(), tasks->value(1).toString(), unfinished, handed, true});
         if (!tasks->value(2).toString().isEmpty())
             paths.append(
-                {tasks->value(0).toString(), tasks->value(2).toString(), unfinished, handed});
+                {tasks->value(0).toString(), tasks->value(2).toString(), unfinished, handed, true});
     }
     return paths;
 }
@@ -79,22 +83,60 @@ Stored<std::optional<int>> startYear(const storage::Database& database, const QS
     return std::optional<int>(query->value(0).toInt());
 }
 
-// The first name of the work that no other work uses and, with `on_disk`, no folder has.
+// The first name of the work that no other work uses and, with `on_disk`, no folder has; one that
+// `its_own` takes for the work's is as good as none.
 QString freeFolder(const QString& root, const QString& slug, const QString& title,
-                   std::optional<int> year, const QSet<QString>& others, bool on_disk) {
+                   std::optional<int> year, const QSet<QString>& others, bool on_disk,
+                   const std::function<bool(const QString&)>& its_own = {}) {
     QString folder;
     for (int attempt = 0; attempt < 3; ++attempt) {
         folder = util::withSlash(root) + util::workFolderName(title, year, slug, attempt);
-        if (!others.contains(keyOf(folder)) && !(on_disk && QFileInfo::exists(folder)))
+        if (!others.contains(keyOf(folder)) &&
+            (!on_disk || !QFileInfo::exists(folder) || (its_own && its_own(folder))))
             break;
     }
     return folder;
 }
 
+// Whether `folder` has a video under the name a download gives an episode of the work `title`.
+bool holdsEpisode(const QString& folder, const QString& title) {
+    static const QRegularExpression kEpisode(
+        QStringLiteral(" - (\\d+(?:\\.\\d+)?)\\.(?:mp4|mkv|avi|webm|mov|m4v|ts)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    return std::ranges::any_of(
+        QDir(folder).entryList(QDir::Files | QDir::NoSymLinks), [&](const QString& file) {
+            const auto episode = kEpisode.match(file);
+            const auto name =
+                QFileInfo(util::downloadBasePath(folder, title, episode.captured(1).toDouble()))
+                    .fileName();
+            return episode.hasMatch() &&
+                   name.compare(file.first(file.lastIndexOf(u'.')), util::kPathCase) == 0;
+        });
+}
+
+// The folder names of every other work in the library, those its title may take.
+Stored<QSet<QString>> namesOfOthers(const storage::Database& database, const QString& slug) {
+    auto works = database.run(
+        QStringLiteral(
+            "SELECT slug, title, start_year FROM anime WHERE in_library = 1 AND slug <> ?"),
+        {slug});
+    if (!works)
+        return std::unexpected(works.error());
+    QSet<QString> names;
+    while (works->next()) {
+        const auto year =
+            works->value(2).isNull() ? std::nullopt : std::optional(works->value(2).toInt());
+        for (int attempt = 0; attempt < 3; ++attempt)
+            names.insert(keyOf(util::workFolderName(works->value(1).toString(), year,
+                                                    works->value(0).toString(), attempt)));
+    }
+    return names;
+}
+
 } // namespace
 
 Stored<QString> workFolder(const storage::Database& database, const QString& directory,
-                           const QString& slug, const QString& title) {
+                           const QString& slug, const QString& title, bool on_disk) {
     const auto root = normalized(directory);
     const auto paths = workPaths(database);
     if (!paths)
@@ -117,8 +159,9 @@ Stored<QString> workFolder(const storage::Database& database, const QString& dir
         }
         // A folder gone from disk with nothing on its way to it is no longer the work's.
         const auto found = exists.find(key);
-        const bool present =
-            found != exists.end() ? *found : *exists.insert(key, QFileInfo(folder).isDir());
+        const bool present = found != exists.end()
+                                 ? *found
+                                 : *exists.insert(key, !on_disk || QFileInfo(folder).isDir());
         if (present || entry.unfinished) {
             auto& counted = own[key];
             counted.folder = folder;
@@ -135,7 +178,30 @@ Stored<QString> workFolder(const storage::Database& database, const QString& dir
     const auto year = startYear(database, slug);
     if (!year)
         return std::unexpected(year.error());
-    return freeFolder(root, slug, title, *year, others, true);
+    Stored<QSet<QString>> names; // asked for once, and only if there is a folder to judge
+    const auto its_own = [&](const QString& folder) {
+        if (!holdsEpisode(folder, title))
+            return false;
+        if (names && names->isEmpty())
+            names = namesOfOthers(database, slug);
+        return names && !names->contains(keyOf(QFileInfo(folder).fileName()));
+    };
+    auto folder = freeFolder(root, slug, title, *year, others, on_disk, its_own);
+    if (!names)
+        return std::unexpected(names.error());
+    return folder;
+}
+
+Stored<bool> holdsOthers(const storage::Database& database, const QString& folder,
+                         const QString& slug) {
+    const auto paths = workPaths(database);
+    if (!paths)
+        return std::unexpected(paths.error());
+    return std::ranges::any_of(*paths, [&](const WorkPath& entry) {
+        // The list of downloads keeps those whose video is long gone.
+        return entry.slug != slug && util::isInside(entry.path, folder) &&
+               (!entry.download || entry.unfinished || QFileInfo(entry.path).isFile());
+    });
 }
 
 Stored<FolderMigration> migrateWorkFolders(storage::Database& database, const QString& directory) {
