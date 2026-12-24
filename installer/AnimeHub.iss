@@ -27,6 +27,9 @@
   #endif
 #endif
 
+#define NotificationAppId "io.github.duardor968.AnimeHub"
+#define NotificationActivator "88A5F9B7-87F6-4A36-A79C-7C3AA886F64E"
+
 [Setup]
 AppId={{D47C98AF-073F-4E55-A850-C8AACADF48F6}
 AppName=AnimeHub
@@ -97,6 +100,18 @@ Name: "{autodesktop}\AnimeHub"; Filename: "{app}\AnimeHub.exe"; Tasks: desktopic
 ; Guarded in [Code] so upgrades always honor the live state from Settings instead of stale tasks.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
   ValueName: "AnimeHub"; ValueData: """{app}\AnimeHub.exe"" --tray"; Check: ShouldInstallStartupEntry
+; Who sends Windows' notifications and what their clicks start: the same entries AnimeHub writes
+; when it starts (src/core/platform/notifier_win.cpp), which covers the portable copy and in-app
+; updates. The shortcuts carry no AppUserModelID: the window would leave the taskbar button that
+; people pinned with an earlier version.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#NotificationAppId}"; ValueType: string; \
+  ValueName: "DisplayName"; ValueData: "AnimeHub"
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#NotificationAppId}"; ValueType: string; \
+  ValueName: "IconUri"; ValueData: "{localappdata}\AnimeHub\notification-icon.png"
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#NotificationAppId}"; ValueType: string; \
+  ValueName: "CustomActivator"; ValueData: "{{{#NotificationActivator}}"
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{{#NotificationActivator}}\LocalServer32"; \
+  ValueType: string; ValueName: ""; ValueData: """{app}\AnimeHub.exe"" --notification"
 
 [Run]
 Filename: "{app}\AnimeHub.exe"; Description: "Abrir AnimeHub"; Flags: nowait postinstall skipifsilent
@@ -126,6 +141,8 @@ const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D47C98AF-073F-4E55-A850-C8AACADF48F6}_is1';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   StartupApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  NotificationAppKey = 'Software\Classes\AppUserModelId\{#NotificationAppId}';
+  NotificationClassKey = 'Software\Classes\CLSID\{{#NotificationActivator}}';
   StartupTaskDesc = 'Abrir AnimeHub en la bandeja al iniciar Windows';
   NewEnginesPins = '{#NewEnginesPins}';
 
@@ -495,6 +512,13 @@ begin
   begin
     RegDeleteValue(HKCU, RunKey, 'AnimeHub');
     RegDeleteValue(HKCU, StartupApprovedKey, 'AnimeHub');
+  end;
+  // So do its notifications, unless a portable copy took them over since.
+  if RegQueryStringValue(HKCU, NotificationClassKey + '\LocalServer32', '', Command) and
+     (Pos(Lowercase(ExpandConstant('{app}\AnimeHub.exe')), Lowercase(Command)) > 0) then
+  begin
+    RegDeleteKeyIncludingSubkeys(HKCU, NotificationClassKey);
+    RegDeleteKeyIncludingSubkeys(HKCU, NotificationAppKey);
   end;
   // Silent uninstalls keep the library.
   if SuppressibleMsgBox('¿Borrar también la biblioteca, el progreso y los ajustes de AnimeHub?' + #13#10#13#10 +
