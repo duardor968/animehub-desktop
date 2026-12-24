@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
 
 #include <algorithm>
 #include <utility>
@@ -23,15 +24,38 @@ QString nativeFile(const QString& path) {
 
 } // namespace
 
+QString fileKey(const QString& file) {
+    const auto clean = QDir::cleanPath(QDir::fromNativeSeparators(file));
+#ifdef Q_OS_WIN
+    return clean.toCaseFolded();
+#else
+    return clean;
+#endif
+}
+
 QString labelOf(double number, const EpisodeLabel& label) {
     return label ? label(number) : QStringLiteral("Episodio ") + QString::number(number);
 }
 
 QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayRequest& request,
                                 const EpisodeLabel& label) {
-    QList<PlaylistItem> items{{.number = request.number,
+    QList<PlaylistItem> items{{.slug = request.slug,
+                               .number = request.number,
                                .filePath = nativeFile(request.filePath),
-                               .title = request.title}};
+                               .title = request.title,
+                               .startMs = request.startMs}};
+    if (request.then) {
+        QSet<QString> files{fileKey(items.first().filePath)};
+        for (auto item : *request.then) {
+            item.filePath = nativeFile(item.filePath);
+            if (const auto file = fileKey(item.filePath);
+                !files.contains(file) && QFileInfo(item.filePath).isFile()) {
+                files.insert(file);
+                items.append(std::move(item));
+            }
+        }
+        return items;
+    }
     // "Show · Episodio 3" for the next ones, from the series name the first one's title carries.
     QString series = request.title;
     if (const auto suffix = QStringLiteral(" · ") + labelOf(request.number, label);
@@ -47,7 +71,8 @@ QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayR
                 continue;
             }
             items.append(
-                {.number = episode.number,
+                {.slug = request.slug,
+                 .number = episode.number,
                  .filePath = nativeFile(episode.filePath),
                  .title = series + QStringLiteral(" · ") + labelOf(episode.number, label)});
         }

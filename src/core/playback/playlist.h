@@ -8,8 +8,20 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 namespace animehub::playback {
+
+// One file of a playlist handed to an external player.
+struct PlaylistItem {
+    QString slug;
+    double number = 0;
+    QString filePath; // absolute, native separators, as the player gets it
+    QString title;    // "Show · Episodio 3"
+    qint64 startMs = 0;
+    // As mpv's notice names it after an episode of another work: "Show · Ep. 3".
+    QString notice;
+};
 
 struct PlayRequest {
     QString slug;
@@ -17,24 +29,23 @@ struct PlayRequest {
     QString filePath;
     QString title; // shown in the player's window
     qint64 startMs = 0;
-};
-
-// One file of a playlist handed to an external player.
-struct PlaylistItem {
-    double number = 0;
-    QString filePath; // absolute, native separators, as the player gets it
-    QString title;    // "Show · Episodio 3"
+    // What goes after it, of any work (the person's playlist); unset, the next ones of its own.
+    std::optional<QList<PlaylistItem>> then;
 };
 
 // "Episodio 12,5" for an episode number, as the app shows it; unset, a plain one.
 using EpisodeLabel = std::function<QString(double number)>;
 [[nodiscard]] QString labelOf(double number, const EpisodeLabel& label);
 
-// What an external player plays for `request`: the episode and then the next ones on disk not
-// watched yet, in order, which it goes on to by itself.
+// What an external player plays for `request`, going on by itself: the episode and then, in order,
+// those of `then` that are on disk (a file that holds two of them, once), or the next ones of its
+// work on disk not watched yet.
 [[nodiscard]] QList<PlaylistItem> playlistFor(library::LibraryRepository& library,
                                               const PlayRequest& request,
                                               const EpisodeLabel& label = {});
+
+// The same for two ways of writing one path or one name.
+[[nodiscard]] QString fileKey(const QString& file);
 
 // The arguments a player is started with, up to what a command line takes (Windows, 32,767
 // characters in all).

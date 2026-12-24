@@ -37,6 +37,7 @@ struct PotPlayerControl {
     std::function<std::unique_ptr<QObject>(qint64 pid, std::function<void()> exited)> watchExit;
     // Only ever for a process `start` returned and still running.
     std::function<void(qint64 pid)> close;
+    std::function<void(qint64 pid, qint64 ms)> seek;
 };
 [[nodiscard]] PotPlayerControl platformPotPlayer();
 
@@ -80,24 +81,26 @@ struct PlayerSettings {
 };
 
 // How PotPlayer is started for `request`: in its own process ("/new"), at the start position,
-// with playlistFor(request). `folders` holds where those files are, for following its window.
+// with those of playlistFor(request) that fit in a command line. `folders` holds where those files
+// are, for following its window.
 struct PotPlayerLaunch {
     QStringList arguments;
     QStringList folders;
+    QList<PlaylistItem> items;
 };
 [[nodiscard]] PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library,
                                               const PlayRequest& request);
 
 // How mpv is started for `request`, reporting to the IPC server `ipc_server`: with
-// playlistFor(request), each file with its own title and the first one at the start position.
+// playlistFor(request), each file with its own title and at its start position.
 //
 // AnimeHub's profile (settings.profileDirectory) is read straight from the app's folder, so an
 // update of the app updates it, and AnimeHub never writes a file mpv reads. mpv writes in
 // settings.configDirectory (<data>/mpv). Pointed at that folder (the bundled mpv), mpv also
 // loads what is in it, then the profile on top: its mpv.conf over the options it sets, its
 // input.conf, its script (the controls this mpv can run, the Anime4K preset it is told, the place
-// of each episode while mpv is open and the next-episode notice, told each file's next episode)
-// and the controls' icon font.
+// of each episode while mpv is open and the next-episode notice, told each file's next episode,
+// with its work when it is another one's) and the controls' icon font.
 // With settings.profileAsConfigDirectory, the profile is mpv's settings folder itself, and only
 // watch-later and caches go to <data>/mpv. Keys of one's own come with settings.userMpvConfig
 // (Linux): the user's own mpv, without any of this.

@@ -28,6 +28,7 @@ public:
     void connectToPlayer();
 
 protected:
+    void seek(qint64 ms) override;
     void stopFollowing() override;
     void closePlayer() override;
     void playerExited() override;

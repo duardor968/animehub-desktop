@@ -25,6 +25,9 @@ struct PlayerWindowSample {
 // of PotPlayer never blocks the caller; it may run on any thread.
 [[nodiscard]] std::optional<PlayerWindowSample> samplePotPlayer(qint64 pid);
 
+// Asks PotPlayer's window of process `pid` to go to that place of the file on view.
+void seekPotPlayer(qint64 pid, qint64 ms);
+
 // Asks PotPlayer's window of process `pid` to close, as its own close button does, and waits up
 // to `wait` for the process to end. It never forces it: a PotPlayer asking something stays open.
 // True once it ended.

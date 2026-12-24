@@ -35,6 +35,7 @@ using testing::HttpTestServer;
 namespace {
 
 const auto kSlug = QStringLiteral("frieren");
+const auto kOther = QStringLiteral("dandadan");
 constexpr int kLength = 1'440; // seconds
 
 QString optionOf(const QStringList& arguments, const QString& name) {
@@ -81,6 +82,7 @@ public:
     int looks = 0;
     int unready = 0; // the first requests, before it has its pages
     int quits = 0;
+    QList<int> seeks;
 
 private:
     HttpTestServer::Response serve(const HttpTestServer::Request& request) {
@@ -117,6 +119,9 @@ private:
             names.append(query.queryItemValue(QStringLiteral("name"), QUrl::FullyDecoded));
         } else if (command == u"key") {
             quits += query.queryItemValue(QStringLiteral("val")) == u"quit" ? 1 : 0;
+        } else if (command == u"seek") {
+            seeks.append(query.queryItemValue(QStringLiteral("val")).toInt());
+            second_ = seeks.last();
         } else {
             ++looks;
         }
@@ -185,6 +190,7 @@ public:
 
     QStringList files;
     QString position;
+    QStringList seeks;
     int looks = 0;
     bool closed = false;
 
@@ -201,6 +207,9 @@ private:
         const auto& data = *reinterpret_cast<const COPYDATASTRUCT*>(lparam);
         if (data.dwData == 0xA0001000) {
             self->files.append(QString::fromWCharArray(static_cast<const wchar_t*>(data.lpData)));
+        } else if (data.dwData == 0xA0002000) {
+            self->seeks.append(QString::fromWCharArray(static_cast<const wchar_t*>(data.lpData)));
+            self->position = self->seeks.last();
         } else if (data.dwData == 0xA0003004) {
             ++self->looks;
             if (!self->position.isEmpty()) {
@@ -335,6 +344,55 @@ class PlayerSessionsTest final : public QObject {
                 .title = QStringLiteral("Frieren · Episodio %1").arg(number),
                 .startMs = start};
     }
+    // The person's playlist: episode 1 of this work, the 4 and the 5 of another one, the first of
+    // them left at 11:40, and episode 3 of this one.
+    [[nodiscard]] PlayRequest acrossWorks() const {
+        library::AnimeRecord anime;
+        anime.slug = kOther;
+        anime.title = QStringLiteral("Dandadan");
+        if (!library_->saveSnapshot(anime) || !QDir().mkpath(root_->filePath(kOther))) {
+            qFatal("no other work");
+        }
+        for (const int number : {4, 5}) {
+            if (!QFile::copy(path(1), otherPath(number)) ||
+                !library_->setEpisodeFile(kOther, number, otherPath(number), 5)) {
+                qFatal("no other work");
+            }
+        }
+        if (!library_->setWatchState(kOther, 4, library::WatchState::Watching, 700'000,
+                                     kLength * 1000)) {
+            qFatal("no other work");
+        }
+        auto first = request(1);
+        first.then = QList<PlaylistItem>{{.slug = kOther,
+                                          .number = 4,
+                                          .filePath = otherPath(4),
+                                          .title = QStringLiteral("Dandadan · Episodio 4"),
+                                          .startMs = 700'000},
+                                         {.slug = kOther, .number = 5, .filePath = otherPath(5)},
+                                         {.slug = kSlug, .number = 3, .filePath = path(3)}};
+        return first;
+    }
+    [[nodiscard]] QString otherPath(int number) const {
+        return QDir::toNativeSeparators(
+            root_->filePath(kOther + QStringLiteral("/Dandadan - %1.mp4").arg(number)));
+    }
+    [[nodiscard]] library::EpisodeRecord ofOther(double number) const {
+        return **library_->episode(kOther, number);
+    }
+    // Every episode of both works that is watched: "frieren 1".
+    [[nodiscard]] QStringList watched() const {
+        QStringList found;
+        for (const auto& slug : {kSlug, kOther}) {
+            const auto stored = library_->episodes(slug);
+            for (const auto& each : *stored) {
+                if (each.state == library::WatchState::Watched) {
+                    found.append(slug + u' ' + QString::number(each.number));
+                }
+            }
+        }
+        return found;
+    }
     void use(platform::PlayerId id) {
         settings_ = {.kind = PlayerKind::App,
                      .app = platform::PlayerApp{.id = id, .program = QStringLiteral("player")}};
@@ -397,7 +455,7 @@ private slots:
         const auto first = request(1, 83'400);
         const VlcInterface control{.port = 4321, .password = QStringLiteral("secret")};
         const auto line =
-            vlcCommandLine(QStringLiteral("vlc"), first, playlistFor(*library_, first), control);
+            vlcCommandLine(QStringLiteral("vlc"), playlistFor(*library_, first), control);
         QCOMPARE(line.arguments(),
                  (QStringList{QStringLiteral("--no-one-instance"), QStringLiteral("--no-random"),
                               QStringLiteral("--no-repeat"), QStringLiteral("--extraintf=http"),
@@ -465,6 +523,42 @@ private slots:
         QCOMPARE(vlc.quits, 0);
         QVERIFY(optionOf(started_.at(1), QStringLiteral("--http-password")) != vlc.password);
         QCOMPARE(problems_, QStringList());
+    }
+
+    // Of several works, each episode has its own title, minute and progress.
+    void followsVlcAcrossWorks() {
+        const auto request = acrossWorks();
+        const auto line = vlcCommandLine(QStringLiteral("vlc"), playlistFor(*library_, request),
+                                         {.port = 1, .password = QStringLiteral("x")});
+        QCOMPARE(line.arguments().mid(line.arguments().indexOf(otherPath(4)), 3),
+                 (QStringList{otherPath(4), QStringLiteral(":meta-title=Dandadan · Episodio 4"),
+                              QStringLiteral(":start-time=700.0")}));
+        use(platform::PlayerId::Vlc);
+        QVERIFY(player_->play(request));
+        FakeVlc vlc(started_.at(0));
+        QCOMPARE(vlc.files, (QStringList{path(1), otherPath(4), otherPath(5), path(3)}));
+        vlc.show(0, 1'439);
+        QVERIFY(vlc.open());
+        QTRY_COMPARE_WITH_TIMEOUT(watched(), QStringList{QStringLiteral("frieren 1")}, 10'000);
+        // One that did not take its minute is asked to go there, and what it had is not lost.
+        vlc.show(1, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(vlc.seeks, QList<int>{700}, 10'000);
+        QCOMPARE(ofOther(4).positionMs, 700'000);
+        QTRY_COMPARE_WITH_TIMEOUT(said_.last(), QStringLiteral("4"), 10'000);
+        vlc.show(1, 1'439);
+        QTRY_COMPARE_WITH_TIMEOUT(watched().size(), 2, 10'000);
+        // Back to it, it is where the person leaves it.
+        vlc.show(2, 200);
+        QTRY_COMPARE_WITH_TIMEOUT(ofOther(5).positionMs, 200'000, 10'000);
+        vlc.show(1, 3);
+        const int looks = vlc.looks;
+        QTRY_VERIFY_WITH_TIMEOUT(vlc.looks >= looks + 2, 10'000);
+        QCOMPARE(vlc.seeks.size(), 1);
+        player_.reset();
+        QCOMPARE(watched(),
+                 (QStringList{QStringLiteral("frieren 1"), QStringLiteral("dandadan 4")}));
+        QCOMPARE(ofOther(5).positionMs, 200'000);
+        QCOMPARE(episode(3).state, library::WatchState::Unwatched);
     }
 
     // More episodes than a command line takes: the rest goes by HTTP, in order and titled.
@@ -717,6 +811,40 @@ private slots:
         QCOMPARE(problems_, QStringList());
     }
 
+    void followsMpcAcrossWorks_data() {
+        followsMpcThroughItsList_data();
+    }
+
+    void followsMpcAcrossWorks() {
+        QFETCH(bool, wholePath);
+        const auto told = [&](const QString& file) {
+            return wholePath ? file : QFileInfo(file).fileName();
+        };
+        const auto request = acrossWorks();
+        use(wholePath ? platform::PlayerId::MpcHc : platform::PlayerId::MpcBe);
+        QVERIFY(player_->play(request));
+        FakeMpc mpc(started_.at(0));
+        QCOMPARE(mpc.files, (QStringList{path(1), otherPath(4), otherPath(5), path(3)}));
+        mpc.connect();
+        mpc.open(told(path(1)));
+        mpc.tell(0x50000007, QStringLiteral("1439.000"));
+        mpc.open(told(otherPath(4)));
+        mpc.position = QStringLiteral("0.000"); // from its beginning, until it is told where to go
+        QTRY_COMPARE_WITH_TIMEOUT(mpc.seeks, QStringList{QStringLiteral("700")}, 10'000);
+        mpc.position = QStringLiteral("900");
+        QTRY_COMPARE_WITH_TIMEOUT(ofOther(4).positionMs, 900'000, 10'000);
+        mpc.position.clear();
+        mpc.open(told(otherPath(5)));
+        mpc.tell(0x50000007, QStringLiteral("1439.000"));
+        QCoreApplication::processEvents();
+        player_.reset();
+        QCOMPARE(mpc.seeks.size(), 1);
+        QCOMPARE(watched(),
+                 (QStringList{QStringLiteral("frieren 1"), QStringLiteral("dandadan 5")}));
+        QCOMPARE(ofOther(4).positionMs, 900'000);
+        QCOMPARE(episode(3).state, library::WatchState::Unwatched);
+    }
+
     // MPC-BE tells only the name: of two episodes in its list that have it, neither.
     void aNameOfTwoEpisodesIsNeither() {
         QStringList files;
@@ -847,6 +975,38 @@ private slots:
         QVERIFY(other.bus.interface()->isServiceRegistered(other.service));
         QVERIFY(other.jumps.isEmpty());
         QCOMPARE(problems_, QStringList());
+    }
+
+    void followsAnMprisPlayerAcrossWorks() {
+        FakeMpris haruna(QStringLiteral("haruna.instance7"));
+        new FakeMprisRoot(&haruna);
+        new FakeMprisPlayer(&haruna);
+        if (!haruna.bus.isConnected()) {
+            QSKIP("needs a session bus");
+        }
+        const auto url = [](const QString& file) {
+            return QString::fromLatin1(QUrl::fromLocalFile(file).toEncoded());
+        };
+        haruna.url = url(path(1));
+        haruna.position = 1'439'000;
+        haruna.ignoredJumps = 1;
+        const auto request = acrossWorks();
+        use(platform::PlayerId::Haruna);
+        QVERIFY(haruna.open());
+        QVERIFY(player_->play(request));
+        QCOMPARE(started_.at(0), (QStringList{path(1), otherPath(4), otherPath(5), path(3)}));
+        QTRY_COMPARE_WITH_TIMEOUT(watched(), QStringList{QStringLiteral("frieren 1")}, 10'000);
+        haruna.position = 0;
+        haruna.url = url(otherPath(4));
+        QTRY_COMPARE_WITH_TIMEOUT(haruna.jumps, (QList<qlonglong>{700'000, 700'000}), 10'000);
+        QCOMPARE(ofOther(4).positionMs, 700'000);
+        haruna.position = 900'000;
+        QTRY_COMPARE_WITH_TIMEOUT(said_.last(), QStringLiteral("4"), 10'000);
+        const int looks = haruna.looks;
+        QTRY_VERIFY_WITH_TIMEOUT(haruna.looks >= looks + 2, 10'000);
+        player_.reset();
+        QCOMPARE(ofOther(4).positionMs, 900'000);
+        QCOMPARE(watched(), QStringList{QStringLiteral("frieren 1")});
     }
 
     // Flatpak: the player's command, each file handed over to its sandbox, and the path it knows

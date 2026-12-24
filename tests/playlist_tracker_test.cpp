@@ -126,9 +126,9 @@ private slots:
         window->push(platform::PlayerWindowSample{
             .fileName = QStringLiteral("extra.mp4"), .positionMs = 5'000, .durationMs = 60'000});
         window->push(at(2, 121'000));
-        playback::PlaylistTracker tracker(
-            *library_, {folder_}, [window] { return window->next(); },
-            std::chrono::milliseconds(10));
+        playback::PlaylistTracker tracker(*library_, {folder_}, {},
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
         QSignalSpy changed(&tracker, &playback::PlaylistTracker::progressChanged);
         QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
         const int looks = window->looks();
@@ -157,9 +157,9 @@ private slots:
     void aMarkWhileItPlaysStays() {
         const auto window = std::make_shared<FakeWindow>();
         window->push(at(1, 130'000));
-        playback::PlaylistTracker tracker(
-            *library_, {folder_}, [window] { return window->next(); },
-            std::chrono::milliseconds(10));
+        playback::PlaylistTracker tracker(*library_, {folder_}, {},
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
         QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watching, 5000);
         QVERIFY(library_->markEpisodes(kSlug, {1}, true));
         QTest::qWait(5200); // the next time it saves
@@ -185,9 +185,9 @@ private slots:
         window->push(at(1, 1'000));
         window->push(at(1, 71'000)); // under two minutes and under a twentieth
         window->push(at(2, 30'000));
-        playback::PlaylistTracker tracker(
-            *library_, {folder_}, [window] { return window->next(); },
-            std::chrono::milliseconds(10));
+        playback::PlaylistTracker tracker(*library_, {folder_}, {},
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
         QSignalSpy changed(&tracker, &playback::PlaylistTracker::progressChanged);
         QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
         const int looks = window->looks();
@@ -205,9 +205,9 @@ private slots:
         const auto window = std::make_shared<FakeWindow>();
         window->push(platform::PlayerWindowSample{
             .fileName = QStringLiteral("extra.mp4"), .positionMs = 59'000, .durationMs = 60'000});
-        playback::PlaylistTracker tracker(
-            *library_, {folder_}, [window] { return window->next(); },
-            std::chrono::milliseconds(10));
+        playback::PlaylistTracker tracker(*library_, {folder_}, {},
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
         QSignalSpy changed(&tracker, &playback::PlaylistTracker::progressChanged);
         QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
         tracker.finish();
@@ -222,13 +222,13 @@ private slots:
     void aGlimpseOfTheEndingIsNotWatchingIt() {
         const auto position = std::make_shared<std::atomic<qint64>>(1'350'000);
         const auto looks = std::make_shared<std::atomic<int>>(0);
-        playback::PlaylistTracker tracker(
-            *library_, {folder_},
-            [position, looks] {
-                ++*looks;
-                return std::optional(at(1, *position));
-            },
-            std::chrono::milliseconds(10));
+        playback::PlaylistTracker tracker(*library_, {folder_}, {},
+                                          {.sample =
+                                               [position, looks] {
+                                                   ++*looks;
+                                                   return std::optional(at(1, *position));
+                                               }},
+                                          std::chrono::milliseconds(10));
         const auto looked = [&looks] {
             const int before = *looks;
             return QTest::qWaitFor([&] { return *looks >= before + 3; }, 5000);
@@ -243,7 +243,8 @@ private slots:
 
         *position = 1'350'000;
         playback::PlaylistTracker staying(
-            *library_, {folder_}, [position] { return std::optional(at(1, *position)); },
+            *library_, {folder_}, {},
+            {.sample = [position] { return std::optional(at(1, *position)); }},
             std::chrono::milliseconds(10));
         QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watched, 15'000);
     }
@@ -275,9 +276,9 @@ private slots:
                                                   .positionMs = 150'000,
                                                   .durationMs = 1'430'000,
                                                   .paused = true});
-        playback::PlaylistTracker tracker(
-            *library_, {folder_, other}, [window] { return window->next(); },
-            std::chrono::milliseconds(10));
+        playback::PlaylistTracker tracker(*library_, {folder_, other}, {},
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
         QSignalSpy playing(&tracker, &playback::PlaylistTracker::playbackChanged);
         QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
         QTRY_COMPARE(playing.size(), 1);
@@ -288,6 +289,79 @@ private slots:
         QCOMPARE(episode(10).state, library::WatchState::Unwatched);
         QCOMPARE(episode(11).state, library::WatchState::Unwatched);
         QCOMPARE(episode(12).positionMs, 150'000);
+    }
+
+    // The person's playlist, of two works whose files are in different folders: each episode keeps
+    // its own progress, one left halfway goes on at its minute, and a name that is not one of the
+    // library's is nobody's, though it ends like one.
+    void aPlaylistOfSeveralWorksGivesEachItsOwn() {
+        const auto other = QStringLiteral("dandadan");
+        library::AnimeRecord anime;
+        anime.slug = other;
+        anime.title = QStringLiteral("Dandadan");
+        QVERIFY(library_->saveSnapshot(anime));
+        const auto theirs = root_->filePath(other);
+        QVERIFY(QDir().mkpath(theirs));
+        const auto write = [](const QString& path) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write("video") == 5;
+        };
+        const auto four = QDir(theirs).filePath(QStringLiteral("04.mkv"));
+        const auto five = QDir(theirs).filePath(QStringLiteral("Dandadan - 05.mkv"));
+        QVERIFY(write(four) && write(five));
+        QVERIFY(write(QDir(theirs).filePath(QStringLiteral("Tráiler - 04.mkv"))));
+        QVERIFY(library_->setEpisodeFile(other, 4, four, 5));
+        QVERIFY(library_->setEpisodeFile(other, 5, five, 5));
+        // One file with an episode of each: it plays for the one that is in the list.
+        QVERIFY(library_->importEpisodeFile(kSlug, 20, five, 5, false));
+        QVERIFY(
+            library_->setWatchState(other, 4, library::WatchState::Watching, 700'000, 1'430'000));
+
+        const playback::PlayRequest request{
+            .slug = kSlug,
+            .number = 1,
+            .filePath = episode(1).filePath,
+            .then = QList<playback::PlaylistItem>{
+                {.slug = other, .number = 4, .filePath = four, .startMs = 700'000},
+                {.slug = kSlug, .number = 9, .filePath = QDir(folder_).filePath(fileName(9))},
+                {.slug = other, .number = 5, .filePath = five},
+                {.slug = kSlug, .number = 20, .filePath = five}}};
+        const auto launch = playback::potPlayerLaunch(*library_, request);
+        // One that is not on disk is skipped, and a file goes once.
+        QCOMPARE(launch.arguments,
+                 (QStringList{QStringLiteral("/new"), QDir::toNativeSeparators(episode(1).filePath),
+                              QDir::toNativeSeparators(four), QDir::toNativeSeparators(five)}));
+        QCOMPARE(launch.folders, (QStringList{folder_, theirs}));
+
+        const auto window = std::make_shared<FakeWindow>();
+        const auto shows = [&window](const QString& name, qint64 position) {
+            window->push(platform::PlayerWindowSample{
+                .fileName = name, .positionMs = position, .durationMs = 1'430'000});
+        };
+        QList<qint64> asked;
+        window->push(at(1, 1'429'900));
+        shows(QStringLiteral("[2/3] 04.mkv"), 300); // it opens at the beginning
+        shows(QStringLiteral("[2/3] 04.mkv"), 701'000);
+        shows(QStringLiteral("[2/3] 04.mkv"), 850'000);
+        shows(QStringLiteral("[2/3] Tráiler - 04.mkv"), 1'429'900);
+        shows(QStringLiteral("Dandadan - 05.mkv"), 1'429'900);
+        playback::PlaylistTracker tracker(*library_, launch.folders, launch.items,
+                                          {.sample = [window] { return window->next(); },
+                                           .goTo = [&asked](qint64 ms) { asked.append(ms); }},
+                                          std::chrono::milliseconds(10));
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
+        const int looks = window->looks();
+        QTRY_VERIFY(window->looks() > looks);
+        tracker.finish();
+        QCOMPARE(asked, QList<qint64>{700'000});
+        QCOMPARE(episode(1).state, library::WatchState::Watched);
+        const auto left = **library_->episode(other, 4);
+        QCOMPARE(left.state, library::WatchState::Watching);
+        QCOMPARE(left.positionMs, 850'000);
+        QCOMPARE((**library_->episode(other, 5)).state, library::WatchState::Watched);
+        for (const double number : {2.0, 3.0, 20.0}) {
+            QCOMPARE(episode(number).state, library::WatchState::Unwatched);
+        }
     }
 
     // A new playback replaces the PotPlayer AnimeHub started: where it was is saved first, then

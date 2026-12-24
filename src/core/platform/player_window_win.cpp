@@ -13,6 +13,7 @@ namespace {
 constexpr WPARAM kGetPlayStatus = 0x5006;  // -1 stopped or switching, 1 paused, 2 playing
 constexpr WPARAM kGetTotalTime = 0x5002;   // ms
 constexpr WPARAM kGetCurrentTime = 0x5004; // ms
+constexpr WPARAM kSetCurrentTime = 0x5005; // ms
 constexpr UINT kAnswerTimeoutMs = 200;
 const auto kTitleSuffix = QStringLiteral(" - PotPlayer");
 
@@ -87,6 +88,14 @@ std::optional<PlayerWindowSample> samplePotPlayer(qint64 pid) {
                               .positionMs = static_cast<qint64>(*position),
                               .durationMs = static_cast<qint64>(*duration),
                               .paused = *status == 1};
+}
+
+void seekPotPlayer(qint64 pid, qint64 ms) {
+    Search search{.pid = static_cast<DWORD>(pid)};
+    EnumWindows(findMain, reinterpret_cast<LPARAM>(&search));
+    if (search.window) {
+        PostMessageW(search.window, WM_USER, kSetCurrentTime, static_cast<LPARAM>(ms));
+    }
 }
 
 bool closePotPlayer(qint64 pid, std::chrono::milliseconds wait) {

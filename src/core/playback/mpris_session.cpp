@@ -21,9 +21,6 @@ constexpr auto kLookInterval = 300ms;
 constexpr int kAnswerTimeoutMs = 3000;
 constexpr qint64 kPatienceMs = 60'000;
 constexpr qint64 kHandOverMs = 10'000;
-// A jump asked while the player still opens the file may be lost.
-constexpr int kMaxJumps = 5;
-constexpr qint64 kJumpMarginMs = 1500;
 
 // The path in `xesam:url`. Some players leave characters of it unencoded ("#"), which an URL
 // parser would cut there, and SMPlayer gives the path itself.
@@ -49,7 +46,7 @@ MprisSession::MprisSession(library::LibraryRepository& library, const PlayReques
                            QList<PlaylistItem> items, const QString& name, QObject* parent)
     : PlaybackSession(library, request, std::move(items), parent),
       prefix_(QStringLiteral("org.mpris.MediaPlayer2.") + name),
-      bus_(QDBusConnection::sessionBus()), start_ms_(request.startMs) {
+      bus_(QDBusConnection::sessionBus()) {
     watcher_.setConnection(bus_);
     watcher_.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
     connect(&watcher_, &QDBusServiceWatcher::serviceUnregistered, this, [this] {
@@ -183,9 +180,7 @@ void MprisSession::received(const QString& service, const QVariantMap& propertie
         static_cast<qint64>(properties.value(QStringLiteral("Position")).toDouble() / 1000.0);
     playing(file);
     setPaused(status == u"Paused");
-    if (start_ms_ > 0) {
-        goToStart(metadata, position);
-    }
+    track_ = metadata.value(QStringLiteral("mpris:trackid"));
     setDuration(length);
     setPosition(position);
 }
@@ -199,24 +194,17 @@ void MprisSession::follow(const QString& service) {
     }
 }
 
-// The first file, at the minute it was left.
-void MprisSession::goToStart(const QVariantMap& metadata, qint64 position_ms) {
-    const auto file = filePath(metadata.value(QStringLiteral("xesam:url")).toString());
-    if (itemOf(file) != 0 || position_ms + kJumpMarginMs >= start_ms_ || jumps_ >= kMaxJumps) {
-        start_ms_ = 0;
-        return;
-    }
-    ++jumps_;
-    auto track = metadata.value(QStringLiteral("mpris:trackid"));
+void MprisSession::seek(qint64 ms) {
+    auto track = track_;
     if (track.metaType() != QMetaType::fromType<QDBusObjectPath>()) {
         // Clapper sends it as text; Showtime has none, nor looks at it.
-        auto path = track.toString();
+        const auto path = track.toString();
         track = QVariant::fromValue(QDBusObjectPath(
             path.startsWith(u'/') ? path
                                   : QStringLiteral("/org/mpris/MediaPlayer2/TrackList/NoTrack")));
     }
     bus_.asyncCall(playerCall(service_, kPlayerInterface, QStringLiteral("SetPosition"),
-                              {track, QVariant::fromValue<qlonglong>(start_ms_ * 1000)}));
+                              {track, QVariant::fromValue<qlonglong>(ms * 1000)}));
 }
 
 } // namespace animehub::playback

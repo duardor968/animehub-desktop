@@ -20,7 +20,11 @@ enum FromPlayer : quint32 {
     kNotifySeek = 0x50000008,      // seconds
     kDisconnect = 0x5000000B
 };
-enum ToPlayer : quint32 { kAddToPlaylist = 0xA0001000, kGetCurrentPosition = 0xA0003004 };
+enum ToPlayer : quint32 {
+    kAddToPlaylist = 0xA0001000,
+    kSetPosition = 0xA0002000, // seconds
+    kGetCurrentPosition = 0xA0003004
+};
 
 // "31.310", with a comma in some languages.
 qint64 milliseconds(QString seconds) {
@@ -56,6 +60,10 @@ void MpcSession::started(qint64 pid) {
     window_.listenTo(pid);
     waiting_.start();
     timer_.start(kAskInterval);
+}
+
+void MpcSession::seek(qint64 ms) {
+    window_.send(kSetPosition, {QString::number(ms / 1000)});
 }
 
 void MpcSession::stopFollowing() {

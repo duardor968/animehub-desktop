@@ -32,10 +32,10 @@ struct PlaylistTracker::Token {
 };
 
 PlaylistTracker::PlaylistTracker(library::LibraryRepository& library, QStringList folders,
-                                 Sampler sampler, std::chrono::milliseconds interval,
-                                 std::function<void()> close_player, QObject* parent)
-    : PlaybackSession(library, std::move(folders), parent), sampler_(std::move(sampler)),
-      close_player_(std::move(close_player)), token_(std::make_shared<Token>(Token{this})) {
+                                 QList<PlaylistItem> items, Window window,
+                                 std::chrono::milliseconds interval, QObject* parent)
+    : PlaybackSession(library, std::move(folders), std::move(items), parent),
+      window_(std::move(window)), token_(std::make_shared<Token>(Token{this})) {
     timer_.setInterval(interval);
     connect(&timer_, &QTimer::timeout, this, &PlaylistTracker::sample);
     timer_.start();
@@ -50,10 +50,16 @@ void PlaylistTracker::stopFollowing() {
     token_.reset(); // a sample still in flight is dropped
 }
 
+void PlaylistTracker::seek(qint64 ms) {
+    if (window_.goTo) {
+        window_.goTo(ms);
+    }
+}
+
 void PlaylistTracker::closePlayer() {
     stopFollowing();
-    if (close_player_) {
-        close_player_();
+    if (window_.close) {
+        window_.close();
     }
     emit gone(); // its window is on its own now
 }
@@ -65,12 +71,12 @@ void PlaylistTracker::sample() {
     }
     sampling_ = true;
     QThreadPool::globalInstance()->start(
-        [sampler = sampler_, token = std::weak_ptr<Token>(token_)] {
-            auto sample = sampler();
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [token, sample] {
+        [sample = window_.sample, token = std::weak_ptr<Token>(token_)] {
+            auto seen = sample();
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [token, seen] {
                 if (const auto alive = token.lock()) {
                     alive->tracker->sampling_ = false;
-                    alive->tracker->apply(sample);
+                    alive->tracker->apply(seen);
                 }
             });
         });
@@ -115,10 +121,8 @@ std::optional<PlaybackSession::Episode> PlaylistTracker::episodeFor(const QStrin
             if (score <= 0) {
                 continue;
             }
+            // One that is not the library's counts too: the name it hides is no episode's.
             const auto mapped = episodeAt(entry.absoluteFilePath());
-            if (!mapped) {
-                continue;
-            }
             if (score > best_score) {
                 best_score = score;
                 candidate = mapped;

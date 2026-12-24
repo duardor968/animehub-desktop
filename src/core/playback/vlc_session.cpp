@@ -50,8 +50,8 @@ VlcInterface VlcInterface::create() {
                         QUuid::createUuid().toString(QUuid::Id128)};
 }
 
-CommandLine vlcCommandLine(const QString& program, const PlayRequest& request,
-                           const QList<PlaylistItem>& items, const VlcInterface& control) {
+CommandLine vlcCommandLine(const QString& program, const QList<PlaylistItem>& items,
+                           const VlcInterface& control) {
     CommandLine line(program, {QStringLiteral("--no-one-instance"), QStringLiteral("--no-random"),
                                QStringLiteral("--no-repeat"), QStringLiteral("--extraintf=http"),
                                QStringLiteral("--http-host=127.0.0.1"),
@@ -60,9 +60,9 @@ CommandLine vlcCommandLine(const QString& program, const PlayRequest& request,
     for (const auto& item : items) {
         // An option after a file, with ":", is that file's alone.
         QStringList file{item.filePath, QStringLiteral(":meta-title=") + item.title};
-        if (line.files() == 0 && request.startMs > 0) {
+        if (item.startMs > 0) {
             file << QStringLiteral(":start-time=") +
-                        QString::number(static_cast<double>(request.startMs) / 1000.0, 'f', 1);
+                        QString::number(static_cast<double>(item.startMs) / 1000.0, 'f', 1);
         }
         if (!line.addFile(file)) {
             break;
@@ -80,6 +80,15 @@ VlcSession::VlcSession(library::LibraryRepository& library, const PlayRequest& r
     waiting_.start();
     connect(&timer_, &QTimer::timeout, this, &VlcSession::ask);
     timer_.start(kKnockInterval);
+}
+
+// One listed by HTTP has no minute of its own.
+void VlcSession::seek(qint64 ms) {
+    if (!busy_) {
+        get(QStringLiteral("status"),
+            QStringLiteral("command=seek&val=") + QString::number(ms / 1000),
+            [](const QJsonObject&) {});
+    }
 }
 
 void VlcSession::stopFollowing() {

@@ -29,6 +29,7 @@ public:
                  QList<PlaylistItem> items, const QString& name, QObject* parent = nullptr);
 
 protected:
+    void seek(qint64 ms) override;
     void stopFollowing() override;
     void closePlayer() override;
     // It closed, or it left the files to a window already open.
@@ -40,7 +41,6 @@ private:
     void askOf(const QString& service);
     void received(const QString& service, const QVariantMap& properties);
     void follow(const QString& service);
-    void goToStart(const QVariantMap& metadata, qint64 position_ms);
 
     QString prefix_;
     QDBusConnection bus_;
@@ -51,8 +51,7 @@ private:
     int pending_ = 0; // answers on their way
     bool closing_ = false;
     std::optional<qint64> exited_at_ms_; // on waiting_
-    qint64 start_ms_;
-    int jumps_ = 0;
+    QVariant track_;                     // the one on view, as the player names it
 };
 
 } // namespace animehub::playback

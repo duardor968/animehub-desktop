@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <utility>
 
 namespace animehub::playback {
@@ -16,6 +17,8 @@ constexpr qint64 kSaveIntervalMs = 5000;
 // get there.
 constexpr qint64 kStartMarginMs = 1500;
 constexpr qint64 kStartWaitMs = 5000;
+// Between two asks for a player to go there: one still opening the file may lose the first.
+constexpr qint64 kSeekAgainMs = 900;
 // A jump into the ending is not watching it: two positions in a row have to be there, this far
 // apart (players asked once a second; mpv tells dozens). In the last moment one is enough, as the
 // player goes on to the next file before saying another.
@@ -26,15 +29,6 @@ constexpr qint64 kSilenceMs = 3000;
 
 QString episodeKey(const QString& slug, double number) {
     return slug + QLatin1Char('\n') + QString::number(number, 'g', 15);
-}
-
-QString fileKey(const QString& file) {
-    const auto clean = QDir::cleanPath(QDir::fromNativeSeparators(file));
-#ifdef Q_OS_WIN
-    return clean.toCaseFolded();
-#else
-    return clean;
-#endif
 }
 
 // Whether `file` tells no more than a name: that alone, or a path only the player sees, as Flatpak
@@ -62,7 +56,7 @@ bool countsAsWatched(qint64 position_ms, qint64 duration_ms) {
 
 PlaybackSession::PlaybackSession(library::LibraryRepository& library, const PlayRequest& request,
                                  QList<PlaylistItem> items, QObject* parent)
-    : QObject(parent), library_(library), slug_(request.slug), items_(std::move(items)),
+    : QObject(parent), library_(library), items_(std::move(items)),
       episode_(Episode{.slug = request.slug, .number = request.number}),
       start_ms_(request.startMs) {
     for (const auto& item : std::as_const(items_)) {
@@ -72,11 +66,16 @@ PlaybackSession::PlaybackSession(library::LibraryRepository& library, const Play
         }
     }
     file_ = items_.isEmpty() ? QString() : items_.first().filePath;
+    startOf(*episode_); // the player opens there by itself
 }
 
 PlaybackSession::PlaybackSession(library::LibraryRepository& library, QStringList folders,
-                                 QObject* parent)
-    : QObject(parent), library_(library), folders_(std::move(folders)) {}
+                                 QList<PlaylistItem> items, QObject* parent)
+    : QObject(parent), library_(library), items_(std::move(items)), folders_(std::move(folders)) {
+    if (!items_.isEmpty()) {
+        startOf({.slug = items_.first().slug, .number = items_.first().number});
+    }
+}
 
 PlaybackSession::~PlaybackSession() {
     if (following_) {
@@ -132,8 +131,18 @@ bool PlaybackSession::playing(const QString& file) {
     seen_ = false;
     ending_.invalidate();
     saved_at_ = {};
-    start_ms_ = 0;
+    start_ms_ = episode_ ? startOf(*episode_) : 0;
+    starting_.invalidate();
+    asked_.invalidate();
     return true;
+}
+
+// Once: gone back to, it is where the player leaves it.
+qint64 PlaybackSession::startOf(const Episode& episode) {
+    const auto item = std::ranges::find_if(items_, [&episode](const PlaylistItem& each) {
+        return each.slug == episode.slug && each.number == episode.number;
+    });
+    return item == items_.end() ? 0 : std::exchange(item->startMs, 0);
 }
 
 void PlaybackSession::setDuration(qint64 ms) {
@@ -149,6 +158,10 @@ void PlaybackSession::setPosition(qint64 ms) {
             starting_.start();
         }
         if (ms + kStartMarginMs < start_ms_ && !starting_.hasExpired(kStartWaitMs)) {
+            if (!asked_.isValid() || asked_.hasExpired(kSeekAgainMs)) {
+                asked_.start();
+                seek(start_ms_);
+            }
             return;
         }
         start_ms_ = 0;
@@ -296,15 +309,21 @@ std::optional<PlaybackSession::Episode> PlaybackSession::episodeNamed(const QStr
         }
     };
     const auto file_name = QFileInfo(name).fileName();
+    QSet<QString> listed;
     for (const auto& item : items_) {
         if (fileKey(QFileInfo(item.filePath).fileName()) == fileKey(file_name)) {
-            add(Episode{.slug = slug_, .number = item.number});
+            add(Episode{.slug = item.slug, .number = item.number});
+            listed.insert(fileKey(item.filePath));
         }
     }
     // A title with a bar in it (PotPlayer's window) names no file of a folder.
     if (QFileInfo(name).isAbsolute() || file_name == name) {
         for (const auto& folder : folders_) {
-            add(episodeAt(QDir(folder).filePath(file_name)));
+            // One of the list is the episode it is there for, whatever else its file holds.
+            if (const auto path = QDir(folder).filePath(file_name);
+                !listed.contains(fileKey(path))) {
+                add(episodeAt(path));
+            }
         }
     }
     return found.size() == 1 ? std::optional(found.first()) : std::nullopt;
@@ -317,7 +336,7 @@ std::optional<PlaybackSession::Episode> PlaybackSession::episodeFor(const QStrin
     }
     const bool only_name = isOnlyName(trimmed);
     if (const auto item = only_name ? -1 : itemOf(file); item >= 0) {
-        return Episode{.slug = slug_, .number = items_.at(item).number};
+        return Episode{.slug = items_.at(item).slug, .number = items_.at(item).number};
     }
     // Only what is found is remembered: a file may be recorded in the library while it plays.
     if (const auto it = known_.constFind(trimmed); it != known_.cend()) {

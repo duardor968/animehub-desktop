@@ -88,6 +88,12 @@ void MpvSession::playerExited() {
     }
 }
 
+// mpv opens each file at its minute; Celluloid takes one for all of them.
+void MpvSession::seek(qint64 ms) {
+    send(QJsonArray{QStringLiteral("set_property"), QStringLiteral("time-pos"),
+                    static_cast<double>(ms) / 1000.0});
+}
+
 void MpvSession::stopFollowing() {
     attempts_ = kConnectAttempts;
     socket_.disconnect(this); // before the socket's destructor reports a disconnection

@@ -18,19 +18,25 @@ class PlaylistTracker final : public PlaybackSession {
     Q_OBJECT
 
 public:
-    using Sampler = std::function<std::optional<platform::PlayerWindowSample>()>;
+    // The player's window. `sample` runs off this thread, one at a time; the last one may still be
+    // running when the tracker is gone, so it owns what it uses.
+    struct Window {
+        std::function<std::optional<platform::PlayerWindowSample>()> sample;
+        std::function<void()> close;         // asks the player to
+        std::function<void(qint64 ms)> goTo; // of the file on view
+    };
 
-    // `folders`: where the files the player got are. `sampler` runs off this thread, one sample
-    // at a time, every `interval`; the last one may still be running when the tracker is gone, so
-    // it owns what it uses. `close_player` asks the player to close.
-    PlaylistTracker(library::LibraryRepository& library, QStringList folders, Sampler sampler,
-                    std::chrono::milliseconds interval, std::function<void()> close_player = {},
+    // `folders`: where the files the player got are; `items`: those files, looked at every
+    // `interval`.
+    PlaylistTracker(library::LibraryRepository& library, QStringList folders,
+                    QList<PlaylistItem> items, Window window, std::chrono::milliseconds interval,
                     QObject* parent = nullptr);
     ~PlaylistTracker() override;
 
 protected:
     // Also by a window title that carries more than the name, or that hides the extension.
     [[nodiscard]] std::optional<Episode> episodeFor(const QString& file) override;
+    void seek(qint64 ms) override;
     void stopFollowing() override;
     void closePlayer() override;
 
@@ -40,8 +46,7 @@ private:
     void sample();
     void apply(const std::optional<platform::PlayerWindowSample>& sample);
 
-    Sampler sampler_;
-    std::function<void()> close_player_;
+    Window window_;
     QTimer timer_;
     std::shared_ptr<Token> token_;
     bool sampling_ = false;

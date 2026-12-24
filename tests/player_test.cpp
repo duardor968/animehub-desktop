@@ -932,6 +932,144 @@ private slots:
         QCOMPARE(profileFiles(profile), before);
     }
 
+    // The person's playlist with the real mpv: episodes of three works one after another, each at
+    // its minute and with its title, progress and "watched" to its own work, and the notice that
+    // names the next one's work when it is another. What is watched leaves the playlist; the one
+    // left halfway stays, first of those that have their file.
+    void playsThePersonsPlaylistAcrossWorks() {
+        const auto add = [this](const QString& slug, const QString& title, double number) {
+            library::AnimeRecord anime;
+            anime.slug = slug;
+            anime.title = title;
+            const auto path = dir_->filePath(slug + QStringLiteral(" %1.mp4").arg(number));
+            if (!library_->saveSnapshot(anime) || !QFile::copy(clip_, path) ||
+                !library_->setEpisodeFile(slug, number, path, QFile(path).size())) {
+                qFatal("cannot add an episode");
+            }
+            return path;
+        };
+        const auto other = QStringLiteral("other");
+        const auto film = QStringLiteral("film");
+        const auto first = addEpisode(1);
+        const auto second = addEpisode(2);
+        add(other, QStringLiteral("Otra, «la 2ª» = $1"), 1); // nobody plays this one
+        const auto four = add(other, QStringLiteral("Otra, «la 2ª» = $1"), 4);
+        const auto movie = add(film, QStringLiteral("La película"), 1);
+        QVERIFY(library_->setWatchState(other, 4, library::WatchState::Watching, 1000, 4000));
+        const QList<library::EpisodeKey> keys{{.slug = QStringLiteral("clip"), .number = 1},
+                                              {.slug = other, .number = 4},
+                                              {.slug = other, .number = 5}, // not on disk
+                                              {.slug = film, .number = 1},
+                                              {.slug = QStringLiteral("clip"), .number = 2}};
+        for (const auto& key : keys) {
+            QVERIFY(library_->upNext().put(key, library::UpNext::Place::Last));
+        }
+        const auto config = headlessConfig();
+        const auto profile = headlessProfile();
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .profileDirectory = profile,
+                                                .episodeLabel = spanishEpisode,
+                                                .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QStringList changed;
+        connect(&player, &Player::progressChanged, this, [&](const QString& slug, double number) {
+            const auto said = slug + u' ' + QString::number(number);
+            if (!changed.contains(said)) {
+                changed.append(said);
+            }
+        });
+        QVERIFY(player.play(
+            {.slug = QStringLiteral("clip"),
+             .number = 1,
+             .filePath = first,
+             .title = QStringLiteral("Clip · Episodio 1"),
+             .then = QList<PlaylistItem>{
+                 {.slug = other,
+                  .number = 4,
+                  .filePath = four,
+                  .title = QStringLiteral("Otra, «la 2ª» = $1 · Episodio 4"),
+                  .startMs = 1000,
+                  .notice = QStringLiteral("Otra, «la 2ª» = $1 · Ep. 4")},
+                 {.slug = other, .number = 5, .filePath = dir_->filePath(QStringLiteral("5.mp4"))},
+                 {.slug = film,
+                  .number = 1,
+                  .filePath = movie,
+                  .title = QStringLiteral("La película"),
+                  .notice = QStringLiteral("La película")},
+                 {.slug = QStringLiteral("clip"),
+                  .number = 2,
+                  .filePath = second,
+                  .title = QStringLiteral("Clip · Episodio 2"),
+                  .notice = QStringLiteral("Clip · Ep. 2")}}}));
+
+        MpvClient client;
+        QString path;
+        QStringList titles;
+        QStringList notices;
+        QHash<QString, double> firstPosition;
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (name == u"path" && value.isString()) {
+                path = value.toString();
+            } else if (name == u"time-pos" && value.isDouble() && !path.isEmpty()) {
+                if (!firstPosition.contains(path)) {
+                    firstPosition.insert(path, value.toDouble());
+                }
+                if (path == native(second) && value.toDouble() >= 1.5) {
+                    client.send({QStringLiteral("quit")});
+                }
+            } else if (name == u"force-media-title" && !value.toString().isEmpty() &&
+                       !titles.contains(value.toString())) {
+                titles.append(value.toString());
+            } else if (name == u"user-data/animehub/next-notice" && !value.toString().isEmpty()) {
+                notices.append(value.toString());
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        client.observe(1, QStringLiteral("path"));
+        client.observe(2, QStringLiteral("time-pos"));
+        client.observe(3, QStringLiteral("force-media-title"));
+        client.observe(4, QStringLiteral("user-data/animehub/next-notice"));
+        QTRY_VERIFY_WITH_TIMEOUT(firstPosition.contains(native(second)) && !player.isTracking(),
+                                 40'000);
+
+        QCOMPARE(viewings(),
+                 (QStringList{QStringLiteral("1 finished"), QStringLiteral("4 finished"),
+                              QStringLiteral("1 finished"), QStringLiteral("2 left")}));
+        QCOMPARE(changed, (QStringList{QStringLiteral("clip 1"), QStringLiteral("other 4"),
+                                       QStringLiteral("film 1"), QStringLiteral("clip 2")}));
+        QCOMPARE(stateOf(1), library::WatchState::Watched);
+        QCOMPARE(stateOf(2), library::WatchState::Watching);
+        QVERIFY(positionOf(2) >= 1000);
+        QCOMPARE((**library_->episode(other, 4)).state, library::WatchState::Watched);
+        QCOMPARE((**library_->episode(other, 1)).state, library::WatchState::Unwatched);
+        QCOMPARE((**library_->episode(film, 1)).state, library::WatchState::Watched);
+        QVERIFY2(firstPosition.value(native(four)) >= 0.9 &&
+                     firstPosition.value(native(movie)) < 0.9,
+                 qPrintable(QString::number(firstPosition.value(native(four)))));
+        QCOMPARE(titles,
+                 (QStringList{QStringLiteral("Clip · Episodio 1"),
+                              QStringLiteral("Otra, «la 2ª» = $1 · Episodio 4"),
+                              QStringLiteral("La película"), QStringLiteral("Clip · Episodio 2")}));
+        QCOMPARE(notices,
+                 (QStringList{QStringLiteral("Siguiente: Otra, «la 2ª» = $1 · Ep. 4 · Av Pág"),
+                              QStringLiteral("Siguiente: La película · Av Pág"),
+                              QStringLiteral("Siguiente: Clip · Ep. 2 · Av Pág")}));
+        QList<library::EpisodeKey> left;
+        const auto stored = library_->upNext().episodes();
+        for (const auto& episode : *stored) {
+            left.append(episode.key);
+        }
+        QCOMPARE(left, (QList<library::EpisodeKey>{keys.at(2), keys.at(4)}));
+    }
+
     // Anime4K's own mode A presets, in the order of its instructions, while the video (64x48) is
     // shown larger than it is, and in full screen at its own size too, wherever AnimeHub's folder
     // is.

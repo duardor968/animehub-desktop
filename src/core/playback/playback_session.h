@@ -56,11 +56,13 @@ protected:
         friend bool operator==(const Episode&, const Episode&) = default;
     };
 
-    // `items`: what the player was given, starting at request.startMs.
+    // `items`: what the player was given, each episode of its own work. The first one opens at
+    // request.startMs; the others at theirs, asked for with seek() if the player does not.
     PlaybackSession(library::LibraryRepository& library, const PlayRequest& request,
                     QList<PlaylistItem> items, QObject* parent);
-    // `folders`: where the files the player got are.
-    PlaybackSession(library::LibraryRepository& library, QStringList folders, QObject* parent);
+    // For one that only tells names. `folders`: where the files the player got are.
+    PlaybackSession(library::LibraryRepository& library, QStringList folders,
+                    QList<PlaylistItem> items, QObject* parent);
 
     [[nodiscard]] bool following() const {
         return following_;
@@ -93,6 +95,11 @@ protected:
         return folders_;
     }
 
+    // The player goes to that place of the file on view: asked for, up to a few times, while an
+    // episode opens before the minute it was left at.
+    virtual void seek(qint64 ms) {
+        Q_UNUSED(ms);
+    }
     virtual void stopFollowing() = 0;
     virtual void closePlayer() = 0;
     virtual void playerExited();
@@ -102,11 +109,11 @@ protected:
 
 private:
     [[nodiscard]] std::optional<Episode> episodeNamed(const QString& name) const;
+    qint64 startOf(const Episode& episode);
     void save(bool final_save);
     void announce();
 
     library::LibraryRepository& library_;
-    QString slug_;
     QList<PlaylistItem> items_;
     QStringList folders_;
     bool following_ = true;
@@ -120,10 +127,11 @@ private:
     bool seen_ = false;    // at its end long enough to count as watched
     QElapsedTimer ending_; // since the first position in a row that counts as watched
     QDateTime saved_at_;
-    // Where the first file starts, until the player gets there: players that seek after opening
-    // report the beginning first.
+    // Where the file starts, until the player gets there: players that seek after opening report
+    // the beginning first.
     qint64 start_ms_ = 0;
     QElapsedTimer starting_;
+    QElapsedTimer asked_; // since the last seek()
     QHash<QString, Episode> known_;
     QSet<QString> watched_; // episodes already marked watched in this session
 

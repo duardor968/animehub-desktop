@@ -12,6 +12,8 @@ std::optional<PlayerWindowSample> samplePotPlayer(qint64) {
     return std::nullopt;
 }
 
+void seekPotPlayer(qint64, qint64) {}
+
 bool closePotPlayer(qint64, std::chrono::milliseconds) {
     return true;
 }

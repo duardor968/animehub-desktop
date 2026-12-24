@@ -199,7 +199,8 @@ PotPlayerControl platformPotPlayer() {
                         static_cast<void>(
                             platform::closePotPlayer(pid, std::chrono::milliseconds{0}));
                     });
-                }};
+                },
+            .seek = platform::seekPotPlayer};
 }
 
 std::expected<void, QString> Player::play(const PlayRequest& request) {
@@ -439,7 +440,7 @@ Player::Started Player::playWithVlc(const PlayRequest& request, const PlayerSett
                                     const platform::PlayerApp& app) {
     const auto items = playlistFor(library_, request, settings.episodeLabel);
     const auto control = VlcInterface::create();
-    const auto line = vlcCommandLine(app.program, request, items, control);
+    const auto line = vlcCommandLine(app.program, items, control);
     auto arguments = line.arguments();
 #ifndef Q_OS_WIN
     arguments = commandOf(app, arguments, items);
@@ -547,6 +548,7 @@ PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayR
         if (!line.addFile({item.filePath})) {
             break;
         }
+        launch.items.append(item);
         if (const auto folder = QFileInfo(item.filePath).absolutePath();
             !launch.folders.contains(folder)) {
             launch.folders.append(folder);
@@ -628,16 +630,19 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
     for (qsizetype i = 0; i < launch.items.size(); ++i) {
         const auto& item = launch.items.at(i);
         QList<std::pair<QString, QString>> options;
-        if (i == 0 && request.startMs > 0) {
+        if (item.startMs > 0) {
             options.emplace_back(
                 QStringLiteral("start"),
-                QString::number(static_cast<double>(request.startMs) / 1000.0, 'f', 1));
+                QString::number(static_cast<double>(item.startMs) / 1000.0, 'f', 1));
         }
         options.emplace_back(QStringLiteral("force-media-title"), item.title);
         if (with_profile && i + 1 < launch.items.size()) {
+            const auto& next = launch.items.at(i + 1);
             options.emplace_back(QStringLiteral("script-opts-append"),
                                  QStringLiteral("animehub-next=") +
-                                     labelOf(launch.items.at(i + 1).number, settings.episodeLabel));
+                                     (next.slug == item.slug
+                                          ? labelOf(next.number, settings.episodeLabel)
+                                          : next.notice));
         }
 
         // Its path is absolute, so no file name can be read as an option ("--" cannot end the
@@ -672,16 +677,25 @@ Player::Started Player::playWithPotPlayer(const PlayRequest& request,
     if (!pid) {
         return std::unexpected(cannotOpen(platform::PlayerId::PotPlayer));
     }
+    // Closed only while still followed, so still running: its process is the one AnimeHub started,
+    // held by the exit watch until then.
     auto session = std::make_unique<PlaylistTracker>(
-        library_, launch.folders, [sample = control.sample, pid = *pid] { return sample(pid); },
-        kPotPlayerSampleInterval,
-        [close = control.close, pid = *pid] {
-            // Still followed, so still running: its process is the one AnimeHub started, held by
-            // the exit watch until here.
-            if (close) {
-                close(pid);
-            }
-        });
+        library_, launch.folders, launch.items,
+        PlaylistTracker::Window{
+            .sample = [sample = control.sample, pid = *pid] { return sample(pid); },
+            .close =
+                [close = control.close, pid = *pid] {
+                    if (close) {
+                        close(pid);
+                    }
+                },
+            .goTo =
+                [seek = control.seek, pid = *pid](qint64 ms) {
+                    if (seek) {
+                        seek(pid, ms);
+                    }
+                }},
+        kPotPlayerSampleInterval);
     auto* followed = session.get();
     follow(std::move(session), platform::playerName(platform::PlayerId::PotPlayer));
     if (auto exit = control.watchExit(*pid, [followed] { emit followed->gone(); })) {

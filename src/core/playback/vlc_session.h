@@ -27,8 +27,7 @@ struct VlcInterface {
 // How VLC is started for `items`: a window of its own, whatever its settings say about reusing
 // one, with that interface, the first file at the start position and the list in order. The
 // options are this run's: VLC does not save them.
-[[nodiscard]] CommandLine vlcCommandLine(const QString& program, const PlayRequest& request,
-                                         const QList<PlaylistItem>& items,
+[[nodiscard]] CommandLine vlcCommandLine(const QString& program, const QList<PlaylistItem>& items,
                                          const VlcInterface& control);
 
 // Follows a VLC through its HTTP interface, asked once a second.
@@ -42,6 +41,7 @@ public:
                QObject* parent = nullptr);
 
 protected:
+    void seek(qint64 ms) override;
     void stopFollowing() override;
     void closePlayer() override;
 

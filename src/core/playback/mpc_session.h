@@ -26,6 +26,7 @@ public:
     void started(qint64 pid);
 
 protected:
+    void seek(qint64 ms) override;
     void stopFollowing() override;
     void closePlayer() override;
 
