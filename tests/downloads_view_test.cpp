@@ -3,6 +3,7 @@
 #include "download_test_support.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
+#include "library_dump.h"
 
 #include <QAbstractItemModelTester>
 #include <QDir>
@@ -17,6 +18,7 @@
 #include <QQmlEngine>
 #include <QQmlExpression>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -354,6 +356,7 @@ private slots:
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QSignalSpy undoable(&view, &app::DownloadsView::undoable);
+        const auto before = testing::everythingIn(*f.db);
         view.trashSeries(f.anime.slug);
         QCOMPARE(undoable.size(), 1);
         QCOMPARE(undoable.first().first().toString(),
@@ -363,6 +366,7 @@ private slots:
         QCOMPARE(view.completed()->rows().size(), 1);
         view.undo();
         QVERIFY(QFile::exists(idle->targetPath));
+        COMPARE_LIBRARY(testing::everythingIn(*f.db), before);
     }
 
     // Dark Summoner's case: its videos were deleted and its folder is empty. The row says so,
@@ -2130,6 +2134,11 @@ private slots:
         };
         QSignalSpy undoable(&view, &app::DownloadsView::undoable);
         QSignalSpy messages(&view, &app::DownloadsView::message);
+        // The queue may note when it last wrote a row.
+        const auto everything = [&f] {
+            return testing::everythingIn(*f.db, {QStringLiteral("updated_at")});
+        };
+        const auto before = everything();
         run(QStringLiteral("downloads.cancelSeries('a')"));
         QCOMPARE(undoable.size(), 1);
         QCOMPARE(undoable.last().first().toString(), QStringLiteral("4 descargas quitadas"));
@@ -2137,6 +2146,7 @@ private slots:
         run(QStringLiteral("downloads.undo()"));
         QCOMPARE(f.manager->tasks().size(), 5);
         QCOMPARE(f.manager->task(failed->id)->state, downloads::TaskState::Failed);
+        COMPARE_LIBRARY(everything(), before);
 
         run(QStringLiteral("downloads.forgetSeries('a')"));
         QCOMPARE(undoable.size(), 2);
@@ -2145,6 +2155,11 @@ private slots:
         QVERIFY(QFile::exists(kept->targetPath)); // the video stays
         run(QStringLiteral("downloads.undo()"));
         QCOMPARE(f.manager->tasks().size(), 5);
+        COMPARE_LIBRARY(everything(), before);
+
+        run(QStringLiteral("downloads.cancel(%1)").arg(ids[1]));
+        view.undo();
+        COMPARE_LIBRARY(everything(), before);
 
         run(QStringLiteral("downloads.cancel(%1)").arg(ids[1]));
         QCOMPARE(undoable.last().first().toString(), QStringLiteral("Descarga quitada"));
@@ -2155,7 +2170,21 @@ private slots:
         QCOMPARE(f.manager->tasks().size(), 4);
         view.cancelSeries(QStringLiteral("nobody"));
         view.forgetSeries(QStringLiteral("nobody"));
-        QCOMPARE(undoable.size(), 4);
+        QCOMPARE(undoable.size(), 5);
+
+        // With something else changed since, that stays: a favourite, and an episode out of it.
+        view.undo();
+        const auto whole = everything();
+        view.cancelSeries(QStringLiteral("a"));
+        QVERIFY(f.repo->setFlag(QStringLiteral("a"), library::Flag::Favorite, true));
+        f.manager->removeAll({kept->id});
+        view.undo();
+        auto expected = whole;
+        expected.removeIf([&](const QString& row) {
+            return row.startsWith(QStringLiteral("download id=%1 ").arg(kept->id));
+        });
+        expected.replaceInStrings(QStringLiteral("favorite=0"), QStringLiteral("favorite=1"));
+        COMPARE_LIBRARY(everything(), expected);
         QCOMPARE(messages.size(), 0);
     }
 
@@ -2178,6 +2207,11 @@ private slots:
         f.manager->start(true);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QSignalSpy undoable(&view, &app::DownloadsView::undoable);
+        // The queue may note when it last wrote a row.
+        const auto everything = [&f] {
+            return testing::everythingIn(*f.db, {QStringLiteral("updated_at")});
+        };
+        const auto before = everything();
         view.trashSeries(QStringLiteral("a"));
         QCOMPARE(undoable.size(), 1);
         QVERIFY(!QFile::exists(task->targetPath));
@@ -2187,6 +2221,7 @@ private slots:
         QCOMPARE(f.manager->tasks().size(), 1);
         QTRY_COMPARE(view.completed()->rows().size(), 1);
         QCOMPARE(view.completed()->rows().first().filesOnDisk, 1);
+        COMPARE_LIBRARY(everything(), before);
     }
 
     // The notice waits for the person to look, also if AnimeHub closes meanwhile, and one tells of
@@ -2220,6 +2255,15 @@ private slots:
             paths.append(f.addOnDisk(number, 5)->targetPath);
         }
         f.manager->start(true);
+        // The files and their downloads; watching the episodes is not what is undone.
+        // The number each file has comes back in the same session: it is not written down.
+        const auto files = [&f, restarted] {
+            return testing::everythingIn(*f.db, restarted ? QStringList{QStringLiteral("id"),
+                                                                        QStringLiteral("file_id")}
+                                                          : QStringList())
+                .filter(QRegularExpression(QStringLiteral("^(media_file|episode_file|download) ")));
+        };
+        const auto before = files();
         std::unique_ptr<downloads::KeepAhead> keep;
         std::unique_ptr<app::DownloadsView> view;
         QStringList told;
@@ -2260,6 +2304,7 @@ private slots:
         QVERIFY(!QFile::exists(paths[0]) && !QFile::exists(paths[1]) && QFile::exists(paths[2]));
         view->undo();
         QVERIFY(QFile::exists(paths[0]) && QFile::exists(paths[1]));
+        COMPARE_LIBRARY(files(), before);
         view->setWindowShown(false);
         view->setWindowShown(true);
         QCOMPARE(told.size(), 1);

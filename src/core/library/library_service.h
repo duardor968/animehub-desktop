@@ -30,6 +30,7 @@ struct TrashedFile {
     QString path;
     QString trashPath;
     qint64 size = 0;
+    qint64 id = 0; // the one it had, to go back before or after the other copies
 };
 
 // Why a file is left where it is.

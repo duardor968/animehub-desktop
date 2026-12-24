@@ -222,7 +222,8 @@ void StorageCleaner::noteCleaned(const StoredFile& file, const Moved& moved) {
                          .file = {.number = episode.number,
                                   .path = file.path,
                                   .trashPath = moved.trashPath,
-                                  .size = moved.size}});
+                                  .size = moved.size,
+                                  .id = file.id}});
     if (const auto removed =
             library_.repository().removeEpisodeFile(episode.slug, episode.number, file.path);
         !removed) {
@@ -280,7 +281,8 @@ void StorageCleaner::noteRestored(const CleanedFile& cleaned, bool back) {
     }
     job_->restored.insert({cleaned.slug, cleaned.file.number});
     if (const auto stored = library_.repository().setEpisodeFile(
-            cleaned.slug, cleaned.file.number, cleaned.file.path, cleaned.file.size);
+            cleaned.slug, cleaned.file.number, cleaned.file.path, cleaned.file.size,
+            cleaned.file.id);
         !stored) {
         job_->error = stored.error().message;
     }

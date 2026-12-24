@@ -112,11 +112,14 @@ struct StoredFile {
     QString path;
     qint64 size = 0;
     QList<Episode> episodes;
+    qint64 id = 0;
 };
 
+// One of the copies of an episode: the first to come, by its id, is the one that opens.
 struct EpisodeLocation {
     QString path;
     qint64 size = 0;
+    qint64 id = 0;
 };
 
 struct FranchiseRecord {

@@ -938,8 +938,9 @@ Stored<QList<StoredFile>> LibraryRepository::queryStoredFiles(const QString& pre
     while (query->next()) {
         if (const auto id = query->value(0).toLongLong(); id != last) {
             last = id;
-            files.append(
-                {.path = query->value(1).toString(), .size = query->value(2).toLongLong()});
+            files.append({.path = query->value(1).toString(),
+                          .size = query->value(2).toLongLong(),
+                          .id = id});
         }
         files.last().episodes.append(
             {.slug = query->value(3).toString(),
@@ -1318,9 +1319,9 @@ Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
 }
 
 Stored<void> LibraryRepository::setEpisodeFile(const QString& slug, double number,
-                                               const QString& path, qint64 size) {
+                                               const QString& path, qint64 size, qint64 id) {
     return database_.transaction(
-        [&]() -> Stored<void> { return storeEpisodeFile(slug, number, path, size); });
+        [&]() -> Stored<void> { return storeEpisodeFile(slug, number, path, size, id); });
 }
 
 Stored<void> LibraryRepository::clearEpisodeFile(const QString& slug, double number) {
@@ -2117,15 +2118,18 @@ Stored<int> LibraryRepository::forgetFalseStartsOnce() {
 }
 
 Stored<void> LibraryRepository::storeEpisodeFile(const QString& slug, double number,
-                                                 const QString& path, qint64 size) {
+                                                 const QString& path, qint64 size, qint64 id) {
     if (path.trimmed().isEmpty() || !QFileInfo(path).isAbsolute() || size < 0)
         return std::unexpected(StorageError{QStringLiteral("invalid media path or size")});
     if (auto ensured = ensureEpisode(slug, number); !ensured)
         return ensured;
     auto file =
-        database_.run(QStringLiteral("INSERT INTO media_file(path, path_key, size) VALUES (?, ?, "
-                                     "?) ON CONFLICT(path_key) DO UPDATE SET size = excluded.size"),
-                      {normalizedPath(path), pathKey(path), size});
+        database_.run(QStringLiteral("INSERT INTO media_file(id, path, path_key, size) VALUES ("
+                                     "(SELECT ? WHERE NOT EXISTS (SELECT 1 FROM media_file WHERE "
+                                     "id = ?)), ?, ?, ?) ON CONFLICT(path_key) DO UPDATE SET "
+                                     "size = excluded.size"),
+                      {id > 0 ? QVariant(id) : QVariant(QMetaType::fromType<qint64>()), id,
+                       normalizedPath(path), pathKey(path), size});
     if (!file)
         return std::unexpected(file.error());
     auto mapping =
@@ -2140,14 +2144,16 @@ Stored<void> LibraryRepository::storeEpisodeFile(const QString& slug, double num
 Stored<QList<EpisodeLocation>> LibraryRepository::episodeLocations(const QString& slug,
                                                                    double number) const {
     auto query = database_.run(
-        QStringLiteral("SELECT f.path, f.size FROM episode_file e JOIN media_file f ON f.id = "
-                       "e.file_id WHERE e.slug = ? AND e.number = ? ORDER BY f.id"),
+        QStringLiteral(
+            "SELECT f.path, f.size, f.id FROM episode_file e JOIN media_file f ON f.id = "
+            "e.file_id WHERE e.slug = ? AND e.number = ? ORDER BY f.id"),
         {slug, number});
     if (!query)
         return std::unexpected(query.error());
     QList<EpisodeLocation> result;
     while (query->next())
-        result.append({query->value(0).toString(), query->value(1).toLongLong()});
+        result.append({query->value(0).toString(), query->value(1).toLongLong(),
+                       query->value(2).toLongLong()});
     return result;
 }
 

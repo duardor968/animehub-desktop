@@ -1,6 +1,7 @@
 #include "app/display.h"
 #include "app/storage_view.h"
 
+#include "library_dump.h"
 #include "library_test_support.h"
 #include "util/file_names.h"
 
@@ -228,6 +229,7 @@ private slots:
                      .toString(),
                  QStringLiteral("1 episodio · ") + app::display::bytes(3000));
         QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        const auto before = testing::everythingIn(*fixture.db);
         page.view->confirm();
         QVERIFY(undoable.wait());
         QCOMPARE(undoable.first().first().toString(),
@@ -241,6 +243,7 @@ private slots:
         QCOMPARE(said.first().first().toString(), QStringLiteral("1 episodio recuperado"));
         QVERIFY(QFile::exists(copies[0]) && QFile::exists(copies[1]));
         QCOMPARE(page.view->totalText(), app::display::bytes(31'000));
+        COMPARE_LIBRARY(testing::everythingIn(*fixture.db), before);
     }
 
     // Stopped, going or coming back: what moved stays moved, and the rest is still to be undone.
@@ -259,6 +262,7 @@ private slots:
         page.show();
         page.view->clean({kA});
         QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        const auto before = testing::everythingIn(*fixture.db);
         page.view->confirm();
         QCOMPARE(page.view->activityText(), QStringLiteral("Moviendo a la Papelera…"));
         QCOMPARE(page.view->progress(), 0.0);
@@ -291,6 +295,7 @@ private slots:
         QVERIFY(said.wait());
         QCOMPARE(there(), 4);
         QCOMPARE(page.view->undoText(), QString());
+        COMPARE_LIBRARY(testing::everythingIn(*fixture.db), before);
     }
 
     // Asks with what goes and what stays, moves exactly that, and undoes it.
@@ -357,6 +362,7 @@ private slots:
         page.show();
         QSignalSpy undoable(page.view.get(), &StorageView::undoable);
         QSignalSpy said(page.view.get(), &StorageView::message);
+        const auto before = testing::everythingIn(*fixture.db);
         for (const auto& slug : {kA, kB}) {
             page.view->clean({slug});
             page.view->confirm();
@@ -364,6 +370,10 @@ private slots:
             QCOMPARE(page.view->undoText(), undoable.last().first().toString());
         }
         fixture.keep(kB, 2);
+        // And something else since, that stays as it is.
+        QVERIFY(fixture.repo->setFlag(kA, library::Flag::Favorite, true));
+        QVERIFY(fixture.repo->setWatchState(kB, 1, library::WatchState::Unwatched));
+        const auto since = testing::everythingIn(*fixture.db);
         fixture.bin_answer = std::unexpected(platform::TrashProblem::TooBig);
         page.view->clean({kB});
         page.view->confirm();
@@ -378,6 +388,23 @@ private slots:
         QVERIFY(said.wait());
         QVERIFY(QFile::exists(a1));
         QCOMPARE(page.view->undoText(), QString());
+        auto all = since;
+        for (const auto& row : before) {
+            if (row.startsWith(u"media_file ") || row.startsWith(u"episode_file ")) {
+                all.append(row);
+            }
+        }
+        const auto none = QStringLiteral("file_path=null file_size=null source_episode_id=");
+        for (const auto& [id, path] :
+             {std::pair(QStringLiteral("a1"), a1), {QStringLiteral("b1"), b1}}) {
+            all.replaceInStrings(
+                none + id,
+                QStringLiteral("file_path=%1 file_size=1000 source_episode_id=%2").arg(path, id));
+        }
+        auto now = testing::everythingIn(*fixture.db);
+        now.sort();
+        all.sort();
+        COMPARE_LIBRARY(now, all);
     }
 
     void cleansOnlyTheChosenOnes() {

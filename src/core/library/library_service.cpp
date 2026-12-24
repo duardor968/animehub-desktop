@@ -488,7 +488,8 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
                 trashed.files.append({.number = episode.number,
                                       .path = location.path,
                                       .trashPath = *trash_path,
-                                      .size = size});
+                                      .size = size,
+                                      .id = location.id});
             }
             touched = true;
             if (auto cleared = repository_.removeEpisodeFile(slug, episode.number, location.path);
@@ -529,7 +530,8 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
             restored_paths.insert(file.path);
             ++restored;
         }
-        if (auto stored = repository_.setEpisodeFile(slug, file.number, file.path, file.size);
+        if (auto stored =
+                repository_.setEpisodeFile(slug, file.number, file.path, file.size, file.id);
             !stored) {
             error = stored.error();
             break;

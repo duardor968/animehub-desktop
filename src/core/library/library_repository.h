@@ -199,8 +199,9 @@ public:
         return history_;
     }
 
+    // With `id`, a file that comes back takes the one it had among the copies of the episode.
     Stored<void> setEpisodeFile(const QString& slug, double number, const QString& path,
-                                qint64 size);
+                                qint64 size, qint64 id = 0);
     Stored<void> clearEpisodeFile(const QString& slug, double number);
     [[nodiscard]] Stored<QList<EpisodeLocation>> episodeLocations(const QString& slug,
                                                                   double number) const;
@@ -258,7 +259,7 @@ private:
     // Runs `work` once in the life of a library; how many rows it changed.
     Stored<int> once(const QString& name, const std::function<Stored<int>()>& work);
     Stored<void> storeEpisodeFile(const QString& slug, double number, const QString& path,
-                                  qint64 size);
+                                  qint64 size, qint64 id = 0);
     Stored<void> updateLegacyFile(const QString& slug, double number);
     Stored<void> pruneUnreferencedFile(const QString& path);
     Stored<void> selectBestFile(const QString& slug, EpisodeRecord& episode) const;

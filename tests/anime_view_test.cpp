@@ -16,6 +16,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <array>
+#include <functional>
+
 using namespace animehub;
 using app::AnimeView;
 using downloads::TaskState;
@@ -1494,8 +1497,38 @@ private slots:
         services.keepAhead = &keep;
         f.view = std::make_unique<AnimeView>(services);
         f.view->open(slug);
-        f.view->setKeepAhead(1);
         QSignalSpy undoable(f.view.get(), &AnimeView::undoable);
+
+        // To the bin by hand, one or the watched ones, also of an episode with two copies: the
+        // library is as it was, with the same one of them opening.
+        const auto copy = QDir(f.downloads).filePath(QStringLiteral("copy.mkv"));
+        QVERIFY(QFile::copy(path(1), copy));
+        const auto elsewhere = f.root.filePath(QStringLiteral("elsewhere.mkv"));
+        QVERIFY(QFile::copy(path(2), elsewhere));
+        QVERIFY(f.repo->setEpisodeFile(slug, 1, copy, 2048));
+        QVERIFY(f.library->markEpisodes(slug, {1, 2}, true));
+        const auto whole = everythingIn(*f.db);
+        const std::array<std::function<void()>, 2> bins{[&f] { f.view->trashFile(1); },
+                                                        [&f] { f.view->trashWatched(); }};
+        for (const auto& go : bins) {
+            go();
+            QVERIFY(!QFile::exists(path(1)) && !QFile::exists(copy));
+            f.view->undo();
+            QVERIFY(QFile::exists(path(1)) && QFile::exists(copy));
+            COMPARE_LIBRARY(everythingIn(*f.db), whole);
+        }
+        // With another copy found since, the one there was opens again.
+        f.view->trashFile(2);
+        QVERIFY(f.repo->setEpisodeFile(slug, 2, elsewhere, 2048));
+        f.view->undo();
+        QCOMPARE(f.repo->episode(slug, 2)->value().filePath, path(2));
+        QVERIFY(f.repo->removeEpisodeFile(slug, 2, elsewhere));
+        COMPARE_LIBRARY(everythingIn(*f.db), whole);
+        QVERIFY(f.repo->removeEpisodeFile(slug, 1, copy));
+        QVERIFY(f.library->markEpisodes(slug, {1, 2}, false));
+        undoable.clear();
+
+        f.view->setKeepAhead(1);
         QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
         f.view->markWatched(1);
         QCOMPARE(undoable.last().first().toString(),
