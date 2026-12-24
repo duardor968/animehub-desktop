@@ -582,6 +582,32 @@ def anime_archived(app):
     expect(not app.sees("Restaurar a la biblioteca"), "the button gone with its reason")
 
 
+@flow("anime-back")
+def anime_back(app):
+    """The way back leaves nothing of its own over the place it leads to; and ↑ goes back as ↓ came."""
+
+    def back(place, tip):
+        link = f"Volver a {place}"
+        app.hover(link)
+        app.wait(f"ToolTip.toolTip.visible && ToolTip.toolTip.text.startsWith('{link}')", label=link)
+        app.click(link)
+        expect(not app.js("ToolTip.toolTip.visible", **tip), f"nothing of it left at {place}")
+
+    app.anime("Shiroi Kiro")
+    app.anime("Hoshikuzu Ferry: Segunda travesía")
+    back("Shiroi Kiro", {"label": "Volver a Inicio"})  # the pointer is on the next one now
+    app.hover("Catálogo", role="PageTab")
+    back("Inicio", {"label": "Catálogo", "role": "PageTab"})
+
+    app.anime("Hoshikuzu Ferry: Segunda travesía")
+    show_episode(app, 13)
+    app.key("Down")
+    down = app.focus()
+    expect("Episodio" not in down["labels"][0], f"past the last row, what there is to know, not {down}")
+    app.key("Up")
+    expect("Episodio 13" in app.focus()["labels"][0], f"and back to the last row, not {app.focus()}")
+
+
 @flow("anime-queue", transfers=True, prepare=slow_downloads)
 def anime_queue(app):
     """Choosing episodes and asking for them; a card's download is let go of again."""

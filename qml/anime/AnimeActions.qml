@@ -87,13 +87,17 @@ Flow {
                     sum += item.width + spacing
             return sum
         }
-        // The icons that fit after them, or all where they have a line of their own anyway.
-        readonly property int icons: {
-            const room = Math.floor((root.width - worded + tools.spacing) / (Tokens.primaryHeight + tools.spacing))
-            return room > 0 ? room : 3
-        }
+        // The icons that fit after them.
+        readonly property int room: Math.floor((root.width - worded + tools.spacing) / (Tokens.primaryHeight + tools.spacing))
+        // With a main action that leaves the usual one beside it, the first has the line for itself
+        // unless all of them fit in it: no icon is left alone at its end.
+        readonly property Item alone: root.brief ? null : root.archived ? restore : rewatch.visible ? main : null
+        readonly property bool parted: alone !== null && room < (star.wanted ? 2 : 1) + (bell.wanted ? 1 : 0)
+        // All of them where they have a line of their own anyway.
+        readonly property int icons: parted || room <= 0 ? 3 : room
 
-        width: Math.min(root.width, worded + tools.width + (folder.visible ? folder.width + spacing : 0) + 1)
+        width: parted ? Math.min(root.width, Math.max(alone.width, worded - alone.width - spacing + tools.width) + 1)
+                      : Math.min(root.width, worded + tools.width + (folder.visible ? folder.width + spacing : 0) + 1)
         spacing: 8
 
         Quiet {
@@ -165,6 +169,7 @@ Flow {
             onMenuRequested: downloadMenu.rebuild()
         }
         Quiet {
+            id: rewatch
             visible: root.view.canRewatch && !root.brief
             text: root.view.rewatchText
             icon.source: Theme.source(root.view.rewatchDownloads ? Theme.icon.download : Theme.icon.play)
@@ -194,7 +199,8 @@ Flow {
 
             Tool {
                 id: star
-                visible: root.view.loaded && !root.brief && buttons.icons > 1
+                readonly property bool wanted: root.view.loaded && !root.brief
+                visible: wanted && buttons.icons > 1
                 icon.source: Theme.source(root.view.favorite ? Theme.icon.starFilled : Theme.icon.star)
                 text: root.view.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
                 Accessible.checkable: true
@@ -203,7 +209,8 @@ Flow {
             }
             Tool {
                 id: bell
-                visible: root.view.airing && root.view.inLibrary && !root.brief && buttons.icons > 2
+                readonly property bool wanted: root.view.airing && root.view.inLibrary && !root.brief
+                visible: wanted && buttons.icons > 2
                 icon.source: Theme.source(root.view.notify ? Theme.icon.bell : Theme.icon.bellOff)
                 text: "Episodios nuevos: " + root.newsTexts[root.news].toLowerCase()
                 Accessible.role: Accessible.ButtonMenu
