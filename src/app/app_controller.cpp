@@ -150,7 +150,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
     QDir().mkpath(paths_.data);
     const QString settings_path = QDir(paths_.data).filePath(QStringLiteral("settings.ini"));
     const QString db_path = QDir(paths_.data).filePath(QStringLiteral("library.sqlite3"));
-    const bool existing_profile = QFileInfo::exists(db_path) || QFileInfo::exists(settings_path);
+    // Settings alone are no earlier version's: every one of them left a library too.
+    const bool existing_profile = QFileInfo::exists(db_path);
     settings_ = std::make_unique<AppSettings>(settings_path, paths_.downloads);
     settings_->setIsolated(paths_.isolated);
     auto database = storage::Database::open(db_path);
