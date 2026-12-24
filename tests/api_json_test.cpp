@@ -261,6 +261,56 @@ private slots:
         QVERIFY(!json::decodeProblem("{\"data\":1}"));
     }
 
+    // The answers of production of 2026-12-24, and one with works as the contract gives them.
+    void decodesChanges() {
+        const auto quiet =
+            json::decodeChanges(R"({"data":[],"meta":{"since":"2026-12-24T10:30:00.000Z",)"
+                                R"("until":"2026-12-24T14:30:00.000Z","complete":true}})");
+        QVERIFY2(quiet, qPrintable(why(quiet)));
+        QVERIFY(quiet->items.isEmpty());
+        QVERIFY(quiet->complete);
+        QCOMPARE(quiet->until.text, QStringLiteral("2026-12-24T14:30:00.000Z"));
+        QCOMPARE(quiet->until.ms, 1'798'122'600'000);
+
+        const auto partial =
+            json::decodeChanges(R"({"data":[],"meta":{"since":"2026-12-23T14:48:58.000Z",)"
+                                R"("until":"2026-12-24T14:30:00.000Z","complete":false}})");
+        QVERIFY2(partial, qPrintable(why(partial)));
+        QVERIFY(!partial->complete);
+
+        const auto some = json::decodeChanges(
+            R"({"data":[{"slug":"one-piece","changedAt":"2026-12-24T14:31:07.482Z",)"
+            R"("latestEpisodePublishedAt":null,"status":"AIRING"}],)"
+            R"("meta":{"since":"2026-12-24T14:00:00.000Z",)"
+            R"("until":"2026-12-24T14:30:00.000Z","complete":true}})");
+        QVERIFY2(some, qPrintable(why(some)));
+        QCOMPARE(some->items.size(), 1);
+        QCOMPARE(some->items[0].slug, QStringLiteral("one-piece"));
+        QCOMPARE(some->items[0].changedAt.text, QStringLiteral("2026-12-24T14:31:07.482Z"));
+        QCOMPARE(some->items[0].changedAt.ms, 1'798'122'667'482);
+    }
+
+    // What is missing or cannot be read is never taken for "nothing changed".
+    void refusesChangesItCannotTrust_data() {
+        QTest::addColumn<QByteArray>("body");
+        QTest::newRow("no complete")
+            << QByteArray(R"({"data":[],"meta":{"until":"2026-12-24T14:30:00.000Z"}})");
+        QTest::newRow("no until") << QByteArray(R"({"data":[],"meta":{"complete":true}})");
+        QTest::newRow("until without its zone")
+            << QByteArray(R"({"data":[],"meta":{"until":"2026-12-24T14:30:00","complete":true}})");
+        QTest::newRow("no list") << QByteArray(
+            R"({"meta":{"until":"2026-12-24T14:30:00.000Z","complete":true}})");
+        QTest::newRow("a work without its time") << QByteArray(
+            R"({"data":[{"slug":"a"}],"meta":{"until":"2026-12-24T14:30:00.000Z","complete":true}})");
+        QTest::newRow("cut") << QByteArray("{\"data\":[{\"slug\":\"a\",\"chan");
+        QTest::newRow("a page of a network") << QByteArray("<html>Sign in</html>");
+    }
+
+    void refusesChangesItCannotTrust() {
+        QFETCH(QByteArray, body);
+        QVERIFY(!json::decodeChanges(body));
+    }
+
     void encodesResolveRequests() {
         const auto body =
             json::encodeResolveRequest({.episodeNumbers = {1, 2.5},

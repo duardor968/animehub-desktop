@@ -141,6 +141,25 @@ struct EpisodePage {
     std::optional<double> lastNumber;
 };
 
+// A moment as the server says it. It goes back word for word, since the caches on the way share an
+// answer by its URL; two are compared by `ms`, never with this computer's clock.
+struct Instant {
+    QString text;
+    qint64 ms = 0;
+};
+
+struct AnimeChange {
+    QString slug;
+    Instant changedAt;
+};
+
+// The works whose stored information changed since a moment, the oldest change first.
+struct AnimeChanges {
+    QList<AnimeChange> items;
+    Instant until;         // the `since` of the next question: nothing before it is still to appear
+    bool complete = false; // false: it cannot tell what changed, and every work has to be looked at
+};
+
 struct ScheduleEntry {
     AnimeSummary anime;
     Episode latestEpisode;

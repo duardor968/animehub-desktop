@@ -222,6 +222,55 @@ private slots:
         QVERIFY(collected.results.isEmpty());
     }
 
+    // The time goes back as it came, and what is saved of a work is one copy whatever it was
+    // asked with.
+    void asksWhatChangedAndForACopyAsOfThen() {
+        QStringList queries;
+        const auto answer = [&](const QByteArray& body) {
+            return [&queries, body](const HttpTestServer::Request& request) {
+                queries.append(QString::fromLatin1(request.query));
+                return HttpTestServer::Response{.body = body};
+            };
+        };
+        server_->route("GET", "/api/v1/anime/changes",
+                       answer(R"({"data":[],"meta":{"until":"2026-12-24T14:30:00.000Z",)"
+                              R"("complete":true}})"));
+        Collected<AnimeChanges> changes;
+        client_->changes(QStringLiteral("2026-12-24T14:30:00.000+00:00"), this, changes.callback());
+        QTRY_COMPARE(changes.results.size(), 1);
+        QVERIFY(changes.results[0]);
+        QCOMPARE(queries.takeFirst(), QStringLiteral("since=2026-12-24T14:30:00.000%2B00:00"));
+
+        server_->route("GET", "/api/v1/anime/sousou-no-frieren", answer(fixture("anime.json")));
+        Collected<AnimeDetail> refreshed;
+        client_->anime(QStringLiteral("sousou-no-frieren"), this, refreshed.callback(),
+                       CachePolicy::CacheThenNetwork, QStringLiteral("2026-12-24T14:31:07.482Z"));
+        QTRY_COMPARE(refreshed.results.size(), 1);
+        QVERIFY(refreshed.results[0]);
+        QCOMPARE(queries.takeFirst(), QStringLiteral("asOf=2026-12-24T14:31:07.482Z"));
+
+        Collected<AnimeDetail> page;
+        client_->anime(QStringLiteral("sousou-no-frieren"), this, page.callback());
+        QCOMPARE(page.results.size(), 1);
+        QCOMPARE(page.results[0]->origin, Origin::Cache);
+        QTRY_COMPARE(page.results.size(), 2);
+        QCOMPARE(queries.takeFirst(), QString());
+    }
+
+    // A 404 of a proxy while the API restarts says nothing of the work.
+    void tellsTheApisAnswerFromAProxys() {
+        server_->json("/api/v1/anime/gone", fixture("notfound.json"), 404);
+        server_->json("/api/v1/anime/restarting", "404 page not found", 404);
+        Collected<AnimeDetail> gone;
+        Collected<AnimeDetail> restarting;
+        client_->anime(QStringLiteral("gone"), this, gone.callback());
+        client_->anime(QStringLiteral("restarting"), this, restarting.callback());
+        QTRY_VERIFY(gone.results.size() == 1 && restarting.results.size() == 1);
+        QVERIFY(gone.results[0].error().byApi);
+        QVERIFY(!restarting.results[0].error().byApi);
+        QCOMPARE(restarting.results[0].error().kind, ApiError::Kind::NotFound);
+    }
+
     void buildsCatalogQueries() {
         const auto url =
             ApiClient::catalogUrl(QUrl(QStringLiteral("https://api.test/api/v1/")),

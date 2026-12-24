@@ -47,6 +47,11 @@ QString orderQueryValue(CatalogOrder order) {
     return {};
 }
 
+// An offset's `+` would reach the server as a space.
+QString timeQueryValue(const QString& text) {
+    return QString::fromLatin1(QUrl::toPercentEncoding(text, ":"));
+}
+
 std::chrono::seconds retryAfter(const QNetworkReply& reply) {
     bool ok = false;
     const auto seconds = reply.rawHeader("Retry-After").trimmed().toLongLong(&ok);
@@ -73,6 +78,7 @@ ApiError errorFrom(QNetworkReply& reply, const QByteArray& body) {
         error.retryAfter = retryAfter(reply);
     }
     const auto problem = json::decodeProblem(body);
+    error.byApi = problem.has_value();
     error.message = problem ? (problem->detail.isEmpty() ? problem->title : problem->detail)
                             : QStringLiteral("HTTP %1").arg(status);
     return error;
@@ -173,18 +179,18 @@ void ApiClient::suggestions(const QString& text, QObject* context,
 }
 
 void ApiClient::anime(const QString& slug, QObject* context, Callback<AnimeDetail> done,
-                      CachePolicy policy) {
+                      CachePolicy policy, const QString& as_of) {
     if (!json::isSafeSlug(slug)) {
         done(std::unexpected(
             ApiError{.kind = ApiError::Kind::NotFound, .message = QStringLiteral("bad slug")}));
         return;
     }
     get(endpoint(QStringLiteral("anime/") + slug), policy, context,
-        decodeWith<AnimeDetail>(&json::decodeAnime, std::move(done)));
+        decodeWith<AnimeDetail>(&json::decodeAnime, std::move(done)), as_of);
 }
 
 void ApiClient::episodes(const QString& slug, int page, QObject* context,
-                         Callback<EpisodePage> done, CachePolicy policy) {
+                         Callback<EpisodePage> done, CachePolicy policy, const QString& as_of) {
     if (!json::isSafeSlug(slug)) {
         done(std::unexpected(
             ApiError{.kind = ApiError::Kind::NotFound, .message = QStringLiteral("bad slug")}));
@@ -192,7 +198,15 @@ void ApiClient::episodes(const QString& slug, int page, QObject* context,
     }
     QUrl url = endpoint(QStringLiteral("anime/") + slug + QStringLiteral("/episodes"));
     url.setQuery(QUrlQuery{{QStringLiteral("page"), QString::number(std::max(page, 1))}});
-    get(url, policy, context, decodeWith<EpisodePage>(&json::decodeEpisodes, std::move(done)));
+    get(url, policy, context, decodeWith<EpisodePage>(&json::decodeEpisodes, std::move(done)),
+        as_of);
+}
+
+void ApiClient::changes(const QString& since, QObject* context, Callback<AnimeChanges> done) {
+    QUrl url = endpoint(QStringLiteral("anime/changes"));
+    url.setQuery(QUrlQuery{{QStringLiteral("since"), timeQueryValue(since)}});
+    get(url, CachePolicy::NetworkOnly, context,
+        decodeWith<AnimeChanges>(&json::decodeChanges, std::move(done)));
 }
 
 void ApiClient::schedule(QObject* context, Callback<Schedule> done, CachePolicy policy) {
@@ -212,7 +226,8 @@ void ApiClient::resolve(const QString& slug, const ResolveRequest& request, QObj
          decodeWith<Resolution>(&json::decodeResolution, std::move(done)));
 }
 
-void ApiClient::get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done) {
+void ApiClient::get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done,
+                    const QString& as_of) {
     if (policy == CachePolicy::CacheThenNetwork) {
         if (auto entry = cache_.read(url)) {
             done(Fetched<QByteArray>{.value = std::move(entry->body),
@@ -220,7 +235,13 @@ void ApiClient::get(const QUrl& url, CachePolicy policy, QObject* context, RawCa
                                      .savedAt = entry->savedAt});
         }
     }
-    QNetworkRequest request(url);
+    QUrl asked = url;
+    if (!as_of.isEmpty()) {
+        QUrlQuery query(url);
+        query.addQueryItem(QStringLiteral("asOf"), timeQueryValue(as_of));
+        asked.setQuery(query);
+    }
+    QNetworkRequest request(asked);
     request.setHeader(QNetworkRequest::UserAgentHeader, options_.userAgent);
     request.setRawHeader("Accept", "application/json");
     request.setTransferTimeout(options_.timeout);

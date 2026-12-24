@@ -199,6 +199,16 @@ public:
         return optionalDateTime(object, path, key);
     }
 
+    // With its zone: without one it would be read as this computer's time.
+    Instant instant(const QJsonObject& object, const QString& path, QLatin1StringView key) {
+        const auto value = dateTime(object, path, key);
+        if (value.isValid() && value.timeSpec() == Qt::LocalTime) {
+            fail(join(path, key), u"expected a time zone");
+        }
+        return {.text = object.value(key).toString(),
+                .ms = value.isValid() ? value.toMSecsSinceEpoch() : 0};
+    }
+
     static QString join(const QString& path, QLatin1StringView key) {
         return path.isEmpty() ? QString(key) : path + QLatin1Char('.') + key;
     }
@@ -461,6 +471,27 @@ Decoded<EpisodePage> decodeEpisodes(const QByteArray& body) {
     page.firstNumber = reader.optionalNumber(meta, path, L("firstNumber"));
     page.lastNumber = reader.optionalNumber(meta, path, L("lastNumber"));
     return finish(reader, std::move(page));
+}
+
+Decoded<AnimeChanges> decodeChanges(const QByteArray& body) {
+    using L = QLatin1StringView;
+    const auto root = rootObject(body);
+    if (!root) {
+        return std::unexpected(root.error());
+    }
+    Reader reader;
+    AnimeChanges changes;
+    changes.items = reader.list<AnimeChange>(
+        reader.array(*root, {}, L("data")), QStringLiteral("data"),
+        [&](const QJsonObject& item, const QString& path) {
+            return AnimeChange{.slug = reader.text(item, path, L("slug")),
+                               .changedAt = reader.instant(item, path, L("changedAt"))};
+        });
+    const auto meta = reader.object(*root, {}, L("meta"));
+    const QString path = QStringLiteral("meta");
+    changes.until = reader.instant(meta, path, L("until"));
+    changes.complete = reader.boolean(meta, path, L("complete"));
+    return finish(reader, std::move(changes));
 }
 
 Decoded<Schedule> decodeSchedule(const QByteArray& body) {

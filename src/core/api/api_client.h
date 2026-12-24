@@ -32,6 +32,7 @@ struct ApiError {
     int httpStatus = 0;
     QString message;
     std::chrono::seconds retryAfter{0};
+    bool byApi = false; // the API's own words, not those of a proxy or a portal on the way
 
     // The server could not be reached, rather than answering that it cannot.
     [[nodiscard]] bool offline() const {
@@ -83,10 +84,14 @@ public:
     void catalog(const CatalogQuery& query, QObject* context, Callback<CatalogPage> done,
                  CachePolicy policy = CachePolicy::NetworkElseCache);
     void suggestions(const QString& text, QObject* context, Callback<QList<AnimeSummary>> done);
+    // With `as_of` (an Instant's text), the network's answer holds what had changed by then, past
+    // any cache on the way; the copy saved here is the same one with it or without it.
     void anime(const QString& slug, QObject* context, Callback<AnimeDetail> done,
-               CachePolicy policy = CachePolicy::CacheThenNetwork);
+               CachePolicy policy = CachePolicy::CacheThenNetwork, const QString& as_of = {});
     void episodes(const QString& slug, int page, QObject* context, Callback<EpisodePage> done,
-                  CachePolicy policy = CachePolicy::NetworkElseCache);
+                  CachePolicy policy = CachePolicy::NetworkElseCache, const QString& as_of = {});
+    // What changed at or after `since`, an Instant's text.
+    void changes(const QString& since, QObject* context, Callback<AnimeChanges> done);
     void schedule(QObject* context, Callback<Schedule> done,
                   CachePolicy policy = CachePolicy::NetworkElseCache);
     void resolve(const QString& slug, const ResolveRequest& request, QObject* context,
@@ -97,7 +102,8 @@ public:
 private:
     using RawCallback = std::function<void(const Result<QByteArray>&)>;
 
-    void get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done);
+    void get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done,
+             const QString& as_of = {});
     void post(const QUrl& url, const QByteArray& body, QObject* context, RawCallback done);
     void send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, QObject* context,
               RawCallback done);
