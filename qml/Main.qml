@@ -301,6 +301,16 @@ ApplicationWindow {
             onClicked: window.app.updater.handlePillClick()
         }
         ToolButton {
+            objectName: "searchButton"
+            anchors.verticalCenter: parent.verticalCenter
+            icon.source: Theme.source("e721")
+            icon.color: Tokens.ink
+            display: AbstractButton.IconOnly
+            text: "Buscar (Ctrl+K)"
+            Accessible.name: "Buscar"
+            onClicked: window.everywhere().open()
+        }
+        ToolButton {
             id: settingsButton
             readonly property bool news: window.app.updater.hasUnreadReleaseNotes
 
@@ -457,6 +467,23 @@ ApplicationWindow {
         function onSlugChanged() { rememberLater.restart() }
     }
 
+    // The search over everything, made while nobody waits for it: it opens in one frame.
+    property SearchPanel searchPanel: null
+    function everywhere() {
+        if (!searchPanel)
+            searchPanel = searchComponent.createObject(window) as SearchPanel
+        return searchPanel
+    }
+    Component {
+        id: searchComponent
+        SearchPanel { app: window.app; shell: window }
+    }
+    Timer {
+        interval: 1500
+        running: window.visible
+        onTriggered: window.everywhere()
+    }
+
     // The three that hold much are made the first time they are asked for.
     property SettingsDialog settingsDialog: null
     property ChangelogDialog changelogDialog: null
@@ -481,6 +508,7 @@ ApplicationWindow {
         settings()
         changelog()
         setup()
+        everywhere()
     }
     Component {
         id: settingsComponent
@@ -553,6 +581,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+2"; enabled: window.modalLayers === 0; onActivated: window.showPage(1) }
     Shortcut { sequence: "Ctrl+3"; enabled: window.modalLayers === 0; onActivated: window.showPage(2) }
     Shortcut { sequence: "Ctrl+4"; enabled: window.modalLayers === 0; onActivated: window.showPage(3) }
+    Shortcut { sequence: "Ctrl+K"; enabled: window.modalLayers === 0; onActivated: window.everywhere().open() }
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
     Shortcut { sequence: "Ctrl+Q"; enabled: window.modalLayers === 0; onActivated: window.app.requestQuit() }
