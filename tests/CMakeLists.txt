@@ -270,3 +270,22 @@ elseif(WIN32)
   target_link_libraries(notifier-test PRIVATE advapi32 ole32 oleaut32 runtimeobject)
   animehub_add_test(trash-test trash_win_test.cpp)
 endif()
+
+# Not a test: run by hand to measure a queue of 1,000 episodes (see its header).
+qt_add_executable(download-queue-probe download_queue_probe.cpp ../src/app/library_model.cpp
+  ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
+  ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
+  ../src/app/app_settings.cpp)
+target_include_directories(download-queue-probe PRIVATE ../src)
+target_compile_definitions(download-queue-probe PRIVATE
+  ANIMEHUB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+)
+target_link_libraries(download-queue-probe PRIVATE animehub-core animehub-test-support Qt6::Test
+  Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(download-queue-probe PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(download-queue-probe PRIVATE Qt6::DBus)
+endif()
+animehub_configure_target(download-queue-probe)
+set_target_properties(download-queue-probe PROPERTIES WIN32_EXECUTABLE FALSE)
