@@ -141,6 +141,7 @@ class Stand:
         """A flow of the app's own, whole; returns what went wrong, if anything did."""
         profile, _, api = self.profile(name, **needs)
         size = "1100x720"
+        Path(f"{shot}.log").unlink(missing_ok=True)  # the app adds to what an earlier run left
         process, log = start(
             self.exe, profile, size, 1, api, self.now(),
             "--smoke-flow", flow, "--smoke-screenshot", str(shot), *theme_options(self.theme),

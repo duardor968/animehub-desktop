@@ -228,7 +228,8 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
             return check(light() == expected, what);
         };
         key(Qt::Key_Tab);
-        const bool wasLight = light();
+        // The option chosen, which --smoke-theme does not change.
+        const bool wasLight = focused().contains(u"Claro");
         qInfo() << "Flow theme:" << focused();
         if (!pick(wasLight ? Qt::Key_Left : Qt::Key_Right, "the arrow puts the other theme on",
                   !wasLight) ||
