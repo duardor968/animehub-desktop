@@ -36,6 +36,7 @@ const QStringList& copiedSettings() {
         QStringLiteral("updates/autoOpenReleaseNotes"),
         QStringLiteral("notices/jdownloaderOfferHidden"),
         QStringLiteral("notices/serversOfferHidden"),
+        QStringLiteral("ui/theme"),
         QStringLiteral("ui/downloadEpisodesStyle"),
         QStringLiteral("ui/scheduleViewMode"),
         QStringLiteral("ui/scheduleFollowingOnly"),
