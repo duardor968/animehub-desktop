@@ -43,7 +43,7 @@ Item {
     Bar {
         id: line
         yields: [unwatched, watched, everything]
-        more: more
+        overflow: more
 
         ToolButton {
             icon.source: Theme.source(Theme.icon.cancel)

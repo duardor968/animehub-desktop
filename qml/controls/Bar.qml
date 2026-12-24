@@ -7,9 +7,9 @@ import QtQuick
 // its own padding and `height: parent.height`. A piece that is not visible leaves its place.
 //
 //     Bar {
-//         available: page.width             // the widest it may be
+//         available: page.width              // the widest it may be
 //         yields: [folder, bell, download]  // what makes room, the first one first
-//         more: moreButton                  // «⋯», where those that leave are
+//         overflow: moreButton              // «⋯», where those that leave are
 //
 //         Button { highlighted: true; text: "Continuar ep. 5" }
 //         Button { id: download; keepsIcon: true; text: "Descargar"; icon.source: … }
@@ -25,7 +25,7 @@ Item {
     default property alias pieces: line.data
     property real available: Infinity
     property list<Item> yields
-    property alias more: line.more
+    property alias overflow: line.overflow
     // What all of them take, whole.
     readonly property real fullWidth: fit.whole
     // What is still missing once all of them have made room: the main one's `width` gives it up, its
@@ -58,7 +58,7 @@ Item {
         }
         let room = whole
         const given = []
-        let opened = more === null || told(more, "wanted")
+        let opened = overflow === null || told(overflow, "wanted")
         while (room > available && given.length < yields.length) {
             const item = yields[given.length]
             given.push(item)
@@ -67,7 +67,7 @@ Item {
             const stays = told(item, "keepsIcon")
             room -= told(item, "fullWidth") - (stays ? told(item, "iconWidth") : 0)
             if (!stays && !opened) {
-                room += told(more, "fullWidth")
+                room += told(overflow, "fullWidth")
                 opened = true
             }
         }
@@ -81,7 +81,7 @@ Item {
     }
 
     visible: wanted && !folded
-    implicitWidth: line.implicitWidth
+    implicitWidth: shown.reduce((sum, item) => sum + item.width, 0)
     implicitHeight: Tokens.controlHeight
 
     // Under the blue one there is none: nothing of it shows around its corners.

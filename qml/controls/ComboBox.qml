@@ -29,6 +29,7 @@ T.ComboBox {
         rightPadding: 38
         font.weight: Font.Normal
         background: LineFace {
+            implicitHeight: 40
             lit: option.hovered || option.highlighted
             pressed: option.down
             first: option.index === 0

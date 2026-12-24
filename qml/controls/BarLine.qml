@@ -9,5 +9,5 @@ Row {
     property bool roundEnd: true
     property var given: []
     // «⋯», there as soon as something went into it.
-    property Item more: null
+    property Item overflow: null
 }

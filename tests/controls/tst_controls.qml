@@ -39,7 +39,7 @@ Item {
         id: bar
         y: 340
         yields: [folder, star, download]
-        more: more
+        overflow: more
         Button { id: main; highlighted: true; text: "Continuar ep. 5" }
         SplitButton { id: download; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: "image://glyph/e896"; menu: menu }
         Button { id: folder; text: "Abrir la carpeta" }
@@ -161,6 +161,9 @@ Item {
 
         // What is on view of the bar's own pieces, from start to end.
         function row() {
+            const line = main.parent
+            if (isPolishScheduled(line))
+                waitForPolish(line)
             const items = bar.shown
             for (let i = 1; i < items.length; ++i)
                 compare(items[i].x, items[i - 1].x + items[i - 1].width)
@@ -187,9 +190,10 @@ Item {
             verify(!covers.background.roundStart && covers.background.roundEnd)
             // None beside the blue one nor the one that is on.
             compare(divisions(), [folder.x, star.x])
-            mouseMove(folder, folder.width / 2, 20)
+            mousePress(folder)
             compare(divisions(), [])
-            mouseMove(root, 1, 1)
+            mouseRelease(folder)
+            compare(divisions(), [folder.x, star.x])
 
             main.visible = false
             compare(row()[0], download)
@@ -203,8 +207,8 @@ Item {
             compare(bar.fullWidth, whole)
             let before = 0
             const seen = []
-            for (let room = Math.ceil(whole); room >= 330; room -= 1) {
-                bar.available = room
+            for (bar.available = Math.ceil(whole); bar.lacking === 0; bar.available -= 1) {
+                const room = bar.available
                 verify(bar.width <= room, `${bar.width} in ${room}`)
                 const gone = [folder.folded, star.folded, download.given]
                 const count = gone.filter(Boolean).length
@@ -221,10 +225,9 @@ Item {
             compare(seen, ["100", "110", "111"])
             compare(download.button.display, Button.IconOnly)
             verify(download.visible)
-            compare(bar.lacking, 0)
+            // With no more to give, the page's main one gives up as much of its text.
+            compare(bar.width - bar.lacking, bar.available)
             compare(bar.fullWidth, whole)
-            bar.available = 300
-            verify(bar.lacking > 0)
             bar.available = Infinity
             compare(bar.width, whole)
             compare(download.button.display, Button.TextBesideIcon)

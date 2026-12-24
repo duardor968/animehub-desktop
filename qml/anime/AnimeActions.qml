@@ -57,7 +57,7 @@ Flow {
 
         available: root.width
         yields: [folder, bell, star, rewatch].concat(lead === join ? [] : join, lead === download ? [] : download)
-        more: moreButton
+        overflow: moreButton
 
         Button {
             id: restore

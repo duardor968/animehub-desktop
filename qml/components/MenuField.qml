@@ -11,10 +11,11 @@ AbstractButton {
 
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: Tokens.controlHeight
-    leftPadding: 14
-    rightPadding: 36
+    leftPadding: 16
+    rightPadding: 38
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
+    font.weight: Font.DemiBold
     Accessible.role: Accessible.ButtonMenu
     Accessible.onPressAction: click()
     Keys.onReturnPressed: click()
@@ -22,16 +23,13 @@ AbstractButton {
     Keys.onDownPressed: click()
     onClicked: menu.show(root)
 
-    background: Rectangle {
-        radius: Tokens.fieldRadius
-        color: Tokens.layer(!root.enabled ? 0.04 : root.down || root.menu?.visible ? 0.05 : root.hovered ? 0.11 : 0.07)
-        border.width: Tokens.outline
-        border.color: Tokens.outlineOf(root.enabled)
-        Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
+    background: Face {
+        target: root
+        over: root.hovered
+        down: root.down || (root.menu?.visible ?? false)
 
-        FocusRing { target: root; radiusInside: Tokens.fieldRadius }
         Glyph {
-            x: parent.width - width - 14
+            x: parent.width - width - 15
             anchors.verticalCenter: parent.verticalCenter
             glyph: Theme.icon.chevronDown
             size: 12
@@ -45,6 +43,7 @@ AbstractButton {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, parent.width - (counted.visible ? 8 + counted.implicitWidth : 0))
             text: root.text
+            font.weight: root.font.weight
             elide: Text.ElideRight
             Accessible.ignored: true
         }
