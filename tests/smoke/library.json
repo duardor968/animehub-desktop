@@ -140,7 +140,7 @@
     {"work": "Kaze no Kōkai", "episodes": "191", "state": "downloading", "provider": "PIXELDRAIN", "size": 298, "done": 0.18},
     {"work": "Kaze no Kōkai", "episodes": "192", "state": "verifying", "provider": "MEGA", "size": 301, "done": 1},
     {"work": "Kaze no Kōkai", "episodes": "193-201", "state": "queued"},
-    {"work": "Tatami to Uchūsen", "episodes": "4-6", "state": "queued"},
+    {"work": "Tatami to Uchūsen", "episodes": "4-6", "state": "queued", "size": 300, "done": 0.000001},
     {"work": "Ryū wa Kayōbi ni Tobanai", "episodes": "4", "state": "resolving"},
     {"work": "Usagi Kōjō", "episodes": "1", "state": "paused", "provider": "PIXELDRAIN", "size": 355, "done": 0.4},
     {"work": "Usagi Kōjō", "episodes": "2-3", "state": "paused"},

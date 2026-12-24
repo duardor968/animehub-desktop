@@ -6,6 +6,7 @@ that a page can be laid out anew without touching its flow."""
 
 import contextlib
 import sqlite3
+import time
 import traceback
 
 from app import Failure, rows_of
@@ -227,6 +228,200 @@ def downloads_order(app):
     app.click("Más opciones de Descargas")
     app.choose("Pausar cola")
     app.until("the queue is paused", lambda: app.sees("Reanudar cola"))
+
+
+@flow("downloads-lead", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def downloads_lead(app):
+    """The series on top with the keyboard: its menu, an episode that goes and comes back, and what
+    takes the focus once the series is not there."""
+    queue_three(app)
+
+    app.click(f"Episodios de {FIRST}")
+    app.until("it unfolds", lambda: app.sees(like="Episodio 8", role="ListItem"))
+    app.key("Menu")
+    expect(app.sees("Ver ficha", role="MenuItem"), "the menu key opens the menu of the series")
+    app.key("Esc")
+    expect(f"Ocultar episodios de {FIRST}" in app.focus()["labels"], "back on the button it was on")
+
+    app.click(like="Cancelar la descarga, Episodio 8")
+    app.until("the last episode goes", lambda: 8 not in states(app, FIRST))
+    app.click("Deshacer")
+    app.until("and comes back", lambda: 8 in states(app, FIRST))
+    app.click(like="Episodio 8", role="ListItem")
+    app.click(like="Episodio 7", role="ListItem")
+    app.key("Tab")
+    expect("Episodio 7" in app.focus()["labels"][-1], "Tab on the buttons of the same episode")
+
+    app.click(f"Ocultar episodios de {FIRST}")
+    for title in (SECOND, THIRD):
+        app.js(f"app.downloads.cancelSeries('{slugify(title)}')")
+    app.until("only the first series is left", lambda: not line_of(app))
+    for menu in (False, True):  # closed, the menu gives the keyboard back to its button
+        if menu:
+            app.click(f"Más opciones de {FIRST}")
+            app.choose("Cancelar 8 episodios")
+        else:
+            app.js(f"app.downloads.cancelSeries('{slugify(FIRST)}')")
+        app.until("nothing is left", lambda: not app.sees(f"Episodios de {FIRST}"))
+        expect(app.focus()["shown"], f"the keyboard on what is seen, not on {app.focus()}")
+        app.click("Deshacer")
+        app.until("it comes back", lambda: app.sees(f"Pausar, {FIRST}"))
+
+    app.click(f"Pausar, {FIRST}")
+    app.click(f"Reanudar, {FIRST}")
+    app.run.gate.set()
+    app.until("it ends", lambda: line_of(app, "Completadas") == [FIRST], 60)
+    focus = app.focus()
+    first = app.find(like="vistos", role="Button", in_={"type": "PendingRow", "nth": 0})[0]
+    expect(focus["box"] == first["box"], f"the keyboard on the first row left, not on {focus}")
+
+
+@flow("downloads-forced", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def downloads_forced(app):
+    """The episode forced says so, with its still and in the table, once in each."""
+    queue_three(app)
+    app.click(f"Episodios de {FIRST}")
+    app.click(like="Episodio 2", role="ListItem", right=True)
+    app.choose("Forzar descarga")
+    app.until("a second one transfers", lambda: states(app, FIRST).get(2) == "downloading")
+    expect(app.sees("Forzada", type="StateChip", in_={"type": "EpisodeLine", "nth": 1}), "its chip")
+    app.click("Compacta")
+    app.until("the episodes in a table", lambda: app.sees("Ep. 2"))
+    line = {"type": "EpisodeLine", "nth": 1}
+    expect(len(app.find(like="Forzada · ", in_=line)) == 1, "said in its line, once")
+    expect(not app.sees("Forzada", type="StateChip", in_=line), "and without the chip")
+    expect(not app.sees(like="Forzada", in_={"type": "EpisodeLine", "nth": 0}), "only in its line")
+
+
+@flow("downloads-ends", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "4"})  # fmt: skip
+def downloads_ends(app):
+    """Nobody to go before: with every episode of the series on top coming down, the menu of the
+    next one does not offer the front; and with all of it paused by hand, one name to go on."""
+    for title, menu, entry in (
+        (SECOND, "Más opciones", "Descargar vistos (4)"),
+        (THIRD, "Más opciones", "Descargar vistos (12)"),
+        (FIRST, "Elegir qué descargar", "Descargar también los vistos (8)"),
+    ):
+        app.anime(title)
+        app.click(menu)
+        app.choose(entry)
+    app.page("Descargas")
+    app.until("the first series transfers whole", lambda: set(states(app, SECOND).values()) == {"downloading"})
+    app.until("the others wait", lambda: line_of(app) == [THIRD, FIRST])
+    app.click(f"Más opciones de {THIRD}")
+    expect(app.sees("Mover al final", role="MenuItem"), "to the end, it can go")
+    expect(not app.sees("Mover al principio", role="MenuItem"), "to the front, it is there")
+    app.key("Esc")
+    app.click(f"Más opciones de {FIRST}")
+    expect(app.sees("Mover al principio", role="MenuItem"), "the last one can go to the front")
+    app.key("Esc")
+
+    for title in (FIRST, THIRD, SECOND):
+        app.click(f"Pausar, {title}")
+    app.until("all of it is paused", lambda: {
+        state for title in (FIRST, SECOND, THIRD) for state in states(app, title).values()
+    } == {"paused"})  # fmt: skip
+    app.until("nothing is left to pause", lambda: not app.sees("Pausar cola"))
+    app.page("Biblioteca")
+    expect(app.sees("Reanudar todo", type="ToolButton"), "the bar resumes it all")
+    app.page("Descargas")
+    app.click("Reanudar todo")
+    app.until("everything goes on", lambda: "downloading" in states(app, SECOND).values())
+    app.until("and can be paused again", lambda: app.sees("Pausar cola"))
+
+
+@flow("downloads-hours")
+def downloads_hours(app):
+    """The hours of the queue to the minute, written; ↑ and ↓ go by fives."""
+    def part(name):
+        return {"like": name, "role": "EditableText"}
+
+    def minutes(name):
+        return app.js(f"app.settings.{name}")
+
+    app.page("Descargas")
+    app.click(name="scheduleTriggerButton")
+    app.click("Franja horaria")
+    app.click(**part("Inicio, hora"))
+    app.type("8")
+    app.key("Tab")
+    expect("Inicio, minutos" in app.focus()["labels"], f"the minutes next, not {app.focus()}")
+    app.type("37")
+    app.key("Tab")
+    app.key("Tab")
+    app.type("27")
+    app.key("Up")
+    app.key("Up")
+    app.click("Aplicar horario de descargas")
+    expect(minutes("scheduleStartMinute") == 8 * 60 + 37, "08:37, as written")
+    expect(minutes("scheduleEndMinute") % 60 == 20, "from :27 up the list, to :25 and :20")
+
+    app.click(name="scheduleTriggerButton")
+    app.click(**part("Inicio, minutos"))
+    app.key("Down")
+    app.click("Aplicar horario de descargas")
+    expect(minutes("scheduleStartMinute") == 8 * 60 + 40, "the next five")
+
+    app.click(name="scheduleTriggerButton")
+    app.click(**part("Fin, minutos"))
+    app.type("99")  # the second figure does not fit in an hour
+    app.js("apply()", name="schedulePopup")
+    end = minutes("scheduleEndMinute")
+    expect(end % 60 == 9, f"what was written, without leaving the field, not {end}")
+
+    app.click(name="scheduleTriggerButton")
+    app.click(**part("Fin, minutos"))
+    app.key("Space")
+    app.until("Space opens the list", lambda: app.sees("20", type="ItemDelegate"))
+    app.key("Down", "Return")  # from :09, which is in the list while it is what there is
+    app.click("Aplicar horario de descargas")
+    expect(minutes("scheduleEndMinute") % 60 == 10, "the next one of the list")
+    app.click(name="scheduleTriggerButton")
+    app.click(**part("Fin, minutos"))
+    app.key("Space")
+    app.click("20", type="ItemDelegate")
+    app.click("Aplicar horario de descargas")
+    expect(minutes("scheduleEndMinute") % 60 == 20, "the one chosen in the list")
+
+
+@flow("downloads-still", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def downloads_still(app):
+    """Reading further down, the page stays still while series go and come above."""
+    page = {"type": "QQuickFlickable", "in": {"name": "downloadsPage"}, "nth": 0}
+
+    def top():
+        return app.find(like="Episodio 6", role="ListItem")[0]["box"][1]
+
+    def stays(what):
+        expect(abs(top() - seen) <= 1, f"the row where it was once {what}: {seen}, now {top()}")
+
+    queue_three(app)
+    app.click(like=f"{THIRD},", role="Button")
+    app.until("it unfolds", lambda: app.sees(like="Episodio 6", role="ListItem"))
+    time.sleep(0.5)  # nobody reads yet while it unfolds
+    for pointer in (True, False):
+        app.js("contentY = Math.min(contentHeight - height, 520)", **page)
+        app.settle()
+        if pointer:
+            app.hover(like="Episodio 6", role="ListItem")
+        else:
+            app.send("away")
+        app.settle()
+        seen = top()
+        expect(0 < seen < 720, f"the row on view, at {seen}")
+        app.js(f"app.downloads.cancelSeries('{slugify(SECOND)}')")
+        app.until("the series above goes", lambda: not states(app, SECOND))
+        stays("the series above it went")
+        app.js("app.downloads.undo()")
+        app.until("it comes back", lambda: len(states(app, SECOND)) == 4)
+        stays("it was back")
+    app.run.gate.set()
+    app.until("the one on top ends", lambda: set(states(app, FIRST).values()) == {"completed"}, 60)
+    stays("the series on top ended")
 
 
 # ---- An anime

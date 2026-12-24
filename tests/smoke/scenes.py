@@ -2,6 +2,7 @@
 is the beginning of the names of its captures, so two runs can be compared by name."""
 
 import contextlib
+import sqlite3
 from pathlib import Path
 
 from app import Failure, rows_of
@@ -473,6 +474,44 @@ def downloads_scheduled(app, shot):
     shot(app, "page")
     app.click(name="scheduleTriggerButton")
     shot(app, "window")
+    app.click(like="Inicio, minutos", role="EditableText")
+    app.type("37")
+    shot(app, "minute")
+    app.key("Space")
+    shot(app, "minutes")
+
+
+def queue(change):
+    """For `prepare`: the queue as the profile has it, changed."""
+
+    def prepare(run, profile):
+        with contextlib.closing(sqlite3.connect(profile / "library.sqlite3")) as db, db:
+            db.execute(change)
+
+    return prepare
+
+
+@group("downloads-together", prepare=queue("DELETE FROM download WHERE slug = 'hibari-station'"))
+def downloads_together(app, shot):
+    """The series on top downloads two episodes at once."""
+    app.page("Descargas")
+    shot(app, "page")
+
+
+@group("downloads-held", prepare=queue(
+    "UPDATE download SET state = 'paused', forced = 0, error_code = NULL, error_detail = NULL,"
+    " retry_at = NULL WHERE state != 'completed'"))  # fmt: skip
+def downloads_held(app, shot):
+    """The queue runs and all of it was paused by hand."""
+    shot(app, "bar")
+    app.page("Descargas")
+    shot(app, "page")
+    app.click("Más opciones de Descargas")
+    shot(app, "page-menu")
+    app.key("Esc")
+    app.click("Compacta")
+    app.js("toggle('kaze-no-kokai')", name="downloadsPage")
+    shot(app, "compact")
 
 
 @group("downloads-skipped", transfers=True, settings=SCHEDULED)
