@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Generate bundled AnimeHub Desktop release notes JSON from docs/novedades and the git tags.
+"""Generate bundled AnimeHub Desktop release notes JSON from docs/novedades and the git tags,
+or the message of a tag.
 
 Usage:
     python scripts/generate-release-notes.py --repo <dir> --output <path/releases.json>
                                              [--current-version X.Y.Z]
+    python scripts/generate-release-notes.py --tag-message X.Y.Z
 
 Each version has the notes of `docs/novedades/X.Y.Z.md`, or the message of its annotated
 `vX.Y.Z` tag when it has no file; the tag gives its ISO date (YYYY-MM-DD). A version with a
@@ -14,6 +16,9 @@ Ninja/CMake builds do not needlessly re-run rcc.
 Without git (e.g. source tarball) the files are enough. Without either, an existing non-empty
 `--output` file is preserved untouched; otherwise `{"releases": []}` is written cleanly with
 exit code 0.
+
+`--tag-message` prints the notes of a version with the link to all its changes at the end, as
+GitHub's own notes have it. The app has a link of its own, so the JSON leaves that line out.
 """
 
 from __future__ import annotations
@@ -29,6 +34,9 @@ import sys
 
 SEMVER_RE = re.compile(r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+CHANGES_RE = re.compile(r"\n*^\*\*Todos los cambios\*\*:[^\n]*\s*\Z", re.MULTILINE)
+HOMEPAGE_RE = re.compile(r'HOMEPAGE_URL\s+"([^"]+)"')
 
 RECORD_SEP = "\x1e"
 FIELD_SEP = "\x1f"
@@ -112,7 +120,7 @@ def collect_releases(
 
         seen_versions.add(ver)
         date = raw_date if DATE_RE.match(raw_date) else ""
-        notes = raw_notes.replace("\r\n", "\n").replace("\r", "\n").strip()
+        notes = CHANGES_RE.sub("", raw_notes.replace("\r\n", "\n").replace("\r", "\n")).strip()
         canonical_version = f"{ver[0]}.{ver[1]}.{ver[2]}"
         parsed_entries.append(
             (
@@ -179,6 +187,22 @@ def write_if_changed(output: Path, content: bytes) -> bool:
     return True
 
 
+def tag_message(repo: Path, version: tuple[int, int, int]) -> str:
+    """The notes of a version and where GitHub shows what changed since the one before."""
+    name = ".".join(map(str, version))
+    notes = written_notes(repo, None).get(version)
+    if not notes:
+        raise SystemExit(f"generate-release-notes: no docs/novedades/{name}.md")
+    git_bin = shutil.which("git")
+    tags = collect_releases(git_bin, repo, version) if git_bin else None
+    if tags is None:
+        raise SystemExit("generate-release-notes: the tags could not be read")
+    before = next((entry["tag"] for entry in tags if parse_semver(entry["tag"]) < version), None)
+    homepage = HOMEPAGE_RE.search((repo / "CMakeLists.txt").read_text(encoding="utf-8"))[1]
+    page = f"compare/{before}...v{name}" if before else f"releases/tag/v{name}"
+    return f"{notes}\n\n**Todos los cambios**: {homepage}/{page}\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Generate bundled releases.json from docs/novedades and the git tags."
@@ -192,7 +216,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        required=True,
         help="Output path for generated releases.json.",
     )
     parser.add_argument(
@@ -201,7 +224,21 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional X.Y.Z upper-bound version to include.",
     )
+    parser.add_argument(
+        "--tag-message",
+        metavar="X.Y.Z",
+        help="Print the message of that version's tag instead.",
+    )
     args = parser.parse_args(argv)
+
+    if args.tag_message:
+        version = parse_semver(args.tag_message)
+        if version is None:
+            parser.error(f"'{args.tag_message}' is not a version")
+        sys.stdout.buffer.write(tag_message(args.repo, version).encode("utf-8"))
+        return 0
+    if args.output is None:
+        parser.error("--output or --tag-message is needed")
 
     max_version: tuple[int, int, int] | None = None
     if args.current_version:

@@ -636,6 +636,18 @@ private slots:
         QCOMPARE(r4.value(QStringLiteral("dateLabel")).toString(), QString());
         QVERIFY(!r4.value(QStringLiteral("isNew")).toBool());
 
+        // All the changes of each one since the one before; the first published, its own page; one
+        // that was never published, nothing.
+        const auto changes = [](const QVariantMap& row) {
+            return row.value(QStringLiteral("changesUrl"))
+                .toString()
+                .section(QStringLiteral("/animehub-desktop/"), 1);
+        };
+        QCOMPARE(changes(r0), QStringLiteral("compare/v0.6.2...v0.7.0"));
+        QCOMPARE(changes(r1), QStringLiteral("compare/v0.6.1...v0.6.2"));
+        QCOMPARE(changes(r3), QStringLiteral("releases/tag/v0.6.0"));
+        QCOMPARE(changes(r4), QString());
+
         // Marking release notes seen clears isNew and unread counters cleanly and emits once.
         QSignalSpy notes_spy(&view, &UpdateView::releaseNotesChanged);
         view.markReleaseNotesSeen();
@@ -755,6 +767,12 @@ private slots:
                     .value(QStringLiteral("notesHtml"))
                     .toString()
                     .contains(QStringLiteral("<b>Novedades</b>")));
+        QVERIFY(view.releaseNotesHistory()
+                    .first()
+                    .toMap()
+                    .value(QStringLiteral("changesUrl"))
+                    .toString()
+                    .endsWith(QStringLiteral("/compare/v1.0.0...v1.1.0")));
         QVERIFY(!view.hasUnreadReleaseNotes());
         view.previewState(QStringLiteral("error"));
         QCOMPARE(versions(), alone);

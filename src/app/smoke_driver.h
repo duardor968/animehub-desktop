@@ -208,6 +208,19 @@ private:
                 updater_->previewState(text);
             return true;
         }
+        if (name == u"versions") { // the history of versions of an app that has had many
+            QList<update::ReleaseNoteEntry> entries;
+            for (const auto& value : request.value(QStringLiteral("rows")).toArray()) {
+                const auto row = value.toObject();
+                const auto version = row.value(QStringLiteral("version")).toString();
+                entries.append({.version = version,
+                                .tag = u'v' + version,
+                                .date = row.value(QStringLiteral("date")).toString(),
+                                .notes = row.value(QStringLiteral("notes")).toString()});
+            }
+            updater_->setReleaseNotesEntries(entries);
+            return true;
+        }
         if (name == u"speed") {
             for (int i = 0; i < 60; ++i) {
                 const int native = 1'250'000 + (i % 8) * 90'000;

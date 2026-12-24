@@ -1,6 +1,12 @@
 # Novedades
 
-Un archivo por versión, `X.Y.Z.md`: lo que la app enseña en **Novedades** y lo que publica GitHub. El tag lo toma de aquí: `git tag -a vX.Y.Z -F docs/novedades/X.Y.Z.md --cleanup=verbatim`. Una versión sin archivo enseña el mensaje de su tag.
+Un archivo por versión, `X.Y.Z.md`: lo que la app enseña en **Novedades** y lo que publica GitHub. El tag lo toma de aquí, con el enlace a todos los cambios al final:
+
+```sh
+python scripts/generate-release-notes.py --tag-message X.Y.Z | git tag -a vX.Y.Z -F - --cleanup=verbatim
+```
+
+Una versión sin archivo enseña el mensaje de su tag. Al pie de cada versión publicada, la app pone **Ver todos los cambios**, que abre en GitHub la comparación con la anterior: el archivo no lleva ese enlace, ni commits.
 
 ## Plantilla
 

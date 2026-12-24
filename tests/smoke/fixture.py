@@ -607,3 +607,16 @@ def cache_answer(folder, base, path, body, moment):
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(json.dumps(body), encoding="utf-8")
     os.utime(file, (moment.timestamp(), moment.timestamp()))
+
+
+def versions(count):
+    """The history of an app with that many versions: long, short, and the last one not out yet."""
+    line = "- **Biblioteca**: los animes terminados también se actualizan, poco a poco y sin que lo notes."
+    return [
+        {
+            "version": "1.0.0" if index == 0 else f"0.{count - index}.0",
+            "date": "" if index == 0 else f"2026-{12 - index // 4:02d}-{28 - index % 4 * 7:02d}",
+            "notes": "Lo que cambia, en una frase.\n\n## Mejoras\n" + "\n".join([line] * (index * 7 % 11 + 1)),
+        }
+        for index in range(count)
+    ]

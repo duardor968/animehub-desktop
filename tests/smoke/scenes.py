@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, write_playlist
+from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, versions, write_playlist
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -1028,9 +1028,15 @@ def dialogs(app, shot):
     app.settle()
     shot(app, "quit")
     app.key("Esc")
+    app.send("versions", rows=versions(30))
     app.js("open()", name="changelogDialog", hidden=True)
     app.settle()
     shot(app, "changelog")
+    app.js("positionViewAtIndex(3, 0)", name="changelogNotes")
+    app.settle()
+    shot(app, "changelog-middle")
+    app.key("End")
+    shot(app, "changelog-end")
     app.key("Esc")
     for kind in ("jdownloader", "servers"):
         app.send("offer", text=kind, title="Yuki no Meikyū")

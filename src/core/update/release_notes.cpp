@@ -352,6 +352,20 @@ QString withoutVersionLead(const QString& notes) {
     return text;
 }
 
+QString withoutChangesLine(const QString& notes) {
+    static const QRegularExpression kLine(
+        QStringLiteral(R"(\n*^\*\*Todos los cambios\*\*:[^\n]*\s*\z)"),
+        QRegularExpression::MultilineOption);
+    QString text = notes;
+    return text.remove(kLine);
+}
+
+QUrl changesUrl(const QString& homepage, const QString& previous_tag, const QString& tag) {
+    return QUrl(homepage + (previous_tag.isEmpty() ? QStringLiteral("/releases/tag/") + tag
+                                                   : QStringLiteral("/compare/") + previous_tag +
+                                                         QStringLiteral("...") + tag));
+}
+
 QString formatReleaseNotesRichText(const QString& markdown) {
     const QString normalized = normalizeLineEndings(markdown).trimmed();
     if (normalized.isEmpty()) {

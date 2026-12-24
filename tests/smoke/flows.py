@@ -12,7 +12,7 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
-from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes, write_playlist
+from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes, versions, write_playlist
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -2076,6 +2076,89 @@ def settings_page(app, name):
 
 def on(app):
     return next(iter(app.focus()["labels"]), "")
+
+
+@flow("changelog")
+def changelog(app):
+    """Novedades from the first version to the last and back, by the wheel, the keyboard and the
+    list, reading which one is marked."""
+    page, listed = {"name": "changelogNotes"}, {"name": "changelogList"}
+
+    def marked():
+        return app.js("currentIndex", **listed)
+
+    def place():
+        return app.js("contentY - originY", **page)
+
+    def headings():
+        """The versions whose number is on view, by their place in the page."""
+        top = app.find(**page)[0]["box"]
+        found = [(row["box"][1] - top[1], row["labels"][0]) for row in app.find(role="Heading", in_=page)]
+        return [name for at, name in sorted(found) if -4 <= at < top[3] - 20]
+
+    def read(count):
+        """Novedades of an app with that many versions, whose numbers it returns."""
+        history = versions(count)
+        app.send("versions", rows=history)
+        app.js("open()", name="changelogDialog", hidden=True)
+        app.frames("0", 1)
+        made = len(app.find(role="Heading", in_=page))
+        expect(made < 20, f"those on view made to open it, and not all of them: {made}")
+        app.settle()
+        expect(app.js("count", **page) == count, "every version")
+        return [row["version"] for row in history]
+
+    names, count = read(6), 6
+    expect(marked() == 0 and headings()[0] == names[0], "the newest first")
+
+    # The wheel, down to the end and up again: each one is marked in its turn, and it never bounces.
+    for step, order in ((-240, list(range(count))), (240, list(range(count))[::-1])):
+        seen, edge, last = [marked()], [], None
+        while last != place():
+            expect(last is None or (place() - last) * step < 0, "the bar always the way of the wheel")
+            last = place()
+            app.wheel(name="changelogNotes", y=step)
+            for turn in app.frames("[contentY - originY, end - contentY].join()", 12, **page):
+                edge.append(min(map(float, turn.split(","))))
+            if marked() != seen[-1]:
+                seen.append(marked())
+            on_view = headings()
+            if on_view and step < 0 and last != place():
+                expect(marked() >= names.index(on_view[0]) - 1, f"{names[marked()]} marked over {on_view}")
+        expect(seen == order, f"each version marked in its turn, not {seen}")
+        expect(min(edge) > -0.01, f"no bounce, not {min(edge)}")
+
+    # The list: a near one slides, a far one is there, and what was asked for is what is marked.
+    app.key("Esc")
+    names, count = read(30), 30
+    app.press_again(like=f"Versión {names[1]}", in_=listed)
+    way = app.frames("contentY - originY", 45, **page)
+    slid(way, 0, app.js("itemAtIndex(1).y - originY", **page), 4 * max(way), "the next version")
+    expect(marked() == 1 and headings()[0] == names[1], "the next one, marked and on top")
+    for index in (14, 15, 2, count - 1, count - 2, count - 3, 0):
+        app.js(f"positionViewAtIndex({index}, ListView.Contain)", **listed)
+        app.click(like=f"Versión {names[index]}", in_=listed)
+        expect(marked() == index and names[index] in headings(), f"{names[index]} asked for, marked and on view")
+    app.key("Home")
+    app.settle()
+
+    # The keyboard: ↓ goes from version to version, AvPág reads on, and Tab reaches the link.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **listed)
+    app.click(like=f"Versión {names[0]}", in_=listed)
+    app.key("Down", "Down")
+    expect(marked() == 2 and headings()[0] == names[2], "↓ twice, the third")
+    app.key("PgDown", "PgDown", "PgDown")
+    expect(marked() > 2, "AvPág marks what is read")
+    app.key("End")
+    expect(marked() == count - 1, "Fin, the first one of all")
+    app.click(like=f"Versión {names[-2]}", in_=listed)
+    app.key("End")
+    expect(marked() == count - 1, "and again from one that ends where it does")
+    links = app.find("Ver todos los cambios", in_=page)
+    expect(links, "what changed, at the foot of a version")
+    app.key("Tab", "Tab")
+    expect("Ver todos los cambios" in app.focus()["labels"], f"Tab to the link, not {app.focus()}")
+    expect(marked() == count - 1, "and the page where it was")
 
 
 @flow("storage", prepare=true_sizes)

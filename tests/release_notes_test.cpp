@@ -365,6 +365,24 @@ private slots:
             QCOMPARE(withoutVersionLead(other), other);
     }
 
+    // A tag's message ends with the link the app has at the foot of the version.
+    void changesLineGoesOnlyFromTheEnd() {
+        const QString notes = QStringLiteral("- **Todos los cambios**: en su sitio.\n- Otra.");
+        const QString line = QStringLiteral(
+            "**Todos los cambios**: https://github.com/duardor968/animehub-desktop/compare/a...b");
+        QCOMPARE(withoutChangesLine(notes + QStringLiteral("\n\n") + line + u'\n'), notes);
+        QCOMPARE(withoutChangesLine(notes), notes);
+        QCOMPARE(withoutChangesLine(line + QStringLiteral("\n\n") + notes),
+                 line + QStringLiteral("\n\n") + notes);
+        QCOMPARE(withoutChangesLine(QString()), QString());
+
+        const QString home = QStringLiteral("https://github.com/x/y");
+        QCOMPARE(changesUrl(home, QStringLiteral("v0.7.0"), QStringLiteral("v0.7.1")).toString(),
+                 QStringLiteral("https://github.com/x/y/compare/v0.7.0...v0.7.1"));
+        QCOMPARE(changesUrl(home, QString(), QStringLiteral("v0.2.0")).toString(),
+                 QStringLiteral("https://github.com/x/y/releases/tag/v0.2.0"));
+    }
+
     void richTextFormatterHandlesRealMarkdownAndEscapesHtml() {
         QCOMPARE(formatReleaseNotesRichText(QStringLiteral("   \r\n\t  ")), QString());
 

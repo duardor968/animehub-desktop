@@ -21,12 +21,16 @@ namespace {
 const auto kIconUpdate = QStringLiteral("e777");
 const auto kIconDownload = QStringLiteral("e896");
 
-QUrl fallbackReleasesUrl() {
+QString homepage() {
 #ifdef ANIMEHUB_HOMEPAGE_URL
-    return QUrl(QStringLiteral(ANIMEHUB_HOMEPAGE_URL) + QStringLiteral("/releases/latest"));
+    return QStringLiteral(ANIMEHUB_HOMEPAGE_URL);
 #else
-    return QUrl(QStringLiteral("https://github.com/duardor968/animehub-desktop/releases/latest"));
+    return QStringLiteral("https://github.com/duardor968/animehub-desktop");
 #endif
+}
+
+QUrl fallbackReleasesUrl() {
+    return QUrl(homepage() + QStringLiteral("/releases/latest"));
 }
 
 QString modeDisplayName(AppSettings::UpdateMode mode) {
@@ -602,23 +606,38 @@ void UpdateView::rebuildReleaseNotes() {
     history.reserve(ranked.size() + 1);
     int unread_count = 0;
     const auto notes_html = [](const QString& text) {
-        return update::formatReleaseNotesRichText(update::withoutVersionLead(text));
+        return update::formatReleaseNotesRichText(
+            update::withoutChangesLine(update::withoutVersionLead(text)));
+    };
+    const auto tag_of = [](const RankedEntry& item) {
+        const QString tag = item.entry->tag.trimmed();
+        return tag.isEmpty() ? QLatin1Char('v') + item.semver.toString() : tag;
+    };
+    // Only a published version has a date: that of its tag. GitHub knows nothing of the others.
+    const auto published = [](const RankedEntry& item) { return !item.entry->date.isEmpty(); };
+    const auto last_published = [&](qsizetype from) {
+        const auto found = std::find_if(ranked.cbegin() + from, ranked.cend(), published);
+        return found == ranked.cend() ? QString() : tag_of(*found);
     };
 
     if (const auto next = update::SemVer::parse(targetVersion());
         offersVersion() && !notes().isEmpty() && next && has_valid_current &&
         *next > *current_ver) {
-        history.append(QVariantMap{{QStringLiteral("version"), next->toString()},
-                                   {QStringLiteral("dateLabel"), QString()},
-                                   {QStringLiteral("notesHtml"), notes_html(notes())},
-                                   {QStringLiteral("isCurrent"), false},
-                                   {QStringLiteral("isNew"), true}});
+        history.append(QVariantMap{
+            {QStringLiteral("version"), next->toString()},
+            {QStringLiteral("dateLabel"), QString()},
+            {QStringLiteral("notesHtml"), notes_html(notes())},
+            {QStringLiteral("changesUrl"),
+             update::changesUrl(homepage(), last_published(0), QLatin1Char('v') + next->toString())
+                 .toString()},
+            {QStringLiteral("isCurrent"), false},
+            {QStringLiteral("isNew"), true}});
     }
-    for (const RankedEntry& item : std::as_const(ranked)) {
+    for (qsizetype i = 0; i < ranked.size(); ++i) {
+        const RankedEntry& item = ranked[i];
         const update::ReleaseNoteEntry& entry = *item.entry;
         const QString canonical = item.semver.toString();
-        const QString tag =
-            entry.tag.trimmed().isEmpty() ? (QLatin1Char('v') + canonical) : entry.tag.trimmed();
+        const QString tag = tag_of(item);
         const bool is_current = has_valid_current && item.semver == *current_ver;
         const bool is_new = update::isReleaseUnread(canonical, last_seen_str, current_str);
         if (is_new) {
@@ -631,6 +650,10 @@ void UpdateView::rebuildReleaseNotes() {
         row.insert(QStringLiteral("date"), entry.date);
         row.insert(QStringLiteral("dateLabel"), formatReleaseDateLabel(entry.date));
         row.insert(QStringLiteral("notesHtml"), notes_html(entry.notes));
+        row.insert(QStringLiteral("changesUrl"),
+                   published(item)
+                       ? update::changesUrl(homepage(), last_published(i + 1), tag).toString()
+                       : QString());
         row.insert(QStringLiteral("isCurrent"), is_current);
         row.insert(QStringLiteral("isNew"), is_new);
         history.append(std::move(row));

@@ -7,6 +7,7 @@
 #include <QLatin1StringView>
 #include <QList>
 #include <QString>
+#include <QUrl>
 
 namespace animehub::update {
 
@@ -51,6 +52,15 @@ loadBundledReleaseNotes(const QString& resource_path = QString(kDefaultReleaseNo
 // The notes without the "**AnimeHub 0.7.1**: " they open with, for where the version is already
 // the heading.
 [[nodiscard]] QString withoutVersionLead(const QString& notes);
+
+// The notes without the "**Todos los cambios**: https://…" that ends the message of a tag: the app
+// has a link of its own there.
+[[nodiscard]] QString withoutChangesLine(const QString& notes);
+
+// Where GitHub shows all that changed from `previous_tag` to `tag`, under the project's `homepage`;
+// the version itself when there is none before it.
+[[nodiscard]] QUrl changesUrl(const QString& homepage, const QString& previous_tag,
+                              const QString& tag);
 
 // Converts release-notes Markdown (`**bold**`, `*italic*`, `` `code` ``, `# ` headings, `- ` /
 // nested `  - ` lists, paragraphs) into HTML-escaped rich text safe for Qt Quick `Text.RichText`.
