@@ -16,6 +16,7 @@
 #include <QTest>
 
 #include <memory>
+#include <tuple>
 
 using namespace animehub;
 using namespace animehub::app;
@@ -87,6 +88,8 @@ private:
         QSet<QString> downloading;
         Notices::Screen screen;
         QList<Notice> shown;
+        bool late_posters = false; // each waits for the test to give it
+        QList<std::function<void(const QString&)>> posters;
         std::unique_ptr<Notices> notices;
 
         World() {
@@ -100,8 +103,14 @@ private:
                 .library = *library,
                 .downloading = [this](const QString& slug) { return downloading.contains(slug); },
                 .screen = [this] { return screen; },
-                .poster = [](const QUrl& url,
-                             std::function<void(const QString&)> done) { done(url.fileName()); },
+                .poster =
+                    [this](const QUrl& url, std::function<void(const QString&)> done) {
+                        if (late_posters) {
+                            posters.append(std::move(done));
+                        } else {
+                            done(url.fileName());
+                        }
+                    },
                 .show = [this](const Notice& notice) { shown.append(notice); }});
             notices->setTiming({.quiet = 1ms});
         }
@@ -339,7 +348,7 @@ private slots:
         world.last(2);
         QVERIFY(world.shown.at(0).tag != world.shown.at(1).tag);
         // The anime's page tells both.
-        const auto told = Notices::toldBy(QStringLiteral("anime/") + kDandadan);
+        const auto told = world.notices->toldBy(QStringLiteral("anime/") + kDandadan);
         QVERIFY(told.contains(world.shown.at(0).tag));
         QVERIFY(told.contains(world.shown.at(1).tag));
     }
@@ -400,6 +409,104 @@ private slots:
         world.settle();
         world.settle();
         QVERIFY(world.shown.isEmpty());
+    }
+
+    void theLibrarysHomeTellsOneEpisodeAsItTellsSeveral() {
+        World world;
+        world.screen = {.active = true, .place = QStringLiteral("library")};
+        world.notices->episodesOut(kFrieren, {12}, false);
+        world.settle();
+        QVERIFY(world.shown.isEmpty());
+    }
+
+    // What was shown while the window was elsewhere goes once the window tells it.
+    void eachPlaceTakesAwayWhatItTells() {
+        World world;
+        const auto frieren = QStringLiteral("anime/") + kFrieren;
+        const auto dandadan = QStringLiteral("anime/") + kDandadan;
+        world.notices->episodesOut(kFrieren, {12}, false);
+        world.last(1);
+        QVERIFY(!world.notices->toldBy(QStringLiteral("downloads")).contains(frieren));
+        QVERIFY(world.notices->toldBy(QStringLiteral("library")).contains(frieren));
+
+        world.notices->downloadCompleted(task(kDandadan, QStringLiteral("Dandadan"), 4));
+        world.last(2);
+        QVERIFY(!world.notices->toldBy(QStringLiteral("library")).contains(dandadan));
+        QVERIFY(world.notices->toldBy(QStringLiteral("downloads")).contains(dandadan));
+
+        auto failed = task(kFrieren, QStringLiteral("Sousou no Frieren"), 5);
+        failed.issue = TaskIssue::NoSource;
+        world.notices->downloadFailed(failed);
+        world.last(3);
+        QVERIFY(world.notices->toldBy(QStringLiteral("downloads"))
+                    .contains(QStringLiteral("failed/") + kFrieren));
+        QVERIFY(world.notices->toldBy(QString()).isEmpty());
+    }
+
+    void aPosterThatComesLateDoesNotBringBackWhatWasSeenOrOvertaken() {
+        World world;
+        world.late_posters = true;
+        world.notices->episodesOut(kFrieren, {12}, false);
+        QTRY_COMPARE(world.posters.size(), 1);
+        world.notices->downloadCompleted(task(kFrieren, QStringLiteral("Sousou no Frieren"), 12));
+        QTRY_COMPARE(world.posters.size(), 2);
+        world.posters.at(1)(QStringLiteral("b.png")); // the later one is ready first
+        world.posters.at(0)(QStringLiteral("a.png"));
+        QCOMPARE(world.shown.size(), 1);
+        QCOMPARE(world.shown.first().text, QStringLiteral("Episodio 12 descargado"));
+
+        world.notices->episodesOut(kDandadan, {4}, false);
+        QTRY_COMPARE(world.posters.size(), 3);
+        // Its page came in front.
+        QCOMPARE(world.notices->toldBy(QStringLiteral("anime/") + kDandadan).size(), 2);
+        world.posters.at(2)(QStringLiteral("c.png"));
+        QCOMPARE(world.shown.size(), 1);
+    }
+
+    void anEpisodeIsToldAsItEndedWithinTheWait() {
+        {
+            World world;
+            world.put(kFrieren, 12);
+            world.notices->episodesOut(kFrieren, {12}, true);
+            world.notices->downloadCompleted(
+                task(kFrieren, QStringLiteral("Sousou no Frieren"), 12));
+            world.settle();
+            QCOMPARE(world.shown.size(), 1);
+            QCOMPARE(world.shown.first().text, QStringLiteral("Episodio 12 descargado"));
+        }
+        auto failed = task(kFrieren, QStringLiteral("Sousou no Frieren"), 12);
+        failed.issue = TaskIssue::NoSource;
+        {
+            World world;
+            world.notices->episodesOut(kFrieren, {12}, true);
+            world.notices->downloadFailed(failed);
+            world.notices->downloadFailed(failed);
+            world.settle();
+            QCOMPARE(world.shown.size(), 1);
+            QVERIFY(world.shown.first().text.startsWith(
+                QStringLiteral("No se pudo descargar el episodio 12.")));
+        }
+        {
+            World world;
+            world.notices->downloadFailed(failed);
+            world.notices->downloadCompleted(
+                task(kFrieren, QStringLiteral("Sousou no Frieren"), 12)); // tried again
+            world.settle();
+            QCOMPARE(world.shown.size(), 1);
+            QCOMPARE(world.shown.first().text, QStringLiteral("Episodio 12 descargado"));
+        }
+    }
+
+    void severalFailuresNameAFilmByItsTitle() {
+        World world;
+        for (const auto& [slug, title, number] :
+             {std::tuple{kFilm, QStringLiteral("Suzume"), 1.0},
+              std::tuple{kDandadan, QStringLiteral("Dandadan"), 4.0}}) {
+            auto failed = task(slug, title, number);
+            failed.issue = TaskIssue::NoSource;
+            world.notices->downloadFailed(failed);
+        }
+        QVERIFY(world.last().text.startsWith(QStringLiteral("Dandadan ep. 4 · Suzume. ")));
     }
 
     void theSamePlaceBehindAnotherWindowDoes() {

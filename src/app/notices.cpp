@@ -193,6 +193,9 @@ void Notices::downloadCompleted(const downloads::Task& task) {
     series.title = task.animeTitle;
     series.pending = true;
     insertSorted(series.numbers, task.number);
+    failures_.removeIf([&task](const Failure& one) {
+        return one.slug == task.slug && one.number == task.number; // tried again, and well
+    });
     gather();
 }
 
@@ -203,6 +206,8 @@ void Notices::downloadFailed(const downloads::Task& task) {
                              task.issue == TaskIssue::Engine && !task.handedOver();
     const bool own_reason = task.engine != downloads::DownloadEngine::Native &&
                             task.issue == TaskIssue::Engine && !task.issueDetail.isEmpty();
+    failures_.removeIf(
+        [&task](const Failure& one) { return one.slug == task.slug && one.number == task.number; });
     failures_.append({.slug = task.slug,
                       .title = task.animeTitle,
                       .number = task.number,
@@ -241,6 +246,7 @@ void Notices::clear() {
 }
 
 void Notices::flush() {
+    dropOvertaken();
     tellArrivals();
     tellAdded();
     tellFinished();
@@ -262,14 +268,39 @@ bool Notices::onDisk(const QString& slug, double number) const {
     return episode && *episode && !(*episode)->filePath.isEmpty();
 }
 
-void Notices::send(platform::Notice notice, const QUrl& poster) {
+void Notices::send(platform::Notice notice, const QString& place, const QUrl& poster) {
+    const auto turn = ++turn_;
+    told_.insert(notice.tag, {.place = place, .turn = turn});
     if (poster.isEmpty()) {
         sources_.show(notice);
         return;
     }
-    sources_.poster(poster, [this, notice = std::move(notice)](const QString& file) mutable {
+    sources_.poster(poster, [this, turn, notice = std::move(notice)](const QString& file) mutable {
+        // Meanwhile a later one took its place, or the person saw it in the window.
+        if (told_.value(notice.tag).turn != turn) {
+            return;
+        }
         notice.image = file;
         sources_.show(notice);
+    });
+}
+
+bool Notices::due(const QString& slug, const Finished& series) const {
+    return series.pending && !(series.told && sources_.downloading(slug));
+}
+
+void Notices::dropOvertaken() {
+    for (auto& arrival : arrivals_) {
+        arrival.numbers.removeIf([this, &arrival](double number) {
+            return std::ranges::any_of(failures_, [&](const Failure& failure) {
+                return failure.slug == arrival.slug && failure.number == number;
+            });
+        });
+    }
+    arrivals_.removeIf([this](const Arrival& arrival) {
+        const auto finished = finished_.constFind(arrival.slug);
+        return arrival.numbers.isEmpty() ||
+               (finished != finished_.cend() && due(arrival.slug, *finished));
     });
 }
 
@@ -300,7 +331,8 @@ void Notices::tellArrivals() {
         missing += one.missing.size();
         arrived.append(std::move(one));
     }
-    if (arrived.isEmpty()) {
+    // The library's home lists them.
+    if (arrived.isEmpty() || seen(kLibraryPlace)) {
         return;
     }
     platform::Notice notice;
@@ -327,10 +359,7 @@ void Notices::tellArrivals() {
             notice.actions.append(
                 {QStringLiteral("Descargar"), target(Kind::Download, slug, one.missing)});
         }
-        send(std::move(notice), one.entry.posterUrl);
-        return;
-    }
-    if (seen(kLibraryPlace)) {
+        send(std::move(notice), kLibraryPlace, one.entry.posterUrl);
         return;
     }
     QStringList names;
@@ -348,7 +377,7 @@ void Notices::tellArrivals() {
     if (missing > 1 && missing <= kMaxTargetEpisodes) {
         notice.actions.append({QStringLiteral("Descargar todo (%1)").arg(missing), all.text()});
     }
-    send(std::move(notice));
+    send(std::move(notice), kLibraryPlace);
 }
 
 void Notices::tellAdded() {
@@ -374,7 +403,7 @@ void Notices::tellAdded() {
             notice.text += QStringLiteral(" · Franquicia ") + (*franchise)->title;
         }
         notice.target = target(Kind::Anime, anime.slug);
-        send(std::move(notice), anime.posterUrl);
+        send(std::move(notice), kLibraryPlace, anime.posterUrl);
         return;
     }
     QStringList titles;
@@ -385,7 +414,7 @@ void Notices::tellAdded() {
     notice.title = QStringLiteral("%1 animes añadidos a la biblioteca").arg(added.size());
     notice.text = listed(titles);
     notice.target = target(Kind::Library);
-    send(std::move(notice));
+    send(std::move(notice), kLibraryPlace);
 }
 
 void Notices::tellFinished() {
@@ -395,11 +424,10 @@ void Notices::tellFinished() {
     };
     QList<Ready> ready;
     for (auto it = finished_.begin(); it != finished_.end();) {
-        const bool more = sources_.downloading(it.key());
-        if (it->pending && !(more && it->told) && !seen(animePlace(it.key()))) {
+        if (due(it.key(), *it) && !seen(animePlace(it.key()))) {
             ready.append({it.key(), *it});
         }
-        if (!more) {
+        if (!sources_.downloading(it.key())) {
             it = finished_.erase(it);
             continue;
         }
@@ -432,7 +460,7 @@ void Notices::tellFinished() {
                 {watchLabel(single, next), target(Kind::Play, slug, {next})},
                 {QStringLiteral("Abrir la carpeta"), target(Kind::Reveal, slug, {next})}};
         }
-        send(std::move(notice), found ? found->posterUrl : QUrl());
+        send(std::move(notice), kDownloadsPlace, found ? found->posterUrl : QUrl());
         return;
     }
     qsizetype total = 0;
@@ -447,7 +475,7 @@ void Notices::tellFinished() {
     notice.text = listed(names);
     notice.target = target(Kind::Downloads);
     notice.actions = {{QStringLiteral("Abrir la carpeta"), target(Kind::Folder)}};
-    send(std::move(notice));
+    send(std::move(notice), kDownloadsPlace);
 }
 
 void Notices::tellFailures() {
@@ -487,7 +515,8 @@ void Notices::tellFailures() {
                        : QStringLiteral("%1 episodios sin descargar. ").arg(jdownloader.size())) +
                   jdownloader.first().reason,
               .target = target(Kind::Downloads),
-              .actions = retry(jdownloader)});
+              .actions = retry(jdownloader)},
+             kDownloadsPlace);
     }
     if (others.isEmpty()) {
         return;
@@ -504,7 +533,7 @@ void Notices::tellFailures() {
                       one.reason,
               .target = target(Kind::Downloads),
               .actions = retry(others)},
-             found ? found->posterUrl : QUrl());
+             kDownloadsPlace, found ? found->posterUrl : QUrl());
         return;
     }
     QMap<QString, std::pair<QString, QList<double>>> series;
@@ -514,8 +543,9 @@ void Notices::tellFailures() {
         insertSorted(numbers, one.number);
     }
     QStringList names;
-    for (const auto& [title, numbers] : std::as_const(series)) {
-        names.append(named(title, numbers, false));
+    for (const auto& [slug, episodes] : series.asKeyValueRange()) {
+        const auto found = entry(slug);
+        names.append(named(episodes.first, episodes.second, found && isSingle(*found)));
     }
     const bool alike = std::ranges::all_of(
         others, [&others](const Failure& one) { return one.reason == others.first().reason; });
@@ -524,7 +554,8 @@ void Notices::tellFailures() {
          .title = QStringLiteral("%1 descargas con error").arg(others.size()),
          .text = listed(names) + (alike ? QStringLiteral(". ") + others.first().reason : QString()),
          .target = target(Kind::Downloads),
-         .actions = retry(others)});
+         .actions = retry(others)},
+        kDownloadsPlace);
 }
 
 void Notices::updateReady(const QString& version, bool installs_on_quit) {
@@ -532,13 +563,13 @@ void Notices::updateReady(const QString& version, bool installs_on_quit) {
     if (sources_.screen().active) {
         return;
     }
-    send(
-        {.tag = kUpdateTag,
-         .title = QStringLiteral("AnimeHub %1 está lista").arg(version),
-         .text = installs_on_quit ? QStringLiteral("Se instalará al salir de AnimeHub.")
-                                  : QStringLiteral("La actualización ya está descargada."),
-         .target = target(Kind::About),
-         .actions = {{QStringLiteral("Actualizar a %1").arg(version), target(Kind::ApplyUpdate)}}});
+    send({.tag = kUpdateTag,
+          .title = QStringLiteral("AnimeHub %1 está lista").arg(version),
+          .text = installs_on_quit ? QStringLiteral("Se instalará al salir de AnimeHub.")
+                                   : QStringLiteral("La actualización ya está descargada."),
+          .target = target(Kind::About),
+          .actions = {{QStringLiteral("Actualizar a %1").arg(version), target(Kind::ApplyUpdate)}}},
+         {});
 }
 
 void Notices::updateAvailable(const QString& version, bool by_hand) {
@@ -552,19 +583,31 @@ void Notices::updateAvailable(const QString& version, bool by_hand) {
     if (!by_hand) {
         notice.actions = {{QStringLiteral("Descargar"), target(Kind::DownloadUpdate)}};
     }
-    send(std::move(notice));
+    send(std::move(notice), {});
 }
 
 QStringList Notices::toldBy(const QString& place) {
+    if (place.isEmpty()) {
+        return {};
+    }
+    QStringList tags;
+    // Those of several, also from before AnimeHub last closed.
     if (place == kLibraryPlace) {
-        return {kEpisodesTag, kAddedTag};
+        tags = {kEpisodesTag, kAddedTag};
+    } else if (place == kDownloadsPlace) {
+        tags = {kDownloadsTag, kFailedTag, kJdownloaderTag};
+    } else if (const auto anime = animePlace({}); place.startsWith(anime)) {
+        tags = {place, failureTag(place.sliced(anime.size()))};
     }
-    if (place == kDownloadsPlace) {
-        return {kDownloadsTag, kFailedTag, kJdownloaderTag};
+    for (const auto& [tag, told] : std::as_const(told_).asKeyValueRange()) {
+        if (told.place == place && !tags.contains(tag)) {
+            tags.append(tag);
+        }
     }
-    const auto anime = animePlace({});
-    return place.startsWith(anime) ? QStringList{place, failureTag(place.sliced(anime.size()))}
-                                   : QStringList{};
+    for (const auto& tag : std::as_const(tags)) {
+        told_.remove(tag);
+    }
+    return tags;
 }
 
 } // namespace animehub::app

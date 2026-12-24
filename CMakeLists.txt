@@ -114,6 +114,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/remote_view.cpp
   src/app/remote_view.h
   src/app/main.cpp
+  src/app/notice_actions.cpp
+  src/app/notice_actions.h
   src/app/notice_posters.cpp
   src/app/notice_posters.h
   src/app/notices.cpp

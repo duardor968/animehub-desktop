@@ -82,8 +82,9 @@ void suppressHeadlessErrorDialogs() {
 }
 
 // QML images go through a disk cache: covers and backdrops are immutable, so they load once.
-// Only the image loader (off the main thread) gets it; two caches must not share a folder, so
-// the ambient colours read their posters through that same network access.
+// Only the image loader (off the main thread) gets it; two caches must not write to one folder,
+// so the ambient colours read their posters through that same network access. Notices, which
+// also come with no window to load images, only read what is there (notice_posters.cpp).
 // Failed remote loads are reported back so stale library media URLs can self-heal via the API.
 class ImageCacheFactory final : public QQmlNetworkAccessManagerFactory {
 public:

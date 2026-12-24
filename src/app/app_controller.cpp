@@ -3,6 +3,7 @@
 #include "display.h"
 #include "library/work_folders.h"
 #include "network/proxy_config.h"
+#include "notice_actions.h"
 #include "platform/installed_apps.h"
 #include "platform/trash.h"
 #include "shell.h"
@@ -534,30 +535,16 @@ void AppController::start() {
     remote_service_->start();
     if (!paths_.smoke) {
         setupTray();
-        // A file, as the system reads it: its settings and lists show it beside the name.
-        const auto icon = QDir(paths_.data).filePath(QStringLiteral("notification-icon.png"));
-        if (!QFile::exists(icon) &&
-            QFile::copy(QStringLiteral(":/qt/qml/AnimeHub/assets/animehub.png"), icon)) {
-            // A resource is read-only and its copy would be too.
-            QFile::setPermissions(icon, QFile::ReadOwner | QFile::WriteOwner);
-        }
-        notifier_ = platform::systemNotifier({.icon = icon, .isolated = paths_.isolated});
         if (tray_) {
             tray_notifier_ = std::make_unique<TrayNotifier>(*tray_, appIcon());
+            connect(tray_notifier_.get(), &platform::Notifier::activated, this,
+                    &AppController::openNotice);
         }
-        for (platform::Notifier* notifier :
-             {notifier_.get(), static_cast<platform::Notifier*>(tray_notifier_.get())}) {
-            if (notifier) {
-                connect(notifier, &platform::Notifier::activated, this, &AppController::openNotice);
-            }
-        }
+        useNotifier();
+        connect(settings_.get(), &AppSettings::notificationsChanged, this,
+                &AppController::useNotifier);
         connect(qApp, &QGuiApplication::applicationStateChanged, this,
                 &AppController::withdrawSeen);
-        connect(settings_.get(), &AppSettings::notificationsChanged, this, [this] {
-            if (tray_notifier_ && !settings_->notifications()) {
-                tray_notifier_->clear();
-            }
-        });
         if (paths_.fromNotice) {
             // Windows says what was clicked right after the start. Without it, the window.
             QTimer::singleShot(std::chrono::seconds(10), this, [this] {
@@ -759,6 +746,30 @@ void AppController::setupNotices() {
             }});
 }
 
+// AnimeHub is known to the system's notifications only while the person wants them.
+void AppController::useNotifier() {
+    // A file, as the system reads it: its settings and lists show it beside the name.
+    const auto icon = QDir(paths_.data).filePath(QStringLiteral("notification-icon.png"));
+    const platform::NotifierSetup setup{.icon = icon, .isolated = paths_.isolated};
+    if (!settings_->notifications()) {
+        notifier_.reset();
+        platform::forgetSystemNotifier(setup);
+        if (tray_notifier_) {
+            tray_notifier_->clear();
+        }
+        return;
+    }
+    if (!QFile::exists(icon) &&
+        QFile::copy(QStringLiteral(":/qt/qml/AnimeHub/assets/animehub.png"), icon)) {
+        // A resource is read-only and its copy would be too.
+        QFile::setPermissions(icon, QFile::ReadOwner | QFile::WriteOwner);
+    }
+    notifier_ = platform::systemNotifier(setup);
+    if (notifier_) {
+        connect(notifier_.get(), &platform::Notifier::activated, this, &AppController::openNotice);
+    }
+}
+
 void AppController::show(const platform::Notice& notice) {
     if (quitting_ || (notifier_ && notifier_->show(notice))) {
         return;
@@ -778,11 +789,16 @@ void AppController::setPlace(const QString& place) {
 }
 
 void AppController::withdrawSeen() {
-    if (!notifier_ || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+    if (QGuiApplication::applicationState() != Qt::ApplicationActive) {
         return;
     }
-    for (const auto& tag : Notices::toldBy(place_)) {
-        notifier_->withdraw(tag);
+    for (const auto& tag : notices_->toldBy(place_)) {
+        if (notifier_) {
+            notifier_->withdraw(tag);
+        }
+        if (tray_notifier_) {
+            tray_notifier_->withdraw(tag);
+        }
     }
 }
 
@@ -840,9 +856,9 @@ void AppController::notifyUpdate() {
     }
 }
 
-void AppController::applyUpdate() {
+bool AppController::applyUpdate() {
     if (!update_service_->isReadyToApply()) {
-        return;
+        return false;
     }
     if (downloads_view_->activeTaskCount() > 0) {
         emit showRequested();
@@ -850,139 +866,54 @@ void AppController::applyUpdate() {
     } else {
         update_view_->applyAndRestart();
     }
+    return true;
 }
 
-void AppController::openNotice(const QString& text) {
-    using Kind = NoticeTarget::Kind;
+void AppController::openNotice(const QString& target) {
     if (quitting_) {
         return;
     }
     notice_opened_ = true;
-    const auto target = NoticeTarget::parse(text).value_or(NoticeTarget{});
     const auto open_page = [this](int page) {
         emit showRequested();
         emit pageRequested(page);
     };
-    const auto open_anime = [this](const QString& slug) {
-        emit showRequested();
-        emit animeRequested(slug);
-    };
-    const auto open_about = [this] {
-        emit showRequested();
-        emit update_view_->openAboutRequested();
-    };
-    switch (target.kind) {
-    case Kind::Window:
-        emit showRequested();
-        return;
-    case Kind::Anime:
-        open_anime(target.items.first().slug);
-        return;
-    case Kind::Library:
-        open_page(0);
-        return;
-    case Kind::Downloads:
-        open_page(3);
-        return;
-    case Kind::About:
-        open_about();
-        return;
-    case Kind::Play:
-        playFromNotice(target.items.first().slug, target.items.first().numbers.first());
-        return;
-    case Kind::Download:
-        downloadFromNotice(target.items);
-        return;
-    case Kind::Reveal: {
-        const auto& item = target.items.first();
-        const auto episode = library_repository_->episode(item.slug, item.numbers.first());
-        if (!episode || !*episode || !QFile::exists((*episode)->filePath)) {
-            open_anime(item.slug); // the file is gone: its page says what there is
-        } else if (!paths_.isolated) {
-            shell::reveal((*episode)->filePath);
-        }
-        return;
-    }
-    case Kind::Folder:
-        openDownloadFolder();
-        return;
-    case Kind::Retry:
-        for (const auto& item : target.items) {
-            downloads_->retryFailed(item.slug);
-        }
-        return;
-    case Kind::ApplyUpdate:
-        // Closed since, AnimeHub has to look for it again.
-        if (update_service_->isReadyToApply()) {
-            applyUpdate();
-        } else {
-            open_about();
-        }
-        return;
-    case Kind::DownloadUpdate:
-        if (update_service_->state() == update::UpdateState::Available) {
-            update_view_->downloadNow();
-        } else {
-            open_about();
-        }
-        return;
-    }
-}
-
-void AppController::playFromNotice(const QString& slug, double number) {
-    const auto entry = library_repository_->entry(slug);
-    const auto episode = library_repository_->episode(slug, number);
-    QString problem;
-    if (entry && *entry && episode && *episode && !(*episode)->filePath.isEmpty()) {
-        const auto started = play(**entry, **episode);
-        if (started) {
-            return;
-        }
-        problem = display::storageError(started.error());
-    }
-    emit showRequested();
-    emit animeRequested(slug);
-    if (!problem.isEmpty()) {
-        emit message(problem, true);
-    }
-}
-
-void AppController::downloadFromNotice(const QList<NoticeTarget::Episodes>& items) {
-    bool started = true;
-    QString problem;
-    for (const auto& item : items) {
-        const auto anime = library_repository_->anime(item.slug);
-        if (!anime || !*anime) {
-            continue; // no longer known
-        }
-        // The notice may be days old: what is on disk since then stays as it is.
-        QList<double> missing;
-        for (const auto number : item.numbers) {
-            const auto episode = library_repository_->episode(item.slug, number);
-            if (!episode || !*episode || (*episode)->filePath.isEmpty()) {
-                missing.append(number);
-            }
-        }
-        if (missing.isEmpty()) {
-            continue;
-        }
-        const auto queued = downloads_->enqueueMany(item.slug, missing, (*anime)->title,
-                                                    downloads::TaskOrigin::Manual);
-        if (queued) {
-            started = started && queued->started;
-        } else {
-            problem = display::storageError(queued.error());
-        }
-    }
-    if (started && problem.isEmpty()) {
-        return; // the next notice says it is downloaded
-    }
-    // Held by the queue or refused: Descargas shows why.
-    emit showRequested();
-    emit pageRequested(3);
-    if (!problem.isEmpty()) {
-        emit message(problem, true);
-    }
+    NoticeActions(
+        {.library = *library_repository_,
+         .downloads = *downloads_,
+         .showWindow = [this] { emit showRequested(); },
+         .showAnime =
+             [this](const QString& slug) {
+                 emit showRequested();
+                 emit animeRequested(slug);
+             },
+         .showLibrary = [open_page] { open_page(0); },
+         .showDownloads = [open_page] { open_page(3); },
+         .showUpdates =
+             [this] {
+                 emit showRequested();
+                 emit update_view_->openAboutRequested();
+             },
+         .say = [this](const QString& text, bool problem) { emit message(text, problem); },
+         .play = [this](const library::LibraryEntry& anime,
+                        const library::EpisodeRecord& episode) { return play(anime, episode); },
+         .reveal =
+             [this](const QString& file) {
+                 if (!paths_.isolated) {
+                     shell::reveal(file);
+                 }
+             },
+         .openFolder = [this] { return openDownloadFolder(); },
+         .applyUpdate = [this] { return applyUpdate(); },
+         .downloadUpdate =
+             [this] {
+                 if (update_service_->state() != update::UpdateState::Available) {
+                     return false;
+                 }
+                 update_view_->downloadNow();
+                 return true;
+             }})
+        .run(target);
 }
 
 void AppController::openLibraryAnime(const QString& slug) {
@@ -1109,13 +1040,12 @@ void AppController::quit() {
     });
 }
 
-void AppController::openDownloadFolder() {
+bool AppController::openDownloadFolder() {
     if (paths_.isolated || paths_.smoke) {
-        return;
+        return true; // a test opens nothing outside itself
     }
     const auto folder = settings_->downloadDirectory();
-    QDir().mkpath(folder);
-    shell::open(folder);
+    return QDir().mkpath(folder) && shell::open(folder);
 }
 
 void AppController::openDataDirectory() {

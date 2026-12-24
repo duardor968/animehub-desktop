@@ -1,0 +1,61 @@
+#ifndef ANIMEHUB_APP_NOTICE_ACTIONS_H
+#define ANIMEHUB_APP_NOTICE_ACTIONS_H
+
+#include "downloads/download_manager.h"
+#include "library/library_repository.h"
+#include "notices.h"
+
+#include <QString>
+
+#include <expected>
+#include <functional>
+#include <utility>
+
+namespace animehub::app {
+
+// Does what a clicked notice asks. The notice may be days old and its reason gone, and AnimeHub
+// may be in the tray or have just started for it: a click always ends in something the person
+// sees, or in work whose end makes another notice.
+class NoticeActions {
+public:
+    struct Host {
+        library::LibraryRepository& library;
+        downloads::DownloadManager& downloads;
+        // Each of these brings the window to the front.
+        std::function<void()> showWindow;
+        std::function<void(const QString& slug)> showAnime;
+        std::function<void()> showLibrary;
+        std::function<void()> showDownloads;
+        std::function<void()> showUpdates;
+        // A line over the page just shown.
+        std::function<void(const QString& text, bool problem)> say;
+        std::function<std::expected<void, QString>(const library::LibraryEntry& anime,
+                                                   const library::EpisodeRecord& episode)>
+            play;
+        std::function<void(const QString& file)> reveal;
+        // These three say whether they could.
+        std::function<bool()> openFolder;
+        std::function<bool()> applyUpdate;
+        std::function<bool()> downloadUpdate;
+    };
+
+    explicit NoticeActions(Host host) : host_(std::move(host)) {}
+
+    // `target` as the notice keeps it (NoticeTarget::text()).
+    void run(const QString& target) const;
+
+private:
+    void play(const NoticeTarget::Episodes& item) const;
+    void download(const QList<NoticeTarget::Episodes>& items) const;
+    void reveal(const NoticeTarget::Episodes& item) const;
+    void retry(const QList<NoticeTarget::Episodes>& items) const;
+    // Nothing is left to do for them: their page and why.
+    void explain(const QList<NoticeTarget::Episodes>& items, const QString& why,
+                 bool problem = false) const;
+
+    Host host_;
+};
+
+} // namespace animehub::app
+
+#endif // ANIMEHUB_APP_NOTICE_ACTIONS_H

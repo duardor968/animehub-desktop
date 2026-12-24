@@ -1,0 +1,249 @@
+#include "app/notice_actions.h"
+
+#include "download_test_support.h"
+
+#include <QTest>
+
+using namespace animehub;
+using namespace animehub::app;
+using namespace animehub::testing;
+using namespace Qt::StringLiterals;
+using downloads::TaskState;
+using Kind = NoticeTarget::Kind;
+
+// Clicks on notices with the real library and download queue, most of them after the reason of
+// the notice is gone. The window starts out of sight, as in the tray or when Windows starts
+// AnimeHub for the click: what a click does has to be seen from there.
+class NoticeActionsTest final : public QObject {
+    Q_OBJECT
+
+private:
+    FakeDownloadFixture f_;
+    QStringList seen_; // what the person got to see, in order
+    bool folder_there_ = true;
+    bool update_ready_ = true;
+    std::expected<void, QString> playback_;
+
+    void click(Kind kind, const QList<NoticeTarget::Episodes>& items = {}) {
+        seen_.clear();
+        const auto see = [this](const QString& what) {
+            return [this, what] { seen_.append(what); };
+        };
+        NoticeActions(
+            {.library = *f_.library,
+             .downloads = *f_.manager,
+             .showWindow = see(u"window"_s),
+             .showAnime = [this](const QString& slug) { seen_.append(u"anime "_s + slug); },
+             .showLibrary = see(u"library"_s),
+             .showDownloads = see(u"downloads"_s),
+             .showUpdates = see(u"updates"_s),
+             .say = [this](const QString& text, bool /*problem*/) { seen_.append(text); },
+             .play =
+                 [this](const library::LibraryEntry& anime, const library::EpisodeRecord& episode) {
+                     if (playback_) {
+                         seen_.append(u"play %1 %2"_s.arg(anime.slug).arg(episode.number));
+                     }
+                     return playback_;
+                 },
+             .reveal = [this](const QString& file) { seen_.append(u"reveal "_s + file); },
+             .openFolder =
+                 [this] {
+                     if (folder_there_) {
+                         seen_.append(u"folder"_s);
+                     }
+                     return folder_there_;
+                 },
+             .applyUpdate =
+                 [this] {
+                     if (update_ready_) {
+                         seen_.append(u"restart"_s);
+                     }
+                     return update_ready_;
+                 },
+             .downloadUpdate = [this] { return update_ready_; }})
+            .run(NoticeTarget{.kind = kind, .items = items}.text());
+    }
+
+    QString put(const QString& slug, double number) {
+        const auto path = f_.root->filePath(u"%1-%2.mp4"_s.arg(slug).arg(number));
+        QFile file(path);
+        [&] {
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(f_.library->setEpisodeFile(slug, number, path, 1));
+        }();
+        return path;
+    }
+
+    void fail(const QString& slug, double number) {
+        f_.resolveTo(resolution({}), slug);
+        QVERIFY(f_.manager->enqueue(slug, number, titleOf(slug), downloads::TaskOrigin::Manual));
+        QTRY_COMPARE(f_.taskFor(slug, number)->state, TaskState::Failed);
+    }
+
+private slots:
+    void init() {
+        f_.init();
+        for (const auto& slug : {kFrieren, kBebop, kDandadan}) {
+            QVERIFY(f_.library->setInLibrary(slug, true));
+        }
+        folder_there_ = true;
+        update_ready_ = true;
+        playback_ = {};
+    }
+
+    void cleanup() {
+        f_.cleanup();
+    }
+
+    void aNoticeOpensItsPage() {
+        click(Kind::Window);
+        QCOMPARE(seen_, QStringList{u"window"_s});
+        click(Kind::Anime, {{kFrieren, {}}});
+        QCOMPARE(seen_, QStringList{u"anime "_s + kFrieren});
+        click(Kind::Library);
+        QCOMPARE(seen_, QStringList{u"library"_s});
+        click(Kind::Downloads);
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+        click(Kind::About);
+        QCOMPARE(seen_, QStringList{u"updates"_s});
+    }
+
+    void watchingPlaysOrSaysWhyNot() {
+        const auto file = put(kFrieren, 12);
+        click(Kind::Play, {{kFrieren, {12}}});
+        QCOMPARE(seen_, QStringList{u"play "_s + kFrieren + u" 12"_s});
+        click(Kind::Reveal, {{kFrieren, {12}}});
+        QCOMPARE(seen_, QStringList{u"reveal "_s + file});
+
+        QVERIFY(QFile::remove(file));
+        const QStringList gone{u"anime "_s + kFrieren, u"El archivo ya no está en el disco."_s};
+        click(Kind::Reveal, {{kFrieren, {12}}});
+        QCOMPARE(seen_, gone);
+        playback_ = std::unexpected(u"El archivo ya no está en el disco."_s);
+        click(Kind::Play, {{kFrieren, {12}}});
+        QCOMPARE(seen_, gone);
+        QVERIFY(f_.library->clearEpisodeFile(kFrieren, 12)); // and AnimeHub noticed
+        click(Kind::Play, {{kFrieren, {12}}});
+        QCOMPARE(seen_, gone);
+        click(Kind::Play, {{u"unknown"_s, {1}}});
+        QCOMPARE(seen_,
+                 (QStringList{u"anime unknown"_s, u"Este anime ya no está en la biblioteca."_s}));
+    }
+
+    void downloadingGoesOnByItself() {
+        click(Kind::Download, {{kFrieren, {11, 12}}, {kBebop, {1}}});
+        QVERIFY(seen_.isEmpty());
+        QCOMPARE(f_.manager->tasks().size(), 3); // each end makes a notice
+
+        click(Kind::Download, {{kFrieren, {12}}});
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, u"El episodio ya está en la cola"_s}));
+        click(Kind::Download, {{kFrieren, {11, 12}}});
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, u"Los episodios ya están en la cola"_s}));
+        QCOMPARE(f_.manager->tasks().size(), 3);
+    }
+
+    void downloadingWhatIsAlreadyThereSaysSo() {
+        const auto file = put(kFrieren, 12);
+        put(kBebop, 1);
+        click(Kind::Download, {{kFrieren, {12}}});
+        QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, u"El episodio ya está descargado"_s}));
+        click(Kind::Download, {{kFrieren, {12}}, {kBebop, {1}}});
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, u"Los episodios ya están descargados"_s}));
+        QVERIFY(f_.library->setInLibrary(kBebop, false));
+        click(Kind::Download, {{kFrieren, {12}}, {kBebop, {1}}});
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, u"No queda nada por descargar"_s}));
+        QVERIFY(f_.manager->tasks().isEmpty());
+
+        QVERIFY(QFile::remove(file)); // deleted behind AnimeHub's back
+        click(Kind::Download, {{kFrieren, {12}}});
+        QVERIFY(seen_.isEmpty());
+        QCOMPARE(f_.manager->tasks().size(), 1);
+    }
+
+    void downloadingOfAnAnimeThatLeftTheLibrarySaysSo() {
+        QVERIFY(f_.library->setInLibrary(kFrieren, false));
+        for (const auto& slug : {kFrieren, u"unknown"_s}) {
+            click(Kind::Download, {{slug, {12}}});
+            QCOMPARE(seen_, (QStringList{u"anime "_s + slug,
+                                         u"Este anime ya no está en la biblioteca."_s}));
+        }
+        click(Kind::Download, {{kFrieren, {12}}, {u"unknown"_s, {1}}});
+        QCOMPARE(seen_,
+                 (QStringList{u"downloads"_s, u"Estos animes ya no están en la biblioteca."_s}));
+        QVERIFY(f_.manager->tasks().isEmpty());
+    }
+
+    void downloadingWithTheQueueStoppedShowsIt() {
+        f_.manager->setQueueRunning(false);
+        click(Kind::Download, {{kFrieren, {12}}});
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+        QCOMPARE(f_.taskFor(kFrieren, 12)->state, TaskState::Queued);
+        click(Kind::Download, {{kFrieren, {12}}}); // again
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+    }
+
+    void aDownloadThatCannotStartSaysWhy() {
+        f_.restart(false);
+        click(Kind::Download, {{kFrieren, {12}}});
+        QCOMPARE(seen_.size(), 2);
+        QCOMPARE(seen_.first(), u"downloads"_s);
+        QVERIFY(!seen_.last().isEmpty());
+    }
+
+    void tryingAgainGoesOnByItself() {
+        fail(kFrieren, 12);
+        click(Kind::Retry, {{kFrieren, {}}});
+        QVERIFY(seen_.isEmpty());
+        QVERIFY(f_.taskFor(kFrieren, 12)->state != TaskState::Failed);
+    }
+
+    void tryingAgainWithNothingFailedSaysSo() {
+        click(Kind::Retry, {{kFrieren, {}}});
+        QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, u"No quedan descargas con error"_s}));
+        click(Kind::Retry, {{kFrieren, {}}, {kBebop, {}}});
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, u"No quedan descargas con error"_s}));
+        fail(kFrieren, 12);
+        f_.manager->cancelSeries(kFrieren);
+        click(Kind::Retry, {{kFrieren, {}}});
+        QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, u"No quedan descargas con error"_s}));
+    }
+
+    void tryingAgainWithTheQueueStoppedShowsIt() {
+        fail(kFrieren, 12);
+        f_.manager->setQueueRunning(false);
+        click(Kind::Retry, {{kFrieren, {}}});
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+        QCOMPARE(f_.taskFor(kFrieren, 12)->state, TaskState::Queued);
+    }
+
+    void tryingAgainWhatCannotBeShowsIt() {
+        fail(kFrieren, 12);
+        f_.restart(false); // nothing moves in this profile
+        click(Kind::Retry, {{kFrieren, {}}});
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+    }
+
+    void theFolderOrWhyItDoesNotOpen() {
+        click(Kind::Folder);
+        QCOMPARE(seen_, QStringList{u"folder"_s});
+        folder_there_ = false; // on a drive that is not plugged in
+        click(Kind::Folder);
+        QCOMPARE(seen_,
+                 (QStringList{u"downloads"_s, u"La carpeta de descargas no está disponible."_s}));
+    }
+
+    void anUpdateThatIsNoLongerThereShowsWhatThereIs() {
+        click(Kind::ApplyUpdate);
+        QCOMPARE(seen_, QStringList{u"restart"_s});
+        click(Kind::DownloadUpdate);
+        QVERIFY(seen_.isEmpty()); // its end makes a notice
+        update_ready_ = false;
+        for (const auto kind : {Kind::ApplyUpdate, Kind::DownloadUpdate}) {
+            click(kind);
+            QCOMPARE(seen_, QStringList{u"updates"_s});
+        }
+    }
+};
+
+QTEST_GUILESS_MAIN(NoticeActionsTest)
+#include "notice_actions_test.moc"

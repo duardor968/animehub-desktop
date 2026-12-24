@@ -164,7 +164,8 @@ public:
     Q_INVOKABLE void requestClose();
     Q_INVOKABLE void closeTo(AppSettings::CloseAction action, bool remember);
     Q_INVOKABLE void quit();
-    Q_INVOKABLE void openDownloadFolder();
+    // False when it is not there.
+    Q_INVOKABLE bool openDownloadFolder();
     Q_INVOKABLE void openDataDirectory();
     Q_INVOKABLE QString diagnosticsText() const;
     Q_INVOKABLE void copyToClipboard(const QString& text);
@@ -192,13 +193,12 @@ private:
     void show(const platform::Notice& notice);
     // Takes away the notices of what the window has in front.
     void withdrawSeen();
+    void useNotifier();
     void openNotice(const QString& target);
-    // From a notice: plays the episode, or opens its anime when it cannot.
-    void playFromNotice(const QString& slug, double number);
-    void downloadFromNotice(const QList<NoticeTarget::Episodes>& items);
     std::expected<void, QString> play(const library::LibraryEntry& anime,
                                       const library::EpisodeRecord& episode);
-    void applyUpdate();
+    // False when none is ready.
+    bool applyUpdate();
     void hideToTray();
     void publishRemoteProfiles();
 

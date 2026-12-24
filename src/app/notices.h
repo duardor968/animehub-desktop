@@ -6,6 +6,7 @@
 #include "platform/notifier.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QObject>
@@ -97,8 +98,9 @@ public:
     // Forgets what is being gathered.
     void clear();
 
-    // The tags of what a place of the window already tells.
-    [[nodiscard]] static QStringList toldBy(const QString& place);
+    // The tags of what a place of the window tells, now that it is in front: they are no longer
+    // to be shown, not even one that still waits for its poster.
+    [[nodiscard]] QStringList toldBy(const QString& place);
 
 private:
     struct Arrival {
@@ -121,8 +123,16 @@ private:
         bool retry = false;       // trying again may help
     };
 
+    // A notice given to the system, or on its way there.
+    struct Told {
+        QString place;    // the page that tells the same
+        quint64 turn = 0; // of the last one with its tag
+    };
+
     void gather();
     void flush();
+    // Leaves out what came out and, since then, was downloaded or failed: that is what is told.
+    void dropOvertaken();
     void tellArrivals();
     void tellAdded();
     void tellFinished();
@@ -130,7 +140,10 @@ private:
     [[nodiscard]] bool seen(const QString& place) const;
     [[nodiscard]] std::optional<library::LibraryEntry> entry(const QString& slug) const;
     [[nodiscard]] bool onDisk(const QString& slug, double number) const;
-    void send(platform::Notice notice, const QUrl& poster = {});
+    // Whether the person is told that some of `series` finished.
+    [[nodiscard]] bool due(const QString& slug, const Finished& series) const;
+    // `place`: the page that tells the same, besides the anime's own.
+    void send(platform::Notice notice, const QString& place, const QUrl& poster = {});
 
     Sources sources_;
     Timing timing_;
@@ -140,6 +153,8 @@ private:
     QStringList added_;
     QMap<QString, Finished> finished_; // by anime
     QList<Failure> failures_;
+    QHash<QString, Told> told_; // by tag
+    quint64 turn_ = 0;
 };
 
 } // namespace animehub::app
