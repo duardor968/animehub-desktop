@@ -447,9 +447,13 @@ private:
     [[nodiscard]] std::pair<QString, QString> actionOf(const library::LibraryEntry& entry) const;
     QVariantMap workMap(const library::LibraryEntry& entry) const;
     bool report(const library::Stored<void>& result);
-    bool setArchived(const QStringList& slugs, bool archived);
     // Said once it is done, with the way back.
     void announce(const QString& text, std::function<void()> undo);
+    // Does something to each work, kept to be taken back whole; no value when one of them fails.
+    std::optional<QList<library::WorkChange>>
+    change(const QStringList& slugs,
+           const std::function<library::Stored<void>(const QString&)>& act);
+    void takeBack(const QList<library::WorkChange>& changes);
     [[nodiscard]] bool filterActive() const {
         return !search_.isEmpty() || filter_ != Filter::All || on_disk_only_;
     }

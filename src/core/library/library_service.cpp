@@ -293,8 +293,7 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
     for (const auto& brought : *out) {
         emit animeChanged(brought);
     }
-    // One it did not follow may have joined, or gone out of "Ver más tarde".
-    return changed({}, change.slug, change.around.has_value());
+    return changed({}, change.slug, change.around || change.moved());
 }
 
 Stored<void> LibraryService::seen(const QString& slug) {

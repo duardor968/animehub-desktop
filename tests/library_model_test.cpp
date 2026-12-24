@@ -4,6 +4,7 @@
 #include "app/title_search.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
+#include "library_dump.h"
 #include "library_test_support.h"
 
 #include <QJsonArray>
@@ -12,15 +13,140 @@
 #include <QNetworkAccessManager>
 #include <QRegularExpression>
 #include <QSignalSpy>
-#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
+
+#include <algorithm>
+#include <functional>
+#include <memory>
 
 using namespace animehub;
 using animehub::testing::HttpTestServer;
 using animehub::testing::LibraryFixture;
 using app::LibraryModel;
+
+namespace {
+
+// A library that knows, from the server, how its works are related. «saga-1» and «side-1» wait in
+// Ver más tarde, and what follows them is not there; «duo-1» is followed, and «duo-2», its second
+// part, waits; «solo» is a favourite, and «old» is in the Archivo.
+struct RelatedLibrary {
+    HttpTestServer server;
+    std::unique_ptr<LibraryFixture> world;
+    std::unique_ptr<LibraryModel> model;
+
+    void open() {
+        QVERIFY(server.listen());
+        const QList<std::pair<QString, QString>> sequels{
+            {QStringLiteral("saga-1"), QStringLiteral("saga-2")},
+            {QStringLiteral("saga-2"), QStringLiteral("saga-3")},
+            {QStringLiteral("side-1"), QStringLiteral("saga-2")},
+            {QStringLiteral("duo-1"), QStringLiteral("duo-2")}};
+        const QStringList works{QStringLiteral("saga-1"), QStringLiteral("saga-2"),
+                                QStringLiteral("saga-3"), QStringLiteral("side-1"),
+                                QStringLiteral("duo-1"),  QStringLiteral("duo-2"),
+                                QStringLiteral("solo"),   QStringLiteral("old")};
+        for (const auto& slug : works) {
+            QJsonArray relations;
+            QJsonArray incoming;
+            for (const auto& [from, to] : sequels) {
+                if (from == slug || to == slug) {
+                    auto& links = from == slug ? relations : incoming;
+                    links.append(
+                        QJsonObject{{QStringLiteral("kind"), QStringLiteral("SEQUEL")},
+                                    {QStringLiteral("position"), links.size()},
+                                    {QStringLiteral("anime"), summary(from == slug ? to : from)}});
+                }
+            }
+            auto detail = summary(slug);
+            detail.insert(QStringLiteral("sourceUrl"), QStringLiteral("https://animeav1.com/"));
+            detail.insert(QStringLiteral("genres"), QJsonArray{});
+            detail.insert(QStringLiteral("relations"), relations);
+            detail.insert(QStringLiteral("incomingRelations"), incoming);
+            const auto path = "/api/v1/anime/" + slug.toUtf8();
+            server.json(path, QJsonDocument(QJsonObject{{QStringLiteral("data"), detail}})
+                                  .toJson(QJsonDocument::Compact));
+            server.json(path + "/episodes",
+                        R"({"data":[{"id":"1","number":1,"title":null,"imageUrl":null,)"
+                        R"("publishedAt":null},{"id":"2","number":2,"title":null,)"
+                        R"("imageUrl":null,"publishedAt":null}],"meta":{"page":1,"perPage":50,)"
+                        R"("totalPages":1,"totalRecords":2,"firstNumber":1,"lastNumber":2}})");
+        }
+        world = std::make_unique<LibraryFixture>(server.url(QStringLiteral("/api/v1/")));
+        library::LibraryService::MaintenancePolicy policy;
+        policy.franchiseExpansionSpacing = std::chrono::milliseconds(0);
+        world->service->setMaintenancePolicy(policy);
+        for (const auto& slug : works) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = slug;
+            QVERIFY(world->repo->saveSnapshot(record));
+            if (slug != u"saga-2" && slug != u"saga-3") {
+                QVERIFY(world->repo->setInLibrary(slug, true));
+            }
+        }
+        for (const auto& slug :
+             {QStringLiteral("saga-1"), QStringLiteral("side-1"), QStringLiteral("duo-2")}) {
+            QVERIFY(world->repo->setWatchLater(slug, true));
+        }
+        QVERIFY(world->repo->setFlag(QStringLiteral("solo"), library::Flag::Favorite, true));
+        QVERIFY(world->repo->setArchived(QStringLiteral("old"), true));
+        for (const auto& slug : works) {
+            world->service->refresh(slug, false);
+        }
+        settle();
+        QVERIFY(world->db->run(QStringLiteral("UPDATE anime SET added_at = 500 WHERE in_library")));
+        // Something of the person's in each, which no undo takes away.
+        QVERIFY(world->repo->setNote(QStringLiteral("saga-1"), QStringLiteral("Con calma.")));
+        QVERIFY(world->repo->setScore(QStringLiteral("old"), 8));
+        QVERIFY(world->repo->markEpisodes(QStringLiteral("old"), {1, 2}, true));
+        QVERIFY(world->repo->markEpisodes(QStringLiteral("duo-1"), {1}, true));
+        QVERIFY(!world->keep(QStringLiteral("duo-1"), 2).isEmpty());
+        model = std::make_unique<LibraryModel>(*world->service, *world->manager, *world->api);
+    }
+
+    // Until every answer is in, and what those bring too.
+    void settle() const {
+        qsizetype asked = -1;
+        QTRY_VERIFY_WITH_TIMEOUT(quiet(asked), 10'000);
+    }
+
+    [[nodiscard]] QStringList everything() const {
+        return testing::everythingIn(*world->db, testing::kFetched);
+    }
+    [[nodiscard]] library::AnimeRecord of(const QString& slug) const {
+        return world->repo->anime(slug)->value();
+    }
+
+private:
+    static QJsonObject summary(const QString& slug) {
+        return {{QStringLiteral("id"), slug},
+                {QStringLiteral("slug"), slug},
+                {QStringLiteral("title"), slug},
+                {QStringLiteral("synopsis"), QJsonValue::Null},
+                {QStringLiteral("posterUrl"), QJsonValue::Null},
+                {QStringLiteral("backdropUrl"), QJsonValue::Null},
+                {QStringLiteral("status"), QStringLiteral("FINISHED")},
+                {QStringLiteral("startDate"), QStringLiteral("2020-01-16T00:00:00.000Z")},
+                {QStringLiteral("mature"), false}};
+    }
+
+    // Nothing on its way, and nothing asked since the last look, a while ago.
+    bool quiet(qsizetype& asked) const {
+        QTest::qWait(30);
+        const auto before = std::exchange(asked, server.requests().size());
+        return before == asked &&
+               std::ranges::none_of(
+                   QStringList{QStringLiteral("saga-1"), QStringLiteral("saga-2"),
+                               QStringLiteral("saga-3"), QStringLiteral("side-1"),
+                               QStringLiteral("duo-1"), QStringLiteral("duo-2"),
+                               QStringLiteral("solo"), QStringLiteral("old")},
+                   [this](const QString& slug) { return world->service->isRefreshing(slug); });
+    }
+};
+
+} // namespace
 
 class LibraryModelTest : public QObject {
     Q_OBJECT
@@ -2290,26 +2416,7 @@ private slots:
         const auto other = world.repo->createFranchise(QStringLiteral("Other"));
         QVERIFY(saga && other);
         QVERIFY(world.repo->setFranchiseMember(*saga, QStringLiteral("two"), true));
-        const auto everything = [&world] {
-            QStringList dump;
-            auto tables = world.db->run(QStringLiteral(
-                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"));
-            while (tables && tables->next()) {
-                const auto name = tables->value(0).toString();
-                auto rows = world.db->run(QStringLiteral("SELECT * FROM \"%1\"").arg(name));
-                QStringList lines;
-                while (rows && rows->next()) {
-                    QStringList line;
-                    for (int column = 0; column < rows->record().count(); ++column) {
-                        line.append(rows->value(column).toString());
-                    }
-                    lines.append(line.join(u'|'));
-                }
-                lines.sort();
-                dump.append(name + u": " + lines.join(u'\n'));
-            }
-            return dump;
-        };
+        const auto everything = [&world] { return testing::everythingIn(*world.db); };
         LibraryModel model(*world.service, *world.manager, *world.api);
         QSignalSpy undoable(&model, &LibraryModel::undoable);
         for (const int by_hand : {1, 0}) {
@@ -2324,7 +2431,7 @@ private slots:
             QVERIFY(before != everything());
             QCOMPARE(model.franchiseStep(QStringLiteral("two")), QVariantMap());
             model.undo();
-            QCOMPARE(everything(), before);
+            COMPARE_LIBRARY(everything(), before);
             QCOMPARE(model.workState(QStringLiteral("two"), -1)
                          .value(QStringLiteral("franchise"))
                          .toLongLong(),
@@ -2341,6 +2448,155 @@ private slots:
         QVERIFY(groups);
         for (const auto& group : *groups) {
             QCOMPARE(group.members.contains(QStringLiteral("two")), group.id == *saga);
+        }
+    }
+
+    // Whatever Deshacer takes back, of one or of several at once, the library is left as it was,
+    // table by table, with what came with the change gone too.
+    void undoLeavesTheLibraryAsItWas_data() {
+        using Act = std::function<void(LibraryModel&)>;
+        QTest::addColumn<Act>("act");
+        QTest::addColumn<QStringList>("brought"); // into the library, or into a franchise
+        const auto later = [](const QStringList& slugs, bool value) {
+            return Act([=](LibraryModel& model) { model.setWatchLater(slugs, value); });
+        };
+        const auto favorite = [](const QStringList& slugs, bool value) {
+            return Act([=](LibraryModel& model) { model.setFavorite(slugs, value); });
+        };
+        const auto archive = [](const QStringList& slugs, bool value) {
+            return Act([=](LibraryModel& model) { QVERIFY(model.archive(slugs, value)); });
+        };
+        const auto saga = QStringLiteral("saga-1");
+        const auto side = QStringLiteral("side-1");
+        const auto one = QStringLiteral("duo-1");
+        const auto two = QStringLiteral("duo-2");
+        const auto solo = QStringLiteral("solo");
+        const auto old = QStringLiteral("old");
+        const QStringList rest{QStringLiteral("saga-2"), QStringLiteral("saga-3")};
+        QTest::newRow("out of later") << later({saga}, false) << rest;
+        QTest::newRow("out of later, beside a followed one")
+            << later({two}, false) << QStringList{};
+        QTest::newRow("out of later, several") << later({saga, side, two}, false) << rest;
+        QTest::newRow("to later") << later({one}, true) << QStringList{};
+        QTest::newRow("to later, several") << later({one, solo, saga}, true) << QStringList{};
+        QTest::newRow("favourite") << favorite({saga}, true) << QStringList{};
+        QTest::newRow("favourites") << favorite({saga, one, solo}, true) << QStringList{};
+        QTest::newRow("no favourite") << favorite({solo}, false) << QStringList{};
+        QTest::newRow("to the archive") << archive({one}, true) << QStringList{};
+        QTest::newRow("to the archive, several")
+            << archive({saga, one, solo}, true) << QStringList{};
+        QTest::newRow("out of the archive") << archive({old}, false) << QStringList{};
+    }
+    void undoLeavesTheLibraryAsItWas() {
+        QFETCH(std::function<void(LibraryModel&)>, act);
+        QFETCH(QStringList, brought);
+        RelatedLibrary library;
+        library.open();
+        QSignalSpy offers(library.model.get(), &LibraryModel::undoable);
+        const auto before = library.everything();
+        act(*library.model);
+        library.settle();
+        QCOMPARE(offers.size(), 1);
+        QVERIFY(library.everything() != before);
+        for (const auto& slug : brought) {
+            QVERIFY2(library.of(slug).inLibrary, qPrintable(slug));
+        }
+        library.model->undo();
+        library.settle();
+        COMPARE_LIBRARY(library.everything(), before);
+        // And the list says so.
+        library.model->readAgain();
+        QCOMPARE(library.model->total(), 5);
+        QCOMPARE(library.model->archivedCount(), 1);
+        library.model->undo(); // once
+        library.settle();
+        COMPARE_LIBRARY(library.everything(), before);
+    }
+
+    // Taken back after something else, that stays and the rest is as it was.
+    void undoLeavesWhatCameAfter() {
+        const auto saga = QStringLiteral("saga-1");
+        const auto side = QStringLiteral("side-1");
+        const auto sequel = QStringLiteral("saga-2");
+        const auto solo = QStringLiteral("solo");
+        RelatedLibrary library;
+        library.open();
+        auto& model = *library.model;
+        auto& service = *library.world->service;
+        auto& repo = *library.world->repo;
+        QSignalSpy said(&model, &LibraryModel::message);
+        const auto before = library.everything();
+
+        // A favourite or a note is no way of starting it: it waits again, with them.
+        model.setWatchLater({saga}, false);
+        library.settle();
+        QVERIFY(service.setFlag(saga, library::Flag::Favorite, true));
+        QVERIFY(service.setNote(saga, QStringLiteral("Otra.")));
+        model.undo();
+        QVERIFY(library.of(saga).watchLater && library.of(saga).favorite);
+        QCOMPARE(library.of(saga).note, QStringLiteral("Otra."));
+        QVERIFY(!library.of(sequel).inLibrary);
+        QVERIFY(service.setFlag(saga, library::Flag::Favorite, false));
+        QVERIFY(service.setNote(saga, QStringLiteral("Con calma.")));
+        COMPARE_LIBRARY(library.everything(), before);
+
+        // What it brought and is the person's by now, stays.
+        model.setWatchLater({saga}, false);
+        library.settle();
+        QVERIFY(service.setFlag(sequel, library::Flag::Favorite, true));
+        model.undo();
+        QVERIFY(library.of(saga).watchLater);
+        QVERIFY(library.of(sequel).inLibrary && library.of(sequel).favorite);
+        QVERIFY(service.remove(sequel));
+
+        // Followed by hand since a change of another kind: that is not what is taken back.
+        QVERIFY(library.world->db->run(QStringLiteral("DELETE FROM personal_exclusion")));
+        model.setFavorite({side}, true);
+        QVERIFY(service.follow(side));
+        library.settle();
+        QVERIFY(library.of(sequel).inLibrary);
+        model.undo();
+        QVERIFY(!library.of(side).favorite && !library.of(side).watchLater);
+        QVERIFY(library.of(sequel).inLibrary);
+        QVERIFY(repo.franchiseForSlug(side)->has_value());
+
+        // Out of the library since: nothing of it comes back.
+        model.setFavorite({solo}, false);
+        QVERIFY(service.remove(solo));
+        auto now = library.everything();
+        model.undo();
+        COMPARE_LIBRARY(library.everything(), now);
+        model.readAgain();
+        QVERIFY(model.archive({saga, side}, true));
+        QVERIFY(service.remove(side));
+        model.undo();
+        QVERIFY(!library.of(saga).archived && library.of(saga).inLibrary);
+        QVERIFY(!library.of(side).inLibrary);
+        QCOMPARE(said.size(), 0);
+    }
+
+    // Of several, the one started since goes on, with its franchise, and the others wait again.
+    void undoOfSeveralLeavesTheOneStarted() {
+        const auto saga = QStringLiteral("saga-1");
+        const auto side = QStringLiteral("side-1");
+        const auto one = QStringLiteral("duo-1");
+        const auto two = QStringLiteral("duo-2");
+        for (const auto& [started, others] :
+             {std::pair(saga, QStringList{side, two}), std::pair(side, QStringList{saga, two})}) {
+            RelatedLibrary library;
+            library.open();
+            library.model->setWatchLater({saga, side, two}, false);
+            library.settle();
+            QVERIFY(library.world->service->markWatched(started, 1));
+            library.model->undo();
+            library.settle();
+            QVERIFY(!library.of(started).watchLater);
+            for (const auto& other : others) {
+                QVERIFY(library.of(other).watchLater);
+                QVERIFY(!library.world->repo->franchiseForSlug(other)->has_value());
+            }
+            QCOMPARE(library.world->repo->franchiseMembers(started)->size(), 3);
+            QVERIFY(!library.world->repo->franchiseForSlug(one)->has_value());
         }
     }
 

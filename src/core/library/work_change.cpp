@@ -17,7 +17,10 @@ constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "wa
                                   "favorite",   "notify",   "auto_download", "score",
                                   "note",       "audio",    "keep_ahead",    "last_activity_at"};
 constexpr qsizetype kInLibrary = 0;
+constexpr qsizetype kWatchLater = 3;
 constexpr qsizetype kExisting = 4;
+// Of those, what only a work in progress has.
+constexpr std::array<qsizetype, 4> kGoingOn = {5, 6, 10, 11};
 
 // The columns of an episode the person's marks write.
 constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_ms", "is_new"};
@@ -46,6 +49,11 @@ QVariantList valuesOf(const QSqlQuery& query, int first = 0) {
 }
 
 } // namespace
+
+bool WorkChange::moved() const {
+    return before.anime.first(std::min(before.anime.size(), kExisting)) !=
+           after.anime.first(std::min(after.anime.size(), kExisting));
+}
 
 Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     WorkChange::Rows rows;
@@ -158,6 +166,15 @@ Stored<WorkChange> LibraryRepository::change(const QString& slug,
         return std::unexpected(after.error());
     }
     change.after = std::move(*after);
+    if (change.around) {
+        const auto now = followedSlugs();
+        if (!now) {
+            return std::unexpected(now.error());
+        }
+        if (!now->contains(slug)) {
+            change.around.reset();
+        }
+    }
     return change;
 }
 
@@ -173,6 +190,10 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         if (now->anime.isEmpty() || after.anime.isEmpty()) {
             return {};
         }
+        // Taken out of the library since: there is nothing of it to give back.
+        if (after.anime[kInLibrary].toBool() && !now->anime[kInLibrary].toBool()) {
+            return {};
+        }
         const auto played = [&](double number) {
             const auto row = now->episodes.value(number);
             const auto left = after.episodes.value(number);
@@ -180,10 +201,22 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                                   : row.first(std::min(row.size(), kStateColumns)) !=
                                         left.first(kStateColumns);
         };
-        // Gone on with since: it stays where it is, with what it brought.
-        const bool goes_on = now->anime.sliced(kExisting) != after.anime.sliced(kExisting) ||
-                             now->files > after.files || now->listed > after.listed ||
-                             std::ranges::any_of(now->episodes.keys(), played);
+        // Started with the change and gone on with since: it stays where it is, with what it
+        // brought. What is only said of a work, as its score, is no way of going on with it once
+        // it was in the library.
+        const bool joined = before.anime.isEmpty() || !before.anime[kInLibrary].toBool();
+        const bool started =
+            joined || around ||
+            (before.anime[kWatchLater].toBool() && !after.anime[kWatchLater].toBool());
+        const bool goes_on =
+            started &&
+            ((joined ? now->anime.sliced(kExisting) != after.anime.sliced(kExisting)
+                     : std::ranges::any_of(kGoingOn,
+                                           [&](qsizetype column) {
+                                               return now->anime[column] != after.anime[column];
+                                           })) ||
+             now->files > after.files || now->listed > after.listed ||
+             std::ranges::any_of(now->episodes.keys(), played));
 
         QStringList columns;
         QVariantList values;
@@ -313,7 +346,7 @@ Stored<void> LibraryRepository::takeOutBrought(const WorkChange& change, QString
         const bool manual = group->value(2).toBool();
         group->finish();
         // The app put them there with it, nobody has touched them since, and no other work the
-        // library already followed is what brings them.
+        // library follows is what brings them, one after another.
         auto brought = database_.run(QStringLiteral(R"sql(
 SELECT a.slug, a.favorite = 0 AND a.score IS NULL AND a.note = '' AND a.audio IS NULL AND
        a.watch_later = 0 AND a.keep_ahead = 0 AND a.auto_download = 0 AND
@@ -336,7 +369,9 @@ WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 
         if (!followed) {
             return std::unexpected(followed.error());
         }
-        bool stays = false;
+        QStringList others;
+        QHash<QString, QSet<QString>> linked;
+        QStringList reached;
         while (brought->next()) {
             const auto other = brought->value(0).toString();
             if (around.library.contains(other)) {
@@ -350,19 +385,24 @@ WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 
             if (!links) {
                 return std::unexpected(links.error());
             }
-            bool elsewhere = false;
+            bool stays = !brought->value(1).toBool();
             while (links->next()) {
-                const auto linked = links->value(0).toString();
-                elsewhere = elsewhere || (linked != slug && around.library.contains(linked) &&
-                                          followed->contains(linked));
+                const auto link = links->value(0).toString();
+                linked[other].insert(link);
+                stays = stays ||
+                        (link != slug && around.library.contains(link) && followed->contains(link));
             }
-            if (brought->value(1).toBool() && !elsewhere) {
-                out.append(other);
-            } else {
-                stays = true;
-            }
+            (stays ? reached : others).append(other);
         }
         brought->finish();
+        for (qsizetype next = 0; next < reached.size(); ++next) {
+            const auto from = reached[next];
+            const auto along = std::ranges::stable_partition(
+                others, [&](const QString& other) { return !linked[other].contains(from); });
+            reached.append(QStringList(along.begin(), along.end()));
+            others.erase(along.begin(), along.end());
+        }
+        out = others;
         for (const auto& other : std::as_const(out)) {
             if (auto done = database_.run(
                     QStringLiteral("UPDATE anime SET in_library = 0, archived = 0, notify = 1, "
@@ -383,6 +423,21 @@ WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 
                 }
             }
         }
+        // Two of those left may be one after the other, whichever came first.
+        auto left = database_.run(QStringLiteral(R"sql(
+SELECT EXISTS(
+  SELECT 1 FROM anime_relation r
+  JOIN franchise_member a ON a.slug = r.source_slug AND a.included = 1
+  JOIN franchise_member b ON b.slug = r.target_slug AND b.included = 1
+  WHERE a.franchise_id = ? AND b.franchise_id = ?)
+)sql"),
+                                  {id, id});
+        if (!left) {
+            return std::unexpected(left.error());
+        }
+        left->next();
+        const bool stays = !reached.isEmpty() || left->value(0).toBool();
+        left->finish();
         if (const auto was = around.franchises.constFind(id); was != around.franchises.cend()) {
             if (!manual && *was != title) {
                 if (auto done = database_.run(

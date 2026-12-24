@@ -2173,15 +2173,28 @@ bool LibraryModel::report(const library::Stored<void>& result) {
     return result.has_value();
 }
 
-bool LibraryModel::setArchived(const QStringList& slugs, bool archived) {
+std::optional<QList<library::WorkChange>>
+LibraryModel::change(const QStringList& slugs,
+                     const std::function<library::Stored<void>(const QString&)>& act) {
+    QList<library::WorkChange> changes;
     for (const auto& slug : slugs) {
-        if (!report(library_.archive(slug, archived))) {
-            reload();
-            return false;
+        auto done = library_.change(slug, [&] { return act(slug); });
+        if (!report(done ? library::Stored<void>() : std::unexpected(done.error()))) {
+            return std::nullopt;
+        }
+        changes.append(std::move(*done));
+    }
+    return changes;
+}
+
+void LibraryModel::takeBack(const QList<library::WorkChange>& changes) {
+    // The last one first: each goes back to what it found.
+    for (const auto& change : changes | std::views::reverse) {
+        if (!report(library_.undo(change))) {
+            emit message(error_, true);
+            return;
         }
     }
-    reload();
-    return true;
 }
 
 void LibraryModel::announce(const QString& text, std::function<void()> undo) {
@@ -2196,7 +2209,10 @@ void LibraryModel::undo() {
 }
 
 bool LibraryModel::archive(const QStringList& slugs, bool archived) {
-    if (!setArchived(slugs, archived)) {
+    const auto changes = change(
+        slugs, [this, archived](const QString& slug) { return library_.archive(slug, archived); });
+    reload();
+    if (!changes) {
         return false;
     }
     const auto count = slugs.size();
@@ -2205,10 +2221,9 @@ bool LibraryModel::archive(const QStringList& slugs, bool archived) {
                                : animes(count) + QStringLiteral(" movidos a Archivo"))
                  : (count == 1 ? QStringLiteral("De vuelta en la biblioteca")
                                : animes(count) + QStringLiteral(" de vuelta en la biblioteca")),
-             [this, slugs, archived] {
-                 if (!setArchived(slugs, !archived)) {
-                     emit message(error_, true);
-                 }
+             [this, changes = *changes] {
+                 takeBack(changes);
+                 reload();
              });
     return true;
 }
@@ -2306,11 +2321,6 @@ QVariantMap LibraryModel::selection(const QStringList& slugs) const {
 }
 
 void LibraryModel::setFavorite(const QStringList& slugs, bool favorite) {
-    const auto set = [this](const QStringList& works, bool value) {
-        return std::ranges::all_of(works, [this, value](const QString& slug) {
-            return report(library_.setFlag(slug, library::Flag::Favorite, value));
-        });
-    };
     QStringList changed;
     for (const auto& slug : slugs) {
         if (const auto* entry = entryFor(slug); entry && entry->favorite != favorite) {
@@ -2320,27 +2330,19 @@ void LibraryModel::setFavorite(const QStringList& slugs, bool favorite) {
     if (changed.isEmpty()) {
         return;
     }
-    if (!set(changed, favorite)) {
+    const auto changes = change(changed, [this, favorite](const QString& slug) {
+        return library_.setFlag(slug, library::Flag::Favorite, favorite);
+    });
+    if (!changes) {
         emit message(error_, true);
         return;
     }
     announce(favorite ? QStringLiteral("Añadido a favoritos")
                       : QStringLiteral("Quitado de favoritos"),
-             [this, set, changed, favorite] {
-                 if (!set(changed, !favorite)) {
-                     emit message(error_, true);
-                 }
-             });
+             [this, changes = *changes] { takeBack(changes); });
 }
 
 void LibraryModel::setWatchLater(const QStringList& slugs, bool later) {
-    const auto set = [this](const QStringList& works, bool value) {
-        return std::ranges::all_of(works, [this, value](const QString& slug) {
-            const auto* entry = entryFor(slug);
-            return entry == nullptr ||
-                   report(value ? library_.saveForLater(*entry) : library_.follow(slug));
-        });
-    };
     QStringList changed;
     for (const auto& slug : slugs) {
         if (const auto* entry = entryFor(slug); entry && entry->watchLater != later) {
@@ -2350,17 +2352,19 @@ void LibraryModel::setWatchLater(const QStringList& slugs, bool later) {
     if (changed.isEmpty()) {
         return;
     }
-    if (!set(changed, later)) {
+    const auto changes = change(changed, [this, later](const QString& slug) {
+        const auto* entry = entryFor(slug);
+        return entry == nullptr ? library::Stored<void>()
+               : later          ? library_.saveForLater(*entry)
+                                : library_.follow(slug);
+    });
+    if (!changes) {
         emit message(error_, true);
         return;
     }
     announce(later ? QStringLiteral("Añadido a Ver más tarde")
                    : QStringLiteral("Quitado de Ver más tarde"),
-             [this, set, changed, later] {
-                 if (!set(changed, !later)) {
-                     emit message(error_, true);
-                 }
-             });
+             [this, changes = *changes] { takeBack(changes); });
 }
 
 void LibraryModel::downloadWorks(const QStringList& slugs, bool watched_too) {
@@ -2424,6 +2428,10 @@ bool LibraryModel::setFranchiseMember(qint64 id, const QString& slug, bool inclu
         return true;
     }
     announce(QStringLiteral("Quitado de la franquicia"), [this, id, slug, before = *before] {
+        const auto work = library_.repository().anime(slug);
+        if (work && (!*work || !(*work)->inLibrary)) {
+            return; // out of the library since, and with it of every franchise
+        }
         if (!report(library_.repository().restoreFranchiseMember(id, slug, before))) {
             emit message(error_, true);
             return;

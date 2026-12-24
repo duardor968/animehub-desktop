@@ -75,7 +75,10 @@ struct WorkChange {
     QString slug;
     Rows before;
     Rows after;
-    std::optional<Around> around;
+    std::optional<Around> around; // only if it follows it now
+
+    // Whether its place in the library is another one.
+    [[nodiscard]] bool moved() const;
 };
 
 // SQLite access for anime snapshots, the user's flags and per-episode state.

@@ -4,6 +4,7 @@
 #include "api/response_cache.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
+#include "library_dump.h"
 
 #include <QDir>
 #include <QFile>
@@ -12,7 +13,6 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QSignalSpy>
-#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -20,6 +20,7 @@ using namespace animehub;
 using app::AnimeView;
 using downloads::TaskState;
 using Action = app::AnimeView::PrimaryAction;
+using testing::everythingIn;
 
 namespace {
 
@@ -184,50 +185,10 @@ QString shown(const app::EpisodeSpan& span) {
     return rows.join(u' ');
 }
 
-// The whole library, row by row; without the columns that only say when something was fetched.
-QStringList everythingIn(const storage::Database& db, const QStringList& fetched = {}) {
-    QStringList rows;
-    auto tables = db.run(QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'table' AND "
-                                        "name NOT LIKE 'sqlite_%' ORDER BY name"));
-    while (tables && tables->next()) {
-        const auto table = tables->value(0).toString();
-        auto query = db.run(QStringLiteral("SELECT * FROM ") + table);
-        QStringList found;
-        while (query && query->next()) {
-            const auto record = query->record();
-            QStringList values;
-            for (int column = 0; column < record.count(); ++column) {
-                if (!fetched.contains(record.fieldName(column))) {
-                    values.append(record.fieldName(column) + u'=' +
-                                  (record.isNull(column) ? QStringLiteral("null")
-                                                         : record.value(column).toString()));
-                }
-            }
-            found.append(table + u' ' + values.join(u' '));
-        }
-        found.sort();
-        rows += found;
-    }
-    return rows;
-}
-
-// What of one list the other does not have, for a failure to say it.
-QString missingFrom(const QStringList& rows, const QStringList& others) {
-    QStringList gone;
-    std::ranges::copy_if(rows, std::back_inserter(gone),
-                         [&others](const QString& row) { return !others.contains(row); });
-    return gone.join(u'\n');
-}
-
 qsizetype watchedIn(AnimeView& view) {
     return std::ranges::count(view.episodes()->episodes(), library::WatchState::Watched,
                               &library::EpisodeRecord::state);
 }
-
-#define COMPARE_LIBRARY(actual, expected)                                                          \
-    QVERIFY2((actual) == (expected),                                                               \
-             qPrintable(QStringLiteral("now:\n%1\nbefore:\n%2")                                    \
-                            .arg(missingFrom(actual, expected), missingFrom(expected, actual))))
 
 } // namespace
 
@@ -1916,9 +1877,7 @@ private slots:
                               {*franchise, second}));
         }
         QTest::qWait(0);
-        const QStringList fetched{QStringLiteral("refreshed_at"),
-                                  QStringLiteral("episodes_synced_at")};
-        const auto before = everythingIn(*f.db, fetched);
+        const auto before = everythingIn(*f.db, testing::kFetched);
         f.view->markAllWatched();
         QTRY_VERIFY(!f.library->isRefreshing(slug));
         const auto grouped = f.repo->franchiseForSlug(slug);
@@ -1942,7 +1901,7 @@ private slots:
         if (kept) {
             QVERIFY(f.repo->anime(second)->value().inLibrary);
         } else {
-            COMPARE_LIBRARY(everythingIn(*f.db, fetched), before);
+            COMPARE_LIBRARY(everythingIn(*f.db, testing::kFetched), before);
         }
     }
 

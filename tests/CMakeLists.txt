@@ -10,6 +10,7 @@ qt_add_library(animehub-test-support STATIC
   support/folder_link.h
   support/http_test_server.cpp
   support/http_test_server.h
+  support/library_dump.h
   support/library_test_support.h
 )
 target_include_directories(animehub-test-support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support")
