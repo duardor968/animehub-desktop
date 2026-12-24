@@ -71,10 +71,21 @@ install -m 644 "$repository/packaging/THIRD-PARTY.txt" "$appdir/usr/bin/THIRD-PA
 install -D -m 644 "$repository/packaging/licenses/LGPL-3.0.txt" \
   "$appdir/usr/bin/licenses/Qt/LGPL-3.0.txt"
 install -D -m 644 "$build/icon-font/LICENSE.md" "$appdir/usr/bin/licenses/Uno.Fonts/LICENSE.md"
+for library in Monocypher Zstd; do
+  install -D -m 644 -t "$appdir/usr/bin/licenses/$library" "$repository/packaging/licenses/$library/"*
+done
 # AnimeHub's profile for the system's mpv, where the app reads it: next to the executable.
 mkdir -p "$appdir/usr/bin/engines"
 cp -r "$build/engines/mpv-profile" "$appdir/usr/bin/engines/"
 chmod -R u=rwX,go=rX "$appdir/usr/bin/engines"
+# Every licence that THIRD-PARTY.txt names, but those of the engines that only Windows carries.
+grep -oE '(engines/mpv-profile/)?licenses/[A-Za-z0-9./_-]+' "$appdir/usr/bin/THIRD-PARTY.txt" |
+  while read -r license; do
+    if [[ ! -f "$appdir/usr/bin/$license" ]]; then
+      echo "The packages would lack $license." >&2
+      exit 1
+    fi
+  done
 icon="$stage/$app_id.png"
 install -m 644 "$repository/assets/animehub.png" "$icon"
 
