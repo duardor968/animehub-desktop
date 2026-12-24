@@ -689,9 +689,9 @@ void AppController::start() {
         }
         settings_->followStartEntry();
         backup_service_->startAutomatic();
-        QMetaObject::invokeMethod(
-            this, [this] { backup_view_->announce(paths_.restore); }, Qt::QueuedConnection);
     }
+    QMetaObject::invokeMethod(
+        this, [this] { backup_view_->announce(paths_.restore); }, Qt::QueuedConnection);
     if (!paths_.smoke && !paths_.isolated && update_service_) {
         update_service_->consumePendingEnginesOnStartup();
         if (settings_->updateMode() != AppSettings::UpdateMode::Manual) {
@@ -757,21 +757,31 @@ void AppController::setupIntegrations(const QByteArray& user_agent) {
         }
         // One session per library, as with MyJDownloader.
         const auto target = QStringLiteral("AnimeHub/AniList/") + accountOf(paths_);
-        anilist_ = std::make_unique<anilist::Service>(
-            *library_, *database_, network_,
-            anilist::Service::Store{.read =
-                                        [target] {
-                                            const auto saved = platform::readCredential(target);
-                                            return saved ? saved->secret : QByteArray();
-                                        },
-                                    .save =
-                                        [target](const QByteArray& token) {
-                                            return platform::storeCredential(
-                                                target, {.user = QStringLiteral("AniList"),
-                                                         .secret = token});
-                                        },
-                                    .remove = [target] { platform::removeCredential(target); }},
-            std::move(options));
+        anilist::Service::Store store{
+            .read =
+                [target] {
+                    const auto saved = platform::readCredential(target);
+                    return saved ? saved->secret : QByteArray();
+                },
+            .save =
+                [target](const QByteArray& token) {
+                    return platform::storeCredential(
+                        target, {.user = QStringLiteral("AniList"), .secret = token});
+                },
+            .remove = [target] { platform::removeCredential(target); }};
+        // A smoke walk leaves nothing in the system's store: its session lasts what it does.
+        if (paths_.smoke) {
+            const auto session = std::make_shared<QByteArray>();
+            store = {.read = [session] { return *session; },
+                     .save =
+                         [session](const QByteArray& token) {
+                             *session = token;
+                             return true;
+                         },
+                     .remove = [session] { session->clear(); }};
+        }
+        anilist_ = std::make_unique<anilist::Service>(*library_, *database_, network_,
+                                                      std::move(store), std::move(options));
     }
     anilist_view_ = std::make_unique<AniListView>(*settings_, anilist_.get(),
                                                   [this](const QUrl& url) { openUrl(url); });

@@ -535,6 +535,54 @@ def link_device(folder):
     )
 
 
+def true_sizes(_run, profile):
+    """Every video as large as its file is, not as an episode would be."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute("UPDATE media_file SET size = ?", [CLIP.stat().st_size])
+    db.close()
+
+
+def move_videos(profile, *titles):
+    """Their videos are in another folder now, beside one of nobody's and without the last one."""
+    true_sizes(None, profile)  # they are known by it
+    for title in titles:
+        folder = profile / "Otro disco" / title
+        folder.parent.mkdir(exist_ok=True)
+        shutil.move(profile / "downloads" / title, folder)
+        sorted(folder.iterdir())[-1].unlink()
+    shutil.copy(CLIP, profile / "Otro disco" / "Vacaciones en la playa.mp4")
+
+
+def fill_disk(profile, count):
+    """An episode on disk for each of the first `count` works; most of them are watched."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        slugs = db.execute("SELECT slug FROM anime WHERE in_library = 1 AND slug IN "
+                           "(SELECT slug FROM episode) AND slug NOT IN "
+                           "(SELECT slug FROM episode_file) LIMIT ?", [count]).fetchall()  # fmt: skip
+        for index, (slug,) in enumerate(slugs):
+            file = (profile / "downloads" / slug / f"{slug} - 01.mp4")
+            file.parent.mkdir(parents=True)
+            file.touch()
+            media = db.execute(
+                "INSERT INTO media_file (path, path_key, size) VALUES (?, ?, ?)",
+                [file.as_posix(), file.as_posix().casefold(), (8 + index * 37 % 90) * MB],
+            ).lastrowid
+            db.execute(
+                "INSERT INTO episode_file (slug, number, file_id) "
+                "SELECT slug, MIN(number), ? FROM episode WHERE slug = ?", [media, slug],
+            )  # fmt: skip
+    db.close()
+
+
+def connect_services(run, profile):
+    """A copy built with the identifiers of Discord and AniList; the latter answers here."""
+    run.environment = {
+        "ANIMEHUB_DISCORD_APP_ID": "1",
+        "ANIMEHUB_ANILIST_CLIENT_ID": "1",
+        "ANIMEHUB_ANILIST_URL": f"{run.base}anilist",
+    }
+
+
 def cache_answer(folder, base, path, body, moment):
     """What the app would have saved of an answer it got at `moment`."""
     url = base + quote(path, safe="/?=&%")

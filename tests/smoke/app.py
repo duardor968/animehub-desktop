@@ -34,7 +34,8 @@ def environment(exe, scale):
         "QSG_RHI_DISABLE_DISK_CACHE": "1",
         "QML_DISK_CACHE": "aot",
     }
-    env.pop("ANIMEHUB_API_URL", None)
+    for name in ("API_URL", "DISCORD_APP_ID", "ANILIST_CLIENT_ID", "ANILIST_URL"):
+        env.pop(f"ANIMEHUB_{name}", None)
     if WINDOWS:
         cache = (exe.parent / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
         found = re.search(r"^Qt6_DIR:PATH=(.+)/lib/cmake/Qt6$", cache, re.M)
@@ -56,7 +57,7 @@ def environment(exe, scale):
     return env
 
 
-def start(exe, profile, size, scale, api, now, *options):
+def start(exe, profile, size, scale, api, now, *options, extra=None):
     """The app with its window hidden and its clock still; what it says goes to app.log."""
     command = [
         str(exe), "--data-dir", str(profile), "--api-base-url", api, "--smoke-hidden-native",
@@ -65,7 +66,7 @@ def start(exe, profile, size, scale, api, now, *options):
     log = open(profile / "app.log", "w+", encoding="utf-8", errors="replace")
     process = subprocess.Popen(
         command,
-        env=environment(exe, scale),
+        env=environment(exe, scale) | (extra or {}),
         stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -83,38 +84,49 @@ def theme_options(theme):
 
 class App:
     def __init__(self, exe, profile, size, scale, api, now, servers=None, transfers=False,
-                 theme="dark"):  # fmt: skip
-        self.socket = None
-        listener = socket.create_server(("127.0.0.1", 0))
-        options = ["--smoke-driver", str(listener.getsockname()[1]), *theme_options(theme)]
+                 theme="dark", extra=None):  # fmt: skip
+        self.socket, self.again = None, False
+        self.listener = socket.create_server(("127.0.0.1", 0))  # open: it may start again
+        self.theme = theme
+        options = ["--smoke-driver", str(self.listener.getsockname()[1]), *theme_options(theme)]
         if servers:
             options += ["--smoke-servers", servers]
         if transfers:
             options.append("--enable-profile-transfers")
-        self.process, self.log = start(exe, profile, size, scale, api, now, *options)
+        self.process, self.log = start(exe, profile, size, scale, api, now, *options, extra=extra)
         try:
-            self.socket = self._accept(listener)
+            self._listen()
         except BaseException:
             self.close()
             raise
-        finally:
-            listener.close()
+
+    def _listen(self, alone=False):
+        self.socket = self._accept(alone)
         self.answers = self.socket.makefile("r", encoding="utf-8")
-        if theme == "contrast":
+        if self.theme == "contrast":
             self.send("contrast")
         self.settle()
 
-    def _accept(self, listener):
-        listener.settimeout(0.5)
+    def _accept(self, alone=False):
+        self.listener.settimeout(0.5)
         for _ in range(240):
             try:
-                connection, _ = listener.accept()
+                connection, _ = self.listener.accept()
                 connection.settimeout(120)
                 return connection
             except TimeoutError:
-                if self.process.poll() is not None:
+                if self.process.poll() is not None and not alone:
                     raise Failure(f"the app left with {self.process.returncode}: {self.output()}")
-        raise Failure("the app never started")
+        raise Failure(f"the app never started\n{self.output()[-2000:]}")
+
+    def restarts(self):
+        """The app is closing to start again by itself: the one that comes answers from here on."""
+        with contextlib.suppress(OSError):
+            self.answers.read()  # up to its end
+        self.socket.close()
+        self.process.wait(30)
+        self.again = True
+        self._listen(alone=True)
 
     def output(self):
         self.log.flush()
@@ -130,9 +142,12 @@ class App:
         })  # fmt: skip
 
     def close(self):
+        self.listener.close()
         if self.socket:
             with contextlib.suppress(OSError):
-                self.socket.shutdown(socket.SHUT_RDWR)
+                self.socket.shutdown(socket.SHUT_WR if self.again else socket.SHUT_RDWR)
+                if self.again:  # no child of this one: its end is the end of what it says
+                    self.answers.read()
             self.socket.close()
         try:
             self.process.wait(15)

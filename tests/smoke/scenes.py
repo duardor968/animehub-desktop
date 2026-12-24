@@ -5,7 +5,8 @@ import contextlib
 from pathlib import Path
 
 from app import Failure, rows_of
-from fixture import JDOWNLOADER, link_device
+from anilist import RETURN
+from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -532,7 +533,7 @@ def downloads_series(app, shot):
 @group("settings")
 def settings(app, shot):
     app.key("Ctrl+,")
-    names = ("general", "playback", "library", "appearance", "downloads", "network",
+    names = ("general", "playback", "library", "storage", "appearance", "downloads", "network",
              "linked-devices", "about")  # fmt: skip
     for name in names:
         app.js(f"openAt('{name}')", name="settingsDialog")
@@ -549,6 +550,203 @@ def settings(app, shot):
     app.click("SOCKS5")
     app.click("Requiere autenticación", type="Switch")
     shot(app, "network-manual")
+
+
+STORAGE = {"name": "storageList"}
+
+
+def storage_of(app):
+    app.js("openAt('storage')", name="settingsDialog", hidden=True)
+    app.wait("app.storage.loaded")
+    app.settle()
+
+
+@group("storage")
+def storage(app, shot):
+    storage_of(app)
+    app.click(like="Yoru no Zakkaya,", role="CheckBox", in_=STORAGE)
+    app.click(like="Neko no Hikōki,", role="CheckBox", in_=STORAGE)
+    shot(app, "chosen")
+    app.click("Mover a la Papelera los episodios vistos de los animes seleccionados")
+    shot(app, "ask")
+    app.key("Esc", "Esc")
+    app.click("Mover a la Papelera todos los episodios vistos")
+    shot(app, "ask-all")
+    app.key("Esc")
+    app.click("Ordenar por", type="SettingChoice")
+    shot(app, "order")
+    app.key("Esc")
+    app.scroll(STORAGE)
+    shot(app, "end")
+    app.scroll(STORAGE, 0)
+    app.hover(like="Yoru no Zakkaya,", role="CheckBox", in_=STORAGE)
+    shot(app, "hover", hover=True)
+    app.click(like="Yoru no Zakkaya,", role="CheckBox", in_=STORAGE)
+    app.click("Mover a la Papelera los episodios vistos de los animes seleccionados")
+    app.key("Return")
+    app.wait("app.storage.undoText !== '' && !app.storage.busy")
+    app.settle()
+    app.scroll(STORAGE, 0)
+    shot(app, "cleaned")
+
+
+@group("storage-empty", variant="empty")
+def storage_empty(app, shot):
+    storage_of(app)
+    shot(app, "page")
+
+
+@group("storage-one", variant="one")
+def storage_one(app, shot):
+    storage_of(app)
+    shot(app, "page")
+
+
+@group("storage-many", variant="many", prepare=lambda run, profile: fill_disk(profile, 1000))
+def storage_many(app, shot):
+    storage_of(app)
+    shot(app, "page")
+    app.scroll(STORAGE, 0.5)
+    shot(app, "middle")
+
+
+@group("storage-gone")
+def storage_gone(app, shot):
+    """The disk of the downloads goes away with the page open, and with AnimeHub closed."""
+    storage_of(app)
+    (app.profile / "downloads").rename(app.profile / "gone")
+    app.js("app.storage.readDisk()")
+    app.wait("app.storage.diskGone")
+    app.settle()
+    shot(app, "page")
+
+
+def lose_videos(run, profile):
+    (profile / "downloads").rename(profile / "gone")
+    (profile / "downloads").mkdir()
+
+
+@group("storage-lost", prepare=lose_videos)
+def storage_lost(app, shot):
+    """The folder is there and nothing of what it had."""
+    storage_of(app)
+    app.wait("app.backup.missingEpisodes > 0")
+    app.settle()
+    shot(app, "page")
+
+
+BACKUP = {"name": "backupSection"}
+
+
+@group("backup", prepare=lambda run, profile: move_videos(profile, "Inu to Densha", "Ō"))
+def backup(app, shot):
+    app.js("openAt('library')", name="settingsDialog", hidden=True)
+    app.wait("app.backup.missingEpisodes > 0")
+    app.settle()
+    shot(app, "missing")
+    app.click("Restaurar…")
+    shot(app, "restore-none")
+    app.key("Esc")
+    copies = app.profile / "backups"
+    copies.mkdir(exist_ok=True)
+    for name in ("primera", "segunda"):
+        app.js(f"saveIn('{(copies / name).as_uri()}')", **BACKUP)
+        app.wait("app.backup.activity === 0")
+    (copies / "library-before-restore-20260102-030405-006.sqlite3").write_bytes(b"x" * 9000)
+    app.click("Restaurar…")
+    app.wait("app.backup.copies.length === 3")
+    app.settle()
+    shot(app, "restore")
+    app.click(like="Dañada", role="ListItem")
+    app.wait("app.backup.problem !== ''")
+    app.settle()
+    shot(app, "restore-damaged")
+    app.click(like="Manual", role="ListItem")
+    app.until("what it holds", lambda: app.sees("¿Restaurar esta copia?"))
+    shot(app, "restore-summary")
+    app.key("Esc")
+    app.js(f"searchIn('{(app.profile / 'Otro disco').as_uri()}')", **BACKUP)
+    app.until("what is there", lambda: app.sees(like="Enlazar "))
+    shot(app, "search")
+    app.click("No están")
+    shot(app, "search-missing")
+    app.click("No reconocidos")
+    shot(app, "search-unknown")
+    app.click(like="Enlazar ")
+    app.wait("app.backup.linkedText !== ''")
+    app.settle()
+    shot(app, "linked")
+    app.js(f"searchIn('{(app.profile / 'nada').as_uri()}')", **BACKUP)
+    app.wait("app.backup.problem !== ''")
+    app.settle()
+    shot(app, "search-failed")
+
+
+SERVICES = {"name": "integrationsPage"}
+
+
+def sign_in(app):
+    app.js("openAt('integrations')", name="settingsDialog", hidden=True)
+    app.click("Iniciar sesión")
+    app.js("patience = 0", **SERVICES)
+    app.until("the way without the browser", lambda: app.sees("Continuar"))
+    app.click("Dirección en la que se quedó el navegador")
+    app.type(RETURN)
+    app.click("Continuar")
+
+
+@group("integrations", prepare=connect_services)
+def integrations(app, shot):
+    app.js("openAt('integrations')", name="settingsDialog", hidden=True)
+    app.settle()
+    shot(app, "off")
+    app.click("Mostrar lo que ves en tu perfil", type="Switch")
+    app.click("Iniciar sesión")
+    shot(app, "signing-in")
+    app.js("patience = 0", **SERVICES)
+    app.until("the way without the browser", lambda: app.sees("Continuar"))
+    app.click("Dirección en la que se quedó el navegador")
+    app.type("no es")
+    app.click("Continuar")
+    app.settle()
+    shot(app, "signing-in-lost")
+    app.click("Dirección en la que se quedó el navegador")
+    app.type(RETURN)
+    app.click("Continuar")
+    app.wait("app.anilist.state === 5", seconds=60)  # Review
+    app.settle()
+    shot(app, "review")
+    app.click("Ver los cambios…")
+    shot(app, "changes")
+    app.run.anilist.refuse = {"Rakuda to Tsuki"}
+    app.click("Aplicar")
+    app.wait("app.anilist.state === 7", seconds=60)  # Synced
+    app.settle()
+    shot(app, "refused")
+    app.run.anilist.refuse = set()
+    app.click("Reintentar")
+    app.wait("app.anilist.state === 7 && app.anilist.refused.length === 0", seconds=60)
+    app.click("Comprobar si hay progreso que traer de AniList")
+    app.until("what is there", lambda: app.sees("Traer"))
+    shot(app, "incoming")
+    app.click("Traer")
+    app.settle()
+    shot(app, "brought")
+    app.click("Confirmar, animes en AniList")
+    shot(app, "matches")
+    app.click(like="Aoi Rensa,", role="ListItem")
+    shot(app, "answers")
+    app.click("Buscar en AniList")
+    app.type("ferry")
+    app.wait("app.anilist.searchResults.length > 0")
+    app.settle()
+    shot(app, "search")
+    app.key("Esc", "Esc")
+    app.run.anilist.expired = True
+    app.click("Comprobar si hay progreso que traer de AniList")
+    app.wait("app.anilist.state === 2")  # Expired
+    app.settle()
+    shot(app, "expired")
 
 
 @group("settings-jdownloader", settings=JDOWNLOADER | {"jdownloader/mode": "local"})

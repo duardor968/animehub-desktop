@@ -131,7 +131,8 @@ class Stand:
         pixels, _, percent = size.partition("@")
         scale = int(percent or 100) / 100
         window = "x".join(str(round(int(side) / scale)) for side in pixels.split("x"))
-        with App(self.exe, profile, window, scale, api, self.now(), run.base, transfers, self.theme) as app:
+        with App(self.exe, profile, window, scale, api, self.now(), run.base, transfers, self.theme,
+                 run.environment) as app:
             app.run, app.profile = run, profile
             yield app
             if wrong := app.wrong():

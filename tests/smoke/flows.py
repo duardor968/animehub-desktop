@@ -9,7 +9,8 @@ import sqlite3
 import traceback
 
 from app import Failure, rows_of
-from fixture import CLIP, JDOWNLOADER, slugify
+from anilist import AHEAD, RETURN
+from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -56,6 +57,13 @@ def states(app, title):
     with sqlite3.connect(f"{(app.profile / 'library.sqlite3').as_uri()}?mode=ro", uri=True) as db:
         rows = db.execute("SELECT number, state FROM download WHERE anime_title = ?", [title])
         found = {int(number): state for number, state in rows}
+    db.close()
+    return found
+
+
+def count(app, query):
+    with sqlite3.connect(f"{(app.profile / 'library.sqlite3').as_uri()}?mode=ro", uri=True) as db:
+        found = db.execute(query).fetchone()[0]
     db.close()
     return found
 
@@ -727,6 +735,192 @@ def preferences(app):
     expect(not app.sees(name="settingsDialog"), "Esc to close Novedades and then Ajustes")
 
 
+def settings_page(app, name):
+    app.key("Ctrl+,")
+    app.click(name, in_=rows_of("Categorías"))
+    app.settle()
+
+
+def on(app):
+    return next(iter(app.focus()["labels"]), "")
+
+
+@flow("storage", prepare=true_sizes)
+def storage(app):
+    """What is watched goes to the bin only after its question, and comes back."""
+    rows = {"name": "storageList"}
+
+    def gone():
+        return not files(app, "Yoru no Zakkaya")
+
+    settings_page(app, "Almacenamiento")
+    app.until("it is read", lambda: app.js("app.storage.loaded"))
+    expect(app.js("app.storage.recoverableCount") > 0, "watched episodes on disk")
+    # One, with the keyboard: Delete asks, Esc leaves everything as it was.
+    app.js("currentIndex = 1; positionViewAtIndex(1, 0); currentItem.forceActiveFocus(Qt.TabFocusReason)",
+           **rows)  # fmt: skip
+    app.key("Up")
+    app.click(like="Yoru no Zakkaya,", role="CheckBox", in_=rows)
+    expect(app.js("app.storage.selectedCount") == 1, "it chosen")
+    app.key("Delete")
+    expect(app.sees("Mover a la Papelera", type="Button"), "the question")
+    app.key("Esc")
+    expect(not gone() and app.js("app.storage.selectedCount") == 1, "nothing touched by Esc")
+    app.key("Esc")
+    expect(app.js("app.storage.selectedCount") == 0 and app.sees(name="settingsDialog"),
+           "Esc to leave the selection before Ajustes")  # fmt: skip
+    before = app.js("app.storage.totalText")
+    app.key("Space")
+    app.click("Mover a la Papelera los episodios vistos de los animes seleccionados")
+    app.key("Return")
+    app.until("they are in the bin", gone)
+    app.until("it can be undone", lambda: app.js("app.storage.undoText") != "")
+    expect(app.js("app.storage.totalText") != before, "the total to say so")
+    app.click("Deshacer", type="Button", in_=rows)
+    app.until("they are back", lambda: len(files(app, "Yoru no Zakkaya")) == 2)
+    app.until("the same figures", lambda: app.js("app.storage.totalText") == before)
+
+
+@flow("backup", prepare=lambda run, profile: move_videos(profile, "Inu to Densha"))
+def backup(app):
+    section = {"name": "backupSection"}
+    saved = app.profile / "Mi copia.ahbackup"
+    settings_page(app, "Biblioteca")
+    app.until("it says what is missing", lambda: app.js("app.backup.missingEpisodes") == 12)
+    app.js(f"searchIn('{(app.profile / 'Otro disco').as_uri()}')", **section)
+    app.until("what is there", lambda: app.sees("Enlazar 11 episodios"))
+    expect(app.sees("No están") and app.sees("No reconocidos"), "what is not there, and whose")
+    app.key("Return")
+    app.until("they are linked", lambda: app.js("app.backup.linkedText") != "")
+    app.until("the keyboard is on what takes it back", lambda: on(app) == "Deshacer")
+    app.until("one left", lambda: app.js("app.backup.missingEpisodes") == 1)
+    app.key("Return")
+    app.until("they are not any more", lambda: app.js("app.backup.missingEpisodes") == 12)
+    app.click("Descartar el aviso")
+    expect(not app.sees(like="ya no están en su carpeta"), "nothing more about them")
+    app.js(f"searchIn('{(app.profile / 'nada').as_uri()}')", **section)
+    app.until("the folder is not there", lambda: app.sees(like="La carpeta no existe"))
+    expect(app.sees("Elegir otra carpeta…"), "the way on")
+    app.key("Esc")
+
+    app.js(f"saveIn('{saved.as_uri()}')", **section)
+    app.until("it is saved", saved.exists)
+    app.until("and said", lambda: app.sees(like="Copia guardada en"))
+    library = "SELECT COUNT(*) FROM anime WHERE in_library = 1"
+    works = count(app, library) + 1
+    app.js("app.library.addWork('asagao-no-rakugo', 'Asagao no Rakugo', '')")
+    app.until("one more", lambda: count(app, library) == works)
+    app.click("Restaurar…")
+    expect(app.sees("Todavía no hay copias en este PC."), "none of its own yet")
+    app.js(f"restoreFrom('{(app.profile / 'settings.ini').as_uri()}')", **section)
+    app.until("that it is none", lambda: app.sees(like="no es una copia de seguridad"))
+    app.js(f"restoreFrom('{saved.as_uri()}')", **section)
+    app.until("what it holds", lambda: app.sees("¿Restaurar esta copia?"))
+    expect(app.sees("Ahora"), "what it replaces")
+    app.click("Volver")
+    expect(app.sees("Elegir un archivo…"), "back to choosing")
+    app.js(f"restoreFrom('{saved.as_uri()}')", **section)
+    app.until("what it holds", lambda: app.sees("¿Restaurar esta copia?"))
+    with contextlib.suppress(Failure):  # it leaves before it answers
+        app.key("Return")
+    app.restarts()
+    app.until("it says what it restored", lambda: app.sees(like="Biblioteca restaurada:"))
+    expect(count(app, library) == works - 1, "the library of the copy")
+    # What there was is a copy too: the way back.
+    settings_page(app, "Biblioteca")
+    app.click("Restaurar…")
+    app.click(like="Antes de restaurar", role="ListItem")
+    app.until("what it holds", lambda: app.sees("¿Restaurar esta copia?"))
+    with contextlib.suppress(Failure):
+        app.key("Return")
+    app.restarts()
+    app.until("it is as it was", lambda: count(app, library) == works)
+
+
+@flow("integrations", prepare=connect_services)
+def integrations(app):
+    server = app.run.anilist
+
+    def state(name):
+        names = ("SignedOut", "SigningIn", "Expired", "Off", "Working", "Review", "Waiting", "Synced")
+        return app.js("app.anilist.state") == names.index(name)
+
+    def sign_in():
+        app.click("Iniciar sesión")
+        app.js("patience = 0", name="integrationsPage")
+        app.until("the way without the browser", lambda: app.sees("Continuar"))
+        app.click("Dirección en la que se quedó el navegador")
+        app.type(RETURN)
+        app.key("Return")
+
+    settings_page(app, "Integraciones")
+    expect(state("SignedOut") and not app.js("app.discord.enabled"), "both off")
+    app.click("Mostrar lo que ves en tu perfil", type="Switch")
+    expect(app.js("app.discord.enabled"), "Discord on")
+    app.click("Mostrar lo que ves en tu perfil", type="Switch")
+    app.click("Iniciar sesión")
+    expect(state("SigningIn") and on(app) == "Cancelar", "the keyboard on the way back")
+    app.key("Return")
+    expect(state("SignedOut"), "the sign-in cancelled")
+
+    sign_in()
+    app.until("the changes are ready", lambda: state("Review"), 60)
+    expect(not server.saved, "nothing written before the person says so")
+    app.click("Ver los cambios…")
+    app.key("Esc")
+    expect(not server.saved and state("Review"), "nothing written by Esc")
+    server.refuse = {"Rakuda to Tsuki"}
+    app.click("Ver los cambios…")
+    app.key("Return")
+    app.until("they are written", lambda: state("Synced"), 60)
+    expect(server.saved and app.sees(like="rechazado por AniList: Rakuda to Tsuki"), "the one refused")
+    server.refuse = set()
+    app.click("Reintentar")
+    app.until("it takes it", lambda: any(title == "Rakuda to Tsuki" for title, *_ in server.saved))
+
+    app.click("Confirmar, animes en AniList")
+    app.click(like="Aoi Rensa,", role="ListItem")
+    app.click(like="Aoi Rensa,", role="ListItem", in_={"name": "answersList"}, nth=0)
+    app.until("one left to confirm", lambda: app.js("app.anilist.doubtfulCount") == 1)
+    app.click(like="Kumo no Shita no Tennis,", role="ListItem")
+    app.click("No vincular")
+    app.until("none left", lambda: app.js("app.anilist.doubtfulCount") == 0)
+    app.key("Esc")
+
+    title, through = next(iter(AHEAD.items()))
+    seen = f"SELECT COUNT(*) FROM episode WHERE slug = '{slugify(title)}' AND state = 2"
+    app.until("it is at rest", lambda: state("Synced") or state("Review"), 60)
+    app.click("Comprobar si hay progreso que traer de AniList")
+    app.until("what is there", lambda: app.sees("Traer"))
+    app.key("Return")
+    app.until("it is here", lambda: count(app, seen) == through)
+    expect(on(app).startswith("Comprobar"), "the keyboard where it was")
+    app.click("Deshacer")
+    app.until("it is not any more", lambda: count(app, seen) == 1)
+
+    server.expired = True
+    app.click("Comprobar si hay progreso que traer de AniList")
+    app.until("the session ended", lambda: state("Expired"))
+    server.expired = False
+    sign_in()
+    app.until("it goes on", lambda: state("Synced") or state("Review"), 60)
+    server.down = True
+    app.click("Comprobar si hay progreso que traer de AniList")
+    app.until("why not", lambda: not app.js("app.anilist.checkingIncoming")
+              and app.sees("No se pudo leer tu lista de AniList"))  # fmt: skip
+    server.down = False
+    app.click("Cerrar sesión")
+    if app.sees("¿Cerrar la sesión de AniList?"):
+        app.key("Return")
+    app.until("it is out", lambda: state("SignedOut"))
+
+
+@flow("integrations-none")
+def integrations_none(app):
+    app.key("Ctrl+,")
+    expect(not app.sees("Integraciones"), "no page without any service")
+
+
 @flow("quit", transfers=True, prepare=slow_downloads)
 def leave(app):
     app.js(f"app.library.downloadPendingOf('{slugify(FIRST)}')")
@@ -946,7 +1140,7 @@ def everywhere(app):
 # ---- The keyboard
 
 
-@flow("keyboard")
+@flow("keyboard", prepare=connect_services)
 def keyboard(app):
     """Tab goes round every page and every kind of dialog: each stop is on screen and shows that
     it has the keyboard, and the round ends where it began."""
@@ -1024,8 +1218,8 @@ def keyboard(app):
     expect(app.focus()["shown"], f"the keyboard in sight in Inicio, not {app.focus()}")
 
     app.key("Ctrl+,")
-    for category in ("Reproducción", "Biblioteca", "Apariencia", "Descargas", "Red",
-                     "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
+    for category in ("Reproducción", "Biblioteca", "Almacenamiento", "Apariencia", "Descargas",
+                     "Red", "Integraciones", "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
         app.click(category, in_=rows_of("Categorías"))
         round_of(f"Ajustes, {category}", 4)
     app.click("Biblioteca", in_=rows_of("Categorías"))

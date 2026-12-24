@@ -452,10 +452,11 @@ int main(int argc, char* argv[]) {
                                  QStringLiteral("linked-devices")};
     if (smoke && (!sizeMatch.hasMatch() || !smokePages.contains(parser.value(smoke_page))))
         return 2;
-    const QStringList smokeSettings{QStringLiteral("general"),        QStringLiteral("playback"),
-                                    QStringLiteral("library"),        QStringLiteral("appearance"),
-                                    QStringLiteral("downloads"),      QStringLiteral("network"),
-                                    QStringLiteral("linked-devices"), QStringLiteral("about")};
+    const QStringList smokeSettings{
+        QStringLiteral("general"), QStringLiteral("playback"),     QStringLiteral("library"),
+        QStringLiteral("storage"), QStringLiteral("appearance"),   QStringLiteral("downloads"),
+        QStringLiteral("network"), QStringLiteral("integrations"), QStringLiteral("linked-devices"),
+        QStringLiteral("about")};
     if (parser.isSet(smoke_settings) && (!smoke || parser.value(smoke_page) != u"settings" ||
                                          !smokeSettings.contains(parser.value(smoke_settings))))
         return 2;
@@ -609,7 +610,7 @@ int main(int argc, char* argv[]) {
 
     QQuickStyle::setStyle(QStringLiteral("AnimeHub.Controls"));
 
-    if (!smoke)
+    if (!smoke || driven)
         paths.restore = animehub::backup::applyPendingRestore(paths.data);
     if (portable) {
         if (const auto moved = animehub::backup::followPortable(*portable); !moved) {
@@ -734,7 +735,9 @@ int main(int argc, char* argv[]) {
             const animehub::app::smoke::Driver driver(window, &controller.network(),
                                                       controller.downloads(), controller.updater(),
                                                       driverPort);
-            return QApplication::exec();
+            const int code = QApplication::exec();
+            restart.wanted = controller.restarting();
+            return code;
         }
 #endif
         const auto pageName = parser.value(smoke_page);

@@ -12,6 +12,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from anilist import AniList
 from fixture import CLIP, Answers, Library, iso
 
 SIZES = {"poster": (300, 450), "backdrop": (960, 540), "episode": (320, 180)}
@@ -93,6 +94,8 @@ class Run:
         self.gate.set()
         self.mega_wait = 7560  # seconds MEGA asks to wait: its quota is spent
         self.linked = True  # devices linked to this PC
+        self.anilist = AniList(library)
+        self.environment = {}  # what this run's app gets besides
 
 
 class Server:
@@ -182,6 +185,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self.remote(run, parts[4:], body)
             else:
                 self.api(run, "/".join(parts[3:]), query, body)
+        elif parts[1:] == ["anilist"]:
+            status, answer = run.anilist.answer(self.headers, body)
+            self.reply(status, answer, X_RateLimit_Limit="6000", X_RateLimit_Remaining="59")
         elif parts[1:2] == ["mega"]:
             self.reply(200, [{"e": -17, "tl": run.mega_wait}])
         elif parts[1:4] == ["pixeldrain", "api", "file"] and len(parts) >= 5:

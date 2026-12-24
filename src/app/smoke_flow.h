@@ -186,7 +186,8 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
             return false;
     } else if (flow == u"settings") {
         // Ajustes opens on its categories, Down walks them, and at the tested size (1100x720 is
-        // the reference) each page fits without scrolling.
+        // the reference) each page fits without scrolling. Almacenamiento is a list, as long as
+        // the library is: what stands over it fits.
         auto* dialog = named("settingsDialog");
         auto* categories = qobject_cast<QQuickItem*>(named("settingsCategories"));
         auto* pages = qobject_cast<QQuickItem*>(named("settingsPages"));
@@ -216,6 +217,13 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
             qInfo("Flow settings page %d: %.0f of %.0f px", index, content, room);
             if (!check(content <= room, "the page fits without scrolling"))
                 return false;
+            if (auto* list = named("storageList");
+                list && page()->isAncestorOf(qobject_cast<QQuickItem*>(list))) {
+                const auto* header = list->property("headerItem").value<QQuickItem*>();
+                if (!check(header && header->height() + 3 * 64 <= page()->height(),
+                           "some animes show under the figures of Almacenamiento"))
+                    return false;
+            }
             key(Qt::Key_Down);
         }
         // Apariencia: the arrows choose the theme beside, which the whole window wears at once.
