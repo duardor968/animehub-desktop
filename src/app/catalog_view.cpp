@@ -150,11 +150,28 @@ void CatalogView::fetchHome() {
             remember(recent.anime);
         }
         showRecent();
-        if (!recent_.isEmpty()) {
-            clock_.start();
-        }
+        followClock();
         emit stateChanged();
     });
+}
+
+void CatalogView::followClock() {
+    if (window_shown_ && !recent_.isEmpty()) {
+        clock_.start();
+    } else {
+        clock_.stop();
+    }
+}
+
+void CatalogView::setWindowShown(bool shown) {
+    if (window_shown_ == shown) {
+        return;
+    }
+    window_shown_ = shown;
+    if (shown) {
+        showRecent();
+    }
+    followClock();
 }
 
 // Only the words that changed reach the shelf.

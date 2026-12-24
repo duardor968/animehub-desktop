@@ -24,6 +24,7 @@ Item {
     Button { id: widening; x: 400; y: 60; text: "Descargar"; display: Button.TextBesideIcon; icon.source: "image://glyph/e896" }
     ComboBox { id: written; y: 400; editable: true; model: ["Uno", "Dos"] }
     ComboBox { id: low; y: 440; model: ["Uno", "Dos", "Tres", "Cuatro"] }
+    ProgressBar { id: endless; y: 400; x: 420; indeterminate: true }
     Qt6.Button { id: foreign; y: 400; x: 300; text: "Qt" }
 
     ScrollView {
@@ -251,6 +252,20 @@ Item {
                     }
                 }
             }
+        }
+
+        // An endless animation wakes the computer at every refresh of the screen, seen or not.
+        function test_nothingMovesUnseen() {
+            const line = endless.contentItem.children[0]
+            let from = line.sweep
+            tryVerify(() => line.sweep !== from)
+            Tokens.unseen = true
+            compare(Tokens.medium, 0)
+            from = line.sweep
+            wait(100)
+            compare(line.sweep, from)
+            Tokens.unseen = false
+            tryVerify(() => line.sweep !== from)
         }
 
         function test_spinBoxLessIsOnTheLeft() {

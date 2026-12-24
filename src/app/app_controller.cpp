@@ -475,8 +475,6 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &AppController::updateActivity);
     connect(downloads_view_.get(), &DownloadsView::speedChanged, this,
             &AppController::updateActivity);
-    connect(downloads_view_.get(), &DownloadsView::windowShownChanged, this,
-            [this] { library_model_->setWindowShown(downloads_view_->windowShown()); });
     downloads_view_->setKeepAhead(*keep_ahead_);
     connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_view_.get(),
             &DownloadsView::retryWithJdownloader);
@@ -499,6 +497,18 @@ AppController::AppController(AppPaths paths, QObject* parent)
             openDownloadFolder();
         }
     });
+    // What only the clock moves on the pages waits while nobody sees them.
+    const auto follow_window = [this] {
+        const bool shown = downloads_view_->windowShown();
+        library_model_->setWindowShown(shown);
+        catalog_view_->setWindowShown(shown);
+        for (auto* day : {&history_view_->day(), &stats_view_->day(), &year_view_->day(),
+                          &library_anime_->history()->day(), &catalog_anime_->history()->day()}) {
+            day->setWindowShown(shown);
+        }
+    };
+    connect(downloads_view_.get(), &DownloadsView::windowShownChanged, this, follow_window);
+    follow_window();
     storage_view_ = std::make_unique<StorageView>(
         *library_, *library_model_, *downloads_, [this] { return settings_->downloadDirectory(); });
 

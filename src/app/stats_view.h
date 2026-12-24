@@ -64,6 +64,9 @@ public:
         return active_;
     }
     void setActive(bool active);
+    [[nodiscard]] DayWatch& day() {
+        return day_;
+    }
     [[nodiscard]] Period period() const {
         return period_;
     }
@@ -181,6 +184,9 @@ public:
         return active_;
     }
     void setActive(bool active);
+    [[nodiscard]] DayWatch& day() {
+        return day_;
+    }
     [[nodiscard]] int year() const {
         return year_;
     }

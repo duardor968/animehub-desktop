@@ -409,6 +409,24 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(f.database->statementCount(), statements);
     }
 
+    // The day is looked at only while its page is on view and someone can see it.
+    void theDayIsWatchedOnlyInSight() {
+        Fixture f;
+        QVERIFY(f.open());
+        HistoryView view(*f.service);
+        auto& day = view.day();
+        day.setWindowShown(false);
+        view.setActive(true);
+        QVERIFY(!day.watching());
+        day.setWindowShown(true);
+        QVERIFY(day.watching());
+        day.setWindowShown(false);
+        QVERIFY(!day.watching());
+        view.setActive(false);
+        day.setWindowShown(true);
+        QVERIFY(!day.watching());
+    }
+
     void statisticsOfEachPeriod() {
         Fixture f;
         QVERIFY(f.open());

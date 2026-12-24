@@ -154,6 +154,21 @@ private slots:
         QCOMPARE(app::CatalogView::captionOf(episode, now), QStringLiteral("Ep. 4 · hace 3 h"));
     }
 
+    // How long ago an episode came out ages by the minute, only while someone can see it.
+    void theWordsThatAgeWaitWhileNobodySeesThem() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("battle-spirits-re-zekkai-no-kuu")));
+        app::CatalogView view(*f.api, *f.library);
+        view.setWindowShown(false);
+        view.start();
+        QTRY_VERIFY(view.recentEpisodes()->rowCount() > 0);
+        QVERIFY(!view.clockActive());
+        view.setWindowShown(true);
+        QVERIFY(view.clockActive());
+        view.setWindowShown(false);
+        QVERIFY(!view.clockActive());
+    }
+
     // The order is the whole catalog's: it keeps the recent episodes. The library shows as a
     // mark on the poster, not in the caption.
     void orderKeepsTheRecentEpisodesAndOwnedIsARole() {

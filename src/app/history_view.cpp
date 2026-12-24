@@ -32,8 +32,23 @@ DayWatch::DayWatch(QObject* parent) : QObject(parent) {
 }
 
 void DayWatch::setActive(bool active) {
+    active_ = active;
     if (active) {
         look(false);
+    }
+    follow();
+}
+
+void DayWatch::setWindowShown(bool shown) {
+    window_shown_ = shown;
+    if (shown && active_) {
+        look(true);
+    }
+    follow();
+}
+
+void DayWatch::follow() {
+    if (active_ && window_shown_) {
         timer_.start();
     } else {
         timer_.stop();

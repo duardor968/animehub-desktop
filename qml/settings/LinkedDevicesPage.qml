@@ -22,7 +22,8 @@ SettingsPage {
     Timer {
         interval: 3000
         repeat: true
-        running: page.shown && page.remote.registered && !page.remote.live
+        running: page.shown && page.app.library.windowShown && page.remote.registered
+                 && !page.remote.live
         onTriggered: page.remote.watch()
     }
 

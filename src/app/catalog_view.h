@@ -133,6 +133,12 @@ public:
     [[nodiscard]] static QString captionOf(const api::AnimeSummary& anime);
     [[nodiscard]] static QString captionOf(const api::Episode& episode, const QDateTime& now);
 
+    // While nobody sees the window, the words that age wait; they are put right as it comes back.
+    void setWindowShown(bool shown);
+    [[nodiscard]] bool clockActive() const {
+        return clock_.isActive();
+    }
+
     Q_INVOKABLE void start();
     Q_INVOKABLE void loadMore();
     Q_INVOKABLE void reload();
@@ -150,6 +156,7 @@ signals:
 private:
     void fetchHome();
     void showRecent();
+    void followClock();
     void fetch(int page);
     void remember(const api::AnimeSummary& anime);
     // The results on view are this query's; a space more in the search changes nothing.
@@ -166,6 +173,7 @@ private:
     QTimer debounce_;
     // The recent episodes say how long ago they came out: their words age with the clock.
     QTimer clock_;
+    bool window_shown_ = true;
     int page_ = 0;
     int total_pages_ = 0;
     int total_ = 0;

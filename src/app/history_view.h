@@ -13,21 +13,29 @@
 
 namespace animehub::app {
 
-// Says when the local day changes under a page that is open: midnight, another time zone.
+// Says when the local day changes under a page that is open: midnight, another time zone. While
+// nobody sees the window it waits, and says it as the window comes back.
 class DayWatch final : public QObject {
     Q_OBJECT
 
 public:
     explicit DayWatch(QObject* parent = nullptr);
     void setActive(bool active);
+    void setWindowShown(bool shown);
+    [[nodiscard]] bool watching() const {
+        return timer_.isActive();
+    }
 
 signals:
     void changed();
 
 private:
     void look(bool announce);
+    void follow();
 
     QTimer timer_;
+    bool active_ = false;
+    bool window_shown_ = true;
     QDate day_;
     int offset_ = 0;
 };
@@ -75,6 +83,9 @@ public:
         return active_;
     }
     void setActive(bool active);
+    [[nodiscard]] DayWatch& day() {
+        return day_;
+    }
     // The anime it is about; empty, all of them.
     void setSlug(const QString& slug);
     [[nodiscard]] bool empty() const {

@@ -133,8 +133,11 @@ QtObject {
     readonly property int topBarHeight: 44
     readonly property int downloadBarHeight: 48
 
-    readonly property bool reducedMotion: Application.styleHints.accessibility.motionPreference
-                                          === Qt.MotionPreference.ReducedMotion
+    // The app says when its window is hidden or minimized: an animation nobody sees would still
+    // wake the computer at every refresh of the screen.
+    property bool unseen: false
+    readonly property bool reducedMotion: unseen || Application.styleHints.accessibility.motionPreference
+                                                    === Qt.MotionPreference.ReducedMotion
     readonly property int fast: reducedMotion ? 0 : 120
     readonly property int medium: reducedMotion ? 0 : 220
     readonly property int slow: reducedMotion ? 0 : 360

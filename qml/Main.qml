@@ -235,6 +235,14 @@ ApplicationWindow {
         value: InputModality.keyboard
     }
 
+    // On the screen, as far as this can know. The hidden window of a capture is looked at.
+    readonly property bool shown: visible && visibility !== Window.Minimized
+    Binding {
+        target: Tokens
+        property: "unseen"
+        value: !window.shown && !window.smokeHidden
+    }
+
     // INI settings come back as text.
     function showAsLeft() {
         if (smokeHidden)
@@ -620,12 +628,7 @@ ApplicationWindow {
     Binding {
         target: window.app.downloads
         property: "windowShown"
-        value: window.visible && window.visibility !== Window.Minimized
-    }
-    Binding {
-        target: window.app.library
-        property: "windowShown"
-        value: window.visible && window.visibility !== Window.Minimized
+        value: window.shown
     }
     // What is on view, so that no notice repeats it.
     Binding {
