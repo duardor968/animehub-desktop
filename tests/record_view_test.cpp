@@ -1,0 +1,493 @@
+#include "app/history_view.h"
+#include "app/stats_view.h"
+
+#include "library/library_service.h"
+
+#include <QBuffer>
+#include <QDir>
+#include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
+#include <QSignalSpy>
+#include <QSysInfo>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace animehub;
+using app::HistoryView;
+using app::StatsView;
+using app::YearView;
+
+namespace {
+
+constexpr qint64 kMinute = 60'000;
+constexpr qint64 kEpisode = 24 * kMinute;
+
+qint64 at(const QDate& day, int hour = 21, int minute = 30) {
+    return QDateTime(day, QTime(hour, minute)).toMSecsSinceEpoch();
+}
+
+QVariantMap named(const QVariantList& list, const QString& key) {
+    for (const auto& item : list) {
+        if (item.toMap().value(QStringLiteral("key")).toString() == key) {
+            return item.toMap();
+        }
+    }
+    return {};
+}
+
+QStringList keys(const QVariantList& list) {
+    QStringList keys;
+    for (const auto& item : list) {
+        keys.append(item.toMap().value(QStringLiteral("key")).toString());
+    }
+    return keys;
+}
+
+// A library in a file, as the app's, and what the three pages are made of.
+struct Fixture {
+    QTemporaryDir root;
+    std::unique_ptr<storage::Database> database;
+    std::unique_ptr<library::LibraryRepository> repository;
+    QNetworkAccessManager network;
+    std::unique_ptr<api::ApiClient> api;
+    std::unique_ptr<library::LibraryService> service;
+
+    bool open(bool in_memory = false) {
+        auto opened =
+            storage::Database::open(in_memory ? QStringLiteral(":memory:")
+                                              : root.filePath(QStringLiteral("library.sqlite3")));
+        if (!opened) {
+            return false;
+        }
+        database = std::move(*opened);
+        repository = std::make_unique<library::LibraryRepository>(*database);
+        api = std::make_unique<api::ApiClient>(
+            network, api::ApiClient::Options{.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                             .cacheDirectory = root.path()});
+        service = std::make_unique<library::LibraryService>(*repository, *api);
+        return true;
+    }
+
+    void add(const QString& title, int episodes, const QString& genres = {},
+             const QString& category = QStringLiteral("TV Anime")) {
+        library::AnimeRecord anime;
+        anime.slug = title.toLower();
+        anime.title = title;
+        anime.genres = genres;
+        anime.category = category;
+        anime.status = api::AnimeStatus::Finished;
+        anime.episodeCount = episodes;
+        anime.posterUrl = QUrl(QStringLiteral("https://cdn.example/%1.png").arg(anime.slug));
+        QVERIFY(repository->saveSnapshot(anime));
+        QVERIFY(repository->setInLibrary(anime.slug, true));
+        QList<api::Episode> list;
+        for (int number = 1; number <= episodes; ++number) {
+            api::Episode episode;
+            episode.number = number;
+            list.append(episode);
+        }
+        QVERIFY(repository->syncEpisodes(anime.slug, list, false));
+    }
+
+    void play(const QString& slug, double number, qint64 ended, qint64 watched = kEpisode,
+              bool finished = true) {
+        QVERIFY(database->run(
+            QStringLiteral("INSERT INTO viewing (slug, number, source, started_at, ended_at, "
+                           "watched_ms, finished) VALUES (?, ?, 'player', ?, ?, ?, ?)"),
+            {slug, number, ended - watched, ended, watched, finished ? 1 : 0}));
+        if (finished) {
+            QVERIFY(repository->setWatchState(slug, number, library::WatchState::Watched));
+        }
+    }
+};
+
+// "Hoy | Frieren | Episodio 3 | 24 min | 21:30"
+QStringList linesOf(const HistoryView& view) {
+    QStringList lines;
+    for (int row = 0; row < view.rowCount(); ++row) {
+        const auto index = view.index(row);
+        QStringList parts;
+        for (const auto role : {HistoryView::DayRole, HistoryView::TitleRole, HistoryView::TextRole,
+                                HistoryView::DetailRole, HistoryView::TimeRole}) {
+            parts.append(view.data(index, role).toString());
+        }
+        lines.append(parts.join(QStringLiteral(" | ")));
+    }
+    return lines;
+}
+
+} // namespace
+
+class RecordViewTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void theHistoryReadsAsWhatWasDone() {
+        Fixture f;
+        QVERIFY(f.open());
+        HistoryView view(*f.service);
+        QVERIFY(!view.empty()); // not read yet
+        view.setActive(true);
+        QVERIFY(view.empty());
+
+        f.add(QStringLiteral("Frieren"), 28);
+        f.add(QStringLiteral("Perfect Blue"), 1, {}, QStringLiteral("Película"));
+        const auto today = QDate::currentDate();
+        f.play(QStringLiteral("frieren"), 1, at(today.addDays(-400)));
+        f.play(QStringLiteral("frieren"), 3, at(today.addDays(-1)));
+        f.play(QStringLiteral("frieren"), 4, at(today.addDays(-1), 22, 0), 8 * kMinute, false);
+        f.play(QStringLiteral("perfect blue"), 1, at(today, 0, 5), 81 * kMinute);
+        f.play(QStringLiteral("frieren"), 5, at(today, 0, 6), 9'000, false);
+        // Not one by one: what is on view is read again once.
+        QSignalSpy counts(&view, &HistoryView::countChanged);
+        f.service->announce(QStringLiteral("frieren"));
+        f.service->announce(QStringLiteral("perfect blue"));
+        QTRY_COMPARE(view.rowCount(), 5);
+        QCOMPARE(counts.size(), 1);
+        const auto lines = linesOf(view);
+        QCOMPARE(lines[0],
+                 QStringLiteral("Hoy | Frieren | Episodio 5 | Menos de 1 min · sin terminar | "
+                                "00:06"));
+        QCOMPARE(lines[1], QStringLiteral("Hoy | Perfect Blue | Película | 1 h 21 min | 00:05"));
+        QCOMPARE(lines[2],
+                 QStringLiteral("Ayer | Frieren | Episodio 4 | 8 min · sin terminar | 22:00"));
+        QCOMPARE(lines[3], QStringLiteral("Ayer | Frieren | Episodio 3 | 24 min | 21:30"));
+        QVERIFY2(lines[4].contains(QString::number(today.addDays(-400).year())),
+                 qPrintable(lines[4]));
+
+        QVERIFY(f.service->markWatchedThrough(QStringLiteral("frieren"), 12));
+        QTRY_COMPARE(view.rowCount(), 6);
+        QVERIFY(view.data(view.index(0), HistoryView::MarkedRole).toBool());
+        QCOMPARE(view.data(view.index(0), HistoryView::TextRole).toString(),
+                 QStringLiteral("10 episodios marcados como vistos"));
+        QCOMPARE(view.data(view.index(0), HistoryView::DetailRole).toString(), QString());
+        QVERIFY(f.service->markWatched(QStringLiteral("frieren"), 20));
+        QTRY_VERIFY(view.data(view.index(0), HistoryView::TextRole)
+                        .toString()
+                        .startsWith(QStringLiteral("11 episodios"))); // a moment later: one line
+    }
+
+    void removingAsksNothingAndComesBack() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 28);
+        const auto today = QDate::currentDate();
+        for (int number = 1; number <= 5; ++number) {
+            f.play(QStringLiteral("frieren"), number, at(today.addDays(-number)));
+        }
+        HistoryView view(*f.service);
+        view.setActive(true);
+        HistoryView page(*f.service); // the anime's own
+        page.setSlug(QStringLiteral("frieren"));
+        page.setActive(true);
+        QCOMPARE(page.summary(), QStringLiteral("2 h · última vez, ayer"));
+        const auto before = linesOf(view);
+        QSignalSpy undoable(&view, &HistoryView::undoable);
+        QSignalSpy removed(&view, &HistoryView::rowsRemoved);
+        QSignalSpy reset(&view, &HistoryView::modelReset);
+        view.remove(1);
+        QCOMPARE(undoable.size(), 1);
+        QCOMPARE(removed.size(), 1);
+        QCOMPARE(removed.first().at(1).toInt(), 1);
+        QCOMPARE(linesOf(view), before.first(1) + before.mid(2));
+        QTRY_COMPARE(page.rowCount(), 4);
+        view.undo();
+        QTRY_COMPARE(linesOf(view), before);
+        view.clear();
+        QVERIFY(view.empty());
+        QTRY_VERIFY(page.empty());
+        QCOMPARE(page.summary(), QString());
+        view.undo();
+        QTRY_COMPARE(linesOf(view), before);
+        QTRY_COMPARE(page.rowCount(), 5);
+        QCOMPARE(reset.size(), 0);
+        QCOMPARE((*f.repository->entry(QStringLiteral("frieren")))->watchedEpisodes, 5);
+        view.remove(-1);
+        view.remove(99);
+        view.undo(); // nothing to undo
+        QCOMPARE(view.rowCount(), 5);
+    }
+
+    void moreIsReadAsItScrolls() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 200);
+        const auto today = QDate::currentDate();
+        for (int number = 1; number <= 120; ++number) {
+            f.play(QStringLiteral("frieren"), number,
+                   at(today.addDays(-(number / 2) - 1), number % 2 == 0 ? 20 : 12));
+        }
+        HistoryView view(*f.service);
+        view.setActive(true);
+        QVERIFY(view.rowCount() >= 50 && view.rowCount() < 60);
+        while (view.canFetchMore({})) {
+            view.fetchMore({});
+        }
+        QCOMPARE(view.rowCount(), 120);
+        // A change keeps what was read.
+        f.play(QStringLiteral("frieren"), 150, at(today, 0, 1));
+        f.service->announce(QStringLiteral("frieren"));
+        QTRY_COMPARE(view.data(view.index(0), HistoryView::EpisodeRole).toDouble(), 150.0);
+        QVERIFY(view.rowCount() >= 120);
+        // Closed, nothing is read.
+        view.setActive(false);
+        const auto statements = f.database->statementCount();
+        f.service->announce(QStringLiteral("frieren"));
+        QTest::qWait(150);
+        QCOMPARE(f.database->statementCount(), statements);
+    }
+
+    void statisticsOfEachPeriod() {
+        Fixture f;
+        QVERIFY(f.open());
+        StatsView stats(*f.service);
+        const auto shown = [&stats] { return !stats.loading(); };
+        stats.setActive(true);
+        QVERIFY(stats.loading()); // off this thread
+        QTRY_VERIFY(shown());
+        QVERIFY(stats.empty() && stats.periodEmpty());
+        QVERIFY(!stats.hasPrevious() && !stats.hasNext());
+        QCOMPARE(stats.periodText(), QStringLiteral("Esta semana"));
+
+        f.add(QStringLiteral("Frieren"), 4, QStringLiteral("Aventura, Drama"));
+        f.add(QStringLiteral("Bocchi"), 12, QStringLiteral("Comedia"));
+        const auto today = QDate::currentDate();
+        for (int number = 1; number <= 4; ++number) {
+            f.play(QStringLiteral("frieren"), number, at(today.addDays(number - 4), 0, 30));
+        }
+        f.play(QStringLiteral("bocchi"), 1, at(today.addYears(-3), 12));
+        QVERIFY(f.repository->setWatchState(QStringLiteral("bocchi"), 2,
+                                            library::WatchState::Watched)); // no date
+        f.service->announce(QStringLiteral("frieren"));
+        QTRY_VERIFY(!stats.empty() && shown());
+        stats.setPeriod(StatsView::Period::All);
+        QTRY_VERIFY(shown());
+        QCOMPARE(stats.periodText(), QStringLiteral("Todo"));
+        QCOMPARE(keys(stats.figures()),
+                 (QStringList{QStringLiteral("time"), QStringLiteral("episodes"),
+                              QStringLiteral("finished"), QStringLiteral("streak")}));
+        const auto figure = [&stats](const char* key, const char* what) {
+            return named(stats.figures(), QString::fromLatin1(key))
+                .value(QString::fromLatin1(what))
+                .toString();
+        };
+        QCOMPARE(figure("time", "value"), QStringLiteral("2 h"));
+        QCOMPARE(figure("episodes", "value"), QStringLiteral("6"));
+        QCOMPARE(figure("episodes", "detail"), QStringLiteral("1 sin fecha"));
+        QCOMPARE(figure("finished", "value"), QStringLiteral("1"));
+        QCOMPARE(figure("streak", "value"), QStringLiteral("4 días"));
+        QCOMPARE(stats.barsCaption(), QStringLiteral("Por año")); // more than two years
+        QCOMPARE(stats.bars().size(), today.year() - today.addYears(-3).year() + 1);
+        QCOMPARE(stats.works().first().toMap().value(QStringLiteral("title")).toString(),
+                 QStringLiteral("Frieren"));
+        QCOMPARE(stats.genres().size(), 3);
+        QCOMPARE(stats.genres().first().toMap().value(QStringLiteral("share")).toDouble(), 1.0);
+
+        for (const auto period :
+             {StatsView::Period::Week, StatsView::Period::Month, StatsView::Period::Year}) {
+            stats.setPeriod(period);
+            QTRY_VERIFY(shown());
+            const auto bars = stats.bars();
+            QCOMPARE(bars.size(), period == StatsView::Period::Week    ? 7
+                                  : period == StatsView::Period::Month ? today.daysInMonth()
+                                                                       : 12);
+            int episodes = 0;
+            int current = 0;
+            for (const auto& bar : bars) {
+                episodes += bar.toMap().value(QStringLiteral("episodes")).toInt();
+                current += bar.toMap().value(QStringLiteral("current")).toBool() ? 1 : 0;
+            }
+            QCOMPARE(figure("episodes", "value"), QString::number(episodes));
+            QCOMPARE(current, 1);
+            QVERIFY(stats.hasPrevious() && !stats.hasNext());
+            stats.previous();
+            QTRY_VERIFY(shown());
+            QVERIFY(stats.hasNext());
+            stats.next();
+            QTRY_VERIFY(shown());
+            QCOMPARE(stats.bars(), bars);
+            stats.next(); // there is no next one
+            QCOMPARE(stats.bars(), bars);
+        }
+        // Read again while something plays, it neither loads nor changes what stays the same.
+        {
+            QSignalSpy changed(&stats, &StatsView::changed);
+            const auto statements = f.database->statementCount();
+            f.service->announce(QStringLiteral("frieren"));
+            QTest::qWait(600);
+            QCOMPARE(changed.size(), 0);
+            QCOMPARE(f.database->statementCount(), statements); // on its own connection
+            f.play(QStringLiteral("frieren"), 1, at(today, 0, 31), 5 * kMinute, false);
+            f.service->announce(QStringLiteral("frieren"));
+            QTRY_COMPARE(changed.size(), 1);
+            QVERIFY(!stats.loading());
+        }
+        // Many steps at once end on the last one.
+        stats.setPeriod(StatsView::Period::Year);
+        for (int step = 0; step < 5; ++step) {
+            stats.previous();
+        }
+        QTRY_VERIFY(shown());
+        QCOMPARE(stats.periodText(), QString::number(today.addYears(-3).year()));
+        QCOMPARE(figure("episodes", "value"), QStringLiteral("1"));
+        QVERIFY(!stats.hasPrevious());
+        // One that cannot be read says so, and what is on view goes on under its own name.
+        const auto figures = stats.figures();
+        QVERIFY(f.database->run(QStringLiteral("DROP TABLE viewing")));
+        QSignalSpy message(&stats, &StatsView::message);
+        stats.setPeriod(StatsView::Period::Month);
+        QTRY_COMPARE(message.size(), 1);
+        QVERIFY(message.first().at(1).toBool());
+        QVERIFY(!stats.loading());
+        QCOMPARE(stats.period(), StatsView::Period::Year);
+        QCOMPARE(stats.periodText(), QString::number(today.addYears(-3).year()));
+        QCOMPARE(stats.figures(), figures);
+    }
+
+    void aYearWithLittleTellsLittle() {
+        Fixture f;
+        QVERIFY(f.open(true));
+        YearView year(*f.service, {}, {});
+        year.setActive(true);
+        const int now = QDate::currentDate().year();
+        QCOMPARE(year.year(), now);
+        QVERIFY(year.empty());
+        QVERIFY(year.highlights().isEmpty());
+        year.prepareImage(false);
+        QVERIFY(!year.imageBusy()); // nothing to draw
+
+        f.add(QStringLiteral("Frieren"), 28, QStringLiteral("Aventura"));
+        for (int number = 1; number <= 3; ++number) {
+            f.play(QStringLiteral("frieren"), number, at(QDate(now - 1, 5, number)));
+        }
+        // In a year with nothing yet, the last one opens.
+        YearView january(*f.service, {}, {});
+        january.setActive(true);
+        QCOMPARE(january.year(), now - 1);
+        QCOMPARE(january.years(), (QList<int>{now, now - 1}));
+        QCOMPARE(keys(january.highlights()),
+                 (QStringList{QStringLiteral("time"), QStringLiteral("episodes"),
+                              QStringLiteral("streak"), QStringLiteral("first")}));
+        QCOMPARE(named(january.highlights(), QStringLiteral("first"))
+                     .value(QStringLiteral("detail"))
+                     .toString(),
+                 QStringLiteral("1 may"));
+        january.setYear(now);
+        QVERIFY(january.empty());
+        january.setYear(1990); // not one of its years
+        QCOMPARE(january.year(), now);
+    }
+
+    // The image: off this thread, with the posters the cache has, legible in both themes and
+    // with nothing in it but the year. ANIMEHUB_CARDS=<folder> keeps them, to look at.
+    void theImageOfTheYear() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto cache = f.root.filePath(QStringLiteral("cache/images"));
+        const int now = QDate::currentDate().year();
+        const QStringList titles{
+            QStringLiteral("Sousou no Frieren"),
+            QStringLiteral(
+                "Honzuki no Gekokujou: Shisho ni Naru Tame ni wa Shudan wo Erandeiraremasen"),
+            QStringLiteral("Bocchi the Rock!"), QStringLiteral("Perfect Blue"),
+            QStringLiteral("Mushishi")};
+        const auto ink = [](int i) { return QColor::fromHsv(70 * i, 140, 170); };
+        {
+            QNetworkDiskCache posters;
+            posters.setCacheDirectory(cache);
+            for (int i = 0; i < titles.size(); ++i) {
+                f.add(titles[i], 12, QStringLiteral("Aventura, Fantasía"));
+                for (int number = 1; number <= 12 - 2 * i; ++number) {
+                    f.play(titles[i].toLower(), number, at(QDate(now, 1, 1).addDays(i + number)));
+                }
+                if (i == 1) {
+                    continue; // its poster was never seen
+                }
+                QImage poster(260, 370, QImage::Format_RGB32);
+                poster.fill(ink(i));
+                QNetworkCacheMetaData data;
+                data.setUrl(
+                    QUrl(QStringLiteral("https://cdn.example/%1.png").arg(titles[i].toLower())));
+                data.setSaveToDisk(true);
+                // The disk cache does not give back what came without headers.
+                data.setRawHeaders({{"Content-Type", "image/png"}});
+                auto* file = posters.prepare(data);
+                QVERIFY(file);
+                QVERIFY(poster.save(file, "PNG"));
+                posters.insert(file);
+            }
+        }
+        QVERIFY(f.service->setScore(titles[2].toLower(), 9));
+        QList<QImage> copied;
+        YearView year(*f.service, cache, [&copied](const QImage& image) { copied.append(image); });
+        year.setActive(true);
+        QTRY_VERIFY(!year.loading());
+        QCOMPARE(named(year.highlights(), QStringLiteral("score"))
+                     .value(QStringLiteral("value"))
+                     .toString(),
+                 titles[2]);
+        QCOMPARE(named(year.highlights(), QStringLiteral("genre"))
+                     .value(QStringLiteral("detail"))
+                     .toString(),
+                 QStringLiteral("5 de 5 animes"));
+        year.copyImage(); // there is none yet
+        QVERIFY(copied.isEmpty());
+
+        for (const bool light : {false, true}) {
+            QSignalSpy message(&year, &YearView::message);
+            year.prepareImage(light);
+            QVERIFY(year.imageBusy() && !year.imageReady());
+            QTRY_VERIFY(year.imageReady());
+            QVERIFY(!year.imageBusy());
+            QVERIFY(year.imageUrl().toString().startsWith(QStringLiteral("data:image/png")));
+            const auto path =
+                f.root.filePath(light ? QStringLiteral("light") : QStringLiteral("dark.png"));
+            year.saveImage(QUrl::fromLocalFile(path));
+            QTRY_COMPARE(message.size(), 1);
+            QVERIFY(!message.first().at(1).toBool());
+            const auto file = light ? path + QStringLiteral(".png") : path;
+            const QImage saved(file);
+            QCOMPARE(saved.width(), 1080);
+            QVERIFY(saved.height() >= 1080 && saved.height() <= 1600);
+            QCOMPARE(saved.pixelColor(5, 5).lightness() > 128, light);
+            // The posters the cache has are on it; the one it has not leaves its place.
+            for (int i = 0; i < 4; ++i) {
+                const auto seen = saved.pixelColor(180 + i * 240, 570);
+                QCOMPARE(seen.rgb() == ink(i).rgb(), i != 1);
+                QCOMPARE(seen.saturation() < 80, i == 1);
+            }
+            QVERIFY(saved.textKeys().isEmpty());
+            QFile raw(file);
+            QVERIFY(raw.open(QIODevice::ReadOnly));
+            const auto bytes = raw.readAll();
+            for (const auto& chunk : {"tEXt", "iTXt", "zTXt", "tIME", "eXIf"}) {
+                QVERIFY2(!bytes.contains(chunk), chunk);
+            }
+            QVERIFY(!bytes.contains(QSysInfo::machineHostName().toUtf8()));
+            if (const auto keep = qEnvironmentVariable("ANIMEHUB_CARDS"); !keep.isEmpty()) {
+                QDir().mkpath(keep);
+                saved.save(QDir(keep).filePath(light ? QStringLiteral("light.png")
+                                                     : QStringLiteral("dark.png")));
+            }
+            year.copyImage();
+            QCOMPARE(copied.size(), light ? 2 : 1);
+        }
+        QSignalSpy refused(&year, &YearView::message);
+        year.saveImage(QUrl::fromLocalFile(f.root.filePath(QStringLiteral("none/such.png"))));
+        QTRY_COMPARE(refused.size(), 1);
+        QVERIFY(refused.first().at(1).toBool());
+        year.setActive(false);
+        QVERIFY(!year.imageReady());
+        // A page that goes while it is drawn takes nothing with it.
+        {
+            YearView gone(*f.service, cache, {});
+            gone.setActive(true);
+            QTRY_VERIFY(!gone.loading());
+            gone.prepareImage(false);
+        }
+        QTest::qWait(50);
+    }
+};
+
+QTEST_MAIN(RecordViewTest)
+#include "record_view_test.moc"

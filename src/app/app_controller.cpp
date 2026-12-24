@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -413,6 +414,11 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &DownloadsView::retryWithJdownloader);
     library_anime_ = std::make_unique<AnimeView>(services);
     catalog_anime_ = std::make_unique<AnimeView>(services);
+    history_view_ = std::make_unique<HistoryView>(*library_);
+    stats_view_ = std::make_unique<StatsView>(*library_);
+    year_view_ = std::make_unique<YearView>(
+        *library_, QDir(paths_.data).filePath(QStringLiteral("cache/images")),
+        [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
 
     update::InstallContext update_ctx;
     update_ctx.installDir = QCoreApplication::applicationDirPath();

@@ -129,6 +129,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/shell.h
   src/app/speed_graph_item.cpp
   src/app/speed_graph_item.h
+  src/app/stats_view.cpp
+  src/app/stats_view.h
   src/app/tray_notifier.cpp
   src/app/tray_notifier.h
   src/app/update_view.cpp
