@@ -135,6 +135,7 @@ qt_add_library(animehub-core STATIC
   platform/process_job.h
   platform/system_proxy.h
   platform/trash.h
+  platform/volume.h
   remote/remote_service.cpp
   remote/remote_service.h
   storage/database.cpp
@@ -168,7 +169,8 @@ if(WIN32)
     platform/notifier_win.cpp platform/notifier_win.h platform/player_window_win.cpp
     playback/mpc_session.cpp playback/mpc_session.h
     platform/link_scheme_win.cpp
-    platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp)
+    platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp
+    platform/volume_win.cpp)
   target_link_libraries(animehub-core PRIVATE bcrypt advapi32 dxgi ole32 oleaut32 runtimeobject
     shell32 shlwapi user32 winhttp)
 elseif(LINUX)
@@ -183,6 +185,7 @@ elseif(LINUX)
     platform/installed_apps_linux.cpp platform/notifier_linux.cpp
     platform/player_window_linux.cpp
     platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp
+    platform/volume_linux.cpp
     playback/mpris_session.cpp playback/mpris_session.h)
   target_link_libraries(animehub-core PRIVATE OpenSSL::Crypto PkgConfig::LIBSECRET Qt6::DBus)
   # The desktop entry, icon and autostart entry share this name.
