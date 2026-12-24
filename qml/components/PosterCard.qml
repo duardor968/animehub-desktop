@@ -12,6 +12,8 @@ Card {
     property url posterUrl
     // A second line under the caption ("Siguiente: Ep. 5"), for a page that needs one.
     property string detail
+    // The caption in fewer letters, for when it does not fit.
+    property string brief
     // 0..1 of its episodes watched; nothing at 0 or below, nor once it is over.
     property real progress: -1
     property bool owned: false
@@ -134,7 +136,8 @@ Card {
             anchors.top: title.bottom
             anchors.topMargin: 3
             width: parent.width
-            text: root.caption
+            // Between the two it shows the first that fits.
+            text: root.brief !== "" ? root.caption + "\u009c" + root.brief : root.caption
             // What failed is said whole, in the room a short title leaves.
             wrapMode: Text.Wrap
             maximumLineCount: root.mood === "bad" && title.lineCount < 2 ? 2 : 1

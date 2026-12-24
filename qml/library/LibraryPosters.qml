@@ -34,6 +34,13 @@ GridView {
         contentY = originY
         currentIndex = 0
     }
+    // At its start it stays there when the heading grows, as it does for the Archivo.
+    property bool started: true
+    onContentYChanged: started = contentY < originY + 1
+    onOriginYChanged: {
+        if (started)
+            contentY = originY
+    }
 
     model: library.posters
     clip: true
@@ -70,6 +77,7 @@ GridView {
         required posterUrl
         required property string key
         required property string line
+        required brief
         required property bool bad
         required property bool news
         required property bool isGroup

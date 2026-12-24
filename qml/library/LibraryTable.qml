@@ -20,7 +20,8 @@ ListView {
     readonly property bool narrow: span < 640
     readonly property int seenWidth: 84
     readonly property int diskWidth: roomy ? 130 : 84
-    readonly property int airWidth: roomy ? 104 : 0
+    // Its longest state whole.
+    readonly property int airWidth: roomy ? Math.ceil(Theme.bodyMetrics.advanceWidth("Próximamente")) + 16 : 0
     readonly property int actionWidth: 164
     // What the figures and the action take at the end of a line.
     readonly property int tail: narrow ? actionWidth : seenWidth + diskWidth + airWidth + actionWidth
@@ -41,6 +42,13 @@ ListView {
         forceLayout()
         contentY = originY
         currentIndex = 0
+    }
+    // At its start it stays there when the heading grows, as it does for the Archivo.
+    property bool started: true
+    onContentYChanged: started = contentY < originY + 1
+    onOriginYChanged: {
+        if (started)
+            contentY = originY
     }
 
     model: library
