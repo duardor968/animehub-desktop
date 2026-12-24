@@ -648,21 +648,23 @@ void AppController::start() {
                            paths_.restore.state == backup::RestoreOutcome::State::Restored);
         if (!paths_.staleFiles) {
             backup_view_->refreshFiles();
-            // Once the disks are known, and whenever one comes or goes. What came back is linked
-            // again first: the files are looked for as the library has them when it is asked.
-            connect(&downloads_->disks(), &downloads::KnownDisks::changed, this,
-                    [this, first = true]() mutable {
-                        if (!std::exchange(first, false)) {
-                            backup_view_->refreshFiles();
-                        }
-                        library_->verifyFilesAsync();
-                    });
-            connect(&downloads_->disks(), &downloads::KnownDisks::left, library_.get(),
-                    &library::LibraryService::verifyFilesAsync);
         }
         library_->startWatching(std::chrono::milliseconds(2000));
     } else {
         keep_ahead_->start(false);
+    }
+    if (paths_.transfers && !paths_.staleFiles) {
+        // Once the disks are known, and whenever one comes or goes. What came back is linked again
+        // first: the files are looked for as the library has them when it is asked.
+        connect(&downloads_->disks(), &downloads::KnownDisks::changed, this,
+                [this, first = true]() mutable {
+                    if (!std::exchange(first, false)) {
+                        backup_view_->refreshFiles();
+                    }
+                    library_->verifyFilesAsync();
+                });
+        connect(&downloads_->disks(), &downloads::KnownDisks::left, library_.get(),
+                &library::LibraryService::verifyFilesAsync);
     }
     downloads_->setQueueRunning(settings_->queueRunning());
     connect(downloads_.get(), &downloads::DownloadManager::queueStateChanged, this,

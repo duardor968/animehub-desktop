@@ -545,7 +545,7 @@ def disk_away(app):
     app.until("the disk is back", lambda: "En disco" in episode(app, 4), 60)
     expect(links() == before, "the library as it was")
     app.click("Ver episodio 4")
-    app.until("mpv plays it to the end", lambda: "Visto" in episode(app, 4), 30)
+    app.until("mpv plays it to the end, and it is folded away as watched", lambda: not episode(app, 4), 30)
 
 
 @flow("anime-keyboard", transfers=True, prepare=slow_downloads)
