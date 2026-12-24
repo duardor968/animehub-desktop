@@ -17,10 +17,6 @@ namespace {
 using downloads::Task;
 using downloads::TaskState;
 
-// Two minutes of total speed, one bar every two seconds.
-constexpr int kSamples = 60;
-constexpr auto kSampleInterval = std::chrono::seconds(2);
-
 bool running(TaskState state) {
     return state == TaskState::Resolving || state == TaskState::Downloading ||
            state == TaskState::Verifying;
@@ -782,9 +778,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     });
 
     last_schedule_ = settings_.downloadSchedule();
-    samples_.fill(0.0, kSamples);
-    native_samples_.fill(0.0, kSamples);
-    sample_timer_.setInterval(kSampleInterval);
+    sample_timer_.setInterval(SpeedHistory::kInterval);
     connect(&sample_timer_, &QTimer::timeout, this, &DownloadsView::sample);
     rebuild();
 }
@@ -865,9 +859,7 @@ void DownloadsView::invalidateTask(const Task& task) {
 }
 
 bool DownloadsView::computeJdActive() const {
-    const qint64 latest_native =
-        native_samples_.isEmpty() ? 0 : static_cast<qint64>(native_samples_.last());
-    return jd_downloading_ || shown_speed_ > latest_native;
+    return jd_downloading_ || shown_speed_.total > shown_speed_.native;
 }
 
 const DownloadsView::SeriesInfo& DownloadsView::info(const QString& slug) {
@@ -1485,7 +1477,13 @@ void DownloadsView::rebuild() {
     bool sampled = false;
     if (speed_ > 0 && !sample_timer_.isActive()) {
         sample_timer_.start();
-        sample(); // the graph and "Actual" start together
+        // Nothing was read since it stopped, for nothing downloaded: it rises from there.
+        const qint64 before = QDateTime::currentMSecsSinceEpoch() - SpeedHistory::kInterval.count();
+        if (const auto& past = speed_history_.readings();
+            past.isEmpty() || past.last().at < before) {
+            speed_history_.record({.at = before});
+        }
+        sample(); // the graph and the figures start together
         sampled = true;
     }
     if (!sampled && barSpeedText() != prev_bar_speed) {
@@ -1686,21 +1684,21 @@ void DownloadsView::taskChanged(qint64 id) {
     seen_.insert(id, {.state = task->state, .bytes = task->bytesDone});
 }
 
-// The graph's newest bar, "Actual" and "Máximo" are one reading of the total speed.
+// The graph's newest reading, the figures and «Máx.» are one look at the speed. It stops once there
+// is nothing to look at.
 void DownloadsView::sample() {
-    recordSpeedSample(speed_, native_speed_);
-    if (speed_ == 0 && std::ranges::all_of(samples_, [](qreal value) { return value == 0; })) {
+    const bool idle = speed_ == 0 && shown_speed_.total == 0;
+    recordSpeed(
+        {.at = QDateTime::currentMSecsSinceEpoch(), .total = speed_, .native = native_speed_});
+    if (idle) {
         sample_timer_.stop();
     }
 }
 
-void DownloadsView::recordSpeedSample(qint64 total, qint64 native) {
-    samples_.removeFirst();
-    samples_.append(static_cast<qreal>(total));
-    native_samples_.removeFirst();
-    native_samples_.append(static_cast<qreal>(native));
-    shown_speed_ = total;
-    peak_ = std::max(peak_, total);
+void DownloadsView::recordSpeed(const SpeedReading& reading) {
+    speed_history_.record(reading);
+    shown_speed_ = reading;
+    peak_ = std::max(peak_, reading.total);
     emit speedChanged();
     const bool jd_active = computeJdActive();
     if (jd_active_ != jd_active) {
@@ -1728,12 +1726,12 @@ QString DownloadsView::barSpeedText() const {
     if (bar_.mode != Mode::Active) {
         return {};
     }
-    const qint64 effective = shown_speed_ > 0 ? shown_speed_ : speed_;
+    const qint64 effective = shown_speed_.total > 0 ? shown_speed_.total : speed_;
     return effective > 0 ? display::speed(effective) : QString();
 }
 
 QString DownloadsView::speedText() const {
-    return display::speed(shown_speed_);
+    return display::speed(shown_speed_.total);
 }
 
 QString DownloadsView::totalSpeedText() const {
@@ -1741,15 +1739,11 @@ QString DownloadsView::totalSpeedText() const {
 }
 
 QString DownloadsView::nativeSpeedText() const {
-    const qint64 latest =
-        native_samples_.isEmpty() ? 0 : static_cast<qint64>(native_samples_.last());
-    return display::speed(std::max<qint64>(0, latest));
+    return display::speed(std::max<qint64>(0, shown_speed_.native));
 }
 
 QString DownloadsView::jdSpeedText() const {
-    const qint64 latest =
-        native_samples_.isEmpty() ? 0 : static_cast<qint64>(native_samples_.last());
-    return display::speed(std::max<qint64>(0, shown_speed_ - latest));
+    return display::speed(std::max<qint64>(0, shown_speed_.total - shown_speed_.native));
 }
 
 QString DownloadsView::peakText() const {

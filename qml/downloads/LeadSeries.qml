@@ -5,13 +5,16 @@ import AnimeHub
 import AnimeHub.Controls
 
 // The series on top of Descargas: what it does and how far it is, its own actions and, while
-// something transfers, the speed of all the downloads.
+// something transfers, the speed of all the downloads: its figures and, along the foot and as far
+// as the window goes, its last minutes.
 Item {
     id: root
 
     required property DownloadsView downloads
     required property AppSettings settings
     property bool expanded: false
+    // From its right side to the window's.
+    property real beyond: 0
 
     signal toggled()
     signal animeRequested()
@@ -19,8 +22,13 @@ Item {
     signal menuRequested(var row, Item anchor)
     signal limitRequested()
 
-    readonly property bool narrow: width < 940
+    readonly property bool narrow: width < 1000
     readonly property bool moving: downloads.headerMode === DownloadsView.Active
+    // The figures, beside the words of the series or, narrow, under them.
+    readonly property real figuresRoom: narrow ? 260 : 420
+    // What the speed takes under the words: all of it, or only the foot of the horizon.
+    property real speedFoot: moving ? (narrow ? 104 : 24) : 0
+    readonly property real overhang: narrow ? 0 : speedFoot
     readonly property string title: downloads.headerTitle
 
     // The one row of the model, kept while another series takes its place: the buttons stay, and
@@ -74,7 +82,13 @@ Item {
         onItemAdded: (index, item) => root.row = item as Roles
     }
 
-    implicitHeight: narrow && panel.visible ? subject.height + 20 + panel.height : Math.max(subject.height, panel.visible ? panel.height : 0)
+    implicitHeight: subject.height + speedFoot
+    Behavior on speedFoot { Presence {} }
+
+    component Presence: NumberAnimation {
+        duration: Tokens.medium
+        easing.type: Easing.OutCubic
+    }
 
     TapHandler {
         acceptedButtons: Qt.RightButton
@@ -87,7 +101,7 @@ Item {
 
     Item {
         id: subject
-        width: root.narrow || !panel.visible ? parent.width : parent.width - panel.width - 48
+        width: root.narrow || !root.moving ? parent.width : parent.width - root.figuresRoom - 48
         height: Math.max(poster.height, words.implicitHeight)
 
         RectangularShadow {
@@ -177,6 +191,7 @@ Item {
                 font.features: ({ "tnum": 1 })
             }
             Label {
+                id: aside
                 visible: text !== ""
                 width: parent.width
                 text: root.aside
@@ -193,6 +208,7 @@ Item {
             }
 
             Flow {
+                id: actions
                 width: parent.width
                 topPadding: 6
                 spacing: 8
@@ -251,15 +267,35 @@ Item {
         }
     }
 
-    SpeedPanel {
-        id: panel
-        visible: root.moving
-        anchors.right: parent.right
-        y: root.narrow ? subject.height + 20 : 0
-        width: root.narrow ? parent.width : Math.min(420, Math.round(parent.width * 0.34))
-        graphHeight: root.narrow ? 48 : 70
+    SpeedHorizon {
+        id: horizon
+        // The figures of the series change by the second: they have a room of their own.
+        readonly property real wordsEnd: root.narrow ? root.figuresRoom - 24
+                                     : words.x + Math.max(320, actions.implicitWidth, widthOf(figures), widthOf(aside)) + 12
+        function widthOf(label) { return label.visible ? Math.ceil(label.contentWidth) : 0 }
+
+        visible: opacity > 0
+        opacity: root.moving ? 1 : 0
+        Behavior on opacity { Presence {} }
+        x: root.narrow ? root.figuresRoom - 24 : words.x + 320 + 12
+        width: root.width + root.beyond - x
+        height: root.narrow ? 90 : 108
+        y: subject.height + (root.narrow ? 20 : 30 - height)
+        clear: Math.max(0, wordsEnd - x)
         downloads: root.downloads
         settings: root.settings
         onLimitRequested: root.limitRequested()
+    }
+
+    SpeedFigures {
+        visible: opacity > 0
+        opacity: root.moving ? 1 : 0
+        Behavior on opacity { Presence {} }
+        x: root.narrow ? 0 : root.width - width
+        y: root.narrow ? subject.height + 20 : 0
+        narrow: root.narrow
+        downloads: root.downloads
+        moment: horizon.moment
+        shared: horizon.shared
     }
 }

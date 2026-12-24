@@ -66,11 +66,14 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                    "speed limit trigger and popup exist"))
             return false;
         // Both engines contribute to the real meter, with known samples in the test profile.
-        for (int i = 0; i < 60; ++i) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (int i = 0; i < 90; ++i) {
             const int native = 1'250'000 + (i % 8) * 90'000;
-            downloads->recordSpeedSample(native + 900'000 + (i % 5) * 80'000, native);
+            downloads->recordSpeed({.at = now - (90 - i) * 2000,
+                                    .total = native + 900'000 + (i % 5) * 80'000,
+                                    .native = native});
         }
-        downloads->recordSpeedSample(3'200'000, 1'800'000);
+        downloads->recordSpeed({.at = now, .total = 3'200'000, .native = 1'800'000});
         button->forceActiveFocus(Qt::TabFocusReason);
         key(Qt::Key_Space);
         settle();

@@ -23,6 +23,8 @@ namespace animehub::app::display {
 // "76 MB de 183 MB"; only the total while nothing has arrived.
 [[nodiscard]] QString amount(qint64 done, qint64 total);
 [[nodiscard]] QString speed(qint64 bytes_per_second);
+// «hace 1 min 20 s»; «ahora» at none.
+[[nodiscard]] QString secondsAgo(qint64 seconds);
 [[nodiscard]] QString clock(qint64 ms);          // "8:12", "1:02:03"
 [[nodiscard]] QString remaining(qint64 seconds); // "4 min", "1 h", "1 h 5 min"
 // "queda menos de un minuto", "queda 1 min", "quedan 4 min", "queda 1 h", "quedan 2 h".

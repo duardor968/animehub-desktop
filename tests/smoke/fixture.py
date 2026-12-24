@@ -52,6 +52,32 @@ def label(number):
     return f"{number:02d}" if number == int(number) else f"{number:04.1f}"
 
 
+def speeds(times=1, native=True, jd=True, last=180):
+    """The speed of the `last` seconds as Descargas reads it, every two: how long ago, the total and
+    AnimeHub's own in bytes per second. It goes as real downloads do, in bursts and falls, with a
+    stop and JDownloader for a while."""
+    parts = [(22, 7.8, 0), (17, 4.3, 0), (6, 0.7, 0), (7, 0, 0), (21, 5.6, 2.3), (19, 3.2, 2.9),
+             (10, 8.4, 1.3), (20, 5.1, 0), (9, 1.3, 0), (16, 3.4, 0)]  # fmt: skip
+    wanted = [part[1:] for part in parts for _ in range(part[0])]
+    seed, own, other, readings = 20261224, 0, 0, []
+
+    def swing():
+        nonlocal seed
+        seed = seed * 16807 % 2147483647
+        return seed / 2147483647 - 0.5
+
+    for second in range(180):
+        fast, added = wanted[(65 + second) % len(wanted)]
+        own += (fast - own) * (0.55 if fast < own else 0.38) + (swing() * fast * 0.42 if fast else 0)
+        other += (added - other) * 0.45 + (swing() * 0.7 if added else 0)
+        own, other = own if own >= 0.04 else 0, other if other >= 0.05 else 0
+        ago = 179 - second
+        if ago % 2 == 0 and ago <= last:
+            mine, theirs = (round(part * times * 1e6) for part in (own * native, other * jd))
+            readings.append([ago, mine + theirs, mine])
+    return readings
+
+
 class Library:
     """library.json with everything it leaves to its defaults worked out."""
 
