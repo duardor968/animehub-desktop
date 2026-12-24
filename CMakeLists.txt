@@ -85,6 +85,8 @@ endif()
 include(cmake/Pinned.cmake)
 animehub_stage_mpv_profile("${PROJECT_BINARY_DIR}/engines/mpv-profile")
 
+add_subdirectory(qml/controls)
+
 qt_add_executable(animehub-desktop WIN32
   src/app/ambient_palette.cpp
   src/app/ambient_palette.h

@@ -1,0 +1,39 @@
+import QtQuick
+import QtQuick.Templates as T
+
+// As wide as its widest entry, and never against the window's edges.
+T.Menu {
+    id: control
+
+    implicitWidth: Math.max(implicitBackgroundWidth, implicitContentWidth + leftPadding + rightPadding)
+    implicitHeight: implicitContentHeight + topPadding + bottomPadding
+    margins: 12
+    padding: 6
+    overlap: 4
+    font.family: Tokens.text
+    font.pixelSize: Tokens.bodySize
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.fast } }
+    exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: Tokens.fast } }
+
+    delegate: MenuItem {}
+
+    contentItem: ListView {
+        implicitWidth: {
+            let widest = 0
+            for (let i = 0; i < control.count; ++i)
+                widest = Math.max(widest, control.itemAt(i)?.implicitWidth ?? 0)
+            return widest
+        }
+        implicitHeight: contentHeight
+        model: control.contentModel
+        currentIndex: control.currentIndex
+        spacing: 4
+        interactive: contentHeight > height
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
+    }
+
+    background: Surface { implicitWidth: 232 }
+}
