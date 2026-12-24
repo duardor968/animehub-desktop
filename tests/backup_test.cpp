@@ -1011,20 +1011,17 @@ private slots:
         QVERIFY(!QFileInfo::exists(libraryPath(path(u"nothing here yet"_s))));
     }
 
-    // AniList's tables arrive in a later schema: what was told there stays out of every copy.
+    // What was told to AniList stays out of every copy.
     void leavesOutWhatOtherServicesWereTold() {
         fill(data_, u"Obra"_s, 2, 2);
         {
             const auto database = Database::open(libraryPath(data_));
             for (const auto& sql :
-                 {u"CREATE TABLE anilist_match (slug TEXT PRIMARY KEY, state TEXT NOT NULL, "
-                  "sent_progress INTEGER, sent_score INTEGER) STRICT"_s,
-                  u"CREATE TABLE anilist_pending (slug TEXT PRIMARY KEY, wanted TEXT) STRICT"_s,
-                  u"CREATE TABLE anilist_account (id INTEGER PRIMARY KEY, name TEXT, compared "
-                  "INTEGER) STRICT"_s,
-                  u"INSERT INTO anilist_match VALUES ('obra-1', 'linked', 7, 9)"_s,
-                  u"INSERT INTO anilist_pending VALUES ('obra-1', 'SECRETWANTED')"_s,
-                  u"INSERT INTO anilist_account VALUES (1, 'SECRETNAME', 1)"_s})
+                 {u"INSERT INTO anilist_match (slug, state, sent_progress, sent_score, checked_at) "
+                  "VALUES ('obra-1', 'linked', 7, 9, 0)"_s,
+                  u"INSERT INTO anilist_pending (slug, wanted, queued_at) VALUES ('obra-1', "
+                  "'SECRETWANTED', 0)"_s,
+                  u"INSERT INTO anilist_account (id, user_id, name) VALUES (1, 7, 'SECRETNAME')"_s})
                 QVERIFY((*database)->run(sql));
         }
         const auto copy = path(u"a.ahbackup"_s);
