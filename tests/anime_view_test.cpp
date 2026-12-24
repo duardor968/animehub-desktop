@@ -2,6 +2,7 @@
 #include "app/library_model.h"
 
 #include "api/response_cache.h"
+#include "download_test_support.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 #include "library_dump.h"
@@ -1705,6 +1706,106 @@ private slots:
         QVERIFY(f.manager->tasks().isEmpty());
         QVERIFY(f.view->inLibrary());
         QVERIFY(f.view->watchLater());
+    }
+
+    // An episode downloaded once and without its file since: its finished download, which the new
+    // one takes the place of, is back when that one is taken back.
+    void aDownloadTakenBackBringsTheFinishedOne_data() {
+        QTest::addColumn<QString>("since");
+        for (const auto* since : {"nothing", "another downloaded", "out of the list"}) {
+            QTest::newRow(since) << QString::fromLatin1(since);
+        }
+    }
+    void aDownloadTakenBackBringsTheFinishedOne() {
+        QFETCH(QString, since);
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        QVERIFY(f.add(1, TaskState::Completed, 100, 100));
+        QVERIFY(f.add(2, TaskState::Completed, 200, 200));
+        QVERIFY(f.db->run(QStringLiteral("UPDATE download SET provider = 'MEGA', source_id = 's', "
+                                         "attempts = 2, finished_at = 1500 + number")));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.manager->setQueueRunning(false);
+        f.show(slug, true);
+        f.manager->setQueueRunning(true);
+        QTRY_VERIFY(!f.view->refreshing());
+        // The queue notes when it last wrote a row.
+        const auto everything = [&f] {
+            return everythingIn(*f.db, {QStringLiteral("updated_at")});
+        };
+        const auto before = everything();
+        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        f.view->downloadEpisodes({2, 3});
+        QCOMPARE(offers.size(), 1);
+        const auto again = f.manager->activeTaskFor(slug, 2);
+        QVERIFY(again);
+        QCOMPARE(f.manager->tasks().size(), 3);
+        if (since == u"another downloaded") {
+            QVERIFY(f.manager->enqueue(slug, 1, QStringLiteral("Anime"),
+                                       downloads::TaskOrigin::Manual));
+        } else if (since == u"out of the list") {
+            f.manager->removeAll({again->id});
+        }
+        f.view->undo();
+        QVERIFY(!f.manager->activeTaskFor(slug, 3));
+        QVERIFY(!f.manager->activeTaskFor(slug, 2));
+        if (since == u"another downloaded") {
+            const auto first = f.manager->activeTaskFor(slug, 1);
+            QVERIFY(first);
+            f.manager->removeAll({first->id});
+            f.view->undo(); // once
+            QStringList left = before;
+            left.removeIf([](const QString& row) { return row.contains(u"finished_at=1501"); });
+            COMPARE_LIBRARY(everything(), left);
+        } else {
+            COMPARE_LIBRARY(everything(), before);
+        }
+    }
+
+    // Taken back once it had ended, the new video and what the queue says of it stay.
+    void aDownloadThatEndedIsNotTakenBack() {
+        testing::FakeDownloadFixture f;
+        f.init();
+        const auto stop = qScopeGuard([&f] { f.cleanup(); });
+        f.serveMegaApi();
+        f.resolveTo(testing::resolution({{"MEGA", testing::megaUrl()}}));
+        const auto slug = testing::kFrieren;
+        QVERIFY(f.library->setInLibrary(slug, true));
+        QVERIFY(f.library->syncEpisodes(
+            slug,
+            {{.id = QStringLiteral("1"), .number = 1}, {.id = QStringLiteral("2"), .number = 2}},
+            false));
+        const auto ended = [&f, &slug] {
+            const auto task = f.taskFor(slug, 1);
+            return task && task->state == TaskState::Completed;
+        };
+        QVERIFY(f.enqueueMany(slug, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(ended(), testing::kDownloadTestTimeout);
+        const auto first = f.taskFor(slug, 1)->id;
+        const auto video = f.library->episode(slug, 1)->value().filePath;
+        QVERIFY(QFile::remove(video));
+        QVERIFY(f.library->clearEpisodeFile(slug, 1));
+
+        library::LibraryService service(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        AnimeView view(app::Services{*f.api, service, *f.manager, player, settings});
+        view.open(slug);
+        view.download(1);
+        const auto second = f.taskFor(slug, 1)->id;
+        QVERIFY(second != first);
+        QTRY_VERIFY_WITH_TIMEOUT(ended(), testing::kDownloadTestTimeout);
+        const auto file = f.library->episode(slug, 1)->value().filePath;
+        QVERIFY(QFile::exists(file));
+        const auto before = everythingIn(*f.database);
+        view.undo();
+        COMPARE_LIBRARY(everythingIn(*f.database), before);
+        QCOMPARE(f.taskFor(slug, 1)->id, second);
+        QTest::qWait(3 * static_cast<int>(f.undoTime.count())); // when what is left over goes
+        QVERIFY(QFile::exists(file));
     }
 
     // The button that names how many downloads those; the watched ones are asked for apart.

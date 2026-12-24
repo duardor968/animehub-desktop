@@ -1514,6 +1514,13 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
         });
         return numbers;
     }();
+    // The finished downloads of files that are gone, which these take the place of.
+    QList<downloads::Task> replaced;
+    std::ranges::copy_if(services_.downloads.tasks(), std::back_inserter(replaced),
+                         [&](const downloads::Task& task) {
+                             return task.state == downloads::TaskState::Completed &&
+                                    task.slug == slug_ && wanted.contains(task.number);
+                         });
     // Only what is queued joins the library: a refused download leaves it as it was.
     const auto queued =
         services_.downloads.enqueueMany(slug_, wanted, title(), downloads::TaskOrigin::Manual);
@@ -1534,8 +1541,15 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
                 ids.append(task->id);
             }
         }
-        undo_ = [this, ids, joined] {
-            services_.downloads.removeAll(ids);
+        undo_ = [this, ids, replaced, joined] {
+            // One that has ended is a video already: it stays, and so does its download.
+            QList<qint64> unfinished;
+            std::ranges::copy_if(ids, std::back_inserter(unfinished), [this](qint64 id) {
+                const auto task = services_.downloads.task(id);
+                return task && task->state != downloads::TaskState::Completed;
+            });
+            services_.downloads.removeAll(unfinished);
+            services_.downloads.putBack(replaced);
             if (joined) {
                 report(services_.library.undo(*joined));
             }
