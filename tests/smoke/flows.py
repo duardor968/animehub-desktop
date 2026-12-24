@@ -540,7 +540,7 @@ def anime_record(app):
     show_episode(app, 2)
     app.key("Menu")
     app.choose("Marcar como visto")
-    app.until("it is in the history", lambda: app.sees("Historial"))
+    app.until("it is in the history", lambda: app.sees("Historial", type="Button"))
     app.js("forceActiveFocus(Qt.TabFocusReason)", label="Historial", type="Button")
     app.key("Return")
     expect(app.sees(like="Episodio 2", in_={"type": "HistoryDialog"}), "the second episode in the history")
