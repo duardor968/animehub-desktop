@@ -18,8 +18,14 @@ Item {
     readonly property real episode: (known.episode ?? -1) >= 0 ? known.episode
                                     : missing.length === 1 ? missing[0] : -1
 
+    // On the pages that put the library in order, it also takes part in franchises.
+    property bool organises: false
+    // Lines of the page's own, before the last ones.
+    default property list<QtObject> extra
+
     // «Ver ficha».
     signal opened(string slug)
+    signal createFranchiseRequested(string slug, string title)
 
     function openFor(work, anchor) {
         root.work = work
@@ -39,9 +45,17 @@ Item {
     ActionMenu {
         id: menu
         objectName: "workMenu"
-        entries: [openEntry, downloadsLine, episodeEntry, missingEntry, libraryLine, addEntry, restoreEntry,
-                  removeEntry, copyLine, copyEntry]
+        entries: [playEntry, openEntry, downloadsLine, episodeEntry, missingEntry, keepLine, favoriteEntry,
+                  laterEntry, createEntry, detachEntry, libraryLine, addEntry, restoreEntry, removeEntry,
+                  deleteEntry, copyLine, ...root.extra, copyEntry]
 
+        // «Ver ep. 5», with it on disk.
+        MenuEntry {
+            id: playEntry
+            wanted: Boolean(root.known.playText)
+            text: root.known.playText ?? ""
+            onTriggered: root.app.continueWatching(root.work.slug)
+        }
         MenuEntry {
             id: openEntry
             text: "Ver ficha"
@@ -70,6 +84,37 @@ Item {
             }
         }
         MenuSeparator {
+            id: keepLine
+            property bool separator: true
+        }
+        MenuEntry {
+            id: favoriteEntry
+            wanted: root.known.inLibrary === true
+            text: root.known.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
+            onTriggered: root.app.library.setFavorite([root.work.slug], !root.known.favorite)
+        }
+        MenuEntry {
+            id: laterEntry
+            wanted: root.known.inLibrary === true
+            text: root.known.watchLater ? "Quitar de Ver más tarde" : "Ver más tarde"
+            onTriggered: root.app.library.setWatchLater([root.work.slug], !root.known.watchLater)
+        }
+        MenuEntry {
+            id: createEntry
+            wanted: root.organises && root.known.inLibrary === true && !root.known.franchise
+            text: "Crear franquicia…"
+            onTriggered: root.createFranchiseRequested(root.work.slug, root.work.title)
+        }
+        MenuEntry {
+            id: detachEntry
+            wanted: root.organises && Boolean(root.known.franchise)
+            text: "Quitar de la franquicia"
+            onTriggered: {
+                if (!root.app.library.setFranchiseMember(root.known.franchise, root.work.slug, false))
+                    root.app.message(root.app.library.error, true)
+            }
+        }
+        MenuSeparator {
             id: libraryLine
             property bool separator: true
         }
@@ -92,6 +137,12 @@ Item {
             id: removeEntry
             wanted: root.known.inLibrary === true
             text: "Quitar de la biblioteca…"
+            onTriggered: removal.active = true
+        }
+        MenuEntry {
+            id: deleteEntry
+            wanted: root.known.archived === true
+            text: "Eliminar…"
             onTriggered: removal.active = true
         }
         MenuSeparator {
@@ -127,6 +178,7 @@ Item {
             model: root.app.library
             onClosed: removal.active = false
         }
-        onLoaded: (item as LibraryRemovalDialog).show([root.work.slug], root.work.title, false)
+        onLoaded: (item as LibraryRemovalDialog).show([root.work.slug], root.work.title,
+                                                          root.known.archived === true)
     }
 }
