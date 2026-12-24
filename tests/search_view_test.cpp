@@ -401,6 +401,15 @@ private slots:
         search.setQuery(QStringLiteral("reproductor")); // its own category, not General
         search.activate(0);
         QCOMPARE(action.takeFirst().first().toString(), QStringLiteral("settings.playback"));
+        for (const auto& [text, id] :
+             {std::pair{QStringLiteral("historial"), QStringLiteral("page.history")},
+              std::pair{QStringLiteral("estadisticas"), QStringLiteral("page.statistics")},
+              std::pair{QStringLiteral("resumen"), QStringLiteral("page.year")},
+              std::pair{QStringLiteral("tema"), QStringLiteral("settings.appearance")}}) {
+            search.setQuery(text);
+            search.activate(0);
+            QCOMPARE(action.takeFirst().first().toString(), id);
+        }
     }
 
     // The library changes while it is open: a work that left it opens in the catalog.
