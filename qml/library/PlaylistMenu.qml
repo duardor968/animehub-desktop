@@ -19,16 +19,23 @@ Item {
         root.episode = { slug: episode.slug, number: episode.number }
         row = here()
         if (anchor)
-            menu.show(anchor, true)
+            options.show(anchor, true)
         else
-            menu.showAtPointer()
+            options.showAtPointer()
     }
     function here() { return list.rowOf(episode.slug, episode.number) }
 
     ActionMenu {
-        id: menu
+        id: options
         objectName: "playlistMenu"
         entries: [firstEntry, lastEntry, moveLine, openEntry, removeLine, removeEntry]
+        // Once the menu has given the keyboard back to its card, which hands it on as it leaves.
+        property bool leaves: false
+        onClosed: {
+            if (leaves)
+                root.list.remove(root.here())
+            leaves = false
+        }
 
         MenuEntry {
             id: firstEntry
@@ -59,7 +66,7 @@ Item {
             id: removeEntry
             objectName: "removeFromPlaylist"
             text: "Quitar de la lista"
-            onTriggered: root.list.remove(root.here())
+            onTriggered: options.leaves = true
         }
     }
 }

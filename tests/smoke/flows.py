@@ -879,6 +879,142 @@ def playlist_missing(app):
     app.until("and comes back with its work", lambda: app.js("app.upNext.count") == 3)
 
 
+def held(app):
+    """What has the keyboard, by its name; nothing when nothing does."""
+    return next(iter((app.focus() or {"labels": []})["labels"]), "")
+
+
+@flow("playlist-keyboard", prepare=lambda run, profile: write_playlist(
+    profile, [("Hibari Station", 10), (SERIES, 3), ("Inu to Densha", 1), ("Ō", 9)]))
+def playlist_keyboard(app):
+    """Whatever leaves the list or comes back to it, the keyboard is on something to go on from."""
+    whole = ["Hibari Station 10", f"{SERIES} 3", "Inu to Densha 1", "Ō 9"]
+
+    def goes_on(why):
+        app.key("Down")
+        expect(", Episodio " in held(app), f"↓ on a row {why}, not {app.focus()}")
+        app.key("Esc")
+        expect(app.sees(f"{PLAYLIST}, 4", role="Heading"), f"Esc back in Inicio {why}")
+
+    app.click("Ver toda la lista de reproducción")
+    app.click(like=f"{SERIES}, Episodio 3", role="ListItem", right=True)
+    app.choose("Quitar de la lista")
+    app.until("it leaves", lambda: len(order(app)) == 3)
+    app.until("the keyboard on the one in its place", lambda: held(app).startswith("Inu to Densha, Episodio 1"))
+    app.click("Deshacer")
+    app.until("Deshacer puts it back", lambda: order(app) == whole)
+    goes_on("after Deshacer")
+    app.click("Ver toda la lista de reproducción")
+    app.click("Vaciar la lista de reproducción")
+    app.click("Deshacer")
+    app.until("Deshacer fills it again", lambda: order(app) == whole)
+    goes_on("once it is full again")
+    app.click("Ver toda la lista de reproducción")
+    row = held(app).split(",")[0]
+    for key, stop in (("Tab", f"Ver, {row}"), ("Tab", f"Opciones de {row}"),
+                      ("Shift+Backtab", f"Ver, {row}"), ("Shift+Backtab", f"{row}, Episodio"),
+                      ("Shift+Backtab", "Vaciar")):  # fmt: skip
+        app.key(key)
+        expect(any(text.startswith(stop) for text in app.focus()["labels"]),
+               f"«{stop}» after {key}, not {app.focus()}")  # fmt: skip
+
+
+@flow("playlist-shelf", prepare=lambda run, profile: write_playlist(
+    profile, [("Hibari Station", 10), (SERIES, 3), ("Inu to Densha", 1), ("Ō", 9)]))
+def playlist_shelf(app):
+    """The list emptied from Inicio with Supr: the keyboard on the next card, and then on Para ver."""
+    app.js("focusRow()", type="PlaylistShelf")
+    app.key("Down")  # the keyboard is in use
+    app.js("focusRow()", type="PlaylistShelf")
+    for left in ([SERIES, "Inu", "Ō"], ["Inu", "Ō"], ["Ō"]):
+        if len(left) == 1:
+            app.key("Menu")
+            app.choose("Quitar de la lista")
+        else:
+            app.key("Delete")
+        app.settle()
+        expect(app.js("app.upNext.count") == len(left), f"one less than {left}")
+        expect(held(app).startswith(left[0]) and app.focus()["shown"], f"{left[0]} with the keyboard, not {app.focus()}")
+    app.key("Delete")
+    app.until("without any, the first of Para ver", lambda: not app.sees(like=PLAYLIST, role="Heading") and
+              any(held(app) in card["labels"] for card in app.find(role="Button", in_=rows_of("Para ver"))))
+    app.click("Deshacer")
+    app.until("the shelf again", lambda: app.sees(f"{PLAYLIST}, 1", role="Heading"))
+    expect(held(app) != "" and app.focus()["shown"], f"the keyboard on something in sight, not {app.focus()}")
+
+
+@flow("notice-keyboard")
+def notice_keyboard(app):
+    """«Deshacer» with the mouse gives the keyboard back to what had it."""
+    app.click("Animes", role="ListItem")
+    app.click(like="Fuyu no Denwa", in_=WORKS, right=True)
+    app.choose("Seleccionar")
+    app.click("Añadir a favoritos", in_=CHOSEN)
+    app.click("Deshacer")
+    app.until("back where it was", lambda: held(app) == "Añadir a favoritos")
+    app.key("Esc")
+    expect(not app.sees(in_=CHOSEN), "Esc out of the selection")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **WORKS)
+    app.key("Ctrl+a")
+    app.click("Más opciones", in_=CHOSEN)
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar")
+    app.until("nothing left", lambda: app.js("app.library.total") == 0)
+    app.click("Deshacer")
+    app.until("all of it back", lambda: app.js("app.library.total") > 50)
+    app.key("Down")
+    expect(held(app) != "" and app.focus()["shown"], f"the keyboard in the page, not {app.focus()}")
+
+
+def nothing_here(run, profile):
+    write_playlist(profile, [("Kinmokusei", 1), (SERIES, 6), (SERIES, 7), ("Lemon Soda Detectives", 8)])
+
+
+@flow("playlist-blocked", prepare=nothing_here)
+def playlist_blocked(app):
+    """On Inicio too, why nothing of it plays: beside the button, or on it where that does not fit."""
+    why = "Ningún episodio está descargado"
+    play = "Reproducir la lista de reproducción"
+    expect(not app.sees(like=why), "no room for it beside the button")
+    app.hover(play)
+    app.until("the reason under the pointer", lambda: app.sees(like=why))
+    app.hover("Ver toda la lista de reproducción")
+    app.until("gone with the pointer", lambda: not app.sees(like=why))
+    for _ in range(40):
+        if held(app) == play:
+            break
+        app.key("Tab")
+    expect(held(app) == play and app.focus()["framed"], f"the keyboard on it, not {app.focus()}")
+    app.until("the reason with the keyboard", lambda: app.sees(like=why))
+    app.key("Return")
+    expect(app.js("app.upNext.count") == 4, "and nothing plays")
+    app.key("Tab")
+    app.until("gone with the keyboard", lambda: not app.sees(like=why))
+    app.js("window.width = 1700")
+    app.until("beside the button, with room", lambda: app.sees(like=why))
+
+
+def one_behind(run, profile):
+    """Ō: the ninth, on disk and aired today, with the eighth not watched yet."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute("UPDATE episode SET state = 0 WHERE slug = ? AND number = 8", [slugify("Ō")])
+    db.close()
+
+
+@flow("playlist-cards", prepare=one_behind)
+def playlist_cards(app):
+    """A card about an episode adds that one, whatever comes next in its work."""
+    schedule = {"name": "schedulePage"}
+    app.page("Horario")
+    for entry, said in (("Añadir a la lista de reproducción", "Episodio 9 añadido a la lista de reproducción"),
+                        ("Reproducir a continuación", "Episodio 9 se reproducirá a continuación")):  # fmt: skip
+        app.click(like="Ō, episodio 9", role="Button", in_=schedule, right=True)
+        app.choose(entry)
+        app.until(f"«{said}»", lambda said=said: app.sees(said))
+        expect(app.js("app.upNext.rowOf(%r, 9)" % slugify("Ō")) == 0, "the ninth in the list")
+        app.js("app.upNext.clear()")
+
+
 @flow("playlist-long", prepare=lambda run, profile: write_playlist(
     profile, [("Kaze no Kōkai", number) for number in range(1, 413)]
     + [(title, number) for title in ("Lemon Soda Detectives", "Inu to Densha", "Tsumugi to Yoru no Ichiba",
@@ -907,9 +1043,11 @@ def playlist_long(app):
     app.settle()
     expect(app.js("itemAtIndex(499)?.number", **rows) == 1, "the first at the end, and in sight")
     expect(app.sees(PLAYLIST, role="ToolBar"), "playing it still at hand down there")
-    app.key("Shift+Tab")
-    expect(app.focus()["labels"][0] == "Reproducir", f"one Shift+Tab from the rows, not {app.focus()}")
+    there = held(app)
+    app.key("Shift+Backtab")
+    expect(app.focus()["name"] == "playPlaylistBar", f"one Shift+Tab from the rows, not {app.focus()}")
     app.key("Tab")
+    expect(held(app) == there, f"and Tab back to the same row, not {app.focus()}")
     expect(app.js("[...Array(499).keys()].every(row => model.rowOf('kaze-no-kokai', row + 2) === row || row > 410)",
                   **rows), "and the rest in their order")  # fmt: skip
 

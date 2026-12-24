@@ -182,7 +182,8 @@ def playlist(app, shot):
 def playlist_one(app, shot):
     """One alone, and without its file: nothing plays."""
     app.hover("Reproducir la lista de reproducción")
-    shot(app, "home")
+    app.until("why, beside it or on it", lambda: app.sees(like="Ningún episodio está descargado"))
+    shot(app, "home", hover=True)
     app.js("libraryPage.openPlaylist()")
     app.settle()
     shot(app, "page")

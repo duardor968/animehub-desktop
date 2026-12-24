@@ -34,6 +34,8 @@ Item {
     signal acted(string slug, real episode, string action)
     // ← pressed on the first card.
     signal reachedStart()
+    // The last card left, and it had the keyboard.
+    signal emptied()
 
     readonly property int gap: Theme.posterGap
     readonly property int columns: Math.max(1, Math.round((width + gap) / (itemTarget + gap)))
@@ -63,10 +65,55 @@ Item {
         paging = false
     }
     function page(step) { show(first + step * columns, true) }
-    // The keyboard on the row.
-    function focusRow() {
-        if (list.count > 0)
-            (tiled ? tiles : list).forceActiveFocus(InputModality.reason)
+    // The keyboard on the row: on that card, or on the one that had it last.
+    function focusRow(index) {
+        if (list.count === 0)
+            return
+        const place = index >= 0 ? Math.min(index, list.count - 1) : -1
+        if (tiled) {
+            let tile = tileRows.itemAt(Math.max(0, place))
+            for (let i = 0; place < 0 && i < tileRows.count; ++i) {
+                if (tileRows.itemAt(i).focus)
+                    tile = tileRows.itemAt(i)
+            }
+            tile.forceActiveFocus(InputModality.reason)
+            return
+        }
+        if (place >= 0)
+            list.currentIndex = place
+        list.forceActiveFocus(InputModality.reason)
+    }
+    // The card with the keyboard, or -1.
+    function heldCard() {
+        for (let i = 0; tiles.activeFocus && i < tileRows.count; ++i) {
+            if (tileRows.itemAt(i)?.activeFocus)
+                return i
+        }
+        return list.activeFocus ? list.currentIndex : -1
+    }
+    // It stays in the row when its card leaves, and when cards turn into tiles or back.
+    property int held: -1
+    function hold() {
+        if (held < 0)
+            held = heldCard()
+        if (held >= 0)
+            holding.restart()
+    }
+    Timer {
+        id: holding
+        interval: 0
+        onTriggered: {
+            const place = root.held
+            root.held = -1
+            const item = root.Window.activeFocusItem
+            const elsewhere = item?.parent && item.visible && !tiles.activeFocus && !list.activeFocus
+            if (elsewhere || root.heldCard() >= 0 && item !== list && item?.visible)
+                return
+            if (list.count > 0)
+                root.focusRow(place)
+            else
+                root.emptied()
+        }
     }
 
     // Once the cards have their new width too: placed before that, the row stops mid-card. As
@@ -80,6 +127,7 @@ Item {
         }
     }
     onCardWidthChanged: staying.start()
+    onTiledChanged: hold() // some time after the row has one less or one more
 
     implicitHeight: heading.height + 14 + (tiled ? tiles.height : list.height)
     visible: list.count > 0
@@ -186,6 +234,7 @@ Item {
             spacing: root.gap
 
             Repeater {
+                id: tileRows
                 model: root.tiled ? root.model : null
                 delegate: root.tile
                 // Two across; one alone, or the last of three, takes the whole row.
@@ -261,6 +310,13 @@ Item {
             Connections {
                 target: list.model
                 ignoreUnknownSignals: true
+                function onModelAboutToBeReset() { root.hold() }
+                function onRowsAboutToBeRemoved(parent, first, last) {
+                    root.hold()
+                    if (root.held > last)
+                        root.held -= last - first + 1
+                }
+                function onRowsAboutToBeInserted() { root.hold() }
                 function onModelReset() { staying.start() }
                 function onRowsRemoved() { staying.start() }
                 function onRowsInserted() { if (root.first > 0) staying.start() }

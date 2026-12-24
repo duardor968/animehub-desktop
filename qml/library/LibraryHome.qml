@@ -180,6 +180,14 @@ Item {
                 onOpened: (slug, number) => root.episodeActivated(slug, number)
                 onAllRequested: root.playlistRequested()
                 onReachedStart: if (root.led) lead.forceFocus(Qt.BacktabFocusReason)
+                onEmptied: {
+                    if (ready.visible)
+                        ready.focusRow()
+                    else if (root.led)
+                        lead.forceFocus(InputModality.reason)
+                    else
+                        ApplicationWindow.window.takeKeyboard()
+                }
             }
             Shelf {
                 id: ready

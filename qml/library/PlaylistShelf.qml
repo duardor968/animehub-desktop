@@ -76,28 +76,50 @@ Shelf {
         }
     }
 
-    Button {
-        objectName: "playPlaylist"
-        enabled: root.list.playable
-        text: "Reproducir"
-        icon.source: Theme.source(Theme.icon.play)
-        icon.width: 14
-        icon.height: 14
-        // Its name whole before the button's text.
-        readonly property bool tight: root.width < 600
-        display: tight ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
-        Layout.preferredWidth: tight ? implicitHeight : implicitWidth
-        leftPadding: tight ? 11 : 18
-        rightPadding: leftPadding
-        Accessible.name: "Reproducir la lista de reproducción"
+    // Why nothing plays is said beside it where it fits; else on it, a stop of Tab then too: a button
+    // that is off tells nothing by itself.
+    Control {
+        id: playing
+        readonly property bool blocked: root.list.blocked !== ""
+
+        Layout.preferredWidth: play.tight ? implicitHeight : implicitWidth
+        focusPolicy: blocked ? Qt.TabFocus : Qt.NoFocus
+        hoverEnabled: true
+        Accessible.role: Accessible.Button
+        Accessible.ignored: !blocked
+        Accessible.name: play.Accessible.name
         Accessible.description: root.list.blocked
-        ToolTip.visible: hovered && tight
+        ToolTip.visible: blocked && !reason.visible && (hovered || activeFocus && InputModality.keyboard)
         ToolTip.delay: Tokens.tooltipDelay
         ToolTip.timeout: Tokens.tooltipTimeout
-        ToolTip.text: text
-        onClicked: root.list.play()
+        ToolTip.text: root.list.blocked
+
+        contentItem: Button {
+            id: play
+            objectName: "playPlaylist"
+            enabled: root.list.playable
+            text: "Reproducir"
+            icon.source: Theme.source(Theme.icon.play)
+            icon.width: 14
+            icon.height: 14
+            // Its name whole before the button's text.
+            readonly property bool tight: root.width < 600
+            display: tight ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+            leftPadding: tight ? 11 : 18
+            rightPadding: leftPadding
+            Accessible.name: "Reproducir la lista de reproducción"
+            Accessible.ignored: playing.blocked
+            ToolTip.visible: hovered && tight
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
+            ToolTip.text: text
+            onClicked: root.list.play()
+        }
+
+        FocusRing { target: playing; radiusInside: playing.height / 2 }
     }
     Button {
+        id: whole
         objectName: "openPlaylist"
         flat: true
         text: "Ver todo"
@@ -107,7 +129,8 @@ Shelf {
         onClicked: root.allRequested()
     }
     Label {
-        visible: text !== "" && root.width >= 760
+        id: reason
+        visible: text !== "" && playing.implicitWidth + whole.implicitWidth + implicitWidth + 16 <= root.actionsRoom
         text: root.list.blocked
         color: Tokens.muted
         font.pixelSize: Tokens.metaSize

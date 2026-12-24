@@ -26,7 +26,7 @@ FocusScope {
     property real span: width
     // There are others to be moved among.
     property bool sortable: false
-    // The one with the keyboard's stop: only its buttons are in the way of Tab.
+    // The one with the keyboard's stop: Tab goes through it, its button and its menu.
     property bool current: false
     // Under the pointer that carries it, over the others.
     property bool floating: false
@@ -48,6 +48,7 @@ FocusScope {
     }
 
     height: 88
+    activeFocusOnTab: current
     // Left, it is entered again by itself, not by the button that had the keyboard.
     onActiveFocusChanged: if (!activeFocus) rowButton.focus = true
     Keys.onMenuPressed: menuRequested(more)
@@ -194,6 +195,7 @@ FocusScope {
             icon.width: 14
             icon.height: 14
             Accessible.name: text + ", " + row.name
+            Keys.onBacktabPressed: rowButton.forceActiveFocus(Qt.BacktabFocusReason)
             ToolTip.visible: row.compact && hovered
             ToolTip.delay: Tokens.tooltipDelay
             ToolTip.timeout: Tokens.tooltipTimeout
@@ -211,6 +213,7 @@ FocusScope {
             text: "Opciones de " + row.name
             Accessible.role: Accessible.ButtonMenu
             ToolTip.text: "Más opciones"
+            Keys.onBacktabPressed: (stepButton.visible ? stepButton : rowButton).forceActiveFocus(Qt.BacktabFocusReason)
             onClicked: row.menuRequested(more)
         }
     }

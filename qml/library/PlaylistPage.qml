@@ -43,11 +43,13 @@ Item {
             back()
     }
 
-    // What had the keyboard went with the last row: the page keeps it.
+    // What had the keyboard went with the last row: the page keeps it, until there are rows again.
     function keepKeyboard() {
         const item = ApplicationWindow.window?.activeFocusItem ?? null
-        if (visible && empty && (item === null || !item.visible))
+        if (visible && empty && (!item?.parent || !item.visible))
             root.forceActiveFocus(InputModality.reason)
+        else if (visible && !empty && item === root)
+            rows.forceActiveFocus(InputModality.reason)
     }
     onEmptyChanged: Qt.callLater(keepKeyboard)
 
@@ -65,7 +67,13 @@ Item {
 
         spacing: 10
 
-        function enter(reason) { play.forceActiveFocus(reason) }
+        function enter(reason) { (play.visible ? play : ask).forceActiveFocus(reason) }
+        // From the bar to the row the list is at, over the header that is out of sight.
+        function onward(event) {
+            event.accepted = brief
+            if (brief)
+                rows.forceActiveFocus(Qt.TabFocusReason)
+        }
 
         Button {
             id: play
@@ -79,15 +87,18 @@ Item {
             icon.width: 14
             icon.height: 14
             Accessible.description: root.list.blocked
+            Keys.onTabPressed: event => tools.onward(event)
             onClicked: root.list.play()
         }
         Button {
+            id: ask
             objectName: tools.brief ? "" : "downloadPlaylist"
             anchors.verticalCenter: parent.verticalCenter
             visible: root.list.missingCount > 1 && (!tools.brief || !root.list.playable)
             text: "Descargar " + root.list.missingCount
             icon.source: Theme.source(Theme.icon.download)
             Accessible.name: "Descargar " + root.list.missingCount + " episodios"
+            Keys.onTabPressed: event => tools.onward(event)
             onClicked: root.downloadMissing()
         }
         Button {
@@ -282,7 +293,6 @@ Item {
         reuseItems: true
         keyNavigationEnabled: true
         highlightFollowsCurrentItem: false
-        activeFocusOnTab: true
         Accessible.role: Accessible.List
         Accessible.name: "Lista de reproducción"
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
@@ -317,6 +327,12 @@ Item {
             onMenuRequested: anchor => menu.openFor(row, anchor)
             onActiveFocusChanged: if (activeFocus) rows.currentIndex = index
             Keys.onDeletePressed: root.list.remove(index)
+            // And back to the bar.
+            Keys.onBacktabPressed: event => {
+                event.accepted = bar.shown
+                if (bar.shown)
+                    (bar.actionsItem as Tools).enter(Qt.BacktabFocusReason)
+            }
             Keys.onPressed: event => {
                 if (!(event.modifiers & Qt.AltModifier) || (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down))
                     return
