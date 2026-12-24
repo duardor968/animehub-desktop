@@ -2867,7 +2867,8 @@ def keyboard(app):
     for category in ("Reproducción", "Biblioteca", "Almacenamiento", "Apariencia", "Descargas",
                      "Red", "AniList", "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
         app.click(category, in_=rows_of("Categorías"))
-        round_of(f"Ajustes, {category}", 4)
+        # AniList without a session: the categories, its button and the one that closes.
+        round_of(f"Ajustes, {category}", 3 if category == "AniList" else 4)
     app.click("Biblioteca", in_=rows_of("Categorías"))
     expect(any(str(tab("Ajustes")["labels"][:1]).startswith("['Más información")
                for _ in range(10)), "an ⓘ among the first stops of Biblioteca")  # fmt: skip
