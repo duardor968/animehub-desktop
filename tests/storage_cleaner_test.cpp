@@ -1,11 +1,17 @@
 #include "library/storage_cleaner.h"
 
+#include "backup/file_search.h"
 #include "folder_link.h"
 #include "library_test_support.h"
 #include "platform/file_use.h"
 
+#include <QCoreApplication>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTest>
+#include <QThread>
+
+#include <chrono>
 
 using namespace animehub;
 using library::Cleanup;
@@ -38,6 +44,34 @@ Cleanup clean(StorageCleaner& cleaner, const QStringList& paths, library::Cleanu
 int keptFor(const Cleanup& result, Kept reason) {
     const auto it = result.kept.find(reason);
     return it == result.kept.end() ? 0 : it->second;
+}
+
+// `--clean <data> <file>`: AnimeHub as it cleans, stuck once the file is in the bin.
+int cleanAndHang(const QStringList& arguments) {
+    const QDir data(arguments.at(2));
+    const auto database = storage::Database::open(data.filePath(QStringLiteral("library.sqlite3")));
+    if (!database) {
+        return 1;
+    }
+    library::LibraryRepository repository(**database);
+    QNetworkAccessManager network;
+    api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                 .cacheDirectory = data.path()});
+    library::LibraryService service(
+        repository, api, nullptr,
+        [&data](const QString& path, qint64 /*beside*/) -> Answer {
+            const auto kept = data.filePath(QStringLiteral("bin/") + QFileInfo(path).fileName());
+            if (!QFile::rename(path, kept)) {
+                return std::unexpected(platform::TrashProblem::Refused);
+            }
+            QThread::sleep(std::chrono::minutes(1));
+            return kept;
+        },
+        {}, [](const QString&) { return false; });
+    StorageCleaner cleaner(service);
+    cleaner.clean({arguments.at(3)}, {.downloadDirectory = data.filePath(QStringLiteral("Anime")),
+                                      .queued = [](const QString&, double) { return false; }});
+    return QCoreApplication::exec();
 }
 
 } // namespace
@@ -97,6 +131,87 @@ private slots:
         QCOMPARE(QFileInfo(paths[1]).size(), 5); // the new one stays
         QVERIFY(QFile::exists(paths[2]));
         QVERIFY((*fixture.repo->episode(kA, 1))->filePath.isEmpty());
+    }
+
+    // By episodes, as they are read; the files are apart.
+    void countsAnEpisodeOfTwoCopiesOnce() {
+        LibraryFixture fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 2));
+        const QStringList paths{
+            fixture.keep(kA, 1),
+            fixture.keep(kA, 1, QDir(fixture.downloads).filePath(QStringLiteral("again"))),
+            fixture.keep(kA, 2),
+            fixture.keep(kA, 2, QDir(fixture.downloads).filePath(QStringLiteral("again")))};
+        fixture.open_files = {paths[2], paths[3]};
+        StorageCleaner cleaner(*fixture.service);
+        const auto result = clean(cleaner, paths, rulesOf(fixture));
+        QCOMPARE(result.count, 1);
+        QCOMPARE(result.files.size(), 2);
+        QCOMPARE(result.bytes, 2000);
+        QCOMPARE(keptFor(result, Kept::InUse), 1);
+
+        QSignalSpy restored(&cleaner, &StorageCleaner::restored);
+        cleaner.restore(result.files);
+        QVERIFY(restored.wait());
+        QCOMPARE(restored.first().first().toInt(), 1);
+        QVERIFY(QFile::exists(paths[0]) && QFile::exists(paths[1]));
+    }
+
+    // AnimeHub closed halfway, going or coming back: the file under way and its row agree.
+    void closedHalfwayItsRowIsRight() {
+        LibraryFixture fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 2));
+        const QStringList paths{fixture.keep(kA, 1), fixture.keep(kA, 2)};
+        QSignalSpy changed(fixture.service.get(), &library::LibraryService::animeChanged);
+        auto cleaner = std::make_unique<StorageCleaner>(*fixture.service);
+        cleaner->clean(paths, rulesOf(fixture));
+        cleaner.reset();
+        QTRY_VERIFY(!QFile::exists(paths[0]));
+        QVERIFY((*fixture.repo->episode(kA, 1))->filePath.isEmpty());
+        // The next one was not touched.
+        QVERIFY(QFile::exists(paths[1]));
+        QCOMPARE((*fixture.repo->episode(kA, 2))->filePath, paths[1]);
+        QVERIFY(changed.isEmpty()); // nobody is told in the middle of closing
+
+        const auto binned = QDir(fixture.bin).entryInfoList(QDir::Files);
+        QCOMPARE(binned.size(), 1);
+        cleaner = std::make_unique<StorageCleaner>(*fixture.service);
+        cleaner->restore({{.slug = kA,
+                           .file = {.number = 1,
+                                    .path = paths[0],
+                                    .trashPath = binned.first().filePath(),
+                                    .size = 1000}}});
+        cleaner.reset();
+        QTRY_VERIFY(QFile::exists(paths[0]));
+        QCOMPARE((*fixture.repo->episode(kA, 1))->filePath, paths[0]);
+    }
+
+    // Killed there: the next start puts the row right, and has the episode back if its file is
+    // taken out of the bin.
+    void killedHalfwayTheNextStartSettlesIt() {
+        LibraryFixture fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        const auto path = fixture.keep(kA, 1);
+        const auto kept = QDir(fixture.bin).filePath(QFileInfo(path).fileName());
+        const auto data = fixture.root.path();
+        QProcess process;
+        process.start(QCoreApplication::applicationFilePath(),
+                      {QStringLiteral("--clean"), data, path});
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(kept), 30000);
+        process.kill();
+        QVERIFY(process.waitForFinished());
+        QCOMPARE((*fixture.repo->episode(kA, 1))->filePath, path);
+
+        // As AnimeHub starts: what is missing is remembered, and then forgotten by the library.
+        const auto linked = backup::linkedFiles(data);
+        QVERIFY(linked && backup::rememberMissing(data, *linked));
+        fixture.service->verifyFiles();
+        QVERIFY((*fixture.repo->episode(kA, 1))->filePath.isEmpty());
+        QVERIFY(!QFile::exists(path) && QFile::exists(kept));
+
+        QVERIFY(QFile::rename(kept, path));
+        QCOMPARE(backup::relinkReturned(data).value_or(QStringList()), QStringList{kA});
+        QCOMPARE((*fixture.repo->episode(kA, 1))->filePath, path);
     }
 
     void leavesAnUnwatchedOne() {
@@ -403,5 +518,14 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(StorageCleanerTest)
+int main(int argc, char* argv[]) {
+    QCoreApplication app(argc, argv);
+    if (const auto arguments = QCoreApplication::arguments();
+        arguments.value(1) == QStringLiteral("--clean")) {
+        return cleanAndHang(arguments);
+    }
+    StorageCleanerTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "storage_cleaner_test.moc"

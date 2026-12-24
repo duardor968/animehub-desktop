@@ -2,10 +2,13 @@
 #include "app/storage_view.h"
 
 #include "library_test_support.h"
+#include "util/file_names.h"
 
 #include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
+
+#include <atomic>
 
 using namespace animehub;
 using app::StorageView;
@@ -22,14 +25,14 @@ struct Page {
     std::unique_ptr<app::LibraryModel> model;
     std::unique_ptr<StorageView> view;
 
-    void show(std::function<StorageView::Disk()> disk = [] {
+    void show(StorageView::ReadDisk disk = [](const QString&) {
         return StorageView::Disk{.free = 25 * kGigabyte, .total = 100 * kGigabyte};
     }) {
         model =
             std::make_unique<app::LibraryModel>(*fixture.service, *fixture.manager, *fixture.api);
         view = std::make_unique<StorageView>(
             *fixture.service, *model, *fixture.manager, [this] { return fixture.downloads; },
-            nullptr, [disk = std::move(disk)](const QString&) { return disk(); });
+            nullptr, std::move(disk));
         view->setActive(true);
     }
     [[nodiscard]] QStringList order() const {
@@ -93,9 +96,12 @@ private slots:
         QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 0));
         fixture.keep(kA, 1, {}, 6'000'000);
         fixture.keep(kA, 2, fixture.root.filePath(QStringLiteral("Other")), 4'000'000);
-        page.show([&fixture] {
-            return StorageView::Disk{
-                .free = 50'000'000, .total = 100'000'000, .root = fixture.downloads};
+        page.show([&fixture](const QString& folder) {
+            return StorageView::Disk{.free = 50'000'000,
+                                     .total = 100'000'000,
+                                     .root = util::isInside(folder, fixture.downloads)
+                                                 ? fixture.downloads
+                                                 : fixture.root.path()};
         });
         QTRY_VERIFY(!page.view->diskText().isEmpty());
         QCOMPARE(page.view->totalText(), app::display::bytes(10'000'000));
@@ -103,6 +109,33 @@ private slots:
         QCOMPARE(page.view->diskOtherText(), app::display::bytes(44'000'000));
         QCOMPARE(page.view->elsewhereText(), QStringLiteral("4,0 MB en otros discos"));
         QCOMPARE(page.view->diskShare(), 0.06);
+    }
+
+    // A disk that hangs from a folder of the one of the downloads, as Linux mounts them and Windows
+    // can: under it by name, and another one. Asked once for each folder.
+    void tellsADiskInsideAnotherApart() {
+        Page page;
+        auto& fixture = page.fixture;
+        const auto mounted = QDir(fixture.downloads).filePath(QStringLiteral("mounted"));
+        const auto beside = QDir(fixture.downloads).filePath(QStringLiteral("mounted too"));
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 4, 0));
+        fixture.keep(kA, 1, {}, 6'000'000);
+        fixture.keep(kA, 2, mounted, 3'000'000);
+        fixture.keep(kA, 3, mounted, 1'000'000);
+        fixture.keep(kA, 4, beside, 2'000'000);
+        std::atomic_int asked = 0;
+        page.show([&](const QString& folder) {
+            ++asked;
+            return StorageView::Disk{.free = 50'000'000,
+                                     .total = 100'000'000,
+                                     .root = util::isInside(folder, mounted) ? mounted
+                                                                             : fixture.root.path()};
+        });
+        QTRY_VERIFY(!page.view->diskText().isEmpty());
+        QCOMPARE(page.view->diskOwnText(), app::display::bytes(8'000'000));
+        QCOMPARE(page.view->elsewhereText(), QStringLiteral("4,0 MB en otros discos"));
+        QCOMPARE(page.view->diskShare(), 0.08);
+        QCOMPARE(asked, 1 + 3); // the downloads, and the three folders of the files
     }
 
     // The disk was taken out: no figures of another one, and nothing moves.
@@ -152,6 +185,62 @@ private slots:
         page.view->readDisk();
         QTRY_COMPARE(page.order(), (QStringList{kB, kA}));
         QCOMPARE(page.view->totalText(), app::display::bytes(7000));
+    }
+
+    // Two copies of an episode are one episode that takes what both do, here, in the question, in
+    // the bin and back.
+    void countsAnEpisodeOfTwoCopiesOnce() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 1));
+        const auto other = fixture.root.filePath(QStringLiteral("Other"));
+        const QStringList copies{
+            fixture.keep(kA, 1, {}, 1000),
+            fixture.keep(kA, 1, QDir(fixture.downloads).filePath(QStringLiteral("again")), 2000)};
+        fixture.keep(kA, 1, other, 4000);
+        fixture.keep(kA, 1, other + QStringLiteral(" too"), 8000);
+        fixture.keep(kA, 2, {}, 16'000);
+        page.show();
+        QCOMPARE(page.view->episodesText(), QStringLiteral("2 episodios en disco"));
+        QCOMPARE(page.view->totalText(), app::display::bytes(31'000));
+        QCOMPARE(page.at(0, StorageView::EpisodesTextRole).toString(),
+                 QStringLiteral("2 episodios · 1 visto"));
+        QCOMPARE(page.at(0, StorageView::SizeTextRole).toString(), app::display::bytes(31'000));
+        QCOMPARE(page.at(0, StorageView::RecoverableCountRole).toInt(), 1);
+        QCOMPARE(page.view->recoverableCount(), 1);
+        QCOMPARE(page.view->recoverableText(), app::display::bytes(3000));
+        const auto stay = QStringLiteral("Se quedan en disco: 1 fuera de la carpeta de descargas.");
+        QCOMPARE(page.view->keptText(), stay);
+
+        page.view->cleanAll();
+        const auto pending = page.view->pending();
+        QCOMPARE(pending.value(QStringLiteral("question")).toString(),
+                 QStringLiteral("¿Mover a la Papelera el episodio visto de Anime?"));
+        QVERIFY(pending.value(QStringLiteral("detail"))
+                    .toString()
+                    .startsWith(QStringLiteral("Ocupa ") + app::display::bytes(3000)));
+        QCOMPARE(pending.value(QStringLiteral("kept")).toString(), stay);
+        QCOMPARE(pending.value(QStringLiteral("items"))
+                     .toList()
+                     .first()
+                     .toMap()
+                     .value(QStringLiteral("detail"))
+                     .toString(),
+                 QStringLiteral("1 episodio · ") + app::display::bytes(3000));
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        page.view->confirm();
+        QVERIFY(undoable.wait());
+        QCOMPARE(undoable.first().first().toString(),
+                 QStringLiteral("1 episodio en la Papelera · ") + app::display::bytes(3000));
+        QVERIFY(!QFile::exists(copies[0]) && !QFile::exists(copies[1]));
+        QCOMPARE(page.view->episodesText(), QStringLiteral("2 episodios en disco"));
+
+        QSignalSpy said(page.view.get(), &StorageView::message);
+        page.view->undo();
+        QVERIFY(said.wait());
+        QCOMPARE(said.first().first().toString(), QStringLiteral("1 episodio recuperado"));
+        QVERIFY(QFile::exists(copies[0]) && QFile::exists(copies[1]));
+        QCOMPARE(page.view->totalText(), app::display::bytes(31'000));
     }
 
     // Stopped, going or coming back: what moved stays moved, and the rest is still to be undone.

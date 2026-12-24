@@ -9,30 +9,35 @@
 #include <QThreadPool>
 
 #include <algorithm>
+#include <future>
 #include <utility>
 
 namespace animehub::library {
 namespace {
 
 // Runs `work` on a worker and `then` with its answer on the thread of `context`, if it still lives.
-template <class Work, class Then> void offThread(QObject* context, Work work, Then then) {
-    QThreadPool::globalInstance()->start([receiver = QPointer<QObject>(context),
+// The answer can also be waited for.
+template <class Work, class Then> auto offThread(QObject* context, Work work, Then then) {
+    auto promise = std::make_shared<std::promise<decltype(work())>>();
+    const auto answer = promise->get_future().share();
+    QThreadPool::globalInstance()->start([receiver = QPointer<QObject>(context), promise, answer,
                                           work = std::move(work),
                                           then = std::move(then)]() mutable {
-        auto answer = work();
+        promise->set_value(work());
         auto* app = QCoreApplication::instance();
         if (!app) {
             return;
         }
         QMetaObject::invokeMethod(
             app,
-            [receiver, then = std::move(then), answer = std::move(answer)]() mutable {
+            [receiver, then = std::move(then), answer] {
                 if (receiver) {
-                    then(std::move(answer));
+                    then(answer.get());
                 }
             },
             Qt::QueuedConnection);
     });
+    return answer;
 }
 
 } // namespace
@@ -55,6 +60,33 @@ std::optional<Kept> keptBecause(const StoredFile& file, const CleanupRules& rule
     return std::nullopt;
 }
 
+void KeptCount::add(Kept reason, const StoredFile& file) {
+    if (file.episodes.size() == 1) {
+        const auto& episode = file.episodes.first();
+        const std::pair key{static_cast<int>(reason), EpisodeKey{episode.slug, episode.number}};
+        if (seen_.contains(key)) {
+            return;
+        }
+        seen_.insert(key);
+    }
+    ++by_reason_[reason];
+}
+
+int episodesIn(const QList<CleanedFile>& files) {
+    QSet<EpisodeKey> episodes;
+    for (const auto& cleaned : files) {
+        episodes.insert({cleaned.slug, cleaned.file.number});
+    }
+    return static_cast<int>(episodes.size());
+}
+
+// What became of a file on its way to the bin.
+struct StorageCleaner::Moved {
+    std::optional<Kept> kept;
+    QString trashPath;
+    qint64 size = 0;
+};
+
 struct StorageCleaner::Job {
     CleanupRules rules;
     QStringList paths;
@@ -62,17 +94,25 @@ struct StorageCleaner::Job {
     QList<CleanedFile> files; // to restore
     qsizetype next = 0;
     Cleanup result;
-    int restored = 0;
+    KeptCount kept;
+    QSet<EpisodeKey> restored;
     int missing = 0;
     bool stopped = false;
     QString error;
     QString touched; // the work whose files are being moved: announced once they all are
+    // Waits for the file under way and writes down where it ended.
+    std::function<void()> settle;
 };
 
 StorageCleaner::StorageCleaner(LibraryService& library, QObject* parent)
     : QObject(parent), library_(library) {}
 
-StorageCleaner::~StorageCleaner() = default;
+StorageCleaner::~StorageCleaner() {
+    // AnimeHub closes: a file that went would keep its row, and one that came back would have none.
+    if (job_ && job_->settle) {
+        job_->settle();
+    }
+}
 
 void StorageCleaner::clean(const QStringList& paths, CleanupRules rules) {
     if (job_) {
@@ -92,6 +132,13 @@ void StorageCleaner::clean(const QStringList& paths, CleanupRules rules) {
 void StorageCleaner::stop() {
     if (job_) {
         job_->stopped = true;
+    }
+}
+
+void StorageCleaner::follow(const QString& slug) {
+    if (job_->touched != slug) {
+        announce();
+        job_->touched = slug;
     }
 }
 
@@ -116,15 +163,10 @@ void StorageCleaner::cleanNext() {
         }
         const auto file = **stored;
         if (const auto kept = keptBecause(file, job.rules)) {
-            ++job.result.kept[*kept];
+            job.kept.add(*kept, file);
             continue;
         }
-        struct Moved {
-            std::optional<Kept> kept;
-            QString trashPath;
-            qint64 size = 0;
-        };
-        offThread(
+        const auto moved = offThread(
             this,
             [path = file.path, others = job.nameSakes.of(file.path),
              root = job.rules.downloadDirectory, disk = library_.disk(),
@@ -151,40 +193,45 @@ void StorageCleaner::cleanNext() {
                 return {.trashPath = *trash_path, .size = size};
             },
             [this, file](const Moved& moved) {
-                auto& result = job_->result;
-                const auto& episode = file.episodes.first();
-                if (moved.kept) {
-                    ++result.kept[*moved.kept];
-                } else {
-                    ++result.count;
-                    result.bytes += moved.size;
-                    result.files.append({.slug = episode.slug,
-                                         .file = {.number = episode.number,
-                                                  .path = file.path,
-                                                  .trashPath = moved.trashPath,
-                                                  .size = moved.size}});
-                    if (job_->touched != episode.slug) {
-                        announce();
-                    }
-                    job_->touched = episode.slug;
-                    if (const auto removed = library_.repository().removeEpisodeFile(
-                            episode.slug, episode.number, file.path);
-                        !removed) {
-                        result.error = removed.error().message;
-                    }
-                    if (const auto folder = QFileInfo(file.path).absolutePath();
-                        QDir(folder) != QDir(job_->rules.downloadDirectory)) {
-                        library_.leaveFolder(folder);
-                    }
+                if (!moved.kept) {
+                    follow(file.episodes.first().slug);
                 }
+                noteCleaned(file, moved);
                 emit progress(static_cast<int>(job_->next), static_cast<int>(job_->paths.size()));
                 cleanNext();
             });
+        job.settle = [this, file, moved] { noteCleaned(file, moved.get()); };
         return;
     }
     announce();
-    const auto result = std::exchange(job_, nullptr)->result;
-    emit cleaned(result);
+    const auto done = std::exchange(job_, nullptr);
+    done->result.count = episodesIn(done->result.files);
+    done->result.kept = done->kept.byReason();
+    emit cleaned(done->result);
+}
+
+void StorageCleaner::noteCleaned(const StoredFile& file, const Moved& moved) {
+    if (moved.kept) {
+        job_->kept.add(*moved.kept, file);
+        return;
+    }
+    auto& result = job_->result;
+    const auto& episode = file.episodes.first();
+    result.bytes += moved.size;
+    result.files.append({.slug = episode.slug,
+                         .file = {.number = episode.number,
+                                  .path = file.path,
+                                  .trashPath = moved.trashPath,
+                                  .size = moved.size}});
+    if (const auto removed =
+            library_.repository().removeEpisodeFile(episode.slug, episode.number, file.path);
+        !removed) {
+        result.error = removed.error().message;
+    }
+    if (const auto folder = QFileInfo(file.path).absolutePath();
+        QDir(folder) != QDir(job_->rules.downloadDirectory)) {
+        library_.leaveFolder(folder);
+    }
 }
 
 void StorageCleaner::restore(const QList<CleanedFile>& files) {
@@ -200,7 +247,7 @@ void StorageCleaner::restoreNext() {
     auto& job = *job_;
     while (job.next < job.files.size() && job.error.isEmpty() && !job.stopped) {
         const auto cleaned = job.files.at(job.next++);
-        offThread(
+        const auto back = offThread(
             this,
             [file = cleaned.file, disk = library_.disk()] {
                 // Its folder may have gone with its last file. A newer file in its place stays.
@@ -209,30 +256,34 @@ void StorageCleaner::restoreNext() {
                        disk.restoreFromTrash(file.trashPath, file.path);
             },
             [this, cleaned](bool back) {
-                if (!back) {
-                    ++job_->missing;
-                    library_.leaveFolder(QFileInfo(cleaned.file.path).absolutePath());
-                } else {
-                    ++job_->restored;
-                    if (job_->touched != cleaned.slug) {
-                        announce();
-                    }
-                    job_->touched = cleaned.slug;
-                    if (const auto stored = library_.repository().setEpisodeFile(
-                            cleaned.slug, cleaned.file.number, cleaned.file.path,
-                            cleaned.file.size);
-                        !stored) {
-                        job_->error = stored.error().message;
-                    }
+                if (back) {
+                    follow(cleaned.slug);
                 }
+                noteRestored(cleaned, back);
                 emit progress(static_cast<int>(job_->next), static_cast<int>(job_->files.size()));
                 restoreNext();
             });
+        job.settle = [this, cleaned, back] { noteRestored(cleaned, back.get()); };
         return;
     }
     announce();
     const auto done = std::exchange(job_, nullptr);
-    emit restored(done->restored, done->missing, done->error, done->files.sliced(done->next));
+    emit restored(static_cast<int>(done->restored.size()), done->missing, done->error,
+                  done->files.sliced(done->next));
+}
+
+void StorageCleaner::noteRestored(const CleanedFile& cleaned, bool back) {
+    if (!back) {
+        ++job_->missing;
+        library_.leaveFolder(QFileInfo(cleaned.file.path).absolutePath());
+        return;
+    }
+    job_->restored.insert({cleaned.slug, cleaned.file.number});
+    if (const auto stored = library_.repository().setEpisodeFile(
+            cleaned.slug, cleaned.file.number, cleaned.file.path, cleaned.file.size);
+        !stored) {
+        job_->error = stored.error().message;
+    }
 }
 
 } // namespace animehub::library

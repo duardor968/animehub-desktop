@@ -16,6 +16,7 @@
 namespace animehub::app {
 namespace {
 
+using library::EpisodeKey;
 using library::Kept;
 
 StorageView::Disk systemDisk(const QString& directory) {
@@ -129,30 +130,43 @@ void StorageView::refresh() {
     episodes_ = 0;
     recoverable_ = 0;
     recoverable_count_ = 0;
-    kept_.clear();
+    library::KeptCount kept;
+    // One with two copies is one, and takes what both do.
+    QSet<EpisodeKey> counted;
+    QSet<EpisodeKey> going;
     for (const auto& file : std::as_const(files_)) {
         total_ += file.size;
         const bool goes = !library::keptBecause(file, rules);
-        recoverable_ += goes ? file.size : 0;
-        recoverable_count_ += goes ? 1 : 0;
-        if (!goes && anyWatched(file)) {
-            ++kept_[*staysBecause(file, rules)];
+        if (goes) {
+            // It holds one episode and no more.
+            const auto& episode = file.episodes.first();
+            auto& row = works[episode.slug];
+            recoverable_ += file.size;
+            row.recoverable += file.size;
+            if (const EpisodeKey key{episode.slug, episode.number}; !going.contains(key)) {
+                going.insert(key);
+                ++recoverable_count_;
+                ++row.recoverableCount;
+            }
+        } else if (anyWatched(file)) {
+            kept.add(*staysBecause(file, rules), file);
         }
-        QSet<QString> counted;
+        QSet<QString> sized;
         for (const auto& episode : file.episodes) {
             auto& row = works[episode.slug];
-            ++episodes_;
-            ++row.episodes;
-            row.watched += episode.watched ? 1 : 0;
-            if (counted.contains(episode.slug)) {
-                continue; // a file of several of its episodes, once
+            if (const EpisodeKey key{episode.slug, episode.number}; !counted.contains(key)) {
+                counted.insert(key);
+                ++episodes_;
+                ++row.episodes;
+                row.watched += episode.watched ? 1 : 0;
             }
-            counted.insert(episode.slug);
-            row.bytes += file.size;
-            row.recoverable += goes ? file.size : 0;
-            row.recoverableCount += goes ? 1 : 0;
+            if (!sized.contains(episode.slug)) { // a file of several of its episodes, once
+                sized.insert(episode.slug);
+                row.bytes += file.size;
+            }
         }
     }
+    kept_ = kept.byReason();
     qint64 largest = 0;
     for (const auto& row : std::as_const(works)) {
         largest = std::max(largest, row.bytes);
@@ -201,14 +215,21 @@ void StorageView::readDisk() {
         qint64 own = 0;
         qint64 elsewhere = 0;
         QSet<QString> absent;
+        QHash<QString, bool> here; // by folder: whether it is on that disk
         for (const auto& file : files) {
             // Those of a folder that is gone come back with it.
             if (!(gone && in_folder(file)) && !QFileInfo::exists(file.path)) {
                 absent.insert(file.path);
                 continue;
             }
-            const bool here = disk.root.isEmpty() || util::isInside(file.path, disk.root);
-            (here ? own : elsewhere) += file.size;
+            const auto folder = QFileInfo(file.path).absolutePath();
+            auto known = here.constFind(folder);
+            if (known == here.cend()) {
+                known = here.insert(folder,
+                                    disk.root.isEmpty() ||
+                                        read(folder).root.compare(disk.root, util::kPathCase) == 0);
+            }
+            (*known ? own : elsewhere) += file.size;
         }
         auto* app = QCoreApplication::instance();
         if (!app) {
@@ -353,7 +374,8 @@ void StorageView::prepare(const std::function<bool(const QString& slug)>& chosen
         qint64 bytes = 0;
     };
     QHash<QString, Item> items;
-    std::map<Kept, int> kept;
+    library::KeptCount kept_count;
+    QSet<EpisodeKey> asked;
     pending_paths_.clear();
     int count = 0;
     qint64 bytes = 0;
@@ -363,16 +385,21 @@ void StorageView::prepare(const std::function<bool(const QString& slug)>& chosen
             continue;
         }
         if (const auto reason = staysBecause(file, rules)) {
-            ++kept[*reason];
+            kept_count.add(*reason, file);
             continue;
         }
         pending_paths_.append(file.path);
-        auto& item = items[file.episodes.first().slug];
-        ++item.count;
+        const auto& episode = file.episodes.first();
+        auto& item = items[episode.slug];
         item.bytes += file.size;
-        ++count;
         bytes += file.size;
+        if (const EpisodeKey key{episode.slug, episode.number}; !asked.contains(key)) {
+            asked.insert(key);
+            ++item.count;
+            ++count;
+        }
     }
+    const auto& kept = kept_count.byReason();
     if (count == 0) {
         const auto stays = display::keptText(kept);
         pending_.clear();
@@ -491,7 +518,7 @@ void StorageView::restored(int count, int missing, const QString& error,
         for (const auto& cleaned : left) {
             bytes += cleaned.file.size;
         }
-        keepUndo(inBin(static_cast<int>(left.size()), bytes), left);
+        keepUndo(inBin(library::episodesIn(left), bytes), left);
     }
     if (active_) {
         refresh();

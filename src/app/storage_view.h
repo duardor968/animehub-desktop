@@ -79,12 +79,13 @@ public:
         ShareRole,            // of the largest one, for a bar
         EpisodesTextRole,     // "12 episodios · 8 vistos"
         RecoverableTextRole,  // "1,5 GB"; empty with nothing to clean
-        RecoverableCountRole, // watched files that can go
+        RecoverableCountRole, // watched episodes that can go
         RecoverableShareRole, // of the largest one, like the size's
         SelectedRole,
     };
 
-    // The disk a folder is on, read on a worker: what it has free and in all, and where it begins.
+    // The disk a folder is on, read on a worker: what it has free and in all, and where it begins,
+    // which tells two of them apart also when one hangs from a folder of the other.
     struct Disk {
         qint64 free = 0;
         qint64 total = 0;
