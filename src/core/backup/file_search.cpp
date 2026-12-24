@@ -194,6 +194,7 @@ Backed<QList<KnownFile>> readLinks(const Database& library) {
 struct Work {
     QString title;
     QSet<QString> folders; // the names its folder can have
+    QString posterUrl;
 };
 
 // The works in the library, not every anime it remembers.
@@ -206,13 +207,16 @@ struct Library {
 
 Backed<Library> readLibrary(const Database& database) {
     Library library;
-    auto anime = database.run(QStringLiteral("SELECT slug, title, start_year FROM anime WHERE "
-                                             "in_library = 1"));
+    auto anime =
+        database.run(QStringLiteral("SELECT slug, title, start_year, poster_url FROM anime "
+                                    "WHERE in_library = 1"));
     if (!anime)
         return failed(issueOf(anime.error()), anime.error().message);
     while (anime->next()) {
         const auto slug = anime->value(0).toString();
-        Work work{anime->value(1).toString(), {nameKey(util::legacyWorkFolderName(slug))}};
+        Work work{anime->value(1).toString(),
+                  {nameKey(util::legacyWorkFolderName(slug))},
+                  anime->value(3).toString()};
         const auto year =
             anime->value(2).isNull() ? std::nullopt : std::optional(anime->value(2).toInt());
         for (int attempt = 0; attempt < 3; ++attempt)
@@ -446,8 +450,9 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder, st
     SearchResult result;
     result.folder = root;
     const auto link = [&](const Episode& episode, const QString& path, qint64 size) {
+        const auto work = library->works.value(episode.first);
         result.found.append(
-            {episode.first, library->works.value(episode.first).title, episode.second, path, size});
+            {episode.first, work.title, episode.second, path, size, work.posterUrl});
     };
     QSet<Episode> found;
     int videos = 0;
@@ -526,8 +531,9 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder, st
     for (auto it = lost_by_episode.cbegin(); it != lost_by_episode.cend(); ++it) {
         if (!found.contains(it.key())) {
             const auto& file = it->first();
-            result.missing.append({file.slug, library->works.value(file.slug).title, file.number,
-                                   file.path, file.size});
+            const auto work = library->works.value(file.slug);
+            result.missing.append(
+                {file.slug, work.title, file.number, file.path, file.size, work.posterUrl});
         }
     }
     const auto order = [](const FoundEpisode& a, const FoundEpisode& b) {

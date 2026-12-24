@@ -42,6 +42,7 @@ struct FoundEpisode {
     double number = 0;
     QString path;
     qint64 size = 0;
+    QString posterUrl; // of the work
 };
 
 enum class NotRecognised {

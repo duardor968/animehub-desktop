@@ -62,6 +62,8 @@ public:
     void list(Done<QList<BackupCopy>> done);
     // Checks a whole copy, and that this AnimeHub can restore it.
     void check(const QString& path, Done<BackupManifest> done);
+    // What the library holds now.
+    void describe(Done<BackupManifest> done);
     // Leaves the copy ready for the next start to restore it.
     void stage(const QString& path, Done<BackupManifest> done);
     void search(const QString& folder, std::function<void(int)> looked, Done<SearchResult> done);

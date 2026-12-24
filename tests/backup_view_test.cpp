@@ -36,6 +36,7 @@ class BackupViewTest : public QObject {
             library::AnimeRecord anime;
             anime.slug = slug;
             anime.title = title;
+            anime.posterUrl = QUrl(u"https://img.test/%1.jpg"_s.arg(slug));
             QVERIFY(repository.saveSnapshot(anime));
             QVERIFY(repository.setInLibrary(slug, true));
             for (int number = 1; number <= episodes; ++number)
@@ -69,7 +70,7 @@ private slots:
     void createsAndRestoresACopy() {
         App app(data_);
         app.add(u"uno"_s, u"Uno"_s, 1);
-        QVERIFY(app.view.suggestedName().startsWith(u"AnimeHub 20"));
+        QVERIFY(app.view.suggestedFile().fileName().startsWith(u"AnimeHub 20"));
         QSignalSpy created(&app.view, &BackupView::created);
         app.view.create(QUrl::fromLocalFile(path(u"mi copia"_s)));
         QCOMPARE(app.view.activity(), BackupView::Activity::Creating);
@@ -81,6 +82,8 @@ private slots:
         QCOMPARE(app.view.activityText(), QString());
         QVERIFY(!QFileInfo::exists(path(u"otra.ahbackup"_s)));
 
+        // What it would replace has gone on since.
+        app.add(u"dos"_s, u"Dos"_s, 2);
         QSignalSpy restart(&app.view, &BackupView::restartNeeded);
         app.view.openCopy(QUrl::fromLocalFile(path(u"mi copia.ahbackup"_s)));
         QTRY_VERIFY(!app.view.restoring().isEmpty());
@@ -88,6 +91,8 @@ private slots:
                  u"1 anime · 1 episodio visto"_s);
         QCOMPARE(app.view.restoring().value(u"version"_s).toString(),
                  u"AnimeHub "_s + QStringLiteral(ANIMEHUB_VERSION));
+        QCOMPARE(app.view.restoring().value(u"current"_s).toString(),
+                 u"2 animes · 3 episodios vistos"_s);
         app.view.dismissRestore();
         QVERIFY(app.view.restoring().isEmpty());
         app.view.restore(); // nothing chosen any more
@@ -131,8 +136,12 @@ private slots:
         QVERIFY(QDir().mkpath(backup::copiesFolder(data_)));
         QVERIFY(backup::createCopy(data_, backup::copiesFolder(data_) + u"/auto-x.ahbackup"_s,
                                    backup::BackupKind::Automatic));
+        QCOMPARE(app.view.automaticText(), u"Se hace una automática cada día que hay cambios"_s);
         app.view.refreshCopies();
         QTRY_COMPARE(app.view.copies().size(), 1);
+        QCOMPARE(app.view.automaticText(),
+                 u"Última copia automática: "_s +
+                     app.view.copies().first().toMap().value(u"date"_s).toString());
         const auto copy = app.view.copies().first().toMap();
         QCOMPARE(copy.value(u"kind"_s).toString(), u"Automática"_s);
         QCOMPARE(copy.value(u"content"_s).toString(), u"2 animes · 1200 episodios vistos"_s);
@@ -177,9 +186,10 @@ private slots:
         QTRY_VERIFY(!app.view.search().isEmpty());
         QCOMPARE(app.view.search().value(u"summary"_s).toString(),
                  u"3 episodios encontrados · 1 no está · 1 vídeo no reconocido"_s);
-        QCOMPARE(
-            app.view.foundWorks(),
-            (QVariantList{QVariantMap{{u"title"_s, u"Uno"_s}, {u"detail"_s, u"Episodios 1-3"_s}}}));
+        QCOMPARE(app.view.foundWorks(),
+                 (QVariantList{QVariantMap{{u"title"_s, u"Uno"_s},
+                                           {u"poster"_s, QUrl(u"https://img.test/uno.jpg"_s)},
+                                           {u"detail"_s, u"Episodios 1-3"_s}}}));
         QCOMPARE(app.view.missingWorks().first().toMap().value(u"detail"_s).toString(),
                  u"Episodio 5"_s);
         QCOMPARE(app.view.unknownVideos().first().toMap().value(u"title"_s).toString(),

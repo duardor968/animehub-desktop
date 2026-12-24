@@ -349,9 +349,9 @@ Backed<BackupManifest> stageRestore(const QString& data, const QString& copy, st
                        {QStringLiteral("episodesSeen"), manifest->episodesSeen}};
     if (manifest->hasSettings)
         marker.insert(QStringLiteral("settings"), manifest->settings);
-    // A restore that failed is no reason not to do this one.
-    if (QSettings(settingsPath(data), QSettings::IniFormat).value(kDone).toString() == kAny &&
-        !noteDone(data, {}))
+    // Neither one that failed nor one of this same instant is a reason not to do this one; their
+    // marker is already gone.
+    if (QSettings(settingsPath(data), QSettings::IniFormat).contains(kDone) && !noteDone(data, {}))
         return give_up({BackupIssue::CannotWrite, settingsPath(data)});
     QSaveFile file(markerPath(data));
     if (!file.open(QIODevice::WriteOnly) ||

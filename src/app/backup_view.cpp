@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLocale>
+#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -16,7 +17,7 @@ using backup::BackupIssue;
 using backup::BackupKind;
 using backup::BackupManifest;
 
-constexpr qsizetype kMaxDetails = 200;
+constexpr qsizetype kMaxDetails = 1000;
 
 QString number(qint64 value) {
     static const QLocale kSpanish(QLocale::Spanish, QLocale::Spain);
@@ -71,6 +72,7 @@ QVariantList byWork(const QList<backup::FoundEpisode>& found) {
         for (; next < found.size() && found[next].slug == found[first].slug; ++next)
             numbers.append(found[next].number);
         works.append(QVariantMap{{QStringLiteral("title"), found[first].title},
+                                 {QStringLiteral("poster"), QUrl(found[first].posterUrl)},
                                  {QStringLiteral("detail"), numbersText(numbers)}});
         first = next;
     }
@@ -257,8 +259,19 @@ QVariantList BackupView::copies() const {
     return list;
 }
 
-QString BackupView::suggestedName() const {
-    return QStringLiteral("AnimeHub %1.ahbackup").arg(QDate::currentDate().toString(Qt::ISODate));
+QString BackupView::automaticText() const {
+    const auto last = std::ranges::find(copies_, BackupKind::Automatic,
+                                        [](const auto& copy) { return copy.manifest.kind; });
+    return last == copies_.cend()
+               ? QStringLiteral("Se hace una automática cada día que hay cambios")
+               : QStringLiteral("Última copia automática: ") + momentText(last->manifest);
+}
+
+QUrl BackupView::suggestedFile() const {
+    return QUrl::fromLocalFile(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+            .filePath(QStringLiteral("AnimeHub %1.ahbackup")
+                          .arg(QDate::currentDate().toString(Qt::ISODate))));
 }
 
 void BackupView::create(const QUrl& file) {
@@ -291,10 +304,26 @@ void BackupView::openCopyAt(const QString& path) {
     if (path.isEmpty() || !begin(Activity::Checking))
         return;
     service_.check(path, [this, path](const backup::Backed<BackupManifest>& copy) {
-        restoring_path_ = copy ? path : QString();
-        restoring_ = copy ? std::optional(*copy) : std::nullopt;
-        finish(copy ? nullptr : &copy.error());
-        emit restoringChanged();
+        restoring_path_.clear();
+        restoring_.reset();
+        if (!copy) {
+            finish(&copy.error());
+            emit restoringChanged();
+            return;
+        }
+        // Beside it, what it replaces. Not being able to tell is no reason not to restore.
+        service_.describe([this, path, copy = *copy](const backup::Backed<BackupManifest>& now) {
+            if (!now && now.error().issue == BackupIssue::Cancelled) {
+                finish(&now.error());
+                emit restoringChanged();
+                return;
+            }
+            restoring_path_ = path;
+            restoring_ = copy;
+            current_ = now ? contentText(*now) : QString();
+            finish();
+            emit restoringChanged();
+        });
     });
 }
 
@@ -307,6 +336,7 @@ QVariantMap BackupView::restoring() const {
              restoring_->kind == BackupKind::Damaged
                  ? QStringLiteral("Lo que se puede leer de una biblioteca dañada")
                  : QStringLiteral("AnimeHub ") + restoring_->appVersion},
+            {QStringLiteral("current"), current_},
             {QStringLiteral("note"),
              QStringLiteral("Sustituye tu biblioteca y tus ajustes. Antes se guarda una copia de "
                             "lo que tienes ahora, y la cola de descargas de este equipo se queda "

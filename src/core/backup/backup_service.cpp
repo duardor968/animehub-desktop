@@ -248,6 +248,23 @@ void BackupService::check(const QString& path, Done<BackupManifest> done) {
         std::move(done));
 }
 
+void BackupService::describe(Done<BackupManifest> done) {
+    run<BackupManifest>(
+        personal(),
+        [data = data_](std::stop_token stop) -> Backed<BackupManifest> {
+            const auto library = openLibrary(libraryPath(data));
+            if (!library)
+                return std::unexpected(library.error());
+            auto now = describeLibrary(**library);
+            if (!now)
+                return failed(issueOf(now.error()), now.error().message);
+            if (stop.stop_requested())
+                return failed(BackupIssue::Cancelled);
+            return *std::move(now);
+        },
+        std::move(done));
+}
+
 void BackupService::stage(const QString& path, Done<BackupManifest> done) {
     run<BackupManifest>(
         personal(),

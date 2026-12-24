@@ -31,12 +31,15 @@ class BackupView final : public QObject {
     // The copies in the data folder, newest first: [{path, kind, date, size, content}].
     // Among them, damaged libraries a restore put aside: what can be read of them is restored.
     Q_PROPERTY(QVariantList copies READ copies NOTIFY copiesChanged FINAL)
+    // When the last automatic one was made, or that they are made.
+    Q_PROPERTY(QString automaticText READ automaticText NOTIFY copiesChanged FINAL)
     // Why today's automatic copy could not be made; empty when there is nothing wrong.
     Q_PROPERTY(QString automaticProblem READ automaticProblem NOTIFY copiesChanged FINAL)
     // What a copy leaves out.
     Q_PROPERTY(QString leftOutText READ leftOutText CONSTANT FINAL)
 
-    // The copy about to be restored, to confirm: {date, content, version, note}. Empty when none.
+    // The copy about to be restored, to confirm: {date, content, version, current, note}, `current`
+    // being what the library holds now, empty when it cannot be read. Empty when none.
     Q_PROPERTY(QVariantMap restoring READ restoring NOTIFY restoringChanged FINAL)
 
     // Episodes that had a file and no longer do, and that count worded; empty when none is.
@@ -48,7 +51,7 @@ class BackupView final : public QObject {
     // What a search found, before linking anything: {folder, found, missing, unknown, summary}
     // with the counts of episodes found and missing and of videos not recognised. Empty when none.
     Q_PROPERTY(QVariantMap search READ search NOTIFY searchChanged FINAL)
-    // Its details: [{title, detail}]; the first ones when there are many.
+    // Its details: [{title, detail}], works also with `poster`; the first ones when there are many.
     Q_PROPERTY(QVariantList foundWorks READ foundWorks NOTIFY searchChanged FINAL)
     Q_PROPERTY(QVariantList missingWorks READ missingWorks NOTIFY searchChanged FINAL)
     Q_PROPERTY(QVariantList unknownVideos READ unknownVideos NOTIFY searchChanged FINAL)
@@ -72,6 +75,7 @@ public:
         return problem_;
     }
     [[nodiscard]] QVariantList copies() const;
+    [[nodiscard]] QString automaticText() const;
     [[nodiscard]] QString automaticProblem() const {
         return automatic_problem_;
     }
@@ -88,8 +92,8 @@ public:
     [[nodiscard]] QVariantList unknownVideos() const;
     [[nodiscard]] QString portableText() const;
 
-    // The name a new copy is offered with: "AnimeHub 2026-12-23.ahbackup".
-    Q_INVOKABLE QString suggestedName() const;
+    // Where a new copy is offered to be saved: "AnimeHub 2026-12-23.ahbackup", in Documents.
+    Q_INVOKABLE QUrl suggestedFile() const;
     Q_INVOKABLE void create(const QUrl& file);
     // Reads the copies in the data folder; a page asks for them when it shows.
     Q_INVOKABLE void refreshCopies();
@@ -159,6 +163,7 @@ private:
     QList<backup::BackupCopy> copies_;
     QString restoring_path_;
     std::optional<backup::BackupManifest> restoring_;
+    QString current_; // what the library holds, beside `restoring_`
     std::optional<backup::SearchResult> search_;
     int missing_ = 0;
     backup::LastLink last_link_;
