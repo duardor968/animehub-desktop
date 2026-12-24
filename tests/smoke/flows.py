@@ -1867,12 +1867,12 @@ def corner(app):
     app.click("Animes", role="ListItem")
     for view in ("Portadas", "Lista"):
         app.click(view)
-        app.click("Seleccionar Fuyu no Denwa", in_=WORKS)
+        app.press("Seleccionar Fuyu no Denwa", in_=WORKS)
         expect(app.sees("1 anime", in_=CHOSEN), f"one chosen by its corner in {view}")
         app.key("Esc")
         expect(not app.sees(in_=CHOSEN), f"Esc to let go of it in {view}")
-        app.click("Fuyu no Denwa" if view == "Portadas" else None, in_=WORKS, held="Ctrl",
-                  **({} if view == "Portadas" else {"like": "Fuyu no Denwa,"}))  # fmt: skip
+        app.press(like="Fuyu no Denwa", role="Button" if view == "Portadas" else "ListItem", in_=WORKS,
+                  held="Ctrl")  # fmt: skip
         expect(app.sees("1 anime", in_=CHOSEN), f"one chosen with Ctrl in {view}")
         app.key("Space")
         expect(not app.sees(in_=CHOSEN), f"the space bar to let go of the same one in {view}")
@@ -1896,7 +1896,7 @@ def franchise_posters(app):
 
         app.hover(title, in_=WORKS)
         app.wait("open", type="FranchiseStack", nth=0)
-        app.click(like=", 3 de 24", in_=WORKS)
+        app.press(like=", 3 de 24", in_=WORKS, across=0.9)  # each looks out at its right
         expect(app.js("libraryPage.selected") == works[1], f"the third work by the pointer, {name}")
         app.key("Alt+Left")
         app.click(like=title, in_=WORKS)

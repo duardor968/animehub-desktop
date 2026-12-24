@@ -356,7 +356,7 @@ def select_corner(app, shot):
     app.click("Animes", role="ListItem")
     app.hover("Seleccionar Fuyu no Denwa", in_=GRID)
     shot(app, "poster", hover=True)
-    app.click("Seleccionar Fuyu no Denwa", in_=GRID)
+    app.press("Seleccionar Fuyu no Denwa", in_=GRID)
     shot(app, "poster-chosen", hover=True)
     app.click("Lista")
     app.hover("Seleccionar Garasu no Mori", in_=GRID)
@@ -373,7 +373,8 @@ def franchise_posters(app, shot):
         app.hover("A media tarde", in_=GRID)
         app.wait("open", type="FranchiseStack", nth=0)
         shot(app, way, hover=True)
-        app.hover(like=", 3 de 24", in_=GRID)
+        x, y, width, height = app.find(like=", 3 de 24", in_=GRID)[0]["box"]
+        app.step(at=[x + width * 0.9, y + height / 2])  # each looks out at its right
         shot(app, f"{way}-pointed", hover=True)
         app.send("away")
         app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **GRID)

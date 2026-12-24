@@ -201,6 +201,16 @@ class App:
         what moves while it moves."""
         self.send("step", at=at, button=button, ms=ms, file=file and str(file), **{"with": held})
 
+    def press(self, label=None, across=0.5, held=None, **on):
+        """A press where a thing is, so far across it, for whoever answers there: click() refuses what
+        has something over it, though that lets the press through."""
+        x, y, width, height = next(one["box"] for one in self.find(label, **on) if one["shown"])
+        at = [x + width * across, y + height / 2]
+        self.step(at=at, ms=200)
+        self.step(button="down", held=held)
+        self.step(button="up", held=held)
+        self.settle()
+
     def drag(self, label=None, by=0, **on):
         """Takes a thing and lets it go `by` pixels further down, or up."""
         self.send("drag", on=selector(label, on), by=by)
