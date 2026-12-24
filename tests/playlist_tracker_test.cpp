@@ -7,6 +7,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <memory>
 #include <mutex>
 
 using namespace animehub;
@@ -19,7 +20,8 @@ QString fileName(int number) {
     return QStringLiteral("Black Clover 2nd Season - %1.mp4").arg(number, 2, 10, QLatin1Char('0'));
 }
 
-// What PotPlayer's window shows, one sample per look; nothing once the list is over.
+// What PotPlayer's window shows, one sample per look; nothing once the list is over. Whoever looks
+// owns it too: the tracker does not wait for a look in flight, which may end after the test.
 class FakeWindow {
 public:
     void push(std::optional<platform::PlayerWindowSample> sample) {
@@ -113,23 +115,23 @@ private slots:
     // it reaches its end, episode 2 keeps where it was left, and what is not in the library or
     // not playing (the switch, a dialog) changes nothing.
     void followsTheListAsThePlayerGoesThroughIt() {
-        FakeWindow window;
-        window.push(at(1, 1'418'000));
-        window.push(std::nullopt); // stopped while switching
-        window.push(at(1, 1'429'818));
-        window.push(at(2, 333));
-        window.push(at(1, 1'000)); // back to episode 1: already watched, it stays so
-        window.push(at(2, 20'000));
-        window.push(platform::PlayerWindowSample{
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(at(1, 1'418'000));
+        window->push(std::nullopt); // stopped while switching
+        window->push(at(1, 1'429'818));
+        window->push(at(2, 333));
+        window->push(at(1, 1'000)); // back to episode 1: already watched, it stays so
+        window->push(at(2, 20'000));
+        window->push(platform::PlayerWindowSample{
             .fileName = QStringLiteral("extra.mp4"), .positionMs = 5'000, .durationMs = 60'000});
-        window.push(at(2, 61'000));
+        window->push(at(2, 61'000));
         playback::PlaylistTracker tracker(
-            *library_, {folder_}, [&window] { return window.next(); },
+            *library_, {folder_}, [window] { return window->next(); },
             std::chrono::milliseconds(10));
         QSignalSpy changed(&tracker, &playback::PlaylistTracker::progressChanged);
-        QTRY_VERIFY_WITH_TIMEOUT(window.drained(), 5000);
-        const int looks = window.looks();
-        QTRY_VERIFY(window.looks() > looks); // the last sample was applied
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
+        const int looks = window->looks();
+        QTRY_VERIFY(window->looks() > looks); // the last sample was applied
         tracker.finish();
 
         QCOMPARE(episode(1).state, library::WatchState::Watched);
@@ -144,9 +146,9 @@ private slots:
         QCOMPARE(viewings(), QStringList{QStringLiteral("1 finished")});
 
         // Finished, it no longer looks at the window.
-        const int after = window.looks();
+        const int after = window->looks();
         QTest::qWait(100);
-        QVERIFY(window.looks() <= after + 1);
+        QVERIFY(window->looks() <= after + 1);
     }
 
     // Marked as watched while it plays, it stays so, at the next position and when the player
@@ -175,14 +177,14 @@ private slots:
 
     // A window that never shows a library file leaves the library as it was.
     void ignoresFilesOutsideTheLibrary() {
-        FakeWindow window;
-        window.push(platform::PlayerWindowSample{
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(platform::PlayerWindowSample{
             .fileName = QStringLiteral("extra.mp4"), .positionMs = 59'000, .durationMs = 60'000});
         playback::PlaylistTracker tracker(
-            *library_, {folder_}, [&window] { return window.next(); },
+            *library_, {folder_}, [window] { return window->next(); },
             std::chrono::milliseconds(10));
         QSignalSpy changed(&tracker, &playback::PlaylistTracker::progressChanged);
-        QTRY_VERIFY_WITH_TIMEOUT(window.drained(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
         tracker.finish();
         QCOMPARE(changed.size(), 0);
         for (const int number : {1, 2, 3}) {
@@ -194,8 +196,8 @@ private slots:
     // A new playback replaces the PotPlayer AnimeHub started: where it was is saved first, then
     // that process, and only that one, is asked to close. One that already ended is left alone.
     void playingAnotherEpisodeClosesThePotPlayerItStarted() {
-        FakeWindow window;
-        window.push(at(1, 600'000));
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(at(1, 600'000));
         QList<qint64> started;
         QList<qint64> closed;
         qint64 saved_when_closed = -1;
@@ -205,7 +207,7 @@ private slots:
                 started.append(4000 + started.size());
                 return started.last();
             },
-            .sample = [&window](qint64) { return window.next(); },
+            .sample = [window](qint64) { return window->next(); },
             .watchExit =
                 [&](qint64, std::function<void()> exited) {
                     last_exit = std::move(exited);
@@ -227,9 +229,9 @@ private slots:
             [](const QString&) { return false; });
 
         QVERIFY(player.play({.slug = kSlug, .number = 1, .filePath = episode(1).filePath}));
-        QTRY_VERIFY_WITH_TIMEOUT(window.drained(), 5000);
-        const int looks = window.looks();
-        QTRY_VERIFY_WITH_TIMEOUT(window.looks() > looks, 5000); // the sample was applied
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
+        const int looks = window->looks();
+        QTRY_VERIFY_WITH_TIMEOUT(window->looks() > looks, 5000); // the sample was applied
         QVERIFY(player.play({.slug = kSlug, .number = 2, .filePath = episode(2).filePath}));
         QCOMPARE(closed, QList<qint64>{4000});
         QCOMPARE(saved_when_closed, 600'000);
