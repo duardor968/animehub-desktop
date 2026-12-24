@@ -489,6 +489,27 @@ private slots:
         isolated.shutdown([&] { stopped = true; }, false);
         QTRY_VERIFY_WITH_TIMEOUT(stopped, 5000);
     }
+
+    // The system's proxy is looked up on another thread: starting waits for the answer, and a
+    // proxy chosen meanwhile goes first.
+    void aria2StartsOnceItsProxyIsKnown() {
+        for (const auto chosen : {network::ProxyMode::System, network::ProxyMode::None}) {
+            Aria2 engine(QStringLiteral(ANIMEHUB_ARIA2_EXECUTABLE), "AnimeHub-Desktop-Test");
+            engine.setProxy(network::ProxyConfig{.mode = network::ProxyMode::System});
+            QSignalSpy ready(&engine, &Aria2::ready);
+            QSignalSpy failed(&engine, &Aria2::failed);
+            engine.start();
+            QVERIFY(engine.isStarting());
+            engine.setProxy(network::ProxyConfig{.mode = chosen});
+            QTRY_VERIFY2_WITH_TIMEOUT(ready.size() == 1 || failed.size() == 1, "no aria2 answer",
+                                      kAria2Timeout);
+            QVERIFY(failed.isEmpty());
+            QCOMPARE(engine.resolvedProxy().clear, chosen == network::ProxyMode::None);
+            bool stopped = false;
+            engine.shutdown([&] { stopped = true; }, false);
+            QTRY_VERIFY_WITH_TIMEOUT(stopped, 5000);
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(DownloadManagerAria2Test)
