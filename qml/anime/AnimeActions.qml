@@ -61,7 +61,7 @@ Flow {
 
         Button {
             id: restore
-            visible: root.archived
+            wanted: root.archived
             width: implicitWidth - (buttons.lead === restore ? buttons.lacking : 0)
             highlighted: !root.selecting
             text: "Restaurar a la biblioteca"
@@ -70,7 +70,7 @@ Flow {
         }
         Button {
             id: main
-            visible: root.leads && !root.downloadLeads && !(root.archived && root.brief)
+            wanted: root.leads && !root.downloadLeads && !(root.archived && root.brief)
             width: implicitWidth - (buttons.lead === main ? buttons.lacking : 0)
             highlighted: !root.selecting && !root.view.primaryQuiet && !root.archived
             enabled: !root.pending && root.view.primaryEnabled

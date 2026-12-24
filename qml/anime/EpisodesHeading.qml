@@ -47,14 +47,14 @@ RowLayout {
             onMoved: root.moved()
         }
         Button {
-            visible: root.episodes.watchedBefore > 0
+            wanted: root.episodes.watchedBefore > 0
             flat: true
             text: (root.episodes.showWatched ? "Ocultar " : "Mostrar ")
                   + (root.episodes.watchedBefore === 1 ? "el visto" : "los " + root.episodes.watchedBefore + " vistos")
             onClicked: root.episodes.showWatched = !root.episodes.showWatched
         }
         ToolButton {
-            visible: root.episodes.total > 1
+            wanted: root.episodes.total > 1
             icon.source: Theme.source(Theme.icon.multiSelect)
             display: AbstractButton.IconOnly
             text: root.selecting ? "Salir de la selección (Esc)" : "Seleccionar episodios"

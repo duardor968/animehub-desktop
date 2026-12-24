@@ -194,10 +194,10 @@ Item {
             mouseRelease(folder)
             compare(divisions(), [folder.x, star.x])
 
-            main.visible = false
+            main.wanted = false
             compare(row()[0], download)
             verify(download.button.background.roundStart && !download.arrow.background.roundStart)
-            main.visible = true
+            main.wanted = true
             compare(row()[0], main)
         }
 
@@ -241,6 +241,28 @@ Item {
             folder.wanted = true
             bar.available = Infinity
             verify(folder.visible && !more.visible)
+            // Nor of one that never makes room: the others do not leave for what is not there.
+            const whole = bar.fullWidth
+            main.wanted = false
+            verify(bar.fullWidth < whole)
+            compare(bar.width, bar.fullWidth)
+            bar.available = bar.fullWidth
+            verify(folder.visible && !more.visible)
+            bar.available = Infinity
+            main.wanted = true
+        }
+
+        // The page may give it what it takes, up to what there is.
+        function test_aBarIsMeasuredByWhatItTakes() {
+            failOnWarning(/Binding loop/)
+            bar.available = Qt.binding(() => Math.min(bar.fullWidth, 2000))
+            compare(bar.lacking, 0)
+            verify(!more.visible)
+            main.text = "Continuar por donde ibas"
+            verify(!more.visible)
+            compare(bar.width, bar.fullWidth)
+            main.text = "Continuar ep. 5"
+            bar.available = Infinity
         }
 
         function test_theArrowsGoThroughAChoice() {
