@@ -291,8 +291,10 @@ qt_add_qml_module(animehub-desktop
     qml/settings/DownloadsSettingsPage.qml
     qml/settings/EpisodeSearchDialog.qml
     qml/settings/GeneralSettingsPage.qml
+    qml/settings/IntegrationsPage.qml
     qml/settings/LibrarySettingsPage.qml
     qml/settings/LinkedDevicesPage.qml
+    qml/settings/MatchesDialog.qml
     qml/settings/NativeSpeedLimit.qml
     qml/settings/NetworkSettingsPage.qml
     qml/settings/PlaybackSettingsPage.qml
@@ -309,6 +311,7 @@ qt_add_qml_module(animehub-desktop
     qml/settings/WorkLine.qml
     qml/settings/WorkList.qml
     qml/settings/Working.qml
+    qml/settings/WorksDialog.qml
   RESOURCES
     assets/animehub.png
     qml/components/shaders/backdrop.frag.qsb
