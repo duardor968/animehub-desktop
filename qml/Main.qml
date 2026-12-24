@@ -607,5 +607,6 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+K"; enabled: window.modalLayers === 0; onActivated: window.everywhere().open() }
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
-    Shortcut { sequence: "Ctrl+Q"; enabled: window.modalLayers === 0; onActivated: window.app.requestQuit() }
+    // From a dialog too.
+    Shortcut { sequence: "Ctrl+Q"; onActivated: window.app.requestQuit() }
 }
