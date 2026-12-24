@@ -1042,12 +1042,22 @@ private slots:
 
     // An episode that comes out after a work was added and before it could be looked at is news;
     // those that were out are not.
+    void whatComesOutAfterACutJoinIsNews_data() {
+        QTest::addColumn<bool>("known");
+        QTest::newRow("added") << false;
+        QTest::newRow("added again") << true;
+    }
     void whatComesOutAfterACutJoinIsNews() {
-        own(u"new"_s);
+        QFETCH(const bool, known);
+        own(known ? u"new"_s : u"other"_s);
         upToDate();
         startAnswered();
-        QVERIFY(service_->remove(u"new"_s));
-        server_->change(u"new"_s, 1); // while it was out
+        if (known) {
+            QVERIFY(service_->remove(u"new"_s));
+            server_->change(u"new"_s, 1); // while it was out
+        } else {
+            server_->add(u"new"_s, u"AIRING"_s, 4);
+        }
         server_->onWork = [](const QString&, bool) { return FakeApi::Response{.delayMs = 60'000}; };
         QVERIFY(service_->add(recordOf(u"new"_s)));
         QTRY_COMPARE(server_->refreshed(u"new"_s), 1);
@@ -1089,8 +1099,8 @@ private slots:
         QCOMPARE(server_->refreshed(u"new"_s), 2);
         QCOMPARE(server_->refreshes.last().episodesAsOf, server_->until());
         QVERIFY(told_.isEmpty());
-        const auto log = ChangeLog(*database_).joined();
-        QVERIFY(log && log->isEmpty());
+        const auto joined = ChangeLog(*database_).joined();
+        QVERIFY(joined && joined->isEmpty());
     }
 
     // RED ZONE. A work taken out and brought back: what came out in between is told, once,
@@ -1154,6 +1164,11 @@ private slots:
         }
         const auto times = [this] { return told_.count(std::pair(u"one"_s, QList<double>{4})); };
         QTRY_COMPARE(times(), 1);
+        if (when == u"after the answer" || when == u"with the answer half written") {
+            const auto first =
+                std::ranges::find(server_->refreshes, u"one"_s, &FakeApi::Refresh::slug);
+            QCOMPARE(first->asOf, server_->until()); // no copy of before that answer
+        }
         slow = false;
         if (when != u"without /anime/changes") {
             server_->onChanges = {};
@@ -1168,8 +1183,9 @@ private slots:
         }
     }
 
-    // RED ZONE. The refresh that brings the episode ends while the work is out of the library:
-    // nobody is told, and it is not news any more when the work is back.
+    // RED ZONE. Taken out with the refresh that brings an episode on its way, and another one comes
+    // out before it is back. The one on its way ends with nobody to tell, or with the work back
+    // and less than there is.
     void aRemovalWithItsEpisodeOnItsWayLosesNothing_data() {
         QTest::addColumn<bool>("back");
         QTest::newRow("back once it ended") << false;
@@ -1180,31 +1196,39 @@ private slots:
         own(u"one"_s);
         upToDate();
         server_->change(u"one"_s, 1);
-        server_->now += FakeApi::kStep;
-        const auto fresh = episodesPage(1, 4, 1);
+        const auto old = episodesPage(1, 4, 1);
+        bool slow = true;
         server_->onWork = [&](const QString&, bool episodes) -> std::optional<FakeApi::Response> {
-            return episodes ? std::optional(FakeApi::Response{.body = fresh, .delayMs = 150})
-                            : std::nullopt;
+            return slow && episodes
+                       ? std::optional(FakeApi::Response{.body = old, .delayMs = 2'000})
+                       : std::nullopt;
         };
         start();
         QTRY_VERIFY(!server_->refreshes.isEmpty() &&
                     !server_->refreshes.first().episodesAsOf.isEmpty());
+        slow = false;
         const auto removed = service_->change(u"one"_s, [&] { return service_->remove(u"one"_s); });
         QVERIFY(removed);
+        server_->change(u"one"_s, 1);
+        server_->now += FakeApi::kStep;
+        askAgain();
+        QTRY_COMPARE(keptUntil(), server_->until());
         if (!back) {
             QTRY_VERIFY(!service_->isRefreshing(u"one"_s));
             QCOMPARE(repository_->episodes(u"one"_s)->size(), 3);
-            QCOMPARE(keptUntil(), server_->until());
         }
         QVERIFY(service_->undo(*removed));
-        QTRY_COMPARE(told_.size(), 1);
-        QCOMPARE(told_.first().second, QList<double>{4});
+        QTRY_COMPARE(repository_->episodes(u"one"_s)->size(), 5);
         QTRY_VERIFY(!service_->isRefreshing(u"one"_s));
-        QTest::qWait(250);
-        QCOMPARE(told_.size(), 1);
-        QCOMPARE(newEpisodes(u"one"_s), 1);
-        const auto log = ChangeLog(*database_).joined();
-        QVERIFY(log && log->isEmpty());
+        QList<double> numbers;
+        for (const auto& [slug, episodes] : std::as_const(told_)) {
+            numbers += episodes;
+        }
+        QCOMPARE(numbers, (QList<double>{4, 5}));
+        QCOMPARE(newEpisodes(u"one"_s), 2);
+        QCOMPARE(server_->refreshed(u"one"_s), 2);
+        const auto joined = ChangeLog(*database_).joined();
+        QVERIFY(joined && joined->isEmpty());
     }
 
     // The look of the net, cut halfway: not another week.
