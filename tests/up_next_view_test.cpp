@@ -44,7 +44,7 @@ class UpNextViewTest final : public QObject {
     [[nodiscard]] QVariant read(int row, UpNextView::Role role) const {
         return view_->index(row).data(role);
     }
-    // One line a row: "frieren 1 · 12:00 de 24:00 [play]".
+    // One line a row: "frieren 1 · Quedan 12 min [play]".
     [[nodiscard]] QStringList rows() const {
         QStringList rows;
         for (int row = 0; row < view_->rowCount(); ++row) {
@@ -146,7 +146,7 @@ private slots:
         QSignalSpy count(view_.get(), &UpNextView::countChanged);
         view_->append(kFrieren, 1);
         QCOMPARE(undoable.last().first().toString(),
-                 QStringLiteral("Añadido a la lista de reproducción"));
+                 QStringLiteral("Episodio 1 añadido a la lista de reproducción"));
         QCOMPARE(count.size(), 1);
         view_->append(kDandadan, 4);
         view_->playNext(kFilm, 1);
@@ -154,8 +154,8 @@ private slots:
                  QStringLiteral("Se reproducirá a continuación"));
         QCOMPARE(order(), QStringLiteral("film1 frieren1 dandadan4"));
         QCOMPARE(savedOrder(), order());
-        QVERIFY(view_->contains(kDandadan, 4));
-        QVERIFY(!view_->contains(kDandadan, 5));
+        QVERIFY(view_->rowOf(kDandadan, 4) >= 0);
+        QVERIFY(view_->rowOf(kDandadan, 5) < 0);
         view_->undo();
         view_->undo(); // once
         QCOMPARE(order(), QStringLiteral("frieren1 dandadan4"));
@@ -184,7 +184,7 @@ private slots:
 
         view_->remove(1);
         QCOMPARE(undoable.last().first().toString(),
-                 QStringLiteral("Quitado de la lista de reproducción"));
+                 QStringLiteral("Episodio 1 quitado de la lista de reproducción"));
         QCOMPARE(savedOrder(), QStringLiteral("dandadan4 film1"));
         view_->undo();
         QCOMPARE(order(), QStringLiteral("dandadan4 frieren1 film1"));
@@ -212,6 +212,37 @@ private slots:
         view_->append(QStringLiteral("nobody"), 1);
         QCOMPARE(view_->rowCount(), 1);
         QCOMPARE(said_, QStringList{QStringLiteral("No se pudo guardar la lista de reproducción")});
+
+        // Taken back, it is out of both.
+        view_->removeEpisode(seen.slug, 3);
+        QVERIFY(f_->service->remove(seen.slug));
+        view_->playNext(seen.slug, 3);
+        view_->undo();
+        QCOMPARE(view_->rowCount(), 0);
+        QVERIFY(!(**f_->repo->anime(seen.slug)).inLibrary);
+    }
+
+    // Put away, a work takes its episodes with it; back in the library, they are where they were.
+    void leavesWithItsWork() {
+        view_->append(kFrieren, 1);
+        view_->append(kDandadan, 4);
+        view_->append(kFrieren, 2);
+        QVERIFY(f_->service->archive(kFrieren, true));
+        QTRY_COMPARE(order(), QStringLiteral("dandadan4"));
+        QVERIFY(f_->service->archive(kFrieren, false));
+        QTRY_COMPARE(order(), QStringLiteral("frieren1 dandadan4 frieren2"));
+
+        // One added from the archive brings its work back with it, and undone, puts it away again.
+        QVERIFY(f_->service->archive(kFrieren, true));
+        QTRY_COMPARE(order(), QStringLiteral("dandadan4"));
+        view_->playNext(kFrieren, 3);
+        QCOMPARE(order(), QStringLiteral("frieren3 frieren1 dandadan4 frieren2"));
+        view_->undo();
+        QTRY_COMPARE(order(), QStringLiteral("dandadan4"));
+        QVERIFY((**f_->repo->anime(kFrieren)).archived);
+
+        QVERIFY(f_->service->remove(kDandadan));
+        QTRY_COMPARE(order(), QString());
     }
 
     // Watched or halfway, wherever it was played from, the rows follow; and only them.
@@ -235,7 +266,9 @@ private slots:
         QSignalSpy removed(view_.get(), &QAbstractItemModel::rowsRemoved);
         QVERIFY(f_->repo->setWatchState(kFrieren, 1, WatchState::Watching, 720'000, 1'440'000));
         f_->service->announce(kFrieren);
-        QTRY_COMPARE(rows().first(), QStringLiteral("frieren 1 · 12:00 de 24:00 [play]"));
+        QTRY_COMPARE(rows().first(), QStringLiteral("frieren 1 · Quedan 12 min [play]"));
+        QCOMPARE(read(0, UpNextView::CaptionRole).toString(),
+                 QStringLiteral("Ep. 1 · quedan 12 min"));
         QCOMPARE(read(0, UpNextView::ProgressRole).toDouble(), 0.5);
         QCOMPARE(changed.size(), 1);
         QCOMPARE(changed.first().first().toModelIndex().row(), 0);

@@ -186,7 +186,7 @@ SELECT u.slug, u.number, a.title, a.poster_url, COALESCE(e.title, ''), COALESCE(
                                (SELECT COUNT(*) FROM episode k WHERE k.slug = a.slug) = 1),
        COALESCE(e.state, 0), COALESCE(e.position_ms, 0), COALESCE(e.duration_ms, 0), m.path
 FROM up_next u
-JOIN anime a ON a.slug = u.slug
+JOIN anime a ON a.slug = u.slug AND a.archived = 0
 LEFT JOIN episode e ON e.slug = u.slug AND e.number = u.number
 LEFT JOIN episode_file f ON f.slug = u.slug AND f.number = u.number
 LEFT JOIN media_file m ON m.id = f.file_id

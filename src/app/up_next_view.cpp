@@ -160,17 +160,16 @@ UpNextView::Row UpNextView::rowOf(UpNextEpisode episode) const {
     const bool there = !fileOf(episode).isEmpty();
     const bool lost = !there && !row.task && !episode.files.isEmpty();
     const bool started = episode.state != WatchState::Watched && episode.positionMs > 0;
+    const auto left = (episode.durationMs - episode.positionMs) / 1000;
     if (there) {
         row.action = kPlay;
         row.detail =
-            started
-                ? display::clock(episode.positionMs) +
-                      (episode.durationMs > 0
-                           ? QStringLiteral(" de ") + display::clock(episode.durationMs)
-                           : QString())
-                : joined(
+            !started
+                ? joined(
                       {episode.state == WatchState::Watched ? QStringLiteral("Visto") : QString(),
-                       episode.durationMs > 0 ? display::duration(episode.durationMs) : QString()});
+                       episode.durationMs > 0 ? display::duration(episode.durationMs) : QString()})
+            : left > 0 ? display::remainingPhrase(left, true)
+                       : display::clock(episode.positionMs);
     } else if (row.task) {
         row.action = downloadAction(*row.task);
         row.detail = downloadText(*row.task);
@@ -192,8 +191,9 @@ UpNextView::Row UpNextView::rowOf(UpNextEpisode episode) const {
     } else if (episode.film) {
         row.label = QStringLiteral("Película");
     }
-    row.caption = joined(
-        {episode.single ? row.label : display::shortEpisode(episode.key.number), row.detail});
+    row.caption =
+        joined({episode.single ? row.label : display::shortEpisode(episode.key.number),
+                there && started && left > 0 ? display::remainingPhrase(left) : row.detail});
     row.episode = std::move(episode);
     return row;
 }
@@ -373,8 +373,8 @@ void UpNextView::lookAtFiles(bool all) {
         });
 }
 
-bool UpNextView::contains(const QString& slug, double number) const {
-    return find({.slug = slug, .number = number}) >= 0;
+int UpNextView::rowOf(const QString& slug, double number) const {
+    return find({.slug = slug, .number = number});
 }
 
 bool UpNextView::report(const storage::Stored<void>& result) {
@@ -386,6 +386,12 @@ bool UpNextView::report(const storage::Stored<void>& result) {
     return result.has_value();
 }
 
+// What was done to `key`, said by its number, or alone for a film.
+QString UpNextView::named(const EpisodeKey& key, const QString& alone, const QString& after) const {
+    const int row = find(key);
+    return row < 0 || rows_.at(row).episode.single ? alone : display::episode(key.number) + after;
+}
+
 void UpNextView::put(const QString& slug, double number, UpNext::Place place) {
     const EpisodeKey key{.slug = slug, .number = number};
     const int from = find(key);
@@ -395,21 +401,28 @@ void UpNextView::put(const QString& slug, double number, UpNext::Place place) {
         report(std::unexpected(backup.error()));
         return;
     }
-    if (!report(library_.addToPlaylist(key, place))) {
+    const auto added = library_.change(slug, [&] { return library_.addToPlaylist(key, place); });
+    if (!added) {
+        report(std::unexpected(added.error()));
         return;
     }
     if (from >= 0) {
         moveRow(from, place == UpNext::Place::First ? 0 : rowCount() - 1);
     }
     applyChanges();
-    undo_ = [this, &list, key, backup = *backup] {
-        report(backup.empty() ? list.remove(key).transform([](const auto&) {})
-                              : list.restore(backup));
+    // A work that came into the library with it goes back to where it was.
+    undo_ = [this, &list, key, added = *added, backup = *backup] {
+        if (report(backup.empty() ? list.remove(key).transform([](const auto&) {})
+                                  : list.restore(backup))) {
+            report(library_.undo(added));
+        }
         reload();
     };
     emit undoable(place == UpNext::Place::First
-                      ? QStringLiteral("Se reproducirá a continuación")
-                      : QStringLiteral("Añadido a la lista de reproducción"));
+                      ? named(key, QStringLiteral("Se reproducirá a continuación"),
+                              QStringLiteral(" se reproducirá a continuación"))
+                      : named(key, QStringLiteral("Añadido a la lista de reproducción"),
+                              QStringLiteral(" añadido a la lista de reproducción")));
 }
 
 void UpNextView::playNext(const QString& slug, double number) {
@@ -466,8 +479,10 @@ void UpNextView::remove(int row) {
 }
 
 void UpNextView::removeEpisode(const QString& slug, double number) {
-    taken(library_.repository().upNext().remove({.slug = slug, .number = number}),
-          QStringLiteral("Quitado de la lista de reproducción"));
+    const EpisodeKey key{.slug = slug, .number = number};
+    const auto text = named(key, QStringLiteral("Quitado de la lista de reproducción"),
+                            QStringLiteral(" quitado de la lista de reproducción"));
+    taken(library_.repository().upNext().remove(key), text);
 }
 
 void UpNextView::clear() {

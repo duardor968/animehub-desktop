@@ -51,7 +51,7 @@ struct UpNextBackup {
 
 // The playlist: the episodes the person puts in order, of any work, to watch one after another.
 // Each is in it once. What is watched leaves it (LibraryRepository does that with the mark), and
-// so does what leaves the library.
+// so does what leaves the library; archived, it is only out of sight, in its place.
 //
 // Every change is one transaction that holds the write lock before it reads: two at once, or one
 // cut halfway, leave an order with everything in it once.

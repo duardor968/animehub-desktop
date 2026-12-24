@@ -447,6 +447,31 @@ private slots:
         QVERIFY(!QFileInfo::exists(copiesFolder(path(u"source-Copia"_s)) + u"/work"));
     }
 
+    // The playlist goes in the copy, in its order.
+    void keepsThePlaylist() {
+        const auto source = path(u"source"_s);
+        fill(source, u"Copia"_s, 2, 3);
+        {
+            const auto database = Database::open(libraryPath(source));
+            library::UpNext list(**database);
+            QVERIFY(list.put({.slug = u"copia-1"_s, .number = 3}, library::UpNext::Place::Last));
+            QVERIFY(list.put({.slug = u"copia-2"_s, .number = 3}, library::UpNext::Place::First));
+            QVERIFY(list.put({.slug = u"copia-1"_s, .number = 2}, library::UpNext::Place::First));
+        }
+        const auto copy = path(u"Copia.ahbackup"_s);
+        QVERIFY(createCopy(source, copy, BackupKind::Manual));
+        fill(data_, u"Actual"_s, 1, 3);
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        const auto database = Database::open(libraryPath(data_));
+        const auto episodes = library::UpNext(**database).episodes();
+        QVERIFY(episodes);
+        QStringList order;
+        for (const auto& episode : *episodes)
+            order << episode.key.slug + u' ' + QString::number(episode.key.number);
+        QCOMPARE(order, (QStringList{u"copia-1 2"_s, u"copia-2 3"_s, u"copia-1 3"_s}));
+    }
+
     void damagedCopyIsAlwaysTold() {
         const auto copy = copyOf(u"Copia"_s, 40, 20);
         const auto bytes = read(copy);

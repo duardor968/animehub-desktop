@@ -244,6 +244,14 @@ private slots:
         QVERIFY(library_->upNext().move(at("b", 1), std::nullopt));
         QVERIFY(library_->undo(*marked));
         QCOMPARE(order(), QStringLiteral("a2 a3 a4 b2 b1"));
+        // Played since, the mark stays, and so does what it took.
+        const auto again =
+            library_->change(a, [&] { return library_->markEpisodes(a, {4}, true); });
+        QVERIFY(library_->setWatchState(a, 4, WatchState::Watching, 60'000, 1'440'000));
+        QVERIFY(library_->undo(*again));
+        QCOMPARE(order(), QStringLiteral("a2 a3 b2 b1"));
+        QVERIFY(library_->upNext().put(at("a", 4), UpNext::Place::Last));
+        QVERIFY(library_->upNext().move(at("a", 4), at("b", 2)));
         // Up to one: those watched before are there to be watched again.
         QVERIFY(library_->upNext().put(at("a", 1), UpNext::Place::Last));
         QVERIFY(library_->setWatchedThrough(a, 3));

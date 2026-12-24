@@ -45,9 +45,9 @@ public:
         NumberRole,
         TitleRole, // the work's
         LabelRole, // "Episodio 4"; empty for a film
-        // Where it stands: "12:30 de 24:00", "24 min", "Descargando · 45 %", "Sin descargar".
+        // Where it stands: "Quedan 12 min", "24 min", "Descargando · 45 %", "Sin descargar".
         DetailRole,
-        CaptionRole,  // "Ep. 4 · 12:30 de 24:00", for a card
+        CaptionRole,  // "Ep. 4 · quedan 12 min", for a card
         StillRole,    // the episode's picture, or the work's
         ProgressRole, // watched, or downloaded while it is; < 0 hides the bar
         ProblemRole,  // the detail says something went wrong
@@ -77,7 +77,8 @@ public:
     }
     void setActive(bool active);
 
-    Q_INVOKABLE bool contains(const QString& slug, double number) const;
+    // -1 when it is not in it.
+    Q_INVOKABLE int rowOf(const QString& slug, double number) const;
     // "Reproducir a continuación": first of the list. "Añadir a la lista de reproducción": last.
     // One that is in it moves.
     Q_INVOKABLE void playNext(const QString& slug, double number);
@@ -148,6 +149,8 @@ private:
     [[nodiscard]] QString fileOf(const library::UpNextEpisode& episode) const;
     // Looks at the files off this thread: all of them, or those not seen there yet.
     void lookAtFiles(bool all);
+    [[nodiscard]] QString named(const library::EpisodeKey& key, const QString& alone,
+                                const QString& after) const;
     void put(const QString& slug, double number, library::UpNext::Place place);
     void moveRow(int from, int to);
     void taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text);

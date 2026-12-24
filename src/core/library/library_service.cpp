@@ -308,7 +308,7 @@ Stored<void> LibraryService::addToPlaylist(const EpisodeKey& episode, UpNext::Pl
     if (!*record) {
         return std::unexpected(storage::StorageError{QStringLiteral("unknown anime")});
     }
-    if (!(*record)->inLibrary) {
+    if (!(*record)->inLibrary || (*record)->archived) {
         if (auto added = add(**record); !added) {
             return added;
         }
