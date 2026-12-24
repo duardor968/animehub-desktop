@@ -5,10 +5,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QSqlError>
 #include <QThread>
 #include <QUuid>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -257,10 +257,6 @@ CREATE TABLE anilist_account (
 )sql",
 };
 
-QString errorText(const QSqlError& error) {
-    return error.text().trimmed();
-}
-
 // Tries `attempt` for a moment: an antivirus or a sync program may hold a file just written.
 bool insist(const std::function<bool()>& attempt) {
     using namespace std::chrono_literals;
@@ -302,6 +298,10 @@ Stored<void> copyTo(const Database& database, const QString& copy) {
 
 } // namespace
 
+StorageError failure(const QSqlError& error) {
+    return {.message = error.text().trimmed(), .code = error.nativeErrorCode().toInt()};
+}
+
 qint64 nowMs() {
     return QDateTime::currentMSecsSinceEpoch();
 }
@@ -318,14 +318,14 @@ Database::~Database() {
     QSqlDatabase::removeDatabase(connection_name_);
 }
 
-Stored<std::unique_ptr<Database>> Database::open(const QString& path) {
+Stored<std::unique_ptr<Database>> Database::connect(const QString& path) {
     const auto name = QStringLiteral("animehub-") + QUuid::createUuid().toString(QUuid::Id128);
     std::unique_ptr<Database> database(new Database(name));
     auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
     db.setDatabaseName(path);
     db.setConnectOptions(QStringLiteral("QSQLITE_BUSY_TIMEOUT=5000"));
     if (!db.open()) {
-        return std::unexpected(StorageError{errorText(db.lastError())});
+        return std::unexpected(failure(db.lastError()));
     }
     for (const auto* pragma :
          {"PRAGMA foreign_keys = ON", "PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL"}) {
@@ -333,6 +333,25 @@ Stored<std::unique_ptr<Database>> Database::open(const QString& path) {
             return std::unexpected(result.error());
         }
     }
+    return database;
+}
+
+Stored<std::unique_ptr<Database>> Database::create(const QString& path, int schema) {
+    auto database = connect(path);
+    if (database) {
+        if (auto migrated = (*database)->migrate(schema); !migrated) {
+            return std::unexpected(migrated.error());
+        }
+    }
+    return database;
+}
+
+Stored<std::unique_ptr<Database>> Database::open(const QString& path) {
+    auto opened = connect(path);
+    if (!opened) {
+        return opened;
+    }
+    auto& database = *opened;
     // A library about to change schema is copied first, once per version: an update must never
     // leave it unrecoverable. Its own migrations are transactional; this covers the rest.
     const int version = database->schemaVersion();
@@ -345,10 +364,10 @@ Stored<std::unique_ptr<Database>> Database::open(const QString& path) {
             }
         }
     }
-    if (auto migrated = database->migrate(); !migrated) {
+    if (auto migrated = database->migrate(static_cast<int>(kMigrations.size())); !migrated) {
         return std::unexpected(migrated.error());
     }
-    return database;
+    return opened;
 }
 
 QSqlDatabase Database::connection() const {
@@ -363,14 +382,14 @@ int Database::schemaVersion() const {
 Stored<QSqlQuery> Database::run(const QString& sql, const QVariantList& bindings) const {
     QSqlQuery query(connection());
     if (!query.prepare(sql)) {
-        return std::unexpected(StorageError{errorText(query.lastError())});
+        return std::unexpected(failure(query.lastError()));
     }
     for (const auto& value : bindings) {
         query.addBindValue(value);
     }
     ++statements_;
     if (!query.exec()) {
-        return std::unexpected(StorageError{errorText(query.lastError())});
+        return std::unexpected(failure(query.lastError()));
     }
     return query;
 }
@@ -378,7 +397,7 @@ Stored<QSqlQuery> Database::run(const QString& sql, const QVariantList& bindings
 Stored<QSqlQuery> Database::prepare(const QString& sql) const {
     QSqlQuery query(connection());
     if (!query.prepare(sql)) {
-        return std::unexpected(StorageError{errorText(query.lastError())});
+        return std::unexpected(failure(query.lastError()));
     }
     return query;
 }
@@ -389,7 +408,7 @@ Stored<void> Database::execute(QSqlQuery& query, const QVariantList& bindings) c
     }
     ++statements_;
     if (!query.exec()) {
-        return std::unexpected(StorageError{errorText(query.lastError())});
+        return std::unexpected(failure(query.lastError()));
     }
     return {};
 }
@@ -397,7 +416,7 @@ Stored<void> Database::execute(QSqlQuery& query, const QVariantList& bindings) c
 Stored<void> Database::transaction(const std::function<Stored<void>()>& body) {
     auto db = connection();
     if (!db.transaction()) {
-        return std::unexpected(StorageError{errorText(db.lastError())});
+        return std::unexpected(failure(db.lastError()));
     }
     auto result = body();
     if (!result) {
@@ -405,24 +424,27 @@ Stored<void> Database::transaction(const std::function<Stored<void>()>& body) {
         return result;
     }
     if (!db.commit()) {
-        const auto error = errorText(db.lastError());
+        auto error = failure(db.lastError());
         db.rollback();
-        return std::unexpected(StorageError{error});
+        return std::unexpected(std::move(error));
     }
     return {};
 }
 
-Stored<void> Database::migrate() {
-    const int version = schemaVersion();
-    if (version < 0) {
-        return std::unexpected(StorageError{QStringLiteral("cannot read the schema version")});
+Stored<void> Database::migrate(int target) {
+    auto stored = run(QStringLiteral("PRAGMA user_version"));
+    if (!stored || !stored->next()) {
+        return std::unexpected(stored ? failure(stored->lastError()) : stored.error());
     }
+    const int version = stored->value(0).toInt();
+    stored->finish();
     if (version > static_cast<int>(kMigrations.size())) {
         return std::unexpected(
             StorageError{QStringLiteral("the library was written by a newer AnimeHub (schema %1)")
                              .arg(version)});
     }
-    for (auto step = static_cast<std::size_t>(version); step < kMigrations.size(); ++step) {
+    const auto last = std::min(static_cast<std::size_t>(target), kMigrations.size());
+    for (auto step = static_cast<std::size_t>(version); step < last; ++step) {
         auto applied = transaction([&]() -> Stored<void> {
             const auto statements =
                 QString::fromUtf8(kMigrations[step]).split(u';', Qt::SkipEmptyParts);

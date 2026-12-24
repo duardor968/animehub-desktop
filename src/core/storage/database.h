@@ -2,6 +2,7 @@
 #define ANIMEHUB_CORE_DATABASE_H
 
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QString>
 #include <QVariant>
@@ -14,7 +15,21 @@ namespace animehub::storage {
 
 struct StorageError {
     QString message;
+    int code = 0; // SQLite's extended result code; 0 when the error is not SQLite's
+
+    // What the file holds is wrong (SQLITE_CORRUPT, SQLITE_NOTADB). Any other error may pass: a
+    // full disk, a file another program holds.
+    [[nodiscard]] bool corrupt() const {
+        return (code & 0xff) == 11 || (code & 0xff) == 26;
+    }
+    // Another connection has it (SQLITE_BUSY, SQLITE_LOCKED).
+    [[nodiscard]] bool busy() const {
+        return (code & 0xff) == 5 || (code & 0xff) == 6;
+    }
 };
+
+// What a query or a connection says went wrong.
+[[nodiscard]] StorageError failure(const QSqlError& error);
 
 template <class T> using Stored = std::expected<T, StorageError>;
 
@@ -24,6 +39,9 @@ class Database {
 public:
     // `path` ":memory:" opens a private in-memory database.
     [[nodiscard]] static Stored<std::unique_ptr<Database>> open(const QString& path);
+
+    // A new library with the tables of that schema version, to compare and rebuild older ones.
+    [[nodiscard]] static Stored<std::unique_ptr<Database>> create(const QString& path, int schema);
 
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
@@ -48,7 +66,8 @@ public:
 
 private:
     explicit Database(QString connection_name);
-    Stored<void> migrate();
+    [[nodiscard]] static Stored<std::unique_ptr<Database>> connect(const QString& path);
+    Stored<void> migrate(int target);
 
     QString connection_name_;
     mutable quint64 statements_ = 0;
