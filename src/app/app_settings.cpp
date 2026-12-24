@@ -2,6 +2,7 @@
 
 #include "platform/autostart.h"
 #include "platform/installed_apps.h"
+#include "util/in_pool.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -252,13 +253,6 @@ const QList<platform::PlayerApp>& AppSettings::installedPlayers() const {
     return *installed_players_;
 }
 
-const std::optional<platform::PlayerApp>& AppSettings::defaultPlayer() const {
-    if (!default_player_) {
-        default_player_ = player_source_.byDefault();
-    }
-    return *default_player_;
-}
-
 void AppSettings::setPlayerSource(PlayerSource source) {
     player_source_ = std::move(source);
     refreshPlayers();
@@ -266,10 +260,13 @@ void AppSettings::setPlayerSource(PlayerSource source) {
 
 void AppSettings::refreshPlayers() {
     installed_players_.reset();
-    default_player_.reset();
     emit playersChanged();
     emit playerChanged();
-    emit playerSuggestionChanged();
+    util::inPool(this, player_source_.byDefault,
+                 [this](const std::optional<platform::PlayerApp>& player) {
+                     default_player_ = player;
+                     emit playerSuggestionChanged();
+                 });
 }
 
 QString AppSettings::player() const {
@@ -354,7 +351,7 @@ QVariantMap AppSettings::playerSuggestion() const {
     if (current == u"system") {
         return {}; // that player is the one in use
     }
-    const auto& app = defaultPlayer();
+    const auto& app = default_player_;
     if (!app || settings_.value(kPlayerSuggestionAnswered) == platform::playerKey(app->id)) {
         return {};
     }
@@ -387,13 +384,13 @@ void AppSettings::acceptPlayerSuggestion() {
         return;
     }
     // The user's own mpv is only reached as the system's player.
-    const auto id = defaultPlayer()->id;
+    const auto id = default_player_->id;
     setPlayer(id == platform::PlayerId::Mpv ? QStringLiteral("system") : platform::playerKey(id));
 }
 
 void AppSettings::dismissPlayerSuggestion() {
     if (!playerSuggestion().isEmpty()) {
-        write(kPlayerSuggestionAnswered, platform::playerKey(defaultPlayer()->id));
+        write(kPlayerSuggestionAnswered, platform::playerKey(default_player_->id));
     }
 }
 

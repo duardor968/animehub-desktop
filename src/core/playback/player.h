@@ -64,7 +64,8 @@ struct PlayerSettings {
     // With PlayerKind::App, the player chosen.
     std::optional<platform::PlayerApp> app;
     // The player the system opens a file type with ("mp4"), when AnimeHub can follow it; unset,
-    // the system's player is only ever opened, never followed.
+    // the system's player is only ever opened, never followed. Runs off this thread, and may end
+    // after the Player: it owns what it uses.
     std::function<std::optional<platform::PlayerApp>(const QString& suffix)> systemPlayer;
     PotPlayerControl potPlayer;
     // Starts any other player; unset, for real.
@@ -119,14 +120,15 @@ public:
            std::function<bool(const QString&)> open_with_system, QObject* parent = nullptr);
     ~Player() override;
 
+    // What fails after it returned is told by `problem`.
     std::expected<void, QString> play(const PlayRequest& request);
     [[nodiscard]] bool isTracking() const;
 
 signals:
     // The library state of this episode changed (progress, watched).
     void progressChanged(const QString& slug, double number);
-    // The player opened, and its playback cannot be followed; or, opened after the previous one
-    // closed, it could not open. Said to the person.
+    // The player opened, and its playback cannot be followed; or it could not open, once the
+    // system said which one or the previous one closed. Said to the person.
     void problem(const QString& message);
 
 private:
@@ -136,6 +138,8 @@ private:
                         const std::optional<platform::PlayerApp>& app);
     Started playWithPotPlayer(const PlayRequest& request, const PlayerSettings& settings,
                               const QString& executable);
+    // Opens it with whatever the system has for it, and nothing more is known of it.
+    Started playWithSystem(const PlayRequest& request);
     Started playWithApp(const PlayRequest& request, const PlayerSettings& settings,
                         const platform::PlayerApp& app);
     Started playWithVlc(const PlayRequest& request, const PlayerSettings& settings,
@@ -167,6 +171,7 @@ private:
     library::LibraryRepository& library_;
     std::function<PlayerSettings()> settings_;
     std::function<bool(const QString&)> open_with_system_;
+    quint64 plays_ = 0; // tells the last one from those still asking the system for its player
     std::unique_ptr<PlaybackSession> session_;
     // The ones asked to close, and what waits for them.
     std::vector<std::unique_ptr<PlaybackSession>> closing_;

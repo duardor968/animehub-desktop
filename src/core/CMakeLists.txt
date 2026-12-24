@@ -107,6 +107,7 @@ qt_add_library(animehub-core STATIC
   update/zsync_delta.h
   util/file_names.cpp
   util/file_names.h
+  util/in_pool.h
 )
 
 if(WIN32)

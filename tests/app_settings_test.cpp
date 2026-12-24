@@ -711,8 +711,14 @@ private slots:
         const AppSettings::PlayerSource source{
             .installed = [=] { return QList<PlayerApp>{vlc, showtime}; },
             .byDefault = [&by_default] { return by_default; }};
+        // Known a moment after it is asked for.
+        const auto look = [&source](AppSettings& settings) {
+            QSignalSpy known(&settings, &AppSettings::playerSuggestionChanged);
+            settings.setPlayerSource(source);
+            return known.wait();
+        };
         AppSettings settings(path, root.path());
-        settings.setPlayerSource(source);
+        QVERIFY(look(settings));
         const auto suggested = [&settings](const QString& key) {
             return settings.playerSuggestion().value(key).toString();
         };
@@ -721,7 +727,7 @@ private slots:
         QCOMPARE(settings.player(), QStringLiteral("mpv"));
 
         by_default = vlc;
-        settings.refreshPlayers();
+        QVERIFY(look(settings));
         QCOMPARE(suggested(QStringLiteral("text")),
                  QStringLiteral("VLC es tu reproductor predeterminado. También puede guardar el "
                                 "minuto en el que te quedas y seguir con los siguientes "
@@ -746,10 +752,10 @@ private slots:
         settings.setPlayer(QStringLiteral("mpv"));
         QVERIFY(settings.playerSuggestion().isEmpty());
         AppSettings reopened(path, root.path());
-        reopened.setPlayerSource(source);
+        QVERIFY(look(reopened));
         QVERIFY(reopened.playerSuggestion().isEmpty());
         by_default = showtime;
-        settings.refreshPlayers();
+        QVERIFY(look(settings));
         QCOMPARE(suggested(QStringLiteral("text")),
                  QStringLiteral("Showtime es tu reproductor predeterminado. También puede guardar "
                                 "el minuto en el que te quedas."));
@@ -757,7 +763,7 @@ private slots:
         QVERIFY(settings.playerSuggestion().isEmpty());
         QSettings(path, QSettings::IniFormat).remove(QStringLiteral("playback"));
         AppSettings dismissed(path, root.path());
-        dismissed.setPlayerSource(source);
+        QVERIFY(look(dismissed));
         QVERIFY(!dismissed.playerSuggestion().isEmpty());
         dismissed.dismissPlayerSuggestion();
         QVERIFY(dismissed.playerSuggestion().isEmpty());
@@ -765,7 +771,7 @@ private slots:
 
         // mpv as the default: on Linux it is the one in use; on Windows, the user's own.
         by_default = PlayerApp{.id = PlayerId::Mpv, .program = QStringLiteral("mpv")};
-        dismissed.refreshPlayers();
+        QVERIFY(look(dismissed));
 #ifdef Q_OS_WIN
         QVERIFY(dismissed.playerSuggestion()
                     .value(QStringLiteral("text"))

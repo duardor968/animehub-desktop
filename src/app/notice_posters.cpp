@@ -1,17 +1,17 @@
 #include "notice_posters.h"
 
+#include "util/in_pool.h"
+
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
-#include <QFuture>
 #include <QImage>
 #include <QImageReader>
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QPromise>
 #include <QSaveFile>
 #include <QThreadPool>
 
@@ -27,18 +27,6 @@ constexpr int kSide = 192;
 constexpr auto kPatience = std::chrono::seconds(5);
 // Windows keeps a notice three days.
 constexpr int kKeptDays = 7;
-
-// Runs `work` in the pool and gives what it returns to `then` on `receiver`'s thread, unless
-// `receiver` is gone by then.
-void inPool(QObject* receiver, std::function<QString()> work, NoticePosters::Done then) {
-    auto promise = std::make_shared<QPromise<QString>>();
-    promise->start();
-    promise->future().then(receiver, [then = std::move(then)](const QString& file) { then(file); });
-    QThreadPool::globalInstance()->start([promise, work = std::move(work)] {
-        promise->addResult(work());
-        promise->finish();
-    });
-}
 
 // The upper part of the poster, where its characters' faces are, as a square.
 QString writeSquare(const QByteArray& data, const QString& file) {
@@ -86,7 +74,7 @@ void NoticePosters::fetch(const QUrl& url, Done done) {
     const auto name = QString::fromLatin1(
         QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha1).toHex());
     const auto file = QDir(folder_).filePath(name + QStringLiteral(".png"));
-    inPool(
+    util::inPool(
         this,
         [url, file, folder = folder_, image_cache = image_cache_]() -> QString {
             if (QFile::exists(file)) {
@@ -127,7 +115,8 @@ void NoticePosters::download(const QUrl& url, const QString& file, Done done) {
             done({});
             return;
         }
-        inPool(this, [data = reply->readAll(), file] { return writeSquare(data, file); }, done);
+        util::inPool(
+            this, [data = reply->readAll(), file] { return writeSquare(data, file); }, done);
     });
 }
 

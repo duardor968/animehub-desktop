@@ -2,6 +2,7 @@
 
 #include "mpv_session.h"
 #include "playlist_tracker.h"
+#include "util/in_pool.h"
 #include "vlc_session.h"
 
 #ifdef Q_OS_WIN
@@ -206,6 +207,7 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
     }
     next_ = {}; // one that had not started yet
     next_timer_.stop();
+    ++plays_;
     closeCurrent();
     const auto settings = settings_();
     if (settings.kind == PlayerKind::Bundled) {
@@ -214,12 +216,30 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
     if (settings.kind == PlayerKind::App && settings.app) {
         return playWithApp(request, settings, *settings.app);
     }
-    // The system's player for this file is one of those: it is followed as if chosen.
-    if (const auto app = settings.systemPlayer
-                             ? settings.systemPlayer(QFileInfo(request.filePath).suffix())
-                             : std::nullopt) {
-        return playWithApp(request, settings, *app);
+    if (!settings.systemPlayer) {
+        return playWithSystem(request);
     }
+    // Asked off this thread: Linux runs a program for it, that may take its time.
+    util::inPool(
+        this,
+        [ask = settings.systemPlayer, suffix = QFileInfo(request.filePath).suffix()] {
+            return ask(suffix);
+        },
+        [this, asked = plays_, request, settings](const std::optional<platform::PlayerApp>& app) {
+            if (asked != plays_) {
+                return; // another playback since
+            }
+            // One of those it can follow: as if chosen.
+            if (const auto started =
+                    app ? playWithApp(request, settings, *app) : playWithSystem(request);
+                !started) {
+                emit problem(started.error());
+            }
+        });
+    return {};
+}
+
+Player::Started Player::playWithSystem(const PlayRequest& request) {
     if (!open_with_system_ || !open_with_system_(request.filePath)) {
 #ifdef Q_OS_WIN
         return std::unexpected(

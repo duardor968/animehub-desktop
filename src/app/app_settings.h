@@ -154,7 +154,7 @@ public:
     [[nodiscard]] QString playerInfo() const;
     [[nodiscard]] QVariantMap playerSuggestion() const;
     // Looks for the players again: one may have been installed, removed or made the default since.
-    // Ajustes calls it when it opens. On Linux it may take a few tenths of a second.
+    // Ajustes calls it when it opens. The suggestion is known a moment later.
     Q_INVOKABLE void refreshPlayers();
     // The two answers to the suggestion: its player from now on, or not to see it again until the
     // default changes. Choosing any player answers it too.
@@ -166,7 +166,8 @@ public:
         std::optional<platform::PlayerApp> app;
     };
     [[nodiscard]] PlayerChoice playerChoice();
-    // Where the players come from: this computer, or a test's.
+    // Where the players come from: this computer, or a test's. `byDefault` runs off this thread,
+    // and may end after the settings: it owns what it uses.
     struct PlayerSource {
         std::function<QList<platform::PlayerApp>()> installed = platform::installedPlayers;
         std::function<std::optional<platform::PlayerApp>()> byDefault = [] {
@@ -313,8 +314,6 @@ private:
     [[nodiscard]] QString startCommand() const;
 
     [[nodiscard]] const QList<platform::PlayerApp>& installedPlayers() const;
-    // Asked the first time it is needed: on Linux it runs a program.
-    [[nodiscard]] const std::optional<platform::PlayerApp>& defaultPlayer() const;
 
     mutable QSettings settings_;
     QString default_download_directory_;
@@ -324,7 +323,7 @@ private:
     QList<Signal> pending_;
     PlayerSource player_source_;
     mutable std::optional<QList<platform::PlayerApp>> installed_players_;
-    mutable std::optional<std::optional<platform::PlayerApp>> default_player_;
+    std::optional<platform::PlayerApp> default_player_; // as of the last refreshPlayers()
 };
 
 } // namespace animehub::app
