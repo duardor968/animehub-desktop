@@ -29,6 +29,7 @@
 #include <QShowEvent>
 #include <QStyleHints>
 #include <QTcpSocket>
+#include <QWheelEvent>
 #include <private/qaccessibilityhints_p.h>
 #include <private/qquickwindow_p.h>
 
@@ -135,6 +136,13 @@ private:
             described.insert(QStringLiteral("framed"), framed(item));
             return described;
         }
+        if (name == u"click" && request.value(QStringLiteral("quick")).toBool())
+            return pressAgain(selector);
+        if (name == u"wheel")
+            return wheel(selector, request);
+        if (name == u"frames")
+            return frames(selector, request.value(QStringLiteral("js")).toString(),
+                          request.value(QStringLiteral("count")).toInt());
         if (name == u"click" || name == u"hover")
             return point(selector, name == u"click",
                          request.value(QStringLiteral("button")).toString() == u"right"
@@ -492,6 +500,47 @@ private:
                     menu->setProperty("y", corner.y());
                 }
         return settle();
+    }
+
+    // A press on what is on view, with whatever moves still moving: the second of two in a row.
+    QJsonValue pressAgain(const QJsonObject& selector) {
+        const auto found = find(selector);
+        const auto* item = found.isEmpty() ? nullptr : qobject_cast<QQuickItem*>(found.first());
+        if (!item || !item->isEnabled() || !inWindow(item))
+            return fail(QStringLiteral("nothing on screen to press"));
+        const auto at = item->mapToScene(item->boundingRect().center());
+        pointer(QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton);
+        pointer(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+        pointer(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+        return true;
+    }
+
+    // A turn of the wheel over a thing, as the system tells it: `x` and `y` in eighths of a degree
+    // (120 a notch, less from a touchpad), and whether Mayús is held.
+    QJsonValue wheel(const QJsonObject& selector, const QJsonObject& request) {
+        const auto found = find(selector);
+        const auto* item = found.isEmpty() ? nullptr : qobject_cast<QQuickItem*>(found.first());
+        if (!item || !inWindow(item))
+            return fail(QStringLiteral("nothing on screen under the wheel"));
+        const auto at = item->mapToScene(item->boundingRect().center());
+        const QPoint turn(request.value(QStringLiteral("x")).toInt(),
+                          request.value(QStringLiteral("y")).toInt());
+        const bool shift = request.value(QStringLiteral("shift")).toBool();
+        QWheelEvent event(at, stage_.window()->mapToGlobal(at), {}, turn, Qt::NoButton,
+                          shift ? Qt::ShiftModifier : Qt::NoModifier, Qt::NoScrollPhase, false);
+        event.setTimestamp(++clock_);
+        QCoreApplication::sendEvent(stage_.window(), &event);
+        return true;
+    }
+
+    // What the JavaScript is worth in each of the next frames.
+    QJsonValue frames(const QJsonObject& selector, const QString& code, int count) {
+        QJsonArray values;
+        for (int i = 0; i < count && error_.isEmpty(); ++i) {
+            stage_.frame();
+            values.append(evaluate(selector, code, 0));
+        }
+        return values;
     }
 
     // Taken and moved down by so many pixels, up if negative, a little at a time; then let go.

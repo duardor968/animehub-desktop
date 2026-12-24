@@ -146,6 +146,12 @@ public:
         return true;
     }
 
+    // One frame of a screen at 60 Hz: what a motion passes through, one by one.
+    void frame() {
+        animations_.step(16);
+        draw();
+    }
+
     void draw() {
         pump(0);
         (void)window_->grabWindow();

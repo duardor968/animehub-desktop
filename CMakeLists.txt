@@ -207,6 +207,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/EmptyState.qml
     qml/components/EpisodeCard.qml
     qml/components/FileDrag.qml
+    qml/components/Glide.qml
     qml/components/Glyph.qml
     qml/components/LazyPage.qml
     qml/components/Late.qml

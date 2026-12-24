@@ -4,9 +4,11 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// A titled row of whole cards; the arrows page through the rest. What is declared inside it (a
-// button acting on the whole row) goes beside the title. For the keyboard the row is one stop: ←
-// and → walk its cards and page with them, Enter opens one.
+// A titled row of whole cards, which slides through the rest: a page with the arrows, a card with
+// each notch of a sideways wheel (or of the usual one with Mayús), and with the fingers on a
+// touchpad, to rest on a whole card. What is declared inside it (a button acting on the whole row)
+// goes beside the title. For the keyboard the row is one stop: ← and → walk its cards and take it
+// with them, Enter opens one.
 //
 // The cards are posters of a CardModel. Others (EpisodeCard) come in `card`, a component with
 // `required property var model` and `required property int index` that sets `width: ListView.view.cardWidth`
@@ -42,9 +44,15 @@ Item {
     // Never below 0, as a page not laid out yet would say: the list would build every card.
     readonly property real cardWidth: Math.max(0, (width - (columns - 1) * gap) / columns)
     readonly property bool tiled: tile !== null && list.count > 0 && list.count < Math.min(tileBelow, columns)
-    // The first whole card on view; kept across resizes so the row never stops mid-card.
+    // The first whole card on view, or that will be once the row stops; kept across resizes.
     property int first: 0
-    property bool paging: false
+    readonly property int last: Math.max(0, list.count - columns)
+    readonly property real stride: cardWidth + gap
+    // How many pages of cards are kept ready on each side, with their pictures: none until the row
+    // has settled, then the next one, and more once it moves, so that what was seen is still there.
+    property int ahead: 0
+    // Which way the wheel took it.
+    property bool forwards: true
     // How wide what goes beside the title can be with the title whole.
     readonly property real actionsRoom: width - titleLabel.Layout.maximumWidth
                                         - (countLabel.visible ? countLabel.implicitWidth + heading.spacing : 0)
@@ -52,19 +60,45 @@ Item {
                                         - actionsRow.Layout.leftMargin - 2 * heading.spacing
 
     function show(index, animated) {
-        first = Math.max(0, Math.min(index, list.count - columns))
-        paging = animated
-        if (list.count > 0) {
-            list.positionViewAtIndex(first, ListView.Beginning)
-            // A list whose cards all left it while they changed width, and already there, makes none.
-            if (!list.itemAtIndex(first)) {
-                list.contentX += 1
-                list.positionViewAtIndex(first, ListView.Beginning)
-            }
+        first = Math.max(0, Math.min(index, last))
+        if (animated && list.count > 0) {
+            ahead = 3
+            glide.go(first)
+        } else {
+            rest()
         }
-        paging = false
+    }
+    // Still, on `first`.
+    function rest() {
+        glide.put(first)
+        if (list.count === 0)
+            return
+        list.positionViewAtIndex(first, ListView.Beginning)
+        // A list whose cards all left it while they changed width, and already there, makes none.
+        if (!list.itemAtIndex(first)) {
+            list.contentX += 1
+            list.positionViewAtIndex(first, ListView.Beginning)
+        }
     }
     function page(step) { show(first + step * columns, true) }
+    // A turn of the wheel, 120 a notch and forwards below 0. What comes in smaller parts (fingers, a
+    // wheel without notches) takes the row with it, `pixels` if it says how many.
+    function turn(angle, pixels) {
+        if (pixels === 0 && angle % 120 === 0) {
+            show(first - angle / 120, true)
+            return
+        }
+        const by = -(pixels || angle * 100 / 120) / stride
+        ahead = 3
+        forwards = by > 0
+        glide.go(Math.max(0, Math.min(glide.goal + by, last)), 0.045)
+        first = Math.round(glide.goal)
+    }
+    // Let go between two cards: on to the next one, as far as the speed it has takes it.
+    function letGo() {
+        if (glide.goal !== first)
+            show(Math.round(glide.goal + glide.speed * 150 + (forwards ? 0.3 : -0.3)), true)
+    }
     // The keyboard on the row: on that card, or on the one that had it last.
     function focusRow(index) {
         if (list.count === 0)
@@ -123,11 +157,48 @@ Item {
         triggeredOnStart: true
         onTriggered: {
             stop()
-            root.show(root.first, false)
+            root.show(root.first, glide.running)
         }
     }
     onCardWidthChanged: staying.start()
     onTiledChanged: hold() // some time after the row has one less or one more
+
+    // Not from the start: a list never makes more cards in its spare time if the one on its way is
+    // taken out of the model, as on the home when the queue is read.
+    Timer {
+        id: settling
+        interval: 300
+        running: list.count > 0 && root.ahead === 0
+        onTriggered: root.ahead = 1
+    }
+
+    // The first card on view, by number: between two, on the way.
+    Glide {
+        id: glide
+        least: 0.002
+        onValueChanged: list.contentX = list.originX + value * root.stride
+        onArrived: if (goal === root.first) root.rest()
+    }
+
+    component Wheel: WheelHandler {
+        enabled: !root.tiled && root.last > 0
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onActiveChanged: if (!active) root.letGo()
+    }
+    // Neither Windows nor Linux turns the wheel sideways when Mayús is held.
+    Wheel {
+        acceptedModifiers: Qt.ShiftModifier
+        onWheel: event => root.turn(event.angleDelta.y, event.pixelDelta.y)
+    }
+    Wheel {
+        orientation: Qt.Horizontal
+        // What fingers also do up or down goes on to the page.
+        blocking: false
+        onWheel: event => {
+            if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y))
+                root.turn(event.angleDelta.x, event.pixelDelta.x)
+        }
+    }
 
     implicitHeight: heading.height + 14 + (tiled ? tiles.height : list.height)
     visible: list.count > 0
@@ -273,25 +344,22 @@ Item {
             spacing: root.gap
             interactive: false
             highlightRangeMode: ListView.NoHighlightRange
-            // The row pages itself; it never stops between two cards.
+            // The row moves itself; it never stops between two cards.
             highlightFollowsCurrentItem: false
             keyNavigationEnabled: true
             activeFocusOnTab: true
             Accessible.name: root.title
             delegate: root.card
-            Behavior on contentX {
-                enabled: root.paging
-                NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic }
-            }
+            cacheBuffer: Math.ceil(root.ahead * root.columns * root.stride)
 
-            // The card with the keyboard stays on view: the row pages to it.
+            // The card with the keyboard stays on view: the row goes to it.
             onCurrentIndexChanged: {
                 if (currentIndex < 0)
                     return
                 if (currentIndex < root.first)
-                    root.show(currentIndex, true)
+                    root.show(currentIndex, activeFocus)
                 else if (currentIndex >= root.first + root.columns)
-                    root.show(currentIndex - root.columns + 1, true)
+                    root.show(currentIndex - root.columns + 1, activeFocus)
             }
             Keys.onLeftPressed: event => {
                 event.accepted = currentIndex <= 0
@@ -308,7 +376,7 @@ Item {
             // 0 when emptied for a different anime or query). Once the list has heard of the change
             // too: moved before that, it would make cards from places that are no longer theirs.
             Connections {
-                target: list.model
+                target: list.model as QtObject // none for a plain list of rows
                 ignoreUnknownSignals: true
                 function onModelAboutToBeReset() { root.hold() }
                 function onRowsAboutToBeRemoved(parent, first, last) {
@@ -318,18 +386,12 @@ Item {
                 }
                 function onRowsAboutToBeInserted() { root.hold() }
                 function onModelReset() { staying.start() }
-                function onRowsRemoved() { staying.start() }
-                function onRowsInserted() { if (root.first > 0) staying.start() }
-            }
-
-            WheelHandler {
-                // Sideways gestures page the row; the vertical wheel keeps scrolling the page.
-                orientation: Qt.Horizontal
-                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                onWheel: event => {
-                    if (event.angleDelta.x !== 0 && list.count > root.columns)
-                        root.page(event.angleDelta.x < 0 ? 1 : -1)
+                function onRowsRemoved() {
+                    staying.start()
+                    if (settling.running)
+                        settling.restart()
                 }
+                function onRowsInserted() { if (root.first > 0) staying.start() }
             }
         }
     }

@@ -180,6 +180,18 @@ class App:
     def click(self, label=None, right=False, **on):
         self.send("click", on=selector(label, on), button="right" if right else None)
 
+    def press_again(self, label=None, **on):
+        """Another press before what the last one moved has come to rest."""
+        self.send("click", on=selector(label, on), quick=True)
+
+    def wheel(self, label=None, x=0, y=0, shift=False, **on):
+        """120 a notch, less from a touchpad; below 0, forwards. It does not wait."""
+        self.send("wheel", on=selector(label, on), x=x, y=y, shift=shift)
+
+    def frames(self, code, count=40, **on):
+        """What the JavaScript is worth in each of the next frames, 16 ms apart."""
+        return self.send("frames", js=code, on=on or None, count=count)
+
     def hover(self, label=None, **on):
         self.send("hover", on=selector(label, on))
 

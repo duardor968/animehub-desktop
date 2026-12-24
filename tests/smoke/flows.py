@@ -1176,6 +1176,111 @@ def home_changes(app):
               lambda: shelf(app, "Para descargar")[:3] == [first, second, third])  # fmt: skip
 
 
+def moved(app, title, count=45):
+    """Where the row is in each of the next frames."""
+    return app.frames("contentX - originX", count, **rows_of(title))
+
+
+def slid(way, start, end, page, what):
+    """From one place to another as a hand would: on its way at once (within two frames, on a busy
+    PC), always onwards, never a big step, and there at the end. At rest it is on a whole pixel."""
+    steps = [after - before for before, after in zip([start, *way], way)]
+    if end < start:
+        steps = [-step for step in steps]
+    expect(abs(way[-1] - end) < 0.5, f"{what}: at {end:.0f}, not at {way[-1]:.0f}")
+    expect(max(steps[:2]) > 1 and min(steps) > -0.6, f"{what}: always onwards, not {way}")
+    expect(max(steps) <= page / 4, f"{what}: no step of {max(steps):.0f} on a page of {page:.0f}")
+    expect(sum(step > 0.5 for step in steps) >= 10, f"{what}: seen on its way, not {way}")
+
+
+@flow("shelves")
+def shelves(app):
+    """A row of the home, with the arrows, the wheel, a touchpad and the keyboard."""
+    title = "Para descargar"
+    row, cards = {"label": title, "type": "Shelf"}, rows_of(title)
+
+    def page():
+        return app.js("columns * stride", **row)
+
+    def pictures():
+        """How many of the cards that are there have theirs, by the place of each."""
+        pictures = app.find(type="Picture", in_=cards)
+        ready = [app.js("ready", type="Picture", in_=cards, nth=at) for at in range(len(pictures))]
+        return sum(ready), len(ready)
+
+    def to_the_end():
+        while app.find("Siguientes", in_=row)[0]["enabled"]:
+            app.click("Siguientes", in_=row)
+
+    app.until("the queue is read", lambda: "Hibari Station" not in shelf(app, title))
+    app.until("the next page is ready", lambda: pictures()[0] >= app.js("2 * columns", **row))
+    top = app.find(**row, hidden=True)[0]["box"][1]
+    app.js(f"contentY = Math.min(contentY + {top} - 200, contentHeight - height)", id="LibraryHome.page")
+    page, stride = page(), app.js("stride", **row)
+    end = app.js("last", **row) * stride
+
+    app.press_again("Siguientes", in_=row)
+    slid(moved(app, title), 0, page, page, "one press")
+    app.press_again("Anteriores", in_=row)
+    slid(moved(app, title), page, 0, page, "and back")
+    app.press_again("Siguientes", in_=row)
+    start = moved(app, title, 6)
+    app.press_again("Siguientes", in_=row)
+    slid(start + moved(app, title), 0, min(2 * page, end), page, "two presses in a row")
+    before = pictures()
+    expect(before[0] == before[1], f"every picture that is there, not {before}")
+    app.settle()
+    to_the_end()
+    expect(abs(moved(app, title, 1)[0] - end) < 0.5, "the last page, whole")
+    app.wheel(title, y=-120, shift=True, **{"list": True})
+    expect(max(abs(at - end) for at in moved(app, title, 20)) < 0.5, "nothing past the end")
+
+    # Mayús with the usual wheel, as Windows and Linux send it, and a wheel that tilts.
+    for turn in ({"y": 120, "shift": True}, {"x": 120}):
+        app.wheel(title, list=True, **turn)
+        slid(moved(app, title), end, end - stride, page, f"a notch back with {turn}")
+        app.wheel(title, list=True, **{key: -value if value is not True else value for key, value in turn.items()})
+        slid(moved(app, title), end - stride, end, page, f"a notch on with {turn}")
+    app.wheel(title, list=True, y=120, shift=True)
+    way = moved(app, title, 3)
+    app.wheel(title, list=True, y=120, shift=True)
+    slid(way + moved(app, title), end, end - 2 * stride, page, "two notches")
+
+    # Fingers: it goes with them and, let go, stops on a whole card.
+    place = end - 2 * stride
+    way = []
+    for _ in range(10):
+        app.wheel(title, list=True, x=15)
+        way += moved(app, title, 1)
+    expect(place - way[-1] > 60 and way == sorted(way, reverse=True), f"it follows the fingers, not {way}")
+
+    def off():
+        """How far from a whole card, but for the fraction of a pixel a row at rest leaves out."""
+        at = moved(app, title, 1)[0]
+        return abs(at - round(at / stride) * stride)
+
+    app.until("on a whole card", lambda: off() < 0.5)
+    expect(moved(app, title, 1)[0] <= way[-1] + 0.5, "further on, not back")
+
+    # The usual wheel is the page's.
+    at, top = moved(app, title, 1)[0], app.js("contentY", id="LibraryHome.page")
+    app.wheel(title, list=True, y=-120)
+    app.frames("0", 10)
+    expect(app.js("contentY", id="LibraryHome.page") != top, "the page goes down")
+    expect(moved(app, title, 1)[0] == at, "and the row stays")
+
+    # The keyboard, a card at a time past the edge.
+    app.settle()
+    to_the_end()
+    app.js("focusRow()", **row)
+    first = app.js("first", **row)
+    app.js(f"currentIndex = {first}", **cards)
+    app.send("key", text="Left", quick=True)
+    slid(moved(app, title), end, end - stride, page, "← past the edge")
+    before = pictures()
+    expect(before[0] == before[1], f"what was seen, with its picture, not {before}")
+
+
 # ---- Schedule and search
 
 
