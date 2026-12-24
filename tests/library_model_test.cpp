@@ -2491,6 +2491,13 @@ private slots:
         for (const auto& group : *groups) {
             QCOMPARE(group.members.contains(QStringLiteral("two")), group.id == *saga);
         }
+
+        // Out of the library since, and with it of every franchise.
+        QVERIFY(model.setFranchiseMember(*saga, QStringLiteral("two"), false));
+        QVERIFY(world.service->remove(QStringLiteral("two")));
+        const auto without = everything();
+        model.undo();
+        COMPARE_LIBRARY(everything(), without);
     }
 
     // Whatever Deshacer takes back, of one or of several at once, the library is left as it was,
@@ -2536,14 +2543,31 @@ private slots:
         library.open();
         QSignalSpy offers(library.model.get(), &LibraryModel::undoable);
         const auto before = library.everything();
-        act(*library.model);
+        QStringList changed;
+        {
+            QSignalSpy said(library.world->service.get(), &library::LibraryService::animeChanged);
+            act(*library.model);
+            for (const auto& change : said) {
+                changed.append(change.first().toString());
+            }
+            changed.removeDuplicates();
+        }
         library.settle();
         QCOMPARE(offers.size(), 1);
         QVERIFY(library.everything() != before);
         for (const auto& slug : brought) {
             QVERIFY2(library.of(slug).inLibrary, qPrintable(slug));
         }
+        // The last one first: each goes back to what it found.
+        QStringList taken;
+        connect(library.world->service.get(), &library::LibraryService::animeChanged, this,
+                [&](const QString& slug) {
+                    if (changed.contains(slug) && !taken.contains(slug)) {
+                        taken.prepend(slug);
+                    }
+                });
         library.model->undo();
+        QCOMPARE(taken, changed);
         library.settle();
         COMPARE_LIBRARY(library.everything(), before);
         // And the list says so.
@@ -2615,6 +2639,108 @@ private slots:
         QVERIFY(!library.of(saga).archived && library.of(saga).inLibrary);
         QVERIFY(!library.of(side).inLibrary);
         QCOMPARE(said.size(), 0);
+    }
+
+    // Out of Ver más tarde and its notices off since: it waits again all the same, with what it
+    // brought gone, and its notices stay as they were left.
+    void outOfLaterIsTakenBackWithItsNoticesOff() {
+        const auto saga = QStringLiteral("saga-1");
+        RelatedLibrary library;
+        library.open();
+        const auto before = library.everything();
+        library.model->setWatchLater({saga}, false);
+        library.settle();
+        QVERIFY(library.of(QStringLiteral("saga-2")).inLibrary);
+        QVERIFY(library.world->service->setFlag(saga, library::Flag::Notify, false));
+        library.model->undo();
+        library.settle();
+        QVERIFY(library.of(saga).watchLater && !library.of(saga).notify);
+        QVERIFY(library.world->repo->setFlag(saga, library::Flag::Notify, true));
+        COMPARE_LIBRARY(library.everything(), before);
+    }
+
+    // Followed again by its notices, it brings its seasons; taken back they go, and the list is
+    // told once. Gone on with since, they stay.
+    void aWorkFollowedByItsNoticesIsTakenBack() {
+        const auto saga = QStringLiteral("saga-1");
+        const auto sequel = QStringLiteral("saga-2");
+        RelatedLibrary library;
+        library.open();
+        auto& service = *library.world->service;
+        auto& repo = *library.world->repo;
+        QVERIFY(repo.setFlag(saga, library::Flag::Notify, false));
+        QVERIFY(repo.setWatchLater(saga, false));
+        const auto before = library.everything();
+        QSignalSpy lists(&service, &library::LibraryService::listChanged);
+        for (const bool seen : {false, true}) {
+            const auto followed = service.change(
+                saga, [&] { return service.setFlag(saga, library::Flag::Notify, true); });
+            QVERIFY(followed);
+            service.refresh(saga, false);
+            library.settle();
+            QVERIFY(library.of(sequel).inLibrary);
+            if (seen) {
+                QVERIFY(service.markWatched(saga, 1));
+            }
+            lists.clear();
+            QVERIFY(service.undo(*followed));
+            QCOMPARE(lists.size(), 1);
+            library.settle();
+            QCOMPARE(library.of(sequel).inLibrary, seen);
+            QCOMPARE(repo.franchiseForSlug(sequel)->has_value(), seen);
+            if (!seen) {
+                COMPARE_LIBRARY(library.everything(), before);
+            }
+        }
+        // The list is told of one that comes back to it, and not of a score.
+        const auto one = QStringLiteral("duo-1");
+        const auto archived = service.change(one, [&] { return service.archive(one, true); });
+        const auto scored = service.change(one, [&] { return service.setScore(one, 9); });
+        QVERIFY(archived && scored);
+        lists.clear();
+        QVERIFY(service.undo(*scored));
+        QCOMPARE(lists.size(), 0);
+        QVERIFY(service.undo(*archived));
+        QCOMPARE(lists.size(), 1);
+    }
+
+    // What moves a work without starting it is taken back whatever is done with it since.
+    void outOfTheArchiveAgainWithOneSeenSince() {
+        const auto one = QStringLiteral("duo-1");
+        RelatedLibrary library;
+        library.open();
+        QVERIFY(library.model->archive({one}, true));
+        QVERIFY(library.world->service->markWatched(one, 2));
+        library.model->undo();
+        QVERIFY(!library.of(one).archived);
+        QCOMPARE(library.world->repo->episode(one, 2)->value().state, library::WatchState::Watched);
+    }
+
+    // One taken back leaves its franchise, which stays for two others that are one after the other:
+    // both waited when it was followed, and were followed by hand since.
+    void theFranchiseOfThoseLeftStays() {
+        const auto saga = QStringLiteral("saga-1");
+        const auto second = QStringLiteral("saga-2");
+        const auto side = QStringLiteral("side-1");
+        RelatedLibrary library;
+        library.open();
+        auto& repo = *library.world->repo;
+        QVERIFY(repo.setInLibrary(second, true));
+        QVERIFY(repo.setWatchLater(second, true));
+        QVERIFY(repo.removePersonalRecord(QStringLiteral("saga-3"))); // and nobody brings this one
+        library.model->readAgain();
+        library.model->setWatchLater({saga}, false);
+        library.settle();
+        for (const auto& slug : {side, second}) {
+            QVERIFY(library.world->service->follow(slug));
+            library.settle();
+        }
+        QCOMPARE(repo.franchiseMembers(saga).value(), (QStringList{saga, second, side}));
+        library.model->undo();
+        library.settle();
+        QVERIFY(library.of(saga).watchLater);
+        QVERIFY(!repo.franchiseForSlug(saga)->has_value());
+        QCOMPARE(repo.franchiseMembers(side).value(), (QStringList{second, side}));
     }
 
     // Of several, the one started since goes on, with its franchise, and the others wait again.

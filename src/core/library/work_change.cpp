@@ -19,8 +19,8 @@ constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "wa
 constexpr qsizetype kInLibrary = 0;
 constexpr qsizetype kWatchLater = 3;
 constexpr qsizetype kExisting = 4;
-// Of those, what only a work in progress has.
-constexpr std::array<qsizetype, 4> kGoingOn = {5, 6, 10, 11};
+// Of those, what only a work in progress has. Its notices are a setting of any of them.
+constexpr std::array<qsizetype, 3> kGoingOn = {6, 10, 11};
 
 // The columns of an episode the person's marks write.
 constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_ms", "is_new"};
@@ -46,6 +46,14 @@ QVariantList valuesOf(const QSqlQuery& query, int first = 0) {
         values.append(query.value(column));
     }
     return values;
+}
+
+// Left in progress, and another one of the work started since: it only stopped being the one.
+bool gaveWay(const QVariantList& now, const QVariantList& left) {
+    return !now.isEmpty() && !left.isEmpty() &&
+           left[kState].toInt() == static_cast<int>(WatchState::Watching) &&
+           now[kState].toInt() == static_cast<int>(WatchState::Unwatched) &&
+           now.sliced(kState + 1, kStateColumns - 1) == left.sliced(kState + 1, kStateColumns - 1);
 }
 
 } // namespace
@@ -201,6 +209,9 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         const auto played = [&](double number) {
             const auto row = now->episodes.value(number);
             const auto left = after.episodes.value(number);
+            if (gaveWay(row, left)) {
+                return false;
+            }
             return left.isEmpty() ? !row.isEmpty() && row[kState].toInt() != 0
                                   : row.first(std::min(row.size(), kStateColumns)) !=
                                         left.first(kStateColumns);
@@ -287,13 +298,16 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     const auto watching = static_cast<int>(WatchState::Watching);
     // Only one is in progress at a time: one started since keeps being it.
     const bool another = std::ranges::any_of(now.episodes.keys(), [&](double number) {
-        return now.episodes[number][kState].toInt() == watching &&
-               (played(number) || before.episodes.value(number) == after.episodes.value(number));
+        const auto& row = now.episodes[number];
+        const auto left = after.episodes.value(number);
+        return gaveWay(row, left) || (row[kState].toInt() == watching &&
+                                      (played(number) || before.episodes.value(number) == left));
     });
     for (const auto& [number, left] : after.episodes.asKeyValueRange()) {
         if (!before.episodes.contains(number)) {
             // Made for the mark.
-            if (now.episodes.value(number) == left) {
+            const auto row = now.episodes.value(number);
+            if (row == left || gaveWay(row, left)) {
                 if (auto done = database_.run(
                         QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ?"),
                         {slug, number});
@@ -319,18 +333,37 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
         }
         restored.append(number);
     }
+    // An episode marked again since stays watched, and the mark that says so is the first one: the
+    // second wrote none. One seen since has a viewing of its own.
     for (const auto id : after.marks.keys()) {
         if (!before.marks.contains(id)) {
-            if (auto done = database_.run(QStringLiteral("DELETE FROM viewing WHERE id = ? AND %1")
-                                              .arg(QLatin1StringView(kMark)),
-                                          {id});
+            if (auto done = database_.run(
+                    QStringLiteral(
+                        "DELETE FROM viewing AS mark WHERE id = ? AND %1 AND (NOT EXISTS (SELECT 1 "
+                        "FROM episode e WHERE e.slug = mark.slug AND e.number = mark.number AND "
+                        "e.state = 2) OR EXISTS (SELECT 1 FROM viewing v WHERE v.slug = mark.slug "
+                        "AND v.number = mark.number AND v.id <> mark.id AND v.finished = 1 AND "
+                        "v.ended_at >= mark.ended_at))")
+                        .arg(QLatin1StringView(kMark)),
+                    {id});
                 !done) {
                 return std::unexpected(done.error());
             }
         }
     }
-    for (const auto& [id, mark] : before.marks.asKeyValueRange()) {
+    // Watched then and marked again since: that mark is the one it has.
+    QSet<double> marked;
+    for (const auto& [id, mark] : now.marks.asKeyValueRange()) {
         if (!after.marks.contains(id)) {
+            marked.insert(mark[0].toDouble());
+        }
+    }
+    for (const auto& [id, mark] : before.marks.asKeyValueRange()) {
+        const auto number = mark[0].toDouble();
+        const bool again =
+            marked.contains(number) && before.episodes.value(number).value(kState).toInt() ==
+                                           static_cast<int>(WatchState::Watched);
+        if (!after.marks.contains(id) && !again) {
             if (auto done = database_.run(QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, "
                                                          "%1) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                                               .arg(named(kMarkColumns)),

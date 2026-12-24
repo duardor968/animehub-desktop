@@ -7,6 +7,7 @@
 #include "http_test_server.h"
 #include "library_dump.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -2042,6 +2043,9 @@ private slots:
         QCOMPARE(f.view->inLibrary(), place == u"for later");
         if (kept) {
             QVERIFY(f.repo->anime(second)->value().inLibrary);
+            // With the franchise it came with, for who made it theirs.
+            QCOMPARE(f.repo->franchiseMembers(second).value(), QStringList{second});
+            QVERIFY(f.repo->franchiseForSlug(second)->has_value());
         } else {
             COMPARE_LIBRARY(everythingIn(*f.db, testing::kFetched), before);
         }
@@ -2077,6 +2081,118 @@ private slots:
         QVERIFY(f.repo->setWatchState(slug, 5, library::WatchState::Watching, 30'000, 1'440'000));
         f.view->undo();
         QCOMPARE(f.repo->episodes(slug)->at(4).positionMs, 30'000);
+
+        // Kept for later and made a favourite since: it was not there, and it stays.
+        QVERIFY(f.repo->setFlag(slug, library::Flag::Favorite, false));
+        QVERIFY(f.repo->setInLibrary(slug, false));
+        f.library->announce(slug);
+        f.view->setWatchLater(true);
+        QVERIFY(f.library->setFlag(slug, library::Flag::Favorite, true));
+        f.view->undo();
+        QVERIFY(f.view->inLibrary() && f.view->watchLater() && f.view->favorite());
+    }
+
+    // The minute of one kept by hand and another one started since: this one has again the minute
+    // it had, and the one in progress is the other.
+    void aPositionIsTakenBackWithAnotherStarted_data() {
+        QTest::addColumn<bool>("finished");
+        QTest::newRow("under way") << false;
+        QTest::newRow("seen to its end") << true;
+    }
+    void aPositionIsTakenBackWithAnotherStarted() {
+        QFETCH(bool, finished);
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 6));
+        QVERIFY(f.repo->setWatchState(slug, 3, library::WatchState::Watching, 600'000, 1'440'000));
+        f.show(slug);
+        QTRY_VERIFY(!f.view->refreshing());
+        // All of it but the other episode, and when the work was last touched.
+        const auto everything = [&f] {
+            auto rows = everythingIn(*f.db, {QStringLiteral("last_activity_at")});
+            rows.removeIf([](const QString& row) { return row.contains(u"number=5 "); });
+            return rows;
+        };
+        auto expected = everything();
+        for (auto& row : expected) {
+            if (row.startsWith(u"episode ")) { // the other one is it now
+                row.replace(QStringLiteral(" state=1 "), QStringLiteral(" state=0 "));
+            }
+        }
+        expected.sort();
+        for (const double number : {4.0, 3.0}) {
+            f.view->continueFrom(number, QStringLiteral("12:30"));
+            QCOMPARE(f.repo->episode(slug, number)->value().positionMs, 750'000);
+            QVERIFY(
+                f.repo->setWatchState(slug, 5, library::WatchState::Watching, 90'000, 1'440'000));
+            if (finished) {
+                QVERIFY(f.repo->setWatchState(slug, 5, library::WatchState::Watched));
+            }
+            f.view->undo();
+            auto rows = everything();
+            rows.sort();
+            COMPARE_LIBRARY(rows, expected);
+            QCOMPARE(f.repo->episode(slug, 5)->value().state,
+                     finished ? library::WatchState::Watched : library::WatchState::Watching);
+        }
+    }
+
+    // Marked from here and again from another place, it stays watched, and the history goes on
+    // saying it once.
+    void markedAgainSinceItKeepsItsMark() {
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 6));
+        f.show(slug);
+        QTRY_VERIFY(!f.view->refreshing());
+        const auto besides = [&f](QLatin1StringView number) {
+            auto rows = everythingIn(*f.db, {QStringLiteral("last_activity_at")});
+            rows.removeIf([&](const QString& row) { return row.contains(number); });
+            return rows;
+        };
+        const auto history = [&f] {
+            QStringList rows;
+            auto query = f.db->run(QStringLiteral(
+                "SELECT source || ' ' || CAST(number AS INTEGER) FROM viewing ORDER BY id"));
+            while (query && query->next()) {
+                rows.append(query->value(0).toString());
+            }
+            return rows;
+        };
+        const auto watched = [&f, &slug](double number) {
+            return f.repo->episode(slug, number)->value().state == library::WatchState::Watched;
+        };
+        const auto before = besides(QLatin1StringView("number=4 "));
+        f.view->markWatchedThrough(4);
+        QTest::qWait(5); // a later moment
+        QVERIFY(f.library->markWatched(slug, 4));
+        QCOMPARE(history().size(), 4);
+        f.view->undo();
+        QVERIFY(watched(4));
+        QCOMPARE(history(), QStringList{QStringLiteral("marked 4")});
+        COMPARE_LIBRARY(besides(QLatin1StringView("number=4 ")), before);
+
+        // Taken out and marked again: once too.
+        f.view->markUnwatched(4);
+        QCOMPARE(history(), QStringList());
+        QTest::qWait(5);
+        QVERIFY(f.library->markWatched(slug, 4));
+        f.view->undo();
+        QVERIFY(watched(4));
+        QCOMPARE(history(), QStringList{QStringLiteral("marked 4")});
+
+        // Seen since, what was played says it.
+        f.view->markWatched(5);
+        QTest::qWait(5);
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        QVERIFY(f.db->run(QStringLiteral("INSERT INTO viewing (slug, number, source, started_at, "
+                                         "ended_at, watched_ms, finished) VALUES ('a', 5, "
+                                         "'player', ?, ?, 1440000, 1)"),
+                          {now - 1'440'000, now}));
+        QVERIFY(f.watch(5));
+        f.view->undo();
+        QVERIFY(watched(5));
+        QCOMPARE(history(), (QStringList{QStringLiteral("marked 4"), QStringLiteral("player 5")}));
     }
 
     // Without a connection the page says so, and since when is what it shows.

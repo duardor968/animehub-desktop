@@ -421,7 +421,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QVERIFY(!stats.hasPrevious() && !stats.hasNext());
         QCOMPARE(stats.periodText(), QStringLiteral("Esta semana"));
 
-        f.add(QStringLiteral("Frieren"), 4, QStringLiteral("Aventura, Drama"));
+        f.add(QStringLiteral("Frieren"), 4, QStringLiteral("Drama, Aventura"));
         f.add(QStringLiteral("Bocchi"), 12, QStringLiteral("Comedia"));
         const auto today = QDate::currentDate();
         for (int number = 1; number <= 4; ++number) {
@@ -459,7 +459,13 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(stats.bars().size(), today.year() - today.addYears(-3).year() + 1);
         QCOMPARE(stats.works().first().toMap().value(QStringLiteral("title")).toString(),
                  QStringLiteral("Frieren"));
-        QCOMPARE(stats.genres().size(), 3);
+        // The most time first, and by name what has the same.
+        QStringList genres;
+        for (const auto& genre : stats.genres()) {
+            genres.append(genre.toMap().value(QStringLiteral("name")).toString());
+        }
+        QCOMPARE(genres, (QStringList{QStringLiteral("Aventura"), QStringLiteral("Drama"),
+                                      QStringLiteral("Comedia")}));
         QCOMPARE(stats.genres().first().toMap().value(QStringLiteral("share")).toDouble(), 1.0);
 
         for (const auto period :

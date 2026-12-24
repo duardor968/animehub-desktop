@@ -493,6 +493,16 @@ private slots:
             QVERIFY(library_->undo(*marked));
             QCOMPARE(everything(), before);
         }
+        // One nobody had listed yet, half way and with another one started since: gone too.
+        const auto listed = library_->episodes(kSlug)->size();
+        const auto marked = library_->change(kSlug, [&] {
+            return library_->setWatchState(kSlug, 20, WatchState::Watching, kMinute, kEpisode);
+        });
+        QVERIFY(marked);
+        QCOMPARE(library_->episodes(kSlug)->size(), listed + 1);
+        QVERIFY(library_->setWatchState(kSlug, 5, WatchState::Watching, kMinute, kEpisode));
+        QVERIFY(library_->undo(*marked));
+        QCOMPARE(library_->episodes(kSlug)->size(), listed);
     }
 
     void linesGroupByDaySittingAndMark() {
