@@ -105,6 +105,7 @@ class Library:
             "library": work.get("library", True),
             "favorite": work.get("favorite", False),
             "archived": work.get("archived", False),
+            "mature": work.get("mature", False),
             "autoDownload": work.get("autoDownload", False),
             "watched": numbers(work.get("watched")),
             "watching": work.get("watching"),
@@ -238,7 +239,7 @@ class Answers:
             "category": self.category(work["kind"]),
             "status": work["status"],
             "startDate": f"{work['year']}-01-08T00:00:00.000Z",
-            "mature": False,
+            "mature": work["mature"],
         }
 
     def episode(self, work, number):

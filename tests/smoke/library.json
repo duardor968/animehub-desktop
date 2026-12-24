@@ -86,7 +86,7 @@
     {"title": "Fūrin Yokochō", "library": false, "year": 2026, "status": "AIRING", "episodes": 12, "known": 10, "aired": "2026-03-13T20:30", "genres": [9]},
     {"title": "Gakuya no Kaijū", "library": false, "year": 2026, "status": "AIRING", "episodes": 24, "known": 22, "aired": "2026-03-14T11:00", "genres": [0, 3]},
     {"title": "Hikari no Tabi", "library": false, "year": 2026, "status": "AIRING", "episodes": 12, "known": 11, "aired": "2026-03-15T16:45", "genres": [1, 2]},
-    {"title": "Ishi no Hana", "library": false, "year": 2024, "episodes": 12, "genres": [6]},
+    {"title": "Ishi no Hana", "library": false, "mature": true, "year": 2024, "episodes": 12, "genres": [6]},
     {"title": "Kabe no Mukō no Uta", "library": false, "year": 2023, "episodes": 12, "genres": [5, 8]},
     {"title": "Kippu wa Ichimai", "library": false, "kind": "Película", "year": 2022, "episodes": 1, "genres": [1]},
     {"title": "Mahō no Sentaku", "library": false, "year": 2024, "episodes": 24, "genres": [3, 6]},

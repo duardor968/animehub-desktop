@@ -22,6 +22,9 @@ Item {
     readonly property bool roomy: width >= 700
     readonly property real posterWidth: roomy ? 158 : 108
     readonly property real posterHeight: Math.round(posterWidth * 1.42)
+    // The buttons of the toolbar, or null while it is not here, and where they start.
+    readonly property Item tools: doing.item as Item
+    readonly property real toolsY: words.y + doing.y
     // The least height all of it fits in.
     readonly property real needed: clear + 52 + Math.max(posterHeight, words.height)
 

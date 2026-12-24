@@ -234,12 +234,12 @@ Item {
     function showEpisodes() {
         moved()
         const end = list.originY + list.contentHeight + list.bottomMargin - list.height
-        list.contentY = Math.max(list.originY, Math.min(head.y + head.episodesY - clear - 8, end))
+        list.contentY = Math.max(list.originY, Math.min(head.y + head.episodesY - clear - bar.height - 8, end))
     }
 
     Keys.onEscapePressed: selecting ? clearSelection() : back()
     Keys.onPressed: event => {
-        const leap = list.height - clear - 88
+        const leap = list.height - list.pinnedTop - 88
         const by = { [Qt.Key_PageDown]: leap, [Qt.Key_PageUp]: -leap, [Qt.Key_End]: list.contentHeight,
                      [Qt.Key_Home]: -list.contentHeight }[event.key]
         if (by === undefined)
@@ -276,7 +276,8 @@ Item {
         const top = item.mapToItem(page, 0, 0).y
         const bottom = top + item.height
         const foot = height - Math.max(16, list.pinnedBottom)
-        const by = top < clear + 16 || item.height > foot - clear - 16 ? top - clear - 16 : Math.max(0, bottom - foot)
+        const over = list.pinnedTop + 16
+        const by = top < over || item.height > foot - over ? top - over : Math.max(0, bottom - foot)
         if (by === 0)
             return
         moved()
@@ -318,8 +319,12 @@ Item {
 
     // Typed, for what reads its parts.
     component Head: Column {
+        id: headColumn
         readonly property alias hero: animeHero
         readonly property real episodesY: under.y + heading.y
+        readonly property AnimeActions tools: (animeHero.roomy ? animeHero.tools : lone.item) as AnimeActions
+        // Where the buttons of what to do with it end.
+        readonly property real toolsEnd: (animeHero.roomy ? animeHero.toolsY : under.y + lone.y) + (tools?.buttonsHeight ?? 0)
 
         width: list.width
         onHeightChanged: page.settle()
@@ -346,6 +351,7 @@ Item {
             spacing: 24
 
             Loader {
+                id: lone
                 width: parent.width
                 active: !animeHero.roomy
                 visible: active
@@ -446,33 +452,53 @@ Item {
             list.positionViewAtBeginning()
     }
 
+    component Actions: AnimeActions {
+        view: page.view
+        selecting: page.selecting
+        onChooseRange: rangeDialog.open()
+        onChooseEpisodes: {
+            page.choosing = true
+            if (page.head.y + page.head.episodesY - list.contentY > page.height / 2)
+                page.showEpisodes()
+        }
+        onAskAutoDownload: notify => confirm.ask("¿Descargar los episodios nuevos?",
+            "Cuando salga un episodio de " + page.view.title + ", se descargará en " + page.view.downloadFolder
+            + ". Se quita en este mismo menú.", "Activar", "Cancelar", () => {
+                page.view.setNotify(notify)
+                page.view.setAutoDownload(true)
+            })
+        onEditSettings: settings.open()
+        onAskPosition: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
+        onAskRemoval: removal.show([page.view.slug], page.view.title, false)
+        onCopied: (text, outcome) => {
+            const app = page.ApplicationWindow.window.app
+            app.copyToClipboard(text)
+            app.message(outcome, false)
+        }
+    }
     Component {
         id: actions
-        AnimeActions {
-            view: page.view
+        Actions {
             onArt: page.head !== null && page.head.hero.roomy && page.hasBanner && !Tokens.contrast
-            selecting: page.selecting
-            onChooseRange: rangeDialog.open()
-            onChooseEpisodes: {
-                page.choosing = true
-                if (page.head.y + page.head.episodesY - list.contentY > page.height / 2)
-                    page.showEpisodes()
-            }
-            onAskAutoDownload: notify => confirm.ask("¿Descargar los episodios nuevos?",
-                "Cuando salga un episodio de " + page.view.title + ", se descargará en " + page.view.downloadFolder
-                + ". Se quita en este mismo menú.", "Activar", "Cancelar", () => {
-                    page.view.setNotify(notify)
-                    page.view.setAutoDownload(true)
-                })
-            onEditSettings: settings.open()
-            onAskPosition: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
-            onAskRemoval: removal.show([page.view.slug], page.view.title, false)
-            onCopied: (text, outcome) => {
-                const app = page.ApplicationWindow.window.app
-                app.copyToClipboard(text)
-                app.message(outcome, false)
-            }
         }
+    }
+
+    // The main one still at hand once those of the header have gone under it. The bar of the chosen
+    // episodes does its work while they are chosen.
+    PinnedBar {
+        id: bar
+        y: page.clear
+        shown: page.head !== null && !page.selecting && page.view.loaded
+               && page.head.y + page.head.toolsEnd - list.contentY <= page.clear + height
+        title: page.view.title
+        posterUrl: page.view.posterUrl
+        margin: page.side
+        span: page.contentWidth
+        actions: Actions {
+            width: Math.min(buttonsWidth, bar.span - 150)
+            brief: true
+        }
+        onYielded: reason => page.head?.tools?.enter(reason)
     }
 
     Binding {
@@ -495,6 +521,7 @@ Item {
         currentIndex: -1
         keyNavigationEnabled: false
         // What the selection's bar covers.
+        readonly property real pinnedTop: page.clear + bar.reach
         readonly property real pinnedBottom: page.selecting ? selectionBar.height + 24 : 0
         bottomMargin: pinnedBottom
         onMovementStarted: page.moved()

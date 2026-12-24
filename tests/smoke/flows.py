@@ -559,6 +559,48 @@ def anime_record(app):
     expect(app.sees("Enlace copiado"), "the link copied")
 
 
+@flow("anime-bar")
+def anime_bar(app):
+    """What to do with the anime stays at hand down its page, for the pointer and the keyboard."""
+    bar = {"type": "PinnedBar"}
+    view = rows_of("Episodios")
+    name = "Aoi Rensa"
+    app.anime(name)
+    expect(not app.sees(name, in_=bar), "at its top, only the header")
+    app.scroll(view, 0.5)
+    expect(app.sees(name, in_=bar), "its name in the bar")
+    action = app.js("page.view.primaryText || page.view.batchDownloadText", **view)
+    expect(app.sees(action, in_=bar), f"and its main action, «{action}»")
+
+    # The keyboard: in it, and what it goes through does not stay under it.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=action, type="Button", in_=bar)
+    expect(app.focus()["framed"], "the main action of the bar with the keyboard")
+    app.key("Tab")
+    app.key("Tab")
+    show_episode(app, 20)
+    for _ in range(6):
+        app.key("Up")
+        top = app.focus()["box"][1]
+        foot = app.find(**bar)[0]["box"]
+        expect(top >= foot[1] + foot[3], f"the row whole under the bar, not at {top}")
+
+    # Its menu says the same; and while episodes are chosen, their own bar has the action.
+    app.click("Más opciones", in_=bar)
+    app.choose("Quitar de favoritos")
+    app.until("it is no favourite", lambda: not app.js("page.view.favorite", **view))
+    show_episode(app, 20)
+    app.key("Space")
+    expect(not app.sees(name, in_=bar), "it gone while episodes are chosen")
+    app.key("Esc")
+    expect(app.sees(name, in_=bar), "and back after")
+
+    # The header comes back with the keyboard where it was: on what to do.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=action, type="Button", in_=bar)
+    app.key("Home")
+    expect(not app.sees(name, in_=bar), "it goes when the header is back")
+    expect(action in app.focus()["labels"], f"the same action of the header with the keyboard, not {app.focus()}")
+
+
 @flow("anime-place")
 def anime_place(app):
     """Where the page was is where it comes back to; and an episode is brought into view."""

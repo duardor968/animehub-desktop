@@ -14,6 +14,19 @@ Flow {
     property bool onArt: false
     // Episodes are being chosen: their bar has the main action, and this one steps back.
     property bool selecting: false
+    // Only the main one and «⋯», in the bar that stays when the page scrolls.
+    property bool brief: false
+    // Where the line of its buttons ends, and what it takes whole.
+    readonly property real buttonsHeight: buttons.height
+    readonly property real buttonsWidth: {
+        let sum = tools.implicitWidth + 1
+        for (const item of buttons.children)
+            if (item !== tools && item.visible)
+                sum += item.implicitWidth + buttons.spacing
+        return sum
+    }
+    // In that bar there is one line.
+    readonly property real most: brief ? width - tools.implicitWidth - buttons.spacing : width
 
     signal chooseRange()
     signal chooseEpisodes()
@@ -31,7 +44,17 @@ Flow {
     readonly property bool downloadLeads: !view.single && action === AnimeView.DownloadAll
     readonly property bool transferring: [AnimeView.Downloading, AnimeView.Paused, AnimeView.PauseAll,
                                           AnimeView.ResumeAll].includes(action)
-    readonly property bool splits: downloadLeads || view.showSecondaryDownload
+    readonly property bool splits: downloadLeads || (view.showSecondaryDownload && !brief)
+
+    // The keyboard on the main one, or on what there is first.
+    function enter(reason) {
+        for (const item of buttons.children) {
+            if (item.visible && item.enabled) {
+                (item === tools ? moreButton : (item as SplitButton)?.button ?? item).forceActiveFocus(reason)
+                return
+            }
+        }
+    }
 
     // One height for the line; the quieter ones are a little lower than the main one.
     component Quiet: Button {
@@ -73,7 +96,7 @@ Flow {
         Button {
             id: main
             visible: root.leads && !root.downloadLeads
-            width: Math.min(implicitWidth, root.width)
+            width: Math.min(implicitWidth, root.most)
             height: Tokens.primaryHeight
             topInset: highlighted ? 0 : 2
             bottomInset: topInset
@@ -92,7 +115,7 @@ Flow {
                 [AnimeView.Failed]: Theme.icon.retry
             })[root.action] ?? Theme.icon.play)
             readonly property string hint: root.view.primaryHint !== "" ? root.view.primaryHint
-                                           : implicitWidth > root.width ? text : ""
+                                           : implicitWidth > root.most ? text : ""
             ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard)) && hint !== ""
             ToolTip.delay: Tokens.tooltipDelay
             ToolTip.timeout: Tokens.tooltipTimeout
@@ -114,6 +137,7 @@ Flow {
         SplitButton {
             visible: root.splits
             readonly property bool loud: root.downloadLeads && !root.selecting
+            width: Math.min(implicitWidth, root.most)
             height: Tokens.primaryHeight
             topPadding: loud ? 0 : 2
             bottomPadding: topPadding
@@ -127,14 +151,14 @@ Flow {
             onMenuRequested: downloadMenu.rebuild()
         }
         Quiet {
-            visible: root.view.canRewatch
+            visible: root.view.canRewatch && !root.brief
             text: "Volver a ver"
             icon.source: Theme.source(Theme.icon.play)
             onClicked: root.view.rewatch()
         }
         // Watching or downloading also adds it; this is for keeping it without either.
         Quiet {
-            visible: root.view.loaded && !root.view.inLibrary
+            visible: root.view.loaded && !root.view.inLibrary && (!root.brief || !root.leads)
             highlighted: !root.leads && !root.selecting
             topInset: highlighted ? 0 : 2
             bottomInset: topInset
@@ -144,7 +168,7 @@ Flow {
         }
         Quiet {
             id: folder
-            visible: root.view.onDiskCount > 0
+            visible: !root.brief && root.view.onDiskCount > 0
                      && buttons.worded + implicitWidth + buttons.spacing + tools.width <= root.width
             text: "Abrir la carpeta"
             icon.source: Theme.source("e838")
@@ -156,7 +180,7 @@ Flow {
 
             Tool {
                 id: star
-                visible: root.view.loaded && buttons.icons > 1
+                visible: root.view.loaded && !root.brief && buttons.icons > 1
                 icon.source: Theme.source(root.view.favorite ? Theme.icon.starFilled : Theme.icon.star)
                 text: root.view.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
                 Accessible.checkable: true
@@ -165,7 +189,7 @@ Flow {
             }
             Tool {
                 id: bell
-                visible: root.view.airing && root.view.inLibrary && buttons.icons > 2
+                visible: root.view.airing && root.view.inLibrary && !root.brief && buttons.icons > 2
                 icon.source: Theme.source(root.view.notify ? Theme.icon.bell : Theme.icon.bellOff)
                 text: "Episodios nuevos: " + root.newsTexts[root.news].toLowerCase()
                 Accessible.role: Accessible.ButtonMenu
@@ -193,7 +217,7 @@ Flow {
                 sum += item.implicitWidth > 0 ? item.width + spacing : 0
             return sum
         }
-        visible: figures.count > 0
+        visible: figures.count > 0 && !root.brief
         width: Math.min(root.width, line)
         spacing: 28
 

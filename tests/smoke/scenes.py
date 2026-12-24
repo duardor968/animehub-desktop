@@ -336,6 +336,60 @@ def kinds(app, shot):
         shot(app, name)
 
 
+@group("anime-more")
+def more(app, shot):
+    """What the page says and offers where it is not the usual."""
+    app.anime("Ishi no Hana")
+    shot(app, "sensitive")
+    app.scroll(ANIME)
+    shot(app, "sensitive-end")
+    app.anime("Yoru no Zakkaya")
+    shot(app, "again-on-disk")
+    app.anime("Neko no Hikōki")
+    shot(app, "film-again")
+    app.anime("Origami Senki")
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar", role="Button")
+    shot(app, "archived")
+    app.click("Más opciones")
+    shot(app, "archived-menu")
+
+
+@group("anime-bar")
+def bar(app, shot):
+    """What stays under the tabs once the header is out of sight."""
+    for name, title in {
+        "download": "Aoi Rensa",
+        "watch": "Lemon Soda Detectives",
+        "long-name": LONG,
+        "transfer": "Kaze no Kōkai",
+        "outside": "Ishi no Hana",
+        "film": "Neko no Hikōki",
+    }.items():
+        app.anime(title)
+        app.scroll(ANIME, 0.6)
+        shot(app, name)
+    app.anime("Aoi Rensa")
+    app.scroll(ANIME, 0.6)
+    app.click("Más opciones", in_={"type": "PinnedBar"})
+    shot(app, "menu")
+
+
+@group("anime-corner")
+def corner(app, shot):
+    """The corner that chooses an episode, by the pointer and by the keyboard."""
+    app.anime("Origami Senki")
+    app.click("Seleccionar episodio 1")
+    shot(app, "pointer", hover=True)
+    app.click("Seleccionar episodio 4")
+    shot(app, "two")
+    app.key("Up", "Right", "Space")
+    shot(app, "keyboard")
+    app.key("Space")
+    shot(app, "let-go")
+
+
 @group("anime-long")
 def long(app, shot):
     app.anime("Kaze no Kōkai")
@@ -959,6 +1013,9 @@ def offline(app, shot):
     pages(app, shot)
     app.anime("Aoi Rensa")
     shot(app, "anime")
+    app.anime("Mizu no Kioku")  # nothing of it is known here
+    app.until("it gives up", lambda: app.sees("Reintentar"))
+    shot(app, "anime-unknown")
 
 
 @group("stale")
@@ -982,6 +1039,9 @@ def errors(app, shot):
     pages(app, shot)
     app.anime("Aoi Rensa")
     shot(app, "anime")
+    app.anime("Mizu no Kioku")  # nothing of it is known here
+    app.until("it gives up", lambda: app.sees("Reintentar"))
+    shot(app, "anime-unknown")
 
 
 @group("hover")
