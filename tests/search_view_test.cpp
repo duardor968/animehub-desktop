@@ -50,7 +50,7 @@ struct Palette {
     std::unique_ptr<app::LibraryModel> model;
     std::unique_ptr<SearchView> search;
     QString queueAction = QStringLiteral("Pausar cola");
-    bool integrations = true;
+    bool anilist = true;
 
     Palette() {
         if (!server.listen()) {
@@ -76,7 +76,7 @@ struct Palette {
         model = std::make_unique<app::LibraryModel>(*fixture->service, *fixture->manager,
                                                     *fixture->api);
         search = std::make_unique<SearchView>(
-            *fixture->api, *model, [this] { return queueAction; }, [this] { return integrations; });
+            *fixture->api, *model, [this] { return queueAction; }, [this] { return anilist; });
         new QAbstractItemModelTester(
             search.get(), QAbstractItemModelTester::FailureReportingMode::Fatal, search.get());
         search->open();
@@ -549,16 +549,16 @@ private slots:
               std::pair{QStringLiteral("resumen"), QStringLiteral("page.year")},
               std::pair{QStringLiteral("miniaturas"), QStringLiteral("settings.downloads")},
               std::pair{QStringLiteral("tema"), QStringLiteral("settings.appearance")},
-              std::pair{QStringLiteral("integraciones"), QStringLiteral("settings.integrations")},
-              std::pair{QStringLiteral("anilist"), QStringLiteral("settings.integrations")}}) {
+              std::pair{QStringLiteral("integraciones"), QStringLiteral("settings.anilist")},
+              std::pair{QStringLiteral("anilist"), QStringLiteral("settings.anilist")}}) {
             search.setQuery(text);
             search.activate(0);
             QCOMPARE(action.takeFirst().first().toString(), id);
         }
-        palette.integrations = false; // Ajustes has no such section
-        for (const auto& text : {QStringLiteral("integracion"), QStringLiteral("discord")}) {
+        palette.anilist = false; // Ajustes has no such page
+        for (const auto& text : {QStringLiteral("integracion"), QStringLiteral("anilist")}) {
             search.setQuery(text);
-            QVERIFY(!palette.titles(kActions).contains(QStringLiteral("Integraciones")));
+            QVERIFY(!palette.titles(kActions).contains(QStringLiteral("AniList")));
         }
     }
 

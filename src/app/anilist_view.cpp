@@ -1,4 +1,4 @@
-#include "integrations_view.h"
+#include "anilist_view.h"
 
 #include "display.h"
 
@@ -117,41 +117,6 @@ std::pair<QString, QString> stateName(MatchState state) {
 }
 
 } // namespace
-
-// --- Discord
-
-DiscordView::DiscordView(AppSettings& settings, integrations::DiscordPresence* service,
-                         QObject* parent)
-    : QObject(parent), settings_(settings), service_(service) {
-    if (service_ == nullptr) {
-        return;
-    }
-    connect(service_, &integrations::DiscordPresence::changed, this, &DiscordView::changed);
-    connect(&settings_, &AppSettings::discordActivityChanged, this, [this] {
-        service_->setEnabled(settings_.discordActivity());
-        emit changed();
-    });
-}
-
-QString DiscordView::problem() const {
-    using State = integrations::DiscordPresence::State;
-    if (service_ == nullptr) {
-        return {};
-    }
-    switch (service_->state()) {
-    case State::Unreachable:
-        return QStringLiteral("Discord no está abierto");
-    case State::Refused:
-        return QStringLiteral("Discord rechazó la conexión de AnimeHub");
-    case State::Off:
-    case State::Idle:
-    case State::Shown:
-        break;
-    }
-    return {};
-}
-
-// --- AniList
 
 AniListView::AniListView(AppSettings& settings, anilist::Service* service,
                          std::function<void(const QUrl&)> open_url, QObject* parent)

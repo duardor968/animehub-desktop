@@ -34,7 +34,7 @@ def environment(exe, scale):
         "QSG_RHI_DISABLE_DISK_CACHE": "1",
         "QML_DISK_CACHE": "aot",
     }
-    for name in ("API_URL", "DISCORD_APP_ID", "ANILIST_CLIENT_ID", "ANILIST_URL"):
+    for name in ("API_URL", "ANILIST_CLIENT_ID", "ANILIST_URL"):
         env.pop(f"ANIMEHUB_{name}", None)
     if WINDOWS:
         cache = (exe.parent / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")

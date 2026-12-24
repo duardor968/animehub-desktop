@@ -84,10 +84,10 @@ QString homepageString() {
 const QByteArray kSignInMessage = "sign-in ";
 const auto kAniListNotice = QStringLiteral("anilist");
 
-// The public identifier of an integration: the build's, or the one a test gives.
-QString integrationId(const char* variable, const char* built) {
-    const auto given = qEnvironmentVariable(variable).trimmed();
-    return given.isEmpty() ? QString::fromLatin1(built) : given;
+// AnimeHub's public identifier on AniList: the build's, or the one a test gives.
+QString aniListClientId() {
+    const auto given = qEnvironmentVariable("ANIMEHUB_ANILIST_CLIENT_ID").trimmed();
+    return given.isEmpty() ? QStringLiteral(ANIMEHUB_ANILIST_CLIENT_ID) : given;
 }
 
 update::UpdateMode toCoreUpdateMode(AppSettings::UpdateMode mode) {
@@ -431,7 +431,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &library::LibraryService::announce);
     connect(player_.get(), &playback::Player::problem, this,
             [this](const QString& text) { emit message(text, true); });
-    setupIntegrations(api_options.userAgent);
+    setupAniList(api_options.userAgent);
 
     const Services::Shell anime_shell{.open =
                                           [this](const QString& path) {
@@ -490,7 +490,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
         [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
     search_view_ = std::make_unique<SearchView>(
         *api_, *library_model_, [this] { return downloads_view_->queueActionText(); },
-        [this] { return discord_view_->available() || anilist_view_->available(); });
+        [this] { return anilist_view_->available(); });
     // The pages are the window's; these are done here.
     connect(search_view_.get(), &SearchView::actionRequested, this, [this](const QString& id) {
         if (id == u"queue.toggle") {
@@ -689,9 +689,6 @@ void AppController::start() {
         platform::releaseLinkScheme(platform::launcherPath());
     }
     if (!paths_.smoke) {
-        if (discord_) {
-            discord_->setEnabled(settings_->discordActivity());
-        }
         if (anilist_) {
             anilist_->setEnabled(settings_->aniListSync());
         }
@@ -731,22 +728,9 @@ void AppController::start() {
     }
 }
 
-void AppController::setupIntegrations(const QByteArray& user_agent) {
-    if (const auto id = integrationId("ANIMEHUB_DISCORD_APP_ID", ANIMEHUB_DISCORD_APP_ID);
-        !id.isEmpty()) {
-        discord_ = std::make_unique<integrations::DiscordPresence>(
-            *library_repository_, *api_, [this] { return player_->isTracking(); },
-            integrations::DiscordPresence::Options{.applicationId = id});
-        connect(player_.get(), &playback::Player::progressChanged, discord_.get(),
-                &integrations::DiscordPresence::heard);
-        connect(player_.get(), &playback::Player::playbackChanged, discord_.get(),
-                &integrations::DiscordPresence::playbackChanged);
-    }
-    discord_view_ = std::make_unique<DiscordView>(*settings_, discord_.get());
-
+void AppController::setupAniList(const QByteArray& user_agent) {
     namespace anilist = integrations::anilist;
-    if (const auto id = integrationId("ANIMEHUB_ANILIST_CLIENT_ID", ANIMEHUB_ANILIST_CLIENT_ID);
-        !id.isEmpty()) {
+    if (const auto id = aniListClientId(); !id.isEmpty()) {
         anilist::Service::Options options;
         options.signIn.clientId = id;
         // A test profile opens no browser: nobody has to come back.

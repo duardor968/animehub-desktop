@@ -28,7 +28,6 @@ const QStringList& copiedSettings() {
         QStringLiteral("playback/userMpvConfig"),
         QStringLiteral("playback/imageEnhancement"),
         QStringLiteral("notifications/enabled"),
-        QStringLiteral("integrations/discordActivity"),
         QStringLiteral("integrations/aniListSync"),
         QStringLiteral("library/includeSpinOffs"),
         QStringLiteral("library/includeAlternatives"),

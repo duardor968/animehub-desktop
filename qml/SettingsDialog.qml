@@ -27,8 +27,7 @@ ModalDialog {
         { key: "appearance", name: "Apariencia", page: appearancePage },
         { key: "downloads", name: "Descargas", page: downloadsPage },
         { key: "network", name: "Red", page: networkPage },
-        { key: "integrations", name: "Integraciones",
-          file: app.discord.available || app.anilist.available ? fileOf("IntegrationsPage") : "" },
+        { key: "anilist", name: "AniList", file: app.anilist.available ? fileOf("AniListPage") : "" },
         { key: "linked-devices", name: "Dispositivos vinculados", page: linkedDevicesPage },
         { key: "about", name: "Acerca de", page: aboutPage }
     ].filter(category => category.page || category.file)

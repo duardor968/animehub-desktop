@@ -11,9 +11,8 @@ project(
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ANIMEHUB_ENABLE_CLANG_TIDY "Run clang-tidy while compiling" OFF)
-# The public identifiers of AnimeHub on each service (not secrets). Without one, that integration
-# does not exist in the app.
-set(ANIMEHUB_DISCORD_APP_ID "" CACHE STRING "Application ID from discord.com/developers")
+# The public identifier of AnimeHub on AniList (not a secret). Without it, AniList does not exist in
+# the app.
 set(ANIMEHUB_ANILIST_CLIENT_ID "" CACHE STRING
   "Client ID from anilist.co/settings/developer, redirecting to animehub://anilist")
 option(ANIMEHUB_BUNDLE_ENGINES "Download and verify aria2 and mpv next to the executable" ON)
@@ -90,6 +89,8 @@ add_subdirectory(qml/controls)
 qt_add_executable(animehub-desktop WIN32
   src/app/ambient_palette.cpp
   src/app/ambient_palette.h
+  src/app/anilist_view.cpp
+  src/app/anilist_view.h
   src/app/anime_view.cpp
   src/app/anime_view.h
   src/app/app_controller.cpp
@@ -118,8 +119,6 @@ qt_add_executable(animehub-desktop WIN32
   src/app/history_view.h
   src/app/input_modality.cpp
   src/app/input_modality.h
-  src/app/integrations_view.cpp
-  src/app/integrations_view.h
   src/app/jdownloader_view.cpp
   src/app/jdownloader_view.h
   src/app/library_model.cpp
@@ -291,6 +290,7 @@ qt_add_qml_module(animehub-desktop
     qml/search/SearchPanel.qml
     qml/search/SearchRow.qml
     qml/settings/AboutPage.qml
+    qml/settings/AniListPage.qml
     qml/settings/AppearanceSettingsPage.qml
     qml/settings/BackupSection.qml
     qml/settings/ChangelogDialog.qml
@@ -300,7 +300,6 @@ qt_add_qml_module(animehub-desktop
     qml/settings/DownloadsSettingsPage.qml
     qml/settings/EpisodeSearchDialog.qml
     qml/settings/GeneralSettingsPage.qml
-    qml/settings/IntegrationsPage.qml
     qml/settings/LibrarySettingsPage.qml
     qml/settings/LinkedDevicesPage.qml
     qml/settings/MatchesDialog.qml
@@ -383,7 +382,6 @@ target_link_libraries(animehub-desktop
 animehub_configure_target(animehub-desktop)
 target_compile_definitions(animehub-desktop PRIVATE
   ANIMEHUB_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}"
-  ANIMEHUB_DISCORD_APP_ID="${ANIMEHUB_DISCORD_APP_ID}"
   ANIMEHUB_ANILIST_CLIENT_ID="${ANIMEHUB_ANILIST_CLIENT_ID}"
 )
 if(DEFINED ANIMEHUB_ARIA2_VERSION)

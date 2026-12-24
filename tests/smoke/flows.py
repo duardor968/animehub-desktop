@@ -12,7 +12,7 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
-from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes, versions, write_playlist
+from fixture import CLIP, JDOWNLOADER, connect_anilist, move_videos, slugify, true_sizes, versions, write_playlist
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -2256,8 +2256,8 @@ def backup(app):
     app.until("it is as it was", lambda: count(app, library) == works)
 
 
-@flow("integrations", prepare=connect_services)
-def integrations(app):
+@flow("anilist", prepare=connect_anilist)
+def anilist(app):
     server = app.run.anilist
 
     def state(name):
@@ -2267,17 +2267,14 @@ def integrations(app):
     def sign_in():
         address = "Dirección en la que se quedó el navegador"
         app.click("Iniciar sesión")
-        app.js("patience = 0", name="integrationsPage")
+        app.js("patience = 0", name="anilistPage")
         app.until("the way without the browser", lambda: app.sees(address))
         app.click(address)
         app.type(RETURN)
         app.key("Return")
 
-    settings_page(app, "Integraciones")
-    expect(state("SignedOut") and not app.js("app.discord.enabled"), "both off")
-    app.click("Mostrar lo que ves en tu perfil", type="Switch")
-    expect(app.js("app.discord.enabled"), "Discord on")
-    app.click("Mostrar lo que ves en tu perfil", type="Switch")
+    settings_page(app, "AniList")
+    expect(state("SignedOut"), "no session")
     app.click("Iniciar sesión")
     expect(state("SigningIn") and on(app) == "Cancelar", "the keyboard on the way back")
     app.key("Return")
@@ -2335,13 +2332,13 @@ def integrations(app):
     app.until("it is out", lambda: state("SignedOut"))
 
 
-@flow("integrations-none")
-def integrations_none(app):
+@flow("anilist-none")
+def anilist_none(app):
     app.key("Ctrl+,")
-    expect(not app.sees("Integraciones"), "no page without any service")
+    expect(not app.sees("AniList"), "no page without its identifier")
     app.key("Esc", "Ctrl+K")
-    app.type("integraciones")
-    expect(not app.sees("Integraciones", in_=RESULTS), "nor an action that opens it")
+    app.type("anilist")
+    expect(not app.sees("AniList", in_=RESULTS), "nor an action that opens it")
 
 
 @flow("quit", transfers=True, prepare=slow_downloads)
@@ -2602,7 +2599,7 @@ def where(app):
     return f"{place} {kept}"
 
 
-@flow("everywhere-places", prepare=connect_services)
+@flow("everywhere-places", prepare=connect_anilist)
 def everywhere_places(app):
     """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
 
@@ -2680,7 +2677,7 @@ def everywhere_places(app):
         "almacenamiento": "storage", "ajustes": "general", "ajustes de reproduccion": "playback",
         "ajustes de la biblioteca": "library", "apariencia": "appearance",
         "ajustes de descargas": "downloads", "ajustes de red": "network",
-        "integraciones": "integrations",
+        "anilist": "anilist",
         "dispositivos": "linked-devices", "acerca": "about",
     }.items():  # fmt: skip
         if not app.js(f"window.settings().categories.some(category => category.key === '{section}')"):
@@ -2782,7 +2779,7 @@ def everywhere(app):
 # ---- The keyboard
 
 
-@flow("keyboard", prepare=connect_services)
+@flow("keyboard", prepare=connect_anilist)
 def keyboard(app):
     """Tab goes round every page and every kind of dialog: each stop is on screen and shows that
     it has the keyboard, and the round ends where it began."""
@@ -2868,7 +2865,7 @@ def keyboard(app):
 
     app.key("Ctrl+,")
     for category in ("Reproducción", "Biblioteca", "Almacenamiento", "Apariencia", "Descargas",
-                     "Red", "Integraciones", "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
+                     "Red", "AniList", "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
         app.click(category, in_=rows_of("Categorías"))
         round_of(f"Ajustes, {category}", 4)
     app.click("Biblioteca", in_=rows_of("Categorías"))

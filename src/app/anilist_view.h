@@ -1,9 +1,8 @@
-#ifndef ANIMEHUB_APP_INTEGRATIONS_VIEW_H
-#define ANIMEHUB_APP_INTEGRATIONS_VIEW_H
+#ifndef ANIMEHUB_APP_ANILIST_VIEW_H
+#define ANIMEHUB_APP_ANILIST_VIEW_H
 
 #include "app_settings.h"
 #include "integrations/anilist_service.h"
-#include "integrations/discord_presence.h"
 
 #include <QObject>
 #include <QUrl>
@@ -14,42 +13,6 @@
 
 namespace animehub::app {
 
-// Ajustes › Discord: the person's profile there says what they are watching.
-class DiscordView final : public QObject {
-    Q_OBJECT
-    QML_ELEMENT
-    QML_UNCREATABLE("Provided by the application")
-
-    // Built with Discord's public identifier; without it, the section does not exist.
-    Q_PROPERTY(bool available READ available CONSTANT FINAL)
-    Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY changed FINAL)
-    // Only when something keeps it from showing; empty otherwise.
-    Q_PROPERTY(QString problem READ problem NOTIFY changed FINAL)
-
-public:
-    // `service` is null in a copy built without the identifier.
-    DiscordView(AppSettings& settings, integrations::DiscordPresence* service,
-                QObject* parent = nullptr);
-
-    [[nodiscard]] bool available() const {
-        return service_ != nullptr;
-    }
-    [[nodiscard]] bool enabled() const {
-        return settings_.discordActivity();
-    }
-    void setEnabled(bool enabled) {
-        settings_.setDiscordActivity(enabled);
-    }
-    [[nodiscard]] QString problem() const;
-
-signals:
-    void changed();
-
-private:
-    AppSettings& settings_;
-    integrations::DiscordPresence* service_;
-};
-
 // Ajustes › AniList: the account, what would change before anything is written, which work of
 // AniList each anime is, and bringing progress from there.
 class AniListView final : public QObject {
@@ -57,7 +20,7 @@ class AniListView final : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Provided by the application")
 
-    // Built with AniList's public identifier; without it, the section does not exist.
+    // Built with AniList's public identifier; without it, that page does not exist.
     Q_PROPERTY(bool available READ available CONSTANT FINAL)
     Q_PROPERTY(State state READ state NOTIFY changed FINAL)
     // The name of the connected account; empty when there is none.
@@ -210,4 +173,4 @@ private:
 
 } // namespace animehub::app
 
-#endif // ANIMEHUB_APP_INTEGRATIONS_VIEW_H
+#endif // ANIMEHUB_APP_ANILIST_VIEW_H

@@ -636,6 +636,21 @@ private slots:
                  (QStringList{u"PIXELDRAIN"_s, u"MEGA"_s}));
     }
 
+    // Of a feature that is gone, a copy may still say something: the rest of it comes all the same.
+    void restoresAroundASettingThatIsGone() {
+        const auto settings = settingsPath(data_);
+        QVERIFY(writeSettings(settings, {{u"downloads/dubbed"_s, u"true"_s},
+                                         {u"integrations/aniListSync"_s, u"true"_s},
+                                         {u"integrations/gone"_s, u"true"_s}}));
+        const auto after = QSettings(settings, QSettings::IniFormat).allKeys();
+        QCOMPARE(after, (QStringList{u"downloads/dubbed"_s, u"integrations/aniListSync"_s}));
+        // Left in settings.ini, it goes into no copy.
+        QSettings(settings, QSettings::IniFormat).setValue(u"integrations/gone"_s, true);
+        const auto copied = readSettings(settings);
+        QVERIFY(copied);
+        QCOMPARE(QStringList(copied->keys()), after);
+    }
+
     // A new setting has to be placed: in copiedSettings(), or here when it belongs to this PC.
     void everySettingIsPlaced() {
         const QStringList this_pc{

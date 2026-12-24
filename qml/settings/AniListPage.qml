@@ -4,13 +4,12 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Ajustes › Integraciones: the services AnimeHub tells what is watched, each one off until the
-// person turns it on. One that this copy was built without does not exist here.
+// Ajustes › AniList: the person's list there, told what is watched once they sign in. A copy built
+// without AnimeHub's identifier on AniList has no such page.
 SettingsPage {
     id: page
-    objectName: "integrationsPage"
+    objectName: "anilistPage"
 
-    readonly property DiscordView discord: app.discord
     readonly property AniListView anilist: app.anilist
     readonly property int step: anilist.state
     readonly property bool connected: anilist.account !== ""
@@ -46,42 +45,11 @@ SettingsPage {
         function onIncomingDone(message) { page.brought = message }
     }
 
-    component Service: Label {
-        Layout.fillWidth: true
-        Layout.bottomMargin: 4
-        font.family: Tokens.display
-        font.pixelSize: Tokens.subSize
-        font.weight: Font.DemiBold
-        Accessible.role: Accessible.Heading
-    }
-
-    Service {
-        visible: page.discord.available
-        text: "Discord"
-    }
-    SettingSwitch {
-        visible: page.discord.available
-        label: "Mostrar lo que ves en tu perfil"
-        detail: on && page.discord.problem !== "" ? page.discord.problem
-                : "Título, episodio, tiempo restante, póster y enlace a su página. Los animes para adultos no se muestran."
-        detailColor: on && page.discord.problem !== "" ? Tokens.warning : Tokens.muted
-        sentence: true
-        on: page.discord.enabled
-        onSwitched: on => page.discord.enabled = on
-    }
-
-    Service {
-        visible: page.anilist.available
-        Layout.topMargin: page.discord.available ? 28 : 0
-        text: "AniList"
-    }
-
     SettingRow {
         id: account
 
         readonly property bool failed: page.anilist.signInProblem !== ""
 
-        visible: page.anilist.available
         label: page.connected && !page.signingIn ? page.anilist.account : "Cuenta"
         detail: page.signingIn && !failed ? page.anilist.statusText
                 : failed ? page.anilist.signInProblem

@@ -85,12 +85,6 @@ qt_add_library(animehub-core STATIC
   integrations/anilist_service.h
   integrations/anilist_sign_in.cpp
   integrations/anilist_sign_in.h
-  integrations/discord_ipc.cpp
-  integrations/discord_ipc.h
-  integrations/discord_presence.cpp
-  integrations/discord_presence.h
-  integrations/now_playing.cpp
-  integrations/now_playing.h
   library/history.cpp
   library/history.h
   library/library_service.cpp

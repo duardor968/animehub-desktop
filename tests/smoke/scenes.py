@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, versions, write_playlist
+from fixture import JDOWNLOADER, connect_anilist, fill_disk, link_device, move_videos, versions, write_playlist
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -907,29 +907,28 @@ def backup(app, shot):
     shot(app, "search-failed")
 
 
-SERVICES = {"name": "integrationsPage"}
+ANILIST = {"name": "anilistPage"}
 ADDRESS = "Dirección en la que se quedó el navegador"
 
 
 def sign_in(app):
-    app.js("openAt('integrations')", name="settingsDialog", hidden=True)
+    app.js("openAt('anilist')", name="settingsDialog", hidden=True)
     app.click("Iniciar sesión")
-    app.js("patience = 0", **SERVICES)
+    app.js("patience = 0", **ANILIST)
     app.until("the way without the browser", lambda: app.sees(ADDRESS))
     app.click(ADDRESS)
     app.type(RETURN)
     app.click("Iniciar sesión")
 
 
-@group("integrations", prepare=connect_services)
-def integrations(app, shot):
-    app.js("openAt('integrations')", name="settingsDialog", hidden=True)
+@group("anilist", prepare=connect_anilist)
+def anilist(app, shot):
+    app.js("openAt('anilist')", name="settingsDialog", hidden=True)
     app.settle()
     shot(app, "off")
-    app.click("Mostrar lo que ves en tu perfil", type="Switch")
     app.click("Iniciar sesión")
     shot(app, "signing-in")
-    app.js("patience = 0", **SERVICES)
+    app.js("patience = 0", **ANILIST)
     app.until("the way without the browser", lambda: app.sees(ADDRESS))
     app.click(ADDRESS)
     app.type("no es")
@@ -977,15 +976,15 @@ def integrations(app, shot):
 
 def lose_session(run, profile):
     """As a damaged library leaves it: there was one, and nobody knows whose."""
-    connect_services(run, profile)
+    connect_anilist(run, profile)
     with sqlite3.connect(profile / "library.sqlite3") as db:
         db.execute("INSERT INTO anilist_account (id, user_id, name, expired) VALUES (1, 0, '', 1)")
     db.close()
 
 
-@group("integrations-lost", prepare=lose_session)
-def integrations_lost(app, shot):
-    app.js("openAt('integrations')", name="settingsDialog", hidden=True)
+@group("anilist-lost", prepare=lose_session)
+def anilist_lost(app, shot):
+    app.js("openAt('anilist')", name="settingsDialog", hidden=True)
     app.settle()
     shot(app, "page")
 

@@ -452,11 +452,11 @@ int main(int argc, char* argv[]) {
                                  QStringLiteral("linked-devices")};
     if (smoke && (!sizeMatch.hasMatch() || !smokePages.contains(parser.value(smoke_page))))
         return 2;
-    const QStringList smokeSettings{
-        QStringLiteral("general"), QStringLiteral("playback"),     QStringLiteral("library"),
-        QStringLiteral("storage"), QStringLiteral("appearance"),   QStringLiteral("downloads"),
-        QStringLiteral("network"), QStringLiteral("integrations"), QStringLiteral("linked-devices"),
-        QStringLiteral("about")};
+    const QStringList smokeSettings{QStringLiteral("general"),        QStringLiteral("playback"),
+                                    QStringLiteral("library"),        QStringLiteral("storage"),
+                                    QStringLiteral("appearance"),     QStringLiteral("downloads"),
+                                    QStringLiteral("network"),        QStringLiteral("anilist"),
+                                    QStringLiteral("linked-devices"), QStringLiteral("about")};
     if (parser.isSet(smoke_settings) && (!smoke || parser.value(smoke_page) != u"settings" ||
                                          !smokeSettings.contains(parser.value(smoke_settings))))
         return 2;

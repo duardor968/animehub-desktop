@@ -591,10 +591,9 @@ def fill_disk(profile, count):
     db.close()
 
 
-def connect_services(run, profile):
-    """A copy built with the identifiers of Discord and AniList; the latter answers here."""
+def connect_anilist(run, profile):
+    """A copy built with the identifier of AniList, which answers here."""
     run.environment = {
-        "ANIMEHUB_DISCORD_APP_ID": "1",
         "ANIMEHUB_ANILIST_CLIENT_ID": "1",
         "ANIMEHUB_ANILIST_URL": f"{run.base}anilist",
     }

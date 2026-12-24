@@ -1,4 +1,4 @@
-#include "app/integrations_view.h"
+#include "app/anilist_view.h"
 #include "fake_anilist.h"
 #include "library/library_service.h"
 
@@ -13,11 +13,10 @@ using namespace Qt::StringLiterals;
 using namespace std::chrono_literals;
 using animehub::testing::FakeAniList;
 using app::AniListView;
-using app::DiscordView;
 using integrations::anilist::Service;
 using State = AniListView::State;
 
-class IntegrationsViewTest final : public QObject {
+class AniListViewTest final : public QObject {
     Q_OBJECT
 
     std::unique_ptr<QTemporaryDir> folder_;
@@ -119,7 +118,7 @@ private slots:
         view_->finishSignIn(QString::fromLatin1(anilist_->token));
     }
 
-    // Built without the identifiers there is nothing to show, and nothing breaks.
+    // Built without the identifier there is nothing to show, and nothing breaks.
     void unavailable() {
         AniListView anilist(*settings_, nullptr, [](const QUrl&) {});
         QVERIFY(!anilist.available());
@@ -139,31 +138,12 @@ private slots:
                 anilist.incoming().isEmpty() && anilist.candidates(u"x"_s).isEmpty() &&
                 anilist.refused().isEmpty());
         QVERIFY(anilist.statusText().isEmpty() && anilist.account().isEmpty());
-        DiscordView discord(*settings_, nullptr);
-        QVERIFY(!discord.available() && !discord.enabled() && discord.problem().isEmpty());
     }
 
     void offByDefault() {
-        QVERIFY(!settings_->discordActivity());
         QVERIFY(!settings_->aniListSync());
         QVERIFY(view_->available() && !view_->enabled());
         QCOMPARE(view_->state(), State::SignedOut);
-    }
-
-    void discordSwitch() {
-        integrations::DiscordPresence presence(
-            *repository_, *api_, [] { return true; },
-            {.applicationId = u"1"_s, .servers = [] { return QStringList(); }, .retry = 20ms});
-        DiscordView view(*settings_, &presence);
-        QSignalSpy changed(&view, &DiscordView::changed);
-        QVERIFY(view.available() && !view.enabled());
-        view.setEnabled(true);
-        QVERIFY(view.enabled());
-        QVERIFY(changed.count() > 0);
-        QCOMPARE(presence.state(), integrations::DiscordPresence::State::Idle);
-        QVERIFY(view.problem().isEmpty()); // nothing plays: Discord closed is no problem
-        view.setEnabled(false);
-        QCOMPARE(presence.state(), integrations::DiscordPresence::State::Off);
     }
 
     void signsIn() {
@@ -334,5 +314,5 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(IntegrationsViewTest)
-#include "integrations_view_test.moc"
+QTEST_GUILESS_MAIN(AniListViewTest)
+#include "anilist_view_test.moc"

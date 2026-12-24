@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_APP_CONTROLLER_H
 #define ANIMEHUB_APP_CONTROLLER_H
 
+#include "anilist_view.h"
 #include "anime_view.h"
 #include "app_settings.h"
 #include "backup/restore.h"
@@ -9,7 +10,6 @@
 #include "downloads/aria2.h"
 #include "downloads_view.h"
 #include "history_view.h"
-#include "integrations_view.h"
 #include "jdownloader_view.h"
 #include "library_model.h"
 #include "notice_posters.h"
@@ -80,7 +80,6 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::JDownloaderView* jdownloader READ jdownloader CONSTANT FINAL)
     Q_PROPERTY(animehub::app::ProxyView* proxy READ proxy CONSTANT FINAL)
     Q_PROPERTY(animehub::app::RemoteView* remote READ remote CONSTANT FINAL)
-    Q_PROPERTY(animehub::app::DiscordView* discord READ discord CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AniListView* anilist READ anilist CONSTANT FINAL)
     Q_PROPERTY(animehub::app::UpdateView* updater READ updater CONSTANT FINAL)
     Q_PROPERTY(animehub::app::BackupView* backup READ backup CONSTANT FINAL)
@@ -158,9 +157,6 @@ public:
     }
     RemoteView* remote() {
         return remote_view_.get();
-    }
-    [[nodiscard]] DiscordView* discord() {
-        return discord_view_.get();
     }
     [[nodiscard]] AniListView* anilist() {
         return anilist_view_.get();
@@ -279,7 +275,7 @@ private:
     void hideToTray();
     void updateActivity();
     void publishRemoteProfiles();
-    void setupIntegrations(const QByteArray& user_agent);
+    void setupAniList(const QByteArray& user_agent);
     void finishSignIn(const QString& address);
 
     AppPaths paths_;
@@ -301,9 +297,7 @@ private:
     std::unique_ptr<remote::RemoteService> remote_service_;
     std::unique_ptr<RemoteView> remote_view_;
     std::unique_ptr<playback::Player> player_;
-    // None without the public identifier of each service.
-    std::unique_ptr<integrations::DiscordPresence> discord_;
-    std::unique_ptr<DiscordView> discord_view_;
+    // None without AnimeHub's public identifier on AniList.
     std::unique_ptr<integrations::anilist::Service> anilist_;
     std::unique_ptr<AniListView> anilist_view_;
     std::unique_ptr<LibraryModel> library_model_;

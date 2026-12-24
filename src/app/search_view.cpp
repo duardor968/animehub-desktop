@@ -99,10 +99,10 @@ std::optional<int> typos(const QString& asked, const QStringList& words) {
 } // namespace
 
 SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
-                       std::function<QString()> queue_action, std::function<bool()> integrations,
+                       std::function<QString()> queue_action, std::function<bool()> anilist,
                        QObject* parent)
     : QAbstractListModel(parent), api_(api), library_(library),
-      queue_action_(std::move(queue_action)), integrations_(std::move(integrations)) {
+      queue_action_(std::move(queue_action)), anilist_(std::move(anilist)) {
     debounce_.setSingleShot(true);
     connect(&debounce_, &QTimer::timeout, this, &SearchView::askCatalog);
     connect(&library_, &LibraryModel::entriesChanged, this, [this] { index_stale_ = true; });
@@ -326,9 +326,9 @@ QList<SearchView::Action> SearchView::actions() const {
         {.id = QStringLiteral("settings.network"),
          .title = QStringLiteral("Ajustes de red"),
          .words = QStringLiteral("proxy conexión")},
-        {.id = QStringLiteral("settings.integrations"),
-         .title = QStringLiteral("Integraciones"),
-         .words = QStringLiteral("ajustes discord anilist sincronizar cuenta perfil")},
+        {.id = QStringLiteral("settings.anilist"),
+         .title = QStringLiteral("AniList"),
+         .words = QStringLiteral("ajustes integraciones sincronizar cuenta")},
         {.id = QStringLiteral("settings.linked-devices"),
          .title = QStringLiteral("Dispositivos vinculados"),
          .words = QStringLiteral("ajustes navegador web vincular")},
@@ -336,9 +336,8 @@ QList<SearchView::Action> SearchView::actions() const {
          .title = QStringLiteral("Acerca de"),
          .words = QStringLiteral("ajustes versión actualizar novedades")},
     };
-    if (!integrations_()) {
-        actions.removeIf(
-            [](const Action& action) { return action.id == u"settings.integrations"; });
+    if (!anilist_()) {
+        actions.removeIf([](const Action& action) { return action.id == u"settings.anilist"; });
     }
     return actions;
 }
