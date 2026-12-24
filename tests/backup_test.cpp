@@ -198,8 +198,8 @@ class BackupTest : public QObject {
         const auto database = Database::open(libraryPath(data));
         QVERIFY((*database)->run(
             u"INSERT INTO download (slug, number, anime_title, state, target_path, bytes_done, "
-            "queue_order, created_at, updated_at) VALUES (?, 1, 'x', 'paused', 'x', 500, 1, 1, "
-            "1)"_s,
+            u"queue_order, created_at, updated_at) VALUES (?, 1, 'x', 'paused', 'x', 500, 1, 1, "
+            u"1)"_s,
             {slug}));
     }
     // Garbage in the middle of a library that still opens.
@@ -261,8 +261,8 @@ class BackupTest : public QObject {
                 answer(u"powershell"_s,
                        {u"-NoProfile"_s, u"-Command"_s,
                         u"$ErrorActionPreference = 'Stop'; $p = Get-DiskImage '%1' | Get-Disk | "
-                        "Get-Partition; $null = $p | Format-Volume -FileSystem NTFS -Force; $p | "
-                        "Add-PartitionAccessPath -AccessPath '%2'"_s.arg(
+                        u"Get-Partition; $null = $p | Format-Volume -FileSystem NTFS -Force; $p | "
+                        u"Add-PartitionAccessPath -AccessPath '%2'"_s.arg(
                             disk_, QDir::toNativeSeparators(folder_))});
             }
 #endif
@@ -469,7 +469,7 @@ private slots:
             if (whole) {
                 const auto database = Database::open(library);
                 auto rows = (*database)->run(u"SELECT COUNT(DISTINCT start_year) FROM anime WHERE "
-                                             "slug IN ('obra-1', 'obra-200')"_s);
+                                             u"slug IN ('obra-1', 'obra-200')"_s);
                 years = rows && rows->next() ? rows->value(0).toInt() : 0;
             }
             if (!whole || years != 1)
@@ -491,10 +491,10 @@ private slots:
             downloads::DownloadRepository queue(**database);
             QVERIFY((*database)->run(
                 u"INSERT INTO download (slug, number, anime_title, state, target_path, "
-                "queue_order, created_at, updated_at, engine_device) VALUES ('obra-1', 1, 'Obra', "
-                "'queued', 'D:/SECRETQUEUE/x', 1, 1, 1, 'SECRETDEVICE')"_s));
+                u"queue_order, created_at, updated_at, engine_device) VALUES ('obra-1', 1, 'Obra', "
+                u"'queued', 'D:/SECRETQUEUE/x', 1, 1, 1, 'SECRETDEVICE')"_s));
             QVERIFY((*database)->run(u"INSERT INTO download_request_receipt VALUES "
-                                     "('SECRETREQUEST', 1, 'SUB', 'obra-1', 1)"_s));
+                                     u"('SECRETREQUEST', 1, 'SUB', 'obra-1', 1)"_s));
         }
         {
             QSettings settings(settingsPath(data_), QSettings::IniFormat);
@@ -653,9 +653,9 @@ private slots:
             return rows && rows->next() ? rows->value(0) : QVariant(u"<failed>"_s);
         };
         run(u"INSERT INTO download (id, slug, number, anime_title, state, target_path, "
-            "bytes_done, queue_order, created_at, updated_at) VALUES (41, 'actual-2', 4, "
-            "'Actual 2', 'paused', 'D:/x/Actual 2 - 04', 500, 1, 1, 1), (57, 'copia-1', 3, "
-            "'Copia 1', 'queued', 'D:/x/Copia 1 - 03', 0, 2, 1, 1)"_s);
+            u"bytes_done, queue_order, created_at, updated_at) VALUES (41, 'actual-2', 4, "
+            u"'Actual 2', 'paused', 'D:/x/Actual 2 - 04', 500, 1, 1, 1), (57, 'copia-1', 3, "
+            u"'Copia 1', 'queued', 'D:/x/Copia 1 - 03', 0, 2, 1, 1)"_s);
         run(u"DELETE FROM download WHERE id = 57"_s);
         run(u"INSERT INTO download_request_receipt VALUES ('req', 4, 'SUB', 'actual-2', 41)"_s);
         const auto before = createCopy(data_, path(u"before.ahbackup"_s), BackupKind::Manual);
@@ -959,7 +959,7 @@ private slots:
         QTest::addColumn<bool>("own");
         QTest::newRow("a trigger")
             << QStringList{u"CREATE TRIGGER t AFTER INSERT ON download BEGIN DELETE FROM anime; "
-                           "END"_s}
+                           u"END"_s}
             << true;
         QTest::newRow("a view for a table")
             << QStringList{u"DROP TABLE viewing"_s,
@@ -1018,9 +1018,9 @@ private slots:
             const auto database = Database::open(libraryPath(data_));
             for (const auto& sql :
                  {u"INSERT INTO anilist_match (slug, state, sent_progress, sent_score, checked_at) "
-                  "VALUES ('obra-1', 'linked', 7, 9, 0)"_s,
+                  u"VALUES ('obra-1', 'linked', 7, 9, 0)"_s,
                   u"INSERT INTO anilist_pending (slug, wanted, queued_at) VALUES ('obra-1', "
-                  "'SECRETWANTED', 0)"_s,
+                  u"'SECRETWANTED', 0)"_s,
                   u"INSERT INTO anilist_account (id, user_id, name) VALUES (1, 7, 'SECRETNAME')"_s})
                 QVERIFY((*database)->run(sql));
         }
@@ -1657,8 +1657,8 @@ private slots:
             QVERIFY(library.setEpisodeFile(u"obra-1"_s, 2, outside, 5));
             QVERIFY((*database)->run(
                 u"INSERT INTO download (slug, number, anime_title, state, target_path, "
-                "queue_order, created_at, updated_at) VALUES ('obra-1', 2, 'Obra', 'paused', ?, "
-                "1, 1, 1)"_s,
+                u"queue_order, created_at, updated_at) VALUES ('obra-1', 2, 'Obra', 'paused', ?, "
+                u"1, 1, 1)"_s,
                 {app + u"/videos/x"_s}));
             QSettings settings(settingsPath(portable->data), QSettings::IniFormat);
             settings.setValue(u"downloads/directory"_s, app + u"/videos"_s);

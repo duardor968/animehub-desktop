@@ -118,7 +118,7 @@ private slots:
         QTRY_VERIFY(app.view.problem().startsWith(u"No se pudo guardar."));
         QCOMPARE(BackupView::describe({backup::BackupIssue::NewerVersion, {}, u"1.4.0"_s}),
                  u"Esta copia es de AnimeHub 1.4.0, una versión más reciente. Actualiza AnimeHub "
-                 "para restaurarla."_s);
+                 u"para restaurarla."_s);
         for (int issue = 0; issue <= int(backup::BackupIssue::LibraryUnavailable); ++issue)
             QVERIFY(BackupView::describe({static_cast<backup::BackupIssue>(issue), {}, {}})
                         .endsWith(u'.'));
@@ -152,7 +152,7 @@ private slots:
         emit app.service.automaticFailed({backup::BackupIssue::CannotWrite, {}, {}});
         QCOMPARE(app.view.automaticProblem(),
                  u"No se pudo hacer la copia automática. No se pudo guardar. Comprueba que queda "
-                 "espacio y que puedes escribir en la carpeta."_s);
+                 u"espacio y que puedes escribir en la carpeta."_s);
         emit app.service.automaticFinished(false);
         QCOMPARE(app.view.automaticProblem(), QString());
     }
@@ -225,7 +225,7 @@ private slots:
         QCOMPARE(app.view.missingText(), QString());
         QCOMPARE(app.view.search().value(u"summary"_s).toString(),
                  u"Ningún episodio por enlazar en esta carpeta · 1 no está · 1 vídeo no reconocido "
-                 "· 3 vídeos ya enlazados"_s);
+                 u"· 3 vídeos ya enlazados"_s);
         app.view.dismissSearch();
         QVERIFY(app.view.search().isEmpty());
         app.view.searchIn(QUrl::fromLocalFile(path(u"desconectado"_s)));
