@@ -7,6 +7,8 @@
 #include <QImage>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QQmlEngine>
+#include <QQmlIncubator>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSet>
@@ -87,6 +89,10 @@ public:
 
     // Nothing asked to the API or to a server still on its way, no image or page still loading.
     [[nodiscard]] bool idle() const {
+        // The rows a list makes in its spare time have no place until it lays itself out.
+        const auto* rows = qmlEngine(window_)->incubationController();
+        if (rows && rows->incubatingObjectCount() > 0)
+            return false;
         if (network_)
             for (const auto* reply : network_->findChildren<QNetworkReply*>())
                 if (reply->isRunning() && !endless(*reply))

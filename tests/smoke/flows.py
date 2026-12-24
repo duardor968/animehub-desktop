@@ -347,7 +347,7 @@ def search(app):
     app.type("tennis")
     expect(listed() == ["Kumo no Shita no Tennis"], f"one work in the list, not {listed()}")
     app.key("Esc")
-    expect(listed() == whole, "the whole list back")
+    expect(listed() == whole, f"the whole list back, {whole}, not {listed()}")
     app.click("Inicio")  # the mouse, and then the keyboard at once
     app.key("Ctrl+F")
     for asked, title in {
