@@ -80,6 +80,10 @@ Item {
         acceptedButtons: Qt.RightButton
         onTapped: root.menuRequested(root.row, null)
     }
+    Keys.onMenuPressed: menuRequested(row, more)
+
+    // The button that is always there.
+    function focusEpisodes(reason) { episodes.forceActiveFocus(reason) }
 
     Item {
         id: subject
@@ -92,7 +96,8 @@ Item {
             radius: 8
             offset.y: 6
             blur: 22
-            color: Tokens.dark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0.1, 0.1, 0.16, 0.28)
+            color: Tokens.shadow
+            opacity: Tokens.dark ? 0.55 : 0.28
         }
         Picture {
             id: poster
@@ -224,6 +229,7 @@ Item {
                     onClicked: root.downloads.forceSeries(root.downloads.headerSlug)
                 }
                 Button {
+                    id: episodes
                     objectName: "heroEpisodesToggle"
                     onArt: true
                     text: root.expanded ? "Ocultar episodios" : "Episodios (" + root.downloads.headerTaskCount + ")"

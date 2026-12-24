@@ -28,6 +28,8 @@ Item {
     property bool queueFolded: String(app.settings.value("downloads/queueFolded", false)) === "true"
     property bool completedFolded: String(app.settings.value("downloads/completedFolded", false)) === "true"
     property bool pendingFolded: false
+    onPendingFoldedChanged: release()
+    onCompactChanged: release()
     onActiveFoldedChanged: app.settings.setValue("downloads/activeFolded", activeFolded)
     onQueueFoldedChanged: app.settings.setValue("downloads/queueFolded", queueFolded)
     onCompletedFoldedChanged: app.settings.setValue("downloads/completedFolded", completedFolded)
@@ -35,6 +37,7 @@ Item {
     // Unfolded series, by slug; kept while a series moves between sections.
     property var expanded: ({})
     function toggle(slug) {
+        release()
         const next = Object.assign({}, expanded)
         if (next[slug])
             delete next[slug]
@@ -115,6 +118,129 @@ Item {
             header.focusFirst(reason)
     }
 
+    // The series on top goes, or changes under the keyboard: that button is not there any more.
+    readonly property Item focused: Window.activeFocusItem
+    property Item leadSeat: null
+    property bool leadHeld: false
+    readonly property bool leadLost: visible && leadHeld && (!led || leadSeat === null || !leadSeat.visible)
+                                     && (focused === null || !focused.visible || holds(lead, focused)
+                                         || holds(focused, lead) || holds(focused, leadFold))
+    function holds(item, outer) {
+        for (let up = item; up !== null; up = up.parent) {
+            if (up === outer)
+                return true
+        }
+        return false
+    }
+    onFocusedChanged: {
+        if (holds(focused, lead) || holds(focused, leadFold)) {
+            leadSeat = focused
+            leadHeld = true
+        } else if (holds(focused, page)) {
+            leadHeld = false
+        } else if (leadSeat !== null && leadSeat.visible && holds(lead, focused)) {
+            leadHeld = false // let go with a click
+        }
+    }
+    onLeadLostChanged: if (leadLost) Qt.callLater(rescue)
+    function rescue() {
+        if (!leadLost)
+            return
+        leadHeld = false
+        const reason = InputModality.reason
+        if (led) {
+            lead.focusEpisodes(reason)
+            return
+        }
+        if (activeSection.open)
+            activeSection.focusRow(0, reason)
+        else if (queueSection.open)
+            queueSection.focusRow(0, reason)
+        else if (pendingRows.count > 0)
+            (pendingRows.itemAt(0) as PendingRow).focusRow(reason)
+        else if (completedSection.open)
+            completedSection.focusRow(0, reason)
+        else
+            header.focusFirst(reason)
+    }
+
+    // Further down, what is read stays where it is while series come and go above it: the row at the
+    // pointer or, without it, the first one on view.
+    property Item anchor: null
+    readonly property real anchorTop: topOf(anchor)
+    property real anchorSeen: 0
+    property bool anchoring: false
+    readonly property list<Repeater> lists: [activeSection.repeater, queueSection.repeater, pendingRows,
+                                            completedSection.repeater]
+    function topOf(item) {
+        let top = 0
+        for (let up = item; up !== null && up !== scroll.contentItem; up = up.parent)
+            top += up.y
+        return top
+    }
+    function hold(row) {
+        anchoring = true
+        anchor = row
+        anchorSeen = anchorTop
+        anchoring = false
+    }
+    onAnchorTopChanged: {
+        if (anchoring || anchor === null)
+            return
+        const moved = anchorTop - anchorSeen
+        anchorSeen = anchorTop
+        scroll.contentY = Math.max(0, scroll.contentY + moved)
+    }
+    function pickAnchor() {
+        if (released.running)
+            return
+        const at = scroll.contentY + (over.hovered ? over.point.position.y : Tokens.topBarHeight)
+        hold(scroll.contentY > 0 && at >= sections.y + leadFold.y + leadFold.height ? rowAt(at) : null)
+    }
+    // The first row that ends below there, or the last one.
+    function rowAt(at) {
+        let last = null
+        for (const rows of lists) {
+            let low = 0
+            let high = rows.count
+            while (low < high) {
+                const middle = (low + high) >> 1
+                const row = rows.itemAt(middle)
+                if (topOf(row) + row.height > at)
+                    high = middle
+                else
+                    low = middle + 1
+            }
+            if (low < rows.count)
+                return rows.itemAt(low)
+            last = rows.itemAt(rows.count - 1) ?? last
+        }
+        return last
+    }
+    // What a person unfolds or moves takes the place it needs.
+    function release() {
+        hold(null)
+        released.restart()
+    }
+    function anchorGone(rows, row, index) {
+        if (row !== anchor)
+            return
+        if (over.hovered)
+            release()
+        else
+            hold(rows.itemAt(index))
+    }
+    Timer {
+        id: released
+        interval: Tokens.medium + 60
+        onTriggered: page.pickAnchor()
+    }
+    HoverHandler {
+        id: over
+        onHoveredChanged: Qt.callLater(page.pickAnchor)
+        onPointChanged: Qt.callLater(page.pickAnchor)
+    }
+
     Backdrop {
         readonly property real remaining: Math.max(0, 1 - scroll.contentY / 150)
 
@@ -138,6 +264,7 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         // A mouse drag moves a series or takes a file, not the page; the wheel scrolls it.
         acceptedButtons: Qt.NoButton
+        onContentYChanged: Qt.callLater(page.pickAnchor)
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
 
         Column {
@@ -222,6 +349,10 @@ Item {
                 onEpisodeCancelRequested: (series, episode) =>
                     page.askCancelEpisode(episode.taskId, episode.label, series, episode.partial)
                 onStepped: way => page.step(section, way)
+                onReordered: page.release()
+                onRowGone: (row, index) => page.anchorGone(section.repeater, row, index)
+                steady: row => page.anchor !== null && row !== null && !(row === page.anchor && over.hovered)
+                               && page.topOf(row) <= page.anchorTop
                 onFocusLeft: (slug, index) => Qt.callLater(page.refocus, section, slug, index)
             }
 
@@ -230,7 +361,10 @@ Item {
                 title: "También descargando"
                 series: page.downloads.active
                 folded: page.activeFolded
-                onFoldToggled: page.activeFolded = !page.activeFolded
+                onFoldToggled: {
+                    page.release()
+                    page.activeFolded = !page.activeFolded
+                }
             }
             Section {
                 id: queueSection
@@ -238,7 +372,10 @@ Item {
                 series: page.downloads.queue
                 sortable: true
                 folded: page.queueFolded
-                onFoldToggled: page.queueFolded = !page.queueFolded
+                onFoldToggled: {
+                    page.release()
+                    page.queueFolded = !page.queueFolded
+                }
             }
 
             Column {
@@ -264,6 +401,8 @@ Item {
                     }
                 }
                 Repeater {
+                    id: pendingRows
+                    onItemRemoved: (index, item) => page.anchorGone(pendingRows, item, index)
                     model: page.pending && !page.pendingFolded ? page.library.downloadShelf : null
                     delegate: PendingRow {
                         width: sections.width
@@ -284,7 +423,10 @@ Item {
                 series: page.downloads.completed
                 finished: true
                 folded: page.completedFolded
-                onFoldToggled: page.completedFolded = !page.completedFolded
+                onFoldToggled: {
+                    page.release()
+                    page.completedFolded = !page.completedFolded
+                }
                 tools: Button {
                     flat: true
                     text: "Vaciar la lista"

@@ -15,6 +15,8 @@ Item {
     signal opened()
     signal downloadRequested()
 
+    function focusRow(reason) { row.forceActiveFocus(reason) }
+
     height: compact ? 48 : 80
 
     HoverHandler { id: over }

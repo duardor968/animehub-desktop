@@ -21,6 +21,7 @@ Column {
     // Unfolded series, by slug.
     property var unfolded: ({})
     property alias tools: heading.tools
+    property alias repeater: rows
     readonly property bool open: series.count > 0 && !folded
 
     signal foldToggled()
@@ -32,6 +33,11 @@ Column {
     signal stepped(int step)
     // The row with the keyboard is not here any more.
     signal focusLeft(string slug, int index)
+    signal rowGone(Item row, int index)
+    signal reordered()
+
+    // Whether the page keeps in place what is under a row that comes or goes: nothing glides then.
+    property var steady: row => false
 
     function rowAt(index) { return rows.itemAt(index) as SeriesRow }
     function focusRow(index, reason) {
@@ -109,6 +115,7 @@ Column {
                 }
                 onItemRemoved: (index, item) => {
                     const gone = item as SeriesRow
+                    root.rowGone(gone, index)
                     if (gone.activeFocus && root.open)
                         root.focusLeft(gone.slug, index)
                 }
@@ -135,9 +142,12 @@ Column {
     }
     Connections {
         target: root.series
-        function onRowsAboutToBeMoved() { root.shift() }
-        function onRowsAboutToBeInserted() { root.shift() }
-        function onRowsAboutToBeRemoved() { root.shift() }
+        function onRowsAboutToBeMoved() {
+            root.reordered()
+            root.shift()
+        }
+        function onRowsAboutToBeInserted(parent, first) { if (!root.steady(root.rowAt(first))) root.shift() }
+        function onRowsAboutToBeRemoved(parent, first) { if (!root.steady(root.rowAt(first))) root.shift() }
     }
 
     // Dragging a row: from where, to where it would go, and the room the ones between make.
