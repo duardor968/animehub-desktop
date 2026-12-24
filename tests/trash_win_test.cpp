@@ -86,6 +86,7 @@ class TrashTest : public QObject {
 
     std::unique_ptr<QSettings> bin_;
     QVariant capacity_;
+    bool full_ = false;
 
 private slots:
     void initTestCase() {
@@ -106,8 +107,10 @@ private slots:
         bin_->sync();
     }
 
+    // Emptied while Windows still makes room in it, the bin can hang for ever, and nothing says
+    // when Windows is done: once it has been full, what is in it stays, the oldest to go first.
     void init() {
-        QVERIFY(emptied());
+        QVERIFY(full_ || emptied());
     }
 
     void cleanupTestCase() {
@@ -143,6 +146,7 @@ private slots:
 
     // A full bin takes one more, as from the Explorer: Windows deletes the oldest, a while later.
     void aFullBinTakesOneMore() {
+        full_ = true;
         const QTemporaryDir root;
         QStringList places;
         for (int number = 1; number <= 6; ++number) {
@@ -161,7 +165,6 @@ private slots:
         QCOMPARE(QFileInfo(path).size(), 8 * kMega);
         const auto last = platform::moveToTrash(path, 12 * kMega);
         QVERIFY(last);
-        // Emptied while Windows still has room to make, the bin can hang for ever.
         QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(places.at(places.size() - 2)), 60'000);
         QVERIFY(QFile::exists(*last));
     }
