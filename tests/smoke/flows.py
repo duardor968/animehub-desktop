@@ -372,6 +372,59 @@ def work_menu(app):
     expect(app.sees("Asagao no Rakugo", name="pageTitle"), "the page of the work")
 
 
+# ---- Settings, news and leaving
+
+
+@flow("preferences")
+def preferences(app):
+    def setting(name):
+        return app.js(f"app.settings.{name}")
+
+    app.key("Ctrl+,")
+    app.click("Reproducción")
+    app.until("the default player is offered",
+              lambda: app.sees("VLC es tu reproductor predeterminado"))  # fmt: skip
+    app.click("Usar VLC")
+    app.until("it is the one in use", lambda: setting("player") == "vlc")
+    expect(not app.sees("VLC es tu reproductor predeterminado"), "the offer gone once answered")
+    expect(app.focus()["labels"][0] == "Reproductor", "the keyboard on the setting")
+
+    app.click("Descargas", type="ItemDelegate")
+    expect(app.sees("Necesitan JDownloader"), "why two servers cannot be used, in sight")
+    app.click("Pixeldrain", type="CheckBox")
+    app.until("one server less", lambda: "PIXELDRAIN" in app.js("app.settings.providerSwitches"
+              ".filter(entry => !entry.checked).map(entry => entry.key).join()"))  # fmt: skip
+    app.key("Space")
+    app.until("back with the keyboard, still on its box", lambda: "PIXELDRAIN" not in app.js(
+        "app.settings.providerSwitches.filter(entry => !entry.checked).map(entry => entry.key).join()"))
+
+    app.send("update", text="available")
+    app.click("Acerca de")
+    app.click(like="Ver las novedades")
+    app.settle()
+    expect(app.sees("Versión 1.1.0, Nueva"), "the version that waits, first among the news")
+    app.key("Esc", "Esc")
+    expect(not app.sees(name="settingsDialog"), "Esc to close Novedades and then Ajustes")
+
+
+@flow("quit", transfers=True, prepare=slow_downloads)
+def leave(app):
+    app.js(f"app.library.downloadPendingOf('{slugify(FIRST)}')")
+    app.until("it transfers", lambda: "downloading" in states(app, FIRST).values())
+    app.until("the tray says it", lambda: app.js("app.activity").startswith("Descargando "))
+    app.js("app.requestQuit()")
+    app.settle()
+    expect(app.sees("¿Salir de AnimeHub?"), "a question before leaving")
+    expect(app.sees(like="al volver a abrir AnimeHub"), "what happens to the downloads")
+    app.key("Esc")
+    expect(not app.sees("¿Salir de AnimeHub?"), "Esc to stay")
+    app.key("Ctrl+Q")
+    app.settle()
+    with contextlib.suppress(Failure):  # it leaves before it answers
+        app.click("Salir")
+    expect(app.process.wait(20) == 0, "AnimeHub to leave")
+
+
 # ---- The keyboard
 
 
@@ -429,9 +482,13 @@ def keyboard(app):
     expect(back == list(range(8, 0, -1)), f"up the episodes, not {back}")
 
     app.key("Ctrl+,")
-    round_of("Ajustes", 5)
-    while not str(app.focus()["labels"][:1]).startswith("['Más información"):
-        tab("Ajustes")
+    for category in ("Reproducción", "Biblioteca", "Apariencia", "Descargas", "Red",
+                     "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
+        app.click(category, in_=rows_of("Categorías"))
+        round_of(f"Ajustes, {category}", 4)
+    app.click("Biblioteca", in_=rows_of("Categorías"))
+    expect(any(str(tab("Ajustes")["labels"][:1]).startswith("['Más información")
+               for _ in range(10)), "an ⓘ among the first stops of Biblioteca")  # fmt: skip
     app.key("Esc")
     expect(not app.sees(name="settingsDialog"), "Esc to close Ajustes from the ⓘ of a row")
 

@@ -340,13 +340,37 @@ def downloads_series(app, shot):
 @group("settings")
 def settings(app, shot):
     app.key("Ctrl+,")
-    names = ("general", "appearance", "downloads", "network", "linked-devices", "about")
+    names = ("general", "playback", "library", "appearance", "downloads", "network",
+             "linked-devices", "about")  # fmt: skip
     for name in names:
         app.js(f"openAt('{name}')", name="settingsDialog")
         app.settle()
         if name == "linked-devices":  # it proposes the name of whatever machine this is
             app.js("text = 'PC del salón'", id="LinkedDevicesPage.deviceName")
         shot(app, name)
+    app.js("openAt('playback')", name="settingsDialog")
+    app.click("Reproductor", type="SettingChoice")
+    shot(app, "playback-list")
+    app.key("Esc")
+    app.js("openAt('network')", name="settingsDialog")
+    app.click("Proxy manual")
+    app.click("SOCKS5")
+    app.click("Requiere autenticación", type="Switch")
+    shot(app, "network-manual")
+
+
+@group("settings-jdownloader", settings=JDOWNLOADER | {"jdownloader/mode": "local"})
+def settings_jdownloader(app, shot):
+    app.js("openAt('downloads')", name="settingsDialog", hidden=True)
+    for name, mode in {"local": 1, "account": 2}.items():
+        app.js(f"app.settings.jdownloader = {mode}")
+        app.settle()
+        shot(app, name)
+        app.js("const view = currentPage.contentItem; "
+               "view.contentY = Math.max(0, view.contentHeight - view.height)",
+               name="settingsDialog")  # fmt: skip
+        app.settle()
+        shot(app, f"{name}-end")
 
 
 @group("devices", prepare=lambda run, profile: link_device(profile))
@@ -355,6 +379,12 @@ def devices(app, shot):
     app.js("openAt('linked-devices')", name="settingsDialog")
     app.settle()
     shot(app, "linked")
+    app.click("Desvincular Tableta")
+    shot(app, "unlink")
+    app.key("Esc")
+    app.click("Generar código")
+    app.wait("app.remote.code !== ''")
+    shot(app, "code")
 
 
 @group("dialogs")
@@ -362,6 +392,10 @@ def dialogs(app, shot):
     app.js("app.closeDecisionNeeded()")
     app.settle()
     shot(app, "close")
+    app.key("Esc")
+    app.js("app.quitDecisionNeeded()")
+    app.settle()
+    shot(app, "quit")
     app.key("Esc")
     app.js("open()", name="changelogDialog", hidden=True)
     app.settle()
@@ -402,7 +436,15 @@ def updates(app, shot):
         app.send("update", text=state)
         app.settle()
         shot(app, state)
-    app.key("Esc")
+    for state in ("available", "downloading", "ready"):
+        app.send("update", text=state)
+        app.js("openAt('general')", name="settingsDialog")
+        app.settle()
+        shot(app, f"foot-{state}")
+    app.click("Novedades")
+    app.settle()
+    shot(app, "news")
+    app.key("Esc", "Esc")
     for state in ("notify-available", "notify-downloading"):
         app.send("update", text=state)
         app.settle()
