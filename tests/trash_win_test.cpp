@@ -4,6 +4,7 @@
 #include "library/storage_cleaner.h"
 #include "library_test_support.h"
 
+#include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStorageInfo>
@@ -24,6 +25,8 @@ namespace {
 
 const auto kA = QStringLiteral("a");
 constexpr qint64 kMega = 1024 * 1024;
+// The file this same program only moves to the bin, instead of testing.
+constexpr auto kFirst = "ANIMEHUB_TEST_FIRST_IN_BIN";
 
 // The bin's settings for the disk of `path`.
 std::unique_ptr<QSettings> binOf(const QString& path) {
@@ -37,6 +40,11 @@ std::unique_ptr<QSettings> binOf(const QString& path) {
                        "BitBucket\\Volume\\") +
             volume.mid(volume.indexOf(u'{')).chopped(1),
         QSettings::NativeFormat);
+}
+
+// The real bin is emptied, filled and resized: only on a CI machine, never on anybody's.
+bool isCi() {
+    return qEnvironmentVariable("GITHUB_ACTIONS") == u"true";
 }
 
 bool emptied() {
@@ -81,13 +89,16 @@ class TrashTest : public QObject {
 
 private slots:
     void initTestCase() {
-        if (qEnvironmentVariable("GITHUB_ACTIONS") != u"true") {
+        if (!isCi()) {
             QSKIP("it fills and resizes the real bin: only on a CI machine");
         }
         const QTemporaryDir root;
-        // Windows sets a disk's bin up as something goes to it.
-        QVERIFY(emptied());
-        QVERIFY(platform::moveToTrash(made(root.filePath(QStringLiteral("first.mp4")), 1)));
+        // Windows sets a disk's bin up as something goes to it, and each program reads its size
+        // once: another one does it, so that this one meets the size below.
+        qputenv(kFirst, made(root.filePath(QStringLiteral("first.mp4")), 1).toUtf8());
+        const int moved = QProcess::execute(QCoreApplication::applicationFilePath(), {});
+        qunsetenv(kFirst);
+        QCOMPARE(moved, 0);
         bin_ = binOf(root.path());
         capacity_ = bin_->value(QStringLiteral("MaxCapacity"));
         QVERIFY(capacity_.toInt() > 0);
@@ -128,6 +139,27 @@ private slots:
         QCOMPARE(moved.error(), TrashProblem::TooBig);
         QCOMPARE(QFileInfo(path).size(), 21 * kMega);
         QCOMPARE(QDir(root.path()).entryList(QDir::Files), QStringList{QStringLiteral("a.mp4")});
+    }
+
+    // A full bin takes one more, as from the Explorer: Windows deletes the oldest, a while later.
+    void aFullBinTakesOneMore() {
+        const QTemporaryDir root;
+        QStringList places;
+        for (int number = 1; number <= 6; ++number) {
+            const auto place =
+                platform::moveToTrash(made(root.filePath(QStringLiteral("%1.mp4").arg(number)), 8));
+            QVERIFY(place);
+            places.append(*place);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(places.first()), 60'000);
+        QVERIFY(QFile::exists(places.last()));
+        // One that does not fit beside what the same action moved stays, whatever else there is.
+        const auto path = made(root.filePath(QStringLiteral("a.mp4")), 8);
+        const auto refused = platform::moveToTrash(path, 13 * kMega);
+        QVERIFY(!refused);
+        QCOMPARE(refused.error(), TrashProblem::TooBig);
+        QCOMPARE(QFileInfo(path).size(), 8 * kMega);
+        QVERIFY(platform::moveToTrash(path, 12 * kMega));
     }
 
     // Not even without knowing how much it takes: Windows deletes it and it comes back.
@@ -197,16 +229,22 @@ private slots:
         QCOMPARE(QDir(root.path()).entryList(QDir::Files), QStringList{QStringLiteral("a.mp4")});
     }
 
-    // Through the cleanup: what it says is in the bin is there, and comes back.
+    // Through the cleanup and the page of an anime: what they say is in the bin is there, and comes
+    // back.
     void theCleanupLosesNothing_data() {
+        QTest::addColumn<bool>("page");
         QTest::addColumn<int>("files");
         QTest::addColumn<int>("megas");
         QTest::addColumn<int>("moved");
-        QTest::newRow("one larger than the bin") << 1 << 60 << 0;
-        // Windows would delete the first ones to make room for the last.
-        QTest::newRow("six that do not fit together") << 6 << 8 << 2;
+        for (const bool page : {false, true}) {
+            const auto* where = page ? "page" : "cleanup";
+            QTest::addRow("%s, one larger than the bin", where) << page << 1 << 60 << 0;
+            // Windows would delete the first ones to make room for the last.
+            QTest::addRow("%s, six that do not fit together", where) << page << 6 << 8 << 2;
+        }
     }
     void theCleanupLosesNothing() {
+        QFETCH(bool, page);
         QFETCH(int, files);
         QFETCH(int, megas);
         QFETCH(int, moved);
@@ -217,28 +255,40 @@ private slots:
         for (int number = 1; number <= files; ++number) {
             paths.append(fixture.keep(kA, number, {}, megas * kMega));
         }
-        const auto result = real.clean(paths);
-        QCOMPARE(result.count, moved);
-        for (const auto& file : result.files) {
-            QVERIFY(QFile::exists(file.file.trashPath));
+        library::Trashed trashed;
+        if (page) {
+            const auto result = real.service.trashWatched(kA);
+            QVERIFY(result);
+            trashed = *result;
+        } else {
+            const auto result = real.clean(paths);
+            trashed = {.count = result.count, .bytes = result.bytes, .kept = result.kept};
+            for (const auto& file : result.files) {
+                trashed.files.append(file.file);
+            }
         }
-        if (moved < files) {
-            QCOMPARE(result.kept.at(Kept::TooBig), files - moved);
-            // The page of the anime goes the same way.
-            const auto page = real.service.trashWatched(kA);
-            QVERIFY(page);
-            QCOMPARE(page->count, 0);
-            QCOMPARE(page->kept.at(Kept::TooBig), files - moved);
+        QCOMPARE(trashed.count, moved);
+        // Together they fit: Windows, which makes room only later, has none to make.
+        QVERIFY(trashed.bytes <= 20 * kMega);
+        for (const auto& file : std::as_const(trashed.files)) {
+            QVERIFY(QFile::exists(file.trashPath));
         }
-        QSignalSpy restored(&real.cleaner, &StorageCleaner::restored);
-        real.cleaner.restore(result.files);
-        QVERIFY(!restored.isEmpty() || restored.wait(60'000));
-        QCOMPARE(restored.first().at(0).toInt(), moved);
+        QCOMPARE(trashed.kept.at(Kept::TooBig), files - moved);
+        const auto restored = real.service.restore(kA, trashed.files);
+        QVERIFY(restored);
+        QCOMPARE(*restored, moved);
         for (const auto& path : std::as_const(paths)) {
             QCOMPARE(QFileInfo(path).size(), megas * kMega);
         }
     }
 };
 
-QTEST_GUILESS_MAIN(TrashTest)
+int main(int argc, char* argv[]) {
+    const QCoreApplication app(argc, argv);
+    if (const auto first = qEnvironmentVariable(kFirst); !first.isEmpty()) {
+        return isCi() && emptied() && platform::moveToTrash(first) ? 0 : 1;
+    }
+    TrashTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "trash_win_test.moc"

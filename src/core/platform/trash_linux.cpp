@@ -8,7 +8,8 @@ namespace animehub::platform {
 
 // Qt follows the freedesktop.org trash: the file goes to <trash>/files and where it came from
 // to <trash>/info/<name>.trashinfo, which the desktop's file manager lists.
-std::expected<QString, TrashProblem> moveToTrash(const QString& path) {
+// Without a limit: a trash here is as large as its disk.
+std::expected<QString, TrashProblem> moveToTrash(const QString& path, qint64 /*beside*/) {
     QString trash_path;
     if (!QFile::moveToTrash(path, &trash_path)) {
         // Free to go, it was its disk that had no place for it.

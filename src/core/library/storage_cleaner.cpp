@@ -120,7 +120,8 @@ void StorageCleaner::cleanNext() {
         offThread(
             this,
             [path = file.path, others = job.nameSakes.of(file.path),
-             root = job.rules.downloadDirectory, disk = library_.disk()]() -> Moved {
+             root = job.rules.downloadDirectory, disk = library_.disk(),
+             beside = job.result.bytes]() -> Moved {
                 const QFileInfo info(path);
                 if (!info.isFile()) {
                     return {.kept = Kept::Missing};
@@ -136,7 +137,7 @@ void StorageCleaner::cleanNext() {
                     return {.kept = Kept::Shared};
                 }
                 const auto size = info.size();
-                const auto trash_path = disk.toBin(path);
+                const auto trash_path = disk.toBin(path, beside);
                 if (!trash_path) {
                     return {.kept = trash_path.error()};
                 }

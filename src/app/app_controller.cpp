@@ -211,10 +211,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
     // By value: the storage cleanup calls them on a worker.
     library::LibraryService::MoveToTrash move_to_trash =
         [isolated = paths_.isolated](
-            const QString& path) -> std::expected<QString, platform::TrashProblem> {
+            const QString& path, qint64 beside) -> std::expected<QString, platform::TrashProblem> {
         if (isolated)
             return std::unexpected(platform::TrashProblem::Refused);
-        return platform::moveToTrash(path);
+        return platform::moveToTrash(path, beside);
     };
     library::LibraryService::RestoreFromTrash restore_from_trash =
         [isolated = paths_.isolated](const QString& source, const QString& destination) {
@@ -223,7 +223,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
 #ifndef QT_NO_DEBUG
     if (!paths_.testTrash.isEmpty()) {
         move_to_trash = [trash = paths_.testTrash](
-                            const QString& path) -> std::expected<QString, platform::TrashProblem> {
+                            const QString& path,
+                            qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
             const auto moved = QDir(trash).filePath(QFileInfo(path).fileName());
             if (!QDir().mkpath(trash) || !QFile::rename(path, moved))
                 return std::unexpected(platform::TrashProblem::Refused);

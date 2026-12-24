@@ -39,7 +39,7 @@ enum class Kept {
     Queued,    // one of its episodes is in the download queue
     Outside,   // it is not in the downloads folder
     InUse,     // a program has it open, or the system did not let it go
-    TooBig,    // it does not fit in what is left of the bin
+    TooBig,    // the bin would not hold it beside the others of the same action
     NoBin,     // its disk has no bin
     Missing,   // it is not on disk
 };
@@ -72,10 +72,10 @@ class LibraryService final : public QObject {
     Q_OBJECT
 
 public:
-    // Moving a file to the Recycle Bin (where it went, or why it stays) and back; tests put
-    // something harmless in their place.
-    using MoveToTrash =
-        std::function<std::expected<QString, platform::TrashProblem>(const QString& path)>;
+    // Moving a file to the Recycle Bin (where it went, or why it stays) and back, as
+    // platform::moveToTrash(); tests put something harmless in their place.
+    using MoveToTrash = std::function<std::expected<QString, platform::TrashProblem>(
+        const QString& path, qint64 beside)>;
     using RestoreFromTrash = std::function<bool(const QString& trash_path, const QString& path)>;
 
     // Whether a program has the file open.
@@ -88,8 +88,8 @@ public:
         InUse inUse;
 
         // The one way a file of the library leaves its place. Without knowing where it went, it
-        // did not go.
-        [[nodiscard]] std::expected<QString, Kept> toBin(const QString& path) const;
+        // did not go. `beside`: the bytes the same action already moved, which stay in the bin.
+        [[nodiscard]] std::expected<QString, Kept> toBin(const QString& path, qint64 beside) const;
     };
 
     LibraryService(LibraryRepository& repository, api::ApiClient& api, QObject* parent = nullptr,

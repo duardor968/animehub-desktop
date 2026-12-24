@@ -54,7 +54,8 @@ struct LibraryFixture {
             network, api::ApiClient::Options{.baseUrl = url, .cacheDirectory = root.path()});
         service = std::make_unique<library::LibraryService>(
             *repo, *api, nullptr,
-            [this](const QString& path) -> std::expected<QString, platform::TrashProblem> {
+            [this](const QString& path,
+                   qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
                 const QMutexLocker locked(&lock);
                 if (bin_answer) {
                     return *bin_answer;

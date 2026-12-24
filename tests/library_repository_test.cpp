@@ -651,7 +651,8 @@ private slots:
         QStringList moved;
         LibraryService service(
             *repository_, api, nullptr,
-            [&](const QString& path) -> std::expected<QString, platform::TrashProblem> {
+            [&](const QString& path,
+                qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
                 if (path == paths[2]) {
                     return std::unexpected(platform::TrashProblem::Refused);
                 }
@@ -890,7 +891,8 @@ private slots:
         api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:9/"))});
         LibraryService service(
             *repository_, api, nullptr,
-            [&](const QString& original) -> std::expected<QString, platform::TrashProblem> {
+            [&](const QString& original,
+                qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
                 if (!QFile::rename(original, bin)) {
                     return std::unexpected(platform::TrashProblem::Refused);
                 }

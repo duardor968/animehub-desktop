@@ -101,7 +101,8 @@ struct Fixture {
                                              .cacheDirectory = root.path()});
         library = std::make_unique<library::LibraryService>(
             *repo, *api, nullptr,
-            [this](const QString& path) -> std::expected<QString, platform::TrashProblem> {
+            [this](const QString& path,
+                   qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
                 const auto kept =
                     root.filePath(QStringLiteral("bin-") + QFileInfo(path).fileName());
                 if (!QFile::rename(path, kept)) {

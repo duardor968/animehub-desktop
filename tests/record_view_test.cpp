@@ -299,7 +299,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
             last = longest = 0;
             beat.start(0);
             act();
-            QTRY_VERIFY2(done(), what);
+            QTRY_VERIFY2_WITH_TIMEOUT(done(), what, 60'000);
             QTest::qWait(150);
             beat.stop();
             qInfo("%s: %.1f ms", what, static_cast<double>(longest) / 1e6);

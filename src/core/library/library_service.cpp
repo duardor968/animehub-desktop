@@ -322,11 +322,11 @@ void LibraryService::undoHistory(int removal, QObject* context,
                                });
 }
 
-std::expected<QString, Kept> LibraryService::Disk::toBin(const QString& path) const {
+std::expected<QString, Kept> LibraryService::Disk::toBin(const QString& path, qint64 beside) const {
     if (inUse(path)) {
         return std::unexpected(Kept::InUse);
     }
-    auto place = moveToTrash(path);
+    auto place = moveToTrash(path, beside);
     if (!place) {
         switch (place.error()) {
         case platform::TrashProblem::TooBig:
@@ -465,7 +465,7 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
             }
             if (file.exists()) {
                 const auto size = file.size();
-                const auto trash_path = disk_.toBin(location.path);
+                const auto trash_path = disk_.toBin(location.path, trashed.bytes);
                 if (!trash_path) {
                     ++trashed.failed;
                     ++trashed.kept[trash_path.error()];

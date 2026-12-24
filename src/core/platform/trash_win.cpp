@@ -61,22 +61,13 @@ std::optional<qint64> binLimit(const std::wstring& path) {
     return qint64{megabytes} * 1024 * 1024;
 }
 
-// What that bin has.
-qint64 binUsed(const std::wstring& path) {
-    std::array<wchar_t, MAX_PATH> root{};
-    SHQUERYRBINFO bin{.cbSize = sizeof(SHQUERYRBINFO)};
-    return GetVolumePathNameW(path.c_str(), root.data(), static_cast<DWORD>(root.size())) != 0 &&
-                   SUCCEEDED(SHQueryRecycleBinW(root.data(), &bin))
-               ? bin.i64Size
-               : 0;
-}
-
 // Follows the shell's own removal of one file. A file larger than the bin is deleted for good with
 // the very flags and codes of one that goes to it: only its size tells them apart beforehand, and
-// only the item missing from the bin afterwards. One that fits, but not beside what is there,
-// makes Windows delete the oldest of it.
+// only the item missing from the bin afterwards. With one that fits, Windows deletes the oldest of
+// a full bin a few seconds later: `beside` keeps the ones just moved from being that.
 struct Sink : winrt::implements<Sink, IFileOperationProgressSink> {
-    Sink(std::wstring path, bool spare) : path_(std::move(path)), spare_(spare) {}
+    Sink(std::wstring path, qint64 beside, bool spare)
+        : path_(std::move(path)), beside_(beside), spare_(spare) {}
 
     std::optional<TrashProblem> problem;
     QString place;
@@ -87,7 +78,7 @@ struct Sink : winrt::implements<Sink, IFileOperationProgressSink> {
             return E_ABORT;
         }
         const auto limit = binLimit(path_);
-        if (limit && QFileInfo(QString::fromStdWString(path_)).size() > *limit - binUsed(path_)) {
+        if (limit && QFileInfo(QString::fromStdWString(path_)).size() > *limit - beside_) {
             problem = TrashProblem::TooBig;
             return E_ABORT;
         }
@@ -159,6 +150,7 @@ struct Sink : winrt::implements<Sink, IFileOperationProgressSink> {
 
 private:
     std::wstring path_;
+    qint64 beside_;
     bool spare_;
 };
 
@@ -173,11 +165,11 @@ struct Apartment {
     }
 };
 
-std::expected<QString, TrashProblem> recycle(const std::wstring& path, bool spare) {
+std::expected<QString, TrashProblem> recycle(const std::wstring& path, qint64 beside, bool spare) {
     const Apartment apartment;
     winrt::com_ptr<IFileOperation> operation;
     winrt::com_ptr<IShellItem> item;
-    const auto sink = winrt::make_self<Sink>(path, spare);
+    const auto sink = winrt::make_self<Sink>(path, beside, spare);
     if (FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(operation.put()))) ||
         FAILED(operation->SetOperationFlags(FOF_NO_UI | FOFX_RECYCLEONDELETE)) ||
@@ -194,14 +186,14 @@ std::expected<QString, TrashProblem> recycle(const std::wstring& path, bool spar
 
 } // namespace
 
-std::expected<QString, TrashProblem> moveToTrash(const QString& path) {
+std::expected<QString, TrashProblem> moveToTrash(const QString& path, qint64 beside) {
     const auto name = native(path);
     // Whatever Windows does with the file, a second name for it (on the disks that can) keeps it
     // until it is seen in the bin.
     const auto spare = util::uniquePath(path + QStringLiteral(".animehub"));
     const bool kept =
         !spare.isEmpty() && CreateHardLinkW(native(spare).c_str(), name.c_str(), nullptr) != FALSE;
-    auto moved = recycle(name, kept);
+    auto moved = recycle(name, beside, kept);
     if (moved && !QFileInfo::exists(*moved)) {
         moved = std::unexpected(TrashProblem::Refused);
     }
