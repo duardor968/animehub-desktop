@@ -966,6 +966,49 @@ def notice_keyboard(app):
     expect(held(app) != "" and app.focus()["shown"], f"the keyboard in the page, not {app.focus()}")
 
 
+@flow("notice-dialog", prepare=lambda run, profile: write_playlist(
+    profile, [("Hibari Station", 10), (SERIES, 3), ("Inu to Densha", 1)]))
+def notice_dialog(app):
+    """A dialog opened from the button of a notice that goes meanwhile gives the keyboard to who had it before."""
+    def on_notice():
+        app.until("the notice", lambda: app.sees("Deshacer"))
+        app.js("forceActiveFocus(Qt.TabFocusReason)", name="noticeAction")
+
+    def noticed():
+        app.click("Ver toda la lista de reproducción")
+        app.key("Up")  # not the one that leaves
+        before = held(app)
+        app.js("app.upNext.removeEpisode('inu-to-densha', 1)")
+        on_notice()
+        expect(held(app) == "Deshacer", f"the keyboard on the notice, not {app.focus()}")
+        app.key("Ctrl+,")
+        app.until("the settings over it", lambda: held(app) not in ("", "Deshacer"))
+        return before
+
+    before = noticed()
+    app.key("Esc")
+    app.until("the notice there still, back on it", lambda: held(app) == "Deshacer")
+    app.js("hide()", type="Toast")
+    app.until("without it, on the row", lambda: held(app) == before)
+    app.js("app.upNext.append('inu-to-densha', 1)")
+    app.key("Esc")
+    before = noticed()
+    app.js("hide()", type="Toast")
+    app.key("Esc")
+    app.until("back on the row", lambda: held(app) == before)
+
+    # The row that had it leaves too: the list, not the page's tab.
+    app.js("app.upNext.append('inu-to-densha', 1)")
+    app.click(like="Inu to Densha, Episodio 1", role="ListItem", right=True)
+    app.key("Esc")
+    app.js(f"app.upNext.removeEpisode('{slugify(SERIES)}', 3)")
+    on_notice()
+    app.js("app.upNext.removeEpisode('inu-to-densha', 1)")
+    app.settle()
+    app.js("hide()", type="Toast")
+    app.until("on the row left", lambda: held(app).startswith("Hibari Station, Episodio 10"))
+
+
 def nothing_here(run, profile):
     write_playlist(profile, [("Kinmokusei", 1), (SERIES, 6), (SERIES, 7), ("Lemon Soda Detectives", 8)])
 

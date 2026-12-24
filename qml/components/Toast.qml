@@ -33,23 +33,62 @@ Item {
     // Nobody that had the keyboard is there to take it back.
     signal yielded()
 
-    // Who has the keyboard but for the notice, and the list or stop of Tab around it: rows come
-    // and go.
-    property Item holder: null
-    property Item around: null
+    // Who has the keyboard but for the notice, and then the stops of Tab around it up to its list:
+    // rows come and go.
+    property var holders: []
+    // Those from before a dialog that took it from the notice: closed, it gives it back to the
+    // notice, which may be gone by then.
+    property var behind: null
+    property Item dialog: null
+    property bool held: false
     readonly property Item focused: Window.activeFocusItem
     onFocusedChanged: {
-        // The window's own root has it when nothing does.
-        if (!focused || !focused.parent || focused === act)
-            return
-        holder = focused
-        let outer = focused.parent
-        while (outer && !outer.activeFocusOnTab && !(outer instanceof Flickable))
-            outer = outer.parent
-        around = outer
+        if (focused === act) {
+            holders = behind ?? holders
+            behind = null
+            held = true
+        } else if (!isNowhere(focused)) {
+            const layer = layerOf(focused)
+            if (!layer) {
+                behind = null
+            } else if (held && layer !== layerOf(holders[0])) {
+                behind = holders
+                dialog = layer
+            }
+            held = false
+            const stops = [focused]
+            for (let outer = focused.parent; outer; outer = outer.parent) {
+                if (outer.activeFocusOnTab || outer instanceof Flickable)
+                    stops.push(outer)
+                if (outer instanceof Flickable)
+                    break
+            }
+            holders = stops
+        }
+    }
+    // The window's own root has it when nothing does.
+    function isNowhere(item) { return !item?.parent || item === Overlay.overlay || !item.visible || !item.enabled }
+    // The dialog or menu it is in, if any.
+    function layerOf(item) {
+        while (item && item.parent !== Overlay.overlay)
+            item = item.parent
+        return item ?? null
+    }
+    // Once it is out of sight, not while it leaves: only then does it give anything back.
+    Connections {
+        target: root.dialog
+        function onParentChanged() { Qt.callLater(root.recover) }
+        function onVisibleChanged() { Qt.callLater(root.recover) }
+    }
+    function recover() {
+        if (behind && !(dialog?.parent && dialog.visible) && isNowhere(focused)) {
+            holders = behind
+            behind = null
+            giveBack()
+        }
     }
     function giveBack() {
-        const to = [holder, around].find(item => item !== null && item.visible && item.enabled)
+        const to = holders.find(item => item?.visible && item.enabled)
         if (to)
             to.forceActiveFocus(InputModality.reason)
         else
@@ -99,6 +138,7 @@ Item {
         }
         Button {
             id: act
+            objectName: "noticeAction"
             visible: root.acting
             text: root.actionText
             anchors.verticalCenter: parent.verticalCenter
