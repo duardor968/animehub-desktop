@@ -1,15 +1,13 @@
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Pages of fifty episodes, as on the web: the span in a drop-down, with ‹ › beside it.
-RowLayout {
+// Under the last row of a long series: on to the next span, or back.
+Row {
     id: root
 
     required property EpisodeModel episodes
 
-    // The user moved to another page.
     signal moved()
 
     function go(page) {
@@ -22,39 +20,21 @@ RowLayout {
     ToolButton {
         enabled: root.episodes.page > 0
         icon.source: Theme.source(Theme.icon.chevronLeft)
+        icon.width: 14
         display: AbstractButton.IconOnly
         text: "Episodios anteriores"
-        ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-        ToolTip.delay: Theme.tooltipDelay
-        ToolTip.timeout: Theme.tooltipTimeout
-        ToolTip.text: text
         onClicked: root.go(root.episodes.page - 1)
     }
-
-    ComboBox {
-        id: span
-        model: root.episodes.pageLabels
-        currentIndex: root.episodes.page
-        implicitContentWidthPolicy: ComboBox.WidestText
-        Accessible.name: "Episodios " + displayText
-        onActivated: index => root.go(index)
-
-        // The arrows move the page too: keep the box on it.
-        Connections {
-            target: root.episodes
-            function onPageChanged() { span.currentIndex = root.episodes.page }
-        }
+    PageBox {
+        episodes: root.episodes
+        onMoved: root.moved()
     }
-
     ToolButton {
         enabled: root.episodes.page < root.episodes.pageCount - 1
         icon.source: Theme.source(Theme.icon.chevronRight)
+        icon.width: 14
         display: AbstractButton.IconOnly
         text: "Episodios siguientes"
-        ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-        ToolTip.delay: Theme.tooltipDelay
-        ToolTip.timeout: Theme.tooltipTimeout
-        ToolTip.text: text
         onClicked: root.go(root.episodes.page + 1)
     }
 }

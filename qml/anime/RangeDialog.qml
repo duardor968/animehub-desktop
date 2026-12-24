@@ -40,7 +40,7 @@ ModalDialog {
 
                 Label {
                     text: "Desde"
-                    color: Theme.ink
+                    color: Tokens.ink
                 }
 
                 SpinBox {
@@ -56,7 +56,7 @@ ModalDialog {
 
                 Label {
                     text: "Hasta"
-                    color: Theme.ink
+                    color: Tokens.ink
                 }
 
                 SpinBox {
@@ -71,7 +71,7 @@ ModalDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            color: dialog.inverted ? Theme.danger : Theme.muted
+            color: dialog.inverted ? Tokens.danger : Tokens.secondary
             text: dialog.inverted ? "El episodio inicial no puede ser mayor que el final."
                   : dialog.count === 0 ? "Ya está todo en disco o en la cola"
                   : (dialog.count === 1 ? "1 episodio, en:" : dialog.count + " episodios, en:")
@@ -83,7 +83,7 @@ ModalDialog {
             Layout.topMargin: -12
             visible: !dialog.inverted && dialog.count > 0
             wrapMode: Text.WrapAnywhere
-            color: Theme.ink
+            color: Tokens.ink
             text: dialog.view.downloadFolder
         }
     }

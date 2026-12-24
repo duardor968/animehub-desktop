@@ -371,7 +371,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                    "← from the first poster reaches the featured card"))
             return false;
     } else if (flow == u"catalog") {
-        // An anime opened from the catalog says where it came from, and its breadcrumb leads
+        // An anime opened from the catalog says where it came from, and leads
         // back there; the capture shows it opened again.
         model->setFilter(LibraryModel::Filter::All);
         model->setGrouped(false);
@@ -379,6 +379,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         settle();
         // The page is there once opened.
         QMetaObject::invokeMethod(window, "showPage", Q_ARG(QVariant, 1));
+        settle();
         auto* catalog = qobject_cast<QQuickItem*>(named("catalogPage"));
         const auto slug = model->slugAt(0);
         if (!check(catalog && !slug.isEmpty(), "catalog fixture, page and an anime"))
@@ -403,12 +404,12 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                 items[i]->metaObject()->indexOfSignal("clicked()") >= 0)
                 back = items[i];
         }
-        if (!check(back && back->property("visible").toBool(), "its breadcrumb starts at Catálogo"))
+        if (!check(back && back->property("visible").toBool(), "its way back says Catálogo"))
             return false;
         QMetaObject::invokeMethod(back, "clicked");
         waitFor([catalog] { return !catalog->property("busy").toBool(); });
         settle();
-        if (!check(catalog->property("depth").toInt() == 1, "the breadcrumb leads back to it"))
+        if (!check(catalog->property("depth").toInt() == 1, "the way back leads to it"))
             return false;
         open();
     } else if (flow == u"offer" || flow == u"setup") {

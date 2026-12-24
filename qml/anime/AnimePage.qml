@@ -1,465 +1,148 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// One anime, as Steam shows a game: the compact hero header, the sticky single-row action bar,
-// the episodes in pages of fifty beside a sticky right detail column (Sinopsis, Contenido sensible,
-// Relacionados, Detalles with AnimeAV1 attribution, trailer & source links) that stays cleanly
-// below ActionBar while scrolling. Narrow windows and films keep Relacionados as a shelf at the foot.
+// One anime: over its art, whose page it is and what to do with it; then its episodes, the next
+// ones as cards and the rest in rows, fifty at a time, with what there is to know of it beside them
+// (under them on a narrow window). It begins under the window's tabs.
 Item {
     id: page
 
     required property AnimeView view
-    // Where the page was opened from, for the breadcrumb over the title: [{text, go}].
+    // The places above the page, from the top one down: [{text, go}].
     property var steps: []
 
-    // Esc goes back as the window's ← does; ← and → go anywhere it has been.
+    readonly property bool underTabs: true
+
+    // Back to where the person was, as the window's ← does.
     signal back()
-    // Clicking a genre chip routes to Catálogo filtered by that genre slug.
     signal genreSelected(string slug)
 
-    // "Elegir episodios": every row shows its selection mark hint until the selection ends.
+    // «Elegir episodios…»: every card and row chooses, until it is left or used.
     property bool choosing: false
     readonly property bool selecting: choosing || view.episodes.selectedCount > 0
-    // One column from the left margin capped at 1280 px, so the header, action bar, episodes,
-    // detail column and related shelf share one crisp right edge even on ultrawide displays.
-    readonly property real contentWidth: Math.max(0, Math.min(list.width - 2 * Theme.section, 1280))
-    // From 960 px, two columns as on a store page: the episodes, and beside them Sinopsis + Detalles.
-    readonly property bool twoColumns: !view.single && list.width >= 960
-    readonly property real sideWidth: list.width >= 1100 ? 320 : 296
-    readonly property real sideGap: list.width >= 1100 ? 40 : 32
-    readonly property real mainWidth: twoColumns ? contentWidth - sideWidth - sideGap
-                                                 : contentWidth
-    readonly property bool hasLinks: view.trailerUrl.toString() !== "" || view.sourceUrl !== ""
-    readonly property bool hasSideInfo: view.synopsis !== "" || view.mature
-                                        || view.hasDetails || hasLinks || view.related.count > 0
-    // Natural bottom of the side column in ListView content coordinates at scroll 0, so the page
-    // always scrolls far enough to show all of it, even on anime with few episodes.
-    readonly property real sideNaturalBottom: list.headerItem && twoColumns && hasSideInfo
-                                              ? list.headerItem.y + list.headerItem.barY
-                                                + actionBar.unpinnedHeight + 20
-                                                + sideContent.implicitHeight
-                                              : 0
 
-    // System font probe for selectable TextEdits so Windows and Linux match the controls' font.
-    Label {
-        id: fontProbe
-        visible: false
+    // ---- Measures
+
+    readonly property real side: Theme.section
+    readonly property real contentWidth: Math.max(0, Math.min(width - 2 * side, 1180))
+    readonly property bool sideBySide: contentWidth >= 900
+    readonly property real mainWidth: sideBySide ? contentWidth - 300 - 44 : contentWidth
+    readonly property int cardColumns: mainWidth >= 560 ? 3 : 2
+    readonly property real cardWidth: Math.floor((mainWidth - (cardColumns - 1) * 20) / cardColumns)
+    // What the window's tabs cover, where the page does begin at the window's top.
+    property real clear: Tokens.topBarHeight
+    // The list beside the page, which the art's colours reach under.
+    readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
+    readonly property bool hasBanner: String(view.backdropUrl) !== ""
+    // Cinematic on a tall window, no more than it needs on a low one: the episodes are what the
+    // person comes for.
+    function heroHeight(needed) {
+        return Math.round(Math.max(needed, Math.min(height * (hasBanner ? 0.48 : 0.40), hasBanner ? 480 : 380)))
     }
+    readonly property real scrolledBy: list.contentY - list.originY
 
-    // Selectable synopsis: clamps cleanly at `lines` with native Qt line breaking and elide when
-    // overflowing, and exposes full mouse-selectable TextEdit when short or expanded.
-    component Synopsis: Column {
-        id: about
+    function measure() { clear = Math.max(0, Tokens.topBarHeight - mapToItem(null, 0, 0).y) }
+    onHeightChanged: measure()
+    onVisibleChanged: if (visible) measure()
+    Component.onCompleted: measure()
 
-        property int lines: 3
-        property bool expanded: false
-        property Flickable scroller: null
-        property real topClearance: 12
-        readonly property string currentSlug: page.view.slug
-        readonly property string synopsisText: page.view.synopsis
-        readonly property real textWidth: Math.max(0, Math.min(about.width, 900))
-        readonly property bool isTruncated: collapsedText.truncated
-        readonly property bool collapsed: !about.expanded && about.isTruncated
-        readonly property bool canExpand: about.isTruncated
+    // ---- The way back
 
-        // Each anime opens collapsed; download progress ticks never reset `expanded`.
-        onCurrentSlugChanged: expanded = false
-        onSynopsisTextChanged: if (synopsisText === "") expanded = false
-        onIsTruncatedChanged: if (!isTruncated) expanded = false
-
-        spacing: 4
-        visible: about.synopsisText !== ""
-
-        Item {
-            width: about.textWidth
-            height: width > 0
-                    ? (about.collapsed
-                       ? Math.ceil(collapsedText.implicitHeight)
-                       : Math.ceil(synopsisEdit.contentHeight))
-                    : 0
-
-            // Exact line-clamped preview (zero mid-line glyph slicing, zero hidden drag-selectable lines).
-            Text {
-                id: collapsedText
-                width: parent.width
-                visible: about.collapsed
-                text: about.synopsisText
-                textFormat: Text.PlainText
-                color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.88)
-                font.family: fontProbe.font.family
-                font.pixelSize: Theme.small
-                wrapMode: Text.Wrap
-                maximumLineCount: about.lines
-                elide: Text.ElideRight
-            }
-
-            TextEdit {
-                id: synopsisEdit
-                width: parent.width
-                visible: !about.collapsed
-                readOnly: true
-                selectByMouse: true
-                activeFocusOnTab: false
-                textFormat: TextEdit.PlainText
-                selectionColor: Theme.accent
-                selectedTextColor: Theme.accentInk
-                text: about.collapsed ? "" : about.synopsisText
-                color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.88)
-                font.family: fontProbe.font.family
-                font.pixelSize: Theme.small
-                wrapMode: TextEdit.Wrap
-                padding: 0
-                leftPadding: 0
-                rightPadding: 0
-                topPadding: 0
-                bottomPadding: 0
-
-                HoverHandler { cursorShape: Qt.IBeamCursor }
-            }
-
-            // Soft bottom fade when clamped so users immediately see more text awaits expansion
-            // (even when a paragraph break lands near the clamp boundary).
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: 24
-                visible: about.collapsed
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.55; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.35) }
-                    GradientStop { position: 1.0; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.78) }
-                }
-            }
-        }
-
-        Button {
-            id: expandButton
-            visible: about.canExpand
-            flat: true
-            // Align label flush with synopsis text; sideViewport's leftBleed keeps the -10 px
-            // hover overhang and focus ring whole.
-            x: -leftPadding
-            leftPadding: 10
-            rightPadding: 10
-            text: about.expanded ? "Mostrar menos" : "Mostrar más"
-            onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                      page.ensureVisibleIn(about.scroller, expandButton,
-                                                           about.topClearance, 16)
-            onClicked: about.expanded = !about.expanded
-        }
-    }
-
-    // Main.qml opens it in the library when it is there, else in the catalog.
-    function openRelated(slug) {
+    // Where the window was before, by its name; without that, the place above.
+    readonly property var origin: {
         const window = ApplicationWindow.window
-        if (window && typeof window.openAnime === "function")
-            window.openAnime(slug)
+        const place = window?.history?.[window.historyIndex - 1]
+        const name = place ? nameOf(place) : ""
+        return name !== "" ? { text: name, go: () => page.back() } : steps.length > 0 ? steps[steps.length - 1] : null
     }
-
-    // Rich detail block: selectable Sinopsis, optional Contenido sensible badge, borderless
-    // Detalles key-value rows (including Puntuación (AnimeAV1)), and direct trailer/AnimeAV1 buttons.
-    component DetailsColumn: ColumnLayout {
-        id: detailsRoot
-
-        property int synopsisLines: 10
-        property Flickable scroller: null
-        property real topClearance: 12
-        // Beside the episodes the related works are here, always on view; elsewhere, a shelf.
-        property bool withRelated: false
-        readonly property bool hasRelated: withRelated && page.view.related.count > 0
-        readonly property bool hasTop: page.view.synopsis !== "" || page.view.mature
-        readonly property bool hasBottom: page.view.hasDetails || page.hasLinks
-        readonly property var detailCells: {
-            const cells = []
-            const rows = page.view.details || []
-            for (let i = 0; i < rows.length; ++i) {
-                cells.push({ isValue: false, text: rows[i].label ?? "", icon: "" })
-                cells.push({ isValue: true, text: rows[i].value ?? "", icon: rows[i].icon ?? "" })
+    function nameOf(place) {
+        switch (place.page) {
+        case 0:
+            if (place.library.group) {
+                const franchise = ApplicationWindow.window.app.library.franchise
+                return franchise.id === place.library.group ? franchise.title : ""
             }
-            return cells
+            return place.library.slug ? view.titleOf(place.library.slug) : place.library.grid ? "Animes" : "Inicio"
+        case 1:
+            return place.catalog ? view.titleOf(place.catalog) : "Catálogo"
+        case 2:
+            return "Horario"
+        case 3:
+            return "Descargas"
         }
-
-        spacing: 16
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            visible: page.view.synopsis !== ""
-            spacing: 6
-
-            Label {
-                text: "Sinopsis"
-                color: Theme.ink
-                font.pixelSize: Theme.body
-                font.weight: Font.DemiBold
-                Accessible.role: Accessible.Heading
-            }
-
-            Synopsis {
-                Layout.fillWidth: true
-                lines: detailsRoot.synopsisLines
-                scroller: detailsRoot.scroller
-                topClearance: detailsRoot.topClearance
-            }
-        }
-
-        // Soft warning badge shown ONLY when the API marks the anime as mature.
-        Rectangle {
-            visible: page.view.mature
-            implicitWidth: matureRow.implicitWidth + 16
-            implicitHeight: 24
-            radius: Theme.radiusSm
-            color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.14)
-            border.width: 1
-            border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.30)
-            Accessible.role: Accessible.StaticText
-            Accessible.name: "Contenido sensible"
-
-            RowLayout {
-                id: matureRow
-                anchors.centerIn: parent
-                spacing: 6
-
-                Glyph {
-                    glyph: Theme.icon.warning
-                    size: 12
-                    color: Theme.warning
-                }
-
-                Label {
-                    text: "Contenido sensible"
-                    color: Theme.warning
-                    font.pixelSize: Theme.caption
-                    font.weight: Font.DemiBold
-                    Accessible.ignored: true
-                }
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            visible: detailsRoot.hasRelated && detailsRoot.hasTop
-            Layout.preferredHeight: 1
-            color: Theme.stroke
-            opacity: 0.7
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            visible: detailsRoot.hasRelated
-            spacing: 6
-
-            Label {
-                text: "Relacionados"
-                color: Theme.ink
-                font.pixelSize: Theme.body
-                font.weight: Font.DemiBold
-                Accessible.role: Accessible.Heading
-            }
-
-            RelatedList {
-                id: relatedList
-                Layout.fillWidth: true
-                works: page.view.related
-                onActivated: slug => page.openRelated(slug)
-                onKeyboardFocused: target => page.ensureVisibleIn(detailsRoot.scroller, target,
-                                                                  detailsRoot.topClearance, 16)
-
-                Connections {
-                    target: page.view
-                    function onSlugChanged() { relatedList.expanded = false }
-                }
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            visible: (detailsRoot.hasTop || detailsRoot.hasRelated) && detailsRoot.hasBottom
-            Layout.preferredHeight: 1
-            color: Theme.stroke
-            opacity: 0.7
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            visible: detailsRoot.hasBottom
-            spacing: 10
-
-            Label {
-                visible: page.view.hasDetails
-                text: "Detalles"
-                color: Theme.ink
-                font.pixelSize: Theme.body
-                font.weight: Font.DemiBold
-                Accessible.role: Accessible.Heading
-            }
-
-            // Borderless key-value rows aligned on two clean columns (zero box-inside-box).
-            GridLayout {
-                Layout.fillWidth: true
-                visible: page.view.hasDetails
-                columns: 2
-                columnSpacing: 14
-                rowSpacing: 7
-
-                Repeater {
-                    model: detailsRoot.detailCells
-
-                    delegate: RowLayout {
-                        id: detailCell
-                        required property var modelData
-                        Layout.fillWidth: modelData.isValue
-                        Layout.minimumWidth: 0
-                        Layout.alignment: Qt.AlignTop
-                        spacing: 5
-
-                        Glyph {
-                            visible: detailCell.modelData.isValue
-                                     && detailCell.modelData.icon === "starFilled"
-                            Layout.alignment: Qt.AlignTop
-                            Layout.topMargin: 2
-                            glyph: Theme.icon.starFilled
-                            size: Theme.small
-                            color: Theme.warning
-                        }
-
-                        Label {
-                            Layout.fillWidth: detailCell.modelData.isValue
-                            Layout.minimumWidth: 0
-                            Layout.alignment: Qt.AlignTop
-                            text: detailCell.modelData.text
-                            color: detailCell.modelData.isValue ? Theme.ink : Theme.muted
-                            font.pixelSize: Theme.small
-                            font.weight: detailCell.modelData.isValue ? Font.DemiBold : Font.Normal
-                            wrapMode: detailCell.modelData.isValue ? Text.Wrap : Text.NoWrap
-                        }
-                    }
-                }
-            }
-
-            Flow {
-                Layout.fillWidth: true
-                Layout.topMargin: page.view.hasDetails ? 6 : 0
-                visible: page.hasLinks
-                spacing: 8
-
-                Button {
-                    id: trailerButton
-                    visible: page.view.trailerUrl.toString() !== ""
-                    highlighted: false
-                    icon.source: Theme.source(Theme.icon.video)
-                    text: "Ver tráiler"
-                    onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                              page.ensureVisibleIn(detailsRoot.scroller, trailerButton,
-                                                                   detailsRoot.topClearance, 16)
-                    onClicked: page.view.openTrailer()
-                }
-
-                Button {
-                    id: sourceButton
-                    visible: page.view.sourceUrl !== ""
-                    highlighted: false
-                    icon.source: Theme.source(Theme.icon.openExternal)
-                    text: "Ver en AnimeAV1"
-                    onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                              page.ensureVisibleIn(detailsRoot.scroller, sourceButton,
-                                                                   detailsRoot.topClearance, 16)
-                    onClicked: page.view.openSource()
-                }
-            }
-        }
+        return ""
     }
 
-    function ensureVisibleIn(flick, item, topClearance, bottomClearance) {
-        if (!flick || !item || !flick.contentItem)
-            return
-        const pos = item.mapToItem(flick.contentItem, 0, 0)
-        const top = pos.y - topClearance
-        const bottom = pos.y + item.height + bottomClearance
-        const minY = flick.originY
-        const maxY = Math.max(minY, flick.originY + flick.contentHeight + flick.bottomMargin - flick.height)
-        if (top < flick.contentY) {
-            if (flick === list)
-                page.scrolled = true
-            flick.contentY = Math.max(minY, Math.min(top, maxY))
-        } else if (bottom > flick.contentY + flick.height) {
-            if (flick === list)
-                page.scrolled = true
-            flick.contentY = Math.max(minY, Math.min(bottom - flick.height, maxY))
-        }
-    }
-
-    function focusTitle(reason) {
-        if (list.headerItem)
-            list.headerItem.focusTitle(reason !== undefined ? reason : InputModality.reason)
-    }
-
-    function clearSelection() {
-        view.episodes.clearSelection()
-        choosing = false
-    }
-
-    // The list stays where it is when its head is already on view.
-    function chooseEpisodes() {
-        choosing = true
-        const header = list.headerItem
-        if (header && header.y + header.episodesY - list.contentY < actionBar.singleRowHeight)
-            scrollToEpisodes(true)
-    }
-
-    // The head of the episode list at the top of the view, under the pinned single-row bar.
-    function scrollToEpisodes(animated) {
-        const header = list.headerItem
-        if (!header)
-            return
-        // The room kept under the last row counts: with it, no row stays under the selection bar.
-        const bottom = list.originY + list.contentHeight + list.bottomMargin - list.height
-        const top = header.y + header.episodesY - actionBar.singleRowHeight - 12
-        const target = Math.max(list.originY, Math.min(top, bottom))
-        page.scrolled = true
-        if (animated) {
-            scroll.to = target
-            scroll.restart()
-        } else {
-            list.contentY = target
-        }
-    }
-
-    Keys.onEscapePressed: page.selecting ? page.clearSelection() : page.back()
-
-    EpisodeMenu {
-        id: episodeMenu
-        view: page.view
-    }
-
-    ConfirmDialog {
-        id: confirm
-    }
-
-    RangeDialog {
-        id: rangeDialog
-        view: page.view
-    }
-
-    // A new anime starts at its top; its header settles as images arrive, so keep it there
-    // until the user scrolls.
+    // How each anime was left, for coming back to it, by slug: {row, by, span, watched}. The row under
+    // the tabs and how far past its start the view was, as where a row is in the list changes with
+    // what is over it; an anime left at its top has none.
+    property var places: ({})
+    property string shownSlug: view.slug
+    // A new anime starts at its top; its header settles as pictures and texts arrive, so it is
+    // kept there until the person scrolls.
     property bool scrolled: false
+
+    function keepPlace() {
+        const row = Math.max(0, list.indexAt(1, list.contentY + clear))
+        const item = list.itemAtIndex(row)
+        if (scrolledBy > 0)
+            places[shownSlug] = { row: row, by: list.contentY - (item?.y ?? list.originY),
+                                  span: view.episodes.page, watched: view.episodes.showWatched }
+        else
+            delete places[shownSlug]
+    }
+    function restorePlace(slug) {
+        const place = places[slug]
+        if (view.slug !== slug || scrolled || !place)
+            return
+        view.episodes.page = place.span
+        view.episodes.showWatched = place.watched
+        scrolled = true
+        returning = place
+        returns = true
+        settle()
+    }
+    // Where it is going back to, until the person moves it: a page still arriving is shorter than
+    // that, and gets longer and shorter as its rows are made.
+    property var returning: null
+    property bool returns: false
+    function land() {
+        if (!returns)
+            return
+        list.forceLayout()
+        if (returning.row < list.count && !list.itemAtIndex(returning.row))
+            list.positionViewAtIndex(returning.row, ListView.Beginning)
+        const end = Math.max(list.originY, list.originY + list.contentHeight - list.height)
+        list.contentY = Math.min((list.itemAtIndex(returning.row)?.y ?? list.originY) + returning.by, end)
+    }
+    // The person, or what they asked for, has it somewhere else.
+    function moved() {
+        scrolled = true
+        returns = false
+    }
+
     Connections {
         target: page.view
         function onSlugChanged() {
+            const returning = Boolean(page.ApplicationWindow.window?.travelling)
+            const slug = page.view.slug
+            page.keepPlace()
+            page.shownSlug = slug
             page.scrolled = false
             page.choosing = false
-            sideFlick.contentY = 0
+            page.sought = -1
+            page.returns = false
+            page.settle()
             list.positionViewAtBeginning()
+            if (returning)
+                Qt.callLater(page.restorePlace, slug)
         }
         function onNextSeasonRequested(slug, play) {
-            const window = ApplicationWindow.window
-            if (play && window && window.app)
-                window.app.continueWatching(slug)
-            else
-                page.openRelated(slug)
+            page.openAnime(slug)
+            if (play)
+                page.ApplicationWindow.window?.app.continueWatching(slug)
         }
         function onDownloadConfirmationNeeded(numbers, question, detail, selection) {
             confirm.ask(question, detail, "Descargar", "Cancelar", () => {
@@ -469,35 +152,495 @@ Item {
             })
         }
         function onCancelConfirmationNeeded(number, question, detail) {
-            if (number < 0 && !page.view.single) {
-                const count = Math.max(0, page.view.episodes.total
-                                       - page.view.onDiskCount - page.view.missingCount)
-                const scope = count === 1 ? "Cancelar 1 episodio"
-                              : count > 1 ? "Cancelar " + count + " episodios"
-                              : "Cancelar descargas"
-                const finalQuestion = count > 0
-                                      ? "¿" + scope + " de " + page.view.title + "?"
-                                      : question
-                const kept = page.view.onDiskCount === 1
-                             ? " El episodio ya completado se queda en disco."
-                             : page.view.onDiskCount > 1
-                               ? " Los " + page.view.onDiskCount + " episodios ya completados se quedan en disco."
-                               : " Los episodios ya completados se quedan en disco."
-                confirm.ask(finalQuestion, detail + kept, scope, "Seguir descargando", () => {
-                    page.view.cancelSeries(true)
-                })
-                return
-            }
-            confirm.ask(question, detail, "Cancelar la descarga", "Seguir descargando", () => {
+            const view = page.view
+            const several = number < 0 && !view.single
+            const count = several ? Math.max(0, view.episodes.total - view.onDiskCount - view.missingCount) : 0
+            const scope = !several ? "Cancelar la descarga"
+                          : count === 0 ? "Cancelar descargas"
+                          : count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"
+            const kept = !several || view.onDiskCount === 0 ? ""
+                         : view.onDiskCount === 1 ? " El episodio ya completado se queda en disco."
+                         : " Los " + view.onDiskCount + " episodios ya completados se quedan en disco."
+            confirm.ask(count > 0 ? "¿" + scope + " de " + view.title + "?" : question, detail + kept, scope,
+                        "Seguir descargando", () => {
                 if (number < 0)
-                    page.view.cancelSeries(true)
+                    view.cancelSeries(true)
                 else
-                    page.view.cancelDownload(number, true)
+                    view.cancelDownload(number, true)
             })
         }
     }
 
-    // Choosing ends once the chosen episodes have been acted on.
+    // ---- What the window calls, and the keyboard
+
+    function focusTitle(reason) { head?.hero.focusTitle(reason ?? InputModality.reason) }
+
+    // Main.qml opens it in the library when it is there, else in the catalog.
+    function openAnime(slug) { ApplicationWindow.window?.openAnime(slug) }
+
+    // Brings an episode into view and gives it the keyboard, as soon as it is there: what opened
+    // the page for it calls this after opening it.
+    function showEpisode(number) {
+        sought = number
+        seek()
+    }
+    // The one asked for while the episodes are still on their way, or -1.
+    property real sought: -1
+    function seek() {
+        if (sought < 0)
+            return
+        const episodes = view.episodes
+        if (view.single || !episodes.reveal(sought)) {
+            if (!view.refreshing)
+                sought = -1
+            return
+        }
+        const number = sought
+        sought = -1
+        moved()
+        // Once the header has the height it will have.
+        Qt.callLater(() => {
+            const card = episodes.next.rowOf(number)
+            const row = card >= 0 ? episodes.rows.rowOfCards() : episodes.rows.rowOf(number)
+            if (row < 0)
+                return
+            list.positionViewAtIndex(row, ListView.Center)
+            list.forceLayout()
+            list.positionViewAtIndex(row, ListView.Center)
+            const item = list.itemAtIndex(row)
+            // With its frame, whatever brought the person here: which one it is has to show.
+            if (card >= 0)
+                (item as NextCards)?.enterCard(card, Qt.ShortcutFocusReason)
+            else
+                item?.enter(Qt.ShortcutFocusReason)
+        })
+    }
+    Connections {
+        target: page.view.episodes
+        function onCountChanged() { page.seek() }
+    }
+    Connections {
+        target: page.view
+        function onLoadingChanged() { page.seek() }
+    }
+
+    function clearSelection() {
+        view.episodes.clearSelection()
+        choosing = false
+    }
+
+    // The head of the episodes just under the tabs.
+    function showEpisodes() {
+        moved()
+        const end = list.originY + list.contentHeight + list.bottomMargin - list.height
+        list.contentY = Math.max(list.originY, Math.min(head.y + head.episodesY - clear - 8, end))
+    }
+
+    Keys.onEscapePressed: selecting ? clearSelection() : back()
+    Keys.onPressed: event => {
+        const leap = list.height - clear - 88
+        const by = { [Qt.Key_PageDown]: leap, [Qt.Key_PageUp]: -leap, [Qt.Key_End]: list.contentHeight,
+                     [Qt.Key_Home]: -list.contentHeight }[event.key]
+        if (by === undefined)
+            return
+        event.accepted = true
+        moved()
+        const end = list.originY + list.contentHeight + list.bottomMargin - list.height
+        list.contentY = Math.max(list.originY, Math.min(list.contentY + by, end))
+    }
+
+    // What the keyboard reaches comes into view by itself (FocusPath), but for what is laid over the
+    // list, which has no list to scroll: this one does it for it.
+    Connections {
+        target: page.Window.window
+        function onActiveFocusItemChanged() {
+            const item = page.Window.activeFocusItem
+            if (!item || !page.visible || !InputModality.keyboard)
+                return
+            for (let above = item; above; above = above.parent) {
+                if (above === page.head?.hero)
+                    return
+                if (above === list.contentItem) {
+                    page.moved()
+                    return
+                }
+                if (above === about) {
+                    Qt.callLater(page.reveal, item)
+                    return
+                }
+            }
+        }
+    }
+    function reveal(item) {
+        const top = item.mapToItem(page, 0, 0).y
+        const bottom = top + item.height
+        const foot = height - Math.max(16, list.pinnedBottom)
+        const by = top < clear + 16 || item.height > foot - clear - 16 ? top - clear - 16 : Math.max(0, bottom - foot)
+        if (by === 0)
+            return
+        moved()
+        const end = list.originY + list.contentHeight + list.bottomMargin - list.height
+        list.contentY = Math.max(list.originY, Math.min(list.contentY + by, end))
+    }
+
+    // Row `index` with the arrows: before the first, the last of the header; past the last, what
+    // there is to know of the anime.
+    function enterRow(index) {
+        if (index < 0 || index >= list.count) {
+            const from = index < 0 ? list.itemAtIndex(0) : about
+            from.nextItemInFocusChain(index >= 0).forceActiveFocus(Qt.TabFocusReason)
+            return
+        }
+        if (!list.itemAtIndex(index)) {
+            list.positionViewAtIndex(index, ListView.Contain)
+            list.forceLayout()
+        }
+        list.itemAtIndex(index).enter(Qt.TabFocusReason)
+    }
+
+    // ---- The art
+
+    Backdrop {
+        x: -page.leftZone
+        y: -page.scrolledBy
+        width: parent.width + page.leftZone
+        height: (page.head?.hero.height ?? 0) + 40
+        // Fading as it goes: the text over it never ends on another part of the picture.
+        strength: Math.max(0, 1 - page.scrolledBy / 150)
+        visible: strength > 0 && !Tokens.contrast
+        source: page.view.backdropUrl
+        fallback: page.view.posterUrl
+        leftZone: page.leftZone
+    }
+
+    // ---- The list
+
+    // Typed, for what reads its parts.
+    component Head: Column {
+        readonly property alias hero: animeHero
+        readonly property real episodesY: under.y + heading.y
+
+        width: list.width
+        onHeightChanged: page.settle()
+
+        AnimeHero {
+            id: animeHero
+            x: page.side
+            width: page.contentWidth
+            height: page.heroHeight(needed)
+            view: page.view
+            origin: page.origin
+            clear: page.clear
+            overArt: page.hasBanner && !Tokens.contrast
+            toolbar: actions
+            onGenreSelected: slug => page.genreSelected(slug)
+        }
+        Column {
+            id: under
+            x: page.side
+            width: page.contentWidth
+            topPadding: 24
+            // A film goes straight on to what there is to know of it.
+            bottomPadding: page.view.single && visibleChildren.length > 0 ? 28 : 0
+            spacing: 24
+
+            Loader {
+                width: parent.width
+                active: !animeHero.roomy
+                visible: active
+                sourceComponent: actions
+            }
+            OfflineNotice {
+                width: page.mainWidth
+                visible: page.view.offline && page.view.problem === ""
+                since: page.view.savedSince
+                busy: page.view.refreshing
+                onActed: page.view.reload()
+            }
+            Notice {
+                width: page.mainWidth
+                visible: page.view.problem !== ""
+                tone: Tokens.danger
+                text: page.view.problem
+                action: "Reintentar"
+                busy: page.view.refreshing
+                onActed: page.view.reload()
+            }
+            // On a narrow window what it is about comes before the episodes.
+            Synopsis {
+                width: parent.width
+                visible: !page.sideBySide && !page.view.single && page.view.synopsis !== ""
+                view: page.view
+                lines: 3
+            }
+            Column {
+                id: heading
+                width: page.mainWidth
+                visible: !page.view.single || page.view.episodes.total === 0
+                bottomPadding: 6
+
+                EpisodesHeading {
+                    width: parent.width
+                    height: 36
+                    view: page.view
+                    selecting: page.selecting
+                    onMoved: page.showEpisodes()
+                    onSelectionToggled: page.selecting ? page.clearSelection() : page.choosing = true
+                }
+                Label {
+                    visible: page.view.loaded && !page.view.refreshing && page.view.episodes.total === 0
+                             && page.view.problem === ""
+                    topPadding: 12
+                    text: "Aún no hay episodios disponibles"
+                    color: Tokens.muted
+                }
+                // On their way: the cards and the rows they will be.
+                Loader {
+                    active: page.view.refreshing && page.view.episodes.total === 0
+                    visible: active
+                    sourceComponent: Column {
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Cargando los episodios"
+                        topPadding: 10
+                        spacing: 24
+                        CardBones {
+                            lines: 1
+                            perRow: page.cardColumns
+                            cardWidth: page.cardWidth
+                            ratio: 9 / 16
+                        }
+                        Repeater {
+                            model: 3
+                            Row {
+                                spacing: 16
+                                Bone { width: 128; height: 72; radius: 8 }
+                                Column {
+                                    topPadding: 20
+                                    spacing: 10
+                                    Bone { width: 160; height: 12 }
+                                    Bone { width: 100; height: 10 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    readonly property Head head: list.headerItem as Head
+
+    // Its rows or its header have just changed of height.
+    property bool settling: false
+    function settle() {
+        settling = true
+        Qt.callLater(settled)
+    }
+    function settled() {
+        stayAtTop()
+        land()
+        settling = false
+    }
+    function stayAtTop() {
+        if (!scrolled)
+            list.positionViewAtBeginning()
+    }
+
+    Component {
+        id: actions
+        AnimeActions {
+            view: page.view
+            onArt: page.head !== null && page.head.hero.roomy && page.hasBanner && !Tokens.contrast
+            selecting: page.selecting
+            onChooseRange: rangeDialog.open()
+            onChooseEpisodes: {
+                page.choosing = true
+                if (page.head.y + page.head.episodesY - list.contentY > page.height / 2)
+                    page.showEpisodes()
+            }
+            onAskAutoDownload: notify => confirm.ask("¿Descargar los episodios nuevos?",
+                "Cuando salga un episodio de " + page.view.title + ", se descargará en " + page.view.downloadFolder
+                + ". Se quita en este mismo menú.", "Activar", "Cancelar", () => {
+                    page.view.setNotify(notify)
+                    page.view.setAutoDownload(true)
+                })
+            onEditSettings: settings.open()
+            onAskPosition: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
+            onAskRemoval: removal.show([page.view.slug], page.view.title, false)
+            onCopied: (text, outcome) => {
+                const app = page.ApplicationWindow.window.app
+                app.copyToClipboard(text)
+                app.message(outcome, false)
+            }
+        }
+    }
+
+    Binding {
+        target: page.view.episodes
+        property: "cardCount"
+        value: page.view.single ? 0 : page.cardColumns
+    }
+
+    ListView {
+        id: list
+        anchors.fill: parent
+        clip: true
+        // A film has no list: all of it is above and below.
+        model: page.view.single ? null : page.view.episodes.rows
+        boundsBehavior: Flickable.StopAtBounds
+        // The wheel and the bar move it; the mouse drags episodes, not the page.
+        acceptedButtons: Qt.NoButton
+        // Made ahead, while nothing else is going on, so that a scroll finds them there.
+        cacheBuffer: 1600
+        currentIndex: -1
+        keyNavigationEnabled: false
+        // What the selection's bar covers.
+        readonly property real pinnedBottom: page.selecting ? selectionBar.height + 24 : 0
+        bottomMargin: pinnedBottom
+        onMovementStarted: page.moved()
+        onContentHeightChanged: page.settle()
+        onOriginYChanged: page.stayAtTop()
+        // It moves by itself while its rows settle; else, something in it was brought into view.
+        onContentYChanged: if (!page.settling && (page.scrolled ? page.returns : contentY !== originY)) page.moved()
+        Accessible.role: Accessible.List
+        Accessible.name: "Episodios"
+        ScrollBar.vertical: ScrollBar {
+            topPadding: page.clear + 3
+            onPressedChanged: if (pressed) page.moved()
+        }
+        WheelHandler {
+            // Only to know: the list scrolls by itself.
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            blocking: false
+            onWheel: {
+                page.moved()
+                page.sought = -1
+            }
+        }
+
+        header: Head {}
+
+        delegate: DelegateChooser {
+            role: "cards"
+            DelegateChoice {
+                roleValue: true
+                NextCards {}
+            }
+            DelegateChoice {
+                EpisodeRow {
+                    id: row
+                    width: list.width
+                    margin: page.side - 8
+                    span: page.mainWidth + 16
+                    view: page.view
+                    menu: episodeMenu
+                    selecting: page.selecting
+                    Keys.onUpPressed: page.enterRow(index - 1)
+                    Keys.onDownPressed: page.enterRow(index + 1)
+                }
+            }
+        }
+
+        footer: Item {
+            // Room for what is laid over it: the pager, and what there is to know of the anime under
+            // the episodes, or as far down as it goes beside them.
+            readonly property real aboutY: page.aboutBelow ? y + pagerArea.height + 36 : 0
+            width: list.width
+            height: Math.max(pagerArea.height, about.start + about.height - y) + 40
+
+            Item {
+                id: pagerArea
+                width: parent.width
+                height: page.view.episodes.pageCount > 1 && !page.view.single ? 60 : 0
+                visible: height > 0
+
+                Pager {
+                    x: page.side + page.mainWidth - width
+                    y: 16
+                    episodes: page.view.episodes
+                    onMoved: page.showEpisodes()
+                }
+            }
+        }
+    }
+
+    // The cards of what comes next, in their place among the rows.
+    component NextCards: FocusScope {
+        id: cards
+
+        required property int index
+
+        function enter(reason) { enterCard(0, reason) }
+        function enterCard(card, reason) { nextCards.itemAt(card)?.forceActiveFocus(reason) }
+
+        width: list.width
+        height: line.height + 20
+
+        Row {
+            id: line
+            x: page.side
+            y: 6
+            spacing: 20
+
+            Repeater {
+                id: nextCards
+                model: page.view.episodes.next
+
+                UpNextCard {
+                    id: card
+                    width: page.cardWidth
+                    view: page.view
+                    menu: episodeMenu
+                    selecting: page.selecting
+                    Keys.onRightPressed: cards.enterCard(index + 1, Qt.TabFocusReason)
+                    Keys.onLeftPressed: cards.enterCard(index - 1, Qt.TabFocusReason)
+                    Keys.onUpPressed: page.enterRow(cards.index - 1)
+                    Keys.onDownPressed: page.enterRow(cards.index + 1)
+                }
+            }
+        }
+    }
+
+    // ---- What there is to know of it. Over the list and moving with it: beside the rows it is no
+    // part of any, and the keyboard reaches it after them.
+
+    readonly property bool aboutBelow: !sideBySide && !view.single
+
+    Item {
+        anchors.fill: parent
+        clip: true
+
+        AboutPanel {
+            id: about
+
+            // In the list's own measures.
+            readonly property real start: page.head === null ? 0
+                                        : page.aboutBelow ? list.footerItem?.["aboutY"] ?? 0
+                                        : page.head.y + (page.view.single ? page.head.height : page.head.episodesY)
+
+            x: page.side + (page.sideBySide && !page.view.single ? page.mainWidth + 44 : 0)
+            y: Math.round(start - list.contentY)
+            width: page.sideBySide && !page.view.single ? 300 : page.contentWidth
+            height: implicitHeight
+            view: page.view
+            franchise: page.steps.length > 1 ? page.steps[page.steps.length - 1] : null
+            withSynopsis: !page.aboutBelow
+            mainWidth: page.sideBySide && page.view.single ? page.mainWidth : 0
+            onRelated: slug => page.openAnime(slug)
+            onEditNote: noteDialog.open()
+            onShowHistory: historyDialog.open()
+        }
+    }
+
+    TabsScrim {
+        x: -page.leftZone
+        width: parent.width + page.leftZone
+        visible: page.clear > 0
+        veil: Math.max(0, Math.min(1, page.scrolledBy / 60))
+    }
+
+    // ---- Choosing several
+
+    // Choosing ends once the chosen ones have been acted on.
     property int chosen: 0
     Connections {
         target: page.view.episodes
@@ -509,546 +652,49 @@ Item {
         }
     }
 
-    ListView {
-        id: list
-        anchors.fill: parent
-        onMovementStarted: page.scrolled = true
-        onOriginYChanged: if (!page.scrolled) positionViewAtBeginning()
-        clip: true
-        // A film has no list: everything about it is above.
-        model: page.view.single ? null : page.view.episodes
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
-        keyNavigationEnabled: true
-        currentIndex: -1
-        // Room for the selection bar under the last row.
-        bottomMargin: page.selecting ? selectionBar.height + 24 : 0
-        Accessible.name: "Episodios"
-
-        NumberAnimation {
-            id: scroll
-            target: list
-            property: "contentY"
-            duration: 300
-            easing.type: Easing.OutCubic
-        }
-
-        header: Column {
-            id: overview
-
-            readonly property real barY: barSlot.y
-            readonly property real episodesY: episodesBar.y
-
-            function focusTitle(reason) { animeHeader.focusTitle(reason) }
-
-            width: list.width
-            onHeightChanged: if (!page.scrolled) Qt.callLater(() => { if (!page.scrolled) list.positionViewAtBeginning() })
-
-            readonly property Item titleItem: animeHeader.titleItem
-
-            AnimeHeader {
-                id: animeHeader
-                width: parent.width
-                steps: page.steps
-                bar: actionBar
-                contentWidth: page.contentWidth
-                title: page.view.title
-                subtitle: page.view.alternativeTitle
-                score: page.view.score
-                scoreText: page.view.scoreText
-                scoreSource: page.view.scoreSource
-                facts: page.view.facts
-                statusText: page.view.statusText
-                statusTone: page.view.statusTone
-                metaLine: page.view.metaLine
-                genres: page.view.genres
-                genreChips: page.view.genreChips
-                posterUrl: page.view.posterUrl
-                backdropUrl: page.view.backdropUrl
-                onGenreSelected: slug => page.genreSelected(slug)
-            }
-
-            // Reserves the unpinned bar's band so pinning never shifts list.contentY.
-            Item {
-                id: barSlot
-                width: parent.width
-                height: actionBar.unpinnedHeight
-            }
-
-            ColumnLayout {
-                x: Theme.section
-                width: page.mainWidth
-                spacing: 12
-
-                // Room above the first line, whichever it is.
-                Item {
-                    Layout.preferredHeight: 10
-                }
-
-                RowLayout {
-                    visible: page.view.problem !== ""
-                    spacing: 10
-
-                    Glyph {
-                        glyph: Theme.icon.warning
-                        color: Theme.warning
-                    }
-
-                    Label {
-                        text: page.view.problem
-                        color: Theme.ink
-                    }
-
-                    Button {
-                        id: retryButton
-                        text: "Reintentar"
-                        onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                                  page.ensureVisibleIn(list, retryButton,
-                                                                       actionBar.singleRowHeight + 12, 16)
-                        onClicked: page.view.reload()
-                    }
-                }
-
-                // Single-episode films have no episode list, so Sinopsis + Detalles sit directly
-                // below ActionBar; narrow multi-episode shows place DetailsColumn in footerColumn
-                // so Episodios stays immediately visible above the fold at 820×600.
-                Loader {
-                    Layout.fillWidth: true
-                    active: !page.twoColumns && page.view.single && page.hasSideInfo
-                    visible: active
-                    sourceComponent: Component {
-                        DetailsColumn {
-                            synopsisLines: 10
-                            scroller: list
-                            topClearance: actionBar.singleRowHeight + 12
-                        }
-                    }
-                }
-
-                // Without episodes yet, where their list goes, what is true of them: on their way,
-                // or none to list, in the text's column.
-                Label {
-                    visible: page.view.loaded && page.view.problem === ""
-                             && page.view.episodes.total === 0
-                    text: page.view.refreshing ? "Cargando los episodios…"
-                                               : "Aún no hay episodios disponibles"
-                    color: Theme.muted
-                }
-
-                Item {
-                    Layout.preferredHeight: 4
-                }
-            }
-
-            EpisodesBar {
-                id: episodesBar
-                x: Theme.section
-                width: page.mainWidth
-                visible: !page.view.single && page.view.episodes.total > 0
-                view: page.view
-                selecting: page.selecting
-                onMoved: page.scrollToEpisodes(false)
-            }
-        }
-
-        delegate: EpisodeRow {
-            // Bound the delegate strictly to the episodes column (+12 px hover overhang) so its
-            // hit box never overlaps the right detail column.
-            width: Theme.section + page.mainWidth + 12
-            leftPadding: Theme.section
-            rightPadding: 12
-            leftInset: Theme.section - 12
-            rightInset: 0
-            view: page.view
-            menu: episodeMenu
-            selecting: page.selecting
-            onKeyboardFocused: target => page.ensureVisibleIn(list, target,
-                                                              actionBar.singleRowHeight + 12, 16)
-        }
-
-        footer: Column {
-            id: footerColumn
-
-            readonly property AnimeView view: page.view
-            readonly property real contentWidth: page.contentWidth
-            // Beside the episodes the side column lists them instead.
-            readonly property bool relatedAtFoot: !page.twoColumns
-            function openRelated(slug) { page.openRelated(slug) }
-
-            width: list.width
-            // Below the side column when the episodes end before it does.
-            topPadding: page.twoColumns && page.hasSideInfo
-                        ? Math.max(12, page.sideNaturalBottom - y + 24)
-                        : 12
-            bottomPadding: Theme.section
-            spacing: Theme.section
-
-            Item {
-                width: parent.width
-                height: bottomPager.implicitHeight
-                visible: bottomPager.visible
-
-                Pager {
-                    id: bottomPager
-                    x: Theme.section + page.mainWidth - width
-                    visible: !page.view.single && page.view.episodes.pageCount > 1
-                    episodes: page.view.episodes
-                    onMoved: page.scrollToEpisodes(false)
-                }
-            }
-
-            // Narrow multi-episode fallback: keep Sinopsis, Detalles and links cleanly below
-            // episodes (above Relacionados) so Episodios appears immediately above the fold.
-            Loader {
-                x: Theme.section
-                width: page.mainWidth
-                active: !page.twoColumns && !page.view.single && page.hasSideInfo
-                visible: active
-                sourceComponent: Component {
-                    DetailsColumn {
-                        synopsisLines: 5
-                        scroller: list
-                        topClearance: actionBar.singleRowHeight + 12
-                    }
-                }
-            }
-
-            Shelf {
-                id: related
-                x: Theme.section
-                // Not `page.*`: inside a Shelf, `page` is its own paging function.
-                width: footerColumn.contentWidth
-                visible: footerColumn.relatedAtFoot && footerColumn.view.related.count > 0
-                title: "Relacionados"
-                model: footerColumn.view.related
-                onActivated: slug => footerColumn.openRelated(slug)
-            }
-        }
-    }
-
-    // Sticky right detail column: sits cleanly 20 px below ActionBar while scrolling episodes
-    // (ZERO overlap or horizontal slicing behind ActionBar) and scrolls internally if taller than
-    // the viewport.
-    Item {
-        id: sideViewport
-        // Left bleed (14 px) keeps expandButton's -10 px hover overhang and focus ring whole,
-        // while focusPad (4 px) covers the ring's other sides; sideContent stays aligned
-        // exactly at Theme.section + mainWidth + sideGap.
-        readonly property int leftBleed: 14
-        readonly property int focusPad: 4
-        z: 5
-        visible: page.twoColumns && page.hasSideInfo && list.headerItem !== null
-        x: Theme.section + page.mainWidth + page.sideGap - leftBleed
-        y: actionBar.y + actionBar.height
-        width: page.sideWidth + leftBleed + focusPad
-        height: Math.max(0, page.height - y - (page.selecting ? selectionBar.height + 24 : 0))
-        clip: true
-
-        readonly property real desiredHeight: Math.min(Math.ceil(sideContent.implicitHeight) + 2 * focusPad,
-                                                       Math.max(0, height - 28))
-
-        Flickable {
-            id: sideFlick
-            x: 0
-            y: 20 - sideViewport.focusPad
-            width: parent.width
-            height: sideViewport.desiredHeight
-            contentWidth: width
-            contentHeight: Math.ceil(sideContent.implicitHeight) + 2 * sideViewport.focusPad
-            clip: true
-            interactive: contentHeight > height + 1
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {
-                policy: sideFlick.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-            }
-
-            DetailsColumn {
-                id: sideContent
-                x: sideViewport.leftBleed
-                y: sideViewport.focusPad
-                // Fixed 12 px right gutter keeps ScrollBar.vertical clear of text/buttons without
-                // creating a cyclic binding back to sideFlick.interactive.
-                width: Math.max(0, page.sideWidth - 12)
-                synopsisLines: 8
-                withRelated: true
-                scroller: sideFlick
-                topClearance: 12
-            }
-        }
-    }
-
-    ActionBar {
-        id: actionBar
-        z: 10
-
-        // The download figure's only action: "Reintentar ahora".
-        onFigureAction: page.view.retryWaiting()
-
-        // Where the header leaves it, until it reaches the top.
-        readonly property real slotY: {
-            const header = list.headerItem
-            return header ? header.y + header.barY - list.contentY : 0
-        }
-
-        anchors.left: parent.left
-        anchors.right: parent.right
-        y: Math.max(0, slotY)
-        pinned: slotY < 0
-        visible: list.headerItem !== null
-        contentWidth: page.contentWidth
-        title: page.view.title
-        titleItem: list.headerItem ? list.headerItem.titleItem : null
-        posterUrl: page.view.posterUrl
-        figures: page.view.figures
-
-        PrimaryActions {
-            id: primaryActions
-            view: page.view
-            selecting: page.selecting
-            compact: actionBar.compact
-            onChooseRange: rangeDialog.open()
-            onChooseEpisodes: page.chooseEpisodes()
-        }
-
-        // Watching or downloading also adds it; this is for keeping it without either.
-        Button {
-            visible: page.view.loaded && !page.view.inLibrary
-            text: "Añadir a la biblioteca"
-            icon.source: Theme.source(Theme.icon.add)
-            onClicked: page.view.setInLibrary(true)
-        }
-
-        trailing: [
-            ToolButton {
-                visible: page.view.loaded
-                icon.source: Theme.source(page.view.favorite ? Theme.icon.starFilled : Theme.icon.star)
-                icon.color: page.view.favorite ? Theme.warning : Theme.ink
-                display: AbstractButton.IconOnly
-                text: page.view.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
-                Accessible.checkable: true
-                Accessible.checked: page.view.favorite
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: text
-                onClicked: page.view.setFavorite(!page.view.favorite)
-            },
-            ToolButton {
-                visible: page.view.airing && page.view.inLibrary
-                icon.source: Theme.source(page.view.notify ? Theme.icon.bell : Theme.icon.bellOff)
-                display: AbstractButton.IconOnly
-                text: page.view.notify ? "Dejar de avisar de episodios nuevos"
-                                       : "Avisar de episodios nuevos"
-                Accessible.checkable: true
-                Accessible.checked: page.view.notify
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: text
-                onClicked: page.view.setNotify(!page.view.notify)
-            },
-            ToolButton {
-                id: moreButton
-                visible: page.view.loaded
-                icon.source: Theme.source(Theme.icon.more)
-                display: AbstractButton.IconOnly
-                text: "Más opciones"
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: text
-                onClicked: {
-                    moreMenu.folderExists = page.view.hasFolder()
-                    moreMenu.show(moreButton, true)
-                }
-            }
-        ]
-    }
-
-    // What the bar's buttons do not do, by kind: watching, downloading, the rest, and what removes
-    // things, last and apart.
-    ActionMenu {
-        id: moreMenu
-
-        // Checked when the menu opens: the folder appears with the first download.
-        property bool folderExists: false
-
-        entries: [watchedEntry, unwatchedEntry, positionEntry,
-                  downloadsSeparator, downloadWatchedEntry, autoEntry, pauseEntry, resumeEntry, retryEntry,
-                  otherSeparator, trailerEntry, sourceEntry, folderEntry,
-                  removalSeparator, cancelEntry, trashWatchedEntry, trashFilmEntry, removeEntry]
-
-        MenuEntry {
-            id: watchedEntry
-            wanted: page.view.watchedProgress < 1
-            text: page.view.single ? "Marcar como visto" : "Marcar todo como visto"
-            onTriggered: page.view.markAllWatched()
-        }
-        MenuEntry {
-            id: unwatchedEntry
-            wanted: page.view.started
-            text: page.view.single ? "Marcar como no visto" : "Marcar todo como no visto"
-            onTriggered: page.view.markAllUnwatched()
-        }
-        MenuEntry {
-            id: positionEntry
-            wanted: page.view.single
-            text: "Indicar dónde te quedaste…"
-            onTriggered: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
-        }
-        MenuSeparator {
-            id: downloadsSeparator
-            property bool separator: true
-        }
-        // Seen to the end, the bar has no download button: here it is, for having them again.
-        MenuEntry {
-            id: downloadWatchedEntry
-            wanted: !page.view.single && page.view.missingCount > 0
-                    && page.view.unwatchedMissingCount === 0
-            text: "Descargar vistos (" + page.view.missingCount + ")"
-            onTriggered: page.view.downloadMissing()
-        }
-        // Its check says whether it is on. Only for anime in the library, the ones watched for
-        // new episodes.
-        MenuEntry {
-            id: autoEntry
-            wanted: page.view.airing && page.view.inLibrary
-            text: "Descargar los episodios nuevos"
-            checkable: false
-            ticks: true
-            on: page.view.autoDownload
-            onTriggered: {
-                if (page.view.autoDownload)
-                    page.view.setAutoDownload(false)
-                else
-                    autoDownloadDialog.open()
-            }
-        }
-        // The series' downloads, when the main button does not already pause or resume them.
-        MenuEntry {
-            id: pauseEntry
-            wanted: !page.view.single && page.view.downloadRunning
-                                  && page.view.primaryAction !== AnimeView.PauseAll
-            text: "Pausar descargas"
-            onTriggered: page.view.pauseSeries()
-        }
-        MenuEntry {
-            id: resumeEntry
-            wanted: !page.view.single && page.view.downloadPaused
-                                  && page.view.primaryAction !== AnimeView.ResumeAll
-            text: "Reanudar descargas"
-            onTriggered: page.view.resumeSeries()
-        }
-        MenuEntry {
-            id: retryEntry
-            // Beyond the next episode's, which the main button retries.
-            wanted: !page.view.single && page.view.failedCount
-                                  > (page.view.primaryAction === AnimeView.Failed ? 1 : 0)
-            text: "Reintentar fallidos"
-            onTriggered: page.view.retryFailed()
-        }
-        MenuSeparator {
-            id: otherSeparator
-            property bool separator: true
-        }
-        MenuEntry {
-            id: trailerEntry
-            wanted: page.view.trailerUrl.toString() !== ""
-            text: "Ver tráiler"
-            onTriggered: page.view.openTrailer()
-        }
-        MenuEntry {
-            id: sourceEntry
-            wanted: page.view.sourceUrl !== ""
-            text: "Ver en AnimeAV1"
-            onTriggered: page.view.openSource()
-        }
-        MenuEntry {
-            id: folderEntry
-            wanted: moreMenu.folderExists
-            text: "Abrir la carpeta"
-            onTriggered: page.view.openFolder()
-        }
-        MenuSeparator {
-            id: removalSeparator
-            property bool separator: true
-        }
-        MenuEntry {
-            id: cancelEntry
-            wanted: page.view.hasDownloads
-            text: page.view.single ? "Cancelar la descarga" : "Cancelar descargas"
-            onTriggered: page.view.cancelSeries(false)
-        }
-        MenuEntry {
-            id: trashWatchedEntry
-            wanted: page.view.watchedOnDisk && !page.view.single
-            text: "Mover los vistos a la Papelera"
-            onTriggered: page.view.trashWatched()
-        }
-        MenuEntry {
-            id: trashFilmEntry
-            wanted: page.view.single && page.view.onDiskCount > 0
-            text: "Mover a la Papelera"
-            onTriggered: page.view.trashFile(page.view.firstNumber)
-        }
-        MenuEntry {
-            id: removeEntry
-            wanted: page.view.inLibrary
-            text: "Quitar de la biblioteca…"
-            onTriggered: removalDialog.show([page.view.slug], page.view.title, false)
-        }
-    }
-
-    LibraryRemovalDialog {
-        id: removalDialog
-        model: page.ApplicationWindow.window ? page.ApplicationWindow.window.app.library : null
-    }
-
-    ModalDialog {
-        id: autoDownloadDialog
-        width: 480
-        title: "Descargar episodios nuevos"
-        onOpened: autoAcceptButton.forceActiveFocus(InputModality.reason)
-
-        // Fixed widths on both sides: a Dialog loops when its content follows it.
-        Label {
-            width: 432
-            wrapMode: Text.Wrap
-            color: Theme.ink
-            text: "Cuando salga un episodio nuevo de " + page.view.title
-                  + ", AnimeHub lo descargará en " + page.view.downloadFolder
-                  + ". Puedes dejar de hacerlo en este mismo menú."
-        }
-
-        // Windows order: primary action on the left, Cancel on the right.
-        footer: DialogButtonBox {
-            defaultButton: autoAcceptButton
-            Button {
-                id: autoAcceptButton
-                highlighted: true
-                text: "Activar"
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            }
-            Button {
-                text: "Cancelar"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
-        onAccepted: page.view.setAutoDownload(true)
-    }
-
     SelectionBar {
         id: selectionBar
-        z: 15
         anchors.horizontalCenter: parent.horizontalCenter
-        // Rises from the bottom edge.
-        y: page.selecting ? page.height - height - 16 : page.height + 8
-        opacity: page.selecting ? 1 : 0
-        visible: opacity > 0
-        Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        // Rises from the foot of the page.
+        y: page.selecting ? page.height - height - 20 : page.height + 10
+        visible: y < page.height
+        Behavior on y { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
         view: page.view
-        available: page.width - 32
+        available: page.width - 40
         onCleared: page.clearSelection()
+    }
+
+    // ---- Menus and dialogs
+
+    EpisodeMenu {
+        id: episodeMenu
+        view: page.view
+        onSelectRequested: number => page.view.episodes.toggle(number, false)
+    }
+    ConfirmDialog { id: confirm }
+    RangeDialog {
+        id: rangeDialog
+        view: page.view
+    }
+    SeriesSettings {
+        id: settings
+        view: page.view
+    }
+    NoteDialog {
+        id: noteDialog
+        view: page.view
+    }
+    HistoryDialog {
+        id: historyDialog
+        view: page.view
+    }
+    Binding {
+        target: page.view.history
+        property: "active"
+        value: page.visible
+    }
+    LibraryRemovalDialog {
+        id: removal
+        model: page.ApplicationWindow.window?.app.library ?? null
     }
 }

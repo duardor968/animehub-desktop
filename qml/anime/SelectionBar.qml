@@ -2,113 +2,100 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// What can be done with the chosen episodes; floats over the list, above the download bar.
-// Where it does not fit, the marking actions move to a ⋯ menu, as in a WinUI CommandBar.
+// What can be done with the chosen episodes, floating over the foot of the page. Where it does not
+// fit, all but downloading goes to its «⋯».
 Rectangle {
     id: root
 
     required property AnimeView view
-    // The widest the bar may grow.
+    // The widest it may be.
     property real available: 10000
+
+    readonly property EpisodeModel episodes: view.episodes
+    readonly property int count: episodes.selectedCount
+    readonly property bool allChosen: count === episodes.total
+    readonly property bool paged: episodes.pageCount > 1
+    readonly property bool tight: available < 760
 
     signal cleared()
 
-    readonly property int count: view.episodes.selectedCount
-    readonly property bool overflow: clear.implicitWidth + label.implicitWidth
-                                     + watched.implicitWidth + unwatched.implicitWidth
-                                     + download.implicitWidth + 4 * row.spacing + 16 > available
-    readonly property real maxLabelWidth: Math.max(80, available - clear.implicitWidth
-                                                   - download.implicitWidth
-                                                   - (overflow ? more.implicitWidth : 0)
-                                                   - 3 * row.spacing - 20)
-
-    width: Math.min(row.implicitWidth + 16, available)
-    height: row.implicitHeight + 16
-    radius: Theme.radiusLg
-    color: Theme.raised
-    border.color: Theme.stroke
+    width: line.implicitWidth + 20
+    height: 52
+    radius: 26
+    color: Tokens.overlay
+    border.width: 1
+    border.color: Tokens.overlayEdge
     Accessible.role: Accessible.ToolBar
-    Accessible.name: label.text
+    Accessible.name: amount.text
 
-    // The bar floats over the rows: presses on its empty parts must not reach them.
+    // Presses on its empty parts stay here.
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
+        acceptedButtons: Qt.AllButtons
         onWheel: wheel => wheel.accepted = false
     }
 
+    component Choice: Button {
+        anchors.verticalCenter: parent.verticalCenter
+        flat: true
+    }
+
     Row {
-        id: row
+        id: line
         anchors.centerIn: parent
-        spacing: 4
+        height: parent.height
+        spacing: 6
 
         ToolButton {
-            id: clear
             anchors.verticalCenter: parent.verticalCenter
             icon.source: Theme.source(Theme.icon.cancel)
+            icon.width: 14
             display: AbstractButton.IconOnly
             text: "Salir de la selección (Esc)"
-            ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
             onClicked: root.cleared()
         }
-
         Label {
-            id: label
+            id: amount
             anchors.verticalCenter: parent.verticalCenter
-            width: root.overflow ? Math.min(implicitWidth, root.maxLabelWidth) : implicitWidth
-            rightPadding: 12
-            text: root.count === 0 ? "Ningún episodio seleccionado"
-                  : root.count === 1 ? "1 seleccionado" : root.count + " seleccionados"
-            color: Theme.ink
-            font.pixelSize: Theme.body
-            elide: Text.ElideRight
+            rightPadding: 8
+            text: root.count === 0 ? "Elige episodios" : root.count === 1 ? "1 seleccionado" : root.count + " seleccionados"
+            font.weight: Font.DemiBold
+            font.features: ({ "tnum": 1 })
         }
-
-        Button {
-            id: watched
-            visible: !root.overflow
-            anchors.verticalCenter: parent.verticalCenter
-            flat: true
+        Choice {
+            visible: !root.allChosen && !root.tight
+            text: "Seleccionar todo"
+            onClicked: root.episodes.selectAll()
+        }
+        Choice {
+            visible: !root.tight
             enabled: root.count > 0
             text: "Marcar como visto"
             onClicked: root.view.markSelection(true)
         }
-
-        Button {
-            id: unwatched
-            visible: !root.overflow
-            anchors.verticalCenter: parent.verticalCenter
-            flat: true
+        Choice {
+            visible: !root.tight
             enabled: root.count > 0
             text: "Marcar como no visto"
             onClicked: root.view.markSelection(false)
         }
-
         Button {
-            id: download
             anchors.verticalCenter: parent.verticalCenter
             highlighted: true
-            enabled: root.view.episodes.selectedMissing > 0
-            text: enabled ? "Descargar " + root.view.episodes.selectedMissingText : "Descargar"
+            enabled: root.episodes.selectedMissing > 0
+            text: enabled ? "Descargar " + root.episodes.selectedMissingText : "Descargar"
             icon.source: Theme.source(Theme.icon.download)
             onClicked: root.view.downloadSelection()
         }
-
         ToolButton {
             id: more
-            visible: root.overflow
-            enabled: root.count > 0
+            visible: root.tight || root.paged
             anchors.verticalCenter: parent.verticalCenter
             icon.source: Theme.source(Theme.icon.more)
             display: AbstractButton.IconOnly
             text: "Más opciones"
-            ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
+            Accessible.role: Accessible.ButtonMenu
             onClicked: overflowMenu.show(more, true)
         }
     }
@@ -116,17 +103,34 @@ Rectangle {
     ActionMenu {
         id: overflowMenu
 
-        entries: [markWatchedEntry, markUnwatchedEntry]
+        entries: [allEntry, pageEntry, markSeparator, watchedEntry, unwatchedEntry]
 
         MenuEntry {
-            id: markWatchedEntry
-            wanted: root.count > 0
+            id: allEntry
+            wanted: root.tight && !root.allChosen
+            text: "Seleccionar todo"
+            onTriggered: root.episodes.selectAll()
+        }
+        MenuEntry {
+            id: pageEntry
+            readonly property bool whole: root.episodes.pageSelection === Qt.Checked
+            wanted: root.paged
+            text: whole ? "Quitar de la selección esta página" : "Seleccionar esta página"
+            onTriggered: root.episodes.selectPage(!whole)
+        }
+        MenuSeparator {
+            id: markSeparator
+            property bool separator: true
+        }
+        MenuEntry {
+            id: watchedEntry
+            wanted: root.tight && root.count > 0
             text: "Marcar como visto"
             onTriggered: root.view.markSelection(true)
         }
         MenuEntry {
-            id: markUnwatchedEntry
-            wanted: root.count > 0
+            id: unwatchedEntry
+            wanted: root.tight && root.count > 0
             text: "Marcar como no visto"
             onTriggered: root.view.markSelection(false)
         }

@@ -172,18 +172,28 @@ qt_add_qml_module(animehub-desktop
     qml/CloseDialog.qml
     qml/SettingsDialog.qml
     qml/UpdateRestartDialog.qml
+    qml/anime/AboutPanel.qml
     qml/anime/ActionBar.qml
+    qml/anime/AnimeActions.qml
     qml/anime/AnimeHeader.qml
+    qml/anime/AnimeHero.qml
     qml/anime/AnimePage.qml
     qml/anime/EpisodeMenu.qml
     qml/anime/EpisodeRow.qml
-    qml/anime/EpisodesBar.qml
+    qml/anime/EpisodeStep.qml
+    qml/anime/EpisodesHeading.qml
     qml/anime/FileDrag.qml
+    qml/anime/HistoryDialog.qml
+    qml/anime/NoteDialog.qml
+    qml/anime/PageBox.qml
     qml/anime/Pager.qml
-    qml/anime/PrimaryActions.qml
+    qml/anime/PositionDialog.qml
     qml/anime/RangeDialog.qml
-    qml/anime/RelatedList.qml
+    qml/anime/ScoreStars.qml
     qml/anime/SelectionBar.qml
+    qml/anime/SeriesSettings.qml
+    qml/anime/Synopsis.qml
+    qml/anime/UpNextCard.qml
     qml/catalog/CatalogCard.qml
     qml/catalog/CatalogPage.qml
     qml/catalog/WorkMenu.qml

@@ -240,20 +240,32 @@ def finished(app):
         "its next season opens",
         lambda: app.sees("Hoshikuzu Ferry: Segunda travesía", name="pageTitle"),
     )
+def episode(app, number):
+    """What the card or the row of an episode says: its date, where it stands."""
+    found = app.find(like=f"Episodio {number},")
+    return " ".join(found[0]["labels"]) if found else ""
+
+
+def place(app):
+    """How far down the page of the anime is, from its first row; None at its top."""
+    return app.js("contentY > originY ? contentY : null", **rows_of("Episodios"))
+
+
+def show_episode(app, number):
+    """As the history or a notice does, once it has opened the page."""
+    app.js(f"page.showEpisode({number})", **rows_of("Episodios"))
+    app.settle()
 
 
 @flow("anime", transfers=True)
 def anime(app):
-    def row(number):
-        """What an episode says of itself: date, state and download."""
-        found = app.find(like=f"Episodio {number},")
-        return ", ".join(found[0]["labels"]) if found else ""
-
     app.anime(SERIES)
-    expect("Visto" in row(1) and "Visto" not in row(4), "the first watched and the fourth not")
+    expect(not episode(app, 1), "the first, watched, folded away")
+    app.click("Mostrar el visto")
+    expect("Visto" in episode(app, 1) and "Visto" not in episode(app, 4), "the first watched and the fourth not")
 
     app.click("Ver episodio 4")
-    app.until("mpv plays it to the end, and it counts as watched", lambda: "Visto" in row(4), 30)
+    app.until("mpv plays it to the end, and it counts as watched", lambda: "Visto" in episode(app, 4), 30)
 
     app.click("Descargar episodio 5")
     app.until("it is on the disk", lambda: app.sees("Ver episodio 5"), 30)
@@ -261,21 +273,124 @@ def anime(app):
 
     app.click("Opciones de episodio 2")
     app.choose("Marcar como visto")
-    app.until("the second is watched", lambda: "Visto" in row(2))
-    app.click("Opciones de episodio 1")
+    app.until("the second is watched", lambda: "Visto" in episode(app, 2))
+    app.click("Deshacer")
+    app.until("Deshacer takes the mark away", lambda: "Visto" not in episode(app, 2))
+    app.click(like="Episodio 1,", right=True)  # a row; a card, below
     app.choose("Marcar como no visto")
-    app.until("the first is not", lambda: "Visto" not in row(1))
+    app.until("the first is not", lambda: "Visto" not in episode(app, 1))
     app.click("Añadir a favoritos")
     app.until("it is a favourite", lambda: app.sees("Quitar de favoritos"))
 
-    app.click("Opciones de episodio 3")
+    app.click(like="Episodio 3,", right=True)
     app.choose("Mover a la Papelera")
     app.until("its file leaves the folder", lambda: len(files(app, SERIES)) == 3)
     expect(len(list((app.profile / "trash").rglob("*.mp4"))) == 1, "the file in the bin")
-    app.until("its row offers the download again", lambda: app.sees("Descargar episodio 3"))
+    app.until("its card offers the download again", lambda: app.sees("Descargar episodio 3"))
     app.click("Deshacer")
     app.until("Deshacer brings it back", lambda: len(files(app, SERIES)) == 4)
-    app.until("and its row plays it", lambda: app.sees("Ver episodio 3"))
+    app.until("and its card plays it", lambda: app.sees("Ver episodio 3"))
+
+
+@flow("anime-queue", transfers=True, prepare=slow_downloads)
+def anime_queue(app):
+    """Choosing episodes and asking for them; a card's download is let go of again."""
+    app.anime(FIRST)
+    app.click("Seleccionar episodios")
+    show_episode(app, 1)
+    app.key("Space")
+    app.key("Down", "Down", "Shift+Space")
+    expect(app.sees(like="seleccionados"), "several chosen with Mayús and the space bar")
+    chosen = app.js("page.view.episodes.selectedCount", **rows_of("Episodios"))
+    app.click(like="Descargar", in_={"type": "SelectionBar"}, type="Button")
+    app.until("the chosen ones wait in the queue", lambda: len(states(app, FIRST)) == chosen)
+    expect(not app.sees(like="seleccionados"), "the selection gone once it is used")
+    app.click("Deshacer")
+    app.until("Deshacer takes them out of it", lambda: not states(app, FIRST))
+
+    app.click("Seleccionar episodios")
+    if not app.sees("Seleccionar todo"):  # a narrow window
+        app.click("Más opciones", in_={"type": "SelectionBar"})
+    app.click("Seleccionar todo")
+    app.key("Esc")
+    expect(not app.sees(like="seleccionados"), "Esc to leave the selection")
+    expect(app.sees(FIRST, name="pageTitle"), "and not the page")
+
+
+@flow("anime-record")
+def anime_record(app):
+    """The score, the note and the history, and what is set for the series."""
+    app.anime(SERIES)
+    show_episode(app, 12)
+    app.js("forceActiveFocus(Qt.TabFocusReason)", type="ScoreStars")
+    app.key("Right", "Right")
+    app.until("two stars with the arrows", lambda: app.sees("2 de 10"))
+    app.key("Delete")
+    app.until("no score again", lambda: app.sees("Sin puntuar"))
+    app.key("Tab")
+    app.key("Return")
+    app.type("Con subtitulos")
+    app.click("Guardar")
+    app.until("the note on the page", lambda: app.sees("Con subtitulos"))
+
+    show_episode(app, 2)
+    app.key("Menu")
+    app.choose("Marcar como visto")
+    app.until("it is in the history", lambda: app.sees("Historial"))
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label="Historial", type="Button")
+    app.key("Return")
+    expect(app.sees(like="Episodio 2", in_={"type": "HistoryDialog"}), "the second episode in the history")
+    app.key("Esc")
+
+    app.key("Home")
+    app.click("Más opciones")
+    app.choose("Ver más tarde")
+    expect(app.js("page.view.watchLater", **rows_of("Episodios")), "it kept for later")
+    app.click("Más opciones")
+    app.choose("Avisos y descargas…")
+    expect(app.sees("Audio"), "what is set for the series")
+    app.key("Esc")
+    app.click("Más opciones")
+    app.choose("Copiar enlace")
+    expect(app.sees("Enlace copiado"), "the link copied")
+
+
+@flow("anime-place")
+def anime_place(app):
+    """Where the page was is where it comes back to; and an episode is brought into view."""
+    long = "Kaze no Kōkai"
+    for title in ("Usagi Kōjō", "Wasuremono Center", "Suna no Tokei"):  # with rows of several heights
+        app.anime(title)
+        expect(place(app) is None, f"{title} from its top")
+    app.anime("Hoshikuzu Ferry: Segunda travesía")
+    app.anime(long)
+    show_episode(app, 200)
+    focus = app.focus()
+    expect("Episodio 200" in focus["labels"][0] and focus["framed"], f"episode 200 framed, not {focus}")
+    expect(100 < focus["box"][1] < 600, f"and in the middle of the window, not at {focus['box']}")
+    app.anime("Hoshikuzu Ferry")
+    expect(place(app) is None, "another anime from its top")
+    app.click(f"Volver a {long}")
+    expect(app.sees(long, name="pageTitle"), "the way back by its name")
+    back = app.find(like="Episodio 200,")[0]["box"]
+    expect(abs(back[1] - focus["box"][1]) < 2, f"at the same place: {focus['box']}, not {back}")
+    app.key("Esc")
+    expect(app.sees("Hoshikuzu Ferry: Segunda travesía", name="pageTitle"), "Esc to the one before")
+
+    expect(not episode(app, 2), "the watched ones folded away")
+    show_episode(app, 2)
+    expect("Episodio 2" in app.focus()["labels"][0], "a watched one unfolded and with the keyboard")
+    show_episode(app, 6.5)
+    expect("Episodio 6,5" in app.focus()["labels"][0], "one of the next, on its card")
+    stands = place(app)
+    show_episode(app, 999)
+    expect(place(app) == stands, "one that is not there moves nothing")
+
+    app.page("Catálogo")
+    app.anime("Mizu no Kioku")  # not in the library: its page stays in the catalogue
+    app.js("page.openAnime('shio-no-machi-baseball'); page.showEpisode(20)", **rows_of("Episodios"))
+    app.until("asked for before its episodes arrive, it waits for them",
+              lambda: "Episodio 20" in app.focus()["labels"][0])
 
 
 # ---- The home
@@ -331,7 +446,7 @@ def schedule(app):
     app.click("Solo los que sigo")
     app.click(like="Hibari Station, episodio", role="Button", in_=page)
     expect(app.sees("Hibari Station", name="pageTitle"), "the page of the work")
-    app.click("Horario", role="Link")
+    app.click("Volver a Horario")
     expect("Hibari Station" in works(), "the way back to the same day")
 
 
@@ -749,6 +864,7 @@ def keyboard(app):
         app.wait("!app.stats.loading && !app.yearInReview.loading")
         round_of(f"Historial, {part}", least)
     app.anime(SERIES)
+    app.click("Mostrar el visto")
     order = episodes(round_of("la ficha", 12))
     expect(order == list(range(1, 13)), f"the episodes in order, not {order}")
     # From the middle, once scrolled there and up a little: the rows above were made after those

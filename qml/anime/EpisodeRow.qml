@@ -1,454 +1,254 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// One episode, as a streaming app lists them: its still, then on two lines what it is and where
-// it stands (when it came out, how far it was watched, on disk, its download), and one action
-// in words for what comes next with it; the rest under ⋯, shown on hover or with the keyboard.
-// Structured as a FocusScope with sibling background AbstractButton and action buttons (never
-// nesting interactive buttons inside an AbstractButton), preserving keyboard navigation and
-// SelectionMark's welded 2 px #2f81f7 border on selected rows.
+// One episode in a row: its still, its name, when it came out and where it stands, the one action
+// that calls for, by its name, and its menu. A scope with its controls side by side: the row itself
+// is a button under them, never around them.
 FocusScope {
     id: row
 
     required property AnimeView view
     required property EpisodeMenu menu
-    // The page is choosing episodes: every row shows its selection hint.
+    // Where it is drawn: a list lays its rows from edge to edge.
+    property real margin: 0
+    property real span: width
+    // The page is choosing episodes: the whole row chooses.
     property bool selecting: false
+
     required property int index
     required property real number
     required property string label
     required property string title
     required property string date
+    required property string standing
     required property url imageUrl
     required property int watchState
     required property real progress
-    required property string progressText
     required property bool fresh
     required property bool hasFile
     required property string downloadState
     required property real downloadProgress
-    required property string downloadText
     required property bool selected
     required property bool first
 
-    property real leftPadding: 0
-    property real rightPadding: 0
-    property real topPadding: 8
-    property real bottomPadding: 8
-    property real leftInset: 0
-    property real rightInset: 0
-    property real topInset: 2
-    property real bottomInset: 2
-
-    signal keyboardFocused(Item target)
-
-    readonly property bool compact: width < 520
+    readonly property bool compact: span < 560
     readonly property bool watched: watchState === 2
-    readonly property bool transferring: downloadState !== "" && downloadState !== "failed"
-    readonly property bool rowHovered: rowHover.hovered || rowButton.hovered || still.containsMouse
-                                       || mark.hovered || actionButton.hovered || more.hovered
-    // "Visto · En disco", "8:12 de 24:00 · En disco"; nothing for an episode with nothing to it
-    // yet. While it downloads, the download's own words follow.
-    readonly property string status: {
-        const parts = []
-        if (watched)
-            parts.push("Visto")
-        else if (progressText !== "")
-            parts.push(progressText)
-        if (hasFile)
-            parts.push("En disco")
-        return parts.join(" · ")
-    }
-    // The one action in words (not `action`, AbstractButton's own): what its download needs
-    // first, else watching or downloading it.
-    readonly property string step: {
-        switch (downloadState) {
-        case "downloading":
-        case "queued":
-        case "waiting":
-        case "resolving":
-            return "pause"
-        case "paused":
-            return "resume"
-        case "failed":
-            return "retry"
-        }
-        return hasFile ? "play" : downloadState === "" ? "download" : ""
-    }
-    readonly property bool showsMore: rowHovered
-                                      || (rowButton.activeFocus && InputModality.keyboard)
-                                      || (actionButton.activeFocus && InputModality.keyboard)
-                                      || (more.activeFocus && InputModality.keyboard) || more.pressed
-
-    function act() {
-        switch (step) {
-        case "play":
-            view.play(number)
-            break
-        case "download":
-            view.download(number)
-            break
-        case "pause":
-            view.pauseDownload(number)
-            break
-        case "resume":
-            view.resumeDownload(number)
-            break
-        case "retry":
-            view.retryDownload(number)
-            break
-        }
+    readonly property bool failed: downloadState === "failed"
+    readonly property bool lit: hover.hovered || (rowButton.activeFocus && InputModality.keyboard)
+    readonly property string name: label + (title !== "" ? " · " + title : "")
+    readonly property EpisodeStep step: EpisodeStep {
+        view: row.view
+        number: row.number
+        hasFile: row.hasFile
+        downloadState: row.downloadState
     }
 
-    function toggle(extend) {
-        view.episodes.toggle(number, extend)
+    function enter(reason) { rowButton.forceActiveFocus(reason) }
+
+    function choose(extend) { view.episodes.toggle(number, extend) }
+    // A press on the row does what its state calls for, except stopping what is under way.
+    function press() {
+        if (selecting)
+            choose(false)
+        else if (step.kind !== "pause")
+            step.act()
     }
 
     height: 88
-    activeFocusOnTab: false
-    Keys.onMenuPressed: event => {
-        event.accepted = true
-        menu.show(row, more)
-    }
+    Keys.onMenuPressed: menu.show(row, more)
 
-    HoverHandler { id: rowHover }
+    Item {
+        x: row.margin
+        width: row.span
+        height: row.height
 
-    // Background row click/focus target (sibling to inner controls, never enclosing them).
-    AbstractButton {
-        id: rowButton
-        anchors.fill: parent
-        anchors.leftMargin: row.leftInset
-        anchors.rightMargin: row.rightInset
-        anchors.topMargin: row.topInset
-        anchors.bottomMargin: row.bottomInset
-        focus: true
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        activeFocusOnTab: true
-        Accessible.role: Accessible.ListItem
-        Accessible.name: row.label + (row.title ? ", " + row.title : "")
-                         + (row.date ? ", " + row.date : "")
-                         + (row.status ? ", " + row.status : "")
-                         + (row.downloadText ? ", " + row.downloadText : "")
-                         + (row.selected ? ", seleccionado" : "")
-        Accessible.onPressAction: {
-            if (row.selecting)
-                row.toggle(false)
-            else if (row.hasFile)
-                row.view.play(row.number)
-            else
-                row.act()
-        }
-        onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                  row.keyboardFocused(row)
-        onDoubleClicked: if (!row.selecting && row.hasFile) row.view.play(row.number)
-        // While selecting, a click anywhere on the row toggles it; otherwise it takes mouse focus
-        // (without keyboard highlight) so Space/Enter can act on it.
-        onClicked: {
-            if (row.ListView.view)
-                row.ListView.view.currentIndex = row.index
-            rowButton.forceActiveFocus(Qt.MouseFocusReason)
-            if (row.selecting)
-                row.toggle(false)
-        }
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            if (row.selecting)
-                row.toggle(false)
-            else if (row.hasFile)
-                row.view.play(row.number)
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            if (row.selecting)
-                row.toggle(false)
-            else if (row.hasFile)
-                row.view.play(row.number)
-        }
-        // Space marks the episode, as its check box would; Mayús+Espacio extends the span.
-        Keys.onSpacePressed: event => {
-            row.toggle(event.modifiers & Qt.ShiftModifier)
-            event.accepted = true
-        }
+        HoverHandler { id: hover }
 
-        // Subtle blue fill when selected (NO outer row border), quiet surface lift on hover.
-        background: Rectangle {
-            radius: Theme.radius
-            color: row.selected
-                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b,
-                             row.rowHovered ? 0.14 : 0.09)
-                   : (rowButton.down ? Theme.pressSubtle
-                      : row.rowHovered ? Theme.hoverSubtle : "transparent")
-            Behavior on color { ColorAnimation { duration: 120 } }
+        AbstractButton {
+            id: rowButton
+            anchors.fill: parent
+            focus: true
+            focusPolicy: Qt.StrongFocus
+            Accessible.role: Accessible.ListItem
+            Accessible.name: [row.name, row.fresh ? "nuevo" : "", row.date, row.standing, row.selected ? "seleccionado" : ""]
+                             .filter(part => part !== "").join(", ")
+            Accessible.description: row.selecting ? "" : row.step.nameFor(row.label)
+            Accessible.onPressAction: click()
+            ToolTip.visible: row.lit && !stepButton.hovered && !more.hovered && (nameLabel.truncated || line.truncated)
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
+            ToolTip.text: row.name + "\n" + line.text
+            onClicked: row.press()
+            Keys.onReturnPressed: row.press()
+            Keys.onEnterPressed: row.press()
+            // The space bar marks the episode, as its corner does; with Mayús, all up to it.
+            Keys.onSpacePressed: event => row.choose(event.modifiers & Qt.ShiftModifier)
+
+            background: Rectangle {
+                radius: Tokens.fieldRadius
+                color: row.selected ? Qt.alpha(Tokens.accent, hover.hovered ? 0.14 : 0.09)
+                       : Tokens.layer(rowButton.down ? 0.035 : hover.hovered ? 0.06 : 0)
+                Behavior on color { ColorAnimation { duration: Tokens.fast } }
+
+                FocusRing { target: rowButton; radiusInside: Tokens.fieldRadius; inset: true }
+            }
+
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: {
+                    rowButton.forceActiveFocus(Qt.MouseFocusReason)
+                    row.menu.show(row, null)
+                }
+            }
+            FileDrag {
+                ready: row.hasFile
+                files: () => row.view.episodes.files(row.number)
+            }
         }
-
-        contentItem: null
-
-        // Keyboard focus frame only while navigating by keyboard.
-        FocusRing {
-            target: rowButton
-            anchors.fill: rowButton.background
-            radiusInside: Theme.radius
-        }
-    }
-
-    // Rows apart by a hairline under the content's column, as a list of episodes is drawn.
-    Rectangle {
-        x: row.leftPadding
-        width: row.width - row.leftPadding - row.rightPadding
-        anchors.bottom: parent.bottom
-        height: 1
-        color: Theme.stroke
-        opacity: 0.6
-    }
-
-    RowLayout {
-        id: contentRow
-        anchors.fill: parent
-        anchors.leftMargin: row.leftPadding
-        anchors.rightMargin: row.rightPadding
-        anchors.topMargin: row.topPadding
-        anchors.bottomMargin: row.bottomPadding
-        spacing: row.compact ? 10 : 16
 
         Item {
-            // 16:9, as the episodes' stills.
-            Layout.preferredWidth: 128
-            Layout.preferredHeight: 72
-            clip: true
+            id: still
+            x: 8
+            anchors.verticalCenter: parent.verticalCenter
+            width: 128
+            height: 72
 
             Picture {
                 anchors.fill: parent
+                radius: 8
                 source: row.imageUrl
-                opacity: row.watched ? 0.5 : 1
+                shade: row.lit || !Tokens.dark ? 0 : Tokens.restShade
+                opacity: row.watched ? 0.55 : 1
             }
-
-            // How far it was watched, along the still's foot.
-            ProgressBar {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                visible: row.progress >= 0
+            EdgeProgress {
+                anchors.fill: parent
+                visible: row.progress > 0
+                radius: 8
                 value: row.progress
+                Accessible.name: row.standing
             }
-
-            // On disk (and not selecting), a press on the still plays it; otherwise it falls to the row.
-            MouseArea {
-                id: still
-                anchors.fill: parent
-                enabled: !row.selecting && row.hasFile
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: row.view.play(row.number)
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                color: Qt.alpha(Tokens.artScrim, 0.5)
-                opacity: still.enabled && still.containsMouse ? 1 : 0
-                visible: opacity > 0
-                Behavior on opacity { NumberAnimation { duration: 120 } }
-
-                Glyph {
-                    anchors.centerIn: parent
-                    glyph: Theme.icon.play
-                    size: 22
-                    color: Theme.accentInk
-                }
-            }
-
-            // Clean corner selection mark: invisible at rest, translucent check on hover, solid
-            // #2f81f7 welded into the thumbnail border once selected.
-            SelectionMark {
-                id: mark
-                anchors.top: parent.top
-                anchors.right: parent.right
-                size: 42
-                checked: row.selected
-                selecting: row.selecting
-                rowHovered: row.rowHovered || (rowButton.activeFocus && InputModality.keyboard)
-                Accessible.name: "Seleccionar " + row.label.toLowerCase()
-                // The row takes the focus, so Esc and Space reach the page from here.
-                onChosen: extend => {
-                    rowButton.forceActiveFocus(Qt.MouseFocusReason)
-                    row.toggle(extend)
-                }
-            }
-
-            // Continuous 2 px #2f81f7 inset border seamlessly welded into SelectionMark's corner.
             Rectangle {
                 anchors.fill: parent
                 visible: row.selected
+                radius: 8
                 color: "transparent"
                 border.width: 2
-                border.color: Theme.accent
+                border.color: Tokens.accent
+            }
+            SelectionMark {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                size: 30
+                radius: 8
+                checked: row.selected
+                selecting: row.selecting
+                rowHovered: row.lit
+                Accessible.name: "Seleccionar " + row.label.toLowerCase()
+                // The row takes the focus, so that Esc and the space bar reach the page from here.
+                onChosen: extend => {
+                    rowButton.forceActiveFocus(Qt.MouseFocusReason)
+                    row.choose(extend)
+                }
             }
         }
 
-        // What it is, then where it stands; shrinks cleanly so ⋯ never clips at 820×600.
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            Layout.alignment: Qt.AlignVCenter
-            spacing: 4
+        Column {
+            anchors.left: still.right
+            anchors.leftMargin: 16
+            anchors.right: row.selecting ? parent.right : stepButton.left
+            anchors.rightMargin: row.compact ? 4 : 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 5
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
+            Row {
+                width: parent.width
                 spacing: 8
 
                 Label {
-                    id: titleLabel
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: Math.ceil(implicitWidth)
-                    text: row.title !== "" ? row.label + " · " + row.title : row.label
-                    color: row.watched ? Theme.muted : Theme.ink
-                    font.pixelSize: Theme.body
-                    font.weight: Font.DemiBold
+                    id: nameLabel
+                    width: Math.min(implicitWidth, parent.width - (badge.visible ? badge.width + 8 : 0))
+                    text: row.name
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    ToolTip.visible: (titleHover.hovered
-                                      || (rowButton.activeFocus && InputModality.keyboard))
-                                     && !actionButton.hovered && !more.hovered && !mark.hovered
-                                     && truncated
-                    ToolTip.delay: Theme.tooltipDelay
-                    ToolTip.timeout: Theme.tooltipTimeout
-                    ToolTip.text: text
-
-                    HoverHandler { id: titleHover }
-                }
-
-                Label {
-                    visible: row.fresh
-                    text: "Nuevo"
-                    color: Theme.accentText
-                    font.pixelSize: Theme.caption
+                    color: row.watched ? Tokens.secondary : Tokens.ink
                     font.weight: Font.DemiBold
+                    Accessible.ignored: true
                 }
-
-                Item {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
+                NewBadge {
+                    id: badge
+                    visible: row.fresh
+                    anchors.verticalCenter: parent.verticalCenter
                 }
             }
-
-            // Gone when empty, so the title alone sits centred. The check sits directly beside "Visto".
-            RowLayout {
-                visible: row.date !== "" || row.watched || row.status !== "" || row.downloadText !== ""
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
+            Row {
+                width: parent.width
                 spacing: 6
 
-                Label {
-                    visible: row.date !== ""
-                    Layout.minimumWidth: 0
-                    text: row.date + (row.watched || row.progressText !== "" || row.hasFile ? " ·" : "")
-                    color: Theme.muted
-                    font.pixelSize: Theme.caption
-                    elide: Text.ElideRight
-                }
-
                 Glyph {
-                    visible: row.watched
+                    id: tick
+                    visible: row.watched && !row.compact
+                    anchors.verticalCenter: parent.verticalCenter
                     glyph: Theme.icon.check
                     size: 12
-                    color: Theme.success
+                    color: Tokens.success
                 }
-
                 Label {
-                    visible: row.status !== ""
-                    Layout.fillWidth: row.downloadText === ""
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: Math.ceil(implicitWidth)
-                    text: row.status
-                    color: Theme.muted
-                    font.pixelSize: Theme.caption
+                    id: line
+                    width: Math.min(implicitWidth, parent.width - (tick.visible ? 18 : 0))
+                    text: (row.date !== "" ? row.date + " · " : "") + row.standing
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
-                }
-
-                Label {
-                    visible: row.downloadText !== ""
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: (row.date !== "" || row.status !== "" ? "· " : "") + row.downloadText
-                    color: row.downloadState === "failed" ? Theme.danger : Theme.muted
-                    font.pixelSize: Theme.caption
-                    elide: Text.ElideRight
+                    color: row.failed ? Tokens.danger : Tokens.muted
+                    font.pixelSize: Tokens.metaSize
+                    font.features: ({ "tnum": 1 })
+                    Accessible.ignored: true
                 }
             }
-
-            // While it transfers, no longer than a glance needs.
             ProgressBar {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: 260
-                Layout.topMargin: 2
-                visible: row.transferring
+                visible: row.downloadState === "resolving" || (row.downloadState !== "" && row.downloadProgress > 0)
+                width: Math.min(parent.width, 240)
                 value: row.downloadProgress
                 indeterminate: row.downloadState === "resolving"
-                tone: row.downloadState === "paused" ? Theme.warning : Theme.accent
-                Accessible.name: row.downloadText
+                tone: row.failed ? Tokens.danger : row.downloadState === "paused" ? Tokens.warning : Tokens.accent
+                Accessible.name: row.standing
             }
         }
 
-        // While choosing, a press on the row chooses: its own actions step aside, keeping their
-        // place so nothing moves. Fixed action slot left-aligns every row icon on one crisp axis
-        // on desktop and compacts on narrow panes so ⋯ is never clipped.
-        RowLayout {
-            spacing: row.compact ? 2 : 4
-            opacity: row.selecting ? 0 : 1
-            enabled: !row.selecting
-
-            Item {
-                Layout.preferredWidth: row.compact
-                                       ? (actionButton.visible ? actionButton.width : 0)
-                                       : 118
-                Layout.minimumWidth: 0
-                Layout.preferredHeight: Math.max(32, actionButton.implicitHeight)
-                Layout.alignment: Qt.AlignVCenter
-
-                Button {
-                    id: actionButton
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: row.step !== ""
-                    flat: true
-                    leftPadding: row.compact ? 6 : 10
-                    rightPadding: row.compact ? 6 : 10
-                    text: ({ play: "Ver", download: "Descargar", pause: "Pausar", resume: "Reanudar",
-                             retry: "Reintentar" })[row.step] ?? ""
-                    // Play is for watching: resuming a download keeps the download glyph.
-                    icon.source: Theme.source(({ play: Theme.icon.play, download: Theme.icon.download,
-                                                 pause: Theme.icon.pause, resume: Theme.icon.download,
-                                                 retry: Theme.icon.retry })[row.step] ?? Theme.icon.more)
-                    Accessible.name: ({ play: "Ver " + row.label.toLowerCase(),
-                                        download: "Descargar " + row.label.toLowerCase(),
-                                        pause: "Pausar la descarga", resume: "Reanudar la descarga",
-                                        retry: "Reintentar la descarga" })[row.step] ?? ""
-                    onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                              row.keyboardFocused(row)
-                    onClicked: row.act()
-                }
-            }
-
-            // Kept in its place when hidden, so the action never moves under the pointer.
-            ToolButton {
-                id: more
-                opacity: row.showsMore ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: 120 } }
-                icon.source: Theme.source(Theme.icon.more)
-                display: AbstractButton.IconOnly
-                text: "Opciones de " + row.label.toLowerCase()
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: "Más opciones"
-                onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
-                                          row.keyboardFocused(row)
-                onClicked: row.menu.show(row, more)
-            }
+        Button {
+            id: stepButton
+            anchors.right: more.left
+            anchors.rightMargin: 2
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !row.selecting
+            flat: true
+            display: row.compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+            text: ({ play: "Ver", download: "Descargar", pause: "Pausar", resume: "Reanudar", retry: "Reintentar" })[row.step.kind]
+            // The triangle is for watching: a download goes on with its own arrow.
+            icon.source: Theme.source(({ play: Theme.icon.play, download: Theme.icon.download, pause: Theme.icon.pause,
+                                         resume: Theme.icon.download, retry: Theme.icon.retry })[row.step.kind])
+            icon.width: 14
+            icon.height: 14
+            Accessible.name: row.step.nameFor(row.label)
+            ToolTip.visible: row.compact && hovered
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
+            ToolTip.text: text
+            onClicked: row.step.act()
+        }
+        ToolButton {
+            id: more
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !row.selecting
+            icon.source: Theme.source(Theme.icon.more)
+            display: AbstractButton.IconOnly
+            text: "Opciones de " + row.label.toLowerCase()
+            Accessible.role: Accessible.ButtonMenu
+            ToolTip.text: "Más opciones"
+            onClicked: row.menu.show(row, more)
         }
     }
 }
