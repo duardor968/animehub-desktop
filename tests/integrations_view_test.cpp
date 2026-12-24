@@ -300,6 +300,9 @@ private slots:
         view_->checkIncoming();
         QVERIFY(!view_->checkingIncoming());
         QCOMPARE(view_->incomingText(), u"No se pudo leer tu lista de AniList"_s);
+        // What it said was of that session.
+        view_->signIn();
+        QVERIFY(view_->incomingText().isEmpty());
     }
 
     void bringsProgress() {

@@ -353,8 +353,10 @@ void AniListView::signIn() {
         return;
     }
     sign_in_page_ = page;
+    incoming_text_.clear(); // of the session that ended
     open_url_(page);
     emit changed();
+    emit incomingChanged();
 }
 
 void AniListView::cancelSignIn() {
