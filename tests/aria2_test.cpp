@@ -2,6 +2,7 @@
 #include "http_test_server.h"
 
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QSignalSpy>
@@ -9,6 +10,7 @@
 #include <QTest>
 
 using namespace animehub::downloads;
+using namespace std::chrono_literals;
 using animehub::testing::HttpTestServer;
 
 class Aria2Test final : public QObject {
@@ -26,7 +28,8 @@ private slots:
         Aria2 engine(network, QStringLiteral(ANIMEHUB_ARIA2_EXECUTABLE), "AnimeHub-Test");
         QSignalSpy ready(&engine, &Aria2::ready);
         QSignalSpy errors(&engine, &Aria2::speedLimitFailed);
-        engine.setSpeedLimit(64'000);
+        constexpr qint64 kLimit = 64'000;
+        engine.setSpeedLimit(kLimit);
         engine.start();
         QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 10000);
 
@@ -61,11 +64,20 @@ private slots:
             }
             return *bytes;
         };
-        QTRY_VERIFY_WITH_TIMEOUT(transferred() > 0, 4000);
-        const auto baseline = transferred();
-        QTest::qWait(3200);
-        const auto delta = transferred() - baseline;
-        QVERIFY2(delta > 0 && delta < 360'000, qPrintable(QString::number(delta)));
+        // An engine that is slow to answer is asked again, and only makes the time longer.
+        const auto reaches = [&](qint64 bytes) {
+            qint64 now = -1;
+            const bool there = QTest::qWaitFor([&] { return (now = transferred()) >= bytes; }, 30s);
+            return there ? now : qint64{-1};
+        };
+        const auto baseline = reaches(1);
+        QVERIFY(baseline > 0);
+        QElapsedTimer clock;
+        clock.start();
+        const auto delta = reaches(baseline + 4 * kLimit) - baseline;
+        const auto most = clock.elapsed() * kLimit * 7 / 4 / 1000;
+        QVERIFY2(delta > 0 && delta < most,
+                 qPrintable(QStringLiteral("%1 %2").arg(delta).arg(most)));
         engine.setSpeedLimit(0);
         QTRY_COMPARE_WITH_TIMEOUT(transferred(), payload.size() * 2, 7000);
         QVERIFY(errors.isEmpty());

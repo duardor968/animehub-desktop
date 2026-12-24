@@ -6,6 +6,7 @@
 #include "library/library_service.h"
 
 #include <QNetworkAccessManager>
+#include <QNetworkRequest>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -37,6 +38,26 @@ QByteArray episodesPage(int page, int count, int pages) {
         .toJson(QJsonDocument::Compact);
 }
 
+// Remembers which works were asked for, in order. The server may see them in another one: those on
+// their way at once travel by different connections.
+class Network final : public QNetworkAccessManager {
+public:
+    explicit Network(QStringList& works) : works_(works) {}
+
+protected:
+    QNetworkReply* createRequest(Operation operation, const QNetworkRequest& request,
+                                 QIODevice* body) override {
+        const auto parts = request.url().path().split(u'/');
+        if (parts.size() == 5 && parts.at(3) == u"anime" && parts.at(4) != u"changes") {
+            works_.append(parts.at(4));
+        }
+        return QNetworkAccessManager::createRequest(operation, request, body);
+    }
+
+private:
+    QStringList& works_;
+};
+
 } // namespace
 
 class LibraryChangesTest final : public QObject {
@@ -50,7 +71,8 @@ class LibraryChangesTest final : public QObject {
     std::unique_ptr<api::ApiClient> api_;
     std::unique_ptr<LibraryService> service_;
     QList<std::pair<QString, QList<double>>> told_;
-    qint64 clock_ = 0; // how far this computer's clock is from the right time
+    QStringList asked_; // the works, in the order they were asked for
+    qint64 clock_ = 0;  // how far this computer's clock is from the right time
 
     // Nothing by itself after the first question: each test moves on what it is about.
     [[nodiscard]] LibraryService::MaintenancePolicy policy() const {
@@ -70,7 +92,7 @@ class LibraryChangesTest final : public QObject {
                std::chrono::milliseconds timeout = 5s) {
         stop();
         repository_ = std::make_unique<LibraryRepository>(*database_);
-        network_ = std::make_unique<QNetworkAccessManager>();
+        network_ = std::make_unique<Network>(asked_);
         api_ = std::make_unique<api::ApiClient>(
             *network_, api::ApiClient::Options{.baseUrl = server_->url(),
                                                .cacheDirectory = root_->filePath(u"cache"_s),
@@ -179,6 +201,7 @@ private slots:
         database_ = std::move(*opened);
         repository_ = std::make_unique<LibraryRepository>(*database_);
         told_.clear();
+        asked_.clear();
         clock_ = 0;
     }
 
@@ -269,7 +292,8 @@ private slots:
         start();
         QTRY_VERIFY(!keptUntil().isEmpty() && !passing());
         QCOMPARE(server_->sinces, QStringList{kEver});
-        QCOMPARE(server_->refreshedSlugs(), (QStringList{u"airing"_s, u"stale"_s, u"recent"_s}));
+        QCOMPARE(server_->refreshes.size(), 3);
+        QCOMPARE(asked_, (QStringList{u"airing"_s, u"stale"_s, u"recent"_s}));
         for (const auto& refresh : std::as_const(server_->refreshes)) {
             QCOMPARE(refresh.asOf, until);
             QCOMPARE(refresh.episodesAsOf, until);
@@ -379,7 +403,8 @@ private slots:
         QTRY_COMPARE(server_->refreshes.size(), 2);
         QTRY_COMPARE(told_.size(), 1);
         QTest::qWait(50);
-        QCOMPARE(server_->refreshedSlugs(), (QStringList{u"airing"_s, u"stale"_s}));
+        QCOMPARE(server_->refreshes.size(), 2);
+        QCOMPARE(asked_, (QStringList{u"airing"_s, u"stale"_s}));
         QVERIFY(keptUntil().isEmpty());
         // Qt sends again by itself, once, what a closed connection left without any answer.
         QCOMPARE(server_->sinces.size(), answer.drop ? 2 : 1);
@@ -432,7 +457,8 @@ private slots:
         start();
         QTRY_COMPARE(server_->refreshes.size(), 2);
         QTest::qWait(50);
-        QCOMPARE(server_->refreshedSlugs(), (QStringList{u"nine"_s, u"eight"_s}));
+        QCOMPARE(server_->refreshes.size(), 2);
+        QCOMPARE(asked_, (QStringList{u"nine"_s, u"eight"_s}));
         QCOMPARE(server_->refreshes.first().asOf, server_->until());
     }
 
