@@ -167,6 +167,19 @@ QString value(const QVariantList& figures, const QString& caption) {
     return {};
 }
 
+// What a span shows, by its numbers; the place of the cards, as a dash.
+QString shown(const app::EpisodeSpan& span) {
+    QStringList rows;
+    for (int row = 0; row < span.rowCount(); ++row) {
+        const auto index = span.index(row);
+        rows.append(
+            span.data(index, app::EpisodeModel::CardsRole).toBool()
+                ? QStringLiteral("-")
+                : QString::number(span.data(index, app::EpisodeModel::NumberRole).toDouble()));
+    }
+    return rows.join(u' ');
+}
+
 } // namespace
 
 class AnimeViewTest : public QObject {
@@ -317,29 +330,17 @@ private slots:
         Fixture f;
         QVERIFY(f.open(api::AnimeStatus::Paused));
         f.show();
-        QCOMPARE(f.view->facts(), QStringLiteral("TV · En pausa · 3 episodios"));
         QCOMPARE(f.view->statusText(), QStringLiteral("En pausa"));
-        QCOMPARE(f.view->statusTone(), QStringLiteral("paused"));
         QCOMPARE(f.view->metaLine(), QStringLiteral("TV · 3 episodios"));
         QVERIFY(f.view->airing());
-        // The header's chips: status chip only, no grey static metadata pills.
-        const auto chips = f.view->chips();
-        QCOMPARE(chips.size(), 1);
-        QCOMPARE(chips[0].toMap().value(QStringLiteral("text")).toString(),
-                 QStringLiteral("En pausa"));
-        QCOMPARE(chips[0].toMap().value(QStringLiteral("tone")).toString(),
-                 QStringLiteral("paused"));
-        const auto details = f.view->details();
-        QCOMPARE(details.first().toMap().value(QStringLiteral("name")).toString(),
-                 QStringLiteral("Tipo"));
+        // The side column repeats nothing of it.
+        QVERIFY(f.view->details().isEmpty());
 
         Fixture unknown;
         QVERIFY(unknown.open(api::AnimeStatus::Unknown, 1, 1, QStringLiteral("Película")));
         unknown.show();
         QCOMPARE(unknown.view->statusText(), QString());
-        QCOMPARE(unknown.view->statusTone(), QString());
         QCOMPARE(unknown.view->metaLine(), QStringLiteral("Película"));
-        QVERIFY(unknown.view->chips().isEmpty());
 
         Fixture finished;
         QVERIFY(finished.open(api::AnimeStatus::Finished));
@@ -350,9 +351,8 @@ private slots:
         }
         finished.show();
         QCOMPARE(finished.view->statusText(), QStringLiteral("Finalizado"));
-        QCOMPARE(finished.view->statusTone(), QStringLiteral("finished"));
         QCOMPARE(finished.view->metaLine(), QStringLiteral("TV · 2026 · 3 episodios"));
-        QCOMPARE(finished.view->chips().size(), 1);
+        QVERIFY(finished.view->details().isEmpty()); // the year alone is in the header too
     }
 
     // A download that only waits to try again offers to try now, beside where it says so.
@@ -417,7 +417,8 @@ private slots:
         QCOMPARE(f.view->primaryText(), QStringLiteral("Pausar descargas"));
         QCOMPARE(value(f.view->figures(), QStringLiteral("Descarga")),
                  QStringLiteral("En cola (2.º)"));
-        QCOMPARE(f.view->facts(), QStringLiteral("TV · Finalizado · 3 episodios"));
+        QCOMPARE(f.view->statusText(), QStringLiteral("Finalizado"));
+        QCOMPARE(f.view->metaLine(), QStringLiteral("TV · 3 episodios"));
     }
 
     // When every missing episode is already in the queue, the button pauses, resumes, or retries
@@ -773,7 +774,7 @@ private slots:
         QTRY_VERIFY(!f.view->refreshing());
         QVERIFY(f.view->loaded());
         QCOMPARE(f.view->title(), QStringLiteral("Sousou no Frieren"));
-        QVERIFY(!f.view->score().isEmpty());
+        QVERIFY(!f.view->scoreText().isEmpty());
         QCOMPARE(f.view->episodes()->total(), 2);
         QCOMPARE(f.view->primaryAction(), Action::DownloadAll);
         QVERIFY(f.view->problem().isEmpty());
@@ -800,7 +801,7 @@ private slots:
         QCOMPARE(f.view->slug(), QStringLiteral("a"));
         QCOMPARE(f.view->title(), QStringLiteral("Anime"));
         QCOMPARE(f.view->episodes()->total(), 3);
-        QVERIFY(f.view->score().isEmpty());
+        QVERIFY(f.view->scoreText().isEmpty());
         QCOMPARE(f.view->related()->rowCount(), 0);
         QVERIFY(f.view->problem().isEmpty()); // its own detail failed, but its episodes are here
     }
@@ -857,14 +858,13 @@ private slots:
     }
 
     // Rich Catalog detail properties: genreChips ({name, slug}), sourceUrl, mature, scoreText,
-    // votesText, scoreSource == "AnimeAV1", Emisión date formatting, and explicit AnimeAV1
-    // attribution in details() with offline fallback.
+    // votesText, Emisión date formatting, and what the header does not say in details(), with
+    // offline fallback.
     void richCatalogDetailsAndAttribution() {
         const auto detailValue = [](const QVariantList& rows, const QString& label) {
             for (const auto& item : rows) {
                 const auto map = item.toMap();
-                if (map.value(QStringLiteral("label")).toString() == label &&
-                    map.value(QStringLiteral("name")).toString() == label) {
+                if (map.value(QStringLiteral("label")).toString() == label) {
                     return map.value(QStringLiteral("value")).toString();
                 }
             }
@@ -882,7 +882,6 @@ private slots:
         online.show(QStringLiteral("sousou-no-frieren"));
         QTRY_VERIFY(!online.view->refreshing());
 
-        QCOMPARE(online.view->scoreSource(), QStringLiteral("AnimeAV1"));
         QCOMPARE(online.view->scoreText(), QStringLiteral("9,25"));
         QCOMPARE(online.view->votesText(), QStringLiteral("917.992 votos"));
         QCOMPARE(online.view->sourceUrl(),
@@ -900,23 +899,12 @@ private slots:
         QCOMPARE(chips.at(2).toMap().value(QStringLiteral("slug")).toString(),
                  QStringLiteral("fantasia"));
 
-        QVERIFY(online.view->hasDetails());
         const auto rows = online.view->details();
-        QCOMPARE(detailValue(rows, QStringLiteral("Tipo")), QStringLiteral("TV"));
+        QCOMPARE(rows.size(), 2); // type, state, episodes and score are in the header
         QCOMPARE(detailValue(rows, QStringLiteral("Emisión")),
                  QStringLiteral("Sep 2023 – Mar 2024"));
-        QCOMPARE(detailValue(rows, QStringLiteral("Estado")), QStringLiteral("Finalizado"));
-        QCOMPARE(detailValue(rows, QStringLiteral("Episodios")), QStringLiteral("28"));
-        QCOMPARE(detailValue(rows, QStringLiteral("Puntuación (AnimeAV1)")),
-                 QStringLiteral("9,25 (917.992 votos)"));
-        bool score_has_star_icon = false;
-        for (const auto& item : rows) {
-            const auto map = item.toMap();
-            if (map.value(QStringLiteral("label")).toString() == u"Puntuación (AnimeAV1)") {
-                score_has_star_icon = map.value(QStringLiteral("icon")).toString() == u"starFilled";
-            }
-        }
-        QVERIFY(score_has_star_icon);
+        QCOMPARE(detailValue(rows, QStringLiteral("Puntuación")),
+                 QStringLiteral("917.992 votos en AnimeAV1"));
 
         // 2) Mature anime with same-year range, 4-digit vote grouping ("1.842 votos"), and 7,4.
         constexpr auto kMatureBody =
@@ -940,9 +928,9 @@ private slots:
         const auto mature_rows = online.view->details();
         QCOMPARE(detailValue(mature_rows, QStringLiteral("Emisión")),
                  QStringLiteral("Oct – Dic 2026"));
-        QCOMPARE(detailValue(mature_rows, QStringLiteral("Episodios")), QStringLiteral("8"));
-        QCOMPARE(detailValue(mature_rows, QStringLiteral("Puntuación (AnimeAV1)")),
-                 QStringLiteral("7,4 (1.842 votos)"));
+        QCOMPARE(online.view->metaLine(), QStringLiteral("TV · 2026 · 8 episodios"));
+        QCOMPARE(detailValue(mature_rows, QStringLiteral("Puntuación")),
+                 QStringLiteral("1.842 votos en AnimeAV1"));
 
         // 3) Singular vote ("1 voto") and startDate-only ("Oct 2026").
         constexpr auto kSingleVoteBody =
@@ -963,15 +951,13 @@ private slots:
         QTRY_VERIFY(!online.view->refreshing());
         QCOMPARE(online.view->votesText(), QStringLiteral("1 voto"));
         const auto single_rows = online.view->details();
-        QCOMPARE(detailValue(single_rows, QStringLiteral("Tipo")), QStringLiteral("ONA"));
+        QCOMPARE(online.view->metaLine(), QStringLiteral("ONA · 2026"));
+        QCOMPARE(online.view->statusText(), QStringLiteral("Próximamente"));
         QCOMPARE(detailValue(single_rows, QStringLiteral("Emisión")), QStringLiteral("Oct 2026"));
-        QCOMPARE(detailValue(single_rows, QStringLiteral("Estado")),
-                 QStringLiteral("Próximamente"));
-        QCOMPARE(detailValue(single_rows, QStringLiteral("Episodios")), QString());
-        QCOMPARE(detailValue(single_rows, QStringLiteral("Puntuación (AnimeAV1)")),
-                 QStringLiteral("7,4 (1 voto)"));
+        QCOMPARE(detailValue(single_rows, QStringLiteral("Puntuación")),
+                 QStringLiteral("1 voto en AnimeAV1"));
 
-        // 4) Score with no votes omits parentheses ("8").
+        // 4) A score with no votes: the header says it all ("8").
         constexpr auto kScoreOnlyBody =
             R"({"data":{"id":"44","slug":"score-only","title":"Score Only",)"
             R"("synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,)"
@@ -993,10 +979,10 @@ private slots:
         const auto score_only_rows = online.view->details();
         QCOMPARE(detailValue(score_only_rows, QStringLiteral("Emisión")),
                  QStringLiteral("Abr 2026"));
-        QCOMPARE(detailValue(score_only_rows, QStringLiteral("Puntuación (AnimeAV1)")),
-                 QStringLiteral("8"));
+        QCOMPARE(detailValue(score_only_rows, QStringLiteral("Puntuación")), QString());
 
-        // 5) Offline fallback: stored genres split & slugified, startYear fallback, no score row.
+        // 5) Offline fallback: stored genres split & slugified, the year in the header, no row
+        // that repeats it.
         Fixture offline;
         QVERIFY(offline.open(api::AnimeStatus::Finished, 1, 12));
         if (auto stored = offline.repo->anime(QStringLiteral("a")); stored && *stored) {
@@ -1006,7 +992,6 @@ private slots:
             QVERIFY(offline.repo->saveSnapshot(record));
         }
         offline.show();
-        QCOMPARE(offline.view->scoreSource(), QStringLiteral("AnimeAV1"));
         QCOMPARE(offline.view->scoreText(), QString());
         QCOMPARE(offline.view->votesText(), QString());
         QCOMPARE(offline.view->sourceUrl(), QString());
@@ -1021,14 +1006,8 @@ private slots:
                  QStringLiteral("Ciencia Ficción"));
         QCOMPARE(offline_chips.at(1).toMap().value(QStringLiteral("slug")).toString(),
                  QStringLiteral("ciencia-ficcion"));
-        const auto offline_rows = offline.view->details();
-        QCOMPARE(detailValue(offline_rows, QStringLiteral("Emisión")), QStringLiteral("2025"));
-        QCOMPARE(detailValue(offline_rows, QStringLiteral("Puntuación (AnimeAV1)")), QString());
-        for (const auto& item : offline_rows) {
-            const auto val = item.toMap().value(QStringLiteral("value")).toString();
-            QVERIFY(!val.isEmpty());
-            QVERIFY(val != u"—");
-        }
+        QCOMPARE(offline.view->metaLine(), QStringLiteral("TV · 2025 · 12 episodios"));
+        QVERIFY(offline.view->details().isEmpty());
     }
 
     void singleEpisodeFilmCopyAndIsolatedShellGuards() {
@@ -1510,11 +1489,11 @@ private slots:
         QSignalSpy undoable(f.view.get(), &AnimeView::undoable);
         QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
         f.view->markWatched(1);
-        QCOMPARE(undoable.size(), 0); // as always
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("Episodio 1 marcado como visto"));
         f.view->setBinWatched(true);
 
         f.view->markWatched(2);
-        QCOMPARE(undoable.size(), 1);
+        QCOMPARE(undoable.size(), 2);
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodio 2 marcado como visto. 1 movido a la Papelera · 2 KB"));
         QVERIFY(!QFile::exists(path(1)));
@@ -1549,6 +1528,207 @@ private slots:
         QVERIFY(f.manager->tasks().isEmpty()); // 2 and 3 are on disk
         QCOMPARE(f.repo->episodes(slug)->at(2).filePath, path(3));
         f.view.reset();
+    }
+
+    // The page's own order: the watched ones folded away, the next ones as cards, then the rest.
+    void episodesAsThePageListsThem() {
+        QList<library::EpisodeRecord> episodes;
+        for (const double number : {1.0, 2.0, 3.0, 4.0, 4.5, 5.0, 6.0}) {
+            episodes.append({.number = number,
+                             .state = number < 4 && number != 2.0
+                                          ? library::WatchState::Watched
+                                          : library::WatchState::Unwatched});
+        }
+        app::EpisodeModel model;
+        model.setCardCount(2);
+        model.load(episodes, 4);
+        // The second was skipped: it is not one of the watched, so it stays in sight.
+        QCOMPARE(shown(*model.rows()), QStringLiteral("2 - 5 6"));
+        QCOMPARE(shown(*model.next()), QStringLiteral("4 4.5"));
+        QCOMPARE(model.watchedBefore(), 2);
+
+        model.setShowWatched(true);
+        QCOMPARE(shown(*model.rows()), QStringLiteral("1 2 3 - 5 6"));
+        model.setShowWatched(false);
+        model.setCardCount(3);
+        QCOMPARE(shown(*model.rows()), QStringLiteral("2 - 6"));
+
+        // Watching one moves the cards on without making the other rows again.
+        QSignalSpy resets(model.rows(), &QAbstractItemModel::modelReset);
+        QSignalSpy card_resets(model.next(), &QAbstractItemModel::modelReset);
+        episodes[3].state = library::WatchState::Watched;
+        model.setEpisodes(episodes);
+        model.setNext(4.5);
+        QCOMPARE(shown(*model.rows()), QStringLiteral("2 -"));
+        QCOMPARE(shown(*model.next()), QStringLiteral("4.5 5 6"));
+        QCOMPARE(model.watchedBefore(), 3);
+        QCOMPARE(resets.size(), 0);
+        QCOMPARE(card_resets.size(), 0);
+
+        // Everything watched, there is nothing to go on with and nothing to fold.
+        for (auto& episode : episodes) {
+            episode.state = library::WatchState::Watched;
+        }
+        model.setEpisodes(episodes);
+        model.setNext(std::nullopt);
+        QCOMPARE(shown(*model.rows()), QStringLiteral("1 2 3 4 4.5 5 6"));
+        QCOMPARE(model.next()->rowCount(), 0);
+        QCOMPARE(model.watchedBefore(), 0);
+    }
+
+    // One episode brought into view wherever it is: another page, folded away or on a card.
+    void bringsAnEpisodeIntoView() {
+        QList<library::EpisodeRecord> episodes;
+        for (int number = 1; number <= 131; ++number) {
+            episodes.append({.number = double(number),
+                             .state = number < 60 ? library::WatchState::Watched
+                                                  : library::WatchState::Unwatched});
+        }
+        app::EpisodeModel model;
+        model.setCardCount(3);
+        model.load(episodes, 60);
+        QCOMPARE(model.page(), 1);
+        QVERIFY(model.reveal(61)); // one of the cards
+        QCOMPARE(model.next()->rowOf(61), 1);
+        QCOMPARE(model.rows()->rowOf(61), -1);
+        QCOMPARE(model.rows()->rowOfCards(), 0);
+        QVERIFY(!model.showWatched());
+
+        QVERIFY(model.reveal(55)); // folded away, on the same page
+        QVERIFY(model.showWatched());
+        QCOMPARE(model.rows()->rowOf(55), 4);
+
+        QVERIFY(model.reveal(131));
+        QCOMPARE(model.page(), 2);
+        QCOMPARE(model.rows()->rowOf(131), 30);
+        QCOMPARE(model.rows()->rowOfCards(), -1);
+        QVERIFY(!model.reveal(132));
+        QCOMPARE(model.page(), 2);
+    }
+
+    // What leaves with a drag: the episode's own file, or those of the whole selection from
+    // any of its episodes.
+    void draggingTakesTheFilesOfTheSelection() {
+        QList<library::EpisodeRecord> episodes;
+        for (int number = 1; number <= 4; ++number) {
+            library::EpisodeRecord episode{.number = double(number)};
+            if (number != 3) {
+                episode.filePath = QStringLiteral("/tmp/a%1 #.mkv").arg(number);
+            }
+            episodes.append(episode);
+        }
+        const auto file = [&episodes](int number) {
+            return QUrl::fromLocalFile(episodes[number - 1].filePath);
+        };
+        app::EpisodeModel model;
+        model.load(episodes, 1);
+        QCOMPARE(model.files(1), QList<QUrl>{file(1)});
+        QVERIFY(model.files(3).isEmpty());
+        for (const double number : {1.0, 2.0, 3.0}) {
+            model.toggle(number, false);
+        }
+        QCOMPARE(model.files(2), (QList<QUrl>{file(1), file(2)}));
+        QCOMPARE(model.files(4), QList<QUrl>{file(4)});
+        model.selectAll();
+        QCOMPARE(model.selectedCount(), 4);
+    }
+
+    // A download asked for by mistake is taken back whole: the queue and the library as before.
+    void aDownloadIsTakenBack() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        QVERIFY(f.repo->setInLibrary(QStringLiteral("a"), false));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.show(QStringLiteral("a"), true);
+        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        f.view->download(2);
+        QCOMPARE(offers.size(), 1);
+        QCOMPARE(offers.last().first().toString(), QStringLiteral("Episodio 2 añadido a la cola"));
+        QVERIFY(f.view->inLibrary());
+        f.view->undo();
+        QVERIFY(f.manager->tasks().isEmpty());
+        QVERIFY(!f.view->inLibrary());
+        f.view->undo(); // once
+        QVERIFY(f.manager->tasks().isEmpty());
+
+        f.view->setInLibrary(true);
+        f.view->setWatchLater(true);
+        QTRY_COMPARE(f.view->missingBetween(1, 3), 3);
+        f.view->downloadMissing();
+        QCOMPARE(offers.last().first().toString(),
+                 QStringLiteral("3 episodios añadidos a la cola"));
+        QCOMPARE(f.manager->tasks().size(), 3);
+        f.view->undo();
+        QVERIFY(f.manager->tasks().isEmpty());
+        QVERIFY(f.view->inLibrary());
+        QVERIFY(f.view->watchLater());
+    }
+
+    // The button that names how many downloads those; the watched ones are asked for apart.
+    void theButtonDownloadsWhatItSays() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        QVERIFY(f.watch(1));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.show(QStringLiteral("a"), true);
+        QCOMPARE(f.view->primaryAction(), Action::DownloadAll);
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Descargar restantes (2)"));
+        f.view->primary();
+        QCOMPARE(f.manager->tasks().size(), 2);
+        QVERIFY(!f.view->episodes()->task(1));
+        f.view->downloadMissing();
+        QCOMPARE(f.manager->tasks().size(), 3);
+    }
+
+    // One mark by hand can be taken back too, and says which it was.
+    void oneMarkIsTakenBack() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show();
+        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        const auto watched = [&f](double number) {
+            return f.view->episodes()->episode(number)->state == library::WatchState::Watched;
+        };
+        f.view->markWatched(2);
+        QCOMPARE(offers.last().first().toString(), QStringLiteral("Episodio 2 marcado como visto"));
+        QVERIFY(watched(2));
+        f.view->undo();
+        QVERIFY(!watched(2));
+        f.view->markWatched(2);
+        f.view->markUnwatched(2);
+        QCOMPARE(offers.last().first().toString(),
+                 QStringLiteral("Episodio 2 marcado como no visto"));
+        f.view->undo();
+        QVERIFY(watched(2));
+        QCOMPARE(f.view->titleOf(QStringLiteral("a")), QStringLiteral("Anime"));
+        QCOMPARE(f.view->titleOf(QStringLiteral("nobody")), QString());
+    }
+
+    // Without a connection the page says so, and since when is what it shows.
+    void saysWhatItShowsWithoutAConnection() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show();
+        QTRY_VERIFY(!f.view->refreshing());
+        QTRY_VERIFY(f.view->offline());
+        QVERIFY(f.view->problem().isEmpty());
+        QCOMPARE(f.view->savedSince(), QString()); // nothing of it was ever answered
+
+        auto server = std::make_unique<testing::HttpTestServer>();
+        QVERIFY(server->listen());
+        serve(*server, kFrieren, frierenDetail(), 0);
+        serve(*server, kFrierenEpisodes, kTwoEpisodes, 0);
+        Fixture g;
+        g.apiUrl = server->url(QStringLiteral("/api/v1/"));
+        QVERIFY(g.open(api::AnimeStatus::Finished));
+        g.show(QStringLiteral("sousou-no-frieren"));
+        QTRY_VERIFY(!g.view->refreshing());
+        QVERIFY(!g.view->offline());
+        server.reset();
+        g.view->reload();
+        QTRY_VERIFY(g.view->offline());
+        QVERIFY2(g.view->savedSince().startsWith(QStringLiteral("la")),
+                 qPrintable(g.view->savedSince()));
     }
 };
 

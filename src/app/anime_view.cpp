@@ -48,20 +48,6 @@ QString decimal(double value, int decimals) {
     return text;
 }
 
-// "640", "1,2 mil", "48 mil", "1,6 M".
-QString votes(int count) {
-    if (count < 1000) {
-        return QString::number(count);
-    }
-    if (count < 10'000) {
-        return decimal(count / 1000.0, 1) + QStringLiteral(" mil");
-    }
-    if (count < 999'500) {
-        return QString::number(std::lround(count / 1000.0)) + QStringLiteral(" mil");
-    }
-    return decimal(count / 1e6, 1) + QStringLiteral(" M");
-}
-
 // "1", "842", "1.842", "917.992": Spanish dot-grouped integer for exact vote counts.
 QString groupedInteger(int count) {
     const auto digits = QString::number(std::max(count, 0));
@@ -374,6 +360,8 @@ void AnimeView::open(const QString& slug, const library::AnimeRecord& hint) {
     slug_ = slug;
     hint_ = hint;
     problem_.clear();
+    offline_ = false;
+    saved_at_ = {};
     record_.reset();
     detail_.reset();
     next_airing_.reset();
@@ -414,10 +402,14 @@ void AnimeView::fetchDetail() {
             }
             if (!result) {
                 fetching_ = false;
+                offline_ = result.error().kind == api::ApiError::Kind::Offline ||
+                           result.error().kind == api::ApiError::Kind::Timeout;
                 loadFailed();
                 return;
             }
             const bool fresh = result->origin == api::Origin::Network;
+            saved_at_ = fresh ? QDateTime::currentDateTimeUtc() : result->savedAt;
+            offline_ = offline_ && !fresh;
             detail_ = result->value;
             auto relations = detail_->relations;
             std::ranges::stable_sort(relations, {}, &api::Relation::position);
@@ -431,15 +423,18 @@ void AnimeView::fetchDetail() {
                     return;
                 }
                 seen.insert(slug);
-                // "Precuela · 2020": the year tells apart seasons that share a name.
-                const auto& start = relation.anime.startDate;
+                // "Precuela · TV · 2020": the year tells apart seasons that share a name.
+                QStringList what{relationLabel(kind)};
+                if (relation.anime.category) {
+                    what.append(display::category(relation.anime.category->name));
+                }
+                if (relation.anime.startDate.isValid()) {
+                    what.append(QString::number(relation.anime.startDate.year()));
+                }
                 cards.append({.slug = slug,
                               .title = relation.anime.title,
                               .posterUrl = relation.anime.posterUrl,
-                              .caption = start.isValid()
-                                             ? relationLabel(kind) + QStringLiteral(" · ") +
-                                                   QString::number(start.year())
-                                             : relationLabel(kind)});
+                              .caption = what.join(QStringLiteral(" · "))});
             };
             for (const auto& relation : relations) {
                 append_card(relation, relation.kind);
@@ -543,6 +538,7 @@ void AnimeView::update(quint64 groups) {
     }
     if (groups & groups_.action) {
         summary_ = summarize();
+        episodes_.setNext(seen() ? std::nullopt : summary_.target);
     }
     dirty_ |= groups;
     if (!notify_timer_.isActive()) {
@@ -832,17 +828,6 @@ QUrl AnimeView::backdropUrl() const {
     return record_ && !record_->backdropUrl.isEmpty() ? record_->backdropUrl : hint_.backdropUrl;
 }
 
-QString AnimeView::score() const {
-    const auto text = scoreText();
-    if (text.isEmpty()) {
-        return {};
-    }
-    if (detail_->votes && *detail_->votes > 0) {
-        return text + QStringLiteral(" (") + votes(*detail_->votes) + QLatin1Char(')');
-    }
-    return text;
-}
-
 QString AnimeView::scoreText() const {
     if (!detail_ || !detail_->score || *detail_->score <= 0) {
         return {};
@@ -856,33 +841,6 @@ QString AnimeView::votesText() const {
     }
     const int count = *detail_->votes;
     return count == 1 ? QStringLiteral("1 voto") : groupedInteger(count) + QStringLiteral(" votos");
-}
-
-QString AnimeView::scoreSource() const {
-    return QStringLiteral("AnimeAV1");
-}
-
-QString AnimeView::facts() const {
-    const auto& anime = source();
-    QStringList parts;
-    if (!anime.category.isEmpty()) {
-        parts.append(display::category(anime.category));
-    }
-    if (anime.startYear) {
-        parts.append(QString::number(*anime.startYear));
-    }
-    if (const auto status = display::status(anime.status); !status.isEmpty()) {
-        parts.append(status);
-    }
-    const int count = std::max(anime.episodeCount.value_or(0), episodes_.total());
-    if (count > 1) {
-        parts.append(QStringLiteral("%1 episodios").arg(count));
-    }
-    return parts.join(QStringLiteral(" · "));
-}
-
-QString AnimeView::genres() const {
-    return source().genres;
 }
 
 QVariantList AnimeView::genreChips() const {
@@ -925,40 +883,14 @@ bool AnimeView::mature() const {
 
 namespace {
 
-QString tone(api::AnimeStatus status) {
-    switch (status) {
-    case api::AnimeStatus::Airing:
-        return QStringLiteral("airing");
-    case api::AnimeStatus::Finished:
-        return QStringLiteral("finished");
-    case api::AnimeStatus::Upcoming:
-        return QStringLiteral("upcoming");
-    case api::AnimeStatus::Paused:
-        return QStringLiteral("paused");
-    case api::AnimeStatus::Unknown:
-        break;
-    }
-    return {};
-}
-
-QVariantMap chip(const QString& text, const QString& badge = {}) {
-    return {{QStringLiteral("text"), text}, {QStringLiteral("tone"), badge}};
-}
-
 QVariantMap detail(const QString& label, const QString& value) {
-    return {{QStringLiteral("label"), label},
-            {QStringLiteral("name"), label},
-            {QStringLiteral("value"), value}};
+    return {{QStringLiteral("label"), label}, {QStringLiteral("value"), value}};
 }
 
 } // namespace
 
 QString AnimeView::statusText() const {
     return display::status(source().status);
-}
-
-QString AnimeView::statusTone() const {
-    return tone(source().status);
 }
 
 QString AnimeView::metaLine() const {
@@ -977,55 +909,21 @@ QString AnimeView::metaLine() const {
     return parts.join(QStringLiteral(" · "));
 }
 
-QVariantList AnimeView::chips() const {
-    QVariantList chips;
-    if (const auto status = statusText(); !status.isEmpty()) {
-        chips.append(chip(status, statusTone()));
-    }
-    return chips;
-}
-
 QVariantList AnimeView::details() const {
-    const auto& anime = source();
     QVariantList details;
-    const auto category =
-        !anime.category.isEmpty()
-            ? anime.category
-            : (detail_ && detail_->category ? detail_->category->name : QString());
-    if (!category.isEmpty()) {
-        details.append(detail(QStringLiteral("Tipo"), display::category(category)));
-    }
+    const auto year = source().startYear;
     const auto emission = formatEmission(detail_ ? detail_->startDate : QDate(),
-                                         detail_ ? detail_->endDate : QDate(), anime.startYear);
-    if (!emission.isEmpty()) {
+                                         detail_ ? detail_->endDate : QDate(), year);
+    // The year alone is already in the header.
+    if (!emission.isEmpty() && (!year || emission != QString::number(*year))) {
         details.append(detail(QStringLiteral("Emisión"), emission));
     }
-    const auto effective_status = anime.status != api::AnimeStatus::Unknown
-                                      ? anime.status
-                                      : (detail_ ? detail_->status : api::AnimeStatus::Unknown);
-    if (const auto status = display::status(effective_status); !status.isEmpty()) {
-        details.append(detail(QStringLiteral("Estado"), status));
-    }
-    const int count =
-        std::max({anime.episodeCount.value_or(0), detail_ ? detail_->episodeCount.value_or(0) : 0,
-                  episodes_.total()});
-    if (count > 1 || (count == 1 && !single())) {
-        details.append(detail(QStringLiteral("Episodios"), QString::number(count)));
-    }
-    if (const auto scored = scoreText(); !scored.isEmpty()) {
-        auto text = scored;
-        if (const auto voted = votesText(); !voted.isEmpty()) {
-            text += QStringLiteral(" (") + voted + QLatin1Char(')');
-        }
-        auto row = detail(QStringLiteral("Puntuación (AnimeAV1)"), text);
-        row.insert(QStringLiteral("icon"), QStringLiteral("starFilled"));
-        details.append(std::move(row));
+    // The header has the score; this is what it is worth.
+    if (const auto voted = votesText(); !scoreText().isEmpty() && !voted.isEmpty()) {
+        details.append(
+            detail(QStringLiteral("Puntuación"), voted + QStringLiteral(" en AnimeAV1")));
     }
     return details;
-}
-
-bool AnimeView::hasDetails() const {
-    return !details().isEmpty();
 }
 
 QUrl AnimeView::trailerUrl() const {
@@ -1073,6 +971,24 @@ QString AnimeView::folderPath() const {
     return services_.library.repository()
         .workFolder(services_.settings.downloadDirectory(), slug_, title())
         .value_or(QString());
+}
+
+QString AnimeView::savedSince() const {
+    if (!saved_at_.isValid()) {
+        return {};
+    }
+    const auto local = saved_at_.toLocalTime();
+    const auto days = local.date().daysTo(QDate::currentDate());
+    if (days <= 0) {
+        return (local.time().hour() == 1 ? QStringLiteral("la ") : QStringLiteral("las ")) +
+               display::time(saved_at_);
+    }
+    return days == 1 ? QStringLiteral("ayer") : QStringLiteral("hace %1 días").arg(days);
+}
+
+QString AnimeView::titleOf(const QString& slug) const {
+    const auto stored = services_.library.repository().anime(slug);
+    return stored && *stored ? (*stored)->title : QString();
 }
 
 QString AnimeView::downloadFolder() const {
@@ -1458,7 +1374,7 @@ void AnimeView::primary() {
         }
         break;
     case PrimaryAction::DownloadAll:
-        downloadMissing();
+        downloadUnwatched();
         break;
     case PrimaryAction::PauseAll:
         pauseSeries();
@@ -1607,6 +1523,15 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
     if (wanted.isEmpty()) {
         return;
     }
+    const auto fresh = [&] {
+        QList<double> numbers;
+        std::ranges::copy_if(wanted, std::back_inserter(numbers), [this](double number) {
+            return !services_.downloads.activeTaskFor(slug_, number);
+        });
+        return numbers;
+    }();
+    const bool joins = !inLibrary();
+    const bool later = watchLater();
     // Only what is queued joins the library: a refused download leaves it as it was.
     const auto queued =
         services_.downloads.enqueueMany(slug_, wanted, title(), downloads::TaskOrigin::Manual);
@@ -1617,6 +1542,26 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
     joinLibrary();
     if (queued->added > 0 && !queued->started) {
         emit queuedHeld(slug_, queued->added);
+    } else if (queued->added > 0) {
+        QList<qint64> ids;
+        for (const auto number : fresh) {
+            if (const auto task = services_.downloads.activeTaskFor(slug_, number)) {
+                ids.append(task->id);
+            }
+        }
+        undo_ = [this, slug = slug_, ids, joins, later] {
+            services_.downloads.removeAll(ids);
+            if (joins) {
+                report(services_.library.remove(slug));
+            } else if (later) {
+                report(services_.library.repository().setWatchLater(slug, true));
+                services_.library.announce(slug);
+            }
+        };
+        emit undoable(single() ? QStringLiteral("Añadido a la cola")
+                      : fresh.size() == 1
+                          ? display::episode(fresh.first()) + QStringLiteral(" añadido a la cola")
+                          : QStringLiteral("%1 episodios añadidos a la cola").arg(fresh.size()));
     }
 }
 
@@ -1716,16 +1661,12 @@ AnimeView::backUp(const std::function<bool(const library::EpisodeRecord&)>& chos
     return std::move(*backup);
 }
 
-void AnimeView::offerUndo(const QString& text, library::WatchBackup backup, bool watch_later,
-                          bool only_binned) {
+void AnimeView::offerUndo(const QString& text, library::WatchBackup backup, bool watch_later) {
     if (backup.episodes.isEmpty()) {
         return;
     }
     // What the mark sends to the bin by itself goes in its notice and comes back with it.
     const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
-    if (only_binned && !binned) {
-        return;
-    }
     undo_ = [this, backup = std::move(backup), watch_later, binned] {
         report(services_.library.restoreWatch(backup));
         if (watch_later) { // after them: an episode watched ends it
@@ -1760,16 +1701,23 @@ void AnimeView::markWatched(double number) {
     const auto result = services_.library.markWatched(slug_, number);
     report(result);
     if (result) {
-        // Undone where it was made, it needs no notice unless it sent something to the bin.
         offerUndo(single() ? QStringLiteral("Marcado como visto")
-                           : QStringLiteral("Episodio %1 marcado como visto")
-                                 .arg(display::episodeNumber(number)),
-                  std::move(saved), later, true);
+                           : display::episode(number) + QStringLiteral(" marcado como visto"),
+                  std::move(saved), later);
     }
 }
 
 void AnimeView::markUnwatched(double number) {
-    report(services_.library.markUnwatched(slug_, number));
+    auto saved = backUp([number](const library::EpisodeRecord& episode) {
+        return episode.number == number && episode.state != WatchState::Unwatched;
+    });
+    const auto result = services_.library.markUnwatched(slug_, number);
+    report(result);
+    if (result) {
+        offerUndo(single() ? QStringLiteral("Marcado como no visto")
+                           : display::episode(number) + QStringLiteral(" marcado como no visto"),
+                  std::move(saved));
+    }
 }
 
 void AnimeView::markWatchedThrough(double number) {

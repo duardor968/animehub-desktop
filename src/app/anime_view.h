@@ -58,34 +58,21 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QString synopsis READ synopsis NOTIFY synopsisChanged)
     Q_PROPERTY(QUrl posterUrl READ posterUrl NOTIFY headerChanged)
     Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY headerChanged)
-    // "9,1 (48 mil)": score and votes; empty without a score.
-    Q_PROPERTY(QString score READ score NOTIFY headerChanged)
     // "7,4": Spanish-formatted score alone; empty when missing or <= 0.
     Q_PROPERTY(QString scoreText READ scoreText NOTIFY headerChanged)
     // "1.842 votos" / "1 voto"; empty when votes <= 0.
     Q_PROPERTY(QString votesText READ votesText NOTIFY headerChanged)
-    // Explicit attribution for the community score shown on the detail panel.
-    Q_PROPERTY(QString scoreSource READ scoreSource CONSTANT)
-    // "TV · 2023 · Finalizado · 28 episodios"
-    Q_PROPERTY(QString facts READ facts NOTIFY headerChanged)
     // "En emisión", "Finalizado", "Próximamente", "En pausa", or empty if unknown.
     Q_PROPERTY(QString statusText READ statusText NOTIFY headerChanged)
-    // "airing", "finished", "upcoming", "paused", or empty.
-    Q_PROPERTY(QString statusTone READ statusTone NOTIFY headerChanged)
     // Plain metadata without status: "TV · 2026 · 8 episodios" or "Película · 2024".
     Q_PROPERTY(QString metaLine READ metaLine NOTIFY headerChanged)
-    Q_PROPERTY(QString genres READ genres NOTIFY headerChanged)
     // Interactive genre chips: [{name, slug}] from API detail, or slugified fallback offline.
     Q_PROPERTY(QVariantList genreChips READ genreChips NOTIFY headerChanged)
     // Link to the anime on AnimeAV1 (empty offline or when unavailable).
     Q_PROPERTY(QString sourceUrl READ sourceUrl NOTIFY headerChanged)
     Q_PROPERTY(bool mature READ mature NOTIFY headerChanged)
-    // Semantic status chip only (empty when status is unknown): [{text, tone}].
-    Q_PROPERTY(QVariantList chips READ chips NOTIFY headerChanged)
-    // Structured metadata rows for the page's side column: [{label, name, value, icon?}], empty
-    // omitted.
+    // What the header does not say, for the side column: [{label, value}], empty omitted.
     Q_PROPERTY(QVariantList details READ details NOTIFY headerChanged)
-    Q_PROPERTY(bool hasDetails READ hasDetails NOTIFY headerChanged)
     Q_PROPERTY(QUrl trailerUrl READ trailerUrl NOTIFY headerChanged)
     // A film or any work of one episode: no episode list.
     Q_PROPERTY(bool single READ single NOTIFY headerChanged)
@@ -177,6 +164,10 @@ class AnimeView final : public QObject {
 
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY loadingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY loadingChanged)
+    // The network does not answer: what is on view was saved before, `savedSince` ("las 10:41",
+    // "ayer"; empty when the page does not know).
+    Q_PROPERTY(bool offline READ offline NOTIFY loadingChanged)
+    Q_PROPERTY(QString savedSince READ savedSince NOTIFY loadingChanged)
     // Where its downloads go; looked for again only when something can move it.
     Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY downloadFolderChanged)
     Q_PROPERTY(animehub::app::EpisodeModel* episodes READ episodes CONSTANT FINAL)
@@ -223,21 +214,14 @@ public:
     [[nodiscard]] QString synopsis() const;
     [[nodiscard]] QUrl posterUrl() const;
     [[nodiscard]] QUrl backdropUrl() const;
-    [[nodiscard]] QString score() const;
     [[nodiscard]] QString scoreText() const;
     [[nodiscard]] QString votesText() const;
-    [[nodiscard]] QString scoreSource() const;
-    [[nodiscard]] QString facts() const;
     [[nodiscard]] QString statusText() const;
-    [[nodiscard]] QString statusTone() const;
     [[nodiscard]] QString metaLine() const;
-    [[nodiscard]] QString genres() const;
     [[nodiscard]] QVariantList genreChips() const;
     [[nodiscard]] QString sourceUrl() const;
     [[nodiscard]] bool mature() const;
-    [[nodiscard]] QVariantList chips() const;
     [[nodiscard]] QVariantList details() const;
-    [[nodiscard]] bool hasDetails() const;
     [[nodiscard]] QUrl trailerUrl() const;
     [[nodiscard]] bool single() const;
     [[nodiscard]] bool airing() const;
@@ -325,6 +309,10 @@ public:
     [[nodiscard]] QString problem() const {
         return problem_;
     }
+    [[nodiscard]] bool offline() const {
+        return offline_ && problem_.isEmpty();
+    }
+    [[nodiscard]] QString savedSince() const;
     [[nodiscard]] QString downloadFolder() const;
     [[nodiscard]] EpisodeModel* episodes() {
         return &episodes_;
@@ -344,7 +332,8 @@ public:
     Q_INVOKABLE void primary();
     Q_INVOKABLE void play(double number);
     Q_INVOKABLE void download(double number);
-    // Each asks first from 25 episodes on (downloadConfirmationNeeded).
+    // Each asks first from 25 episodes on (downloadConfirmationNeeded); what is queued can be
+    // taken back with undo(), unless the queue is held (queuedHeld).
     Q_INVOKABLE void downloadMissing();
     Q_INVOKABLE void downloadUnwatched();
     Q_INVOKABLE void downloadSelection();
@@ -396,6 +385,8 @@ public:
     Q_INVOKABLE void setAudio(animehub::app::AnimeView::Audio audio);
     Q_INVOKABLE void setKeepAhead(int episodes);
     Q_INVOKABLE void setBinWatched(bool value);
+    // The title of another anime the library knows of, or nothing.
+    Q_INVOKABLE QString titleOf(const QString& slug) const;
     Q_INVOKABLE void reload();
     // Reverts the change last announced with `undoable`.
     Q_INVOKABLE void undo();
@@ -504,9 +495,7 @@ private:
     [[nodiscard]] library::WatchBackup
     backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen);
     // `watch_later`: the mark took it out of "Ver más tarde"; undone, it goes back.
-    // `only_binned`: nothing is said unless the mark sent watched episodes to the bin.
-    void offerUndo(const QString& text, library::WatchBackup backup, bool watch_later = false,
-                   bool only_binned = false);
+    void offerUndo(const QString& text, library::WatchBackup backup, bool watch_later = false);
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
     // Of `files` in the bin, those that did not come back.
     void sayRestored(const library::Stored<int>& restored, qsizetype files);
@@ -527,6 +516,8 @@ private:
     Summary summary_;
     QString last_synopsis_;
     QString problem_;
+    bool offline_ = false;
+    QDateTime saved_at_; // when what is on view was brought
     std::function<void()> undo_;
     QTimer notify_timer_;
     NotifySnapshot notifier_;
