@@ -19,6 +19,9 @@ Item {
         TextField { id: field; placeholderText: "Correo" }
         SpinBox { id: spin; from: 1; to: 6; value: 2 }
     }
+    // As a row does with its action: only the icon when it is narrow.
+    Button { id: narrowing; x: 400; text: "Descargar"; display: Button.IconOnly; icon.source: "image://glyph/e896" }
+    Button { id: widening; x: 400; y: 60; text: "Descargar"; display: Button.TextBesideIcon; icon.source: "image://glyph/e896" }
     ComboBox { id: written; y: 400; editable: true; model: ["Uno", "Dos"] }
     ComboBox { id: low; y: 440; model: ["Uno", "Dos", "Tres", "Cuatro"] }
     Qt6.Button { id: foreign; y: 400; x: 300; text: "Qt" }
@@ -128,6 +131,35 @@ Item {
             verify(combo.implicitWidth > low.implicitWidth)
             verify(longEntry.implicitWidth > 232)
             compare(menu.width, longEntry.implicitWidth + 12)
+        }
+
+        // The words on view in a button's label, and nothing while there are none.
+        function words(control) {
+            for (const item of control.contentItem.children) {
+                if (item instanceof Text)
+                    return item.visible && item.width > 0 && !item.truncated ? item.text : ""
+            }
+            return "missing"
+        }
+
+        function test_displayMayChangeLater_data() {
+            return [{ control: narrowing, tag: "from the icon" }, { control: widening, tag: "from both" }]
+        }
+        function test_displayMayChangeLater(data) {
+            const control = data.control
+            const only = control.display === Button.IconOnly
+            const before = control.width
+            compare(words(control), only ? "" : "Descargar")
+            control.display = only ? Button.TextBesideIcon : Button.IconOnly
+            tryVerify(() => only ? control.width > before : control.width < before)
+            compare(words(control), only ? "Descargar" : "")
+            control.display = only ? Button.IconOnly : Button.TextBesideIcon
+            tryCompare(control, "width", before)
+            compare(words(control), only ? "" : "Descargar")
+            control.display = Button.TextOnly
+            tryVerify(() => words(control) === "Descargar")
+            verify(!control.contentItem.children[0].active)
+            control.display = only ? Button.IconOnly : Button.TextBesideIcon
         }
 
         function test_comboChoosesAndFits() {

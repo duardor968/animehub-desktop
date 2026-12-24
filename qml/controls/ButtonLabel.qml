@@ -16,12 +16,15 @@ Item {
                                       && target.icon.source.toString() !== ""
     readonly property bool textShown: target.display !== T.AbstractButton.IconOnly && target.text !== ""
     readonly property real iconRoom: iconShown ? target.icon.width + (textShown ? target.spacing : 0) : 0
-    readonly property real textRoom: textShown ? Math.min(caption.implicitWidth, Math.max(0, width - iconRoom)) : 0
+    // Asked for while the text is hidden too: one that asks only when it comes back is told 0, and
+    // the button does not grow.
+    readonly property real wanted: caption.implicitWidth
+    readonly property real textRoom: textShown ? Math.min(wanted, Math.max(0, width - iconRoom)) : 0
     readonly property bool iconLast: trailingIcon !== target.mirrored
     readonly property real start: centered ? Math.round((width - iconRoom - textRoom) / 2)
                                   : target.mirrored ? width - iconRoom - textRoom : 0
 
-    implicitWidth: iconRoom + (textShown ? Math.ceil(caption.implicitWidth) : 0)
+    implicitWidth: iconRoom + (textShown ? Math.ceil(wanted) : 0)
     implicitHeight: Math.max(iconShown ? target.icon.height : 0, textShown ? caption.implicitHeight : 0)
 
     Loader {
