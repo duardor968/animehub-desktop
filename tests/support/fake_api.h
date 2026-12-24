@@ -34,6 +34,8 @@ public:
         QString synopsis;
         qint64 changedAt = 0;
         bool gone = false;
+        QMap<int, qint64> publishedAt = {}; // of the episodes a change() brought
+        QStringList sequels = {};
     };
 
     // What a refresh asked for: the detail of `slug`, and the asOf it named.
@@ -111,9 +113,12 @@ public:
     // A change of the work, now: `episodes` more, or another synopsis.
     void change(const QString& slug, int episodes = 0) {
         auto& work = works[slug];
-        work.episodes += episodes;
+        ++now;
+        for (int added = 0; added < episodes; ++added) {
+            work.publishedAt.insert(++work.episodes, now);
+        }
         if (episodes == 0) {
-            work.synopsis = QStringLiteral("Written at %1").arg(++now);
+            work.synopsis = QStringLiteral("Written at %1").arg(now);
         }
         work.changedAt = ++now;
     }
@@ -184,8 +189,13 @@ private:
             QJsonArray items;
             for (int number = (page - 1) * 50 + 1; number <= std::min(known.episodes, page * 50);
                  ++number) {
-                items.append(QJsonObject{{QStringLiteral("id"), slug + QString::number(number)},
-                                         {QStringLiteral("number"), number}});
+                const auto published = known.publishedAt.constFind(number);
+                items.append(QJsonObject{
+                    {QStringLiteral("id"), slug + QString::number(number)},
+                    {QStringLiteral("number"), number},
+                    {QStringLiteral("publishedAt"), published != known.publishedAt.cend()
+                                                        ? QJsonValue(text(*published))
+                                                        : QJsonValue()}});
             }
             body = {{QStringLiteral("data"), items},
                     {QStringLiteral("meta"),
@@ -194,6 +204,18 @@ private:
                                  {QStringLiteral("totalPages"), (known.episodes + 49) / 50},
                                  {QStringLiteral("totalRecords"), known.episodes}}}};
         } else {
+            QJsonArray relations;
+            for (const auto& sequel : known.sequels) {
+                relations.append(
+                    QJsonObject{{QStringLiteral("kind"), QStringLiteral("SEQUEL")},
+                                {QStringLiteral("position"), relations.size()},
+                                {QStringLiteral("anime"),
+                                 QJsonObject{{QStringLiteral("id"), sequel},
+                                             {QStringLiteral("slug"), sequel},
+                                             {QStringLiteral("title"), sequel},
+                                             {QStringLiteral("status"), works.value(sequel).status},
+                                             {QStringLiteral("mature"), false}}}});
+            }
             body = {{QStringLiteral("data"),
                      QJsonObject{{QStringLiteral("id"), slug},
                                  {QStringLiteral("slug"), slug},
@@ -204,7 +226,7 @@ private:
                                  {QStringLiteral("sourceUrl"),
                                   QStringLiteral("https://animeav1.com/media/") + slug},
                                  {QStringLiteral("genres"), QJsonArray{}},
-                                 {QStringLiteral("relations"), QJsonArray{}},
+                                 {QStringLiteral("relations"), relations},
                                  {QStringLiteral("incomingRelations"), QJsonArray{}}}}};
         }
         return {.body = QJsonDocument(body).toJson(QJsonDocument::Compact),

@@ -99,6 +99,7 @@ public:
     [[nodiscard]] Stored<ContentStamp> contentStamp(const QString& slug) const;
     // A digest of every franchise's title and included members: equal digests, same grouping.
     [[nodiscard]] Stored<QByteArray> franchiseStamp() const;
+    // One that comes in for good is told to the change log first: see ChangeLog::join.
     Stored<void> setInLibrary(const QString& slug, bool in_library);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
     // The person's own: 1 to 10, or none; and a text, empty for none.
@@ -168,8 +169,9 @@ public:
     [[nodiscard]] Stored<QList<StoryWork>> storyWorks(const QStringList& slugs) const;
     [[nodiscard]] Stored<SequelLinks> sequelLinks() const;
 
-    // Stores the episode list; returns the numbers that were not known before. With `flag_new`
-    // those are marked new (the watcher found them, the user has not seen them yet).
+    // Stores the episode list; returns the numbers that were not known before. With `flag_new`,
+    // only those that are news, marked new (the watcher found them, the user has not seen them
+    // yet): all of them, but in a work that joined the library (see ChangeLog::joined).
     Stored<QList<double>> syncEpisodes(const QString& slug, const QList<api::Episode>& episodes,
                                        bool flag_new);
     [[nodiscard]] Stored<QList<EpisodeRecord>> episodes(const QString& slug) const;

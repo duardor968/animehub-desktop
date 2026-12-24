@@ -14,6 +14,10 @@ using namespace Qt::StringLiterals;
 constexpr auto kUntil = "changes.until/"_L1;
 constexpr auto kPass = "changes.pass/"_L1;
 constexpr auto kWork = "changes.work/"_L1;
+constexpr auto kJoined = "changes.joined/"_L1;
+
+// The server's half hour: `until` is less than one behind the time it was given at.
+constexpr qint64 kStep = 30LL * 60 * 1000;
 
 std::optional<api::Instant> instantFrom(const QString& text) {
     const auto value = QDateTime::fromString(text, Qt::ISODateWithMs);
@@ -130,7 +134,15 @@ Stored<void> ChangeLog::write(const api::Instant& until, const std::optional<api
 }
 
 Stored<void> ChangeLog::forget() {
-    if (auto cleared = clear(database_, kChangeRows, kAll); !cleared) {
+    const auto cleared = database_.transaction([this]() -> Stored<void> {
+        for (const auto& prefix : {kUntil, kPass, kWork}) {
+            if (auto rows = clear(database_, prefix, kAll); !rows) {
+                return rows;
+            }
+        }
+        return {};
+    });
+    if (!cleared) {
         return cleared;
     }
     until_.reset();
@@ -138,6 +150,56 @@ Stored<void> ChangeLog::forget() {
     asked_at_ = {};
     works_.clear();
     return {};
+}
+
+Stored<void> ChangeLog::join(const QString& slug) {
+    // The server's time now, or a little later: no episode already out may pass for a new one.
+    const auto now = until_
+                         ? until_->ms + kStep +
+                               std::max<qint64>(0, storage::nowMs() - asked_at_.toMSecsSinceEpoch())
+                         : kAll;
+    const auto marked =
+        database_.run(u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
+                      "WHERE slug = ? AND in_library = 0"_s,
+                      {kJoined + slug, now, slug});
+    return marked ? Stored<void>{} : std::unexpected(marked.error());
+}
+
+Stored<void> ChangeLog::rejoin(const QString& slug) {
+    // One that left before its first refresh ended goes on with it, and one that never had its
+    // episodes has no news.
+    const auto marked =
+        database_.run(u"INSERT OR IGNORE INTO maintenance(name, done_at) SELECT ?, CASE WHEN "
+                      "episodes_synced_at IS NULL THEN ? ELSE 0 END FROM anime WHERE slug = ? AND "
+                      "in_library = 0"_s,
+                      {kJoined + slug, kAll, slug});
+    return marked ? Stored<void>{} : std::unexpected(marked.error());
+}
+
+Stored<void> ChangeLog::endJoin(const QString& slug) {
+    const auto ended = database_.run(u"DELETE FROM maintenance WHERE name = ?"_s, {kJoined + slug});
+    return ended ? Stored<void>{} : std::unexpected(ended.error());
+}
+
+Stored<std::optional<qint64>> ChangeLog::joined(const QString& slug) const {
+    auto row = database_.run(u"SELECT done_at FROM maintenance WHERE name = ?"_s, {kJoined + slug});
+    if (!row) {
+        return std::unexpected(row.error());
+    }
+    return row->next() ? std::optional(row->value(0).toLongLong()) : std::nullopt;
+}
+
+Stored<QSet<QString>> ChangeLog::joined() const {
+    auto rows = database_.run(u"SELECT name FROM maintenance WHERE substr(name, 1, ?) = ?"_s,
+                              {kJoined.size(), QString(kJoined)});
+    if (!rows) {
+        return std::unexpected(rows.error());
+    }
+    QSet<QString> slugs;
+    while (rows->next()) {
+        slugs.insert(rows->value(0).toString().sliced(kJoined.size()));
+    }
+    return slugs;
 }
 
 } // namespace animehub::library

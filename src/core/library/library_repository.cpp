@@ -1009,7 +1009,19 @@ ON CONFLICT(slug, number) DO UPDATE SET
             return std::unexpected(upsert.error());
         }
         const auto now = nowMs();
+        qint64 news_after = 0;
+        if (flag_new) {
+            const auto joined = change_log_.joined(slug);
+            if (!joined) {
+                return std::unexpected(joined.error());
+            }
+            news_after = joined->value_or(0);
+        }
         for (const auto& episode : episodes) {
+            const bool is_news =
+                flag_new &&
+                (news_after == 0 || (episode.publishedAt.isValid() &&
+                                     episode.publishedAt.toMSecsSinceEpoch() > news_after));
             const auto image = episode.imageUrl.toString();
             const auto published = nullable(episode.publishedAt);
             const auto current = known.find(episode.number);
@@ -1024,7 +1036,7 @@ ON CONFLICT(slug, number) DO UPDATE SET
             }
             if (auto written = database_.execute(
                     *upsert, {slug, episode.number, episode.title, image, published, now,
-                              flag_new && !is_known ? 1 : 0, episode.id});
+                              is_news && !is_known ? 1 : 0, episode.id});
                 !written) {
                 return written;
             }
@@ -1037,7 +1049,9 @@ ON CONFLICT(slug, number) DO UPDATE SET
                 *current = now_stored;
             } else {
                 known.insert(episode.number, now_stored);
-                added.append(episode.number);
+                if (is_news || !flag_new) {
+                    added.append(episode.number);
+                }
             }
         }
         auto synced = database_.run(
@@ -1812,6 +1826,8 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
                 {admission.group, admission.slug});
             if (!member)
                 return std::unexpected(member.error());
+            if (auto joins = change_log_.join(admission.slug); !joins)
+                return joins;
             auto personal = database_.run(
                 QStringLiteral(
                     "UPDATE anime SET archived = CASE WHEN in_library = 1 THEN archived ELSE ? "
@@ -1979,6 +1995,8 @@ Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {
                 if (!free.value(slug).seed) {
                     // Promote linked non-library installment into the library, clearing stale
                     // pre-BFS `refreshed_at` stubs so BFS fetches their detail & episodes ASAP.
+                    if (auto joins = change_log_.join(slug); !joins)
+                        return joins;
                     auto promoted = database_.run(
                         QStringLiteral(
                             "UPDATE anime SET archived = ?, notify = ?, auto_download = 0, "

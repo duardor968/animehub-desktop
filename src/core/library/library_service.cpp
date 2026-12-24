@@ -151,11 +151,18 @@ Stored<int> LibraryService::rememberNew(const QList<AnimeRecord>& snapshots) {
     return repository_.rememberNew(snapshots);
 }
 
+Stored<void> LibraryService::join(const QString& slug) {
+    if (auto marked = repository_.changeLog().join(slug); !marked) {
+        return marked;
+    }
+    return repository_.setInLibrary(slug, true);
+}
+
 Stored<void> LibraryService::add(const AnimeRecord& snapshot) {
     if (auto saved = repository_.saveSnapshot(snapshot, false); !saved) {
         return saved;
     }
-    auto added = changed(repository_.setInLibrary(snapshot.slug, true), snapshot.slug, true);
+    auto added = changed(join(snapshot.slug), snapshot.slug, true);
     if (added) {
         refresh(snapshot.slug, false);
     }
@@ -172,7 +179,7 @@ Stored<void> LibraryService::saveForLater(const AnimeRecord& snapshot) {
     }
     const bool joins = !*record || !(*record)->inLibrary;
     if (joins) {
-        if (auto added = repository_.setInLibrary(snapshot.slug, true); !added) {
+        if (auto added = join(snapshot.slug); !added) {
             return added;
         }
     }
@@ -212,7 +219,19 @@ Stored<void> LibraryService::remove(const QString& slug) {
             ++it;
         }
     }
-    return changed(repository_.removePersonalRecord(slug), slug, true);
+    auto removed = repository_.removePersonalRecord(slug);
+    if (removed) {
+        left(slug);
+    }
+    return changed(std::move(removed), slug, true);
+}
+
+// It is no longer in the library: no answer waits for it, and a refresh of it on its way does not
+// count for when it comes back.
+void LibraryService::left(const QString& slug) {
+    refresh_as_of_.remove(slug);
+    changed_.removeIf([&slug](const api::AnimeChange& change) { return change.slug == slug; });
+    settleChanges();
 }
 
 Stored<void> LibraryService::archive(const QString& slug, bool archived) {
@@ -226,9 +245,10 @@ Stored<bool> LibraryService::keep(const QString& slug) {
     }
     const bool joins = *record && !(*record)->inLibrary;
     if (joins) {
-        if (auto added = repository_.setInLibrary(slug, true); !added) {
+        if (auto added = join(slug); !added) {
             return std::unexpected(added.error());
         }
+        refresh(slug, false);
     }
     return joins;
 }
@@ -299,14 +319,33 @@ Stored<WorkChange> LibraryService::change(const QString& slug,
 }
 
 Stored<void> LibraryService::undo(const WorkChange& change) {
+    const auto& slug = change.slug;
+    const auto before = repository_.anime(slug);
+    if (!before) {
+        return std::unexpected(before.error());
+    }
+    // Whether it comes back, only undoing it tells.
+    if (auto marked = repository_.changeLog().rejoin(slug); !marked) {
+        return marked;
+    }
     const auto out = repository_.undo(change);
     if (!out) {
         return std::unexpected(out.error());
     }
     for (const auto& brought : *out) {
+        left(brought);
         emit animeChanged(brought);
     }
-    return changed({}, change.slug, change.around || change.moved());
+    const auto now = repository_.anime(slug);
+    if (now && *now && !(*now)->inLibrary) {
+        left(slug);
+    }
+    // One it did not follow may have joined, or gone out of "Ver más tarde".
+    auto undone = changed({}, slug, change.around || change.moved());
+    if (now && *now && (*now)->inLibrary && *before && !(*before)->inLibrary) {
+        refresh(slug, (*now)->followed()); // what came out meanwhile
+    }
+    return undone;
 }
 
 Stored<void> LibraryService::seen(const QString& slug) {
@@ -588,9 +627,7 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
     if (full_episodes) {
         full_episodes_refreshing_.insert(slug);
     }
-    const auto* change = changeOf(slug);
-    if (const auto moment =
-            change ? std::optional(change->changedAt) : repository_.changeLog().asOf(slug)) {
+    if (const auto moment = asOf(slug)) {
         refresh_as_of_.insert(slug, *moment);
     }
     api_.anime(
@@ -616,7 +653,7 @@ void LibraryService::failRefresh(const QString& slug, const api::ApiError& error
 void LibraryService::refreshShown(const QString& slug, QObject* context,
                                   api::ApiClient::Callback<api::AnimeDetail> shown) {
     ++shown_details_[slug];
-    const auto as_of = asOf(slug);
+    const auto as_of = asOf(slug).value_or(api::Instant{}).text;
     api_.anime(
         slug, this,
         [this, slug, receiver = QPointer<QObject>(context),
@@ -727,7 +764,10 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
     if (first_page == 1) {
         full_episodes_refreshing_.insert(slug);
     }
-    fetchEpisodes(slug, first_page, flag_new && start.synced, {}, refresh_as_of_.value(slug).text);
+    // The first list of a work has no news, but for what came out since it joined.
+    const auto joined = repository_.changeLog().joined(slug);
+    fetchEpisodes(slug, first_page, flag_new && (start.synced || !joined || *joined), {},
+                  refresh_as_of_.value(slug).text);
 }
 
 LibraryService::EpisodesStart LibraryService::episodesStart(const QString& slug) const {
@@ -764,7 +804,8 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 return;
             }
             const bool last = page >= result->value.totalPages;
-            if (const auto anime = repository_.anime(slug); anime && !*anime) {
+            const auto anime = repository_.anime(slug);
+            if (anime && !*anime) {
                 // Not saved yet: they wait for the detail of its page.
                 auto& held = held_[slug];
                 held.episodes += result->value.items;
@@ -774,6 +815,12 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 } else {
                     fetchEpisodes(slug, page + 1, flag_new, added, as_of);
                 }
+                return;
+            }
+            if (flag_new && anime && !(*anime)->inLibrary) {
+                // Taken out meanwhile: stored now, they would not be news if it comes back.
+                full_episodes_refreshing_.remove(slug);
+                finishRefresh(slug, false, {});
                 return;
             }
             auto stored = repository_.syncEpisodes(
@@ -841,12 +888,31 @@ void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QLi
         emit newEpisodes(slug, added);
     }
     // After its episodes were told: closing before this line looks at it again.
-    if (const auto held = refresh_as_of_.constFind(slug); held != refresh_as_of_.cend()) {
+    const bool named = refresh_as_of_.contains(slug);
+    if (named) {
         reached(slug, refresh_as_of_.take(slug));
     }
     finishFranchiseExpansion(slug);
     finishMediaRepair(slug, true, std::nullopt, {});
     scheduleMediaRepairDrain();
+    finishJoin(slug, named);
+}
+
+// A refresh ended with nothing left to write. `named`: it asked for a moment, so it began with the
+// work in the library.
+void LibraryService::finishJoin(const QString& slug, bool named) {
+    auto& log = repository_.changeLog();
+    const auto joined = log.joined(slug);
+    const auto record = repository_.anime(slug);
+    if (!joined || !*joined || !record || !*record || !(*record)->inLibrary) {
+        return;
+    }
+    if (!named && (log.until() || answered_)) {
+        // It was on its way when the work joined, and may know less than the last answer.
+        refresh(slug, (*record)->followed());
+    } else if (const auto ended = log.endJoin(slug); !ended) {
+        qWarning("library: %s", qPrintable(ended.error().message));
+    }
 }
 
 void LibraryService::pauseRequests(std::chrono::seconds retry_after) {
@@ -1139,7 +1205,8 @@ void LibraryService::checkNow() {
                 return;
             }
             if (std::exchange(home_offline_, false) && changes_timer_.isActive()) {
-                askChanges(); // the connection is back
+                changes_answered_ = false; // its answer goes on with what the cut left halfway
+                askChanges();              // the connection is back
             }
             const auto followed = repository_.followedSlugs();
             if (!followed || followed->isEmpty()) {
@@ -1166,16 +1233,24 @@ const api::AnimeChange* LibraryService::changeOf(const QString& slug) const {
     return found != changed_.end() ? &*found : nullptr;
 }
 
-// Of a library work, what an answer has to hold not to undo what is stored; empty for any other.
-QString LibraryService::asOf(const QString& slug) const {
+// Of a library work, what an answer has to hold not to undo what is stored; none for any other.
+std::optional<api::Instant> LibraryService::asOf(const QString& slug) const {
     if (const auto* change = changeOf(slug)) {
-        return change->changedAt.text;
+        return change->changedAt;
     }
     const auto record = repository_.anime(slug);
-    const auto moment = record && *record && (*record)->inLibrary
-                            ? repository_.changeLog().asOf(slug)
-                            : std::nullopt;
-    return moment ? moment->text : QString();
+    if (!record || !*record || !(*record)->inLibrary) {
+        return std::nullopt;
+    }
+    const auto& log = repository_.changeLog();
+    const auto moment = log.asOf(slug);
+    // The last answer did not look at one that joined, and `until` may not be there yet.
+    if (answered_ && (!moment || moment->ms < answered_->ms)) {
+        if (const auto joined = log.joined(slug); !joined || *joined) {
+            return answered_;
+        }
+    }
+    return moment;
 }
 
 // By this computer's clock. A time still to come is of a clock that was set back since: it says
@@ -1442,9 +1517,22 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
     const auto in_pass = [&log](const LibraryEntry& entry) {
         return log.pass() && !log.holds(entry.slug, *log.pass());
     };
+    // Those that joined and whose refresh was cut: what they miss, no answer says.
+    const auto joined = log.joined();
+    if (!joined) {
+        qWarning("library: %s", qPrintable(joined.error().message));
+    }
+    const auto is_cut = [&](const LibraryEntry& entry) {
+        return joined && joined->contains(entry.slug) && !gone_.contains(entry.slug);
+    };
     const auto by_age = [&](const LibraryEntry& entry) {
-        return changes_answered_ ? isOlder(entry.refreshedAt, policy_.netRefreshAge)
-                                 : isOlder(entry.refreshedAt, policy_.finishedRefreshAge) &&
+        // Its page and its episodes are written apart: it is as old as the older of them.
+        const auto is_older = [&](std::chrono::seconds age) {
+            return isOlder(entry.refreshedAt, age) ||
+                   (entry.episodesSyncedAt.isValid() && isOlder(entry.episodesSyncedAt, age));
+        };
+        return changes_answered_ ? is_older(policy_.netRefreshAge)
+                                 : is_older(policy_.finishedRefreshAge) &&
                                        isOlder(log.askedAt(), policy_.finishedRefreshAge);
     };
     QList<const LibraryEntry*> unvisited;
@@ -1458,7 +1546,7 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         if (changes_answered_ && gone_.contains(entry.slug) && !in_pass(entry)) {
             continue;
         }
-        if (isUnrefreshed(entry.refreshedAt)) {
+        if (isUnrefreshed(entry.refreshedAt) || is_cut(entry)) {
             unvisited.append(&entry);
             continue;
         }
@@ -1500,7 +1588,8 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         queued_slugs.insert(change.slug);
     }
 
-    // 2) Unvisited nodes (refreshed_at IS NULL or <= 0) visit ASAP ahead of everything else.
+    // 2) Unvisited nodes (refreshed_at IS NULL or <= 0, or cut) visit ASAP ahead of everything
+    // else.
     std::ranges::sort(unvisited, [](const LibraryEntry* a, const LibraryEntry* b) {
         if (a->archived != b->archived) {
             return !a->archived;
@@ -1609,16 +1698,13 @@ void LibraryService::drainSweepQueue() {
         const auto current = repository_.anime(item.slug);
         if (!current || !*current || !(*current)->inLibrary) {
             skipped = true;
-            if (current && item.tier == SweepTier::Changed) {
-                changed_.removeIf(
-                    [&item](const api::AnimeChange& change) { return change.slug == item.slug; });
-                settleChanges();
-            }
             continue;
         }
         if (item.onlyIfUnrefreshed && !isUnrefreshed((*current)->refreshedAt)) {
-            skipped = true;
-            continue;
+            if (const auto joined = log.joined(item.slug); joined && !*joined) {
+                skipped = true;
+                continue;
+            }
         }
         sweep_active_.insert(item.slug, item);
         // By what it is now: it may have stopped being followed since it was put in line.

@@ -277,6 +277,9 @@ private:
         bool pass = false; // of the pass over every work, until the work holds its moment
     };
 
+    // Puts in the library a work whose refresh follows; nothing for one already there.
+    Stored<void> join(const QString& slug);
+    void left(const QString& slug);
     void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
     void failRefresh(const QString& slug, const api::ApiError& error);
     void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
@@ -285,6 +288,7 @@ private:
                        const QString& as_of);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
+    void finishJoin(const QString& slug, bool named);
     // What is stored about `slug` now, to tell later whether a refresh changed it; none when it
     // cannot be read, which counts as changed.
     [[nodiscard]] std::optional<QByteArray> storedDigest(const QString& slug) const;
@@ -307,7 +311,7 @@ private:
     // What is stored of `slug` holds what had changed by `moment`.
     void reached(const QString& slug, const api::Instant& moment);
     [[nodiscard]] const api::AnimeChange* changeOf(const QString& slug) const;
-    [[nodiscard]] QString asOf(const QString& slug) const;
+    [[nodiscard]] std::optional<api::Instant> asOf(const QString& slug) const;
     [[nodiscard]] bool isOlder(const QDateTime& then, std::chrono::seconds age) const;
     void watchHome();
     void enqueueFranchiseExpansion(const QString& root_slug, const QStringList& discovered,

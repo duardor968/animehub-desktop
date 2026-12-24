@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QSet>
 #include <QString>
 
 #include <optional>
@@ -18,10 +19,11 @@ using storage::Stored;
 inline constexpr QLatin1StringView kChangeRows("changes.");
 
 // Up to where the library knows what changed at the API, in rows of `maintenance`:
-// `changes.until/<moment>`, `changes.pass/<moment>` and `changes.work/<slug>`. Every work of the
-// library holds what had changed by `until`, except those a pass has not reached yet. The moments
-// are the server's; only `askedAt` is this computer's. What cannot be written is not taken as
-// known.
+// `changes.until/<moment>`, `changes.pass/<moment>`, `changes.work/<slug>` and
+// `changes.joined/<slug>`. Every work of the library holds what had changed by `until`, except
+// those a pass has not reached yet and those that joined and have not been refreshed since. The
+// moments are the server's; only `askedAt` is this computer's. What cannot be written is not taken
+// as known.
 class ChangeLog {
 public:
     explicit ChangeLog(storage::Database& database);
@@ -52,8 +54,20 @@ public:
     // Nobody can tell what changed before `until`: every work is looked at.
     Stored<void> startPass(const api::Instant& until, const QDateTime& now);
     Stored<void> endPass();
-    // The server does not take `until`: as before the first answer.
+    // The server does not take `until`: as before the first answer, but for the works that joined.
     Stored<void> forget();
+
+    // The work is about to come into the library, where no answer looked at it: until a refresh
+    // begun with it there ends, it is one that joined. Nothing for one already there, nor harm for
+    // one that then does not come. The episodes out by now are not news.
+    Stored<void> join(const QString& slug);
+    // As above, for one that comes back as if it had never left: all it does not have is news.
+    Stored<void> rejoin(const QString& slug);
+    Stored<void> endJoin(const QString& slug);
+    // Of one that joined, the moment after which an episode it does not have is news.
+    [[nodiscard]] Stored<std::optional<qint64>> joined(const QString& slug) const;
+    // Also some that left before their refresh ended.
+    [[nodiscard]] Stored<QSet<QString>> joined() const;
 
 private:
     Stored<void> write(const api::Instant& until, const std::optional<api::Instant>& pass,
