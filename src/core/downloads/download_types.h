@@ -37,6 +37,7 @@ enum class TaskIssue {
     Connection,    // the file's server cannot be reached or cut the transfer
     NoSpace,       // not enough free disk space
     Storage,       // the download folder cannot be written
+    DiskAway,      // the disk of the download folder is not there (see KnownDisks)
     Integrity,     // the decrypted file does not match its MAC
     Engine,        // aria2 is missing or stopped
 };

@@ -423,6 +423,27 @@ private slots:
             QStringLiteral("MEGA llegó a su límite · sigue con Pixeldrain"));
     }
 
+    // Without its disk a download has no time to try again: no place gives one.
+    void aDiskThatIsNotThereIsSaidWhereTheDownloadShows() {
+        Fixture f;
+        QVERIFY(f.open());
+        auto waiting = f.add(1, downloads::TaskState::Waiting);
+        QVERIFY(waiting);
+        waiting->issue = downloads::TaskIssue::DiskAway;
+        QVERIFY(f.queue->save(*waiting));
+        f.manager->start(false);
+        QCOMPARE(f.manager->task(waiting->id)->issue, downloads::TaskIssue::DiskAway);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto said = QStringLiteral("El disco no está conectado");
+        const auto& row = view.current()->rows().first();
+        QCOMPARE(row.problemText, said);
+        QCOMPARE(row.episodes.first().detail, said + u'.');
+        QVERIFY(row.canRetryNow);
+        QVERIFY(!row.canRetry);
+        QVERIFY2(view.barText().endsWith(QStringLiteral(" · Ep. 1 · ") + said),
+                 qPrintable(view.barText()));
+    }
+
     // One time for one wait: an episode waiting for its own retry does not borrow another
     // series' MEGA quota and its time; a wait whose time went by while AnimeHub was closed is
     // over, and the episode is back in line.
@@ -1772,6 +1793,9 @@ private slots:
             QStringLiteral("No queda espacio en el disco"), {}, retry, again);
         row("folder", TaskState::Failed, TaskIssue::Storage, QStringLiteral("D:/x"),
             QStringLiteral("No se puede escribir en la carpeta de descargas"), {}, retry, again);
+        row("disk away", TaskState::Waiting, TaskIssue::DiskAway, {},
+            QStringLiteral("El disco no está conectado"), {}, QStringLiteral("wait"),
+            QStringLiteral("Reintentar ahora"));
         row("damaged", TaskState::Failed, TaskIssue::Integrity, {},
             QStringLiteral("El archivo llegó dañado varias veces"), QStringLiteral("2 dañados"),
             retry, again);
@@ -1828,7 +1852,9 @@ private slots:
             task->issue = static_cast<downloads::TaskIssue>(issue);
             task->issueDetail = detail;
             task->engineSubmission = submission;
-            if (task->state == downloads::TaskState::Waiting) {
+            // A disk comes back when it does, not at a time.
+            if (task->state == downloads::TaskState::Waiting &&
+                task->issue != downloads::TaskIssue::DiskAway) {
                 task->retryAt =
                     QDate::currentDate().addDays(1).startOfDay().addSecs((15 * 60 + 20) * 60);
             }

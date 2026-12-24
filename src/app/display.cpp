@@ -313,6 +313,8 @@ QString issue(downloads::TaskIssue issue) {
         return QStringLiteral("No queda espacio en el disco.");
     case TaskIssue::Storage:
         return QStringLiteral("No se puede escribir en la carpeta de descargas.");
+    case TaskIssue::DiskAway:
+        return QStringLiteral("El disco no está conectado.");
     case TaskIssue::Integrity:
         return QStringLiteral("El archivo llegó dañado varias veces.");
     case TaskIssue::Engine:
@@ -359,6 +361,8 @@ QString issueCount(downloads::TaskIssue issue, qsizetype count,
             return QStringLiteral("sin espacio en el disco");
         case TaskIssue::Storage:
             return QStringLiteral("sin acceso a la carpeta de descargas");
+        case TaskIssue::DiskAway:
+            return QStringLiteral("en espera del disco");
         case TaskIssue::Integrity:
             return count == 1 ? QStringLiteral("dañado") : QStringLiteral("dañados");
         case TaskIssue::Engine:
@@ -505,6 +509,9 @@ QString download(const downloads::Task& task) {
         if (task.issue == downloads::TaskIssue::Quota &&
             task.issueDetail == downloads::kMegaStatedTime) {
             return megaQuota(task.retryAt, true, {});
+        }
+        if (task.issue == downloads::TaskIssue::DiskAway) {
+            return issue(task); // it goes on when the disk is back, not at a time
         }
         return issue(task) + QLatin1Char(' ') + retry(task.retryAt) + QLatin1Char('.');
     case TaskState::Completed: {

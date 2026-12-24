@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QTcpServer>
@@ -281,6 +282,72 @@ public:
     }
 };
 
+// A disk with the downloads at `<root>/disk`, by the folder it is mounted in: another may take its
+// place, or none.
+class FakeDisk {
+public:
+    explicit FakeDisk(const QString& root) : root_(root), now_(std::make_shared<Now>()) {
+        QDir().mkpath(place());
+        set(QStringLiteral("disk"));
+    }
+
+    [[nodiscard]] QString place() const {
+        return root_ + QStringLiteral("/disk");
+    }
+    [[nodiscard]] QString downloads() const {
+        return place() + QStringLiteral("/Anime");
+    }
+
+    // Which disk a path is on, asked from any thread.
+    [[nodiscard]] downloads::KnownDisks::VolumeId volumeId() const {
+        return [now = now_, place = place()](const QString& path) {
+            const QMutexLocker lock(&now->mutex);
+            return util::isInside(path, place) ? now->volume : QStringLiteral("system");
+        };
+    }
+
+    // With `instead` "another disk", it has an empty download folder; with "an empty mount point",
+    // what is there is the system's disk; with "nothing", there is not even that.
+    void unplug(const QString& instead) {
+        QVERIFY(QDir().rename(place(), shelf()));
+        if (instead == u"another disk") {
+            QVERIFY(QDir().mkpath(downloads()));
+            set(QStringLiteral("other"));
+        } else if (instead == u"an empty mount point") {
+            QVERIFY(QDir().mkpath(place()));
+            set(QStringLiteral("system"));
+        }
+    }
+    void plug() {
+        QVERIFY(!QFileInfo::exists(place()) || QDir(place()).removeRecursively());
+        QVERIFY(QDir().rename(shelf(), place()));
+        set(QStringLiteral("disk"));
+    }
+    void set(const QString& volume) {
+        const QMutexLocker lock(&now_->mutex);
+        now_->volume = volume;
+    }
+
+    static void rows() {
+        QTest::addColumn<QString>("instead");
+        for (const auto* instead : {"another disk", "an empty mount point", "nothing"}) {
+            QTest::newRow(instead) << QString::fromLatin1(instead);
+        }
+    }
+
+private:
+    struct Now {
+        QMutex mutex;
+        QString volume;
+    };
+    [[nodiscard]] QString shelf() const {
+        return root_ + QStringLiteral("/shelf");
+    }
+
+    QString root_;
+    std::shared_ptr<Now> now_;
+};
+
 // Reusable fixture for fast in-memory DownloadManager suites backed by FakeTransferEngine.
 struct FakeDownloadFixture {
     std::unique_ptr<QTemporaryDir> root;
@@ -323,6 +390,7 @@ struct FakeDownloadFixture {
     std::chrono::milliseconds saveRetryInterval{20};
     std::chrono::milliseconds undoTime{20};
     std::function<qint64(const QString&)> freeSpace; // the disk's when empty
+    downloads::KnownDisks::VolumeId volumeId;        // the system's when empty
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -372,6 +440,7 @@ struct FakeDownloadFixture {
         saveRetryInterval = std::chrono::milliseconds(20);
         undoTime = std::chrono::milliseconds(20);
         freeSpace = {};
+        volumeId = {};
         if (start_manager) {
             makeManager();
         }
@@ -406,14 +475,30 @@ struct FakeDownloadFixture {
         }
         manager = std::make_unique<downloads::DownloadManager>(
             downloads::DownloadManager::Services{
-                *api, *engine, *mega, *pixeldrain, *repository, *library, nullptr,
+                *api,
+                *engine,
+                *mega,
+                *pixeldrain,
+                *repository,
+                *library,
+                nullptr,
                 [this] {
                     ++jdLaunches;
                     jdLaunchedAt.append(nowUtc ? nowUtc() : QDateTime::currentDateTimeUtc());
                     return launchJd && launchJd();
                 },
-                jdLaunchWait, pollInterval, jdPollInterval, nowLocal, nowUtc, jdStartPoll,
-                engineRestartDelay, saveRetryInterval, undoTime, freeSpace},
+                jdLaunchWait,
+                pollInterval,
+                jdPollInterval,
+                nowLocal,
+                nowUtc,
+                jdStartPoll,
+                engineRestartDelay,
+                saveRetryInterval,
+                undoTime,
+                freeSpace,
+                volumeId,
+                std::chrono::milliseconds(20)},
             [this] {
                 return downloads::DownloadSettings{.directory = downloadsDir,
                                                    .providers = providers,

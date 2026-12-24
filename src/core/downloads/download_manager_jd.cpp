@@ -231,6 +231,11 @@ void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links)
             u"Configura JDownloader en este equipo o conecta tu cuenta de MyJDownloader en Ajustes."_s);
         return;
     }
+    disks().lookAgain();
+    if (diskAway(task)) {
+        fail(id, TaskIssue::Storage); // it waits
+        return;
+    }
     if (!QDir().mkpath(task.engineDestination)) {
         fail(id, TaskIssue::Storage);
         return;

@@ -59,6 +59,8 @@ qt_add_library(animehub-core STATIC
   downloads/jdownloader.h
   downloads/keep_ahead.cpp
   downloads/keep_ahead.h
+  downloads/known_disks.cpp
+  downloads/known_disks.h
   downloads/leftovers.cpp
   downloads/leftovers.h
   downloads/download_manager_jd.cpp

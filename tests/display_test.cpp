@@ -100,6 +100,8 @@ private slots:
                  QStringLiteral("2 sin conexión con el servidor"));
         QCOMPARE(display::issueCount(TaskIssue::Quota, 4, api::Provider::TransferIt),
                  QStringLiteral("4 en espera de transfer.it"));
+        QCOMPARE(display::issueCount(TaskIssue::DiskAway, 2),
+                 QStringLiteral("2 en espera del disco"));
     }
 
     void theAgendaUsesTheSameDays() {

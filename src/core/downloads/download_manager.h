@@ -5,6 +5,7 @@
 #include "download_repository.h"
 #include "download_scheduler.h"
 #include "jdownloader.h"
+#include "known_disks.h"
 #include "library/library_repository.h"
 #include "mega.h"
 #include "pixeldrain.h"
@@ -96,6 +97,10 @@ public:
         std::chrono::milliseconds undoTime = std::chrono::seconds(60);
         // The free bytes of the disk a folder is on; the disk's own answer when not given.
         std::function<qint64(const QString& folder)> freeSpace;
+        // Which disk a path is on: platform::volumeId() when not given.
+        KnownDisks::VolumeId volumeId;
+        // How often a disk that is not there is looked for.
+        std::chrono::milliseconds diskInterval = std::chrono::seconds(15);
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -200,6 +205,8 @@ public:
     // Completed, but the library could not record its video yet: that is tried again.
     [[nodiscard]] bool recordPending(qint64 id) const;
     [[nodiscard]] bool recordPending(const QString& slug, double number) const;
+    // The disks of the download folder the settings name now, and of the rest of the library.
+    [[nodiscard]] KnownDisks& disks();
 
 signals:
     void loaded(); // the queue saved by the previous session is ready
@@ -234,6 +241,8 @@ private:
         int jdLaunches = 0; // times this hand-over started JDownloader
         // The next request for its source asks the API to look again (a retry by the user).
         bool refresh = false;
+        // This start deleted the partial files there were: it goes on once none is left.
+        bool fresh = false;
     };
     // What one action changes, saved in one transaction before it is applied.
     struct Plan {
@@ -316,6 +325,13 @@ private:
     void wait(qint64 id, TaskIssue issue, const QDateTime& until, const QString& detail = {});
     void retryLater(qint64 id, TaskIssue issue, const QString& detail = {});
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
+    // Whether the disk the task's video goes to is not there: its folder is not made again on
+    // whatever has its place. The task waits, and goes on by itself once the disk is back.
+    [[nodiscard]] bool diskAway(const Task& task);
+    [[nodiscard]] static Task waitingForDisk(Task task);
+    void wakeForDisk();
+    // Whether episodes may be asked for into `directory`, made if it has to be.
+    [[nodiscard]] bool reachable(const QString& directory);
     void setState(qint64 id, TaskState state);
     void store(const Task& task, bool announce = true);
     // Keeps `batch`, then puts it in memory and announces it: a taskChanged slot reads what it
@@ -343,6 +359,8 @@ private:
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
+    // What cannot be removed yet is in `removing_` until it is, or until the attempts run out:
+    // meanwhile nothing may be written under those names.
     void removeFiles(const QStringList& paths, int attempts_left);
     // The same for the episodes that leave the queue, maybe a thousand, after `wait`: which of
     // them have any is asked off the interface's thread.
@@ -360,7 +378,7 @@ private:
     void settlePartials(const QList<AbandonedPartials>& left);
     // The folder under `directory` for the series' new episodes.
     [[nodiscard]] std::expected<QString, QString>
-    folderFor(const QString& slug, const QString& title, const QString& directory) const;
+    folderFor(const QString& slug, const QString& title, const QString& directory);
     void removeLeftovers(const QList<Leftover>& found);
     [[nodiscard]] bool isCurrent(qint64 id, quint64 generation, TaskState state) const;
     // Tasks holding one of the `maxConcurrent` slots of their kind: native ones looking for
@@ -440,8 +458,9 @@ private:
     // starts from nothing.
     QHash<QString, Discarded> discarded_;
     quint64 discard_search_ = 0;
-    // Files deleted to make room that aria2 has not let go of yet.
-    QSet<QString> releasing_;
+    // Files to delete that aria2 has not let go of yet.
+    QSet<QString> removing_;
+    KnownDisks disks_;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;

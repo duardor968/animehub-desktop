@@ -1481,6 +1481,7 @@ private slots:
         }
         f.manager->setQueueRunning(false);
         f.manager->start(true);
+        QTRY_VERIFY(f.manager->disks().ready());
         downloads::KeepAhead keep(
             {.database = *f.db,
              .library = *f.library,

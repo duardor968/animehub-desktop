@@ -1918,6 +1918,196 @@ private slots:
         QVERIFY(!QFileInfo::exists(partials[1]));
     }
 
+    // Red zone: the bytes of a removed episode that are still held are deleted later, by name. The
+    // new download of the same episode writes nothing until they are gone: it would lose it.
+    void aNewDownloadWaitsForTheOldBytesToGo_data() {
+        QTest::addColumn<QString>("again");
+        QTest::newRow("undone after its time") << u"undo"_s;
+        QTest::newRow("asked for again") << u"ask"_s;
+    }
+    void aNewDownloadWaitsForTheOldBytesToGo() {
+        QFETCH(const QString, again);
+        const auto [removed, partials] = removeHalfDone({1});
+        // In place of the file, what cannot be deleted either while something is in it.
+        const auto partial = partials[1];
+        const auto held = partial + u"/held"_s;
+        QVERIFY(QFile::remove(partial));
+        FakeTransferEngine::writeBytes(held, "old");
+        int early = 0;
+        f_.engine->setAddHandler([&](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            early += QFileInfo::exists(held) ? 1 : 0;
+            QDir(partial).removeRecursively();
+            FakeTransferEngine::writeBytes(entry.partialPath, megaEncrypted());
+            entry.status = decltype(entry.status)::Active;
+            entry.totalBytes = megaEncrypted().size();
+            return std::nullopt;
+        });
+        if (again == u"undo") {
+            f_.freeSpace = {};
+            f_.manager->setQueueRunning(false);
+            // Its time is over, though the file is still held.
+            roomLeft(2 * megaEncrypted().size() - 1);
+            QVERIFY(f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual));
+            f_.manager->setQueueRunning(true);
+            QTRY_COMPARE_WITH_TIMEOUT(f_.repository->abandoned()->size(), 0, kDownloadTestTimeout);
+            f_.manager->cancelSeries(kBebop);
+            QCOMPARE(f_.manager->putBack(removed), 1);
+        } else {
+            QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        }
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Resolving, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.repository->abandoned()->size(), 0, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Resolving);
+        QVERIFY(QDir(partial).removeRecursively()); // let go
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Downloading,
+                                  kDownloadTestTimeout);
+        QCOMPARE(early, 0);
+        QCOMPARE(QFileInfo(partial).size(), megaEncrypted().size());
+    }
+
+    // Never let go, nobody knows whose bytes those are: it says so, and does not go on from them.
+    void oldBytesThatStayAreNotGoneOnFrom() {
+        const auto [removed, partials] = removeHalfDone({1});
+        const auto held = partials[1] + u"/held"_s;
+        QVERIFY(QFile::remove(partials[1]));
+        FakeTransferEngine::writeBytes(held, "old");
+        int transfers = 0;
+        f_.engine->setAddHandler([&](FakeTransferEngine::Entry&) -> std::optional<QString> {
+            ++transfers;
+            return u"refused"_s;
+        });
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Failed, 30'000);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::Storage);
+        QCOMPARE(transfers, 0);
+        QVERIFY(QFile::exists(held));
+    }
+
+#ifdef Q_OS_LINUX
+    // Red zone: a partial file with holes takes less than it measures. Deleting it would not make
+    // the room, and would lose its undo.
+    void aFileWithHolesMakesTheRoomItTakes() {
+        const auto half = megaEncrypted().size() / 2;
+        const auto [removed, partials] = removeHalfDone({1});
+        QVERIFY(QFile::resize(partials[1], 0));
+        QVERIFY(QFile::resize(partials[1], half)); // all of it a hole
+        const auto left = 256LL * 1024 * 1024 + 2 * megaEncrypted().size() - half;
+        room_ = [left] { return left; };
+        const auto id = downloadBebop();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::NoSpace);
+        QCOMPARE(QFileInfo(partials[1]).size(), half);
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(f_.manager->putBack(removed), 1);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->bytesDone, half);
+    }
+#endif
+
+    // Red zone: with its disk away, an episode asked for by hand, or already in the queue, makes
+    // no folder on whatever has its place. It waits, says why, and goes on once the disk is back.
+    void aDownloadWaitsForItsDisk_data() {
+        QTest::addColumn<QString>("instead");
+        QTest::addColumn<bool>("queued"); // before the disk went
+        for (const auto* instead : {"another disk", "an empty mount point", "nothing"}) {
+            for (const bool queued : {false, true}) {
+                QTest::addRow("%s, %s", instead, queued ? "queued before" : "asked for then")
+                    << QString::fromLatin1(instead) << queued;
+            }
+        }
+    }
+    void aDownloadWaitsForItsDisk() {
+        QFETCH(const QString, instead);
+        QFETCH(const bool, queued);
+        FakeDisk disk(f_.root->path());
+        downloadTo(disk);
+        const auto first = f_.taskFor(kFrieren, 1)->targetPath;
+        if (queued) {
+            f_.manager->setQueueRunning(false);
+            QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        }
+        disk.unplug(instead);
+        const auto before = everythingIn(disk.place());
+        if (queued) {
+            f_.manager->setQueueRunning(true);
+        } else {
+            QVERIFY(f_.enqueueMany(kFrieren, {2}));
+            QVERIFY(f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual));
+        }
+        const auto waits = [this](double number) {
+            const auto task = f_.taskFor(kFrieren, number);
+            return task && task->state == TaskState::Waiting &&
+                   task->issue == TaskIssue::DiskAway && !task->retryAt.isValid();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(waits(2), kDownloadTestTimeout);
+        // The same folder as its other episodes, though it cannot be seen.
+        QCOMPARE(QFileInfo(f_.taskFor(kFrieren, 2)->targetPath).absolutePath(),
+                 QFileInfo(first).absolutePath());
+        f_.manager->retryWaiting(kFrieren);
+        QTRY_VERIFY_WITH_TIMEOUT(waits(2), kDownloadTestTimeout);
+        f_.restart();
+        QTRY_VERIFY_WITH_TIMEOUT(waits(2), kDownloadTestTimeout);
+        QCOMPARE(everythingIn(disk.place()), before);
+
+        disk.plug();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(sha256File(f_.taskFor(kFrieren, 2)->targetPath),
+                 megaVectors().value(u"plainSha256").toString());
+        QVERIFY(QFile::exists(first));
+        if (!queued) {
+            QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state, TaskState::Completed,
+                                      kDownloadTestTimeout);
+        }
+    }
+
+    // Pulled out in the middle, it is not an error either.
+    void aTransferThatLosesItsDiskWaitsForIt() {
+        FakeDisk disk(f_.root->path());
+        downloadTo(disk);
+        int transfers = 0;
+        f_.engine->setAddHandler([&](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            if (++transfers == 1) {
+                disk.unplug(u"an empty mount point"_s);
+                entry.status = decltype(entry.status)::Error;
+                entry.errorCode = 17; // aria2: input or output failed
+                return std::nullopt;
+            }
+            FakeTransferEngine::writeBytes(entry.partialPath, megaEncrypted());
+            entry.status = decltype(entry.status)::Complete;
+            entry.completedBytes = entry.totalBytes = megaEncrypted().size();
+            return std::nullopt;
+        });
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Waiting,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->issue, TaskIssue::DiskAway);
+        QCOMPARE(everythingIn(disk.place()), QStringList{});
+        disk.plug();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(transfers, 2);
+    }
+
+    // Who replaced the disk says so by choosing the folder again: downloads go there.
+    void aFolderChosenAgainIsTheNewDisk() {
+        FakeDisk disk(f_.root->path());
+        downloadTo(disk);
+        disk.unplug(u"another disk"_s);
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->issue, TaskIssue::DiskAway,
+                                  kDownloadTestTimeout);
+        const auto folder = f_.downloadsDir;
+        f_.downloadsDir = f_.root->filePath(u"elsewhere"_s);
+        f_.manager->reconcileConcurrency();
+        f_.downloadsDir = folder;
+        f_.manager->reconcileConcurrency();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QVERIFY(QFile::exists(f_.taskFor(kBebop, 1)->targetPath));
+    }
+
     // aria2 ended while it wrote its control file for the first time: which bytes are good is
     // not known, not even when the file has its whole length.
     void bytesWithoutTheirControlFileAreNotTrusted_data() {
@@ -2074,6 +2264,30 @@ private:
             removed.append(f_.manager->removeAll({f_.taskFor(kFrieren, number)->id}));
         }
         return {removed, partials};
+    }
+
+    // The downloads go to `disk`, where the first episode of Frieren already is.
+    void downloadTo(const FakeDisk& disk) {
+        f_.volumeId = disk.volumeId();
+        f_.downloadsDir = disk.downloads();
+        f_.restart();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+    }
+
+    [[nodiscard]] static QStringList everythingIn(const QString& folder) {
+        QStringList names;
+        QDirIterator it(folder, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            names.append(it.next());
+        }
+        names.sort();
+        return names;
     }
 
     // From now on the disk has `bytes` left over the margin, and what is deleted from it.

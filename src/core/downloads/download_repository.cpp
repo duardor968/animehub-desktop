@@ -222,6 +222,8 @@ QString issueKey(TaskIssue issue) {
         return QStringLiteral("no_space");
     case TaskIssue::Storage:
         return QStringLiteral("storage");
+    case TaskIssue::DiskAway:
+        return QStringLiteral("disk_away");
     case TaskIssue::Integrity:
         return QStringLiteral("integrity");
     case TaskIssue::Engine:
@@ -234,7 +236,7 @@ TaskIssue issueFromKey(QStringView key) {
     for (const auto issue :
          {TaskIssue::NoSource, TaskIssue::SourceRemoved, TaskIssue::Quota, TaskIssue::RateLimited,
           TaskIssue::Network, TaskIssue::Connection, TaskIssue::NoSpace, TaskIssue::Storage,
-          TaskIssue::Integrity, TaskIssue::Engine}) {
+          TaskIssue::DiskAway, TaskIssue::Integrity, TaskIssue::Engine}) {
         if (key == issueKey(issue)) {
             return issue;
         }
@@ -616,6 +618,25 @@ Stored<int> DownloadRepository::relocate(const QString& from, const QString& to)
             {now, before});
         if (!updated)
             return std::unexpected(updated.error());
+    }
+    // Of the disks (see KnownDisks), the files say where they are now.
+    auto disks =
+        database_.run(QStringLiteral("SELECT name FROM maintenance WHERE name LIKE 'volume/%'"));
+    if (!disks)
+        return std::unexpected(disks.error());
+    QStringList stale;
+    while (disks->next()) {
+        const auto name = disks->value(0).toString();
+        const auto folder = name.section(u'/', 2);
+        if (util::isInside(folder, source) || util::isInside(folder, target))
+            stale.append(name);
+    }
+    disks->finish();
+    for (const auto& name : std::as_const(stale)) {
+        if (auto gone =
+                database_.run(QStringLiteral("DELETE FROM maintenance WHERE name = ?"), {name});
+            !gone)
+            return std::unexpected(gone.error());
     }
     return static_cast<int>(renamed.size());
 }

@@ -75,6 +75,7 @@ animehub_add_test(proxy-config-test proxy_config_test.cpp)
 animehub_add_test(download-scheduler-test download_scheduler_test.cpp)
 animehub_add_test(download-manager-queue-test download_manager_queue_test.cpp)
 animehub_add_test(keep-ahead-test keep_ahead_test.cpp)
+animehub_add_test(known-disks-test known_disks_test.cpp)
 animehub_add_test(leftovers-test leftovers_test.cpp)
 animehub_add_test(download-manager-providers-test download_manager_providers_test.cpp)
 animehub_add_test(download-manager-jd-test download_manager_jd_test.cpp)
@@ -275,6 +276,8 @@ elseif(WIN32)
   )
   target_link_libraries(notifier-test PRIVATE advapi32 ole32 oleaut32 runtimeobject)
   animehub_add_test(trash-test trash_win_test.cpp)
+  # Both make disks, and Windows attends to one at a time.
+  set_tests_properties(trash-test known-disks-test PROPERTIES RESOURCE_LOCK disks)
 endif()
 
 # Not a test: run by hand to measure a queue of 1,000 episodes (see its header).

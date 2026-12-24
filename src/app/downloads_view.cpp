@@ -1428,7 +1428,10 @@ void DownloadsView::rebuild() {
     } else if (next) {
         const auto ep = display::episodeNumber(next->number);
         QString text;
-        if (native(*next)) {
+        if (next->issue == downloads::TaskIssue::DiskAway) {
+            text = next->animeTitle + QStringLiteral(" · Ep. ") + ep + QStringLiteral(" · ") +
+                   withoutPeriod(display::issue(*next));
+        } else if (native(*next)) {
             text = next->issue == downloads::TaskIssue::Quota
                        ? next->animeTitle + QStringLiteral(" · Ep. ") + ep +
                              QStringLiteral(" · En espera")

@@ -2,6 +2,7 @@
 #include "downloads/keep_ahead.h"
 #include "folder_link.h"
 
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
@@ -10,6 +11,7 @@ using namespace animehub;
 using namespace animehub::downloads;
 using namespace animehub::testing;
 using namespace Qt::StringLiterals;
+using namespace std::chrono_literals;
 using library::WatchState;
 
 // "Descargar los próximos episodios" of Frieren, twelve episodes, with a queue that is paused
@@ -22,6 +24,7 @@ class KeepAheadTest final : public QObject {
     std::unique_ptr<KeepAhead> keep_;
     QStringList open_; // the files another program has open
     qint64 room_ = 0;
+    std::chrono::milliseconds look_again_{0};
     QList<qint64> beside_; // what each trip to the bin said the same action had moved
 
 private slots:
@@ -29,6 +32,7 @@ private slots:
         f_.init();
         open_.clear();
         room_ = 1LL << 40;
+        look_again_ = 0ms;
         beside_.clear();
         QDir().mkpath(f_.root->filePath(u"bin"_s));
         library_ = std::make_unique<library::LibraryService>(
@@ -471,6 +475,414 @@ private slots:
         restart();
         QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
         QCOMPARE(queued(), (QList<double>{2}));
+    }
+
+    // The same path is not the same disk: another one, or the empty folder where it is mounted,
+    // changes nothing and gets nothing, and once the disk is back all goes on by itself.
+    void anotherDiskInItsPlaceIsNotItsDisk_data() {
+        FakeDisk::rows();
+    }
+    void anotherDiskInItsPlaceIsNotItsDisk() {
+        QFETCH(const QString, instead);
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3, .binWatched = true}));
+        watch(1);
+        QCOMPARE(queued(), (QList<double>{4}));
+
+        disk.unplug(instead);
+        const auto before = everythingIn(disk.place());
+        library_->verifyFiles();
+        settle();
+        const auto away = refused();
+        QCOMPARE(away.size(), 3);
+        QVERIFY(away.contains(u"keep_ahead.away/%1/3/%2"_s.arg(kFrieren, pathOf(3))));
+        QVERIFY(!away.contains(u"keep_ahead.skip/%1/2"_s.arg(kFrieren)));
+        restart();
+        watch(2);
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(refused(), away);
+        QCOMPARE(queued(), (QList<double>{4}));
+        QCOMPARE(everythingIn(disk.place()), before); // nothing was made there
+        QVERIFY(f_.library->episodeLocations(kFrieren, 1)->isEmpty());
+
+        disk.plug();
+        QTRY_COMPARE_WITH_TIMEOUT(refused(), QStringList{}, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(queued(), (QList<double>{4, 5}), kDownloadTestTimeout);
+        for (const double number : {2, 3}) {
+            QCOMPARE(f_.library->episodeLocations(kFrieren, number)->size(), 1);
+        }
+        QVERIFY(QFile::exists(pathOf(3)));
+    }
+
+    // A file deleted from the disk it was on is the person's doing, and the only one that is: with
+    // the disk back, it is still told from those that came back with it.
+    void onlyWhatIsMissingFromItsOwnDiskWasDeleted_data() {
+        FakeDisk::rows();
+    }
+    void onlyWhatIsMissingFromItsOwnDiskWasDeleted() {
+        QFETCH(const QString, instead);
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        QVERIFY(QFile::remove(pathOf(1)));
+        library_->verifyFiles();
+        settle();
+        const QStringList deleted{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)};
+        QCOMPARE(refused(), deleted);
+        disk.unplug(instead);
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(refused().size(), 3);
+        disk.plug();
+        QVERIFY(QFile::remove(pathOf(2))); // before AnimeHub looks
+        QTRY_COMPARE_WITH_TIMEOUT(refused(),
+                                  (deleted + QStringList{u"keep_ahead.skip/%1/2"_s.arg(kFrieren)}),
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 3)->size(), 1);
+    }
+
+    // Another disk with a copy of some of them is not their disk: the rest was not deleted.
+    void aDiskWithSomeOfTheVideosIsNotTheDisk() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
+        settle();
+        const auto path = pathOf(1);
+        disk.unplug(u"another disk"_s);
+        FakeTransferEngine::writeBytes(path, "video");
+        library_->verifyFiles();
+        settle();
+        const auto away = refused();
+        QCOMPARE(away.size(), 2);
+        restart();
+        QCOMPARE(volumes(), (QStringList{u"disk/"_s + f_.downloadsDir}));
+        QCOMPARE(refused(), away);
+        QVERIFY(queued().isEmpty());
+        disk.plug();
+        QTRY_COMPARE_WITH_TIMEOUT(refused(), QStringList{}, kDownloadTestTimeout);
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 3)->size(), 1);
+    }
+
+    // Another disk with a file of the same name: it is not the person's to throw away.
+    void aFileOfAnotherDiskNeverGoesToTheBin() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        settle();
+        const auto same = pathOf(1);
+        disk.unplug(u"another disk"_s);
+        FakeTransferEngine::writeBytes(same, "another video");
+        watch(1);
+        watch(2);
+        QVERIFY(QFile::exists(same));
+        QVERIFY(keep_->takeUntold().isEmpty());
+    }
+
+    // The library was never seen with its disk, and there is one with some of its names now.
+    void aFileOfADiskNobodyKnowsStays() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        QVERIFY(f_.database->run(u"DELETE FROM maintenance WHERE name LIKE 'volume/%'"_s));
+        const QStringList names{pathOf(1), pathOf(2)};
+        disk.unplug(u"another disk"_s);
+        restart();
+        QCOMPARE(volumes(), (QStringList{u"%3F/"_s + f_.downloadsDir}));
+        for (const auto& name : names) {
+            FakeTransferEngine::writeBytes(name, "another video");
+        }
+        watch(1);
+        watch(2);
+        QVERIFY(QFile::exists(names.first()) && QFile::exists(names.last()));
+        QVERIFY(keep_->takeUntold().isEmpty());
+    }
+
+    // Every video copied by the person to a new disk with the letter of the old one: that is the
+    // disk from then on.
+    void aDiskWithEveryVideoIsTheDisk() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        disk.set(u"new"_s);
+        restart();
+        QTRY_COMPARE_WITH_TIMEOUT(volumes(), (QStringList{u"new/"_s + f_.downloadsDir}),
+                                  kDownloadTestTimeout);
+        QVERIFY(QFile::remove(pathOf(1)));
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
+    }
+
+    // A library from before AnimeHub knew disks: learnt with its files in sight. With none, or
+    // not all, what is missing may be anywhere.
+    void aLibraryWithoutDisksLearnsThemFromItsFiles_data() {
+        QTest::addColumn<QString>("start");
+        QTest::addColumn<QStringList>("known");
+        QTest::newRow("with its files") << u"files"_s << QStringList{u"disk"_s};
+        QTest::newRow("with one missing") << u"one"_s << QStringList{u"%3F"_s, u"disk"_s};
+        QTest::newRow("with its disk away") << u"none"_s << QStringList{u"%3F"_s};
+    }
+    void aLibraryWithoutDisksLearnsThemFromItsFiles() {
+        QFETCH(const QString, start);
+        QFETCH(const QStringList, known);
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(f_.database->run(u"UPDATE anime SET keep_ahead = 3 WHERE slug = ?"_s, {kFrieren}));
+        keep_.reset();
+        QVERIFY(f_.database->run(u"DELETE FROM maintenance WHERE name LIKE 'volume/%'"_s));
+        if (start == u"none") {
+            disk.unplug(u"another disk"_s);
+        } else if (start == u"one") {
+            QVERIFY(QFile::remove(pathOf(2)));
+        }
+        restart();
+        library_->verifyFiles();
+        settle();
+        QStringList expected;
+        for (const auto& volume : known) {
+            expected.append(volume + u'/' + f_.downloadsDir);
+        }
+        QCOMPARE(volumes(), expected);
+        QVERIFY(queued().isEmpty());
+        for (const auto& name : refused()) {
+            QVERIFY2(name.startsWith(u"keep_ahead.away/"), qPrintable(name));
+        }
+        QCOMPARE(refused().size(), start == u"none" ? 3 : start == u"one" ? 1 : 0);
+        if (start == u"none") {
+            disk.plug();
+            QTRY_COMPARE_WITH_TIMEOUT(refused(), QStringList{}, kDownloadTestTimeout);
+            QCOMPARE(f_.library->episodeLocations(kFrieren, 2)->size(), 1);
+        }
+    }
+
+    // The person moved the folder to another disk with AnimeHub, which says so to the library and
+    // the queue: the files are asked again.
+    void aFolderMovedToAnotherDiskIsLearntAgain() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        QCOMPARE(volumes(), (QStringList{u"disk/"_s + f_.downloadsDir}));
+        keep_.reset();
+        const auto before = f_.downloadsDir;
+        const auto now = f_.root->filePath(u"Moved"_s);
+        QVERIFY(QDir().rename(before, now));
+        QVERIFY(f_.library->relocateFiles(before, now));
+        QVERIFY(f_.repository->relocate(before, now));
+        QCOMPARE(volumes(), QStringList{});
+        f_.downloadsDir = now;
+        restart();
+        QCOMPARE(volumes(), (QStringList{u"system/"_s + now}));
+        QCOMPARE(refused(), QStringList{});
+        QVERIFY(QFile::remove(pathOf(1)));
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
+    }
+
+    // A copy made on another computer brings its disks: they say nothing of this one.
+    void aRestoredCopyForgetsTheDisksOfItsComputer() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        disk.set(u"this computer's"_s);
+        QVERIFY(QFile::remove(pathOf(2)));
+        restart(true);
+        QCOMPARE(volumes(), (QStringList{u"%3F/"_s + f_.downloadsDir,
+                                         u"this%20computer%27s/"_s + f_.downloadsDir}));
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(refused(), QStringList{});
+        QVERIFY(queued().isEmpty());
+    }
+
+    // Red zone: a video that is still being copied is nobody's yet, and nothing else is
+    // downloaded in its place. Whole, it is the library's; given up, the episode is downloaded.
+    void aVideoBeingCopiedIsNotTakenYet_data() {
+        QTest::addColumn<bool>("open"); // else the copy paused, and let the file go
+        QTest::addColumn<bool>("whole");
+        QTest::newRow("open, then whole") << true << true;
+        QTest::newRow("open, then gone") << true << false;
+        QTest::newRow("paused, then whole") << false << true;
+        QTest::newRow("paused, then gone") << false << false;
+    }
+    void aVideoBeingCopiedIsNotTakenYet() {
+        QFETCH(const bool, open);
+        QFETCH(const bool, whole);
+        look_again_ = open ? 20ms : 400ms;
+        makeKeepAhead();
+        store(1);
+        FakeTransferEngine::writeBytes(pathOf(2), "the first half");
+        if (open) {
+            open_.append(pathOf(2));
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QVERIFY(queued().isEmpty());
+        // It goes on: between two looks it is not the same.
+        FakeTransferEngine::writeBytes(pathOf(2), "the first half, and some more");
+        library_->announce(kFrieren);
+        settle();
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QVERIFY(queued().isEmpty());
+
+        if (whole) {
+            FakeTransferEngine::writeBytes(pathOf(2), "the first half and the second half");
+        } else {
+            QVERIFY(QFile::remove(pathOf(2)));
+        }
+        open_.clear();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.library->episodeLocations(kFrieren, 2)->size(), whole ? 1 : 0,
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(queued(), whole ? QList<double>{} : QList<double>{2},
+                                  kDownloadTestTimeout);
+        if (whole) {
+            QCOMPARE(f_.library->episodeLocations(kFrieren, 2)->first().size, 34);
+        }
+    }
+
+    // A file put back on its disk by a copy is the library's when it is whole.
+    void aFileThatComesBackIsWaitedFor() {
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        const auto away = f_.downloadsDir + u" away"_s;
+        QVERIFY(QDir().rename(f_.downloadsDir, away));
+        library_->verifyFiles();
+        settle();
+        const auto noted = refused();
+        QCOMPARE(noted.size(), 2);
+        look_again_ = 20ms;
+        makeKeepAhead();
+        open_.append(pathOf(2));
+        QVERIFY(QDir().rename(away, f_.downloadsDir));
+        library_->announce(kFrieren);
+        settle();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.library->episodeLocations(kFrieren, 1)->size(), 1,
+                                  kDownloadTestTimeout);
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        open_.clear();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.library->episodeLocations(kFrieren, 2)->size(), 1,
+                                  kDownloadTestTimeout);
+        QCOMPARE(refused(), QStringList{});
+    }
+
+    // Restored without any of the files that are there, the library takes them: the folder with
+    // the work's name is the work's.
+    void aRestoredCopyThatKnowsNoFileTakesTheOnesThereAre() {
+        for (const double number : {1, 2, 3}) {
+            FakeTransferEngine::writeBytes(pathOf(number), "video");
+        }
+        QVERIFY(f_.database->run(u"UPDATE anime SET keep_ahead = 4 WHERE slug = ?"_s, {kFrieren}));
+        restart(true);
+        QCOMPARE(queued(), (QList<double>{4}));
+        for (const double number : {1, 2, 3}) {
+            QCOMPARE(f_.library->episodeLocations(kFrieren, number)->size(), 1);
+        }
+        QCOMPARE(QFileInfo(f_.taskFor(kFrieren, 4)->targetPath).absolutePath(),
+                 QFileInfo(pathOf(1)).absolutePath());
+    }
+
+    // Two works of the same title share a folder the person made: a new video in it may be
+    // either's.
+    void aFolderSharedWithAnotherWorkGivesNothing_data() {
+        QTest::addColumn<QString>("what");
+        QTest::newRow("a video of the other") << u"video"_s;
+        QTest::newRow("a download of the other") << u"download"_s;
+        QTest::newRow("a file of the other that is away") << u"away"_s;
+    }
+    void aFolderSharedWithAnotherWorkGivesNothing() {
+        QFETCH(const QString, what);
+        library::AnimeRecord other;
+        other.slug = u"frieren-2"_s;
+        other.title = titleOf(kFrieren);
+        QVERIFY(f_.library->saveSnapshot(other));
+        QVERIFY(f_.library->setInLibrary(other.slug, true));
+        QVERIFY(f_.library->syncEpisodes(other.slug, {{.id = u"5"_s, .number = 5}}, false));
+        store(1);
+        if (what == u"video") {
+            FakeTransferEngine::writeBytes(pathOf(5), "video");
+            QVERIFY(f_.library->setEpisodeFile(other.slug, 5, pathOf(5), 5));
+        } else if (what == u"download") {
+            QVERIFY(f_.repository->create(other.slug, 5, other.title, api::Audio::Sub,
+                                          TaskOrigin::Manual, pathOf(5)));
+        } else {
+            QVERIFY(f_.database->run(u"UPDATE anime SET keep_ahead = 1 WHERE slug = ?"_s,
+                                     {other.slug}));
+            QVERIFY(f_.database->run(u"INSERT INTO maintenance(name, done_at) VALUES (?, 1)"_s,
+                                     {u"keep_ahead.away/%1/5/%2"_s.arg(other.slug, pathOf(5))}));
+            // Not all of the library's files are there either: nobody knows whose disk this is.
+            store(3);
+            QVERIFY(QFile::remove(pathOf(3)));
+            QVERIFY(f_.database->run(u"DELETE FROM maintenance WHERE name LIKE 'volume/%'"_s));
+            restart();
+        }
+        FakeTransferEngine::writeBytes(pathOf(2), "whose?");
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QVERIFY(queued().contains(2));
+    }
+
+    // Undone with its disk away, what went to the bin stays there: it would come back to whatever
+    // has the place of the disk.
+    void nothingComesBackFromTheBinToAnotherDisk_data() {
+        FakeDisk::rows();
+    }
+    void nothingComesBackFromTheBinToAnotherDisk() {
+        QFETCH(const QString, instead);
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        watch(1);
+        watch(2);
+        QVERIFY(!QFile::exists(pathOf(1)));
+        const auto told = keep_->takeUntold();
+        QCOMPARE(told.size(), 1);
+        disk.unplug(instead);
+        const auto before = everythingIn(disk.place());
+        QVERIFY(!keep_->bringBack(told.first()));
+        // Nor by itself, when it is no longer watched.
+        QVERIFY(library_->markEpisodes(kFrieren, {1}, false));
+        settle();
+        QCOMPARE(everythingIn(disk.place()), before);
+        QVERIFY(QFile::exists(told.first().files.first().trashPath));
+        disk.plug();
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(pathOf(1)), kDownloadTestTimeout);
     }
 
     // A restored copy does not know what was downloaded after it: the video on disk is the
@@ -1022,7 +1434,8 @@ private:
                 },
             .inUse = [this](const QString& path) { return open_.contains(path); },
             .freeSpace = [this](const QString&) { return room_; },
-            .saveRetryInterval = f_.saveRetryInterval});
+            .saveRetryInterval = f_.saveRetryInterval,
+            .lookAgainInterval = look_again_});
         keep_->start(acts, restored);
     }
 
@@ -1035,12 +1448,43 @@ private:
     }
 
     // What changed is looked at from the event loop, and may change something else.
-    static void settle() {
+    void settle() {
+        QTRY_VERIFY(f_.manager->disks().ready());
         for (int turn = 0; turn < 4; ++turn) {
             bool done = false;
             QTimer::singleShot(0, [&done] { done = true; });
             QTRY_VERIFY(done);
         }
+    }
+
+    // The downloads go to `disk`, from now on.
+    void onDisk(const FakeDisk& disk) {
+        keep_.reset();
+        f_.volumeId = disk.volumeId();
+        f_.downloadsDir = disk.downloads();
+        restart();
+    }
+
+    // The disks AnimeHub knows, each with its folder.
+    [[nodiscard]] QStringList volumes() const {
+        QStringList names;
+        auto rows = f_.database->run(
+            u"SELECT substr(name, 8) FROM maintenance WHERE name LIKE 'volume/%' ORDER BY name"_s);
+        while (rows && rows->next()) {
+            names.append(rows->value(0).toString());
+        }
+        return names;
+    }
+
+    [[nodiscard]] static QStringList everythingIn(const QString& folder) {
+        QStringList names;
+        QDirIterator it(folder, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            names.append(it.next());
+        }
+        names.sort();
+        return names;
     }
 
     [[nodiscard]] QString pathOf(double number) const {

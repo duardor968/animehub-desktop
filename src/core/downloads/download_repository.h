@@ -34,6 +34,9 @@ struct QueueWrite {
 class DownloadRepository {
 public:
     explicit DownloadRepository(storage::Database& database);
+    [[nodiscard]] storage::Database& database() {
+        return database_;
+    }
 
     // While it lives, a write that finds the database locked fails at once instead of holding
     // the interface for SQLite's busy timeout. For what is tried again anyway.
