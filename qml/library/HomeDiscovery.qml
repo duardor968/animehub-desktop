@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import AnimeHub
-import AnimeHub.Controls
 
 // Where to begin, for a home with nothing of its own: what airs today and the episodes added last.
 Column {

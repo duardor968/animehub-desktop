@@ -280,11 +280,26 @@ Item {
                 }
 
                 Button {
+                    id: all
+                    readonly property string whole: "Descargar " + root.library.pendingCount + " episodios"
+                    // As much of it as leaves the title whole.
+                    function fits(words) {
+                        return all.leftPadding + all.icon.width + all.spacing + Math.ceil(measure.advanceWidth(words))
+                               + all.rightPadding <= downloads.actionsRoom
+                    }
+
                     visible: root.library.downloadCount > 1
-                    text: "Descargar " + root.library.pendingCount + (downloads.width >= 520 ? " episodios" : "")
-                    Accessible.name: "Descargar " + root.library.pendingCount + " episodios"
+                    text: [whole, "Descargar " + root.library.pendingCount].find(words => fits(words))
+                          ?? String(root.library.pendingCount)
+                    Accessible.name: whole
+                    ToolTip.visible: hovered && text !== whole
+                    ToolTip.delay: Tokens.tooltipDelay
+                    ToolTip.timeout: Tokens.tooltipTimeout
+                    ToolTip.text: whole
                     icon.source: Theme.source(Theme.icon.download)
                     onClicked: root.downloadAll()
+
+                    FontMetrics { id: measure; font: all.font }
                 }
             }
 

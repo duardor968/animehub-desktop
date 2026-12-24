@@ -43,6 +43,11 @@ Item {
     // The first whole card on view; kept across resizes so the row never stops mid-card.
     property int first: 0
     property bool paging: false
+    // How wide what goes beside the title can be with the title whole.
+    readonly property real actionsRoom: width - titleLabel.Layout.maximumWidth
+                                        - (countLabel.visible ? countLabel.implicitWidth + heading.spacing : 0)
+                                        - (previous.visible ? previous.implicitWidth + next.implicitWidth + 2 * heading.spacing : 0)
+                                        - actionsRow.Layout.leftMargin - 2 * heading.spacing
 
     function show(index, animated) {
         first = Math.max(0, Math.min(index, list.count - columns))
@@ -57,7 +62,6 @@ Item {
         }
         paging = false
     }
-    function stay() { show(first, false) }
     function page(step) { show(first + step * columns, true) }
     // The keyboard on the row.
     function focusRow() {
@@ -65,8 +69,17 @@ Item {
             (tiled ? tiles : list).forceActiveFocus(InputModality.reason)
     }
 
-    // Once the cards have their new width too: placed before that, the row stops mid-card.
-    onCardWidthChanged: Qt.callLater(stay)
+    // Once the cards have their new width too: placed before that, the row stops mid-card. As
+    // Qt.callLater does, but gone with the row when that leaves before its turn.
+    Timer {
+        id: staying
+        triggeredOnStart: true
+        onTriggered: {
+            stop()
+            root.show(root.first, false)
+        }
+    }
+    onCardWidthChanged: staying.start()
 
     implicitHeight: heading.height + 14 + (tiled ? tiles.height : list.height)
     visible: list.count > 0
@@ -123,6 +136,7 @@ Item {
             HoverHandler { id: titleHover }
         }
         Label {
+            id: countLabel
             visible: root.count >= 0
             text: root.count
             color: Tokens.muted
@@ -140,6 +154,7 @@ Item {
         }
         Item { Layout.fillWidth: true }
         ToolButton {
+            id: previous
             visible: !root.tiled && list.count > root.columns
             enabled: root.first > 0
             icon.source: Theme.source(Theme.icon.chevronLeft)
@@ -148,6 +163,7 @@ Item {
             onClicked: root.page(-1)
         }
         ToolButton {
+            id: next
             visible: !root.tiled && list.count > root.columns
             enabled: root.first + root.columns < list.count
             icon.source: Theme.source(Theme.icon.chevronRight)
@@ -245,9 +261,9 @@ Item {
             Connections {
                 target: list.model
                 ignoreUnknownSignals: true
-                function onModelReset() { Qt.callLater(root.stay) }
-                function onRowsRemoved() { Qt.callLater(root.stay) }
-                function onRowsInserted() { if (root.first > 0) Qt.callLater(root.stay) }
+                function onModelReset() { staying.start() }
+                function onRowsRemoved() { staying.start() }
+                function onRowsInserted() { if (root.first > 0) staying.start() }
             }
 
             WheelHandler {
