@@ -328,6 +328,15 @@ class Answers:
             return {"data": [self.summary(w) for w in works if wanted in w["slug"]][:8]}
         if path == "catalog":
             return self.catalog(query, first)
+        if path == "anime/changes":
+            # Nothing changes in a fixed day; the API answers in half hours.
+            now = self.library.now
+            until = iso(now.replace(minute=now.minute // 30 * 30, second=0))
+            known = first("since") > iso(now - timedelta(days=30))
+            return {
+                "data": [],
+                "meta": {"since": first("since"), "until": until, "complete": known},
+            }
         if len(parts) >= 2 and parts[0] == "anime" and parts[1] in self.library.by_slug:
             work = self.library.by_slug[parts[1]]
             if len(parts) == 2:
