@@ -416,7 +416,7 @@ signals:
     // library.
     void addedToLibrary(const QString& slug, const QString& title);
     // Manual enqueue did not immediately start transferring (queue paused, outside schedule, or
-    // "Encolar e iniciar" disabled), so the shell can offer a 1-click "Forzar" action.
+    // "Encolar e iniciar" disabled), so the shell can offer "Forzar descarga" at once.
     void queuedHeld(const QString& slug, int count);
     // `selection`: the numbers come from the selection, which empties once they are queued.
     void downloadConfirmationNeeded(const QList<double>& numbers, const QString& question,
