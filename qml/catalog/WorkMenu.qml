@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import AnimeHub
 import AnimeHub.Controls
@@ -18,20 +19,23 @@ Item {
     readonly property real episode: (known.episode ?? -1) >= 0 ? known.episode
                                     : missing.length === 1 ? missing[0] : -1
 
-    // On the pages that put the library in order, it also takes part in franchises.
-    property bool organises: false
     // Lines of the page's own, with those that copy.
     default property list<QtObject> extra
+    // In the menu from the first moment, where nothing of them shows until it opens.
+    Component.onCompleted: extra.forEach(entry => menu.addItem(entry))
 
     // «Ver ficha».
     signal opened(string slug)
-    signal createFranchiseRequested(string slug, string title)
     // Out of the library, put away or deleted.
     signal removed(string slug)
 
     function openFor(work, anchor) {
         root.work = work
-        known = app.library.workState(work.slug, work.episode ?? -1)
+        const state = app.library.workState(work.slug, work.episode ?? -1)
+        // The library knows of a film of its own; of the rest, its card in the catalogue.
+        if (!state.inLibrary && !state.archived && app.catalog.isFilm(work.slug))
+            state.single = true
+        known = state
         if (!anchor) {
             menu.showAtPointer()
             return
@@ -48,7 +52,7 @@ Item {
         id: menu
         objectName: "workMenu"
         // What it is for, how it is kept, what is taken of it, and apart, what takes it out.
-        entries: [playEntry, openEntry, episodeEntry, missingEntry, addEntry, restoreEntry, keepLine,
+        entries: [playEntry, openEntry, retryEntry, episodeEntry, missingEntry, addEntry, restoreEntry, keepLine,
                   favoriteEntry, laterEntry, createEntry, detachEntry, copyLine, ...root.extra, copyEntry,
                   linkEntry, removeLine, removeEntry, deleteEntry]
 
@@ -63,6 +67,13 @@ Item {
             id: openEntry
             text: "Ver ficha"
             onTriggered: root.opened(root.work.slug)
+        }
+        // What the button of its card does.
+        MenuEntry {
+            id: retryEntry
+            wanted: root.known.failed === true
+            text: "Reintentar"
+            onTriggered: root.app.library.retryDownloads(root.work.slug)
         }
         MenuEntry {
             id: episodeEntry
@@ -109,13 +120,14 @@ Item {
         }
         MenuEntry {
             id: createEntry
-            wanted: root.organises && root.known.inLibrary === true && !root.known.franchise
+            objectName: "createFranchiseEntry"
+            wanted: root.known.inLibrary === true && !root.known.franchise
             text: "Crear franquicia…"
-            onTriggered: root.createFranchiseRequested(root.work.slug, root.work.title)
+            onTriggered: creation.active = true
         }
         MenuEntry {
             id: detachEntry
-            wanted: root.organises && Boolean(root.known.franchise)
+            wanted: Boolean(root.known.franchise)
             text: "Quitar de la franquicia"
             onTriggered: {
                 if (!root.app.library.setFranchiseMember(root.known.franchise, root.work.slug, false))
@@ -186,8 +198,18 @@ Item {
         }
         onLoaded: (item as ConfirmDialog).ask(
                       "¿Descargar " + root.missing.length + " episodios de " + root.work.title + "?",
-                      "Se guardarán en " + root.app.settings.downloadDirectory + ".",
+                      "Se guardarán en " + root.app.settings.nativeDownloadDirectory + ".",
                       "Descargar", "Cancelar", () => root.download(root.missing))
+    }
+    Loader {
+        id: creation
+        active: false
+        sourceComponent: CreateFranchiseDialog {
+            model: root.app.library
+            onCreated: id => root.ApplicationWindow.window.openFranchise(id) // qmllint disable missing-property
+            onClosed: creation.active = false
+        }
+        onLoaded: (item as CreateFranchiseDialog).askFor([root.work.slug], root.work.title)
     }
     Loader {
         id: removal

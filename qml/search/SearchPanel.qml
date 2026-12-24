@@ -42,8 +42,8 @@ ModalDialog {
     function showWhole(filter, archive) {
         shell.showPage(0)
         app.library.search = ""
+        app.library.archivedOnly = archive // first: the library's own filter is kept for its return
         app.library.onDiskOnly = false
-        app.library.archivedOnly = archive
         app.library.filter = filter
         shell.libraryPage.select("")
         shell.libraryPage.showGrid = !archive

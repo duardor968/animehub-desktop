@@ -126,7 +126,7 @@ ApplicationWindow {
         if (placeAt(-1) >= 0)
             travel(-1)
         else if (tabs.currentIndex === 0)
-            libraryPage.select("")
+            libraryPage.home()
         else if (tabs.currentIndex === 1)
             catalogPage.home()
     }
@@ -161,6 +161,12 @@ ApplicationWindow {
             showPage(1)
             catalogPage.openAnime(slug)
         }
+    }
+
+    // A franchise's page, from wherever it was made.
+    function openFranchise(id) {
+        showPage(0)
+        libraryPage.openFranchise(id)
     }
 
     function openCatalogGenre(slug) {
@@ -282,7 +288,7 @@ ApplicationWindow {
         function onPageRequested(page) {
             window.showPage(page)
             if (page === 0)
-                libraryPage.select("")
+                libraryPage.home()
         }
     }
 
@@ -308,7 +314,7 @@ ApplicationWindow {
         }
         PageTab {
             text: "Biblioteca"
-            onReselected: window.libraryPage.select("")
+            onReselected: window.libraryPage.home()
         }
         PageTab {
             text: "Catálogo"

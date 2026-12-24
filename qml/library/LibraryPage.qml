@@ -1,5 +1,5 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
@@ -32,16 +32,27 @@ Item {
         return franchise.id ? { text: franchise.title, go: () => page.openFranchise(franchise.id) } : null
     }
 
-    // Why the list filter leaves nothing, by filter.
-    readonly property string emptyText: app.library.archivedOnly ? "El Archivo está vacío" : ({
-        [LibraryModel.ToWatch]: "Nada sin ver en disco",
-        [LibraryModel.Watching]: "No estás viendo ningún anime",
-        [LibraryModel.Airing]: "Ningún anime en emisión",
-        [LibraryModel.NotStarted]: "Ningún anime sin empezar",
-        [LibraryModel.Watched]: "Ningún anime visto",
-        [LibraryModel.Favorites]: "Ningún favorito",
-        [LibraryModel.WatchLater]: "Nada en Ver más tarde"
-    })[app.library.filter] ?? (app.library.onDiskOnly ? "Ningún anime en disco" : "")
+    // Why the list filter leaves nothing: what it asks for, and "solo en disco" when it is that.
+    readonly property string emptyText: {
+        const library = app.library
+        if (library.archivedOnly && library.search !== "")
+            return "Nada en el Archivo coincide con «" + library.search + "»"
+        if (library.archivedOnly)
+            return library.total === 0 ? "El Archivo está vacío" : "Ningún anime del Archivo en disco"
+        if (library.filter === LibraryModel.ToWatch)
+            return "Nada sin ver en disco"
+        if (library.onDiskOnly)
+            return library.filter === LibraryModel.All ? "Ningún anime en disco"
+                   : "Ningún anime de «" + list.filterNames[library.filter] + "» en disco"
+        return ({
+            [LibraryModel.Watching]: "No estás viendo ningún anime",
+            [LibraryModel.Airing]: "Ningún anime en emisión",
+            [LibraryModel.NotStarted]: "Ningún anime sin empezar",
+            [LibraryModel.Watched]: "Ningún anime visto",
+            [LibraryModel.Favorites]: "Ningún favorito",
+            [LibraryModel.WatchLater]: "Nada en Ver más tarde"
+        })[library.filter] ?? ""
+    }
 
     // The list comes back as it was left; the model corrects an unknown value. INI settings
     // come back as text.
@@ -54,11 +65,14 @@ Item {
     Connections {
         target: page.app.library
         function onFilterChanged() {
+            page.app.settings.setValue("library/grouped", page.app.library.grouped)
+            // The Archivo opens whole: the filter that comes back is the library's.
+            if (page.app.library.archivedOnly)
+                return
             // As a number: the enum itself reads back as nothing when the settings are rewritten
             // before its type is known, and the filter was lost.
             page.app.settings.setValue("library/filter", Number(page.app.library.filter))
             page.app.settings.setValue("library/onDiskOnly", page.app.library.onDiskOnly)
-            page.app.settings.setValue("library/grouped", page.app.library.grouped)
         }
         function onOrderChanged() {
             page.app.settings.setValue("library/order", Number(page.app.library.order))
@@ -87,6 +101,11 @@ Item {
             animePage.focusTitle(reason)
     }
 
+    // The home is the library's: the Archivo is left for it.
+    function home() {
+        app.library.archivedOnly = false
+        select("")
+    }
     function openFranchise(id, quiet) {
         const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
                                                 : InputModality.reason
@@ -126,13 +145,14 @@ Item {
     function focusSearch() { list.focusSearch() }
 
     // Where it is, for the window's back and forward: an anime, a franchise, the grid, a part of
-    // the history or home.
+    // the history or home; in the library or in its Archivo.
     function location() {
         return { slug: selected, group: selectedGroup, grid: showGrid,
-                 history: showHistory ? historyTab : "" }
+                 history: showHistory ? historyTab : "", archive: app.library.archivedOnly }
     }
     function restore(place) {
-        if (place.group)
+        app.library.archivedOnly = place.archive
+        if (place.group && app.library.franchiseTitle(place.group, place.archive) !== "")
             openFranchise(place.group, true)
         else
             select(place.slug, true)
@@ -162,19 +182,20 @@ Item {
             selectedGroup: page.selectedGroup
             homeShown: !page.selected && !page.selectedGroup && !page.showGrid
                        && !page.showHistory && !page.app.library.archivedOnly
+            // Under the Archivo too, which gives it back.
             gridShown: page.showGrid
             historyShown: page.showHistory
             emptyText: page.emptyText
-            // The home is the library's: the archive is left for it.
-            onHomeRequested: {
-                page.app.library.archivedOnly = false
-                page.select("")
-            }
+            onHomeRequested: page.home()
+            // Left, it leads back to the posters it was opened from.
             onArchiveRequested: {
+                const grid = page.showGrid
                 page.app.library.archivedOnly = true
                 page.select("")
+                page.showGrid = grid
             }
             onGridRequested: {
+                page.app.library.archivedOnly = false
                 page.select("")
                 page.showGrid = true
             }
@@ -186,7 +207,10 @@ Item {
                 if (page.selected === slug)
                     page.select("")
             }
-            onCreateFranchiseRequested: (slug, title) => createGroup.askFor([slug], title)
+            onFranchiseRemoved: id => {
+                if (page.selectedGroup === id)
+                    page.select("")
+            }
             onSearchCatalog: text => page.searchCatalog(text)
             onWidthChanged: if (split.resizing) page.app.settings.setValue("library/listWidth", Math.round(width))
         }
@@ -227,7 +251,7 @@ Item {
                     steps: [{ text: "Biblioteca", go: () => page.select("") }]
                     onActivated: slug => page.select(slug)
                     onBack: page.back()
-                    onRemoveRequested: (slugs, title) => removal.show(slugs, title, page.app.library.archivedOnly)
+                    onRemoved: page.select("")
                 }
             }
             LazyPage {
@@ -256,90 +280,14 @@ Item {
         }
     }
 
-    LibraryRemovalDialog {
-        id: removal
-        model: page.app.library
-        onCompleted: page.select("")
-    }
-    // Asked from the grid, which stays where it is.
+    // What is asked for several works at once, from the grid, which stays where it is.
     LibraryRemovalDialog {
         id: gridRemoval
         model: page.app.library
     }
-    ModalDialog {
+    CreateFranchiseDialog {
         id: createGroup
-        objectName: "createFranchiseDialog"
-        property var slugs: []
-        property string failure: ""
-        width: 480
-        title: "Crear franquicia"
-        function askFor(works, name) {
-            slugs = works
-            groupTitle.text = name
-            open()
-        }
-        function submit() {
-            if (!groupTitle.text.trim().length) return
-            if (page.app.library.createFranchise(groupTitle.text, slugs)) {
-                page.openFranchise(page.app.library.franchise.id)
-                close()
-            } else {
-                failure = page.app.library.error
-            }
-        }
-        // The title of a single anime is a suggestion: typing replaces it.
-        onAboutToShow: {
-            failure = ""
-            groupTitle.forceActiveFocus(InputModality.reason)
-            groupTitle.selectAll()
-        }
-        ColumnLayout {
-            width: 432
-            spacing: 12
-            TextField {
-                id: groupTitle
-                objectName: "createFranchiseTitle"
-                Layout.fillWidth: true
-                placeholderText: "Nombre de la franquicia"
-                Accessible.name: "Nombre de la franquicia"
-                onAccepted: createGroup.submit()
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                visible: createGroup.failure !== ""
-                spacing: 6
-
-                Glyph {
-                    Layout.alignment: Qt.AlignTop
-                    Layout.topMargin: 2
-                    glyph: Theme.icon.warning
-                    size: 13
-                    color: Tokens.danger
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    text: createGroup.failure
-                    wrapMode: Text.Wrap
-                    color: Tokens.danger
-                    font.pixelSize: Tokens.metaSize
-                }
-            }
-        }
-        footer: DialogButtonBox {
-            defaultButton: createButton
-            Button {
-                id: createButton
-                objectName: "createFranchiseConfirm"
-                text: "Crear franquicia"
-                enabled: groupTitle.text.trim().length > 0
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: createGroup.submit()
-            }
-            Button {
-                text: "Cancelar"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
+        model: page.app.library
+        onCreated: id => page.openFranchise(id)
     }
 }

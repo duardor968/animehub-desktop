@@ -9,7 +9,7 @@ Item {
     id: root
 
     required property AppController app
-    // The place it was opened from, {text, go}.
+    // The place above it, {text, go}, for when the window has nowhere to go back to.
     property var steps: []
 
     readonly property LibraryModel model: app.library
@@ -17,19 +17,19 @@ Item {
     readonly property var franchise: model.franchise
     readonly property var workList: franchise.works ?? []
     readonly property var slugs: franchise.slugs ?? []
+    // As an anime's page: where the window was before, by its name.
+    readonly property var origin: ApplicationWindow.window?.origin ?? steps[0] ?? null // qmllint disable missing-property
     readonly property bool archive: model.archivedOnly
     readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
 
     signal activated(string slug)
     // Esc goes back as the window's ← does.
     signal back()
-    signal removeRequested(var slugs, string title)
+    // Its works are out of the library.
+    signal removed()
 
     function focusTitle(reason) { (works.headerItem as Head)?.focusTitle(reason ?? InputModality.reason) }
-    function addAnime() {
-        choices.model = model.memberChoices(franchise.id)
-        addDialog.open()
-    }
+    function group() { return { id: franchise.id, title: franchise.title, works: slugs } }
     function act(slug, action) {
         if (action === "retry")
             model.retryDownloads(slug)
@@ -37,21 +37,31 @@ Item {
             app.continueWatching(slug) // plays its next episode, or brings it to disk
     }
 
-    // Another franchise, or this one opened again, from its beginning.
+    // Another franchise, or this one opened again, from its beginning; back to it, as it was left.
     property var shownId: 0
-    function toStart() {
+    property var places: ({}) // how far down each one was, by id
+    property real place: -1 // where it is going, until it is there
+    function open() {
+        const back = ApplicationWindow.window?.travelling === true // qmllint disable missing-property
+        place = back ? places[franchise.id] ?? 0 : 0
+        Qt.callLater(settle) // once its works are there
+    }
+    function settle() {
         works.cancelFlick()
         works.forceLayout()
-        works.contentY = works.originY
-        works.currentIndex = 0
+        const end = Math.max(0, works.contentHeight + works.bottomMargin - works.height)
+        works.contentY = works.originY + Math.min(place, end)
+        if (place === 0)
+            works.currentIndex = 0
+        place = -1
     }
     onFranchiseChanged: {
         if (franchise.id !== shownId) {
             shownId = franchise.id
-            Qt.callLater(toStart)
+            open()
         }
     }
-    onVisibleChanged: if (visible) Qt.callLater(toStart)
+    onVisibleChanged: if (visible) open()
     Keys.onEscapePressed: root.back()
 
     Backdrop {
@@ -66,14 +76,52 @@ Item {
         visible: strength > 0 && !Tokens.contrast
     }
 
+    // What to do with it: goes on with the work under way (with everything seen, there is none), and
+    // the rest. In the header, and in the bar that stays once the header is gone.
+    component Actions: Row {
+        id: actions
+        property bool onArt: false
+
+        spacing: 10
+
+        function enter(reason) { (main.visible && main.enabled ? main : more).forceActiveFocus(reason) }
+
+        Button {
+            id: main
+            readonly property string step: root.franchise.nextAction ?? ""
+
+            visible: Boolean(root.franchise.nextSlug)
+            enabled: step !== "busy"
+            highlighted: true
+            text: root.franchise.nextText ?? ""
+            icon.source: Theme.source(step === "play" ? Theme.icon.play
+                                      : step === "retry" ? Theme.icon.retry : Theme.icon.download)
+            Accessible.name: text + ", " + (root.franchise.nextLine ?? "")
+            onClicked: root.act(root.franchise.nextSlug, step)
+        }
+        ToolButton {
+            id: more
+            anchors.verticalCenter: parent.verticalCenter
+            onArt: actions.onArt
+            icon.source: Theme.source(Theme.icon.more)
+            display: AbstractButton.IconOnly
+            text: "Más opciones"
+            Accessible.role: Accessible.ButtonMenu
+            onClicked: groupMenu.openFor(root.group(), more)
+        }
+    }
+
     component Head: Item {
         id: head
 
         readonly property bool roomy: width >= 640
         readonly property real artHeight: height + 10
         readonly property bool pictured: String(root.franchise.backdropUrl ?? "") !== ""
+        // How far down its actions end.
+        readonly property real toolsEnd: words.y + tools.y + tools.height
 
         function focusTitle(reason) { title.forceActiveFocus(reason) }
+        function enterTools(reason) { tools.enter(reason) }
 
         height: Math.max(300, Tokens.topBarHeight + 60 + Math.max(poster.height, words.height)) + 30
 
@@ -81,8 +129,8 @@ Item {
             onArt: head.pictured && !Tokens.contrast
             x: onArt ? 0 : -leftPadding
             y: Tokens.topBarHeight + 8
-            text: root.steps[0]?.text ?? ""
-            onClicked: root.steps[0].go()
+            text: root.origin?.text ?? ""
+            onClicked: root.origin.go()
         }
         Picture {
             id: poster
@@ -148,36 +196,28 @@ Item {
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
-            Row {
-                topPadding: 8
-                spacing: 10
-
-                // Goes on with the work under way; with everything seen, there is none.
-                Button {
-                    readonly property string step: root.franchise.nextAction ?? ""
-
-                    visible: Boolean(root.franchise.nextSlug)
-                    enabled: step !== "busy"
-                    highlighted: true
-                    text: root.franchise.nextText ?? ""
-                    icon.source: Theme.source(step === "play" ? Theme.icon.play
-                                              : step === "retry" ? Theme.icon.retry : Theme.icon.download)
-                    Accessible.name: text + ", " + (root.franchise.nextLine ?? "")
-                    onClicked: root.act(root.franchise.nextSlug, step)
-                }
-                ToolButton {
-                    id: more
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.verticalCenterOffset: parent.topPadding / 2
-                    onArt: head.pictured && !Tokens.contrast
-                    icon.source: Theme.source(Theme.icon.more)
-                    display: AbstractButton.IconOnly
-                    text: "Más opciones"
-                    Accessible.role: Accessible.ButtonMenu
-                    onClicked: groupMenu.show(more, false)
-                }
+            // As far from the line over them as they were from each other.
+            Item { width: 1; height: 2 }
+            Actions {
+                id: tools
+                onArt: head.pictured && !Tokens.contrast
             }
         }
+    }
+
+    // What to do with it, still at hand once the header has gone under the tabs.
+    PinnedBar {
+        id: bar
+        readonly property Head head: works.headerItem as Head
+
+        y: Tokens.topBarHeight
+        shown: head !== null
+               && head.toolsEnd - (works.contentY - works.originY) <= y + height
+        title: root.franchise.title ?? ""
+        posterUrl: root.franchise.posterUrl ?? ""
+        margin: Theme.section
+        actions: Actions {}
+        onYielded: reason => head?.enterTools(reason)
     }
 
     GridView {
@@ -188,6 +228,14 @@ Item {
         readonly property int columns: Theme.posterColumns(span)
         readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
         readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
+
+        onContentYChanged: {
+            if (root.visible && root.place < 0 && root.franchise.id === root.shownId)
+                root.places[root.shownId] = contentY - originY
+        }
+
+        // What the bar covers.
+        readonly property real pinnedTop: Tokens.topBarHeight + bar.reach
 
         anchors.fill: parent
         model: root.workList
@@ -219,7 +267,7 @@ Item {
                 title: root.archive ? "No hay animes de esta franquicia en Archivo"
                                     : "Esta franquicia no tiene animes todavía"
                 action: root.archive ? "" : "Añadir anime…"
-                onActed: root.addAnime()
+                onActed: groupMenu.addTo(root.group())
             }
         }
 
@@ -234,6 +282,7 @@ Item {
             text: modelData.shortTitle
             posterUrl: modelData.posterUrl
             caption: modelData.caption
+            brief: modelData.caption === modelData.line ? modelData.brief : ""
             // Its kind and year, which are the caption once everything is seen.
             detail: modelData.facts === modelData.caption ? "" : modelData.facts
             mood: modelData.bad ? "bad" : ""
@@ -270,101 +319,12 @@ Item {
     WorkMenu {
         id: workMenu
         app: root.app
-        organises: true
         onOpened: slug => root.activated(slug)
     }
-    ActionMenu {
+    FranchiseMenu {
         id: groupMenu
-        entries: [addEntry, copyEntry, restoreEntry, groupLine, removeEntry]
-
-        MenuEntry {
-            id: addEntry
-            text: "Añadir anime…"
-            onTriggered: root.addAnime()
-        }
-        MenuEntry {
-            id: copyEntry
-            text: "Copiar título"
-            onTriggered: {
-                root.app.copyToClipboard(root.franchise.title)
-                root.app.message("Título copiado", false)
-            }
-        }
-        MenuSeparator {
-            id: groupLine
-            property bool separator: true
-        }
-        MenuEntry {
-            id: restoreEntry
-            wanted: root.archive && root.slugs.length > 0
-            text: "Restaurar a la biblioteca"
-            onTriggered: {
-                if (!root.model.archive(root.slugs, false))
-                    root.app.message(root.model.error, true)
-            }
-        }
-        MenuEntry {
-            id: removeEntry
-            wanted: root.slugs.length > 0
-            text: root.archive ? "Eliminar…" : "Quitar de la biblioteca…"
-            onTriggered: root.removeRequested(root.slugs, root.franchise.title)
-        }
-    }
-
-    ModalDialog {
-        id: addDialog
-        property string failure: ""
-
-        width: 480
-        title: "Añadir a la franquicia"
-        onAboutToShow: failure = ""
-        onOpened: (choices.count > 0 ? choices : cancelButton).forceActiveFocus(InputModality.reason)
-
-        Column {
-            width: addDialog.availableWidth
-            spacing: 12
-
-            ComboBox {
-                id: choices
-                visible: count > 0
-                width: parent.width
-                textRole: "title"
-                valueRole: "slug"
-                Accessible.name: "Anime de la biblioteca"
-            }
-            Label {
-                width: parent.width
-                visible: choices.count === 0
-                text: "Todos los animes de la biblioteca están en esta franquicia."
-                color: Tokens.secondary
-                wrapMode: Text.Wrap
-            }
-            Notice {
-                width: parent.width
-                visible: text !== ""
-                tone: Tokens.danger
-                text: addDialog.failure
-            }
-        }
-        footer: DialogButtonBox {
-            defaultButton: addButton
-            Button {
-                id: addButton
-                text: "Añadir"
-                enabled: choices.currentIndex >= 0
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: {
-                    if (root.model.setFranchiseMember(root.franchise.id, choices.currentValue, true))
-                        addDialog.close()
-                    else
-                        addDialog.failure = root.model.error
-                }
-            }
-            Button {
-                id: cancelButton
-                text: "Cancelar"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
+        app: root.app
+        opens: false
+        onRemoved: root.removed()
     }
 }

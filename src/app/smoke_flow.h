@@ -5,6 +5,7 @@
 #include "smoke_stage.h"
 
 #include <QKeyEvent>
+#include <QPointer>
 
 namespace animehub::app {
 // Runs only against an explicit smoke profile; events stay inside this Qt process.
@@ -100,19 +101,29 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         model->setArchivedOnly(false);
         settle();
         const QString slug = model->slugAt(0);
-        auto* list = listWith("createFranchiseRequested(QString,QString)");
-        auto* dialog = named("createFranchiseDialog");
-        auto* title = qobject_cast<QQuickItem*>(named("createFranchiseTitle"));
-        auto* confirm = named("createFranchiseConfirm");
-        if (!check(list && dialog && title && confirm && !slug.isEmpty(),
-                   "create fixture and controls"))
-            return false;
-        if (!QMetaObject::invokeMethod(list, "createFranchiseRequested", Q_ARG(QString, slug),
-                                       Q_ARG(QString, slug)))
+        auto* rowMenu = named("libraryRowMenu");
+        QVariant opened;
+        if (!check(rowMenu && !slug.isEmpty() &&
+                       QMetaObject::invokeMethod(rowMenu, "openForSlug",
+                                                 Q_RETURN_ARG(QVariant, opened),
+                                                 Q_ARG(QVariant, slug)) &&
+                       opened.toBool(),
+                   "a row opens the works' menu"))
             return false;
         settle();
-        if (!check(dialog->property("visible").toBool(), "menu entry opens the dialog"))
+        auto* create = rowMenu->findChild<QObject*>(QStringLiteral("createFranchiseEntry"));
+        if (!check(create && create->property("wanted").toBool(), "the menu groups a work") ||
+            !QMetaObject::invokeMethod(create, "triggered"))
             return false;
+        settle();
+        const QPointer<QObject> dialog = rowMenu->findChild<QObject*>("createFranchiseDialog");
+        auto* title = dialog ? dialog->findChild<QQuickItem*>("createFranchiseTitle") : nullptr;
+        auto* confirm = dialog ? dialog->findChild<QObject*>("createFranchiseConfirm") : nullptr;
+        if (!check(title && confirm && dialog->property("visible").toBool(),
+                   "menu entry opens the dialog"))
+            return false;
+        if (auto* menu = rowMenu->findChild<QObject*>(QStringLiteral("workMenu")))
+            QMetaObject::invokeMethod(menu, "close");
         title->setProperty("text", QStringLiteral("   "));
         if (!check(!confirm->property("enabled").toBool(), "blank franchise cannot submit"))
             return false;
@@ -135,7 +146,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                    "Enter creates the franchise"))
             return false;
         // Closing, not closed: a hidden window may never run the exit transition to its end.
-        if (!check(!dialog->property("opened").toBool(), "dialog closes once created"))
+        if (!check(!dialog || !dialog->property("opened").toBool(), "dialog closes once created"))
             return false;
     } else if (flow == u"archive") {
         model->setFilter(LibraryModel::Filter::All);

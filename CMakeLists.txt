@@ -261,8 +261,10 @@ qt_add_qml_module(animehub-desktop
     qml/history/YearFact.qml
     qml/history/YearImageDialog.qml
     qml/history/YearPane.qml
+    qml/library/CreateFranchiseDialog.qml
     qml/library/FeaturedCard.qml
     qml/library/FirstSteps.qml
+    qml/library/FranchiseMenu.qml
     qml/library/FranchisePage.qml
     qml/library/GridPlace.qml
     qml/library/HomeDiscovery.qml

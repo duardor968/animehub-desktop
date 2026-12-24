@@ -31,17 +31,19 @@ Item {
     signal franchiseActivated(var groupId, bool quiet)
     // A work has left the library, from its menu.
     signal removed(string slug)
-    signal createFranchiseRequested(string slug, string title)
+    signal franchiseRemoved(var groupId)
     signal searchCatalog(string text)
 
     // By LibraryModel.Filter.
     readonly property var filterNames: ["Todos", "Viendo", "En emisión", "Sin empezar", "Vistos",
                                         "Favoritos", "Para ver", "Ver más tarde"]
 
+    // Of the library: on the posters it narrows them; from anywhere else it leads to the home.
     function selectFilter(value) {
         root.model.archivedOnly = false
         root.model.filter = value
-        root.homeRequested()
+        if (!root.gridShown)
+            root.homeRequested()
     }
 
     function activateRow(index, quiet) {
@@ -135,7 +137,7 @@ Item {
             View {
                 text: "Animes"
                 glyph: Theme.icon.grid
-                highlighted: root.gridShown
+                highlighted: root.gridShown && !root.model.archivedOnly
                 onClicked: root.gridRequested()
             }
             View {
@@ -170,10 +172,9 @@ Item {
                 id: filterButton
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: root.model.archivedOnly ? "Archivo"
-                      : root.filterNames[root.model.filter] + (root.model.onDiskOnly ? " · En disco" : "")
-                count: root.model.archivedOnly ? root.model.archivedCount
-                                               : root.model.filterCounts[root.model.filter]
+                text: (root.model.archivedOnly ? "Archivo" : root.filterNames[root.model.filter])
+                      + (root.model.onDiskOnly ? " · En disco" : "")
+                count: root.model.filteredCount
                 menu: filterMenu
                 Accessible.name: "Filtrar la biblioteca: " + text + ", " + count
 
@@ -406,6 +407,7 @@ Item {
                 required property var groupId
                 required property int depth
                 required property bool expanded
+                required property var works
 
                 width: ListView.view.width - 16
                 height: 38
@@ -512,8 +514,9 @@ Item {
                     wrapMode: Text.Wrap
                     color: Tokens.muted
                     // A search looks through the whole library, whatever the filter.
-                    text: parent.searching ? "Nada en la biblioteca coincide con «" + root.model.search + "»"
-                                           : root.emptyText
+                    text: parent.searching && !root.model.archivedOnly
+                          ? "Nada en la biblioteca coincide con «" + root.model.search + "»"
+                          : root.emptyText
                 }
 
                 Button {
@@ -522,10 +525,12 @@ Item {
                     onClicked: {
                         if (parent.searching) {
                             root.searchCatalog(root.model.search)
-                        } else {
-                            root.model.onDiskOnly = false
-                            root.selectFilter(LibraryModel.All)
+                            return
                         }
+                        // All of the place it is in: the Archivo has no other filter.
+                        root.model.onDiskOnly = false
+                        if (!root.model.archivedOnly)
+                            root.selectFilter(LibraryModel.All)
                     }
                 }
             }
@@ -534,23 +539,16 @@ Item {
 
     // One of each for the whole list.
     function openMenu(row, anchor) {
-        if (!row.isGroup) {
-            workMenu.openFor({ slug: row.slug, title: row.title, posterUrl: row.posterUrl, episode: -1 }, anchor)
-            return
-        }
-        groupMenu.groupId = row.groupId
-        if (anchor)
-            groupMenu.show(anchor)
+        if (row.isGroup)
+            groupMenu.openFor({ id: row.groupId, title: row.title, works: row.works }, anchor)
         else
-            groupMenu.showAtPointer()
+            workMenu.openFor({ slug: row.slug, title: row.title, posterUrl: row.posterUrl, episode: -1 }, anchor)
     }
     WorkMenu {
         id: workMenu
         objectName: "libraryRowMenu"
         app: root.app
-        organises: true
         onOpened: slug => root.activated(slug, false)
-        onCreateFranchiseRequested: (slug, title) => root.createFranchiseRequested(slug, title)
         onRemoved: slug => root.removed(slug)
 
         function openForSlug(slug) {
@@ -563,20 +561,13 @@ Item {
             return true
         }
     }
-    ActionMenu {
+    FranchiseMenu {
         id: groupMenu
-
-        property var groupId: 0
-
-        entries: [openGroup, toggleAllGroups]
+        app: root.app
+        onOpened: id => root.franchiseActivated(id, false)
+        onRemoved: id => root.franchiseRemoved(id)
 
         MenuEntry {
-            id: openGroup
-            text: "Ver franquicia"
-            onTriggered: root.franchiseActivated(groupMenu.groupId, false)
-        }
-        MenuEntry {
-            id: toggleAllGroups
             text: root.model.allExpanded ? "Contraer todas las franquicias" : "Expandir todas las franquicias"
             onTriggered: root.model.allExpanded ? root.model.collapseAll() : root.model.expandAll()
         }

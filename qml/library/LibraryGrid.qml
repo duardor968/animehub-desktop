@@ -6,7 +6,7 @@ import AnimeHub.Controls
 // What the list beside it leaves with its filter, all of it on view: as posters or as a list with
 // its figures, in the same order, counted as the filter counts them. Several can be chosen, to do
 // the same with all of them.
-Item {
+FocusScope {
     id: root
 
     required property AppController app
@@ -87,7 +87,7 @@ Item {
     }
     function openMenu(row, anchor) {
         if (row.isGroup)
-            groupMenu.openFor(row, anchor)
+            groupMenu.openFor({ id: row.groupId, title: row.title, works: row.works, key: row.key }, anchor)
         else
             workMenu.openFor({ slug: row.slug, title: row.title, posterUrl: row.posterUrl,
                                episode: -1, key: row.key }, anchor)
@@ -97,10 +97,16 @@ Item {
         event.accepted = selecting
         clearSelection()
     }
+    // As in Explorer: of what is on view, wherever the keyboard is but in a text. It comes here with
+    // the works, for Esc to let go of them.
     Shortcut {
-        enabled: root.visible && root.activeFocus && !root.blank
+        enabled: root.visible && !root.blank
         sequences: [StandardKey.SelectAll]
-        onActivated: root.chooseAll()
+        onActivated: {
+            root.chooseAll()
+            if (!root.activeFocus)
+                root.forceActiveFocus(InputModality.reason)
+        }
     }
 
     // Another filter is another place: from its beginning, with nothing chosen.
@@ -240,7 +246,8 @@ Item {
     EmptyState {
         id: nothing
         readonly property bool searched: root.library.search !== ""
-        readonly property bool bare: root.library.total === 0 && !root.library.archivedOnly
+        readonly property bool bare: root.library.total === 0
+        readonly property bool archive: root.library.archivedOnly
 
         visible: root.blank
         anchors.centerIn: parent
@@ -248,26 +255,26 @@ Item {
         glyph: root.library.unreadable ? Theme.icon.warning : ""
         title: root.library.unreadable ? "No se pudo abrir la biblioteca"
                : searched ? "Sin resultados para «" + root.library.search + "»"
-               : bare ? "Tu biblioteca está vacía" : root.emptyText
-        detail: root.library.archivedOnly && !searched && !root.library.unreadable
+               : bare && !archive ? "Tu biblioteca está vacía" : root.emptyText
+        detail: bare && archive && !searched && !root.library.unreadable
                 ? "Al quitar un anime de la biblioteca puedes archivarlo: se guarda aquí con lo visto, "
                   + "el progreso y sus avisos." : ""
         action: root.library.unreadable ? "Reintentar" : searched ? "Borrar la búsqueda"
-                : root.library.archivedOnly ? "Volver a la biblioteca"
-                : bare ? "Explorar el catálogo" : "Mostrar todos"
-        primary: root.library.unreadable || bare
+                : !bare ? "Mostrar todos"
+                : archive ? "Volver a la biblioteca" : "Explorar el catálogo"
+        primary: root.library.unreadable || (bare && !archive)
         onActed: {
             if (root.library.unreadable) {
                 root.library.readAgain()
             } else if (searched) {
                 root.library.search = ""
-            } else if (root.library.archivedOnly) {
-                root.library.archivedOnly = false
-            } else if (bare) {
-                root.browseCatalog()
-            } else {
+            } else if (!bare) {
                 root.library.filter = LibraryModel.All
                 root.library.onDiskOnly = false
+            } else if (archive) {
+                root.library.archivedOnly = false
+            } else {
+                root.browseCatalog()
             }
         }
     }
@@ -294,57 +301,21 @@ Item {
     WorkMenu {
         id: workMenu
         app: root.app
-        organises: true
         onOpened: slug => root.activated(slug)
-        onCreateFranchiseRequested: (slug, title) => root.createFranchiseRequested([slug], title)
 
         MenuEntry {
             text: "Seleccionar"
             onTriggered: root.choose(workMenu.work.key, [workMenu.work.slug], false)
         }
     }
-    ActionMenu {
+    FranchiseMenu {
         id: groupMenu
-        objectName: "franchiseMenu"
-        property var group: ({ works: [] })
-
-        entries: [openGroup, selectGroup, restoreGroup, groupLine, removeGroup]
-
-        function openFor(row, anchor) {
-            group = { id: row.groupId, title: row.title, key: row.key, works: row.works }
-            if (anchor)
-                show(anchor)
-            else
-                showAtPointer()
-        }
+        app: root.app
+        onOpened: id => root.franchiseActivated(id)
 
         MenuEntry {
-            id: openGroup
-            text: "Ver franquicia"
-            onTriggered: root.franchiseActivated(groupMenu.group.id)
-        }
-        MenuEntry {
-            id: selectGroup
             text: "Seleccionar"
             onTriggered: root.choose(groupMenu.group.key, groupMenu.group.works, false)
-        }
-        MenuSeparator {
-            id: groupLine
-            property bool separator: true
-        }
-        MenuEntry {
-            id: restoreGroup
-            wanted: root.library.archivedOnly
-            text: "Restaurar a la biblioteca"
-            onTriggered: {
-                if (!root.library.archive(groupMenu.group.works, false))
-                    root.app.message(root.library.error, true)
-            }
-        }
-        MenuEntry {
-            id: removeGroup
-            text: root.library.archivedOnly ? "Eliminar…" : "Quitar de la biblioteca…"
-            onTriggered: root.removeRequested(groupMenu.group.works, groupMenu.group.title)
         }
     }
 }
