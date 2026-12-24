@@ -532,6 +532,16 @@ def write_settings(folder, values):
     )
 
 
+def write_playlist(folder, episodes):
+    """The playlist of a profile already written, in order: (title of the work, episode)."""
+    with sqlite3.connect(folder / "library.sqlite3") as db:
+        db.executemany(
+            "INSERT INTO up_next (position, slug, number, added_at) VALUES (?, ?, ?, 1)",
+            [(turn * 1024, slugify(title), number) for turn, (title, number) in enumerate(episodes, 1)],
+        )
+    db.close()
+
+
 def link_device(folder):
     """A PC already linked: its identity lives in the profile, as in every test profile."""
     (folder / "remote-credential.json").write_text(

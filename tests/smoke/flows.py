@@ -12,7 +12,7 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
-from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes
+from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes, write_playlist
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -753,6 +753,165 @@ def anime_place(app):
     app.js("page.openAnime('shio-no-machi-baseball'); page.showEpisode(20)", **rows_of("Episodios"))
     app.until("asked for before its episodes arrive, it waits for them",
               lambda: "Episodio 20" in app.focus()["labels"][0])
+
+
+# ---- The playlist
+
+PLAYLIST = "Lista de reproducción"
+
+
+def listed(app):
+    """The playlist's page, from above: {what each row says}, or its shelf's cards in order."""
+    rows = app.find(role="ListItem", in_=rows_of(PLAYLIST))
+    return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][1])]
+
+
+def order(app):
+    """Its episodes, as «Hibari Station 10»."""
+    said = [row.split(", ") for row in listed(app)]
+    return [f"{words[0]} {words[1].split()[1]}" if words[1].startswith("Episodio") else words[0] for words in said]
+
+
+def watched(app, title, number):
+    """What the library has kept of an episode: (state, minute it was left at)."""
+    with sqlite3.connect(f"{(app.profile / 'library.sqlite3').as_uri()}?mode=ro", uri=True) as db:
+        row = db.execute("SELECT state, position_ms FROM episode WHERE slug = ? AND number = ?",
+                         [slugify(title), number]).fetchone()  # fmt: skip
+    db.close()
+    return row
+
+
+@flow("playlist", transfers=True, prepare=slow_downloads)
+def playlist(app):
+    """Episodes of several works in one list: put in it, moved, played, and gone once watched."""
+    hibari, inu = "Hibari Station", "Inu to Densha"
+    expect(not app.sees(PLAYLIST, role="Heading"), "no list while nothing is in it")
+    app.anime(SERIES)
+    app.click("Opciones de episodio 3")
+    app.choose("Añadir a la lista de reproducción")
+    app.until("it says so", lambda: app.sees("Episodio 3 añadido a la lista de reproducción"))
+    app.click("Opciones de episodio 5")
+    app.choose("Añadir a la lista de reproducción")
+    app.click("Opciones de episodio 3")
+    expect(not app.sees("Añadir a la lista de reproducción", role="MenuItem"), "each once in it")
+    expect(app.sees("Quitar de la lista de reproducción", role="MenuItem"), "the way out of it")
+    app.key("Esc")
+    app.click("Volver a Inicio")
+    app.click(like=f"{hibari}, Ep. 10", role="Button", right=True)
+    app.choose("Reproducir a continuación")
+    app.anime(inu)
+    app.click("Opciones de episodio 1")
+    app.choose("Añadir a la lista de reproducción")
+    app.click("Volver a Inicio")
+    app.until("the shelf with the four", lambda: app.sees("Lista de reproducción, 4", role="Heading"))
+
+    app.click("Ver toda la lista de reproducción")
+    whole = [f"{hibari} 10", f"{SERIES} 3", f"{SERIES} 5", f"{inu} 1"]
+    expect(order(app) == whole, f"the four in the order given, not {order(app)}")
+    expect(app.sees(like="Queda"), "what is left of it")
+    expect("Sin descargar" in listed(app)[2], "why the third would not play")
+
+    # Moved by keyboard, by its menu and by dragging; taken out, and back.
+    app.click(like=f"{inu}, Episodio 1", role="ListItem", right=True)
+    app.choose("Mover al principio")
+    app.until("the menu takes it to the front", lambda: order(app)[0] == f"{inu} 1")
+    app.key("Alt+Down")
+    app.until("Alt+↓ one place down", lambda: order(app)[:2] == [f"{hibari} 10", f"{inu} 1"])
+    expect(app.focus()["labels"][0].startswith(inu), "the keyboard still on it")
+    app.drag(like=f"{inu}, Episodio 1", role="ListItem", by=180)
+    app.until("dragged to the end", lambda: order(app) == whole)
+    app.click(like=f"{SERIES}, Episodio 3", role="ListItem", right=True)
+    app.choose("Quitar de la lista")
+    app.until("it leaves", lambda: order(app) == [whole[0], *whole[2:]])
+    app.click("Deshacer")
+    app.until("Deshacer puts it back in its place", lambda: order(app) == whole)
+    app.click("Vaciar la lista de reproducción")
+    expect(app.sees("La lista de reproducción está vacía"), "nothing in it")
+    app.click("Deshacer")
+    app.until("Deshacer fills it again", lambda: order(app) == whole)
+
+    # One without its file is asked for from its row, and joins by itself once it is here.
+    app.click(like=f"Descargar, {SERIES}, Episodio 5")
+    app.until("it says how far it is", lambda: "Descargando" in listed(app)[2])
+    app.run.gate.set()
+    app.until("it is on the disk", lambda: app.sees(like=f"Ver, {SERIES}, Episodio 5"), 60)
+    expect(order(app) == whole, "all where they were")
+
+    app.click("Reproducir")
+    app.until("mpv plays the whole of it, and each leaves once watched",
+              lambda: app.sees("La lista de reproducción está vacía"), 90)  # fmt: skip
+    for title, number in ((hibari, 10), (SERIES, 3), (SERIES, 5), (inu, 1)):
+        expect(watched(app, title, number)[0] == 2, f"{title} {number} watched")
+    for title, number in ((hibari, 11), (SERIES, 2), (SERIES, 4), (inu, 2)):
+        expect(watched(app, title, number)[0] == 0, f"{title} {number} not touched")
+
+
+def some_missing(run, profile):
+    write_playlist(profile, [(SERIES, 6), ("Inu to Densha", 4), (SERIES, 2), ("Kinmokusei", 1)])
+    next((profile / "downloads" / "Inu to Densha").glob("* 04.mp4")).unlink()
+
+
+@flow("playlist-missing", prepare=some_missing)
+def playlist_missing(app):
+    """Each one without its file says why and what to do; the rest plays without them."""
+    app.click("Ver toda la lista de reproducción")
+    app.until("why each would not play", lambda: ["Sin descargar" in row for row in listed(app)] == [True, False, False, True]
+              and "El archivo no está" in listed(app)[1])  # fmt: skip
+    expect(app.sees(like="Volver a descargar, Inu to Densha"), "the way to have it again")
+    expect(app.sees("Descargar 3 episodios"), "all of them at once")
+    app.click("Reproducir")
+    left = [f"{SERIES} 6", "Inu to Densha 4", "Kinmokusei"]
+    app.until("only what can be played is, and leaves", lambda: app.js("app.upNext.count") == 3)
+    expect(order(app) == left, f"the three without a file, not {order(app)}")
+    expect(app.sees(like="Ningún episodio está descargado"), "why nothing plays now")
+    play = app.find("Reproducir", role="Button")
+    expect(play and not play[0]["enabled"], f"no playing without a file, not {play}")
+    app.key("Esc")
+    expect(app.sees(f"{PLAYLIST}, 3", role="Heading"), "Esc back in Inicio")
+    app.anime(SERIES)
+    app.key("Esc")
+
+    # A work that leaves takes its own, and brings them back.
+    app.anime("Kinmokusei")
+    app.js("view.setInLibrary(false)", type="AnimePage")
+    app.until("the film leaves the list", lambda: app.js("app.upNext.count") == 2)
+    app.click("Deshacer")
+    app.until("and comes back with its work", lambda: app.js("app.upNext.count") == 3)
+
+
+@flow("playlist-long", prepare=lambda run, profile: write_playlist(
+    profile, [("Kaze no Kōkai", number) for number in range(1, 413)]
+    + [(title, number) for title in ("Lemon Soda Detectives", "Inu to Densha", "Tsumugi to Yoru no Ichiba",
+       "Yoru no Zakkaya", "Hibari Station", "Sora no Kagi", "Tōdai no Futari") for number in range(1, 13)]
+    + [("Ō", number) for number in range(1, 5)]))  # fmt: skip
+def playlist_long(app):
+    """Five hundred: the page opens at once, and a move makes no row again but its own."""
+    rows = rows_of(PLAYLIST)
+    app.wait("app.upNext.count === 500")
+    app.send("away")
+    # console.time() reads a clock of its own: the app's stands still in a walk.
+    app.js("console.time('playlist open'); libraryPage.openPlaylist(); console.timeEnd('playlist open')")
+    app.settle()
+    same = app.js("""(() => {
+        const before = [0, 1, 2, 3].map(index => itemAtIndex(index))
+        console.time('playlist move')
+        step(0, 1)
+        forceLayout()
+        console.timeEnd('playlist move')
+        return before[1] === itemAtIndex(0) && before[0] === itemAtIndex(1) && before[3] === itemAtIndex(3)
+    })()""", **rows)
+    print(*(line for line in app.output().splitlines() if "playlist" in line), sep="\n")
+    expect(same, "the same rows in other places, none made again")
+    app.settle()
+    app.js("model.move(1, 499); reveal(499)", **rows)
+    app.settle()
+    expect(app.js("itemAtIndex(499)?.number", **rows) == 1, "the first at the end, and in sight")
+    expect(app.sees(PLAYLIST, role="ToolBar"), "playing it still at hand down there")
+    app.key("Shift+Tab")
+    expect(app.focus()["labels"][0] == "Reproducir", f"one Shift+Tab from the rows, not {app.focus()}")
+    app.key("Tab")
+    expect(app.js("[...Array(499).keys()].every(row => model.rowOf('kaze-no-kokai', row + 2) === row || row > 410)",
+                  **rows), "and the rest in their order")  # fmt: skip
 
 
 # ---- The home
@@ -2026,7 +2185,7 @@ def everywhere_places(app):
     """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
 
     def library(grid=False, history="", archive=False, chosen=0):
-        place = (f'{{"slug":"","group":0,"grid":{str(grid).lower()},"history":"{history}",'
+        place = (f'{{"slug":"","group":0,"grid":{str(grid).lower()},"history":"{history}","playlist":false,'
                  f'"archive":{str(archive).lower()}}}')  # fmt: skip
         return f"{place} {str(archive).lower()},{chosen},,false"
 
@@ -2247,6 +2406,13 @@ def keyboard(app):
         app.js(f"libraryPage.openHistory('{part}')")
         app.wait("!app.stats.loading && !app.yearInReview.loading")
         round_of(f"Historial, {part}", least)
+    app.js("app.upNext.append('lemon-soda-detectives', 3); app.upNext.append('lemon-soda-detectives', 5)")
+    round_of("Inicio, con la lista de reproducción", 12)
+    app.js("libraryPage.openPlaylist()")
+    round_of(PLAYLIST, 12)
+    app.js("app.upNext.clear()")
+    round_of(f"{PLAYLIST}, vacía", 8)
+    app.key("Esc")
     app.anime(SERIES)
     app.click("Mostrar el visto")
     order = episodes(round_of("la ficha", 12))

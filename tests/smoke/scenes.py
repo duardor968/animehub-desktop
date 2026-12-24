@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos
+from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, write_playlist
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -128,6 +128,77 @@ def library(app, shot):
     shot(app, "search")
     app.type("zz")
     shot(app, "search-nothing")
+
+
+PLAYLIST = rows_of("Lista de reproducción")
+INU = "Inu to Densha"
+
+
+def every_state(run, profile):
+    """One of each: halfway, a film, new, lost, coming, failed, paused, in line and not asked for."""
+    write_playlist(profile, [
+        (LONG, 20), ("Amefuri Techō: La voz bajo el puente", 1), ("Lemon Soda Detectives", 2), (INU, 4),
+        ("Hibari Station", 12), ("Wasuremono Center", 9), ("Usagi Kōjō", 1), ("Kaze no Kōkai", 193),
+        ("Nagisa no Orchestra", 6), ("Kinmokusei", 1),
+    ])  # fmt: skip
+    next((profile / "downloads" / INU).glob("* 04.mp4")).unlink()
+
+
+@group("playlist", prepare=every_state)
+def playlist(app, shot):
+    app.until("the lost file is told", lambda: app.js("app.upNext.missingCount") == 3)
+    app.hover("Reproducir la lista de reproducción")
+    shot(app, "home")
+    app.click(like=f"{LONG}, Ep.", role="Button", in_=PLAYLIST, right=True)
+    shot(app, "home-menu")
+    app.key("Esc")
+    app.scroll(HOME, 0)
+    app.click(like="Hibari Station, Ep.", role="Button", in_=rows_of("Para ver"), right=True)
+    shot(app, "work-menu")
+    app.key("Esc")
+    app.js("libraryPage.openPlaylist()")
+    app.settle()
+    shot(app, "page")
+    app.hover(like="Lemon Soda", role="ListItem", in_=PLAYLIST)
+    shot(app, "hover", hover=True)
+    app.click(like="Lemon Soda", role="ListItem", in_=PLAYLIST, right=True)
+    shot(app, "menu")
+    app.key("Esc", "Down")
+    shot(app, "keyboard")
+    app.js("take(330); follow(150)", **PLAYLIST)
+    app.settle()
+    shot(app, "dragging")
+    app.js("release(false)", **PLAYLIST)
+    app.scroll(PLAYLIST)
+    shot(app, "end")
+    app.click("Vaciar la lista de reproducción")
+    shot(app, "cleared")
+    app.anime("Lemon Soda Detectives")
+    app.click("Opciones de episodio 3")
+    shot(app, "episode-menu")
+
+
+@group("playlist-one", prepare=lambda run, profile: write_playlist(profile, [("Kinmokusei", 1)]))
+def playlist_one(app, shot):
+    """One alone, and without its file: nothing plays."""
+    app.hover("Reproducir la lista de reproducción")
+    shot(app, "home")
+    app.js("libraryPage.openPlaylist()")
+    app.settle()
+    shot(app, "page")
+
+
+@group("playlist-many", prepare=lambda run, profile: write_playlist(
+    profile, [("Kaze no Kōkai", number) for number in range(1, 413)]
+    + [("Inu to Densha", number) for number in range(1, 13)]))  # fmt: skip
+def playlist_many(app, shot):
+    app.hover("Reproducir la lista de reproducción")
+    shot(app, "home")
+    app.js("libraryPage.openPlaylist()")
+    app.settle()
+    shot(app, "page")
+    app.scroll(PLAYLIST)
+    shot(app, "end")
 
 
 @group("grid")
