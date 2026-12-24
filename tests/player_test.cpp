@@ -374,18 +374,18 @@ private slots:
         QVERIFY(player.play({.slug = QStringLiteral("clip"), .number = 1, .filePath = clip_}));
         QTRY_VERIFY_WITH_TIMEOUT(peer, 5000);
         tell("duration", 1440);
-        tell("time-pos", 60);
+        tell("time-pos", 130);
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watching, 5000);
         QVERIFY(library_->markEpisodes(QStringLiteral("clip"), {1}, true));
         QTest::qWait(5200); // the next time it saves
         QSignalSpy saved(&player, &Player::progressChanged);
-        tell("time-pos", 65);
+        tell("time-pos", 135);
         QTest::qWait(200);
         QCOMPARE(stateOf(1), library::WatchState::Watched);
         QCOMPARE(saved.size(), 0);
         // Taken back, it is being watched, as it was.
         QVERIFY(library_->markEpisodes(QStringLiteral("clip"), {1}, false));
-        tell("time-pos", 66);
+        tell("time-pos", 136);
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watching, 5000);
         QVERIFY(library_->markEpisodes(QStringLiteral("clip"), {1}, true));
         peer->disconnectFromServer();

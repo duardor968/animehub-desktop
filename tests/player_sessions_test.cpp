@@ -437,11 +437,11 @@ private slots:
         vlc.show(0, 1'430);
         const int looks = vlc.looks;
         QTRY_VERIFY_WITH_TIMEOUT(vlc.looks >= looks + 2, 10'000);
-        vlc.show(1, 7); // it went on by itself
+        vlc.show(1, 127); // it went on by itself
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).state, library::WatchState::Watching, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
-        QCOMPARE(episode(2).positionMs, 7'000);
-        vlc.show(1, 20, QStringLiteral("paused"));
+        QCOMPARE(episode(2).positionMs, 127'000);
+        vlc.show(1, 140, QStringLiteral("paused"));
         const int paused = vlc.looks;
         QTRY_VERIFY_WITH_TIMEOUT(vlc.looks >= paused + 2, 10'000);
         vlc.show(0, 0, QStringLiteral("stopped"));
@@ -455,7 +455,7 @@ private slots:
 
         // AnimeHub closes: what was seen last is kept, and VLC is told nothing.
         player_.reset();
-        QCOMPARE(episode(2).positionMs, 20'000);
+        QCOMPARE(episode(2).positionMs, 140'000);
         QCOMPARE(episode(3).state, library::WatchState::Unwatched);
         QCOMPARE(vlc.quits, 0);
 
@@ -489,8 +489,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(vlc.files.size(), paths.size(), 30'000);
         QCOMPARE(vlc.files, paths);
         QCOMPARE(vlc.names.last(), QStringLiteral("Frieren · Episodio 160"));
-        vlc.show(159, 30);
-        QTRY_COMPARE_WITH_TIMEOUT(episode(160).positionMs, 30'000, 10'000);
+        vlc.show(159, 130);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(160).positionMs, 130'000, 10'000);
     }
 
     // Whatever took the port first is not VLC: nothing it says counts, and the person is told.
@@ -532,9 +532,9 @@ private slots:
         FakeVlc first(started_.at(0));
         FakeVlc second(started_.at(1));
         first.show(0, 900);
-        second.show(0, 60);
+        second.show(0, 160);
         QVERIFY(second.open());
-        QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 60'000, 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 160'000, 10'000);
         QVERIFY(first.open());
         // It loses the key while it opens, so it is asked until it goes.
         QTRY_VERIFY_WITH_TIMEOUT(first.quits >= 3, 10'000);
@@ -576,11 +576,11 @@ private slots:
         FakeVlc vlc(started_.at(0));
         QCOMPARE(vlc.files, (QStringList{path(1), path(3)}));
         QVERIFY(QFile::remove(path(1)));
-        vlc.show(0, 60); // still open there
+        vlc.show(0, 160); // still open there
         QVERIFY(vlc.open());
-        QTRY_COMPARE_WITH_TIMEOUT(episode(1).positionMs, 60'000, 10'000);
-        vlc.show(1, 5);
-        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 5'000, 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(1).positionMs, 160'000, 10'000);
+        vlc.show(1, 105);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 105'000, 10'000);
     }
 
     // The system's player is one of them: followed as if chosen, whatever the file type.
@@ -682,8 +682,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(mpc.looks >= looks + 2, 10'000);
         mpc.position.clear();
         mpc.open(told(2));
-        mpc.tell(0x50000007, QStringLiteral("4.000"));
-        QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 4'000, 10'000);
+        mpc.tell(0x50000007, QStringLiteral("104.000"));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 104'000, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
 
         mpc.tell(0x50000002, QStringLiteral("1"));
@@ -692,7 +692,7 @@ private slots:
                                      QStringLiteral("2 paused")}));
 
         // Stopped, it says 0: what was seen last stands.
-        mpc.tell(0x50000008, QStringLiteral("61.000"));
+        mpc.tell(0x50000008, QStringLiteral("161.000"));
         mpc.tell(0x50000002, QStringLiteral("2"));
         mpc.tell(0x50000007, QStringLiteral("0.000"));
         QCoreApplication::processEvents(); // told, they are taken from the event loop
@@ -700,20 +700,20 @@ private slots:
         // Another episode closes this one, saved.
         QVERIFY(player_->play(request(3)));
         QTRY_VERIFY_WITH_TIMEOUT(mpc.closed, 10'000);
-        QTRY_COMPARE(episode(2).positionMs, 61'000);
+        QTRY_COMPARE(episode(2).positionMs, 161'000);
         QCOMPARE(said_.last(), QStringLiteral("-"));
 
         // AnimeHub closes: the player is left alone, and what it still tells goes nowhere.
         FakeMpc next(started_.at(1));
         next.connect();
         next.open(told(3));
-        next.tell(0x50000007, QStringLiteral("30.000"));
-        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 30'000, 10'000);
+        next.tell(0x50000007, QStringLiteral("130.000"));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 130'000, 10'000);
         player_.reset();
-        next.tell(0x50000007, QStringLiteral("90.000"));
+        next.tell(0x50000007, QStringLiteral("190.000"));
         QCoreApplication::processEvents();
         QVERIFY(!next.closed);
-        QCOMPARE(episode(3).positionMs, 30'000);
+        QCOMPARE(episode(3).positionMs, 130'000);
         QCOMPARE(problems_, QStringList());
     }
 
@@ -736,8 +736,8 @@ private slots:
         QCOMPARE(mpc.files.size(), 3);
         mpc.connect();
         mpc.open(QFileInfo(path(3)).fileName());
-        mpc.tell(0x50000007, QStringLiteral("30.000"));
-        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 30'000, 10'000);
+        mpc.tell(0x50000007, QStringLiteral("130.000"));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 130'000, 10'000);
         mpc.open(QStringLiteral("Cap.mp4"));
         mpc.tell(0x50000007, QStringLiteral("1439.000"));
         QCoreApplication::processEvents();
@@ -745,7 +745,7 @@ private slots:
         player_.reset();
         QCOMPARE(episode(10).state, library::WatchState::Unwatched);
         QCOMPARE(episode(11).state, library::WatchState::Unwatched);
-        QCOMPARE(episode(3).positionMs, 30'000);
+        QCOMPARE(episode(3).positionMs, 130'000);
     }
 
     // Windows of other programs are not heard.
@@ -822,8 +822,8 @@ private slots:
         const int looks = haruna.looks;
         QTRY_VERIFY_WITH_TIMEOUT(haruna.looks >= looks + 2, 10'000);
         haruna.url = url(2);
-        haruna.position = 9'000;
-        QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 9'000, 10'000);
+        haruna.position = 109'000;
+        QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 109'000, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
         QCOMPARE(haruna.jumps.size(), 2); // only the first file starts later
         haruna.status = QStringLiteral("Paused");
@@ -837,7 +837,7 @@ private slots:
         haruna.position = 0;
         const int stopped = haruna.looks;
         QTRY_VERIFY_WITH_TIMEOUT(haruna.looks >= stopped + 2, 10'000);
-        QCOMPARE(episode(2).positionMs, 9'000);
+        QCOMPARE(episode(2).positionMs, 109'000);
 
         // Another episode waits for this one to close, and then opens.
         QVERIFY(player_->play(request(3)));
@@ -862,7 +862,7 @@ private slots:
                             QStringLiteral("/doc/1df4d477/");
         clapper.url = QString::fromLatin1(
             QUrl::fromLocalFile(portal + QFileInfo(path(1)).fileName()).toEncoded());
-        clapper.position = 30'000;
+        clapper.position = 130'000;
         use(platform::PlayerId::Clapper);
         settings_.app->flatpakId = QStringLiteral("com.github.rafostar.Clapper");
         QVERIFY(player_->play(request(1)));
@@ -871,7 +871,7 @@ private slots:
                  (QStringList{QStringLiteral("run"), QStringLiteral("--file-forwarding"),
                               QStringLiteral("com.github.rafostar.Clapper"), marker, path(1),
                               marker, marker, path(2), marker, marker, path(3), marker}));
-        QTRY_COMPARE_WITH_TIMEOUT(episode(1).positionMs, 30'000, 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(1).positionMs, 130'000, 10'000);
         QVERIFY(player_->play(request(2)));
         QTRY_COMPARE_WITH_TIMEOUT(started_.size(), 2, 10'000);
         QTRY_VERIFY(clapper.paused);
@@ -912,14 +912,14 @@ private slots:
             QSKIP("needs a session bus");
         }
         vlc.url = QString::fromLatin1(QUrl::fromLocalFile(path(1)).toEncoded());
-        vlc.position = 45'000;
+        vlc.position = 145'000;
         QVERIFY(vlc.open());
         use(platform::PlayerId::Vlc);
         QVERIFY(player_->play(request(1)));
         FakeVlc other(started_.at(0));
         other.password = QStringLiteral("other");
         QVERIFY(other.open());
-        QTRY_COMPARE_WITH_TIMEOUT(episode(1).positionMs, 45'000, 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(1).positionMs, 145'000, 10'000);
         QCOMPARE(problems_, QStringList());
     }
 #endif

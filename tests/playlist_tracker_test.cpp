@@ -125,7 +125,7 @@ private slots:
         window->push(at(2, 20'000));
         window->push(platform::PlayerWindowSample{
             .fileName = QStringLiteral("extra.mp4"), .positionMs = 5'000, .durationMs = 60'000});
-        window->push(at(2, 61'000));
+        window->push(at(2, 121'000));
         playback::PlaylistTracker tracker(
             *library_, {folder_}, [window] { return window->next(); },
             std::chrono::milliseconds(10));
@@ -137,7 +137,7 @@ private slots:
 
         QCOMPARE(episode(1).state, library::WatchState::Watched);
         QCOMPARE(episode(2).state, library::WatchState::Watching);
-        QCOMPARE(episode(2).positionMs, 61'000); // the last position seen, on finishing
+        QCOMPARE(episode(2).positionMs, 121'000); // the last position seen, on finishing
         QCOMPARE(episode(2).durationMs, 1'430'000);
         QCOMPARE(episode(3).state, library::WatchState::Unwatched);
         for (const auto& signal : changed) {
@@ -156,24 +156,48 @@ private slots:
     // closes; the position of an episode nobody marked is still kept.
     void aMarkWhileItPlaysStays() {
         const auto window = std::make_shared<FakeWindow>();
-        window->push(at(1, 60'000));
+        window->push(at(1, 130'000));
         playback::PlaylistTracker tracker(
             *library_, {folder_}, [window] { return window->next(); },
             std::chrono::milliseconds(10));
         QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watching, 5000);
         QVERIFY(library_->markEpisodes(kSlug, {1}, true));
         QTest::qWait(5200); // the next time it saves
-        window->push(at(1, 65'000));
+        window->push(at(1, 135'000));
         QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
         const int looks = window->looks();
         QTRY_VERIFY(window->looks() > looks);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
-        window->push(at(2, 60'000));
+        window->push(at(2, 130'000));
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).state, library::WatchState::Watching, 5000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
         tracker.finish();
-        QCOMPARE(episode(2).positionMs, 60'000);
+        QCOMPARE(episode(2).positionMs, 130'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
+    }
+
+    // Opened to look at it, or by mistake, and closed: not started, and where it was, if it had
+    // been, stays.
+    void aMomentOfAnEpisodeDoesNotStartIt() {
+        QVERIFY(
+            library_->setWatchState(kSlug, 2, library::WatchState::Watching, 600'000, 1'430'000));
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(at(1, 1'000));
+        window->push(at(1, 71'000)); // under two minutes and under a twentieth
+        window->push(at(2, 30'000));
+        playback::PlaylistTracker tracker(
+            *library_, {folder_}, [window] { return window->next(); },
+            std::chrono::milliseconds(10));
+        QSignalSpy changed(&tracker, &playback::PlaylistTracker::progressChanged);
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
+        const int looks = window->looks();
+        QTRY_VERIFY(window->looks() > looks);
+        tracker.finish();
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(episode(1).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(1).positionMs, 0);
+        QCOMPARE(episode(2).state, library::WatchState::Watching);
+        QCOMPARE(episode(2).positionMs, 600'000);
     }
 
     // A window that never shows a library file leaves the library as it was.
@@ -248,7 +272,7 @@ private slots:
                                                   .positionMs = 1'429'900,
                                                   .durationMs = 1'430'000});
         window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("Copia.mp4"),
-                                                  .positionMs = 50'000,
+                                                  .positionMs = 150'000,
                                                   .durationMs = 1'430'000,
                                                   .paused = true});
         playback::PlaylistTracker tracker(
@@ -263,7 +287,7 @@ private slots:
         QCOMPARE(playing.last(), (QVariantList{QString(), 0.0, false}));
         QCOMPARE(episode(10).state, library::WatchState::Unwatched);
         QCOMPARE(episode(11).state, library::WatchState::Unwatched);
-        QCOMPARE(episode(12).positionMs, 50'000);
+        QCOMPARE(episode(12).positionMs, 150'000);
     }
 
     // A new playback replaces the PotPlayer AnimeHub started: where it was is saved first, then

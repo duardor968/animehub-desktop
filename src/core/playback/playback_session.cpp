@@ -230,7 +230,10 @@ void PlaybackSession::save(bool final_save) {
         }
         return;
     }
-    // 4. When it counts as started: from the first position.
+    // 4. Opened and not watched: it stays as it was.
+    if (!seen && !library::countsAsStarted(position_ms_, duration_ms_)) {
+        return;
+    }
     // 5. Not too often. mpv tells the position a moment before the length.
     const auto now = QDateTime::currentDateTimeUtc();
     if (!final_save &&
