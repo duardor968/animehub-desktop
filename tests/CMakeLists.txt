@@ -42,6 +42,10 @@ animehub_add_test(api-client-test api_client_test.cpp)
 animehub_add_test(library-repository-test library_repository_test.cpp)
 animehub_add_test(work-folders-test work_folders_test.cpp)
 animehub_add_test(link-scheme-test link_scheme_test.cpp)
+animehub_add_test(backup-test backup_test.cpp)
+target_compile_definitions(backup-test PRIVATE
+  ANIMEHUB_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
 animehub_add_test(mega-test mega_test.cpp)
 animehub_add_test(myjd-test myjd_test.cpp)
 animehub_add_test(jdownloader-test jdownloader_test.cpp)
@@ -228,6 +232,7 @@ if(ANIMEHUB_TEST_ARIA2)
 endif()
 set_tests_properties(download-manager-jd-launch-test PROPERTIES COST 80)
 set_tests_properties(download-manager-jd-test PROPERTIES COST 70)
+set_tests_properties(backup-test PROPERTIES COST 45)
 set_tests_properties(remote-service-test PROPERTIES COST 30)
 set_tests_properties(api-client-test anime-view-test qml-components-test PROPERTIES COST 20)
 

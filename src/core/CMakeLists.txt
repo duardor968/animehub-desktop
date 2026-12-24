@@ -34,6 +34,20 @@ qt_add_library(animehub-core STATIC
   api/api_types.h
   api/response_cache.cpp
   api/response_cache.h
+  backup/backup_archive.cpp
+  backup/backup_archive.h
+  backup/backup_service.cpp
+  backup/backup_service.h
+  backup/file_search.cpp
+  backup/file_search.h
+  backup/library_copy.cpp
+  backup/library_copy.h
+  backup/portable.cpp
+  backup/portable.h
+  backup/restore.cpp
+  backup/restore.h
+  backup/settings_copy.cpp
+  backup/settings_copy.h
   downloads/aria2.cpp
   downloads/aria2.h
   downloads/transfer_engine.h
