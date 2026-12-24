@@ -15,6 +15,8 @@ bool open(const QString& path);
 void reveal(const QString& path);
 // Paints the native title bar (Windows 11) so it continues the window's own top bar.
 void tintTitleBar(QWindow* window, const QColor& background, const QColor& text);
+// Keeps a window that is being shown off the screen until there is something drawn in it (Windows).
+void cover(QWindow* window, bool covered);
 
 } // namespace animehub::app::shell
 

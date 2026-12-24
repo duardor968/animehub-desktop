@@ -156,6 +156,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/up_next_view.h
   src/app/update_view.cpp
   src/app/update_view.h
+  src/app/window_rest.cpp
+  src/app/window_rest.h
 )
 if(WIN32)
   configure_file(src/app/animehub.rc.in "${CMAKE_CURRENT_BINARY_DIR}/animehub.rc" @ONLY)
@@ -357,7 +359,7 @@ qt_add_resources(animehub-desktop release_notes
 target_include_directories(animehub-desktop PRIVATE src/app)
 add_dependencies(animehub-desktop animehub-mpv-profile)
 if(WIN32)
-  target_link_libraries(animehub-desktop PRIVATE dwmapi)
+  target_link_libraries(animehub-desktop PRIVATE d3d11 dwmapi)
 elseif(LINUX)
   include(cmake/IconFont.cmake)
   animehub_add_icon_font(animehub-desktop)

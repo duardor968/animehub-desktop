@@ -81,4 +81,15 @@ void tintTitleBar(QWindow* window, const QColor& background, const QColor& text)
 #endif
 }
 
+void cover(QWindow* window, bool covered) {
+#ifdef Q_OS_WIN
+    const BOOL cloak = covered;
+    DwmSetWindowAttribute(reinterpret_cast<HWND>(window->winId()), DWMWA_CLOAK, &cloak,
+                          sizeof(cloak));
+#else
+    Q_UNUSED(window);
+    Q_UNUSED(covered);
+#endif
+}
+
 } // namespace animehub::app::shell

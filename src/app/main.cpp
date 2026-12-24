@@ -12,6 +12,7 @@
 #include "smoke_clock.h"
 #include "smoke_driver.h"
 #include "smoke_flow.h"
+#include "window_rest.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -695,6 +696,8 @@ int main(int argc, char* argv[]) {
     if (!window || !modality)
         return 1;
     new animehub::app::FocusPath(window, modality, tokens->property("topBarHeight").toReal());
+    if (!smoke)
+        new animehub::app::WindowRest(window);
     if (smoke || !window->isVisible()) {
         controller.start();
     } else {
