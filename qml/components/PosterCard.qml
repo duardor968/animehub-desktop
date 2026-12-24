@@ -43,16 +43,16 @@ Card {
     signal chosen(bool extend)
 
     readonly property bool several: inside.length > 0
-    readonly property FranchiseStack stack: behind.item as FranchiseStack
-    readonly property var workAhead: stack?.pointedWork ?? null
-    readonly property bool pointed: hovered || disc.hovered || mark.hovered || ribbonHover.hovered || (stack?.hovered ?? false)
-    readonly property bool lit: pointed || focusShown || (stack?.focused ?? -1) >= 0
+    readonly property FranchiseStack fan: behind.item as FranchiseStack
+    readonly property var workAhead: fan?.pointedWork ?? null
+    readonly property bool pointed: hovered || disc.hovered || mark.hovered || ribbonHover.hovered || (fan?.hovered ?? false)
+    readonly property bool lit: pointed || focusShown || (fan?.focused ?? -1) >= 0
 
     // Open, over the cards beside it.
-    z: (stack?.spread ?? 0) > 0 ? 2 : 0
+    z: (fan?.spread ?? 0) > 0 ? 2 : 0
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
-            stack?.walk(event)
+            fan?.walk(event)
     }
     implicitWidth: Theme.posterWidth
     implicitHeight: Theme.posterCardHeight(width) + (detail !== "" ? 18 : 0)
@@ -100,7 +100,7 @@ Card {
         }
         PictureFrame {
             id: frame
-            width: root.stack?.frontWidth ?? parent.width
+            width: root.fan?.frontWidth ?? parent.width
             height: art.tall
             radius: 8
             radii: root.several && root.stacking === "books" ? Qt.vector4d(8, 2, 2, 8) : Qt.vector4d(8, 8, 8, 8)
@@ -117,7 +117,7 @@ Card {
                 visible: root.selectable
                 checked: root.selected
                 partly: root.partly
-                pointed: root.pointed && !(root.stack?.hovered ?? false)
+                pointed: root.pointed && !(root.fan?.hovered ?? false)
                 focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.text
@@ -200,7 +200,7 @@ Card {
     // What of a franchise goes over its poster.
     Item {
         id: over
-        readonly property real outset: root.stack?.outset ?? 0
+        readonly property real outset: root.fan?.outset ?? 0
         x: -outset
         z: 1
         width: root.width + 2 * outset
