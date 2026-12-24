@@ -6,6 +6,9 @@ import QtQuick.Templates as T
 T.SplitView {
     id: control
 
+    // Where the line starts, when its panes begin under something else.
+    property real lineStart: 0
+
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
 
@@ -25,6 +28,7 @@ T.SplitView {
 
         Rectangle {
             anchors.fill: parent
+            anchors.topMargin: control.orientation === Qt.Horizontal ? control.lineStart : 0
             color: grip.lit ? Tokens.accent : Tokens.contrast ? Tokens.hairline : "transparent"
             Behavior on color { ColorAnimation { duration: Tokens.fast } }
         }

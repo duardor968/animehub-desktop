@@ -127,6 +127,7 @@ Item {
         id: split
         anchors.fill: parent
         orientation: Qt.Horizontal
+        lineStart: Tokens.topBarHeight
 
         LibraryList {
             id: list
