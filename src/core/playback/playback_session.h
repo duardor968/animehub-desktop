@@ -57,7 +57,8 @@ protected:
     };
 
     // `items`: what the player was given, each episode of its own work. The first one opens at
-    // request.startMs; the others at theirs, asked for with seek() if the player does not.
+    // request.startMs; the others at theirs, asked for with seek() if the player does not. One
+    // gone back to goes on where it was left.
     PlaybackSession(library::LibraryRepository& library, const PlayRequest& request,
                     QList<PlaylistItem> items, QObject* parent);
     // For one that only tells names. `folders`: where the files the player got are.
@@ -109,7 +110,7 @@ protected:
 
 private:
     [[nodiscard]] std::optional<Episode> episodeNamed(const QString& name) const;
-    qint64 startOf(const Episode& episode);
+    [[nodiscard]] PlaylistItem* itemOf(const Episode& episode); // or null
     void save(bool final_save);
     void announce();
 

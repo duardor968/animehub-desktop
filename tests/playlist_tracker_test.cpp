@@ -364,6 +364,68 @@ private slots:
         }
     }
 
+    // Gone past before it gets to its minute, or left halfway: gone back to, it goes on there, and
+    // what was saved of it is never lost to a beginning. Watched to its end, it begins again.
+    void goingBackAndForthKeepsTheMinute() {
+        QVERIFY(
+            library_->setWatchState(kSlug, 2, library::WatchState::Watching, 700'000, 1'430'000));
+        const auto window = std::make_shared<FakeWindow>();
+        QList<qint64> asked;
+        playback::PlaylistTracker tracker(
+            *library_, {folder_},
+            {{.slug = kSlug, .number = 1, .filePath = episode(1).filePath, .startMs = 200'000},
+             {.slug = kSlug, .number = 2, .filePath = episode(2).filePath, .startMs = 700'000},
+             {.slug = kSlug, .number = 3, .filePath = episode(3).filePath}},
+            {.sample = [window] { return window->next(); },
+             .goTo = [&asked](qint64 ms) { asked.append(ms); }},
+            std::chrono::milliseconds(10));
+        const auto shows = [&](const QList<platform::PlayerWindowSample>& samples) {
+            for (const auto& sample : samples) {
+                window->push(sample);
+            }
+            const auto seen = [&] { return window->drained(); };
+            if (!QTest::qWaitFor(seen, 5000)) {
+                return false;
+            }
+            const int looks = window->looks();
+            return QTest::qWaitFor([&] { return window->looks() > looks + 1; }, 5000);
+        };
+        QVERIFY(shows({at(1, 200'000), at(1, 300'000), at(2, 0), at(3, 0)})); // past the second
+        QCOMPARE(asked, QList<qint64>{700'000});
+        QVERIFY(shows({at(2, 0)}));
+        QCOMPARE(asked, (QList<qint64>{700'000, 700'000}));
+        QVERIFY(shows({at(2, 701'000), at(2, 800'000), at(1, 0)}));
+        QCOMPARE(asked, (QList<qint64>{700'000, 700'000, 300'000}));
+        QCOMPARE(episode(1).positionMs, 300'000);
+        QCOMPARE(episode(2).positionMs, 800'000);
+        QVERIFY(shows({at(1, 300'000), at(2, 0)}));
+        QCOMPARE(asked.last(), 800'000);
+        QVERIFY(shows({at(2, 1'429'900), at(3, 0), at(2, 0)}));
+        QCOMPARE(asked.size(), 4);
+        QCOMPARE(episode(2).state, library::WatchState::Watched);
+        tracker.finish();
+    }
+
+    // One file with two episodes, of which the list has the second: it plays for that one, also by
+    // a title that carries more than its name.
+    void aFileOfTwoEpisodesIsTheOneInTheList() {
+        const auto path = QDir(folder_).filePath(QStringLiteral("Doble.mkv"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("video") == 5);
+        file.close();
+        QVERIFY(library_->setEpisodeFile(kSlug, 20, path, 5));
+        QVERIFY(library_->importEpisodeFile(kSlug, 21, path, 5, false));
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("[1/2] Doble.mkv"),
+                                                  .positionMs = 1'429'900,
+                                                  .durationMs = 1'430'000});
+        playback::PlaylistTracker tracker(
+            *library_, {folder_}, {{.slug = kSlug, .number = 21, .filePath = path}},
+            {.sample = [window] { return window->next(); }}, std::chrono::milliseconds(10));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(21).state, library::WatchState::Watched, 5000);
+        QCOMPARE(episode(20).state, library::WatchState::Unwatched);
+    }
+
     // A new playback replaces the PotPlayer AnimeHub started: where it was is saved first, then
     // that process, and only that one, is asked to close. One that already ended is left alone.
     void playingAnotherEpisodeClosesThePotPlayerItStarted() {

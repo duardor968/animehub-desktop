@@ -75,7 +75,7 @@ Compilada aquí, la carpeta `out/build/windows-release` es la aplicación y `.\s
 | Haruna, SMPlayer, Clapper | MPRIS2 | Salta al minuto guardado al abrirse: el principio puede verse un instante. SMPlayer y Clapper usan la ventana que ya tuvieran abierta; Haruna no se sigue si había otra suya |
 | Showtime | MPRIS2 | Un solo episodio cada vez, sin lista |
 
-Con la lista de reproducción, cada episodio empieza en su minuto y lo visto va a su anime. El primero se abre ya ahí, y en mpv y VLC también los demás; en el resto, el reproductor salta al minuto al llegar a cada uno. Un reproductor que solo dice el nombre del archivo no distingue dos episodios de la lista con el mismo nombre en carpetas distintas: no cuentan para ninguno.
+Con la lista de reproducción, cada episodio empieza en su minuto y lo visto va a su anime. El primero se abre ya ahí, y en mpv y VLC también los demás; en el resto, el reproductor salta al minuto al llegar a cada uno. Al volver a uno que dejaste a medias, sigue donde lo dejaste. Un reproductor que solo dice el nombre del archivo no distingue dos episodios de la lista con el mismo nombre en carpetas distintas: no cuentan para ninguno.
 
 Al reproducir otro episodio se cierra el reproductor que abrió AnimeHub, con su minuto guardado (Clapper no se deja cerrar: queda en pausa y el siguiente se abre ahí). Al cerrar AnimeHub, el vídeo sigue, y al volver a abrirlo ya no lo sigue.
 

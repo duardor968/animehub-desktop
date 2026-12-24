@@ -66,16 +66,11 @@ PlaybackSession::PlaybackSession(library::LibraryRepository& library, const Play
         }
     }
     file_ = items_.isEmpty() ? QString() : items_.first().filePath;
-    startOf(*episode_); // the player opens there by itself
 }
 
 PlaybackSession::PlaybackSession(library::LibraryRepository& library, QStringList folders,
                                  QList<PlaylistItem> items, QObject* parent)
-    : QObject(parent), library_(library), items_(std::move(items)), folders_(std::move(folders)) {
-    if (!items_.isEmpty()) {
-        startOf({.slug = items_.first().slug, .number = items_.first().number});
-    }
-}
+    : QObject(parent), library_(library), items_(std::move(items)), folders_(std::move(folders)) {}
 
 PlaybackSession::~PlaybackSession() {
     if (following_) {
@@ -124,6 +119,14 @@ bool PlaybackSession::playing(const QString& file) {
         return false;
     }
     save(true); // the one it left, where it was
+    if (auto* left = episode_ ? itemOf(*episode_) : nullptr) {
+        // Gone back to, it goes on there. As save(): opened and not watched, it stays as it was.
+        if (reached_end_ || seen_) {
+            left->startMs = 0;
+        } else if (library::countsAsStarted(position_ms_, duration_ms_)) {
+            left->startMs = position_ms_;
+        }
+    }
     episode_ = episode;
     position_ms_ = -1;
     duration_ms_ = 0;
@@ -131,18 +134,18 @@ bool PlaybackSession::playing(const QString& file) {
     seen_ = false;
     ending_.invalidate();
     saved_at_ = {};
-    start_ms_ = episode_ ? startOf(*episode_) : 0;
+    const auto* item = episode_ ? itemOf(*episode_) : nullptr;
+    start_ms_ = item ? item->startMs : 0;
     starting_.invalidate();
     asked_.invalidate();
     return true;
 }
 
-// Once: gone back to, it is where the player leaves it.
-qint64 PlaybackSession::startOf(const Episode& episode) {
+PlaylistItem* PlaybackSession::itemOf(const Episode& episode) {
     const auto item = std::ranges::find_if(items_, [&episode](const PlaylistItem& each) {
         return each.slug == episode.slug && each.number == episode.number;
     });
-    return item == items_.end() ? 0 : std::exchange(item->startMs, 0);
+    return item == items_.end() ? nullptr : &*item;
 }
 
 void PlaybackSession::setDuration(qint64 ms) {
@@ -292,6 +295,10 @@ std::optional<PlaybackSession::Episode> PlaybackSession::episodeAt(const QString
     if (!QFileInfo(path).isFile()) {
         return std::nullopt;
     }
+    // One of the list is the episode it is there for, whatever else its file holds.
+    if (const auto item = itemOf(path); item >= 0) {
+        return Episode{.slug = items_.at(item).slug, .number = items_.at(item).number};
+    }
     if (const auto mappings = library_.episodeFileMappings(path);
         mappings && !mappings->isEmpty()) {
         const auto& [slug, number] = mappings->first();
@@ -309,21 +316,15 @@ std::optional<PlaybackSession::Episode> PlaybackSession::episodeNamed(const QStr
         }
     };
     const auto file_name = QFileInfo(name).fileName();
-    QSet<QString> listed;
     for (const auto& item : items_) {
         if (fileKey(QFileInfo(item.filePath).fileName()) == fileKey(file_name)) {
             add(Episode{.slug = item.slug, .number = item.number});
-            listed.insert(fileKey(item.filePath));
         }
     }
     // A title with a bar in it (PotPlayer's window) names no file of a folder.
     if (QFileInfo(name).isAbsolute() || file_name == name) {
         for (const auto& folder : folders_) {
-            // One of the list is the episode it is there for, whatever else its file holds.
-            if (const auto path = QDir(folder).filePath(file_name);
-                !listed.contains(fileKey(path))) {
-                add(episodeAt(path));
-            }
+            add(episodeAt(QDir(folder).filePath(file_name)));
         }
     }
     return found.size() == 1 ? std::optional(found.first()) : std::nullopt;
