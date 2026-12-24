@@ -24,15 +24,17 @@ ScrollView {
     // In the margin: the rows keep one right edge with a bar or without. It stays on view while
     // there is more below.
     ScrollBar.vertical.policy: ScrollBar.AlwaysOn
-    // Room for the first row's focus ring.
-    topPadding: 4
-    leftPadding: margin
-    rightPadding: margin
+    // The focus ring stands out of its control by this much, and what scrolls is cut at its edge.
+    readonly property int ringRoom: 4
+    topPadding: ringRoom
+    leftPadding: margin - ringRoom
+    rightPadding: margin - ringRoom
     bottomPadding: 24
 
     ColumnLayout {
         id: column
-        width: page.availableWidth
+        x: page.ringRoom
+        width: page.availableWidth - 2 * page.ringRoom
         spacing: 0
     }
 }

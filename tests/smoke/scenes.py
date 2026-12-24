@@ -603,6 +603,10 @@ def settings(app, shot):
     shot(app, "network-manual")
     app.js("app.message('No se pudo abrir la carpeta de descargas.', true)")
     shot(app, "notice")
+    app.js("openAt('about')", name="settingsDialog")
+    app.settle()
+    app.key(*["Tab"] * 6)  # a button at the right edge, with the frame of the keyboard whole
+    shot(app, "focus")
 
 
 STORAGE = {"name": "storageList"}
