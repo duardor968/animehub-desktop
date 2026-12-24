@@ -16,6 +16,8 @@ Item {
     // Or what was watched, by this part of it: "history", "statistics" or "year".
     property bool showHistory: false
     property string historyTab: "history"
+    // Or the playlist.
+    property bool showPlaylist: false
     // The list goes down from the tabs and the art of the page beside it may reach under both.
     readonly property bool underTabs: true
 
@@ -93,6 +95,7 @@ Item {
         selected = slug
         showGrid = false
         showHistory = false
+        showPlaylist = false
         selectedGroup = 0
         if (!slug)
             return
@@ -112,6 +115,7 @@ Item {
         selectedGroup = id
         showGrid = false
         showHistory = false
+        showPlaylist = false
         selected = ""
         app.library.openFranchise(id)
         if (!quiet)
@@ -123,8 +127,16 @@ Item {
         historyTab = tab
         showHistory = true
     }
-    // From a line of it: the anime, at that episode when it is about one.
-    function openWatched(slug, episode) {
+    function openPlaylist(quiet) {
+        const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
+                                                : InputModality.reason
+        select("")
+        showPlaylist = true
+        if (!quiet)
+            (playlistPane.item as PlaylistPage).enter(reason)
+    }
+    // From a line of the history or of the playlist: the anime, at that episode when it is about one.
+    function openEpisode(slug, episode) {
         if (!app.library.contains(slug)) {
             ApplicationWindow.window.openAnime(slug)
             return
@@ -148,7 +160,7 @@ Item {
     // the history or home; in the library or in its Archivo.
     function location() {
         return { slug: selected, group: selectedGroup, grid: showGrid,
-                 history: showHistory ? historyTab : "", archive: app.library.archivedOnly }
+                 history: showHistory ? historyTab : "", playlist: showPlaylist, archive: app.library.archivedOnly }
     }
     function restore(place) {
         app.library.archivedOnly = place.archive
@@ -159,6 +171,8 @@ Item {
         showGrid = place.grid
         if (place.history)
             openHistory(place.history)
+        if (place.playlist)
+            openPlaylist(true)
     }
 
     SplitView {
@@ -181,7 +195,7 @@ Item {
             selectedSlug: page.selected
             selectedGroup: page.selectedGroup
             homeShown: !page.selected && !page.selectedGroup && !page.showGrid
-                       && !page.showHistory && !page.app.library.archivedOnly
+                       && !page.showHistory && !page.showPlaylist && !page.app.library.archivedOnly
             // Under the Archivo too, which gives it back.
             gridShown: page.showGrid
             historyShown: page.showHistory
@@ -221,13 +235,16 @@ Item {
             SplitView.minimumWidth: 480
             // The archive shows itself beside the list: the home and its agenda are the library's.
             readonly property int pane: page.selectedGroup ? 2 : page.selected ? 1
-                                        : page.showHistory ? 4 : page.showGrid || page.app.library.archivedOnly ? 3 : 0
+                                        : page.showPlaylist ? 5 : page.showHistory ? 4
+                                        : page.showGrid || page.app.library.archivedOnly ? 3 : 0
 
             LazyPage {
                 shown: beside.pane === 0
                 sourceComponent: LibraryHome {
                     app: page.app
                     onActivated: slug => page.select(slug)
+                    onEpisodeActivated: (slug, number) => page.openEpisode(slug, number)
+                    onPlaylistRequested: page.openPlaylist()
                     onBrowseCatalog: page.browseCatalog()
                     onOpenSchedule: page.openSchedule()
                 }
@@ -274,8 +291,24 @@ Item {
                     tab: page.historyTab
                     leftZone: list.width
                     onTabRequested: tab => page.historyTab = tab
-                    onOpened: (slug, episode) => page.openWatched(slug, episode)
+                    onOpened: (slug, episode) => page.openEpisode(slug, episode)
                 }
+            }
+            LazyPage {
+                id: playlistPane
+                shown: beside.pane === 5
+                sourceComponent: PlaylistPage {
+                    app: page.app
+                    onHomeRequested: page.home()
+                    onBack: page.back()
+                    onOpened: (slug, number) => page.openEpisode(slug, number)
+                }
+            }
+            // What is on disk is looked at again as it comes into view.
+            Binding {
+                target: page.app.upNext
+                property: "active"
+                value: page.visible && (beside.pane === 0 || beside.pane === 5)
             }
         }
     }

@@ -482,6 +482,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &DownloadsView::retryWithJdownloader);
     library_anime_ = std::make_unique<AnimeView>(services);
     catalog_anime_ = std::make_unique<AnimeView>(services);
+    up_next_view_ = std::make_unique<UpNextView>(*library_, *downloads_, *player_);
     history_view_ = std::make_unique<HistoryView>(*library_);
     stats_view_ = std::make_unique<StatsView>(*library_);
     year_view_ = std::make_unique<YearView>(

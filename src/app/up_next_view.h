@@ -36,6 +36,8 @@ class UpNextView final : public QAbstractListModel {
     Q_PROPERTY(QString blocked READ blocked NOTIFY summaryChanged FINAL)
     // How many downloadMissing() would ask for.
     Q_PROPERTY(int missingCount READ missingCount NOTIFY summaryChanged FINAL)
+    // Of what it goes on with: the first with its file, or the first.
+    Q_PROPERTY(QUrl posterUrl READ posterUrl NOTIFY summaryChanged FINAL)
     // On view: what is on disk is looked at again.
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged FINAL)
 
@@ -71,6 +73,9 @@ public:
     }
     [[nodiscard]] int missingCount() const {
         return summary_.missing;
+    }
+    [[nodiscard]] QUrl posterUrl() const {
+        return summary_.poster;
     }
     [[nodiscard]] bool active() const {
         return active_;
@@ -131,6 +136,7 @@ private:
         bool playable = false;
         QString blocked;
         int missing = 0;
+        QUrl poster;
 
         bool operator==(const Summary&) const = default;
     };

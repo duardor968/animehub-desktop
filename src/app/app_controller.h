@@ -21,6 +21,7 @@
 #include "stats_view.h"
 #include "storage_view.h"
 #include "tray_notifier.h"
+#include "up_next_view.h"
 #include "update/update_service.h"
 #include "update_view.h"
 
@@ -85,6 +86,7 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::BackupView* backup READ backup CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* libraryAnime READ libraryAnime CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* catalogAnime READ catalogAnime CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::UpNextView* upNext READ upNext CONSTANT FINAL)
     Q_PROPERTY(animehub::app::HistoryView* history READ history CONSTANT FINAL)
     Q_PROPERTY(animehub::app::StatsView* stats READ stats CONSTANT FINAL)
     Q_PROPERTY(animehub::app::YearView* yearInReview READ yearInReview CONSTANT FINAL)
@@ -185,6 +187,9 @@ public:
     }
     [[nodiscard]] AnimeView* catalogAnime() {
         return catalog_anime_.get();
+    }
+    [[nodiscard]] UpNextView* upNext() {
+        return up_next_view_.get();
     }
     [[nodiscard]] HistoryView* history() {
         return history_view_.get();
@@ -306,6 +311,7 @@ private:
     std::unique_ptr<DownloadsView> downloads_view_;
     std::unique_ptr<AnimeView> library_anime_;
     std::unique_ptr<AnimeView> catalog_anime_;
+    std::unique_ptr<UpNextView> up_next_view_;
     std::unique_ptr<HistoryView> history_view_;
     std::unique_ptr<StatsView> stats_view_;
     std::unique_ptr<YearView> year_view_;

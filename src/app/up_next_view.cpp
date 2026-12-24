@@ -306,6 +306,9 @@ void UpNextView::summarize() {
         left += episode.state == WatchState::Watched
                     ? length
                     : std::max<qint64>(0, length - episode.positionMs);
+        if (now.poster.isEmpty() || (!now.playable && row.action == kPlay)) {
+            now.poster = episode.posterUrl;
+        }
         now.playable = now.playable || row.action == kPlay;
         now.missing += row.action == kDownload ? 1 : 0;
         downloading = downloading || (row.task && row.task->active());
@@ -452,6 +455,7 @@ void UpNextView::move(int from, int to) {
             rows_.at(from).episode.key,
             next < rows_.size() ? std::optional(rows_.at(next).episode.key) : std::nullopt))) {
         moveRow(from, to);
+        summarize();
     }
 }
 

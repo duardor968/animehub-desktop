@@ -45,6 +45,7 @@ QtObject {
         readonly property string bookmarkRibbon: "bookmark-ribbon"
         readonly property string cancel: "e711"
         readonly property string more: "e712"
+        readonly property string grip: "e76f"
         readonly property string star: "e734"
         readonly property string starFilled: "e735"
         readonly property string folder: "e8b7"

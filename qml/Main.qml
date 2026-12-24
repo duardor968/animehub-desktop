@@ -30,7 +30,8 @@ ApplicationWindow {
     property var leaving: null
     function here() {
         return { page: tabs.currentIndex,
-                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, history: "", archive: false },
+                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, history: "", playlist: false,
+                                                       archive: false },
                  catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "" }
     }
     function remember() {
@@ -48,7 +49,7 @@ ApplicationWindow {
         historyIndex = history.length - 1
     }
     // The next place that way: past what is empty by now (a franchise taken out of the library, the
-    // Archivo with nothing left in it) and past the one on view. -1, none.
+    // playlist or the Archivo with nothing left in it) and past the one on view. -1, none.
     function placeAt(step) {
         const now = JSON.stringify(history[historyIndex])
         for (let index = historyIndex + step; index >= 0 && index < history.length; index += step) {
@@ -61,6 +62,8 @@ ApplicationWindow {
         const library = place.library
         if (place.page !== 0 || library.slug || library.history)
             return true
+        if (library.playlist)
+            return app.upNext.count > 0
         return library.group ? app.library.franchiseTitle(library.group, library.archive) !== ""
                              : !library.archive || app.library.archivedCount > 0
     }
@@ -76,7 +79,8 @@ ApplicationWindow {
         case 0:
             return library.group ? app.library.franchiseTitle(library.group, library.archive)
                  : library.slug ? app.libraryAnime.titleOf(library.slug)
-                 : library.history ? "Historial" : library.archive ? "Archivo"
+                 : library.history ? "Historial" : library.playlist ? "Lista de reproducción"
+                 : library.archive ? "Archivo"
                  : library.grid ? "Animes" : "Inicio"
         case 1:
             return place.catalog ? app.catalogAnime.titleOf(place.catalog) : "Catálogo"
@@ -406,6 +410,7 @@ ApplicationWindow {
             onShowGridChanged: rememberLater.restart()
             onShowHistoryChanged: rememberLater.restart()
             onHistoryTabChanged: rememberLater.restart()
+            onShowPlaylistChanged: rememberLater.restart()
             onOpenGenre: slug => window.openCatalogGenre(slug)
         }
     }
@@ -520,6 +525,7 @@ ApplicationWindow {
     Voice { model: window.app.libraryAnime }
     Voice { model: window.app.catalogAnime }
     Voice { model: window.app.downloads }
+    Voice { model: window.app.upNext }
     Voice { model: window.app.history }
     Voice { model: window.app.stats }
     Voice { model: window.app.yearInReview }
@@ -631,7 +637,7 @@ ApplicationWindow {
             if (tabs.currentIndex === 1 && catalogPage && catalogPage.depth > 1)
                 return "anime/" + window.app.catalogAnime.slug
             if (tabs.currentIndex !== 0 || !libraryPage || libraryPage.selectedGroup || libraryPage.showGrid
-                || libraryPage.showHistory)
+                || libraryPage.showHistory || libraryPage.showPlaylist)
                 return ""
             return libraryPage.selected ? "anime/" + libraryPage.selected : "library"
         }
