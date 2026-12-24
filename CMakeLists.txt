@@ -183,7 +183,9 @@ qt_add_qml_module(animehub-desktop
     qml/anime/RangeDialog.qml
     qml/anime/RelatedList.qml
     qml/anime/SelectionBar.qml
+    qml/catalog/CatalogCard.qml
     qml/catalog/CatalogPage.qml
+    qml/catalog/WorkMenu.qml
     qml/components/ActionMenu.qml
     qml/components/BackLink.qml
     qml/components/Backdrop.qml

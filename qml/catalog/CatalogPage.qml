@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import AnimeHub
@@ -18,6 +19,8 @@ StackView {
     readonly property CatalogView catalog: app.catalog
     readonly property bool selectionBarVisible: depth > 1 && currentItem !== null
                                                 && Boolean(currentItem.selecting)
+    // As the page on view says (LazyPage).
+    readonly property bool underTabs: currentItem !== null && currentItem["underTabs"] === true
 
     // Esc on an anime: the window goes back as its ← does.
     signal back()
@@ -27,16 +30,16 @@ StackView {
     // Crisp fast transitions avoid the long default push/pop slide that can leave a blank
     // frame on rapid back-and-reopen sequences.
     pushEnter: Transition {
-        PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: 120; easing.type: Easing.OutCubic }
+        PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.fast; easing.type: Easing.OutCubic }
     }
     pushExit: Transition {
-        PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: 80 }
+        PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: Tokens.fast }
     }
     popEnter: Transition {
-        PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: 120; easing.type: Easing.OutCubic }
+        PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.fast; easing.type: Easing.OutCubic }
     }
     popExit: Transition {
-        PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: 80 }
+        PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: Tokens.fast }
     }
 
     onActiveChanged: if (active) catalog.start()
@@ -83,57 +86,11 @@ StackView {
             catalog.genre = slug
         else
             catalog.reload()
-        browse.scrollToTop()
     }
 
     function focusSearch() {
         home()
         browse.focusSearch()
-    }
-
-    // A card before its data: the poster, two lines of title and the caption, as PosterCard.
-    component SkeletonCard: Item {
-        implicitHeight: Theme.posterCardHeight(width)
-
-        Rectangle {
-            id: cover
-            width: parent.width
-            height: Math.round(width * 1.42)
-            color: Theme.raised
-        }
-        Rectangle {
-            id: firstLine
-            anchors.top: cover.bottom
-            anchors.topMargin: 12
-            width: parent.width * 0.85
-            height: 12
-            radius: 3
-            color: Theme.raised
-        }
-        Rectangle {
-            id: secondLine
-            anchors.top: firstLine.bottom
-            anchors.topMargin: 8
-            width: parent.width * 0.55
-            height: 12
-            radius: 3
-            color: Theme.raised
-        }
-        Rectangle {
-            anchors.top: secondLine.bottom
-            anchors.topMargin: 14
-            width: parent.width * 0.35
-            height: 10
-            radius: 3
-            color: Theme.raised
-        }
-    }
-
-    // Breathes while it waits, all of it at once.
-    component Waiting: SequentialAnimation {
-        loops: Animation.Infinite
-        NumberAnimation { to: 0.55; duration: 700; easing.type: Easing.InOutSine }
-        NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
     }
 
     Component {
@@ -144,12 +101,7 @@ StackView {
             steps: stack.from === "downloads"
                    ? [{ text: "Descargas", go: () => stack.showDownloads() }]
                    : stack.from === "schedule"
-                   ? [{ text: "Horario", go: () => {
-                           const win = stack.ApplicationWindow.window
-                           if (win && typeof win.showPage === "function")
-                               win.showPage(2)
-                           stack.showSchedule()
-                       } }]
+                   ? [{ text: "Horario", go: () => stack.showSchedule() }]
                    : [{ text: "Catálogo", go: () => stack.home() }]
             onBack: stack.back()
             onGenreSelected: slug => stack.filterByGenre(slug)
@@ -159,415 +111,386 @@ StackView {
     initialItem: Item {
         id: browse
 
+        readonly property bool underTabs: true
+        // The search and the filters, under the tabs.
+        readonly property real barHeight: 52
+        readonly property int side: Theme.section
+
         function focusSearch() { search.forceActiveFocus(InputModality.reason) }
-        function scrollToTop() { grid.positionViewAtBeginning() }
 
-        function syncFilters() {
-            status.currentIndex = stack.catalog.status
-            genreBox.currentIndex = Math.max(0, genreBox.indexOfValue(stack.catalog.genre))
+        // "4.489": Spanish leaves four digits without their dot, but here they are read at a glance.
+        function thousands(count) { return String(count).replace(/\B(?=(\d{3})+$)/g, ".") }
+
+        // A list of {value, text} that shows the page's choice, whoever makes it.
+        component Choice: ComboBox {
+            property var current
+
+            function sync() { currentIndex = Math.max(0, indexOfValue(current)) }
+
+            textRole: "text"
+            valueRole: "value"
+            onCurrentChanged: sync()
+            onModelChanged: sync()
+            Component.onCompleted: sync()
         }
 
-        Connections {
-            target: stack.catalog
-            function onQueryChanged() { browse.syncFilters() }
-            function onGenresChanged() { browse.syncFilters() }
-        }
-
-        RowLayout {
+        // Always at hand: the page scrolls under them.
+        Item {
             id: toolbar
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Theme.pad
-            anchors.leftMargin: Theme.section
-            spacing: 8
+            z: 1
+            width: parent.width
+            height: Tokens.topBarHeight + browse.barHeight
 
-            SearchField {
-                id: search
-                Layout.fillWidth: true
-                Layout.minimumWidth: 160
-                Layout.maximumWidth: 360
-                placeholderText: "Buscar en el catálogo"
-                text: stack.catalog.search
-                onTextChanged: stack.catalog.search = text
+            // What scrolls by is not there for the pointer.
+            MouseArea {
+                anchors.fill: parent
+                enabled: grid.veil > 0
+                hoverEnabled: enabled
+                acceptedButtons: Qt.AllButtons
             }
-
-            ComboBox {
-                id: status
-                // Fits its longest option; AnimeAV1's "próximamente" also holds series between
-                // seasons.
-                Layout.preferredWidth: 230
-                Layout.minimumWidth: 130
-                model: ["Cualquier estado", "En emisión", "Finalizado", "Próximamente o en pausa"]
-                currentIndex: stack.catalog.status
-                onActivated: index => stack.catalog.status = index
-                Accessible.name: "Estado"
+            Rectangle {
+                width: parent.width
+                height: parent.height + 16
+                visible: opacity > 0
+                opacity: grid.veil
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Tokens.canvas }
+                    GradientStop { position: 0.84; color: Tokens.canvas }
+                    GradientStop { position: 1; color: Qt.alpha(Tokens.canvas, 0) }
+                }
             }
+            RowLayout {
+                x: browse.side
+                y: Tokens.topBarHeight + 10
+                width: Math.min(implicitWidth, parent.width - 2 * browse.side)
+                spacing: 10
 
-            ComboBox {
-                id: genreBox
-                Layout.preferredWidth: 180
-                Layout.minimumWidth: 130
-                textRole: "name"
-                valueRole: "slug"
-                model: [{ slug: "", name: "Todos los géneros" }].concat(stack.catalog.genres)
-                currentIndex: Math.max(0, indexOfValue(stack.catalog.genre))
-                onActivated: stack.catalog.genre = currentValue
-                Accessible.name: "Género"
+                SearchField {
+                    id: search
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 380
+                    Layout.minimumWidth: 180
+                    Layout.maximumWidth: 380
+                    placeholderText: "Buscar en el catálogo"
+                    text: stack.catalog.search
+                    onTextChanged: stack.catalog.search = text
+                }
+                Choice {
+                    id: status
+                    // AnimeAV1's "próximamente" also holds series between seasons.
+                    Layout.preferredWidth: 220
+                    Layout.minimumWidth: 140
+                    model: [
+                        { value: 0, text: "Cualquier estado" },
+                        { value: 1, text: "En emisión" },
+                        { value: 2, text: "Finalizado" },
+                        { value: 3, text: "Próximamente o en pausa" }
+                    ]
+                    current: stack.catalog.status
+                    onActivated: stack.catalog.status = currentValue
+                    Accessible.name: "Estado"
+                }
+                Choice {
+                    id: genreBox
+                    Layout.preferredWidth: 190
+                    Layout.minimumWidth: 140
+                    model: [{ value: "", text: "Todos los géneros" }]
+                           .concat(stack.catalog.genres.map(genre => ({ value: genre.slug, text: genre.name })))
+                    current: stack.catalog.genre
+                    onActivated: stack.catalog.genre = currentValue
+                    Accessible.name: "Género"
+                }
+                Button {
+                    id: clearFiltersButton
+                    visible: stack.catalog.browsing
+                    flat: true
+                    text: "Quitar filtros"
+                    onClicked: stack.catalog.clearFilters()
+                }
             }
-
-            Button {
-                id: clearFiltersButton
-                visible: stack.catalog.browsing
-                flat: true
-                text: "Quitar filtros"
-                onClicked: stack.catalog.clearFilters()
-            }
-
-            Item { Layout.fillWidth: true }
         }
 
         GridView {
             id: grid
-            // 4 px left room inside the clip lets the focus ring on column 0 and Shelf draw whole
-            // while keeping the visual left edge aligned at Theme.section.
-            readonly property int focusPad: 4
 
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: toolbar.bottom
-            anchors.bottom: parent.bottom
-            anchors.topMargin: 8
-            anchors.leftMargin: Theme.section - focusPad
-            anchors.rightMargin: Theme.pad
-            clip: true
-            model: stack.catalog.results
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-            keyNavigationEnabled: true
-            // One stop for the keyboard, walked with the arrows; a card reached so comes into view.
-            activeFocusOnTab: true
-            highlightFollowsCurrentItem: false
-            Accessible.name: "Catálogo"
-
-            // The shelf above resizes with the window: whoever was at the top stays at the top.
-            property real lastOriginY: 0
-            onOriginYChanged: {
-                if (contentY <= lastOriginY + 1)
-                    positionViewAtBeginning()
-                lastOriginY = originY
-            }
-
-            // The same posters as the shelves: their width, their gap, left of the scroll bar.
-            readonly property real span: width - Theme.pad - focusPad
-            readonly property int columns: Theme.posterColumns(span)
+            readonly property real span: width - 2 * browse.side
+            // Near one width in every window, as the row of recent episodes above.
+            readonly property int columns: Math.max(1, Math.round((span + Theme.posterGap) / (175 + Theme.posterGap)))
+            readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
+            // Up to the last card's edge: the headings end where the posters do.
+            readonly property int rowWidth: columns * cellWidth - Theme.posterGap
+            // How solid the bar over it is, as content slides under.
+            readonly property real veil: Math.max(0, Math.min(1, (contentY + topMargin - originY) / 60))
+            // For FocusPath: what lies over it.
+            readonly property real pinnedTop: toolbar.height
             // Nothing on view yet: the grid shows its shape instead.
             readonly property bool waiting: count === 0 && stack.catalog.loading
             // The first page failed: the reason above what stayed on view.
             readonly property bool failed: stack.catalog.problem !== "" && !stack.catalog.problemBelow
             readonly property bool empty: count === 0 && !stack.catalog.loading
                                           && !stack.catalog.refreshing && stack.catalog.problem === ""
-            cellWidth: (span + Theme.posterGap) / columns
-            cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap) + Theme.posterGap
-            onAtYEndChanged: if (atYEnd) stack.catalog.loadMore()
 
-            // Padded, not placed: a GridView sets its header's x itself.
+            anchors.fill: parent
+            model: stack.catalog.results
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            acceptedButtons: Qt.NoButton
+            topMargin: toolbar.height
+            leftMargin: browse.side
+            cellWidth: cardWidth + Theme.posterGap
+            cellHeight: Theme.posterCardHeight(cardWidth) + Theme.posterGap
+            reuseItems: true
+            keyNavigationEnabled: true
+            highlightFollowsCurrentItem: false
+            Accessible.name: "Catálogo"
+            ScrollBar.vertical: ScrollBar { topPadding: toolbar.height + 3 }
+
+            function toStart() {
+                cancelFlick()
+                forceLayout()
+                contentY = originY - topMargin
+            }
+            // The next page, before the end is on view; in a tall window, until it is full.
+            function more() {
+                if (count > 0 && !stack.catalog.problemBelow
+                    && contentY + 2.5 * height > originY + contentHeight)
+                    stack.catalog.loadMore()
+            }
+
+            // The posters under the bar stay there when the window changes size and with it the
+            // columns: which one was first, how far it had gone, and in what grid.
+            property int first: -1
+            property real passed: 0
+            property int seenColumns: 0
+            property real seenHeight: 0
+            property bool placing: false
+            // Where the first row is: the grid moves its origin as it grows and shrinks.
+            readonly property real rowsTop: originY + (headerItem?.height ?? 0)
+
+            function notePlace() {
+                if (placing || columns !== seenColumns || cellHeight !== seenHeight)
+                    return
+                const top = contentY + topMargin - rowsTop
+                // The same one while its row stays: going back to a width goes back to the place.
+                if (top < 0)
+                    first = -1
+                else if (first < 0 || Math.floor(first / columns) !== Math.floor(top / cellHeight))
+                    first = Math.floor(top / cellHeight) * columns
+                passed = top < 0 ? 0 : top % cellHeight / cellHeight
+            }
+            function keepPlace() {
+                seenColumns = columns
+                seenHeight = cellHeight
+                if (first < 0)
+                    return
+                placing = true
+                forceLayout()
+                contentY = rowsTop + (Math.floor(first / columns) + passed) * cellHeight - topMargin
+                placing = false
+            }
+
+            onContentYChanged: {
+                notePlace()
+                more()
+            }
+            onContentHeightChanged: more()
+            onHeightChanged: more()
+            onColumnsChanged: Qt.callLater(keepPlace)
+            onCellHeightChanged: Qt.callLater(keepPlace)
+
+            // What is above the posters grows upwards: whoever was at the top stays there.
+            property real lastOriginY: 0
+            onOriginYChanged: {
+                if (contentY <= lastOriginY - topMargin + 1)
+                    contentY = originY - topMargin
+                lastOriginY = originY
+            }
+
+            Connections {
+                target: stack.catalog
+                function onResultsReplaced() { grid.toStart() }
+            }
+            // Why nothing came is above what stayed on view.
+            onFailedChanged: if (failed) toStart()
+
             header: Column {
-                width: leftPadding + grid.span
-                leftPadding: grid.focusPad
-                topPadding: 12
-                bottomPadding: Theme.pad
-                spacing: Theme.section
+                width: grid.rowWidth
+                topPadding: 20
+                bottomPadding: 14
+                spacing: 26
+                // Down from here is the first posters, not the row after them.
+                Keys.onDownPressed: event => {
+                    event.accepted = grid.currentItem !== null
+                    if (event.accepted)
+                        grid.currentItem.forceActiveFocus(Qt.TabFocusReason)
+                }
+
+                OfflineNotice {
+                    width: parent.width
+                    visible: stack.catalog.since !== ""
+                    since: stack.catalog.since
+                    busy: stack.catalog.loading
+                    onActed: stack.catalog.reload()
+                }
 
                 Shelf {
-                    width: grid.span
-                    visible: !stack.catalog.browsing && count > 0
-                    count: model ? model.count : 0
+                    width: parent.width
+                    visible: !stack.catalog.browsing && stack.catalog.recentEpisodes.count > 0
+                    itemTarget: grid.cardWidth
                     title: "Episodios recientes"
                     model: stack.catalog.recentEpisodes
-                    onActivated: slug => stack.openAnime(slug, "catalog")
+                    card: CatalogCard {
+                        width: ListView.view ? ListView.view.cardWidth : grid.cardWidth // qmllint disable missing-property
+                        onClicked: {
+                            ListView.view.currentIndex = index
+                            stack.openAnime(model.slug, "catalog")
+                        }
+                        onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
+                    }
                 }
 
                 // The recent episodes on their way.
                 Column {
-                    id: shelfShape
-                    width: grid.span
                     visible: !stack.catalog.browsing && stack.catalog.homeLoading
                              && stack.catalog.recentEpisodes.count === 0
-                    spacing: 12
+                    width: parent.width
+                    spacing: 14
 
-                    readonly property int columns: Theme.posterColumns(width)
-                    readonly property real cardWidth: (width - (columns - 1) * Theme.posterGap) / columns
-
-                    Waiting on opacity { running: shelfShape.visible }
-
-                    RowLayout {
+                    PageHeading {
                         width: parent.width
-                        spacing: 0
-
-                        Label {
-                            text: "Episodios recientes"
-                            color: Theme.ink
-                            font.pixelSize: Theme.subtitle
-                            font.weight: Font.DemiBold
-                            Accessible.role: Accessible.Heading
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 12
-                            implicitHeight: 1
-                            color: Theme.stroke
-                        }
+                        height: Tokens.controlHeight
+                        section: true
+                        title: "Episodios recientes"
                     }
-
-                    Row {
-                        spacing: Theme.posterGap
-
-                        Repeater {
-                            model: shelfShape.visible ? shelfShape.columns : 0
-
-                            SkeletonCard { width: shelfShape.cardWidth }
-                        }
+                    CardBones {
+                        lines: 1
+                        perRow: grid.columns
+                        cardWidth: grid.cardWidth
                     }
                 }
 
-                Column {
-                    width: grid.span
-                    spacing: 12
+                EmptyState {
+                    visible: grid.failed && grid.count === 0
+                    width: parent.width
+                    topPadding: 76
+                    glyph: Theme.icon.warning
+                    title: "No se pudo cargar el catálogo"
+                    detail: stack.catalog.problem
+                    action: "Reintentar"
+                    onActed: stack.catalog.reload()
+                }
 
-                    // As the Downloads headings: the count 8 px after the name, the line 12 px
-                    // after the count. The order is this section's own, so it ends the line;
-                    // when nothing came, there is nothing to order.
-                    RowLayout {
-                        width: parent.width
-                        spacing: 0
+                PageHeading {
+                    visible: !(grid.failed && grid.count === 0)
+                    width: parent.width
+                    height: Tokens.controlHeight
+                    section: true
+                    title: stack.catalog.browsing ? "Resultados" : "Todo el catálogo"
+                    count: stack.catalog.loading && (stack.catalog.refreshing || grid.count === 0)
+                           ? (stack.catalog.browsing ? "Buscando…" : "")
+                           : grid.failed || (grid.count === 0 && !stack.catalog.browsing) ? ""
+                           : (stack.catalog.capped ? "más de " : "") + browse.thousands(stack.catalog.total)
 
-                        Label {
-                            text: stack.catalog.browsing ? "Resultados" : "Todo el catálogo"
-                            color: Theme.ink
-                            font.pixelSize: Theme.subtitle
-                            font.weight: Font.DemiBold
-                            Accessible.role: Accessible.Heading
-                        }
-
-                        Label {
-                            Layout.leftMargin: 8
-                            visible: text !== ""
-                            text: stack.catalog.loading && stack.catalog.refreshing
-                                  ? (stack.catalog.browsing ? "Buscando…" : "")
-                                  : grid.count === 0 && !stack.catalog.browsing ? ""
-                                  : stack.catalog.capped ? "(más de " + stack.catalog.total + ")"
-                                  : "(" + stack.catalog.total + ")"
-                            color: Theme.muted
-                            font.pixelSize: Theme.subtitle
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 12
-                            implicitHeight: 1
-                            color: Theme.stroke
-                        }
-
-                        ComboBox {
-                            id: orderBox
-                            Layout.leftMargin: 12
-                            Layout.preferredWidth: 180
-                            Layout.minimumWidth: 130
-                            visible: !(grid.failed && grid.count === 0)
-                            textRole: "text"
-                            valueRole: "value"
-                            model: [
-                                { text: "Recién añadidos", value: 4 },
-                                { text: "Último episodio", value: 5 },
-                                { text: "Mejor puntuados", value: 1 },
-                                { text: "Más populares", value: 2 },
-                                { text: "Por título", value: 3 }
-                            ]
-                            function syncOrder() {
-                                currentIndex = Math.max(0, indexOfValue(stack.catalog.order))
-                            }
-                            Component.onCompleted: syncOrder()
-                            onActivated: stack.catalog.order = currentValue
-                            Accessible.name: "Orden"
-
-                            Connections {
-                                target: stack.catalog
-                                function onQueryChanged() { orderBox.syncOrder() }
-                            }
-                        }
+                    Choice {
+                        id: orderBox
+                        // Nothing came: nothing to order.
+                        visible: !grid.empty
+                        width: 180
+                        model: [
+                            { text: "Recién añadidos", value: 4 },
+                            { text: "Último episodio", value: 5 },
+                            { text: "Mejor puntuados", value: 1 },
+                            { text: "Más populares", value: 2 },
+                            { text: "Por título", value: 3 }
+                        ]
+                        current: stack.catalog.order
+                        onActivated: stack.catalog.order = currentValue
+                        Accessible.name: "Orden"
                     }
+                }
 
-                    // Why nothing new came, and the way out; what was on view stays under it.
-                    Rectangle {
-                        visible: grid.failed
-                        width: parent.width
-                        implicitHeight: failedRow.implicitHeight + 20
-                        radius: Theme.radius
-                        color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.10)
-                        border.width: 1
-                        border.color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.30)
+                // Why nothing new came, and the way out; what was on view stays under it.
+                Notice {
+                    visible: grid.failed && grid.count > 0
+                    width: parent.width
+                    tone: Tokens.danger
+                    text: (stack.catalog.browsing ? "No se pudieron cargar los resultados. "
+                                                  : "No se pudo cargar el catálogo. ") + stack.catalog.problem
+                    action: "Reintentar"
+                    onActed: stack.catalog.reload()
+                }
 
-                        RowLayout {
-                            id: failedRow
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 10
+                EmptyState {
+                    readonly property string wanted: stack.catalog.search.trim()
 
-                            Glyph {
-                                glyph: Theme.icon.warning
-                                size: 14
-                                color: Theme.danger
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: stack.catalog.problem
-                                color: Theme.ink
-                                font.pixelSize: Theme.body
-                                wrapMode: Text.Wrap
-                            }
-
-                            Button {
-                                id: retryFailedButton
-                                text: "Reintentar"
-                                onClicked: stack.catalog.reload()
-                            }
-                        }
-                    }
-
-                    RowLayout {
-                        visible: grid.empty
-                        width: parent.width
-                        spacing: Theme.pad
-
-                        Label {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: !stack.catalog.browsing ? "El catálogo no tiene animes todavía"
-                                  : stack.catalog.search.trim() === "" ? "Ningún anime coincide con los filtros"
-                                  : stack.catalog.status === 0 && stack.catalog.genre === ""
-                                    ? "Ningún anime coincide con «" + stack.catalog.search.trim() + "»"
-                                    : "Ningún anime coincide con «" + stack.catalog.search.trim() + "» y los filtros"
-                            color: Theme.muted
-                            font.pixelSize: Theme.body
-                            wrapMode: Text.Wrap
-                        }
-                        // While searching, "Quitar filtros" is already in the toolbar.
-                        Button {
-                            id: retryEmptyButton
-                            visible: !stack.catalog.browsing
-                            text: "Reintentar"
-                            onClicked: stack.catalog.reload()
-                        }
-                    }
+                    visible: grid.empty
+                    width: parent.width
+                    topPadding: 40
+                    title: !stack.catalog.browsing ? "El catálogo no tiene animes todavía"
+                           : wanted === "" ? "Ningún anime coincide con los filtros"
+                           : "Ningún anime coincide con «" + wanted + "»"
+                             + (stack.catalog.status !== 0 || stack.catalog.genre !== "" ? " y los filtros" : "")
+                    action: stack.catalog.browsing ? "Quitar filtros" : "Reintentar"
+                    primary: false
+                    onActed: stack.catalog.browsing ? stack.catalog.clearFilters() : stack.catalog.reload()
                 }
             }
 
-            // A scope, so the card inside takes the keyboard when the grid makes it current.
-            delegate: FocusScope {
-                required property var model
-                required property int index
-                width: grid.cellWidth
-                height: grid.cellHeight
+            delegate: CatalogCard {
+                width: grid.cardWidth
+                // One stop for the keyboard, after what is above the posters; the arrows walk them.
+                // Qt keeps the stop of the one that has the focus: it goes with it.
+                focusPolicy: GridView.isCurrentItem || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
+                // Waiting to be used again it is nowhere, for a screen reader too.
+                GridView.onPooled: visible = false
+                GridView.onReused: visible = true
                 // The previous results stay, dimmed, until the new ones arrive.
                 opacity: stack.catalog.refreshing ? 0.5 : 1
-                Behavior on opacity { NumberAnimation { duration: 150 } }
-
-                PosterCard {
-                    focus: true
-                    x: grid.focusPad
-                    // The grid is the keyboard's stop, not each card.
-                    focusPolicy: Qt.ClickFocus
-                    width: parent.width - Theme.posterGap
-                    text: model.title
-                    posterUrl: model.posterUrl
-                    caption: model.caption
-                    owned: model.owned
-                    onClicked: {
-                        grid.currentIndex = index
-                        stack.openAnime(model.slug, "catalog")
-                    }
+                Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+                onClicked: {
+                    grid.currentIndex = index
+                    stack.openAnime(model.slug, "catalog")
                 }
+                onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
             }
 
             footer: Item {
-                width: grid.width
-                height: grid.waiting ? shape.height
-                        : stack.catalog.problemBelow ? Math.max(72, problemBelowCol.implicitHeight + 24)
-                        : 72
+                width: grid.rowWidth
+                height: grid.waiting ? shape.height : 72
 
                 // The first results on their way.
-                Grid {
+                CardBones {
                     id: shape
-                    x: grid.focusPad
                     visible: grid.waiting
-                    columns: grid.columns
-
-                    Waiting on opacity { running: shape.visible }
-
-                    Repeater {
-                        model: grid.waiting ? 2 * grid.columns : 0
-
-                        Item {
-                            width: grid.cellWidth
-                            height: grid.cellHeight
-
-                            SkeletonCard { width: parent.width - Theme.posterGap }
-                        }
-                    }
+                    perRow: grid.columns
+                    cardWidth: grid.cardWidth
                 }
-
-                // More of the same results on their way.
+                // More of the same on their way.
                 BusyIndicator {
                     anchors.centerIn: parent
                     running: stack.catalog.loading && !grid.waiting && !stack.catalog.refreshing
                     visible: running
                 }
-
-                // The next page failed: the reason where the list stopped.
-                ColumnLayout {
-                    id: problemBelowCol
-                    anchors.centerIn: parent
-                    width: Math.min(Math.max(0, parent.width - Theme.section), 560)
-                    visible: stack.catalog.problemBelow
-                    spacing: 8
-
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.maximumWidth: parent.width
-                        spacing: 8
-
-                        Glyph {
-                            glyph: Theme.icon.warning
-                            size: 14
-                            color: Theme.danger
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                            text: stack.catalog.problem
-                            color: Theme.ink
-                            font.pixelSize: Theme.body
-                        }
-                    }
-                    Button {
-                        id: retryMoreButton
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "Reintentar"
-                        onClicked: stack.catalog.loadMore()
-                    }
-                }
             }
+        }
+
+        // The next page failed: the reason where the list stopped, and after it for the keyboard.
+        Notice {
+            x: browse.side
+            y: grid.footerItem ? grid.footerItem.y - grid.contentY + (grid.footerItem.height - height) / 2 : 0
+            width: grid.rowWidth
+            visible: stack.catalog.problemBelow
+            tone: Tokens.danger
+            text: "No se pudieron cargar más animes. " + stack.catalog.problem
+            action: "Reintentar"
+            onActed: stack.catalog.loadMore()
+        }
+
+        WorkMenu {
+            id: menu
+            app: stack.app
+            onOpened: slug => stack.openAnime(slug, "catalog")
         }
     }
 
