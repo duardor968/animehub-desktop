@@ -3,11 +3,14 @@ import AnimeHub
 import AnimeHub.Controls
 
 // A short outcome at the bottom of the window ("12 episodios en cola"), with an optional action
-// such as "Deshacer". It stays above the dialogs, and while the pointer is on it.
+// such as "Deshacer". It stays above the dialogs, and while the pointer is on it. The keyboard goes
+// back from its action to whoever had it.
 Item {
     id: root
 
     function show(text, problem, actionText, action) {
+        if (!actionText && act.activeFocus)
+            giveBack()
         label.text = text
         root.problem = Boolean(problem)
         root.actionText = actionText || ""
@@ -27,7 +30,35 @@ Item {
     property real bottomInset: 24
     readonly property bool acting: actionText !== ""
 
+    // Nobody that had the keyboard is there to take it back.
+    signal yielded()
+
+    // Who has the keyboard but for the notice, and the list or stop of Tab around it: rows come
+    // and go.
+    property Item holder: null
+    property Item around: null
+    readonly property Item focused: Window.activeFocusItem
+    onFocusedChanged: {
+        // The window's own root has it when nothing does.
+        if (!focused || !focused.parent || focused === act)
+            return
+        holder = focused
+        let outer = focused.parent
+        while (outer && !outer.activeFocusOnTab && !(outer instanceof Flickable))
+            outer = outer.parent
+        around = outer
+    }
+    function giveBack() {
+        const to = [holder, around].find(item => item !== null && item.visible && item.enabled)
+        if (to)
+            to.forceActiveFocus(InputModality.reason)
+        else
+            yielded()
+    }
+
     function hide() {
+        if (act.activeFocus)
+            giveBack()
         shown = false
         action = null
     }
@@ -67,6 +98,7 @@ Item {
             Accessible.ignored: true
         }
         Button {
+            id: act
             visible: root.acting
             text: root.actionText
             anchors.verticalCenter: parent.verticalCenter

@@ -464,6 +464,7 @@ ApplicationWindow {
 
     Toast {
         id: toast
+        onYielded: window.takeKeyboard()
         readonly property bool selectionBarVisible:
             (tabs.currentIndex === 0 && (libraryPage?.selectionBarVisible === true
                                          || (libraryPage?.selected ?? "") !== ""
