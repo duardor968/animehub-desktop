@@ -40,6 +40,7 @@ public:
     class WithoutWaiting {
     public:
         explicit WithoutWaiting(DownloadRepository& repository);
+        explicit WithoutWaiting(storage::Database& database);
         ~WithoutWaiting();
         WithoutWaiting(const WithoutWaiting&) = delete;
         WithoutWaiting& operator=(const WithoutWaiting&) = delete;

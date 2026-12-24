@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QSqlQuery>
 #include <QTimeZone>
 #include <QUuid>
@@ -244,7 +245,10 @@ TaskIssue issueFromKey(QStringView key) {
 DownloadRepository::DownloadRepository(storage::Database& database) : database_(database) {}
 
 DownloadRepository::WithoutWaiting::WithoutWaiting(DownloadRepository& repository)
-    : database_(repository.database_) {
+    : WithoutWaiting(repository.database_) {}
+
+DownloadRepository::WithoutWaiting::WithoutWaiting(storage::Database& database)
+    : database_(database) {
     if (auto current = database_.run(u"PRAGMA busy_timeout"_s); current && current->next()) {
         timeout_ms_ = current->value(0).toInt();
     }
@@ -572,15 +576,34 @@ Stored<int> DownloadRepository::relocate(const QString& from, const QString& to)
         if (!updated)
             return std::unexpected(updated.error());
     }
-    // Notes that end in a path, after the work and, for a file that is away, its episode.
+    // Notes that end in a path, after the work and, for a file that is away, its episode; and the
+    // watched episodes in the bin, with where each one was.
     auto notes = database_.run(
         QStringLiteral("SELECT name FROM maintenance WHERE name LIKE 'download.partial/%' OR name "
-                       "LIKE 'keep\\_ahead.away/%' ESCAPE '\\'"));
+                       "LIKE 'keep\\_ahead.away/%' ESCAPE '\\' OR name LIKE "
+                       "'keep\\_ahead.binned/%' ESCAPE '\\'"));
     if (!notes)
         return std::unexpected(notes.error());
     QList<std::pair<QString, QString>> rewritten;
     while (notes->next()) {
         const auto name = notes->value(0).toString();
+        if (const auto binned = u"keep_ahead.binned/"_s; name.startsWith(binned)) {
+            auto told = QJsonDocument::fromJson(name.sliced(binned.size()).toUtf8()).object();
+            auto files = told.value(u"files").toArray();
+            for (auto&& value : files) {
+                auto file = value.toObject();
+                for (const auto& place : {u"path"_s, u"trash"_s}) {
+                    file.insert(place, moved(file.value(place).toString()));
+                }
+                value = file;
+            }
+            if (files == told.value(u"files").toArray())
+                continue;
+            told.insert(u"files"_s, files);
+            rewritten.append({name, binned + QString::fromUtf8(QJsonDocument(told).toJson(
+                                                 QJsonDocument::Compact))});
+            continue;
+        }
         const auto start = name.section(u'/', 0, name.startsWith(kPartial) ? 1 : 2).size() + 1;
         const auto path = name.mid(start);
         if (moved(path) != path)
