@@ -154,13 +154,18 @@ QList<Span> yearSpans(const QDate& from, const QDate& to) {
     return spans;
 }
 
-// "24 h 17 min", or "≈ 30 h 2 min" when nobody timed all of it.
+// "24 h 17 min", or "≈ 30 h" when nobody timed all of it: an estimate of hours has no minutes.
 QString timeText(qint64 watched_ms, qint64 estimated_ms) {
     if (watched_ms + estimated_ms <= 0) {
         return {}; // played some other time
     }
-    return (estimated_ms > 0 ? QStringLiteral("≈ ") : QString()) +
-           display::duration(watched_ms + estimated_ms);
+    const qint64 total = watched_ms + estimated_ms;
+    if (estimated_ms == 0) {
+        return display::duration(total);
+    }
+    constexpr qint64 hour = 3'600'000;
+    return QStringLiteral("≈ ") +
+           display::duration(total >= 10 * hour ? (total + hour / 2) / hour * hour : total);
 }
 
 struct Genre {
@@ -674,6 +679,20 @@ void YearView::setYear(int year) {
     refresh();
 }
 
+namespace {
+
+int offeredYear(const QDate& first_day, const QDate& today) {
+    const int now = today.year();
+    return today.month() == 12 || !first_day.isValid() || first_day.year() >= now ? now : now - 1;
+}
+
+} // namespace
+
+int YearView::offered() const {
+    return offeredYear(library_.repository().history().firstDay().value_or(QDate()),
+                       QDate::currentDate());
+}
+
 struct YearView::Answer {
     Statistics statistics;
     int year = 0;
@@ -688,7 +707,8 @@ void YearView::refresh() {
     library_.repository().history().ask<Answer>(
         this,
         [asked = year_,
-         now = today_.year()](const library::History& history) -> storage::Stored<Answer> {
+         today = today_](const library::History& history) -> storage::Stored<Answer> {
+            const int now = today.year();
             const auto first_day = history.firstDay();
             if (!first_day) {
                 return std::unexpected(first_day.error());
@@ -697,11 +717,11 @@ void YearView::refresh() {
             const auto read = [&](int year) {
                 return history.statistics(QDate(year, 1, 1), QDate(year, 12, 31));
             };
-            int year = asked > 0 ? std::clamp(asked, first_year, now) : now;
+            int year =
+                asked > 0 ? std::clamp(asked, first_year, now) : offeredYear(*first_day, today);
             auto statistics = read(year);
-            // In January there is nothing of the new year yet: the one that ended.
-            if (asked == 0 && year > first_year && statistics && statistics->episodes == 0 &&
-                statistics->watchedMs == 0) {
+            while (asked == 0 && year > first_year && statistics && statistics->episodes == 0 &&
+                   statistics->watchedMs == 0) {
                 statistics = read(--year);
             }
             if (!statistics) {
@@ -715,7 +735,8 @@ void YearView::refresh() {
                 return;
             }
             const auto on_view = [this] {
-                return std::tuple(loading_, year_, years_, empty(), highlights_, works_, months_);
+                return std::tuple(loading_, year_, years_, empty(), highlights_, works_, art_url_,
+                                  months_);
             };
             const auto before = on_view();
             loading_ = false;
@@ -752,6 +773,10 @@ void YearView::show(Answer answer) {
     months_ =
         barsOf(monthSpans(QDate(year_, 1, 1), QDate(year_, 12, 31)), statistics_.days, today_);
     works_ = worksOf(statistics_, kTopOfYear);
+    const auto pictured = std::ranges::find_if(statistics_.works, [](const Statistics::Work& work) {
+        return !work.backdropUrl.isEmpty();
+    });
+    art_url_ = pictured != statistics_.works.cend() ? pictured->backdropUrl : QUrl();
     highlights_ = highlightsOf(statistics_, months_, today_);
 }
 
@@ -774,9 +799,9 @@ void YearView::dropImage() {
 
 namespace {
 
-// The posters as the images' disk cache has them, and nothing from the network. The page's own
+// The pictures as the images' disk cache has them, and nothing from the network. The page's own
 // loader goes on using that folder meanwhile: this only reads.
-void readPosters(YearCard& card, const QString& cache_directory) {
+void readPictures(YearCard& card, const QString& cache_directory) {
     if (cache_directory.isEmpty() || !QFileInfo(cache_directory).isDir()) {
         return;
     }
@@ -788,6 +813,9 @@ void readPosters(YearCard& card, const QString& cache_directory) {
             work.poster.loadFromData(file->readAll());
         }
     }
+    if (const std::unique_ptr<QIODevice> file(cache.data(card.artUrl)); file) {
+        card.art.loadFromData(file->readAll());
+    }
 }
 
 } // namespace
@@ -798,7 +826,7 @@ void YearView::prepareImage(bool light) {
     }
     dropImage();
     image_light_ = light;
-    YearCard card{.year = year_};
+    YearCard card{.year = year_, .artUrl = art_url_};
     const QStringList figures{QStringLiteral("time"), QStringLiteral("episodes"),
                               QStringLiteral("finished")};
     const QStringList facts{QStringLiteral("genre"), QStringLiteral("month"),
@@ -824,7 +852,7 @@ void YearView::prepareImage(bool light) {
     QThreadPool::globalInstance()->start(
         [card = std::move(card), cache = poster_cache_, family = QGuiApplication::font().family(),
          light, request = image_request_, alive = std::weak_ptr<YearView*>(alive_)]() mutable {
-            readPosters(card, cache);
+            readPictures(card, cache);
             const auto image = drawYearCard(card, family, light);
             // For the page, half its size.
             QByteArray png;
@@ -924,16 +952,16 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
     constexpr int kInner = kWidth - 2 * kMargin;
     constexpr int kGap = 24;
     constexpr int kFactHeight = 76;
-    const auto colors = light ? Palette{.canvas = QColor(0xf5, 0xf6, 0xf8),
-                                        .raised = QColor(0xe4, 0xe7, 0xec),
-                                        .stroke = QColor(0xd5, 0xd9, 0xe0),
-                                        .ink = QColor(0x16, 0x19, 0x1e),
-                                        .muted = QColor(0x55, 0x5d, 0x69)}
-                              : Palette{.canvas = QColor(0x11, 0x13, 0x17),
-                                        .raised = QColor(0x23, 0x28, 0x30),
-                                        .stroke = QColor(0x2a, 0x2f, 0x37),
-                                        .ink = QColor(0xe9, 0xeb, 0xee),
-                                        .muted = QColor(0x9a, 0xa1, 0xab)};
+    const auto colors = light ? Palette{.canvas = QColor(0xf6, 0xf6, 0xf8),
+                                        .raised = QColor(0xe2, 0xe2, 0xe7),
+                                        .stroke = QColor(0xdc, 0xdc, 0xe0),
+                                        .ink = QColor(0x18, 0x18, 0x1b),
+                                        .muted = QColor(0x46, 0x46, 0x4d)}
+                              : Palette{.canvas = QColor(0x0a, 0x0a, 0x0b),
+                                        .raised = QColor(0x1b, 0x1b, 0x1e),
+                                        .stroke = QColor(0x28, 0x28, 0x2b),
+                                        .ink = QColor(0xf4, 0xf4, 0xf5),
+                                        .muted = QColor(0xb4, 0xb4, 0xb8)};
     const auto font = [&](int pixels, QFont::Weight weight = QFont::Normal) {
         QFont made(font_family);
         made.setPixelSize(pixels);
@@ -954,6 +982,29 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                            QPainter::SmoothPixmapTransform);
+
+    if (!card.art.isNull()) {
+        // As on the page: it dissolves into the canvas, more under the words, at the left.
+        const QRectF place(0, 0, kWidth, posters_top + poster_height / 3.0);
+        const auto size = QSizeF(card.art.size());
+        const auto shown = place.size().scaled(size, Qt::KeepAspectRatio);
+        painter.drawImage(place, card.art,
+                          QRectF(QPointF((size.width() - shown.width()) / 2,
+                                         (size.height() - shown.height()) / 2),
+                                 shown));
+        const auto veil = [&](const QPointF& to, double from, double middle, double end) {
+            QLinearGradient gradient(QPointF(), to);
+            for (const auto& [at, strength] :
+                 {std::pair{0.0, from}, std::pair{0.45, middle}, std::pair{1.0, end}}) {
+                auto color = colors.canvas;
+                color.setAlphaF(static_cast<float>(strength));
+                gradient.setColorAt(at, color);
+            }
+            painter.fillRect(place.adjusted(0, 0, 0, 1), gradient);
+        };
+        veil(place.topRight(), light ? 0.80 : 0.62, light ? 0.62 : 0.42, light ? 0.30 : 0.10);
+        veil(place.bottomLeft(), 0.10, 0.45, 1.0);
+    }
 
     painter.setPen(colors.ink);
     painter.setFont(font(76, QFont::Bold));

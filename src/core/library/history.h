@@ -113,6 +113,7 @@ struct Statistics {
         QString slug;
         QString title;
         QUrl posterUrl;
+        QUrl backdropUrl;
         QStringList genres;
         std::optional<int> score;
         qint64 watchedMs = 0;

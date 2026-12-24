@@ -145,6 +145,9 @@ class YearView final : public QObject {
 
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged FINAL)
     Q_PROPERTY(int year READ year WRITE setYear NOTIFY changed FINAL)
+    // The year to offer before anything is read: this one in December or when it is the only one,
+    // else the one that ended. Opening goes back from it to the last one with something.
+    Q_PROPERTY(int offered READ offered CONSTANT FINAL)
     // What is on view is not of this year yet.
     Q_PROPERTY(bool loading READ loading NOTIFY changed FINAL)
     // From this one back to the first with something.
@@ -155,6 +158,8 @@ class YearView final : public QObject {
     Q_PROPERTY(QVariantList highlights READ highlights NOTIFY changed FINAL)
     // The five most watched, as in StatsView.
     Q_PROPERTY(QVariantList works READ works NOTIFY changed FINAL)
+    // The wide picture of the most watched that has one, to dress the page.
+    Q_PROPERTY(QUrl artUrl READ artUrl NOTIFY changed FINAL)
     // Its twelve months, as the bars of StatsView.
     Q_PROPERTY(QVariantList months READ months NOTIFY changed FINAL)
 
@@ -180,6 +185,7 @@ public:
         return year_;
     }
     void setYear(int year);
+    [[nodiscard]] int offered() const;
     [[nodiscard]] bool loading() const {
         return loading_;
     }
@@ -195,6 +201,9 @@ public:
     }
     [[nodiscard]] QVariantList works() const {
         return works_;
+    }
+    [[nodiscard]] QUrl artUrl() const {
+        return art_url_;
     }
     [[nodiscard]] QVariantList months() const {
         return months_;
@@ -241,6 +250,7 @@ private:
     library::Statistics statistics_;
     QVariantList highlights_;
     QVariantList works_;
+    QUrl art_url_;
     QVariantList months_;
     QImage image_;
     QUrl image_url_;
@@ -265,6 +275,8 @@ struct YearCard {
     QList<std::pair<QString, QString>> figures; // caption and value, up to three
     QList<Work> works;                          // up to four
     QList<std::pair<QString, QString>> facts;   // caption and value, up to three
+    QUrl artUrl;                                // of the most watched
+    QImage art;                                 // null: nothing behind the figures
 };
 
 // Draws it, 1080 pixels wide, on any thread.

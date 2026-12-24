@@ -479,6 +479,23 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(stats.figures(), figures);
     }
 
+    // Hours nobody timed are told without minutes.
+    void anEstimateIsNotToTheMinute() {
+        Fixture f;
+        QVERIFY(f.open(true));
+        f.add(QStringLiteral("Frieren"), 28);
+        for (int number = 1; number <= 28; ++number) {
+            QVERIFY(f.repository->setWatchState(QStringLiteral("frieren"), number,
+                                                library::WatchState::Watched));
+        }
+        StatsView stats(*f.service);
+        stats.setPeriod(StatsView::Period::All);
+        stats.setActive(true);
+        QTRY_VERIFY(!stats.loading());
+        QCOMPARE(named(stats.figures(), QStringLiteral("time")).value(QStringLiteral("value")),
+                 QStringLiteral("≈ 11 h")); // 28 of 24 min
+    }
+
     void aYearWithLittleTellsLittle() {
         Fixture f;
         QVERIFY(f.open(true));
@@ -511,6 +528,86 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QVERIFY(january.empty());
         january.setYear(1990); // not one of its years
         QCOMPARE(january.year(), now);
+    }
+
+    // The year that is over, or this one from December on: the one there is something to tell of.
+    void theYearToTellIsOffered() {
+        Fixture f;
+        QVERIFY(f.open(true));
+        const auto today = QDate::currentDate();
+        const int now = today.year();
+        QCOMPARE(YearView(*f.service, {}, {}).offered(), now); // nothing yet
+        f.add(QStringLiteral("Frieren"), 28);
+        f.play(QStringLiteral("frieren"), 1, at(QDate(now, 1, 1), 0, 1));
+        QCOMPARE(YearView(*f.service, {}, {}).offered(), now); // there is no other
+        f.play(QStringLiteral("frieren"), 2, at(QDate(now - 3, 5, 2)));
+        const int over = today.month() == 12 ? now : now - 1;
+        YearView year(*f.service, {}, {});
+        QCOMPARE(year.offered(), over);
+        year.setActive(true);
+        // It goes back over the years without anything.
+        QCOMPARE(year.year(), today.month() == 12 ? now : now - 3);
+        QCOMPARE(year.years().size(), 4);
+        f.play(QStringLiteral("frieren"), 3, at(QDate(now - 1, 5, 2)));
+        YearView last(*f.service, {}, {});
+        last.setActive(true);
+        QCOMPARE(last.year(), over);
+    }
+
+    // The art of the most watched that has one, on the page and behind the figures of the image.
+    void theYearWearsItsArt() {
+        Fixture f;
+        QVERIFY(f.open());
+        const int now = QDate::currentDate().year();
+        const QUrl art(QStringLiteral("https://cdn.example/wide.png"));
+        for (const auto& title : {QStringLiteral("Frieren"), QStringLiteral("Mushishi")}) {
+            f.add(title, 4);
+        }
+        library::AnimeRecord with;
+        with.slug = QStringLiteral("mushishi");
+        with.title = QStringLiteral("Mushishi");
+        with.backdropUrl = art;
+        QVERIFY(f.repository->saveSnapshot(with));
+        for (int number = 1; number <= 4; ++number) {
+            f.play(QStringLiteral("frieren"), number, at(QDate(now, 1, 1), number));
+        }
+        f.play(QStringLiteral("mushishi"), 1, at(QDate(now, 1, 1), 6));
+        const auto cache = f.root.filePath(QStringLiteral("cache/images"));
+        QList<QImage> copied;
+        YearView year(*f.service, cache, [&copied](const QImage& image) { copied.append(image); });
+        year.setActive(true);
+        QTRY_VERIFY(!year.loading());
+        QCOMPARE(year.works().size(), 2);
+        QCOMPARE(year.artUrl(), art);
+        const auto draw = [&year] {
+            year.prepareImage(false);
+            QTRY_VERIFY(year.imageReady());
+            year.copyImage();
+        };
+        draw(); // never seen: without it
+        {
+            QNetworkDiskCache pictures;
+            pictures.setCacheDirectory(cache);
+            QImage wide(1920, 1080, QImage::Format_RGB32);
+            wide.fill(QColor(0x40, 0xc0, 0x40));
+            QNetworkCacheMetaData data;
+            data.setUrl(art);
+            data.setSaveToDisk(true);
+            data.setRawHeaders({{"Content-Type", "image/png"}});
+            auto* file = pictures.prepare(data);
+            QVERIFY(file);
+            QVERIFY(wide.save(file, "PNG"));
+            pictures.insert(file);
+        }
+        draw();
+        QCOMPARE(copied.size(), 2);
+        QCOMPARE(copied[0].size(), copied[1].size());
+        QVERIFY(copied[0].pixelColor(1070, 40).saturation() < 40);
+        QVERIFY(copied[1].pixelColor(1070, 40).saturation() > 120);
+        // Under the words it leaves them their contrast, and below it is gone.
+        QVERIFY(copied[1].pixelColor(5, 40).lightness() < 90);
+        const int foot = copied[1].height() - 5;
+        QCOMPARE(copied[1].pixelColor(1070, foot), copied[0].pixelColor(1070, foot));
     }
 
     // The image: off this thread, with the posters the cache has, legible in both themes and

@@ -587,7 +587,7 @@ Stored<Statistics> History::statistics(const QDate& from, const QDate& to) const
     };
     auto works = database_.run(QStringLiteral(R"sql(
 SELECT a.slug, a.title, a.poster_url, a.genres, a.status, a.episode_count, a.score, a.in_library,
-       e.known, e.watched, e.last, a.category
+       e.known, e.watched, e.last, a.category, a.backdrop_url
 FROM anime a LEFT JOIN (
     SELECT slug, COUNT(*) AS known, SUM(state = 2) AS watched,
            MAX(CASE WHEN state = 2 THEN number END) AS last
@@ -622,6 +622,7 @@ WHERE a.in_library = 1 OR a.slug IN (SELECT slug FROM viewing)
             tally.last = works->value(10).toDouble();
         }
         tally.film = works->value(11).toString() == u"Película";
+        entry.backdropUrl = QUrl(works->value(12).toString());
         by_slug.insert(entry.slug, tallies.size());
         tallies.append(std::move(tally));
     }
@@ -722,6 +723,7 @@ GROUP BY e.slug, e.number
             statistics.works.append({.slug = work.entry.slug,
                                      .title = work.entry.title,
                                      .posterUrl = work.entry.posterUrl,
+                                     .backdropUrl = work.entry.backdropUrl,
                                      .genres = genresOf(work.entry.genres),
                                      .score = work.score,
                                      .watchedMs = work.watchedMs,
