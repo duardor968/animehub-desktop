@@ -20,6 +20,9 @@ GridView {
     readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
     readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
 
+    // What the bar of the chosen ones covers.
+    readonly property real pinnedBottom: selecting ? 76 : 0
+
     signal opened(string slug, var group)
     signal acted(string slug, string action)
     signal chosen(string key, var works, bool extend)
@@ -38,7 +41,7 @@ GridView {
     flickableDirection: Flickable.VerticalFlick
     acceptedButtons: Qt.NoButton
     leftMargin: Theme.section
-    bottomMargin: 8
+    bottomMargin: 8 + pinnedBottom
     cellWidth: cardWidth + Theme.posterGap
     cellHeight: Theme.posterCardHeight(cardWidth) + Theme.posterGap
     reuseItems: true

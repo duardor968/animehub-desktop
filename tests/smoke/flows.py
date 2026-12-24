@@ -398,7 +398,8 @@ def anime_place(app):
 
 def shelf(app, name):
     """The works of a row of the home, each once."""
-    cards = sorted(app.find(type="PosterCard", in_=rows_of(name)), key=lambda card: card["box"][0])
+    cards = [card for kind in ("PosterCard", "EpisodeCard") for card in app.find(type=kind, in_=rows_of(name))]
+    cards.sort(key=lambda card: card["box"][0])
     found = [card["labels"][0] for card in cards]
     expect(len(found) == len(set(found)), f"each work once in {name}, not {found}")
     return found
@@ -530,6 +531,130 @@ def browse(app):
     app.run.broken = False
     app.click("Reintentar")
     app.until("the next page", lambda: app.js("count", **grid) > had)
+
+
+# ---- The library
+
+HOME = {"name": "homePane"}
+WORKS = rows_of("Animes")
+CHOSEN = {"type": "SelectionActions"}
+
+
+def at(app, view):
+    return app.js("contentY - originY", **view)
+
+
+@flow("home-places")
+def home_places(app):
+    """What each part of the home opens, and the way back to the same place of it."""
+    app.click(like="Ver ficha de ", in_=HOME)
+    expect(app.sees("Ō", name="pageTitle"), "the page of the work that leads")
+    app.key("Alt+Left")
+    app.scroll(HOME, 0.4)
+    app.click(like="Descargar 2", role="Button", in_=HOME)
+    expect(app.sees(like="¿Descargar "), "a large batch to ask first")
+    app.click("Cancelar")
+    place = at(app, HOME)
+    app.click(like="Minatogawa Rowing 2, Ep.", role="Button", in_=HOME)
+    expect(app.sees("Minatogawa Rowing 2", name="pageTitle"), "its page")
+    app.key("Alt+Left")
+    expect(at(app, HOME) == place, "the home where it was")
+    app.click(like="21:30, Kuroshio Delivery")
+    expect(app.sees("Kuroshio Delivery", name="pageTitle"), "the page of what airs")
+    app.key("Alt+Left")
+    app.click("Ver horario")
+    expect(app.sees("Toda la semana"), "the schedule")
+
+
+@flow("first-start", variant="empty")
+def first_start(app):
+    """With nothing in it, the home says where to begin; the first steps, once hidden, stay so."""
+    expect(app.sees("Tu biblioteca está vacía") and app.sees("Hoy se emite"), "where to begin")
+    app.until("the episodes added last", lambda: app.sees("Episodios recientes"))
+    before = app.js("app.settings.notifications")
+    app.click("Avisar de episodios nuevos", role="CheckBox")
+    expect(app.js("app.settings.notifications") is not before, "the notices the other way")
+    app.click("Ocultar los primeros pasos")
+    expect(not app.sees("Primeros pasos"), "the first steps away")
+    kept = "String(app.settings.value('library/firstStepsHidden'))"
+    expect(app.js(kept) == "true", "it kept")
+    app.click("Explorar el catálogo")
+    app.until("the catalogue", lambda: app.sees("Asagao no Rakugo", role="Button"))
+
+
+@flow("works")
+def works(app):
+    """All the works: two ways of seeing them, their order, several chosen at once and undo."""
+
+    def first():
+        return app.js("itemAtIndex(0).text", **WORKS)
+
+    def order(name):
+        app.click("Ordenar por")
+        app.click(name, role="ListItem")
+
+    app.click("Animes", role="ListItem")
+    expect(first() == "Akatsuki Signal", "the titles in order")
+    order("Última actividad")
+    latest = first()
+    expect(latest != "Akatsuki Signal", "the latest first")
+    app.click("Lista")
+    expect(first() == latest, "the same order in the list")
+    expect(app.js("app.settings.value('library/view')") == "list", "the list kept")
+    order("Título")
+    app.click("Portadas")
+    expect(first() == "Akatsuki Signal", "the titles again")
+
+    def chosen():
+        return app.js("app.library.selection(['fuyu-no-denwa', 'garasu-no-mori']).favorite")
+
+    app.click(like="Fuyu no Denwa", in_=WORKS, right=True)
+    app.choose("Seleccionar")
+    app.click(like="Garasu no Mori", in_=WORKS)
+    expect(app.sees("2 seleccionados"), "two chosen")
+    app.click("Más opciones", in_=CHOSEN)
+    app.choose("Añadir a favoritos")
+    expect(chosen(), "both starred")
+    app.click("Deshacer")
+    expect(not chosen(), "undone")
+
+    total = app.js("app.library.total")
+    app.click("Más opciones", in_=CHOSEN)
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar")
+    expect(app.js("app.library.total") == total - 2, "two fewer")
+    expect(not app.sees(in_=CHOSEN), "nothing chosen of what left")
+    app.click("Deshacer")
+    expect(app.js("app.library.total") == total, "both back")
+
+    app.scroll(WORKS, 0.5)
+    place = at(app, WORKS)
+    title = app.js("itemAt(leftMargin + 10, contentY + 200).text", **WORKS)
+    app.click(like=title, in_=WORKS)
+    expect(app.sees(like=title, name="pageTitle"), f"the page of {title}")
+    app.key("Alt+Left")
+    expect(at(app, WORKS) == place, "the works where they were")
+
+
+@flow("franchise")
+def franchise(app):
+    """A franchise: into one of its works and back, one out of it and in again."""
+    title, works = "Hoshikuzu Ferry", rows_of("Animes de la franquicia")
+    app.click(title, role="ListItem")
+    expect(app.sees(title, name="pageTitle") and app.sees("Continuar ep. 5"), "what is next in it")
+    app.click(like="El último muelle", in_=works)
+    expect(app.sees(like="El último muelle", name="pageTitle"), "the page of the work")
+    app.key("Alt+Left")
+    expect(app.sees(title, name="pageTitle"), "the franchise again")
+    app.click(like="El último muelle", in_=works, right=True)
+    app.choose("Quitar de la franquicia")
+    expect(app.js("count", **works) == 3, "three left in it")
+    app.click("Más opciones")
+    app.choose("Añadir anime…")
+    app.js(f"currentIndex = indexOfValue('{slugify('Hoshikuzu Ferry: El último muelle')}')",
+           id="FranchisePage.choices")  # fmt: skip
+    app.click("Añadir", role="Button")
+    expect(app.js("count", **works) == 4, "it back in its place")
 
 
 @flow("work-menu")

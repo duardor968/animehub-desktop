@@ -24,7 +24,7 @@ def group(prefix, once=False, **stand):
 
 
 PIECES = Path(__file__).resolve().parent.parent / "qml" / "Pieces.qml"
-HOME = {"type": "QQuickFlickable", "in": {"name": "libraryPage"}, "nth": 0}
+HOME = {"name": "homePane"}
 GRID = rows_of("Animes")
 ANIME = rows_of("Episodios")
 CATALOG = rows_of("Catálogo")
@@ -87,8 +87,12 @@ def library(app, shot):
     shot(app, "home")
     app.scroll(HOME)
     shot(app, "home-end")
-    app.click(like="Descargar 2", type="Button")
+    app.click(like="Descargar 2", role="Button")
     shot(app, "home-download")
+    app.key("Esc")
+    app.scroll(HOME, 0)
+    app.click(like="Hibari Station, Ep.", role="Button", right=True)
+    shot(app, "home-menu")
     app.key("Esc")
     app.click(like="Filtrar la biblioteca")
     shot(app, "filter-menu")
@@ -124,6 +128,10 @@ def grid(app, shot):
     shot(app, "all")
     app.scroll(GRID)
     shot(app, "end")
+    app.scroll(GRID, 0)
+    app.click("Ordenar por")
+    shot(app, "order")
+    app.key("Esc")
     app.click(like="Filtrar la biblioteca")
     app.choose("Archivo")
     shot(app, "archive")
@@ -210,6 +218,35 @@ def everywhere(app, shot):
     shot(app, "nothing")
 
 
+@group("list")
+def works_list(app, shot):
+    app.click("Animes", role="ListItem")
+    app.click("Lista")
+    shot(app, "all")
+    app.click(like="Hoshikuzu Ferry,", in_=GRID)
+    shot(app, "unfolded")
+    app.scroll(GRID, 0.5)
+    shot(app, "middle")
+    app.scroll(GRID)
+    shot(app, "end")
+
+
+@group("select")
+def select(app, shot):
+    """What can be done with several works at once, as posters and as a list."""
+    app.click("Animes", role="ListItem")
+    app.click(like="Amefuri Techō", in_=GRID, right=True)
+    shot(app, "franchise-menu")
+    app.choose("Seleccionar")
+    app.click(like="Fuyu no Denwa", in_=GRID)
+    shot(app, "posters")
+    app.click("Más opciones")
+    shot(app, "menu")
+    app.key("Esc")
+    app.click("Lista")
+    shot(app, "list")
+
+
 @group("franchise")
 def franchise(app, shot):
     app.click("Hoshikuzu Ferry", role="ListItem")
@@ -221,6 +258,9 @@ def franchise(app, shot):
     app.key("Esc")
     app.click("Hoshikuzu Ferry", role="Button", right=True)
     shot(app, "work-menu")
+    app.key("Esc")
+    app.click("Minatogawa Rowing", role="ListItem")
+    shot(app, "three")
 
 
 @group("anime")

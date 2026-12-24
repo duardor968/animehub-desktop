@@ -28,6 +28,9 @@ ListView {
     // Covered over the lines, for the keyboard's focus to come into view under it.
     readonly property real pinnedTop: Tokens.topBarHeight + headsHeight
 
+    // What the bar of the chosen ones covers.
+    readonly property real pinnedBottom: selecting ? 60 : 0
+
     signal opened(string slug, var group)
     signal acted(string slug, string action)
     signal chosen(string key, var works, bool extend)
@@ -45,7 +48,7 @@ ListView {
     boundsBehavior: Flickable.StopAtBounds
     flickableDirection: Flickable.VerticalFlick
     acceptedButtons: Qt.NoButton
-    bottomMargin: 24
+    bottomMargin: 24 + pinnedBottom
     reuseItems: true
     keyNavigationEnabled: true
     highlightFollowsCurrentItem: false
