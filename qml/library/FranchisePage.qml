@@ -275,12 +275,20 @@ Item {
     }
     ActionMenu {
         id: groupMenu
-        entries: [addEntry, restoreEntry, groupLine, removeEntry]
+        entries: [addEntry, copyEntry, restoreEntry, groupLine, removeEntry]
 
         MenuEntry {
             id: addEntry
             text: "Añadir anime…"
             onTriggered: root.addAnime()
+        }
+        MenuEntry {
+            id: copyEntry
+            text: "Copiar título"
+            onTriggered: {
+                root.app.copyToClipboard(root.franchise.title)
+                root.app.message("Título copiado", false)
+            }
         }
         MenuSeparator {
             id: groupLine
