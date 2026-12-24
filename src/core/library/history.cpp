@@ -387,7 +387,10 @@ ORDER BY v.ended_at DESC, v.id DESC
 Stored<QList<History::Removed>> History::take(const storage::Database& database,
                                               const QString& condition) {
     auto rows = database.run(QStringLiteral("DELETE FROM viewing%1 RETURNING slug, id, number, "
-                                            "source, started_at, ended_at, watched_ms, finished")
+                                            "source, started_at, ended_at, watched_ms, finished, "
+                                            "EXISTS (SELECT 1 FROM episode e WHERE e.slug = "
+                                            "viewing.slug AND e.number = viewing.number AND "
+                                            "e.state <> 0)")
                                  .arg(condition));
     if (!rows) {
         return std::unexpected(rows.error());
@@ -401,14 +404,15 @@ Stored<QList<History::Removed>> History::take(const storage::Database& database,
                                     .startedAt = rows->value(4).toLongLong(),
                                     .endedAt = rows->value(5).toLongLong(),
                                     .watchedMs = rows->value(6).toLongLong(),
-                                    .finished = rows->value(7).toBool()}});
+                                    .finished = rows->value(7).toBool()},
+                        .watched = rows->value(8).toBool()});
     }
     return removed;
 }
 
 Stored<void> History::putBack(storage::Database& database, const QList<Removed>& removed) {
     return database.transaction([&]() -> Stored<void> {
-        // A mark of an episode that is no longer watched does not come back.
+        // A mark of an episode that has stopped being watched since does not come back.
         auto insert = database.prepare(
             QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, number, source, started_at, "
                            "ended_at, watched_ms, finished) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ? "
@@ -417,12 +421,12 @@ Stored<void> History::putBack(storage::Database& database, const QList<Removed>&
         if (!insert) {
             return std::unexpected(insert.error());
         }
-        for (const auto& [slug, viewing] : removed) {
-            const bool played = viewing.source == u"player" || viewing.watchedMs > 0;
+        for (const auto& [slug, viewing, watched] : removed) {
+            const bool always = !watched || viewing.source == u"player" || viewing.watchedMs > 0;
             if (auto added = database.execute(
                     *insert, {viewing.id, slug, viewing.number, viewing.source, viewing.startedAt,
                               viewing.endedAt, viewing.watchedMs, viewing.finished ? 1 : 0,
-                              played ? 1 : 0, slug, viewing.number});
+                              always ? 1 : 0, slug, viewing.number});
                 !added) {
                 return added;
             }

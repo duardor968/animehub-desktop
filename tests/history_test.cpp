@@ -1,5 +1,6 @@
 #include "library/history.h"
 #include "library/library_repository.h"
+#include "library_dump.h"
 
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -591,6 +592,43 @@ private slots:
         QCOMPARE(viewings().size(), 0);
         QVERIFY(undo(*gone));
         QCOMPARE(viewings().size(), 0);
+    }
+
+    // What leaves the history comes back as it was, table by table, also the mark of an episode
+    // that was started again and left for another one.
+    void undoLeavesTheLibraryAsItWas() {
+        add(QStringLiteral("film"), 1);
+        QVERIFY(library_->setWatchedThrough(kSlug, 4));
+        QVERIFY(library_->setWatchState(kSlug, 2, WatchState::Watching, 5 * kMinute, kEpisode));
+        QVERIFY(library_->setWatchState(kSlug, 5, WatchState::Watching, 5 * kMinute, kEpisode));
+        view(kSlug, 5, QStringLiteral("player"), at(2026, 2, 1), 5 * kMinute, false);
+        view(QStringLiteral("film"), 1, QStringLiteral("imported"), at(2026, 1, 5), 0, true);
+        const auto before = testing::everythingIn(*database_);
+        const auto page = library_->history().page({}, {}, 50);
+        QCOMPARE(page->lines.size(), 3);
+        for (const auto& line : page->lines) {
+            const auto removal = library_->history().remove(line.ids);
+            QVERIFY(removal);
+            QVERIFY(testing::everythingIn(*database_) != before);
+            QVERIFY(undo(*removal));
+            COMPARE_LIBRARY(testing::everythingIn(*database_), before);
+        }
+        const auto all = clear();
+        QVERIFY(undo(*all));
+        COMPARE_LIBRARY(testing::everythingIn(*database_), before);
+
+        // And with something else changed in between, that stays.
+        const auto again = clear();
+        QVERIFY(library_->setFlag(kSlug, Flag::Favorite, true));
+        view(kSlug, 6, QStringLiteral("player"), at(2026, 2, 2), kEpisode, true);
+        const auto since = testing::everythingIn(*database_);
+        QVERIFY(undo(*again));
+        QVERIFY(library_->anime(kSlug)->value().favorite);
+        QCOMPARE(viewings().size(), 6); // four marks, one begun and the new one
+        const auto now = testing::everythingIn(*database_);
+        for (const auto& row : since) {
+            QVERIFY2(now.contains(row), qPrintable(row));
+        }
     }
 
     // Every figure adds up, and agrees with the library.

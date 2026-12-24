@@ -230,6 +230,7 @@ private:
     struct Removed {
         QString slug;
         Viewing viewing;
+        bool watched = false; // what its episode was then
     };
     struct Removals {
         int last = 0;
