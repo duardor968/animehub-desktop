@@ -78,6 +78,7 @@ class AppSettings final : public QObject {
         QString jdExecutable READ jdExecutable WRITE setJdExecutable NOTIFY jdownloaderChanged)
     Q_PROPERTY(
         CloseAction closeAction READ closeAction WRITE setCloseAction NOTIFY closeActionChanged)
+    Q_PROPERTY(Theme theme READ theme WRITE setTheme NOTIFY themeChanged FINAL)
     Q_PROPERTY(UpdateMode updateMode READ updateMode WRITE setUpdateMode NOTIFY updateModeChanged)
     Q_PROPERTY(
         JDownloader jdownloader READ jdownloader WRITE setJdownloader NOTIFY jdownloaderChanged)
@@ -109,6 +110,9 @@ class AppSettings final : public QObject {
 public:
     enum class CloseAction { Ask, Tray, Quit };
     Q_ENUM(CloseAction)
+    // How the app looks: always dark, always light, or as the system is.
+    enum class Theme { Dark, Light, System };
+    Q_ENUM(Theme)
     enum class UpdateMode { Auto, NotifyOnly, Manual };
     Q_ENUM(UpdateMode)
     // How JDownloader is reached: not used, the one of this computer (local API) or one reached
@@ -217,6 +221,8 @@ public:
     void setScheduleViewMode(const QString& mode);
     [[nodiscard]] bool scheduleFollowingOnly() const;
     void setScheduleFollowingOnly(bool followingOnly);
+    [[nodiscard]] Theme theme() const;
+    void setTheme(Theme theme);
     [[nodiscard]] bool autoOpenReleaseNotes() const;
     void setAutoOpenReleaseNotes(bool enabled);
     [[nodiscard]] bool queueRunning() const;
@@ -295,6 +301,7 @@ signals:
     void scheduleViewModeChanged();
     void scheduleFollowingOnlyChanged();
     void autoOpenReleaseNotesChanged();
+    void themeChanged();
     void queueRunningChanged();
     void enqueueStartsQueueChanged();
     // When the queue may download: always, a window of hours and days, or from a moment on.

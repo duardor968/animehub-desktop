@@ -312,8 +312,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(smoke_sheet);
     const QCommandLineOption smoke_settings(
         QStringLiteral("smoke-settings-page"),
-        QStringLiteral("Categoría de Ajustes: downloads, general, network, linked-devices o about "
-                       "(playback abre general y jdownloader, downloads)."),
+        QStringLiteral("Categoría de Ajustes: general, appearance, downloads, network, "
+                       "linked-devices o about."),
         QStringLiteral("categoría"), QStringLiteral("downloads"));
     const QCommandLineOption smoke_view(
         QStringLiteral("smoke-library-view"),
@@ -379,10 +379,10 @@ int main(int argc, char* argv[]) {
         QStringLiteral("url"));
     parser.addOptions({smoke_driver, smoke_clock, smoke_servers});
 #endif
-    // Only what wears AnimeHub's own style has a light theme so far.
     const QCommandLineOption smoke_theme(
-        QStringLiteral("smoke-theme"), QStringLiteral("Tema de la captura: dark, light o system."),
-        QStringLiteral("tema"), QStringLiteral("dark"));
+        QStringLiteral("smoke-theme"),
+        QStringLiteral("Tema de la captura, que queda en su perfil: dark, light o system."),
+        QStringLiteral("tema"));
     parser.addOption(smoke_theme);
     parser.addOptions({api_base, smoke_image, smoke_size, smoke_page, smoke_settings,
                        profile_transfers, smoke_hidden_native, smoke_view, smoke_archive,
@@ -457,9 +457,9 @@ int main(int argc, char* argv[]) {
                                  QStringLiteral("linked-devices")};
     if (smoke && (!sizeMatch.hasMatch() || !smokePages.contains(parser.value(smoke_page))))
         return 2;
-    const QStringList smokeSettings{QStringLiteral("downloads"), QStringLiteral("general"),
-                                    QStringLiteral("network"), QStringLiteral("linked-devices"),
-                                    QStringLiteral("about")};
+    const QStringList smokeSettings{QStringLiteral("general"),        QStringLiteral("appearance"),
+                                    QStringLiteral("downloads"),      QStringLiteral("network"),
+                                    QStringLiteral("linked-devices"), QStringLiteral("about")};
     if (parser.isSet(smoke_settings) && (!smoke || parser.value(smoke_page) != u"settings" ||
                                          !smokeSettings.contains(parser.value(smoke_settings))))
         return 2;
@@ -612,11 +612,6 @@ int main(int argc, char* argv[]) {
     }
 
     QQuickStyle::setStyle(QStringLiteral("AnimeHub.Controls"));
-    const auto themeName = parser.value(smoke_theme);
-    const auto theme = themeName == u"light"    ? Qt::ColorScheme::Light
-                       : themeName == u"system" ? Qt::ColorScheme::Unknown
-                                                : Qt::ColorScheme::Dark;
-    QGuiApplication::styleHints()->setColorScheme(theme);
 
     if (!smoke)
         paths.restore = animehub::backup::applyPendingRestore(paths.data);
@@ -673,7 +668,25 @@ int main(int argc, char* argv[]) {
     auto* tokens = engine.singletonInstance<QObject*>("AnimeHub.Controls", "Tokens");
     if (!tokens)
         return 1;
-    tokens->setProperty("scheme", QVariant::fromValue(theme));
+    // The theme, for the controls and for what the system draws: the title bar, its dialogs.
+    using Theme = animehub::app::AppSettings::Theme;
+    auto* settings = controller.settings();
+    if (parser.isSet(smoke_theme)) {
+        const auto name = parser.value(smoke_theme);
+        settings->setTheme(name == u"light"    ? Theme::Light
+                           : name == u"system" ? Theme::System
+                                               : Theme::Dark);
+    }
+    const auto wearTheme = [settings, tokens] {
+        const auto theme = settings->theme();
+        const auto scheme = theme == Theme::Light    ? Qt::ColorScheme::Light
+                            : theme == Theme::System ? Qt::ColorScheme::Unknown
+                                                     : Qt::ColorScheme::Dark;
+        QGuiApplication::styleHints()->setColorScheme(scheme);
+        tokens->setProperty("scheme", QVariant::fromValue(scheme));
+    };
+    wearTheme();
+    QObject::connect(settings, &animehub::app::AppSettings::themeChanged, tokens, wearTheme);
     engine.loadFromModule("AnimeHub", "Main");
     if (engine.rootObjects().isEmpty()) {
         return 1;

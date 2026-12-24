@@ -167,11 +167,12 @@ ApplicationWindow {
     // Open modal dialogs. Their veil covers the content, not the native title bar, which is
     // darkened by the same amount.
     property int modalLayers: 0
-    onModalLayersChanged: tintTitleBar()
-    function tintTitleBar() {
-        const dimming = Qt.rgba(0, 0, 0, 1 - Math.pow(1 - Tokens.veil.a, modalLayers))
-        app.tintTitleBar(window, Qt.tint(Tokens.canvas, dimming), Qt.tint(Tokens.ink, dimming))
-    }
+    readonly property color dimming: Qt.rgba(0, 0, 0, 1 - Math.pow(1 - Tokens.veil.a, modalLayers))
+    readonly property color titleBarColor: Qt.tint(Tokens.canvas, dimming)
+    readonly property color titleBarInk: Qt.tint(Tokens.ink, dimming)
+    onTitleBarColorChanged: tintTitleBar()
+    onTitleBarInkChanged: tintTitleBar()
+    function tintTitleBar() { app.tintTitleBar(window, titleBarColor, titleBarInk) }
 
     Binding {
         target: Tokens
@@ -417,50 +418,32 @@ ApplicationWindow {
         function onOpenAboutRequested() { settingsDialog.openAt("about") }
         function onRestartConfirmationRequested() { updateRestartDialog.open() }
     }
-    Connections {
-        target: window.app.libraryAnime
+    // What a model tells the user: how something went, with the way to undo it, to start what was
+    // left in the queue or to open what was added (watched, downloaded, starred).
+    component Voice: Connections {
+        id: voice
+        required property var model
+
+        target: model
+        ignoreUnknownSignals: true
         function onMessage(text, problem) { toast.show(text, problem) }
+        function onUndoable(text) { toast.show(text, false, "Deshacer", () => voice.model.undo()) }
         function onQueuedHeld(slug, count) {
             toast.show(count === 1 ? "Episodio añadido a la cola"
                                    : count + " episodios añadidos a la cola",
                        false, "Forzar", () => window.app.downloads.forceSeries(slug))
         }
+        function onAddedToLibrary(slug, title) {
+            toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
+        }
     }
+    Voice { model: window.app.library }
+    Voice { model: window.app.libraryAnime }
+    Voice { model: window.app.catalogAnime }
+    Voice { model: window.app.downloads }
     Connections {
         target: window.app.catalogAnime
-        function onMessage(text, problem) { toast.show(text, problem) }
         function onSlugChanged() { rememberLater.restart() }
-        function onQueuedHeld(slug, count) {
-            toast.show(count === 1 ? "Episodio añadido a la cola"
-                                   : count + " episodios añadidos a la cola",
-                       false, "Forzar", () => window.app.downloads.forceSeries(slug))
-        }
-    }
-    Connections {
-        target: window.app.libraryAnime
-        function onUndoable(text) { toast.show(text, false, "Deshacer", () => window.app.libraryAnime.undo()) }
-    }
-    Connections {
-        target: window.app.catalogAnime
-        function onUndoable(text) { toast.show(text, false, "Deshacer", () => window.app.catalogAnime.undo()) }
-    }
-    // Whatever adds an anime (watching it, downloading it, a star) says so, with the way to it.
-    Connections {
-        target: window.app.libraryAnime
-        function onAddedToLibrary(slug, title) {
-            toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
-        }
-    }
-    Connections {
-        target: window.app.catalogAnime
-        function onAddedToLibrary(slug, title) {
-            toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
-        }
-    }
-    Connections {
-        target: window.app.downloads
-        function onMessage(text, problem) { toast.show(text, problem) }
-        function onUndoable(text) { toast.show(text, false, "Deshacer", () => window.app.downloads.undo()) }
     }
 
     SettingsDialog {

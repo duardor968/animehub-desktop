@@ -379,6 +379,29 @@ private slots:
         QCOMPARE(corrupt.updateMode(), AppSettings::UpdateMode::Auto);
     }
 
+    void theThemeIsDarkUntilChosenAndKept() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        SettingsSignals changed_spy(settings);
+        QCOMPARE(settings.theme(), AppSettings::Theme::Dark);
+        settings.setTheme(AppSettings::Theme::Light);
+        settings.setTheme(AppSettings::Theme::Light); // redundant: says nothing
+        QCOMPARE(changed_spy.count("themeChanged"), 1);
+        QCOMPARE(AppSettings(path, root.path()).theme(), AppSettings::Theme::Light);
+        settings.setTheme(AppSettings::Theme::System);
+        QCOMPARE(AppSettings(path, root.path()).theme(), AppSettings::Theme::System);
+
+        // What it does not know, an older or an edited file, is the default.
+        const auto edited = root.filePath(QStringLiteral("edited.ini"));
+        QFile file(edited);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("[ui]\ntheme=sepia\n");
+        file.close();
+        QCOMPARE(AppSettings(edited, root.path()).theme(), AppSettings::Theme::Dark);
+    }
+
     void jd2QueueConcurrencyAndAutoOpenReleaseNotesPersist() {
         QTemporaryDir root;
         QVERIFY(root.isValid());

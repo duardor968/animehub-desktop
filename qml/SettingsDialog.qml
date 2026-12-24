@@ -39,6 +39,7 @@ ModalDialog {
     readonly property bool windows: Qt.platform.os === "windows"
     readonly property var categories: [
         { key: "general", name: "General" },
+        { key: "appearance", name: "Apariencia" },
         { key: "downloads", name: "Descargas" },
         { key: "network", name: "Red" },
         { key: "linked-devices", name: "Dispositivos vinculados" },
@@ -94,16 +95,8 @@ ModalDialog {
                 return
             const win = dialog.T.ApplicationWindow.window
             const item = win ? win.activeFocusItem : null
-            if (pages.currentIndex === 0)
-                generalPage.ensureVisible(item)
-            else if (pages.currentIndex === 1)
-                downloadsSettingsPage.ensureVisible(item)
-            else if (pages.currentIndex === 2)
-                networkSettingsPage.ensureVisible(item)
-            else if (pages.currentIndex === 3)
-                linkedDevicesPage.ensureVisible(item)
-            else if (pages.currentIndex === 4)
-                aboutPage.ensureVisible(item)
+            const page = pages.children[pages.currentIndex] as SettingsPage
+            page?.ensureVisible(item)
         }
     }
 
@@ -516,6 +509,19 @@ ModalDialog {
                             onActivated: index => dialog.settings.updateMode = index
                             Accessible.name: "Actualizaciones"
                         }
+                    }
+                }
+
+                SettingsPage {
+                    Label {
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 10
+                        text: "Tema"
+                        Accessible.ignored: true
+                    }
+                    ThemeChoice {
+                        Layout.fillWidth: true
+                        settings: dialog.settings
                     }
                 }
 

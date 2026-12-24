@@ -220,6 +220,24 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                        "engines expander starts collapsed"))
                 return false;
         }
+        // Apariencia: the arrows choose the theme beside, which the whole window wears at once.
+        QMetaObject::invokeMethod(dialog, "openAt", Q_ARG(QVariant, QStringLiteral("appearance")));
+        settle();
+        const auto light = [window] {
+            return window->property("color").value<QColor>().lightnessF() > 0.5;
+        };
+        const auto pick = [&](int code, const char* what, bool expected) {
+            key(code);
+            settle();
+            return check(light() == expected, what);
+        };
+        key(Qt::Key_Tab);
+        const bool wasLight = light();
+        qInfo() << "Flow theme:" << focused();
+        if (!pick(wasLight ? Qt::Key_Left : Qt::Key_Right, "the arrow puts the other theme on",
+                  !wasLight) ||
+            !pick(wasLight ? Qt::Key_Right : Qt::Key_Left, "and the first one back", wasLight))
+            return false;
         // Descargas: a provider switch that cannot be used is still a stop for Tab, and says why.
         QMetaObject::invokeMethod(dialog, "openAt", Q_ARG(QVariant, QStringLiteral("downloads")));
         settle();

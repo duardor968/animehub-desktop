@@ -239,6 +239,7 @@ qt_add_qml_module(animehub-desktop
     qml/settings/NativeSpeedLimit.qml
     qml/settings/NetworkSettingsPage.qml
     qml/settings/SettingRow.qml
+    qml/settings/ThemeChoice.qml
     qml/settings/UpdateSection.qml
   RESOURCES
     assets/animehub.png

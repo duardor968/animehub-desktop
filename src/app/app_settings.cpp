@@ -58,6 +58,7 @@ const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
 const auto kDiscordActivity = QStringLiteral("integrations/discordActivity");
 const auto kAniListSync = QStringLiteral("integrations/aniListSync");
 const auto kCloseAction = QStringLiteral("window/closeAction");
+const auto kTheme = QStringLiteral("ui/theme");
 const auto kUpdateMode = QStringLiteral("updates/mode");
 const auto kAutoOpenReleaseNotes = QStringLiteral("updates/autoOpenReleaseNotes");
 const auto kTrayNoticeShown = QStringLiteral("window/trayNoticeShown");
@@ -101,6 +102,7 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kDiscordActivity, {&S::discordActivityChanged}},
         {kAniListSync, {&S::aniListSyncChanged}},
         {kCloseAction, {&S::closeActionChanged}},
+        {kTheme, {&S::themeChanged}},
         {kUpdateMode, {&S::updateModeChanged}},
         {kAutoOpenReleaseNotes, {&S::autoOpenReleaseNotesChanged}},
         // The servers JDownloader brings depend on how it is reached.
@@ -501,6 +503,17 @@ void AppSettings::setCloseAction(CloseAction action) {
     write(kCloseAction, action == CloseAction::Tray   ? QStringLiteral("tray")
                         : action == CloseAction::Quit ? QStringLiteral("quit")
                                                       : QStringLiteral("ask"));
+}
+
+AppSettings::Theme AppSettings::theme() const {
+    const auto value = settings_.value(kTheme).toString();
+    return value == u"light" ? Theme::Light : value == u"system" ? Theme::System : Theme::Dark;
+}
+
+void AppSettings::setTheme(Theme theme) {
+    write(kTheme, theme == Theme::Light    ? QStringLiteral("light")
+                  : theme == Theme::System ? QStringLiteral("system")
+                                           : QStringLiteral("dark"));
 }
 
 AppSettings::UpdateMode AppSettings::updateMode() const {
