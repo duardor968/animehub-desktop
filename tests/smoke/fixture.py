@@ -1,0 +1,482 @@
+"""The synthetic library of the smoke walks: library.json turned into a profile the app opens and
+into what the API would answer about the same works. No real person's data, no real anime."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import unicodedata
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+HERE = Path(__file__).resolve().parent
+CLIP = HERE.parent / "fixtures" / "media" / "clip.mp4"
+# A JDownloader that is installed but never answers, whatever this PC has.
+JDOWNLOADER = {"jdownloader/executable": CLIP.as_posix()}
+MB = 1024 * 1024
+DAY = timedelta(days=1)
+
+
+def slugify(text):
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+
+
+def numbers(text):
+    """"1-3" is 1, 2, 3; "7" is 7; None is nothing."""
+    if not text:
+        return []
+    first, _, last = text.partition("-")
+    return list(range(int(first), int(last or first) + 1))
+
+
+def iso(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def ms(moment):
+    return int(moment.timestamp() * 1000)
+
+
+def label(number):
+    """An episode number as the app writes it in a file name."""
+    return f"{number:02d}" if number == int(number) else f"{number:04.1f}"
+
+
+class Library:
+    """library.json with everything it leaves to its defaults worked out."""
+
+    def __init__(self, count=None):
+        data = json.loads((HERE / "library.json").read_text(encoding="utf-8"))
+        self.now = datetime.fromisoformat(data["now"])
+        self.genres = data["genres"]
+        self.downloads = data["downloads"]
+        self.works = [self._work(index, work, data) for index, work in enumerate(data["works"])]
+        if count == 1:
+            self.works = [work for work in self.works if work["files"] and work["watching"]][:1]
+            self.downloads = []
+        elif count:
+            self.downloads = []
+            self._grow(count)
+        self.by_title = {work["title"]: work for work in self.works}
+        self.by_slug = {work["slug"]: work for work in self.works}
+
+    def _work(self, index, work, data):
+        known = work.get("known", work.get("episodes", 0))
+        status = work.get("status", "FINISHED")
+        aired = work.get("aired")
+        latest = (
+            datetime.fromisoformat(aired).replace(tzinfo=timezone.utc)
+            if aired
+            else datetime(work["year"], 1, 8, 15, tzinfo=timezone.utc) + 7 * DAY * known
+        )
+        episodes = {
+            number: latest - 7 * DAY * (known - number) for number in range(1, known + 1)
+        }
+        if extra := work.get("extra"):
+            episodes[extra] = episodes[int(extra)] + DAY
+        slug = slugify(work["title"])
+        art = work.get("art")
+        return {
+            "id": str(1000 + index),
+            "slug": slug,
+            "title": work["title"],
+            "franchise": work.get("franchise"),
+            "kind": work.get("kind", "TV Anime"),
+            "year": work["year"],
+            "status": status,
+            "total": work.get("episodes"),
+            "episodes": dict(sorted(episodes.items())),
+            "airing": latest if status == "AIRING" else None,
+            "finale": work.get("finale", False),
+            "library": work.get("library", True),
+            "favorite": work.get("favorite", False),
+            "archived": work.get("archived", False),
+            "autoDownload": work.get("autoDownload", False),
+            "watched": numbers(work.get("watched")),
+            "watching": work.get("watching"),
+            "files": numbers(work.get("files")),
+            "new": numbers(work.get("new")),
+            "genres": [data["genres"][genre] for genre in work["genres"]],
+            "synopsis": ""
+            if work.get("synopsis") is False
+            else data["synopses"][index % len(data["synopses"])],
+            "art": None if art == "none" else "missing" if art == "missing" else slug,
+        }
+
+    def _grow(self, count):
+        """Variations of the finished works, up to `count`, for the library that never ends."""
+        models = [work for work in self.works if work["status"] == "FINISHED" and work["library"]]
+        for index in range(count - sum(work["library"] for work in self.works)):
+            model = models[index % len(models)]
+            title = f"{model['title']} · {index // len(models) + 2}"
+            self.works.append(
+                {
+                    **model,
+                    "id": str(5000 + index),
+                    "title": title,
+                    "slug": f"{model['slug']}-v{index // len(models) + 2}",
+                    "franchise": None,
+                    "archived": False,
+                    "files": [],
+                    "watching": None,
+                }
+            )
+
+    def related(self, work):
+        """The other works of its franchise with how each relates to it."""
+        if not work["franchise"]:
+            return []
+        members = [each for each in self.works if each["franchise"] == work["franchise"]]
+        at = members.index(work)
+        return [
+            (
+                "SIDE_STORY"
+                if other["kind"] != "TV Anime"
+                else "PREQUEL"
+                if index < at
+                else "SEQUEL",
+                other,
+            )
+            for index, other in enumerate(members)
+            if other is not work
+        ]
+
+
+class Answers:
+    """The public API over a Library, in the shapes of tests/fixtures/api."""
+
+    PER_PAGE = 20
+
+    def __init__(self, library, art):
+        self.library = library
+        self.art = art  # base URL of the pictures
+
+    def picture(self, kind, work, number=None):
+        if not work["art"]:
+            return None
+        part = "" if number is None else f"-{int(number) % 4}"
+        return f"{self.art}{kind}/{work['art']}{part}.png"
+
+    @staticmethod
+    def category(name):
+        slug = slugify(name)
+        return {"id": slug, "name": name, "slug": slug}
+
+    def summary(self, work):
+        return {
+            "id": work["id"],
+            "slug": work["slug"],
+            "title": work["title"],
+            "synopsis": work["synopsis"] or None,
+            "posterUrl": self.picture("poster", work),
+            "backdropUrl": self.picture("backdrop", work),
+            "backdropSrcSet": None,
+            "category": self.category(work["kind"]),
+            "status": work["status"],
+            "startDate": f"{work['year']}-01-08T00:00:00.000Z",
+            "mature": False,
+        }
+
+    def episode(self, work, number):
+        return {
+            "id": f"{work['id']}-{number}",
+            "number": number,
+            "title": None,
+            "imageUrl": self.picture("episode", work, number),
+            "publishedAt": iso(work["episodes"][number]),
+        }
+
+    def detail(self, work):
+        return {
+            **self.summary(work),
+            "alternativeTitle": None,
+            "trailerUrl": None,
+            "endDate": None,
+            "nextEpisodeAt": None,
+            "episodeCount": work["total"],
+            "score": 7.5 + int(work["id"]) % 20 / 10,
+            "votes": 1200 + int(work["id"]),
+            "sourceUrl": f"https://example.org/media/{work['slug']}",
+            "genres": [self.category(genre) for genre in work["genres"]],
+            "relations": [
+                {"kind": kind, "position": index, "anime": self.summary(other)}
+                for index, (kind, other) in enumerate(self.library.related(work))
+            ],
+            "incomingRelations": [],
+        }
+
+    def meta(self, **more):
+        return {
+            "fetchedAt": iso(self.library.now),
+            "nextRefreshAt": iso(self.library.now + timedelta(minutes=30)),
+            "stale": False,
+            **more,
+        }
+
+    def get(self, path, query):
+        """What GET <path> answers, or None if there is nothing there."""
+        works = self.library.works
+        first = lambda key, default="": query.get(key, [default])[0]
+        parts = path.strip("/").split("/")
+        if path == "home":
+            aired = sorted(
+                (w for w in works if w["airing"]), key=lambda w: w["airing"], reverse=True
+            )
+            return {
+                "data": {
+                    "featured": [
+                        {
+                            **self.summary(work),
+                            "genres": [self.category(genre) for genre in work["genres"]],
+                            "episodeCount": work["total"],
+                            "trailerUrl": None,
+                        }
+                        for work in works[:5]
+                    ],
+                    "recentEpisodes": [
+                        {
+                            "anime": self.summary(work),
+                            "episode": self.episode(work, max(work["episodes"])),
+                        }
+                        for work in aired[:12]
+                    ],
+                    "recentAnime": [self.summary(work) for work in works[-12:]],
+                },
+                "meta": self.meta(),
+            }
+        if path == "schedule":
+            return {
+                "data": [
+                    {
+                        "anime": self.summary(work),
+                        "latestEpisode": self.episode(work, max(work["episodes"])),
+                        "basisPublishedAt": iso(work["airing"]),
+                        "isFinalEpisode": work["finale"],
+                    }
+                    for work in works
+                    if work["airing"]
+                ],
+                "meta": self.meta(),
+            }
+        if path == "catalog/suggestions":
+            wanted = slugify(first("q"))
+            return {"data": [self.summary(w) for w in works if wanted in w["slug"]][:8]}
+        if path == "catalog":
+            return self.catalog(query, first)
+        if len(parts) >= 2 and parts[0] == "anime" and parts[1] in self.library.by_slug:
+            work = self.library.by_slug[parts[1]]
+            if len(parts) == 2:
+                return {"data": self.detail(work), "meta": self.meta()}
+            if parts[2] == "episodes":
+                known = list(work["episodes"])
+                page = int(first("page", "1"))
+                return {
+                    "data": [
+                        self.episode(work, number) for number in known[(page - 1) * 50 : page * 50]
+                    ],
+                    "meta": {
+                        "page": page,
+                        "perPage": 50,
+                        "totalPages": max(1, -(-len(known) // 50)),
+                        "totalRecords": len(known),
+                        "firstNumber": known[0] if known else None,
+                        "lastNumber": known[-1] if known else None,
+                    },
+                }
+        return None
+
+    def catalog(self, query, first):
+        found = [
+            work
+            for work in self.library.works
+            if slugify(first("search")) in work["slug"]
+            and (not query.get("category") or slugify(work["kind"]) in query["category"])
+            and set(query.get("genre", [])) <= {slugify(genre) for genre in work["genres"]}
+            and first("status", work["status"].lower()).lower() == work["status"].lower()
+            and int(first("minYear", "0")) <= work["year"] <= int(first("maxYear", "9999"))
+            and work["slug"].startswith(first("letter").lower())
+        ]
+        if first("order") == "title":
+            found.sort(key=lambda work: work["slug"])
+        page = int(first("page", "1"))
+        return {
+            "data": [
+                self.summary(work)
+                for work in found[(page - 1) * self.PER_PAGE : page * self.PER_PAGE]
+            ],
+            "meta": self.meta(
+                page=page,
+                perPage=self.PER_PAGE,
+                totalPages=max(1, -(-len(found) // self.PER_PAGE)),
+                totalRecords=len(found),
+                capped=False,
+                categories=[
+                    self.category(name)
+                    for name in ("TV Anime", "Película", "OVA", "Especial", "ONA")
+                ],
+                genres=[self.category(name) for name in self.library.genres],
+                years=list(range(2014, 2027)),
+            ),
+        }
+
+
+def write_profile(template, folder, library, answers, downloads=True, settings=None):
+    """A profile in `folder` from `template`, the empty one the app itself created: the schema
+    is always the one of the build under test."""
+    folder.mkdir(parents=True)
+    shutil.copy(template / "library.sqlite3", folder / "library.sqlite3")
+    now = library.now
+    with sqlite3.connect(folder / "library.sqlite3") as db:
+        db.execute("PRAGMA foreign_keys = ON")
+
+        def insert(table, **values):
+            return db.execute(
+                f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                list(values.values()),
+            ).lastrowid
+
+        def path(work, number):
+            name = work["title"].replace(":", "")[:60].strip()
+            return folder / "downloads" / name / f"{name} - {label(number)}.mp4"
+
+        def add_file(work, number, size):
+            file = path(work, number)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(CLIP, file)
+            media = insert(
+                "media_file", path=file.as_posix(), path_key=file.as_posix().casefold(), size=size
+            )
+            insert("episode_file", slug=work["slug"], number=number, file_id=media)
+
+        kept = [work for work in library.works if work["library"]]
+        for index, work in enumerate(kept):
+            seen = work["watched"] or work["watching"]
+            insert(
+                "anime",
+                slug=work["slug"],
+                title=work["title"],
+                synopsis=work["synopsis"],
+                poster_url=answers.picture("poster", work) or "",
+                backdrop_url=answers.picture("backdrop", work) or "",
+                category=work["kind"],
+                status=work["status"],
+                episode_count=work["total"],
+                genres=", ".join(work["genres"]),
+                start_year=work["year"],
+                in_library=1,
+                added_at=ms(now - (len(kept) - index) * DAY),
+                favorite=work["favorite"],
+                archived=work["archived"],
+                auto_download=work["autoDownload"],
+                last_activity_at=ms(now - timedelta(hours=7 * index + 2)) if seen else None,
+                refreshed_at=ms(now - timedelta(hours=1)),
+                episodes_synced_at=ms(now - timedelta(hours=1)),
+            )
+            watching = work["watching"] or [None, 0, 0]
+            for number, published in work["episodes"].items():
+                watched = int(number) in work["watched"]
+                current = number == watching[0]
+                insert(
+                    "episode",
+                    slug=work["slug"],
+                    number=number,
+                    source_episode_id=f"{work['id']}-{number}",
+                    image_url=answers.picture("episode", work, number) or "",
+                    published_at=ms(published),
+                    known_at=ms(published),
+                    is_new=number in work["new"],
+                    state=2 if watched else 1 if current else 0,
+                    position_ms=watching[1] * 1000 if current else 0,
+                    duration_ms=watching[2] * 1000 if current else 0,
+                    state_at=ms(now - timedelta(hours=7 * index + 2)) if watched or current else None,
+                )
+            for number in work["files"]:
+                add_file(work, number, (290 + int(work["id"]) % 9 * 17 + number % 5 * 8) * MB)
+
+        for name in dict.fromkeys(work["franchise"] for work in kept if work["franchise"]):
+            members = [work for work in kept if work["franchise"] == name]
+            franchise = insert("franchise", title=name)
+            for work in members:
+                insert("franchise_member", franchise_id=franchise, slug=work["slug"])
+                for _, other in library.related(work):
+                    if other["library"]:
+                        insert(
+                            "anime_relation", source_slug=work["slug"], target_slug=other["slug"]
+                        )
+
+        order = 0
+        for row in library.downloads if downloads else []:
+            work = library.by_title[row["work"]]
+            for number in numbers(row["episodes"]):
+                order += 1
+                size = row.get("size", 0) * MB
+                finished = row.get("finished")
+                insert(
+                    "download",
+                    slug=work["slug"],
+                    number=number,
+                    anime_title=work["title"],
+                    origin=row.get("origin", "manual"),
+                    state=row["state"],
+                    provider=row.get("provider"),
+                    source_id=f"demo{order:04d}" if row.get("provider") else None,
+                    target_path=path(work, number).as_posix(),
+                    bytes_done=size if finished else int(size * row.get("done", 0)),
+                    bytes_total=size,
+                    error_code=row.get("issue"),
+                    error_detail=row.get("detail"),
+                    attempts=1 if row.get("issue") else 0,
+                    retry_at=ms(now + timedelta(seconds=row["retry"])) if "retry" in row else None,
+                    queue_order=order,
+                    created_at=ms(now - timedelta(hours=(finished or 1) + 1)),
+                    updated_at=ms(now - timedelta(minutes=order)),
+                    finished_at=ms(now - timedelta(hours=finished, minutes=order))
+                    if finished
+                    else None,
+                    forced=row.get("forced", False),
+                )
+    db.close()
+    write_settings(folder, settings or {})
+    # The players of a walk show nothing and make no sound.
+    (folder / "mpv").mkdir(exist_ok=True)
+    (folder / "mpv" / "mpv.conf").write_text("vo=null\nao=null\n", encoding="utf-8")
+
+
+def write_settings(folder, values):
+    values = {
+        "notifications/enabled": "false",
+        "updates/mode": "manual",
+        "jdownloader/endpoint": "http://127.0.0.1:9",  # never the JDownloader of this PC
+        **values,
+    }
+    groups = {}
+    for key, value in values.items():
+        group, _, name = key.partition("/")
+        groups.setdefault(group, []).append(f"{name.replace('/', chr(92))}={value}")
+    (folder / "settings.ini").write_text(
+        "\n".join(f"[{group}]\n" + "\n".join(lines) + "\n" for group, lines in groups.items()),
+        encoding="utf-8",
+    )
+
+
+def link_device(folder):
+    """A PC already linked: its identity lives in the profile, as in every test profile."""
+    (folder / "remote-credential.json").write_text(
+        json.dumps({"id": "smoke-device", "token": "smoke"}), encoding="utf-8"
+    )
+    (folder / "remote-journal.json").write_text(
+        json.dumps({"deviceName": "PC del salón", "requests": {}}), encoding="utf-8"
+    )
+
+
+def cache_answer(folder, base, path, body, moment):
+    """What the app would have saved of an answer it got at `moment`."""
+    url = base + quote(path, safe="/?=&%")
+    file = folder / "cache" / "api" / (hashlib.sha256(url.encode()).hexdigest() + ".json")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(body), encoding="utf-8")
+    os.utime(file, (moment.timestamp(), moment.timestamp()))
