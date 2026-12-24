@@ -11,14 +11,14 @@ Card {
 
     readonly property string happened: item.state === "upcoming" ? "" : item.stateLabel ?? ""
     readonly property bool out: item.state === "aired" || item.state === "finale"
-    readonly property bool followed: item.inLibrary === true
+    readonly property bool followed: item.followed === true
 
     text: item.title ?? ""
     caption: "Ep. " + (item.episode ?? "") + (item.until ? " · " + item.until : item.category ? " · " + item.category : "")
     implicitHeight: 72
     padding: 0
     Accessible.name: [text, "episodio " + (item.episode ?? ""), item.time ?? "", item.until || happened,
-                      followed ? "en tu biblioteca" : ""]
+                      followed ? "lo sigues" : ""]
                      .filter(part => part !== "").join(", ")
     ToolTip.visible: (hovered || focusShown) && title.truncated
     ToolTip.delay: Tokens.tooltipDelay

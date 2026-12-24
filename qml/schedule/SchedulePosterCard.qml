@@ -13,14 +13,14 @@ Card {
     readonly property bool lit: hovered || focusShown
     readonly property real posterHeight: Math.round(width * 1.42)
     readonly property string happened: item.state === "upcoming" ? "" : item.stateLabel ?? ""
-    readonly property bool followed: item.inLibrary === true
+    readonly property bool followed: item.followed === true
 
     text: item.title ?? ""
     caption: "Ep. " + (item.episode ?? "") + (item.until ? " · " + item.until : item.category ? " · " + item.category : "")
     implicitWidth: 190
     implicitHeight: posterHeight + Theme.posterTextHeight
     Accessible.name: [text, "episodio " + (item.episode ?? ""), item.time ?? "", item.until || happened,
-                      followed ? "en tu biblioteca" : ""]
+                      followed ? "lo sigues" : ""]
                      .filter(part => part !== "").join(", ")
     ToolTip.visible: (hovered || focusShown) && title.truncated
     ToolTip.delay: Tokens.tooltipDelay
