@@ -281,9 +281,8 @@ private slots:
                                   << int(Action::Rewatch) << QStringLiteral("Volver a ver")
                                   << QString() << QString();
         QTest::newRow("all seen, the first not on disk")
-            << finished << QList<double>{1, 2, 3} << QList<double>{3} << -1 << int(Action::Rewatch)
-            << QStringLiteral("Volver a ver") << QStringLiteral("Descargar el episodio 1")
-            << QString();
+            << finished << QList<double>{1, 2, 3} << QList<double>{3} << -1 << int(Action::Download)
+            << QStringLiteral("Descargar ep. 1") << QString() << QString();
         QTest::newRow("all seen, one on its way again")
             << finished << QList<double>{1, 2, 3} << QList<double>{} << int(TaskState::Downloading)
             << int(Action::PauseAll) << QStringLiteral("Pausar · 45 %")
@@ -333,26 +332,27 @@ private slots:
     }
 
     // Everything watched and nothing on disk or on its way: nothing waits here, and the button
-    // steps back to seeing it again. What is seen is never "Descargar todo".
+    // steps back to bringing the first one again, and says so. What is seen is never "Descargar
+    // todo".
     void everythingWatchedWithNothingOnDisk_data() {
         QTest::addColumn<int>("first");
         QTest::addColumn<int>("count");
         QTest::addColumn<QString>("category");
-        QTest::addColumn<QString>("hint");
+        QTest::addColumn<QString>("text");
         QTest::newRow("from episode 1")
-            << 1 << 3 << QStringLiteral("TV Anime") << QStringLiteral("Descargar el episodio 1");
+            << 1 << 3 << QStringLiteral("TV Anime") << QStringLiteral("Descargar ep. 1");
         QTest::newRow("with an episode 0")
-            << 0 << 23 << QStringLiteral("TV Anime") << QStringLiteral("Descargar el episodio 0");
+            << 0 << 23 << QStringLiteral("TV Anime") << QStringLiteral("Descargar ep. 0");
         QTest::newRow("a film") << 1 << 1 << QStringLiteral("Película")
-                                << QStringLiteral("Descargar de nuevo");
+                                << QStringLiteral("Descargar película");
         QTest::newRow("a single episode")
-            << 1 << 1 << QStringLiteral("OVA") << QStringLiteral("Descargar de nuevo");
+            << 1 << 1 << QStringLiteral("OVA") << QStringLiteral("Descargar");
     }
     void everythingWatchedWithNothingOnDisk() {
         QFETCH(int, first);
         QFETCH(int, count);
         QFETCH(QString, category);
-        QFETCH(QString, hint);
+        QFETCH(QString, text);
         Fixture f;
         f.downloads = f.root.filePath(QStringLiteral("Anime"));
         QVERIFY(f.open(api::AnimeStatus::Finished, first, count, category));
@@ -360,9 +360,9 @@ private slots:
             QVERIFY(f.watch(number));
         }
         f.show(QStringLiteral("a"), true);
-        QCOMPARE(f.view->primaryAction(), Action::Rewatch);
-        QCOMPARE(f.view->primaryText(), QStringLiteral("Volver a ver"));
-        QCOMPARE(f.view->primaryHint(), hint);
+        QCOMPARE(f.view->primaryAction(), Action::Download);
+        QCOMPARE(f.view->primaryText(), text);
+        QCOMPARE(f.view->primaryHint(), QString()); // the text says it all
         QVERIFY(f.view->primaryEnabled());
         QVERIFY(f.view->primaryQuiet());
         QVERIFY(!f.view->showSecondaryDownload());

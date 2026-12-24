@@ -703,7 +703,9 @@ void AnimeView::summarizeSeen(Summary& summary) const {
     } else if (single() && !episodes_.episodes().first().filePath.isEmpty()) {
         summary.primary = PrimaryAction::Rewatch;
     } else if (!(single() ? followFilm(summary) : followDownloads(summary))) {
-        summary.primary = airing() ? PrimaryAction::Upcoming : PrimaryAction::Rewatch;
+        summary.primary = airing()             ? PrimaryAction::Upcoming
+                          : rewatchDownloads() ? PrimaryAction::Download
+                                               : PrimaryAction::Rewatch;
     }
 }
 
@@ -1027,6 +1029,16 @@ QString AnimeView::batchDownloadText() const {
     return QStringLiteral("Descargar todo (%1)").arg(count);
 }
 
+// "Descargar ep. 9", or a work of one file by what it is.
+QString AnimeView::downloadText(double number) const {
+    if (!single()) {
+        return QStringLiteral("Descargar ep. ") + display::episodeNumber(number);
+    }
+    return source().category.startsWith(QStringLiteral("Pel"), Qt::CaseInsensitive)
+               ? QStringLiteral("Descargar película")
+               : QStringLiteral("Descargar");
+}
+
 // A verb and what it acts on: "Ver ep. 9", "Descargar todo (8)", or "Reanudar la descarga".
 QString AnimeView::primaryText() const {
     const auto object = [this](const QString& film) {
@@ -1042,14 +1054,11 @@ QString AnimeView::primaryText() const {
         return (resume ? QStringLiteral("Continuar") : QStringLiteral("Ver")) + object({});
     }
     case PrimaryAction::Rewatch:
-        return QStringLiteral("Volver a ver");
+        return rewatchText();
     case PrimaryAction::NextSeason:
         return QStringLiteral("Seguir con ") + next_season_->work.title;
     case PrimaryAction::Download:
-        return QStringLiteral("Descargar") +
-               object(source().category.startsWith(QStringLiteral("Pel"), Qt::CaseInsensitive)
-                          ? QStringLiteral(" película")
-                          : QString());
+        return downloadText(*summary_.target);
     case PrimaryAction::Queued:
         return QStringLiteral("Pausar") + object(download);
     case PrimaryAction::Downloading:
@@ -1141,13 +1150,6 @@ QString AnimeView::primaryHint() const {
         return QStringLiteral("Reanudar ") + download;
     case PrimaryAction::Failed:
         return QStringLiteral("Reintentar ") + download;
-    case PrimaryAction::Rewatch: { // it plays, unless the file is gone
-        const auto episode = episodes_.episode(*summary_.target);
-        return episode && !episode->filePath.isEmpty() ? QString()
-               : single()                              ? QStringLiteral("Descargar de nuevo")
-                                                       : QStringLiteral("Descargar el episodio ") +
-                                display::episodeNumber(*summary_.target);
-    }
     default:
         return {};
     }
@@ -2060,16 +2062,28 @@ QVariantMap AnimeView::nextSeason() const {
     return next;
 }
 
-void AnimeView::rewatch() {
+bool AnimeView::canRewatch() const {
+    return summary_.primary == PrimaryAction::NextSeason &&
+           !(rewatchDownloads() && episodes_.task(firstNumber()));
+}
+
+bool AnimeView::rewatchDownloads() const {
     const auto& episodes = episodes_.episodes();
-    if (episodes.isEmpty()) {
+    return !episodes.isEmpty() && episodes.first().filePath.isEmpty();
+}
+
+QString AnimeView::rewatchText() const {
+    return rewatchDownloads() ? downloadText(firstNumber()) : QStringLiteral("Volver a ver");
+}
+
+void AnimeView::rewatch() {
+    if (episodes_.episodes().isEmpty()) {
         return;
     }
-    const auto& first = episodes.first();
-    if (first.filePath.isEmpty()) {
-        download(first.number);
+    if (rewatchDownloads()) {
+        download(firstNumber());
     } else {
-        play(first.number);
+        play(firstNumber());
     }
 }
 

@@ -347,6 +347,8 @@ def more(app, shot):
     shot(app, "again-on-disk")
     app.anime("Neko no Hikōki")
     shot(app, "film-again")
+    app.anime("Minatogawa Rowing")
+    shot(app, "again-without-file")
     app.anime("Origami Senki")
     app.click("Más opciones")
     app.choose("Quitar de la biblioteca…")

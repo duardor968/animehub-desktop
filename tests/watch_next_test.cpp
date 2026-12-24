@@ -173,6 +173,9 @@ private slots:
         QVERIFY(app.page->primaryEnabled() && !app.page->primaryQuiet());
         QVERIFY(app.page->canRewatch());
         QVERIFY(!app.page->showSecondaryDownload());
+        // Beside it, seeing it again says what a press does.
+        QCOMPARE(app.page->rewatchText(), QStringLiteral("Descargar ep. 1"));
+        QVERIFY(app.page->rewatchDownloads());
         QCOMPARE(app.nextText(), app.page->primaryText());
 
         QSignalSpy next(app.page.get(), &AnimeView::nextSeasonRequested);
@@ -184,11 +187,20 @@ private slots:
 
         // The sequel seen from its own page too: nothing else, and the button steps back.
         QVERIFY(fixture.service->markWatchedThrough(kTwo, 2));
-        QCOMPARE(app.page->primaryAction(), Action::Rewatch);
+        QCOMPARE(app.page->primaryAction(), Action::Download);
         QVERIFY(app.page->primaryQuiet() && !app.page->canRewatch());
         // Undone there, it is back.
         QVERIFY(fixture.service->markAllUnwatched(kTwo));
         QCOMPARE(app.page->primaryAction(), Action::NextSeason);
+
+        // The first episode on its way, and on disk.
+        app.page->rewatch();
+        QVERIFY(!app.page->canRewatch());
+        QVERIFY(!fixture.keep(kOne, 1).isEmpty());
+        app.page->open(kTwo);
+        app.page->open(kOne);
+        QVERIFY(app.page->canRewatch() && !app.page->rewatchDownloads());
+        QCOMPARE(app.page->rewatchText(), QStringLiteral("Volver a ver"));
     }
 
     // An anime that is not followed keeps no relations: its page has those the API gives, and
@@ -204,7 +216,7 @@ private slots:
         QVERIFY(fixture.add(kOne, QStringLiteral("Frieren"), 1, 1));
         QVERIFY(fixture.repo->setFlag(kOne, library::Flag::Notify, false));
         app.page->open(kOne);
-        QCOMPARE(app.page->primaryAction(), Action::Rewatch);
+        QCOMPARE(app.page->primaryAction(), Action::Download);
         QTRY_COMPARE(app.page->primaryText(), QStringLiteral("Seguir con Frieren 2"));
         QTRY_VERIFY(!app.page->refreshing());
         QCOMPARE(fixture.repo->sequelsOf(kOne)->size(), 0);
@@ -216,7 +228,7 @@ private slots:
         // Taken out of the library by hand, it is not brought up again.
         QVERIFY(fixture.repo->setInLibrary(kTwo, true));
         QVERIFY(fixture.service->remove(kTwo));
-        QCOMPARE(app.page->primaryAction(), Action::Rewatch);
+        QCOMPARE(app.page->primaryAction(), Action::Download);
     }
 
     void aSequelNotStartedYetSaysWhen_data() {
@@ -246,7 +258,7 @@ private slots:
                      QStringLiteral("upcoming"));
         QCOMPARE(app.page->nextSeason().value(QStringLiteral("when")).toString(), when);
         QCOMPARE(figure(*app.page, QStringLiteral("Secuela")), when);
-        QCOMPARE(app.page->primaryAction(), Action::Rewatch); // nothing to press for it
+        QCOMPARE(app.page->primaryAction(), Action::Download); // nothing to press for it
         QVERIFY(app.page->primaryQuiet());
     }
 
@@ -348,7 +360,7 @@ private slots:
         QVERIFY(fixture.service->archive(kTwo, true));
         QTRY_VERIFY(app.home->featured().isEmpty());
         app.page->open(kOne);
-        QCOMPARE(app.page->primaryAction(), Action::Rewatch);
+        QCOMPARE(app.page->primaryAction(), Action::Download);
         QVERIFY(fixture.service->archive(kOne, true)); // both put away: from there, it goes on
         QCOMPARE(app.page->primaryAction(), Action::NextSeason);
         QTRY_VERIFY(app.home->featured().isEmpty());

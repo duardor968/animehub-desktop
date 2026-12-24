@@ -152,8 +152,8 @@ Flow {
         }
         Quiet {
             visible: root.view.canRewatch && !root.brief
-            text: "Volver a ver"
-            icon.source: Theme.source(Theme.icon.play)
+            text: root.view.rewatchText
+            icon.source: Theme.source(root.view.rewatchDownloads ? Theme.icon.download : Theme.icon.play)
             onClicked: root.view.rewatch()
         }
         // Watching or downloading also adds it; this is for keeping it without either.

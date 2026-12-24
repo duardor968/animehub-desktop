@@ -106,8 +106,8 @@ class AnimeView final : public QObject {
     // DownloadAll while unqueued unwatched episodes remain, switching to PauseAll/ResumeAll/Failed
     // only once every one is already in the queue. Single-episode works follow their one task.
     // With everything watched: NextSeason when a sequel can be watched, else its downloads if any,
-    // Upcoming while it airs, and Rewatch, which steps back (see primaryQuiet). What is watched is
-    // never offered for download by itself.
+    // Upcoming while it airs, and Rewatch, or Download without the file of the first episode, which
+    // step back (see primaryQuiet). The rest of what is watched is never offered for download.
     Q_PROPERTY(PrimaryAction primaryAction READ primaryAction NOTIFY actionChanged)
     Q_PROPERTY(QString primaryText READ primaryText NOTIFY actionChanged)
     Q_PROPERTY(bool primaryEnabled READ primaryEnabled NOTIFY actionChanged)
@@ -151,8 +151,11 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QVariantMap nextSeason READ nextSeason NOTIFY actionChanged)
     // The main button is drawn as a secondary one: nothing here waits to be watched.
     Q_PROPERTY(bool primaryQuiet READ primaryQuiet NOTIFY actionChanged)
-    // "Volver a ver", as a secondary button beside "Seguir con…": see rewatch().
+    // Watching it again, as a secondary button beside "Seguir con…" (see rewatch()): not while the
+    // first episode is on its way. Its text says what it does: "Volver a ver", "Descargar ep. 1".
     Q_PROPERTY(bool canRewatch READ canRewatch NOTIFY actionChanged)
+    Q_PROPERTY(bool rewatchDownloads READ rewatchDownloads NOTIFY actionChanged FINAL)
+    Q_PROPERTY(QString rewatchText READ rewatchText NOTIFY actionChanged FINAL)
     // Kept for some other time ("Ver más tarde"): `notify` and `autoDownload` read false meanwhile.
     Q_PROPERTY(bool watchLater READ watchLater NOTIFY flagsChanged)
     // What this anime's downloads ask for, and the choices as a list shows them, by Audio value:
@@ -295,11 +298,12 @@ public:
 
     [[nodiscard]] QVariantMap nextSeason() const;
     [[nodiscard]] bool primaryQuiet() const {
-        return summary_.primary == PrimaryAction::Rewatch;
+        return summary_.primary == PrimaryAction::Rewatch ||
+               (summary_.primary == PrimaryAction::Download && seen());
     }
-    [[nodiscard]] bool canRewatch() const {
-        return summary_.primary == PrimaryAction::NextSeason;
-    }
+    [[nodiscard]] bool canRewatch() const;
+    [[nodiscard]] bool rewatchDownloads() const;
+    [[nodiscard]] QString rewatchText() const;
     [[nodiscard]] bool watchLater() const;
     [[nodiscard]] Audio audio() const;
     [[nodiscard]] QStringList audioChoices() const;
@@ -477,6 +481,7 @@ private:
     bool followDownloads(Summary& summary) const;
     bool followFilm(Summary& summary) const;
     [[nodiscard]] int queuedPlace(qint64 task_id) const;
+    [[nodiscard]] QString downloadText(double number) const;
     // Seen to the end: what is left of it, if anything, comes later.
     [[nodiscard]] bool seen() const;
     // Looks again for what to watch next: by what the library knows and this page's relations,

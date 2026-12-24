@@ -434,11 +434,14 @@ SERIES = "Lemon Soda Detectives"  # 12 episodes: the first watched, 2 to 4 on th
 def finished(app):
     """A series seen to its end goes on with the next one, and never offers to download itself."""
     app.anime("Shiroi Kiro")
-    expect(app.sees("Volver a ver"), "to watch it again")
+    expect(app.sees("Descargar ep. 1", role="Button"), "without its file, watching it again starts by bringing it")
+    expect(not app.sees("Volver a ver"), "and it does not say otherwise")
     expect(not app.find(like="Descargar todo"), "nothing about downloading what was watched")
+    app.anime("Neko no Hikōki")
+    expect(app.sees("Volver a ver"), "with its file, to watch it again")
 
     app.anime("Hoshikuzu Ferry")
-    expect(app.sees("Volver a ver"), "to watch it again, beside its next season")
+    expect(app.sees("Descargar ep. 1", role="Button"), "the same beside its next season")
     app.click("Seguir con Hoshikuzu Ferry: Segunda travesía")
     app.until(
         "its next season opens",
