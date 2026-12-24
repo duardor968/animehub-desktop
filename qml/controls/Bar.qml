@@ -60,11 +60,14 @@ Item {
         return shown
     }
     readonly property var fit: {
+        // The page's part first: while a page is being made, asking for it may still set the pieces.
+        const limit = available
+        const order = yields
         let room = fullWidth
         const given = []
         let opened = overflow === null || told(overflow, "wanted")
-        while (room > available && given.length < yields.length) {
-            const item = yields[given.length]
+        while (room > limit && given.length < order.length) {
+            const item = order[given.length]
             given.push(item)
             if (!told(item, "wanted"))
                 continue
@@ -75,7 +78,7 @@ Item {
                 opened = true
             }
         }
-        return { given: given, lacking: Math.max(0, room - available) }
+        return { given: given, lacking: Math.max(0, room - limit) }
     }
 
     // What a piece says of itself, if it is one that says it.
