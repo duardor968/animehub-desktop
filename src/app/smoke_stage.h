@@ -157,6 +157,12 @@ public:
         (void)window_->grabWindow();
     }
 
+    // What has left goes at once. Qt may turn first to the rows a list of it was still making, and
+    // complain that it cannot; how often depends on the machine.
+    static void discard() {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+
 private:
     static bool loading(const QQuickItem* item) {
         constexpr int kLoading = 2; // Image.Loading and Loader.Loading
@@ -190,6 +196,7 @@ private:
     }
     static void pump(int ms) {
         beat();
+        discard();
         QCoreApplication::processEvents(QEventLoop::AllEvents);
         if (ms > 0) {
             QEventLoop loop;

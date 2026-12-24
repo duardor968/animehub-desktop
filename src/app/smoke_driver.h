@@ -48,14 +48,16 @@ namespace animehub::app::smoke {
 // Qt only reads the system's contrast and motion settings, which a walk never touches: an explicit
 // instantiation may name the private members that hold them.
 template <auto Contrast, auto Motion> struct HintsAccess {
-    friend void preferAccessible(QAccessibilityHintsPrivate& hints) {
-        hints.*Contrast = Qt::ContrastPreference::HighContrast;
-        hints.*Motion = Qt::MotionPreference::ReducedMotion;
+    friend void prefer(QAccessibilityHintsPrivate& hints, Qt::ContrastPreference contrast,
+                       Qt::MotionPreference motion) {
+        hints.*Contrast = contrast;
+        hints.*Motion = motion;
     }
 };
 template struct HintsAccess<&QAccessibilityHintsPrivate::m_contrastPreference,
                             &QAccessibilityHintsPrivate::m_motionPreference>;
-void preferAccessible(QAccessibilityHintsPrivate& hints);
+void prefer(QAccessibilityHintsPrivate& hints, Qt::ContrastPreference contrast,
+            Qt::MotionPreference motion);
 
 class Driver {
 public:
@@ -78,6 +80,8 @@ public:
                          &QGuiApplication::focusObjectChanged);
         window->contentItem()->forceActiveFocus(Qt::ActiveWindowFocusReason);
         QGuiApplication::styleHints()->setCursorFlashTime(0); // a caret that is always there
+        // The same walk on every machine: a server, as the one of the CI, has its animations off.
+        setHints(Qt::ContrastPreference::NoPreference, Qt::MotionPreference::NoPreference);
         socket_.setProxy(QNetworkProxy::NoProxy);
         QObject::connect(&socket_, &QTcpSocket::readyRead, &socket_, [this] { read(); });
         QObject::connect(&socket_, &QTcpSocket::disconnected, &socket_,
@@ -94,12 +98,21 @@ public:
     }
 
 private:
+    static void setHints(Qt::ContrastPreference contrast, Qt::MotionPreference motion) {
+        auto* hints = const_cast<QAccessibilityHints*>(qGuiApp->styleHints()->accessibility());
+        prefer(*static_cast<QAccessibilityHintsPrivate*>(QObjectPrivate::get(hints)), contrast,
+               motion);
+        emit hints->contrastPreferenceChanged(contrast);
+        emit hints->motionPreferenceChanged(motion);
+    }
+
     void read() {
         while (socket_.canReadLine()) {
             const auto request = QJsonDocument::fromJson(socket_.readLine()).object();
             QJsonObject answer;
             error_.clear();
             const auto value = run(request);
+            Stage::discard();
             if (stage_.window()->isVisible())
                 error_ = QStringLiteral("the hidden window was shown");
             if (error_.isEmpty())
@@ -187,10 +200,7 @@ private:
         if (name == u"popups")
             return popups();
         if (name == u"contrast") { // the system's high contrast and reduced motion, both on
-            auto* hints = const_cast<QAccessibilityHints*>(qGuiApp->styleHints()->accessibility());
-            preferAccessible(*static_cast<QAccessibilityHintsPrivate*>(QObjectPrivate::get(hints)));
-            emit hints->contrastPreferenceChanged(Qt::ContrastPreference::HighContrast);
-            emit hints->motionPreferenceChanged(Qt::MotionPreference::ReducedMotion);
+            setHints(Qt::ContrastPreference::HighContrast, Qt::MotionPreference::ReducedMotion);
             return settle();
         }
         // What only a real download, JDownloader or a published update would bring.

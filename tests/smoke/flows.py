@@ -1629,7 +1629,10 @@ def franchise_bar(app):
         foot = app.find(**bar)[0]["box"]
         expect(top >= foot[1] + foot[3], f"the poster whole under the bar, not at {top}")
 
-    # Its menu is the franchise's; and the header comes back with the keyboard where it was.
+    # Its menu is the franchise's; and the header comes back with the keyboard where it was. Off the
+    # poster first: the tooltip of its cut title, once it is up, lies over the bar.
+    app.key("Shift+Tab")
+    expect("Más opciones" in app.focus()["labels"], "back to the bar")
     app.click("Más opciones", in_=bar)
     expect(app.sees("Añadir anime…", role="MenuItem"), "the menu of the franchise")
     app.key("Esc")
