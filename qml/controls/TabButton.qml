@@ -46,6 +46,7 @@ T.TabButton {
             radius: 1.5
             color: Tokens.accent
         }
-        FocusRing { target: control; radiusInside: 8 }
+        // Inside: the bar lies against the window's edge.
+        FocusRing { target: control; radiusInside: 8; inset: true }
     }
 }
