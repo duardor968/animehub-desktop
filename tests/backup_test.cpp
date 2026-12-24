@@ -4,6 +4,7 @@
 #include "backup/recover.h"
 #include "backup/restore.h"
 #include "backup/settings_copy.h"
+#include "closed_folder.h"
 #include "downloads/download_repository.h"
 #include "library/library_repository.h"
 
@@ -1635,6 +1636,43 @@ private slots:
         QCOMPARE(again->alreadyLinked, 5); // files: one of them holds two episodes
         QCOMPARE(searchFolder(data_, path(u"unplugged"_s)).error().issue,
                  BackupIssue::FolderMissing);
+    }
+
+    // What cannot be looked into is said, and nothing is said of what it holds.
+    void saysWhatItCouldNotRead() {
+        fill(data_, u"Obra"_s, 2, 1);
+        const auto folder = path(u"disk"_s);
+        for (const auto* name : {"Obra 1/Obra 1 - 01.mp4", "Obra 2/Obra 2 - 01.mp4"})
+            write(folder + u'/' + QString::fromLatin1(name), "video");
+        QVERIFY(QDir().mkpath(folder + u"/empty"_s));
+        QCOMPARE(searchFolder(data_, folder)->found.size(), 2);
+        QCOMPARE(searchFolder(data_, folder)->unreadable, QStringList());
+        QCOMPARE(searchFolder(data_, folder + u"/empty"_s)->found.size(), 0);
+        {
+            const testing::ClosedFolder closed(folder + u"/Obra 2"_s);
+            if (!closed.isClosed())
+                QSKIP("the administrator can read every folder");
+            const auto result = searchFolder(data_, folder);
+            QVERIFY(result);
+            QCOMPARE(result->found.size(), 1);
+            QCOMPARE(result->unreadable, QStringList{folder + u"/Obra 2"_s});
+            QCOMPARE(searchFolder(data_, folder + u"/Obra 2"_s).error().issue,
+                     BackupIssue::FolderUnreadable);
+        }
+        {
+            const testing::ClosedFolder closed(folder);
+            QCOMPARE(searchFolder(data_, folder).error().issue, BackupIssue::FolderUnreadable);
+        }
+        QCOMPARE(searchFolder(data_, folder)->found.size(), 2);
+#ifndef Q_OS_WIN
+        // Its names can be read, and nothing of its files.
+        QVERIFY(QFile::setPermissions(folder + u"/Obra 2"_s, QFile::ReadOwner));
+        const auto names = searchFolder(data_, folder);
+        QVERIFY(QFile::setPermissions(folder + u"/Obra 2"_s,
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QCOMPARE(names->unreadable, QStringList{folder + u"/Obra 2"_s});
+        QCOMPARE(names->unknown.size(), 0);
+#endif
     }
 
     // Alone, without restoring: the folder moved and the library still names the old one.

@@ -63,13 +63,16 @@ struct SearchResult {
     QList<FoundEpisode> missing; // `path` and `size`, as the library had them
     QList<UnknownVideo> unknown;
     int alreadyLinked = 0; // videos whose episodes already have their file
+    // Folders inside it that could not be looked into: of what they hold, nothing is said above.
+    QStringList unreadable;
 
     [[nodiscard]] int foundEpisodes() const;
 };
 
 // Looks through `folder` and the ones inside it. A video is an episode's when it has the name and
 // size of the file the library had for it, or the name AnimeHub gives that episode and a size that
-// does not contradict the known one. `looked` gets how many videos it has seen so far.
+// does not contradict the known one. `looked` gets how many videos it has seen so far. A `folder`
+// that cannot be read is an error, FolderUnreadable.
 Backed<SearchResult> searchFolder(const QString& data, const QString& folder,
                                   std::stop_token stop = {},
                                   const std::function<void(int)>& looked = {});

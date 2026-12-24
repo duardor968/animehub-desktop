@@ -22,13 +22,14 @@ enum class BackupIssue {
     LibraryDamaged, // the library in use cannot be read
     LibraryBusy,    // another AnimeHub has it open
     FolderMissing,
+    FolderUnreadable,   // it is there, and the system does not let AnimeHub look inside
     LibraryUnavailable, // the library or its settings cannot be opened now; nothing says damage
 };
 
 struct BackupError {
     BackupIssue issue = BackupIssue::CannotRead;
-    QString detail;  // for the log, or the path it is about
-    QString version; // NewerVersion: the AnimeHub that wrote it
+    QString detail;       // for the log, or the path it is about
+    QString version;      // NewerVersion: the AnimeHub that wrote it
 };
 
 template <class T> using Backed = std::expected<T, BackupError>;

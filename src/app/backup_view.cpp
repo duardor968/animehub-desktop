@@ -63,6 +63,20 @@ QString numbersText(QList<double> numbers) {
            ranges.join(QStringLiteral(", "));
 }
 
+// What could not be looked into, by its name inside `folder`: "No se pudo leer la carpeta Anime/B".
+QString unreadText(const QStringList& folders, const QString& folder) {
+    constexpr qsizetype kNamed = 3;
+    QStringList names;
+    for (const auto& path : folders.first(std::min(folders.size(), kNamed)))
+        names << QDir::toNativeSeparators(QDir(folder).relativeFilePath(path));
+    if (folders.size() == 1)
+        return QStringLiteral("No se pudo leer la carpeta ") + names.first();
+    const auto more = folders.size() - names.size();
+    const auto last = more > 0 ? QStringLiteral("%1 más").arg(number(more)) : names.takeLast();
+    return QStringLiteral("No se pudieron leer %1 carpetas: %2 y %3")
+        .arg(number(folders.size()), names.join(QStringLiteral(", ")), last);
+}
+
 // One line per work of a list sorted by work.
 QVariantList byWork(const QList<backup::FoundEpisode>& found) {
     QVariantList works;
@@ -218,6 +232,9 @@ QString BackupView::describe(const BackupError& error) {
                               "biblioteca. Ciérralo y vuelve a intentarlo.");
     case BackupIssue::FolderMissing:
         return QStringLiteral("La carpeta no existe o su disco no está conectado.");
+    case BackupIssue::FolderUnreadable:
+        return QStringLiteral("No se pudo leer la carpeta. Comprueba que tienes permiso para "
+                              "abrirla.");
     case BackupIssue::LibraryUnavailable:
         return QStringLiteral("No se pudo abrir la biblioteca. Comprueba que queda espacio en el "
                               "disco y que ningún otro programa la está usando.");
@@ -397,7 +414,9 @@ QVariantMap BackupView::search() const {
         summary << episodes(found) + (found == 1 ? QStringLiteral(" encontrado")
                                                  : QStringLiteral(" encontrados"));
     else
-        summary << QStringLiteral("Ningún episodio por enlazar en esta carpeta");
+        summary << (search_->unreadable.isEmpty()
+                        ? QStringLiteral("Ningún episodio por enlazar en esta carpeta")
+                        : QStringLiteral("ningún episodio por enlazar"));
     if (missing > 0)
         summary << (missing == 1 ? QStringLiteral("1 no está")
                                  : QStringLiteral("%1 no están").arg(number(missing)));
@@ -407,11 +426,16 @@ QVariantMap BackupView::search() const {
     if (search_->alreadyLinked > 0)
         summary << counted(search_->alreadyLinked, QStringLiteral("vídeo ya enlazado"),
                            QStringLiteral("vídeos ya enlazados"));
+    auto text = summary.join(QStringLiteral(" · "));
+    // The rest is only of what could be read.
+    if (!search_->unreadable.isEmpty())
+        text.prepend(unreadText(search_->unreadable, search_->folder) +
+                     QStringLiteral(". En el resto: "));
     return {{QStringLiteral("folder"), QDir::toNativeSeparators(search_->folder)},
             {QStringLiteral("found"), found},
             {QStringLiteral("missing"), missing},
             {QStringLiteral("unknown"), unknown},
-            {QStringLiteral("summary"), summary.join(QStringLiteral(" · "))}};
+            {QStringLiteral("summary"), text}};
 }
 
 QVariantList BackupView::foundWorks() const {

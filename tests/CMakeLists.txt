@@ -1,6 +1,7 @@
 find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
 
 qt_add_library(animehub-test-support STATIC
+  support/closed_folder.h
   support/download_test_support.h
   support/fake_anilist.cpp
   support/fake_anilist.h

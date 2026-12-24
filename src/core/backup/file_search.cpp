@@ -17,6 +17,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 
 namespace animehub::backup {
@@ -246,6 +247,20 @@ bool isVideo(const QString& path) {
     return kExtensions.contains(QFileInfo(path).suffix().toLower());
 }
 
+// Whether a folder that is there cannot be looked into: its list, or on Linux what is in it, is
+// denied, or its disk fails. The iterator below passes over one without a word.
+bool isUnreadable(const QString& folder) {
+    const auto path = QFileInfo(folder).filesystemFilePath();
+    std::error_code problem;
+    const std::filesystem::directory_iterator list(path, problem);
+    if (!problem)
+        (void)std::filesystem::exists(path / ".", problem);
+    // Windows says "no such file" of an empty disk.
+    return problem == std::errc::permission_denied ||
+           (problem && problem != std::errc::no_such_file_or_directory &&
+            QFileInfo(folder).isDir());
+}
+
 // The episodes AnimeHub would give this file's name to, by its folder when works share a title.
 QList<Episode> episodesNamed(const Library& library, const QFileInfo& file) {
     // As a name is written today: earlier versions left other gaps in them.
@@ -400,6 +415,8 @@ Backed<void> relocateRecords(const QString& data, const QString& from, const QSt
 Backed<SearchResult> searchFolder(const QString& data, const QString& folder, std::stop_token stop,
                                   const std::function<void(int)>& looked) {
     const auto root = cleaned(folder);
+    if (isUnreadable(root))
+        return failed(BackupIssue::FolderUnreadable, folder);
     if (!QFileInfo(root).isDir())
         return failed(BackupIssue::FolderMissing, folder);
     const auto database = openLibrary(libraryPath(data));
@@ -456,12 +473,19 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder, st
     };
     QSet<Episode> found;
     int videos = 0;
-    QDirIterator files(root, QDir::Files, QDirIterator::Subdirectories);
+    QDirIterator files(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot,
+                       QDirIterator::Subdirectories);
     while (files.hasNext()) {
         if (stop.stop_requested())
             return failed(BackupIssue::Cancelled);
         const auto path = files.next();
-        if (!isVideo(path))
+        if (const auto entry = files.fileInfo(); entry.isDir()) {
+            // Links are not followed. Every ext4 disk has a lost+found of the system's.
+            if (!entry.isSymLink() && entry.fileName() != u"lost+found" && isUnreadable(path))
+                result.unreadable.append(path);
+            continue;
+        }
+        if (!isVideo(path) || !QFileInfo::exists(path))
             continue;
         if (looked && ++videos % 50 == 0)
             looked(videos);
@@ -545,6 +569,7 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder, st
     std::ranges::sort(result.found, order);
     std::ranges::sort(result.missing, order);
     std::ranges::sort(result.unknown, {}, &UnknownVideo::path);
+    result.unreadable.sort();
     return result;
 }
 

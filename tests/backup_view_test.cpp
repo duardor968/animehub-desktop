@@ -1,4 +1,5 @@
 #include "app/backup_view.h"
+#include "closed_folder.h"
 #include "library/library_service.h"
 
 #include <QDir>
@@ -7,6 +8,9 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <memory>
+#include <vector>
 
 using namespace animehub;
 using namespace animehub::app;
@@ -240,6 +244,51 @@ private slots:
         QVERIFY(app.view.search().isEmpty());
         app.view.searchIn(QUrl::fromLocalFile(path(u"desconectado"_s)));
         QTRY_COMPARE(app.view.problem(), u"La carpeta no existe o su disco no está conectado."_s);
+    }
+
+    // A folder that cannot be opened is no folder without episodes.
+    void saysWhichFoldersItCouldNotRead() {
+        App app(data_);
+        app.add(u"uno"_s, u"Uno"_s, 2);
+        for (const int number : {1, 2})
+            QVERIFY(app.repository.setEpisodeFile(u"uno"_s, number,
+                                                  path(u"viejo/Uno - 0%1.mp4"_s.arg(number)), 5));
+        const auto folder = path(u"nuevo"_s);
+        write(folder + u"/Uno/Uno - 01.mp4"_s, "video");
+        for (const auto* name : {"b", "c", "d", "e"})
+            write(folder + u'/' + QString::fromLatin1(name) + u"/x.mp4"_s, "x");
+        const auto summary = [&app, &folder] {
+            app.view.searchIn(QUrl::fromLocalFile(folder));
+            return QTest::qWaitFor(
+                       [&app] { return app.view.activity() == BackupView::Activity::None; })
+                       ? app.view.search().value(u"summary"_s).toString()
+                       : QString();
+        };
+        using Closed = std::unique_ptr<animehub::testing::ClosedFolder>;
+        const auto close = [&folder](const QString& name) {
+            return std::make_unique<animehub::testing::ClosedFolder>(folder + name);
+        };
+        std::vector<Closed> closed;
+        closed.push_back(close(u"/b"_s));
+        if (!closed.front()->isClosed())
+            QSKIP("the administrator can read every folder");
+        QCOMPARE(summary(),
+                 u"No se pudo leer la carpeta b. En el resto: 1 episodio encontrado · 1 no "
+                 u"está · 3 vídeos no reconocidos"_s);
+        closed.push_back(close(u"/c"_s));
+        closed.push_back(close(u"/Uno"_s));
+        QCOMPARE(summary(), u"No se pudieron leer 3 carpetas: Uno, b y c. En el resto: ningún "
+                            u"episodio por enlazar · 2 no están · 2 vídeos no reconocidos"_s);
+        closed.push_back(close(u"/d"_s));
+        closed.push_back(close(u"/e"_s));
+        QCOMPARE(summary(),
+                 u"No se pudieron leer 5 carpetas: Uno, b, c y 2 más. En el resto: ningún "
+                 u"episodio por enlazar · 2 no están"_s);
+        closed.clear();
+        closed.push_back(close({}));
+        QCOMPARE(summary(), QString()); // and nothing else
+        QCOMPARE(app.view.problem(),
+                 u"No se pudo leer la carpeta. Comprueba que tienes permiso para abrirla."_s);
     }
 
     void saysWhatARestoreDid() {
