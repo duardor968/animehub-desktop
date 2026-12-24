@@ -57,6 +57,8 @@ qt_add_library(animehub-core STATIC
   downloads/download_scheduler.h
   downloads/jdownloader.cpp
   downloads/jdownloader.h
+  downloads/leftovers.cpp
+  downloads/leftovers.h
   downloads/download_manager_jd.cpp
   downloads/download_manager.cpp
   downloads/download_manager.h

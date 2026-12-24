@@ -60,8 +60,8 @@ struct Enqueued {
 // neither MEGA nor Pixeldrain has goes, as the same task, to the JDownloader the settings name.
 //
 // The queue keeps each series together: series go in the order they arrived, or the one set by
-// prioritize() and reorder(), and each series goes by episode number. Queueing never stops a
-// running transfer; only prioritize() does.
+// prioritize() and reorder(), and each series goes by episode number, or in the order set by
+// reorderEpisodes(). Queueing never stops a running transfer; only prioritize() does.
 class DownloadManager final : public QObject {
     Q_OBJECT
 
@@ -112,6 +112,9 @@ public:
     // Gives the transfer engine the chance to save resume data (when `save_session` is true),
     // then calls `done`.
     void shutdown(std::function<void()> done, bool save_session = true);
+    // Removes what transfers and decryptions cut half-way left in AnimeHub's own folders, once
+    // their episode is no longer in the queue (see findLeftovers); says so with leftoversSwept().
+    void sweepLeftovers();
     // Re-evaluates queued slots after concurrency settings change without stopping active
     // transfers.
     void reconcileConcurrency();
@@ -153,7 +156,14 @@ public:
     void retryAll(const QList<qint64>& ids);
     void forget(qint64 id);
     void forgetAll(const QList<qint64>& ids);
-    void clearFinished();
+    // Out of the list in one transaction, whatever their state: the unfinished ones are cancelled
+    // and their partial files go, the finished ones keep their video. Returns them as they were,
+    // for putBack(); what JDownloader already has leaves once JDownloader lets it go.
+    QList<Task> removeAll(const QList<qint64>& ids);
+    // Undoes removeAll(): each task is back in its place, from the start if it was not finished.
+    // An episode asked for again meanwhile, or that JDownloader is still cancelling, stays as it
+    // is. Returns how many came back.
+    int putBack(const QList<Task>& tasks);
     void pauseAll();
     void resumeAll();
 
@@ -166,8 +176,7 @@ public:
     // until the time it gives.
     void retryWaiting(const QString& slug);
     void retryMegaQuota();
-    // Every task not completed; partial files go. `forget`: the series' cancelled rows leave the
-    // list too, in the same transaction.
+    // Every task not finished; partial files go.
     void cancelSeries(const QString& slug, bool forget = false);
     void forgetSeries(const QString& slug); // completed, cancelled and failed rows leave the list
     // "Descargar ahora": the series goes first, its paused tasks go on, and it takes the running
@@ -176,6 +185,9 @@ public:
     void prioritize(const QString& slug);
     // New order of the series in the queue; series left out follow in their current order.
     void reorder(const QStringList& slugs);
+    // New order of the series' unfinished episodes; the ones left out follow in their current
+    // order. In the order of their numbers again, new episodes find their place by number.
+    void reorderEpisodes(const QString& slug, const QList<qint64>& ids);
 
     // In queue order the tasks still in line (waiting, running, paused or failed), then the
     // completed and cancelled ones, newest first.
@@ -199,12 +211,15 @@ signals:
     void taskRemoved(qint64 id);
     void taskCompleted(qint64 id);
     void taskFailed(qint64 id);
+    // The person cancelled these episodes, or took them out of the queue without their video.
+    void dismissed(const QString& slug, const QList<double>& numbers);
     void megaQuotaChanged();
     void queueStateChanged();
     void scheduleStateChanged();
     void oneShotScheduleExpired();
     // The queue could not be saved; emitted once until a save goes through again.
     void saveFailed(const QString& message);
+    void leftoversSwept(int removed);
     // What the person asked for was not done because it could not be saved. Emitted every time,
     // in place of saveFailed().
     void actionNotSaved();
@@ -333,6 +348,7 @@ private:
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
     void removeFiles(const QStringList& paths, int attempts_left);
+    void removeLeftovers(const QList<Leftover>& found);
     [[nodiscard]] bool isCurrent(qint64 id, quint64 generation, TaskState state) const;
     // Tasks holding one of the `maxConcurrent` slots of their kind: native ones looking for
     // their file, transferring or being checked; for JDownloader, the ones being handed over.
@@ -346,7 +362,9 @@ private:
     bool resumeBatch(const QList<qint64>& ids);
     void forceBatch(const QList<qint64>& ids);
     void restartBatch(const QList<qint64>& ids); // failed ones retry, paused ones go on
-    bool cancelBatch(const QList<qint64>& ids, bool forget);
+    // `forget`: they leave the list too, with `also`, in the same transaction.
+    bool cancelBatch(const QList<qint64>& ids, bool forget, const QList<qint64>& also = {});
+    void announceDismissed(const QList<Task>& tasks);
     [[nodiscard]] QList<qint64> completedOf(const QString& slug,
                                             const QList<double>& numbers) const;
     void dropRows(const QList<qint64>& ids); // from memory, once kept
@@ -359,7 +377,11 @@ private:
     void planForce(Plan& plan, qint64 id, bool resume) const;
     // What waits for MEGA's or transfer.it's quota goes back in line at once.
     void planQuotaLift(Plan& plan) const;
-    void planOrder(Plan& plan, const QStringList& order) const;
+    // Numbers the queue as in `order`, every series in line. `arrange` may put the episodes of a
+    // series, given in their current order, in another.
+    void planOrder(
+        Plan& plan, const QStringList& order,
+        const std::function<void(const QString& slug, QList<Task>& episodes)>& arrange = {}) const;
     // The series' queued tasks take slots from the series last in line.
     void planRoom(Plan& plan, const QString& slug) const;
 
@@ -376,6 +398,8 @@ private:
 
     [[nodiscard]] QList<qint64> idsOf(const QString& slug) const;
     void sortByQueue(QList<Task>& tasks) const;
+    // The tasks in line, in queue order.
+    [[nodiscard]] QList<Task> line() const;
     [[nodiscard]] QStringList seriesOrder() const;
 
     Services services_;

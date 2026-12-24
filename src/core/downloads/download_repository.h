@@ -2,6 +2,7 @@
 #define ANIMEHUB_CORE_DOWNLOADS_REPOSITORY_H
 
 #include "download_types.h"
+#include "leftovers.h"
 #include "storage/database.h"
 
 #include <QList>
@@ -10,10 +11,11 @@ namespace animehub::downloads {
 
 using storage::Stored;
 
-// Rows that change and rows that go, together.
+// Rows that change, rows that go and rows that come back with the id they had, together.
 struct QueueWrite {
     QList<Task> changed;
     QList<qint64> removed;
+    QList<Task> restored;
 };
 
 // The persistent download queue. It never stores URLs or link keys: a resumed task resolves its
@@ -36,8 +38,9 @@ public:
         int timeout_ms_ = 0;
     };
 
-    // Fails when the episode already has an active task. A new task takes the place in the
-    // queue of its series when the series is still in line; otherwise it goes last.
+    // Fails when the episode already has an active task. A new task joins its series, after the
+    // episodes someone put in an order of their own, when the series is still in line; otherwise
+    // it goes last.
     Stored<Task> create(const QString& slug, double number, const QString& anime_title,
                         api::Audio audio, TaskOrigin origin, const QString& target_path,
                         DownloadEngine engine = DownloadEngine::Native,
@@ -62,6 +65,8 @@ public:
     [[nodiscard]] Stored<std::optional<Task>> task(qint64 id) const;
     [[nodiscard]] Stored<std::optional<Task>> activeFor(const QString& slug, double number,
                                                         api::Audio audio) const;
+    // Every anime AnimeHub remembers, in the library or not.
+    [[nodiscard]] Stored<QList<KnownWork>> works() const;
     // Target and engine paths inside folder `from` move to `to`, finished tasks too; returns how
     // many tasks. Runs inside the caller's transaction.
     Stored<int> relocate(const QString& from, const QString& to);

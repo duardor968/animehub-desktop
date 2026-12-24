@@ -41,6 +41,77 @@ QVariant nullableText(const QString& value) {
     return value.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(value);
 }
 
+QString textOrEmpty(const QString& value) {
+    return value.isNull() ? u""_s : value;
+}
+
+QString audioKey(api::Audio audio) {
+    return audio == api::Audio::Dub ? u"DUB"_s : u"SUB"_s;
+}
+
+QString originKey(TaskOrigin origin) {
+    return origin == TaskOrigin::Automatic ? u"automatic"_s : u"manual"_s;
+}
+
+QString engineKey(DownloadEngine engine) {
+    switch (engine) {
+    case DownloadEngine::JDownloaderLocal:
+        return u"jd_local"_s;
+    case DownloadEngine::JDownloaderCloud:
+        return u"jd_cloud"_s;
+    case DownloadEngine::Native:
+        break;
+    }
+    return u"native"_s;
+}
+
+// What a task changes in its life, in the order of updateBindings().
+constexpr auto kUpdate =
+    "UPDATE download SET state = ?, provider = ?, source_id = ?, target_path = ?, bytes_done = ?, "
+    "bytes_total = ?, error_code = ?, error_detail = ?, attempts = ?, retry_at = ?, "
+    "queue_order = ?, updated_at = ?, finished_at = ?, paused_with_all = ?, engine = ?, "
+    "engine_endpoint = ?, engine_device = ?, engine_job_id = ?, engine_link_ids = ?, "
+    "engine_submission = ?, engine_phase = ?, engine_destination = ?, forced = ? WHERE id = ?";
+// The same, then what a task never changes.
+constexpr auto kRestore =
+    "INSERT INTO download (state, provider, source_id, target_path, bytes_done, bytes_total, "
+    "error_code, error_detail, attempts, retry_at, queue_order, updated_at, finished_at, "
+    "paused_with_all, engine, engine_endpoint, engine_device, engine_job_id, engine_link_ids, "
+    "engine_submission, engine_phase, engine_destination, forced, id, slug, number, anime_title, "
+    "audio, origin, created_at, remote_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+QVariantList updateBindings(const Task& task) {
+    QJsonArray links;
+    for (const auto id : task.engineLinkIds) {
+        links.append(id);
+    }
+    return {stateKey(task.state),
+            nullableText(task.provider ? api::providerKey(*task.provider) : QString()),
+            nullableText(task.sourceId),
+            task.targetPath,
+            task.bytesDone,
+            task.bytesTotal,
+            nullableText(issueKey(task.issue)),
+            nullableText(task.issueDetail),
+            task.attempts,
+            nullableTime(task.retryAt),
+            task.queueOrder,
+            nowMs(),
+            nullableTime(task.finishedAt),
+            task.pausedWithAll ? 1 : 0,
+            engineKey(task.engine),
+            textOrEmpty(task.engineEndpoint),
+            textOrEmpty(task.engineDevice),
+            task.engineJobId,
+            QString::fromUtf8(QJsonDocument(links).toJson(QJsonDocument::Compact)),
+            textOrEmpty(task.engineSubmission),
+            textOrEmpty(task.enginePhase),
+            textOrEmpty(task.engineDestination),
+            task.forced ? 1 : 0,
+            task.id};
+}
+
 Task readTask(const QSqlQuery& query) {
     Task task;
     task.id = query.value(0).toLongLong();
@@ -205,7 +276,7 @@ Stored<QList<Task>> DownloadRepository::createMany(
             return written;
         }
         auto order = database_.run(
-            QStringLiteral("SELECT COALESCE((SELECT MIN(queue_order) FROM download WHERE slug = ? "
+            QStringLiteral("SELECT COALESCE((SELECT MAX(queue_order) FROM download WHERE slug = ? "
                            "AND state NOT IN ('completed', 'cancelled')), (SELECT "
                            "COALESCE(MAX(queue_order), 0) + 1 FROM download))"),
             {slug});
@@ -216,7 +287,7 @@ Stored<QList<Task>> DownloadRepository::createMany(
         const auto queue_order = order->value(0).toLongLong();
         order->finish();
         const auto now = nowMs();
-        const auto audio_key = audio == api::Audio::Dub ? u"DUB"_s : u"SUB"_s;
+        const auto audio_key = audioKey(audio);
         const auto receipt = [&](double number, qint64 task_id) -> Stored<void> {
             if (sourceRequestId.isEmpty())
                 return {};
@@ -261,19 +332,14 @@ Stored<QList<Task>> DownloadRepository::createMany(
                     "engine_endpoint, engine_device, engine_destination, remote_request_id, "
                     "forced) "
                     "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-                {slug, number, anime_title, audio == api::Audio::Dub ? u"DUB"_s : u"SUB"_s,
-                 origin == TaskOrigin::Automatic ? u"automatic"_s : u"manual"_s, target_path,
-                 queue_order, now, now,
-                 engine == DownloadEngine::JDownloaderLocal   ? u"jd_local"_s
-                 : engine == DownloadEngine::JDownloaderCloud ? u"jd_cloud"_s
-                                                              : u"native"_s,
-                 engine == DownloadEngine::JDownloaderLocal ? endpoint : u""_s,
-                 device.isNull() ? u""_s : device,
+                {slug, number, anime_title, audio_key, originKey(origin), target_path, queue_order,
+                 now, now, engineKey(engine),
+                 engine == DownloadEngine::JDownloaderLocal ? endpoint : u""_s, textOrEmpty(device),
                  engine == DownloadEngine::Native
                      ? QFileInfo(target_path).absolutePath()
                      : QFileInfo(target_path).absolutePath() + u"/.jd-"_s +
                            QUuid::createUuid().toString(QUuid::Id128),
-                 sourceRequestId.isNull() ? u""_s : sourceRequestId, forced ? 1 : 0});
+                 textOrEmpty(sourceRequestId), forced ? 1 : 0});
             if (!row) {
                 return std::unexpected(row.error());
             }
@@ -313,25 +379,47 @@ Stored<QList<qint64>> DownloadRepository::remoteTaskIds(const QString& sourceReq
 }
 
 Stored<void> DownloadRepository::write(const QueueWrite& changes) {
-    if (changes.changed.isEmpty() && changes.removed.isEmpty()) {
+    if (changes.changed.isEmpty() && changes.removed.isEmpty() && changes.restored.isEmpty()) {
         return {};
     }
     return database_.transaction([&] { return writeRows(changes); });
 }
 
 Stored<void> DownloadRepository::writeRows(const QueueWrite& changes) {
-    for (const auto& task : changes.changed) {
-        if (auto saved = save(task); !saved) {
-            return saved;
+    // Each statement is prepared once: an action may take a thousand rows.
+    const auto each = [this](const QString& sql, const auto& rows,
+                             const auto& bindings) -> Stored<void> {
+        if (rows.isEmpty()) {
+            return {};
         }
-    }
-    for (const auto id : changes.removed) {
-        if (auto removed = database_.run(QStringLiteral("DELETE FROM download WHERE id = ?"), {id});
-            !removed) {
-            return std::unexpected(removed.error());
+        auto statement = database_.prepare(sql);
+        if (!statement) {
+            return std::unexpected(statement.error());
         }
+        for (const auto& row : rows) {
+            if (auto written = database_.execute(*statement, bindings(row)); !written) {
+                return written;
+            }
+        }
+        return {};
+    };
+    if (auto saved = each(QLatin1StringView(kUpdate), changes.changed, updateBindings); !saved) {
+        return saved;
     }
-    return {};
+    if (auto removed = each(QStringLiteral("DELETE FROM download WHERE id = ?"), changes.removed,
+                            [](qint64 id) { return QVariantList{id}; });
+        !removed) {
+        return removed;
+    }
+    return each(QLatin1StringView(kRestore), changes.restored, [](const Task& task) {
+        return updateBindings(task) + QVariantList{task.slug,
+                                                   task.number,
+                                                   task.animeTitle,
+                                                   audioKey(task.audio),
+                                                   originKey(task.origin),
+                                                   task.createdAt.toMSecsSinceEpoch(),
+                                                   textOrEmpty(task.remoteRequestId)};
+    });
 }
 
 bool DownloadRepository::canWrite() {
@@ -344,45 +432,7 @@ bool DownloadRepository::canWrite() {
 }
 
 Stored<void> DownloadRepository::save(const Task& task) {
-    QJsonArray ids;
-    for (const auto id : task.engineLinkIds)
-        ids.append(id);
-    auto result = database_.run(
-        QStringLiteral(
-            "UPDATE download SET state = ?, provider = ?, source_id = ?, "
-            "target_path = ?, bytes_done = ?, bytes_total = ?, error_code = ?, "
-            "error_detail = ?, attempts = ?, retry_at = ?, queue_order = ?, "
-            "updated_at = ?, finished_at = ?, paused_with_all = ?, engine = ?, "
-            "engine_endpoint = ?, engine_device = ?, engine_job_id = ?, engine_link_ids = ?, "
-            "engine_submission = ?, engine_phase = ?, engine_destination = ?, forced = ? "
-            "WHERE id = ?"),
-        {stateKey(task.state),
-         task.provider ? QVariant(api::providerKey(*task.provider))
-                       : QVariant(QMetaType::fromType<QString>()),
-         nullableText(task.sourceId),
-         task.targetPath,
-         task.bytesDone,
-         task.bytesTotal,
-         nullableText(issueKey(task.issue)),
-         nullableText(task.issueDetail),
-         task.attempts,
-         nullableTime(task.retryAt),
-         task.queueOrder,
-         nowMs(),
-         nullableTime(task.finishedAt),
-         task.pausedWithAll ? 1 : 0,
-         task.engine == DownloadEngine::JDownloaderLocal   ? u"jd_local"_s
-         : task.engine == DownloadEngine::JDownloaderCloud ? u"jd_cloud"_s
-                                                           : u"native"_s,
-         task.engineEndpoint.isNull() ? u""_s : task.engineEndpoint,
-         task.engineDevice.isNull() ? u""_s : task.engineDevice,
-         task.engineJobId,
-         QString::fromUtf8(QJsonDocument(ids).toJson(QJsonDocument::Compact)),
-         task.engineSubmission.isNull() ? u""_s : task.engineSubmission,
-         task.enginePhase.isNull() ? u""_s : task.enginePhase,
-         task.engineDestination.isNull() ? u""_s : task.engineDestination,
-         task.forced ? 1 : 0,
-         task.id});
+    auto result = database_.run(QLatin1StringView(kUpdate), updateBindings(task));
     if (!result) {
         return std::unexpected(result.error());
     }
@@ -425,7 +475,7 @@ Stored<std::optional<Task>> DownloadRepository::activeFor(const QString& slug, d
         QStringLiteral("SELECT %1 FROM download WHERE slug = ? AND number = ? AND audio = ? AND "
                        "state NOT IN ('completed', 'cancelled')")
             .arg(QLatin1StringView(kColumns)),
-        {slug, number, audio == api::Audio::Dub ? u"DUB"_s : u"SUB"_s});
+        {slug, number, audioKey(audio)});
     if (!query) {
         return std::unexpected(query.error());
     }
@@ -433,6 +483,21 @@ Stored<std::optional<Task>> DownloadRepository::activeFor(const QString& slug, d
         return std::optional<Task>();
     }
     return std::optional<Task>(readTask(*query));
+}
+
+Stored<QList<KnownWork>> DownloadRepository::works() const {
+    auto query = database_.run(QStringLiteral("SELECT slug, title, start_year FROM anime"));
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QList<KnownWork> works;
+    while (query->next()) {
+        works.append({.slug = query->value(0).toString(),
+                      .title = query->value(1).toString(),
+                      .year = query->value(2).isNull() ? std::nullopt
+                                                       : std::optional(query->value(2).toInt())});
+    }
+    return works;
 }
 
 Stored<int> DownloadRepository::relocate(const QString& from, const QString& to) {

@@ -513,7 +513,12 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
         case 9:
             done(QStringLiteral("a task cancelled, not"), at);
             if (!tasks.isEmpty()) {
-                manager.cancel(tasks.at(any(static_cast<int>(tasks.size()))).id, any(2) == 0);
+                const auto id = tasks.at(any(static_cast<int>(tasks.size()))).id;
+                if (any(2) == 0) {
+                    manager.removeAll({id});
+                } else {
+                    manager.cancel(id);
+                }
             }
             return true;
         case 10:
@@ -521,7 +526,7 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
             if (!tasks.isEmpty()) {
                 const auto& task = tasks.at(any(static_cast<int>(tasks.size())));
                 if (task.state == downloads::TaskState::Cancelled) {
-                    manager.forget(task.id);
+                    manager.removeAll({task.id});
                 } else {
                     manager.pause(task.id);
                 }

@@ -554,6 +554,17 @@ struct FakeDownloadFixture {
         return std::nullopt;
     }
 
+    // What is done with: completed, cancelled or failed.
+    [[nodiscard]] QList<qint64> finishedIds(const QString& slug = {}) const {
+        QList<qint64> ids;
+        for (const auto& task : manager->tasks()) {
+            if (!task.active() && (slug.isEmpty() || task.slug == slug)) {
+                ids.append(task.id);
+            }
+        }
+        return ids;
+    }
+
     std::expected<downloads::Enqueued, QString> enqueueMany(const QString& slug,
                                                             const QList<double>& numbers) {
         return manager->enqueueMany(slug, numbers, titleOf(slug), downloads::TaskOrigin::Manual);

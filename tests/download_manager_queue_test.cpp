@@ -85,7 +85,7 @@ private slots:
         f_.makeManager(false);
         QCOMPARE(f_.taskOf(seed->id)->state, TaskState::Failed);
         f_.manager->retry(seed->id);
-        f_.manager->forget(seed->id);
+        f_.manager->removeAll({seed->id});
         f_.manager->cancel(seed->id);
         f_.manager->prioritize(kFrieren);
         QVERIFY(!f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual));
@@ -109,7 +109,7 @@ private slots:
         QCOMPARE(first->taskIds.size(), 2);
         for (const auto id : first->taskIds)
             f_.manager->cancel(id);
-        f_.manager->clearFinished();
+        f_.manager->removeAll(f_.finishedIds());
         QVERIFY(f_.manager->tasks().isEmpty());
         pinned.directory = f_.root->filePath(QStringLiteral("Changed"));
         pinned.engine = DownloadEngine::JDownloaderLocal;
@@ -399,7 +399,7 @@ private slots:
         }
         f_.restart();
 
-        f_.manager->forgetSeries(kFrieren);
+        f_.manager->removeAll(f_.finishedIds(kFrieren));
         QCOMPARE(f_.listed(), (QList<Episode>{{kFrieren, 4}, {kBebop, 1}}));
         QCOMPARE(f_.repository->all()->size(), 2);
         QTRY_VERIFY(!QFileInfo::exists(failed_partial));
@@ -1024,9 +1024,9 @@ private slots:
             QCOMPARE(f_.taskFor(kFrieren, n)->state, TaskState::Cancelled);
         }
 
-        // 5. clearFinished(): deletes all 3 cancelled Frieren rows -> 1 transaction.
+        // 5. removeAll(): deletes all 3 cancelled Frieren rows -> 1 transaction.
         before = walCommitCount(f_.dbPath);
-        f_.manager->clearFinished();
+        f_.manager->removeAll(f_.finishedIds());
         QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
         QCOMPARE(f_.manager->tasks().size(), 2);
         QCOMPARE(f_.repository->all()->size(), 2);
@@ -1562,7 +1562,7 @@ private slots:
         f_.makeManager(true);
         QSignalSpy gone(f_.manager.get(), &DownloadManager::taskRemoved);
         before = walCommitCount(f_.dbPath);
-        f_.manager->forgetSeries(kFrieren);
+        f_.manager->removeAll(f_.finishedIds(kFrieren));
         QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
         QCOMPARE(gone.size(), 100);
         QCOMPARE(f_.repository->all()->size(), 1);
@@ -1617,6 +1617,121 @@ private slots:
         QVERIFY(stopped);
         QVERIFY(f_.engine->lastSaveSession());
         QCOMPARE((**f_.repository->task(*paused)).state, TaskState::Paused);
+    }
+
+    void anEpisodeMovesWithinItsSeriesAndStaysThereAcrossRestarts() {
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2, 3}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        f_.manager->pauseAll();
+        const auto id = [this](double number) { return f_.taskFor(kFrieren, number)->id; };
+        const int before = walCommitCount(f_.dbPath);
+        f_.manager->reorderEpisodes(kFrieren, {id(3), id(1), id(2)});
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        const QList<Episode> custom{{kFrieren, 3}, {kFrieren, 1}, {kFrieren, 2}, {kBebop, 1}};
+        QCOMPARE(f_.listed(), custom);
+        f_.restart();
+        QCOMPARE(f_.listed(), custom);
+        // Its series moves whole, and what joins it goes last.
+        f_.manager->reorder({kBebop, kFrieren});
+        QCOMPARE(f_.listed(),
+                 (QList<Episode>{{kBebop, 1}, {kFrieren, 3}, {kFrieren, 1}, {kFrieren, 2}}));
+        QVERIFY(f_.enqueueMany(kFrieren, {4}));
+        QCOMPARE(f_.listed().last(), (Episode{kFrieren, 4}));
+        // By number again, a new one finds its place by number.
+        f_.manager->reorderEpisodes(kFrieren, {id(1), id(2), id(3), id(4)});
+        QVERIFY(f_.enqueueMany(kFrieren, {2.5}));
+        QCOMPARE(f_.listed(), (QList<Episode>{{kBebop, 1},
+                                              {kFrieren, 1},
+                                              {kFrieren, 2},
+                                              {kFrieren, 2.5},
+                                              {kFrieren, 3},
+                                              {kFrieren, 4}}));
+    }
+
+    void theQueueDownloadsInTheOrderGiven() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.manager->setQueueRunning(false);
+        const auto queued = f_.enqueueMany(kFrieren, {1, 2, 3});
+        QVERIFY(queued);
+        const auto id = [this](double number) { return f_.taskFor(kFrieren, number)->id; };
+        f_.manager->reorderEpisodes(kFrieren, {id(3), id(1), id(2)});
+        QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kDownloadTestTimeout);
+        QCOMPARE(f_.resolved(), (QList<Episode>{{kFrieren, 3}, {kFrieren, 1}, {kFrieren, 2}}));
+    }
+
+    void severalLeaveInOneTransactionAndComeBackWhereTheyWere() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2, 3}));
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->bytesDone > 0, kDownloadTestTimeout);
+        f_.manager->pause(f_.taskFor(kFrieren, 3)->id);
+        f_.manager->setQueueRunning(false);
+        const auto order = f_.listed();
+        QList<qint64> ids;
+        for (const auto& task : f_.manager->tasks()) {
+            if (task.slug == kFrieren || task.number == 2) {
+                ids.append(task.id);
+            }
+        }
+        QSignalSpy dismissed(f_.manager.get(), &DownloadManager::dismissed);
+        const int before = walCommitCount(f_.dbPath);
+        const auto removed = f_.manager->removeAll(ids + ids);
+        QCOMPARE(walCommitCount(f_.dbPath) - before, 1);
+        QCOMPARE(removed.size(), 4);
+        QCOMPARE(dismissed.size(), 2); // once per series
+        QCOMPARE(f_.listed(), (QList<Episode>{{kBebop, 1}}));
+        QCOMPARE(f_.repository->all()->size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(leftovers(f_.downloadsDir).isEmpty(), kDownloadTestTimeout);
+
+        // Asked for again meanwhile: that one stays, and nothing is twice.
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        const auto again = f_.taskFor(kFrieren, 2)->id;
+        QCOMPARE(f_.manager->putBack(removed), 3);
+        QCOMPARE(f_.manager->putBack(removed), 0);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->id, again);
+        QCOMPARE(f_.manager->tasks().size(), 5);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->bytesDone, 0);
+        QVERIFY(f_.taskFor(kFrieren, 3)->state == TaskState::Paused);
+        f_.restart();
+        QCOMPARE(f_.manager->tasks().size(), 5);
+        QCOMPARE(f_.listed().first(), order.first());
+    }
+
+    void aRemovalThatIsUndoneAtOnceKeepsNothingOfTheOldTransfer() {
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone > 0, kDownloadTestTimeout);
+        QCOMPARE(f_.manager->putBack(f_.manager->removeAll({id})), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->state == TaskState::Downloading &&
+                                     f_.taskOf(id)->bytesDone > 0,
+                                 kDownloadTestTimeout);
+        QVERIFY(!leftovers(f_.downloadsDir).isEmpty());
+    }
+
+    void putBackChangesNothingWhenItCannotBeSaved() {
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        const auto removed = f_.manager->removeAll({f_.taskFor(kFrieren, 1)->id});
+        QCOMPARE(removed.size(), 1);
+        QVERIFY(f_.database->run(QStringLiteral(
+            "CREATE TEMP TRIGGER fail_download_insert BEFORE INSERT ON download BEGIN SELECT "
+            "RAISE(ABORT, 'disk full'); END")));
+        QSignalSpy refused(f_.manager.get(), &DownloadManager::actionNotSaved);
+        QCOMPARE(f_.manager->putBack(removed), 0);
+        QCOMPARE(refused.size(), 1);
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QVERIFY(f_.database->run(QStringLiteral("DROP TRIGGER temp.fail_download_insert")));
+        QCOMPARE(f_.manager->putBack(removed), 1);
     }
 
 private:

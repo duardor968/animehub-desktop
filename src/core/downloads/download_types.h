@@ -84,8 +84,8 @@ struct Task {
     // and whether JDownloader, which should have taken it then, did not answer.
     TaskIssue detour = TaskIssue::None;
     bool jdUnreachable = false;
-    // Live only: with TaskIssue::NoSource, the servers that have the episode but the settings
-    // leave out (turned off, or only JDownloader downloads them).
+    // Live only: the servers that have the episode but the settings leave out (turned off, or
+    // only JDownloader downloads them), as last time its servers were looked for.
     QList<api::Provider> excludedServers;
 
     [[nodiscard]] bool active() const {
@@ -101,6 +101,8 @@ struct Task {
     [[nodiscard]] bool unconfirmed() const {
         return handedOver() && engineJobId <= 0;
     }
+
+    bool operator==(const Task&) const = default;
 };
 
 [[nodiscard]] QString stateKey(TaskState state);
