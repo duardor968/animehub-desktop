@@ -702,7 +702,7 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
         if (start.page == 1) {
             full_episodes_refreshing_.insert(slug);
         }
-        fetchEpisodes(slug, start.page, false, {}, as_of);
+        fetchEpisodes(slug, start.page, false, as_of);
     }
 }
 
@@ -772,7 +772,7 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
     }
     // The first list of a work has no news, but for what came out since it joined.
     const auto joined = repository_.changeLog().joined(slug);
-    fetchEpisodes(slug, first_page, flag_new && (start.synced || !joined || *joined), {},
+    fetchEpisodes(slug, first_page, flag_new && (start.synced || !joined || *joined),
                   refresh_as_of_.value(slug).text);
 }
 
@@ -788,65 +788,68 @@ LibraryService::EpisodesStart LibraryService::episodesStart(const QString& slug)
 }
 
 void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
-                                   QList<double> added, const QString& as_of) {
+                                   const QString& as_of) {
     api_.episodes(
         slug, page, this,
-        [this, slug, page, flag_new, added,
-         as_of](const api::Result<api::EpisodePage>& result) mutable {
-            // Those already stored are not new to the next attempt: they are told now.
-            const auto tell_stored = [&] {
-                if (flag_new && !added.isEmpty()) {
-                    emit newEpisodes(slug, added);
-                }
-            };
+        [this, slug, page, flag_new, as_of](const api::Result<api::EpisodePage>& result) {
+            const auto anime = repository_.anime(slug);
+            const bool saved = !anime || *anime;
+            const bool in_library = !anime || (*anime && (*anime)->inLibrary);
             if (!result) {
-                held_.remove(slug);
+                // The pages that did arrive are written and told together, as all of them are.
+                const auto held = held_.take(slug).episodes;
+                const auto stored = flag_new && in_library && !held.isEmpty()
+                                        ? repository_.syncEpisodes(slug, held, true)
+                                        : Stored<QList<double>>();
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 settle(slug);
-                tell_stored();
+                if (!stored) {
+                    qWarning("library: %s", qPrintable(stored.error().message));
+                } else if (!stored->isEmpty()) {
+                    emit newEpisodes(slug, *stored);
+                }
                 emit refreshFailed(slug, result.error().message);
                 handleRefreshFailure(slug, result.error());
                 return;
             }
+            if (flag_new && saved && !in_library) {
+                // Taken out meanwhile: stored now, they would not be news if it comes back.
+                held_.remove(slug);
+                full_episodes_refreshing_.remove(slug);
+                finishRefresh(slug, false, {});
+                return;
+            }
             const bool last = page >= result->value.totalPages;
-            const auto anime = repository_.anime(slug);
-            if (anime && !*anime) {
-                // Not saved yet: they wait for the detail of its page.
+            if (!saved || (flag_new && !last)) {
+                // They wait for the detail that saves the anime, or, those that may be news, for
+                // the last page: closed before it, the next refresh finds all of them new.
                 auto& held = held_[slug];
                 held.episodes += result->value.items;
                 held.complete = last;
                 if (last) {
                     storeHeld(slug);
                 } else {
-                    fetchEpisodes(slug, page + 1, flag_new, added, as_of);
+                    fetchEpisodes(slug, page + 1, flag_new, as_of);
                 }
                 return;
             }
-            if (flag_new && anime && !(*anime)->inLibrary) {
-                // Taken out meanwhile: stored now, they would not be news if it comes back.
-                full_episodes_refreshing_.remove(slug);
-                finishRefresh(slug, false, {});
-                return;
-            }
-            auto stored = repository_.syncEpisodes(
+            const auto stored = repository_.syncEpisodes(
                 slug, held_.take(slug).episodes + result->value.items, flag_new);
             if (!stored) {
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 settle(slug);
-                tell_stored();
                 emit refreshFailed(slug, stored.error().message);
                 handleRefreshFailure(slug, {.message = stored.error().message});
                 return;
             }
-            added += *stored;
             if (!last) {
                 emit refreshed(slug); // a page shows the first pages while the rest arrive
-                fetchEpisodes(slug, page + 1, flag_new, added, as_of);
+                fetchEpisodes(slug, page + 1, flag_new, as_of);
                 return;
             }
-            finishRefresh(slug, flag_new, added);
+            finishRefresh(slug, flag_new, *stored);
         },
         api::CachePolicy::NetworkOnly, as_of);
 }
@@ -867,7 +870,7 @@ void LibraryService::storeHeld(const QString& slug) {
         }
         return;
     }
-    // Only a page's refresh holds episodes, and it flags none as new.
+    // Only a page's refresh waits for the anime to be saved, and it flags none as new.
     auto stored = repository_.syncEpisodes(slug, held_.take(slug).episodes, false);
     if (!stored) {
         refreshing_.remove(slug);

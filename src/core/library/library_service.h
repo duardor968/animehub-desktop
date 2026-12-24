@@ -250,7 +250,8 @@ signals:
     void newFranchiseMembers(const QStringList& slugs);
 
 private:
-    // Episodes of an anime not saved yet: its page's detail saves it.
+    // Episodes not written yet: of an anime its page's detail is about to save, or of a refresh
+    // that tells what is new, until its last page.
     struct Held {
         QList<api::Episode> episodes;
         bool complete = false; // every page is in
@@ -284,8 +285,7 @@ private:
     void failRefresh(const QString& slug, const api::ApiError& error);
     void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
     [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
-    void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added,
-                       const QString& as_of);
+    void fetchEpisodes(const QString& slug, int page, bool flag_new, const QString& as_of);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
     void finishJoin(const QString& slug, bool named);

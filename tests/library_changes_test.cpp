@@ -869,6 +869,73 @@ private slots:
         QCOMPARE(QSet<double>(numbers.begin(), numbers.end()).size(), 60);
     }
 
+    // RED ZONE. New episodes at both sides of a page, and the second one does not arrive: closed,
+    // or taken out and brought back meanwhile, all of them are told, once.
+    void episodesAtBothSidesOfAPageAreAllTold_data() {
+        QTest::addColumn<int>("known");
+        QTest::addColumn<int>("added");
+        QTest::addColumn<QString>("how");
+        for (const auto* how : {"closed", "closed twice", "brought back", "brought back, closed"}) {
+            QTest::addRow("50 and 51, %s", how) << 49 << 2 << QString::fromLatin1(how);
+            QTest::addRow("99 to 151, %s", how) << 98 << 53 << QString::fromLatin1(how);
+        }
+    }
+    void episodesAtBothSidesOfAPageAreAllTold() {
+        QFETCH(const int, known);
+        QFETCH(const int, added);
+        QFETCH(const QString, how);
+        own(u"long"_s, u"AIRING"_s, known);
+        upToDate();
+        server_->change(u"long"_s, added);
+        server_->now += FakeApi::kStep;
+        const int pages = (known + added + 49) / 50;
+        const auto last = "page=" + QByteArray::number(pages);
+        int cuts = 0;
+        const auto cut_last = [&](int delay) {
+            server_->onWork = [&, delay](const QString&,
+                                         bool episodes) -> std::optional<FakeApi::Response> {
+                if (!episodes || !server_->server().requests().last().query.contains(last)) {
+                    return std::nullopt;
+                }
+                ++cuts;
+                return FakeApi::Response{.body = episodesPage(pages, 1, pages), .delayMs = delay};
+            };
+        };
+        const bool back = how.startsWith(u"brought back");
+        cut_last(how == u"brought back" ? 200 : 60'000);
+        start();
+        QTRY_COMPARE(cuts, 1);
+        QVERIFY(told_.isEmpty());
+        QCOMPARE(newEpisodes(u"long"_s), 0); // nothing is known that is not told
+        if (back) {
+            const auto removed =
+                service_->change(u"long"_s, [&] { return service_->remove(u"long"_s); });
+            QVERIFY(removed);
+            QVERIFY(service_->undo(*removed));
+        }
+        if (how == u"closed twice") {
+            start();
+            QTRY_COMPARE(cuts, 2);
+        }
+        server_->onWork = {};
+        if (how != u"brought back") {
+            start();
+        }
+        QTRY_COMPARE(repository_->episodes(u"long"_s)->size(), known + added);
+        QTRY_COMPARE(keptUntil(), server_->until());
+        start();
+        QTest::qWait(50);
+        QList<double> numbers;
+        for (const auto& [slug, episodes] : std::as_const(told_)) {
+            numbers += episodes;
+        }
+        std::ranges::sort(numbers);
+        QCOMPARE(numbers.size(), added);
+        QCOMPARE(QSet<double>(numbers.begin(), numbers.end()).size(), added);
+        QCOMPARE(numbers.first(), known + 1);
+        QCOMPARE(newEpisodes(u"long"_s), added);
+    }
+
     // RED ZONE. A work that comes into the library is cut before its episodes are all in, by
     // closing (twice in a row) or by the network: no answer names it for that, and it is looked at
     // again. Its first list tells nothing, whole or in two parts, and what comes out later is told
