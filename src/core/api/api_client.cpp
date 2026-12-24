@@ -2,6 +2,7 @@
 
 #include "api_json.h"
 
+#include <QHttpHeaders>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -52,11 +53,18 @@ QString timeQueryValue(const QString& text) {
     return QString::fromLatin1(QUrl::toPercentEncoding(text, ":"));
 }
 
+// Some seconds, or a moment: how far it is, by the clock of the server that says it.
 std::chrono::seconds retryAfter(const QNetworkReply& reply) {
-    bool ok = false;
-    const auto seconds = reply.rawHeader("Retry-After").trimmed().toLongLong(&ok);
-    return ok && seconds > 0 ? std::chrono::seconds(std::min<qint64>(seconds, 3600))
-                             : std::chrono::seconds(30);
+    using Header = QHttpHeaders::WellKnownHeader;
+    const auto headers = reply.headers();
+    auto seconds = headers.intValue(Header::RetryAfter);
+    if (const auto moment = headers.dateTimeValue(Header::RetryAfter); !seconds && moment) {
+        seconds = headers.dateTimeValue(Header::Date)
+                      .value_or(QDateTime::currentDateTimeUtc())
+                      .secsTo(*moment);
+    }
+    return seconds && *seconds > 0 ? std::chrono::seconds(std::min<qint64>(*seconds, 3600))
+                                   : std::chrono::seconds(30);
 }
 
 ApiError errorFrom(QNetworkReply& reply, const QByteArray& body) {

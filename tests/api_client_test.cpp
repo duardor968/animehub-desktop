@@ -146,6 +146,39 @@ private slots:
         QCOMPARE(limited.results[0].error().retryAfter, std::chrono::seconds(12));
     }
 
+    // Both forms of the header; a moment is measured with the clock of the server that says it.
+    void waitsWhatTheServerSays_data() {
+        using Headers = QList<std::pair<QByteArray, QByteArray>>;
+        QTest::addColumn<Headers>("headers");
+        QTest::addColumn<int>("seconds");
+        const QByteArray now = "Thu, 24 Dec 2015 23:00:00 GMT";
+        const auto until = [&now](const QByteArray& moment) {
+            return Headers{{"Date", now}, {"Retry-After", moment}};
+        };
+        QTest::newRow("seconds") << Headers{{"Retry-After", " 90 "}} << 90;
+        QTest::newRow("too many seconds") << Headers{{"Retry-After", "86400"}} << 3600;
+        QTest::newRow("a moment") << until("Thu, 24 Dec 2015 23:02:00 GMT") << 120;
+        QTest::newRow("a moment too far") << until("Fri, 25 Dec 2015 23:00:00 GMT") << 3600;
+        QTest::newRow("a moment gone by") << until("Thu, 24 Dec 2015 22:00:00 GMT") << 30;
+        QTest::newRow("a moment without a clock")
+            << Headers{{"Retry-After", "Fri, 01 Jan 2125 00:00:00 GMT"}} << 3600;
+        QTest::newRow("no seconds") << Headers{{"Retry-After", "0"}} << 30;
+        QTest::newRow("neither") << Headers{{"Retry-After", "soon"}} << 30;
+        QTest::newRow("nothing") << Headers{} << 30;
+    }
+    void waitsWhatTheServerSays() {
+        using Headers = QList<std::pair<QByteArray, QByteArray>>;
+        QFETCH(const Headers, headers);
+        QFETCH(const int, seconds);
+        server_->route("GET", "/api/v1/home", [&headers](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.status = 429, .headers = headers};
+        });
+        Collected<Home> limited;
+        client_->home(this, limited.callback(), CachePolicy::NetworkOnly);
+        QTRY_COMPARE(limited.results.size(), 1);
+        QCOMPARE(limited.results[0].error().retryAfter, std::chrono::seconds(seconds));
+    }
+
     void reportsContractViolations() {
         server_->json("/api/v1/home", "{\"data\":{}}");
         Collected<Home> home;
