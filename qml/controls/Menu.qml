@@ -9,7 +9,7 @@ T.Menu {
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     margins: 12
     z: 300 // over the window's notices, which are over the dialogs
-    padding: 6
+    padding: 1
     overlap: 4
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
@@ -36,7 +36,6 @@ T.Menu {
         }
         model: control.contentModel
         currentIndex: control.currentIndex
-        spacing: 4
         interactive: contentHeight > height
         clip: true
         boundsBehavior: Flickable.StopAtBounds

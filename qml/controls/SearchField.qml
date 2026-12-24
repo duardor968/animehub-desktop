@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Templates as T
 
-// The rounded search box: a magnifier, and a cross while there is something to clear.
+// The search box: a magnifier, and a cross while there is something to clear.
 T.SearchField {
     id: control
 
@@ -9,8 +9,8 @@ T.SearchField {
 
     implicitWidth: implicitBackgroundWidth + leftInset + rightInset
     implicitHeight: implicitBackgroundHeight + topInset + bottomInset
-    leftPadding: mirrored ? 36 : 42
-    rightPadding: mirrored ? 42 : 36
+    leftPadding: mirrored ? 40 : 42
+    rightPadding: mirrored ? 42 : 40
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
 
@@ -25,13 +25,13 @@ T.SearchField {
     }
 
     clearIndicator.indicator: Rectangle {
-        implicitWidth: 28
-        implicitHeight: 28
-        x: control.mirrored ? 4 : control.width - width - 4
+        implicitWidth: 32
+        implicitHeight: 32
+        x: control.mirrored ? 6 : control.width - width - 6
         y: (control.height - height) / 2
         visible: control.text !== ""
-        radius: 14
-        color: Tokens.layer(control.clearIndicator.pressed ? 0.05 : control.clearIndicator.hovered ? 0.10 : 0)
+        radius: 6
+        color: Tokens.layer(control.clearIndicator.pressed ? 0.05 : control.clearIndicator.hovered ? 0.13 : 0)
         Accessible.role: Accessible.Button
         Accessible.name: "Limpiar búsqueda"
         Accessible.onPressAction: field.clear()
@@ -76,14 +76,12 @@ T.SearchField {
         }
     }
 
-    background: Rectangle {
+    background: Face {
         implicitWidth: 200
         implicitHeight: Tokens.controlHeight
-        radius: height / 2
-        color: Tokens.layer(!control.enabled ? 0.04 : control.hovered && !control.editing ? 0.10 : 0.07)
-        border.width: Tokens.contrast && control.editing ? 2 : 1
-        border.color: control.editing ? (Tokens.contrast ? Tokens.accent : Qt.alpha(Tokens.accent, 0.85))
-                      : Tokens.contrast ? Tokens.outlineOf(control.enabled) : "transparent"
-        Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
+        target: control
+        over: control.hovered && !control.editing
+        on: control.editing
+        ringed: false
     }
 }

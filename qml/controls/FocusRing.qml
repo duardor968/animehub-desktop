@@ -5,12 +5,13 @@ import QtQuick.Templates as T
 // clipped list. A click never shows it.
 Rectangle {
     required property Item target
+    property bool wanted: true
     property real radiusInside: 0
     property bool inset: false
 
     anchors.fill: parent
     anchors.margins: inset ? 1 : -4
-    visible: ((target as T.Control)?.visualFocus ?? false) || (target.activeFocus && Tokens.keyboardInUse)
+    visible: wanted && (((target as T.Control)?.visualFocus ?? false) || (target.activeFocus && Tokens.keyboardInUse))
     radius: Math.max(0, radiusInside + (inset ? -1 : 4))
     color: "transparent"
     border.width: 2

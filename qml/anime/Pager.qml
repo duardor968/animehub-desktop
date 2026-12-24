@@ -3,7 +3,7 @@ import AnimeHub
 import AnimeHub.Controls
 
 // Under the last row of a long series: on to the next span, or back.
-Row {
+Bar {
     id: root
 
     required property EpisodeModel episodes
@@ -14,8 +14,6 @@ Row {
         episodes.page = page
         moved()
     }
-
-    spacing: 4
 
     ToolButton {
         enabled: root.episodes.page > 0

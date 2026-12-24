@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Templates as T
 
-// Its icon or its check mark in one column, and every text of the menu in the next.
+// Its icon or its check mark in one column, and every text of the menu in the next. Its fill goes
+// from side to side of the menu, and the first and the last follow its corners.
 T.MenuItem {
     id: control
 
@@ -45,13 +46,14 @@ T.MenuItem {
         elide: Text.ElideRight
     }
 
-    background: Rectangle {
+    background: LineFace {
+        readonly property int count: control.menu?.count ?? 0
+
         implicitWidth: 220
-        implicitHeight: Tokens.controlHeight
-        radius: 6
-        color: Tokens.layer(!control.enabled ? 0 : control.down ? 0.05
-                            : control.highlighted || control.hovered ? 0.08 : 0)
-        border.width: control.highlighted ? Tokens.outline : 0
-        border.color: Tokens.outlineOf(control.enabled)
+        implicitHeight: 40
+        lit: control.highlighted || control.hovered
+        pressed: control.down
+        first: count > 0 && control.menu.itemAt(0) === control
+        last: count > 0 && control.menu.itemAt(count - 1) === control
     }
 }

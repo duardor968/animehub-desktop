@@ -1,33 +1,37 @@
 import QtQuick
+import QtQuick.Effects
 import AnimeHub
 import AnimeHub.Controls
 
 // What can be done with the chosen episodes, floating over the foot of the page. Where it does not
-// fit, all but downloading goes to its «⋯».
-Rectangle {
+// fit, all but downloading goes to its «⋯», from the end.
+Item {
     id: root
 
     required property AnimeView view
     // The widest it may be.
-    property real available: 10000
+    property alias available: line.available
 
     readonly property EpisodeModel episodes: view.episodes
     readonly property int count: episodes.selectedCount
-    readonly property bool allChosen: count === episodes.total
     readonly property bool paged: episodes.pageCount > 1
-    readonly property bool tight: available < 760
 
     signal cleared()
 
-    width: line.implicitWidth + 20
-    height: 52
-    radius: 26
-    color: Tokens.overlay
-    border.width: 1
-    border.color: Tokens.overlayEdge
+    implicitWidth: line.implicitWidth
+    implicitHeight: line.implicitHeight
     Accessible.role: Accessible.ToolBar
     Accessible.name: amount.text
 
+    RectangularShadow {
+        anchors.fill: parent
+        visible: !Tokens.contrast
+        radius: Tokens.controlRadius
+        blur: 28
+        offset: Qt.vector2d(0, 10)
+        color: Tokens.shadow
+        opacity: Tokens.dark ? 0.55 : 0.22
+    }
     // Presses on its empty parts stay here.
     MouseArea {
         anchors.fill: parent
@@ -36,52 +40,51 @@ Rectangle {
         onWheel: wheel => wheel.accepted = false
     }
 
-    component Choice: Button {
-        anchors.verticalCenter: parent.verticalCenter
-        flat: true
-    }
-
-    Row {
+    Bar {
         id: line
-        anchors.centerIn: parent
-        height: parent.height
-        spacing: 6
+        yields: [unwatched, watched, everything]
+        more: more
 
         ToolButton {
-            anchors.verticalCenter: parent.verticalCenter
             icon.source: Theme.source(Theme.icon.cancel)
             icon.width: 14
+            icon.height: 14
             display: AbstractButton.IconOnly
             text: "Salir de la selección (Esc)"
             onClicked: root.cleared()
         }
         Label {
             id: amount
-            anchors.verticalCenter: parent.verticalCenter
-            rightPadding: 8
+            height: parent.height
+            leftPadding: 16
+            rightPadding: 16
+            verticalAlignment: Text.AlignVCenter
             text: root.count === 0 ? "Elige episodios" : root.count === 1 ? "1 seleccionado" : root.count + " seleccionados"
             font.weight: Font.DemiBold
             font.features: ({ "tnum": 1 })
         }
-        Choice {
-            visible: !root.allChosen && !root.tight
+        Button {
+            id: everything
+            wanted: root.count < root.episodes.total
+            flat: true
             text: "Seleccionar todo"
             onClicked: root.episodes.selectAll()
         }
-        Choice {
-            visible: !root.tight
+        Button {
+            id: watched
+            flat: true
             enabled: root.count > 0
             text: "Marcar como visto"
             onClicked: root.view.markSelection(true)
         }
-        Choice {
-            visible: !root.tight
+        Button {
+            id: unwatched
+            flat: true
             enabled: root.count > 0
             text: "Marcar como no visto"
             onClicked: root.view.markSelection(false)
         }
         Button {
-            anchors.verticalCenter: parent.verticalCenter
             highlighted: true
             enabled: root.episodes.selectedMissing > 0
             text: enabled ? "Descargar " + root.episodes.selectedMissingText : "Descargar"
@@ -90,8 +93,7 @@ Rectangle {
         }
         ToolButton {
             id: more
-            visible: root.tight || root.paged
-            anchors.verticalCenter: parent.verticalCenter
+            wanted: root.paged
             icon.source: Theme.source(Theme.icon.more)
             display: AbstractButton.IconOnly
             text: "Más opciones"
@@ -107,7 +109,7 @@ Rectangle {
 
         MenuEntry {
             id: allEntry
-            wanted: root.tight && !root.allChosen
+            wanted: everything.folded
             text: "Seleccionar todo"
             onTriggered: root.episodes.selectAll()
         }
@@ -124,13 +126,15 @@ Rectangle {
         }
         MenuEntry {
             id: watchedEntry
-            wanted: root.tight && root.count > 0
+            wanted: watched.folded
+            enabled: root.count > 0
             text: "Marcar como visto"
             onTriggered: root.view.markSelection(true)
         }
         MenuEntry {
             id: unwatchedEntry
-            wanted: root.tight && root.count > 0
+            wanted: unwatched.folded
+            enabled: root.count > 0
             text: "Marcar como no visto"
             onTriggered: root.view.markSelection(false)
         }

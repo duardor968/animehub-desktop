@@ -34,6 +34,22 @@ Item {
         height: 100
         Column { Repeater { model: 10; Label { text: "Línea" } } }
     }
+    Bar {
+        id: bar
+        y: 340
+        yields: [folder, star, download]
+        more: more
+        Button { id: main; highlighted: true; text: "Continuar ep. 5" }
+        SplitButton { id: download; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: "image://glyph/e896"; menu: menu }
+        Button { id: folder; text: "Abrir la carpeta" }
+        ToolButton { id: star; text: "Favorito"; display: ToolButton.IconOnly; icon.source: "image://glyph/e734" }
+        SegmentedControl {
+            id: views
+            SegmentButton { id: list; text: "Lista"; selected: true }
+            SegmentButton { id: covers; text: "Portadas" }
+        }
+        ToolButton { id: more; wanted: false; text: "Más opciones"; display: ToolButton.IconOnly; icon.source: "image://glyph/e712" }
+    }
 
     // Built while hidden, as the pages of a dialog are.
     Item {
@@ -139,7 +155,104 @@ Item {
             verify(named.contentItem.contentWidth > 20)
             verify(combo.implicitWidth > low.implicitWidth)
             verify(longEntry.implicitWidth > 232)
-            compare(menu.width, longEntry.implicitWidth + 12)
+            compare(menu.width, longEntry.implicitWidth + menu.leftPadding + menu.rightPadding)
+        }
+
+        // What is on view of the bar's own pieces, from start to end.
+        function row() {
+            const items = bar.shown
+            for (let i = 1; i < items.length; ++i)
+                compare(items[i].x, items[i - 1].x + items[i - 1].width)
+            compare(bar.width, items[items.length - 1].x + items[items.length - 1].width)
+            return items
+        }
+        // Where the bar draws a line between two of them.
+        function divisions() {
+            const lines = []
+            for (const item of bar.children) {
+                if (item.before !== undefined && item.visible)
+                    lines.push(item.x)
+            }
+            return lines.sort((a, b) => a - b)
+        }
+
+        function test_aBarJoinsItsPieces() {
+            compare(row(), [main, download, folder, star, views])
+            verify(main.background.roundStart && !main.background.roundEnd)
+            verify(!download.button.background.roundStart && !download.arrow.background.roundEnd)
+            verify(!folder.background.roundStart && !folder.background.roundEnd)
+            // Of a piece made of others, only the outermost.
+            verify(!list.background.roundStart && !list.background.roundEnd)
+            verify(!covers.background.roundStart && covers.background.roundEnd)
+            // None beside the blue one nor the one that is on.
+            compare(divisions(), [folder.x, star.x])
+            mouseMove(folder, folder.width / 2, 20)
+            compare(divisions(), [])
+            mouseMove(root, 1, 1)
+
+            main.visible = false
+            compare(row()[0], download)
+            verify(download.button.background.roundStart && !download.arrow.background.roundStart)
+            main.visible = true
+            compare(row()[0], main)
+        }
+
+        function test_aBarMakesRoomInOrder() {
+            const whole = bar.width
+            compare(bar.fullWidth, whole)
+            let before = 0
+            const seen = []
+            for (let room = Math.ceil(whole); room >= 330; room -= 1) {
+                bar.available = room
+                verify(bar.width <= room, `${bar.width} in ${room}`)
+                const gone = [folder.folded, star.folded, download.given]
+                const count = gone.filter(Boolean).length
+                // Each only after the one before it, and none comes back in a narrower one.
+                verify(count >= before)
+                if (count > before)
+                    seen.push(gone.map(Number).join(""))
+                before = count
+                compare(more.visible, count > 0)
+                compare(folder.visible, !folder.folded)
+                compare(star.visible, !star.folded)
+                compare(row()[row().length - 1], more.visible ? more : views)
+            }
+            compare(seen, ["100", "110", "111"])
+            compare(download.button.display, Button.IconOnly)
+            verify(download.visible)
+            compare(bar.lacking, 0)
+            compare(bar.fullWidth, whole)
+            bar.available = 300
+            verify(bar.lacking > 0)
+            bar.available = Infinity
+            compare(bar.width, whole)
+            compare(download.button.display, Button.TextBesideIcon)
+        }
+
+        // What does not apply takes no place, and nothing of it is under «⋯».
+        function test_whatIsNotWantedIsNowhere() {
+            folder.wanted = false
+            verify(!folder.visible && !folder.folded)
+            bar.available = bar.width - 1
+            verify(star.folded && !folder.folded && more.visible)
+            folder.wanted = true
+            bar.available = Infinity
+            verify(folder.visible && !more.visible)
+        }
+
+        function test_theArrowsGoThroughAChoice() {
+            list.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Right)
+            verify(covers.activeFocus)
+            keyClick(Qt.Key_Right)
+            verify(covers.activeFocus)
+            keyClick(Qt.Key_Left)
+            verify(list.activeFocus)
+            clicks.target = covers
+            clicks.clear()
+            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_Space)
+            compare(clicks.count, 1)
         }
 
         // The words on view in a button's label, and nothing while there are none.

@@ -1,34 +1,53 @@
 import QtQuick
-import QtQuick.Effects
 import QtQuick.Templates as T
 
-// A pill. `highlighted` is the view's primary action, `flat` a quiet one that shows its shape
-// under the pointer, and `checked` a toggle that is on. `onArt` gives it a backing of its own over a
-// picture. Enter works it as Space does.
+// `highlighted` is the view's main action, `flat` a quiet one, that alone shows its shape under the
+// pointer, and `checked` a toggle that is on. Side by side they go in a Bar, which joins them. Its
+// tooltip is its `hint`, or its text where that is not on view or is cut. Enter works it as Space does.
 T.Button {
     id: control
 
     // The icon after the text: a chevron.
     property bool trailingIcon: false
-    property bool onArt: false
+    property string hint
     // What it does cannot be undone: its text in red.
     property bool destructive: false
-    // The edge at which it keeps its round corners, as one half of a SplitButton.
-    property int half: 0
-    readonly property bool primary: highlighted && !flat
+    // The pages that still ask for it (every body reads over a picture by itself).
+    property bool onArt: false
 
+    // In a Bar: whether it applies, and, among those that yield, whether it stays there as its icon
+    // or leaves (`folded`) for the menu of «⋯».
+    property bool wanted: true
+    property bool keepsIcon: false
+    readonly property BarLine line: parent as BarLine
+    readonly property bool given: line !== null && line.given.includes(control)
+    readonly property bool folded: wanted && given && !keepsIcon
+
+    readonly property bool primary: highlighted && !flat
+    readonly property bool bare: display === T.AbstractButton.IconOnly
+    readonly property real iconWidth: Tokens.controlHeight
+    readonly property real fullWidth: keepsIcon || !bare ? Math.max(iconWidth, label.whole + 2 * margin) : iconWidth
+    readonly property real margin: primary ? 22 : flat ? 14 : 18
+
+    visible: wanted ? !folded : line !== null && line.more === control && line.given.some(piece => piece.folded)
+    display: keepsIcon && given ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
                             implicitContentWidth + leftPadding + rightPadding)
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              implicitContentHeight + topPadding + bottomPadding)
-    leftPadding: half === Qt.RightEdge ? 11 : primary ? 22 : flat ? 14 : 18
-    rightPadding: half === Qt.RightEdge ? 13 : half === Qt.LeftEdge ? 14 : primary ? 22 : flat ? 14 : 18
+    horizontalPadding: bare ? 8 : margin
     spacing: 8
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
     font.weight: Font.DemiBold
     icon.width: 16
     icon.height: 16
+
+    T.ToolTip.visible: (hint !== "" || bare || label.cut) && T.ToolTip.text !== ""
+                       && (hovered || (activeFocus && Tokens.keyboardInUse)) && !down
+    T.ToolTip.delay: Tokens.tooltipDelay
+    T.ToolTip.timeout: Tokens.tooltipTimeout
+    T.ToolTip.text: hint !== "" ? hint : text
 
     Accessible.onPressAction: click()
     Keys.onReturnPressed: event => {
@@ -41,49 +60,24 @@ T.Button {
     }
 
     contentItem: ButtonLabel {
+        id: label
         target: control
         trailingIcon: control.trailingIcon
         color: control.primary ? (control.enabled ? Tokens.accentInk : Tokens.inkAt(0.45))
-               : !control.enabled ? Tokens.inkAt(control.flat ? 0.30 : 0.34)
-               : control.checked ? Tokens.selectedInk
+               : !control.enabled ? Tokens.inkAt(0.34)
                : control.destructive ? Tokens.danger
-               : control.flat ? (control.hovered || control.down ? Tokens.ink : Tokens.secondary)
-               : control.down ? Tokens.inkAt(0.72) : Tokens.ink
+               : control.flat && !control.checked && !control.hovered && !control.down && !(control.bare && control.line !== null) ? Tokens.secondary
+               : Tokens.ink
     }
 
-    background: Rectangle {
-        implicitWidth: control.half === Qt.RightEdge ? 36 : 64
-        implicitHeight: control.primary ? Tokens.primaryHeight : Tokens.controlHeight
-        radius: height / 2
-        topRightRadius: control.half === Qt.LeftEdge ? 4 : radius
-        bottomRightRadius: topRightRadius
-        topLeftRadius: control.half === Qt.RightEdge ? 4 : radius
-        bottomLeftRadius: topLeftRadius
-        color: control.primary
-               ? (!control.enabled ? (Tokens.contrast ? Tokens.canvas : Qt.alpha(Tokens.accent, 0.28))
-                  : control.down ? Tokens.accentFillPressed
-                  : control.hovered ? Tokens.accentFillHover : Tokens.accentFill)
-               : control.checked ? (control.hovered ? Tokens.selectedHover : Tokens.selected)
-               : control.onArt ? (control.down ? Tokens.onArtPressed : control.hovered && control.enabled ? Tokens.onArtHover : Tokens.onArt)
-               : control.flat ? Tokens.layer(!control.enabled ? 0 : control.down ? 0.05 : control.hovered ? 0.10 : 0)
-               : Tokens.layer(!control.enabled ? 0.05 : control.down ? 0.06 : control.hovered ? 0.16 : 0.10)
-        border.width: control.checked && !control.primary ? 1 : control.flat ? 0 : Tokens.outline
-        border.color: control.checked && !control.primary ? Tokens.selectedEdge : Tokens.outlineOf(control.enabled)
-        Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
-
-        // The primary action lifts under the pointer.
-        RectangularShadow {
-            z: -1
-            anchors.fill: parent
-            visible: opacity > 0
-            opacity: !control.primary || !control.enabled || Tokens.contrast ? 0
-                     : control.down ? 0.2 : control.hovered ? 0.45 : 0
-            radius: parent.radius
-            color: Tokens.glow
-            blur: 18
-            offset: Qt.vector2d(0, 4)
-            Behavior on opacity { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
-        }
-        FocusRing { target: control; radiusInside: parent.radius }
+    background: Face {
+        implicitWidth: implicitHeight
+        implicitHeight: control.flat && control.line === null ? Tokens.quietHeight : Tokens.controlHeight
+        target: control
+        main: control.primary
+        on: control.checked && !control.primary
+        over: control.hovered
+        down: control.down
+        quiet: control.flat && !control.checked
     }
 }
