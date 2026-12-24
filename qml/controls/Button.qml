@@ -19,8 +19,8 @@ T.Button {
     // or leaves (`folded`) for the menu of «⋯».
     property bool wanted: true
     property bool keepsIcon: false
-    readonly property BarLine line: parent as BarLine
-    readonly property bool given: line !== null && line.given.includes(control)
+    readonly property BarLine barLine: parent as BarLine
+    readonly property bool given: barLine !== null && barLine.given.includes(control)
     readonly property bool folded: wanted && given && !keepsIcon
 
     readonly property bool primary: highlighted && !flat
@@ -29,7 +29,7 @@ T.Button {
     readonly property real fullWidth: keepsIcon || !bare ? Math.max(iconWidth, label.whole + 2 * margin) : iconWidth
     property real margin: primary ? 22 : flat ? 14 : 18
 
-    visible: wanted ? !folded : line !== null && line.overflow === control && line.given.some(piece => piece.folded)
+    visible: wanted ? !folded : barLine !== null && barLine.overflow === control && barLine.given.some(piece => piece.folded)
     display: keepsIcon && given ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
                             implicitContentWidth + leftPadding + rightPadding)
@@ -66,13 +66,13 @@ T.Button {
         color: control.primary ? (control.enabled ? Tokens.accentInk : Tokens.inkAt(0.45))
                : !control.enabled ? Tokens.inkAt(0.34)
                : control.destructive ? Tokens.danger
-               : control.flat && !control.checked && !control.hovered && !control.down && !(control.bare && control.line !== null) ? Tokens.secondary
+               : control.flat && !control.checked && !control.hovered && !control.down && !(control.bare && control.barLine !== null) ? Tokens.secondary
                : Tokens.ink
     }
 
     background: Face {
         implicitWidth: implicitHeight
-        implicitHeight: control.flat && control.line === null ? Tokens.quietHeight : Tokens.controlHeight
+        implicitHeight: control.flat && control.barLine === null ? Tokens.quietHeight : Tokens.controlHeight
         target: control
         main: control.primary
         on: control.checked && !control.primary
