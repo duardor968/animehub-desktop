@@ -62,11 +62,6 @@ Rectangle {
             width: parent.width - 64
             spacing: 10
 
-            Breadcrumb {
-                width: parent.width
-                steps: [{ text: "Biblioteca", go: () => {} }, { text: "Franquicia", go: () => {} }]
-                current: sheet.featured.title ?? "Un anime"
-            }
             PageHeading {
                 width: parent.width
                 title: "Animes"

@@ -277,7 +277,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
             return false;
     } else if (flow == u"navigate") {
         // The library list by keyboard: the arrows open what they reach and keep the keyboard;
-        // Enter takes it to the page's title, under its breadcrumb; Esc goes back without
+        // Enter takes it to the page's title; Esc goes back without
         // losing the way forward, and the keyboard returns to the list.
         model->setFilter(LibraryModel::Filter::All);
         model->setGrouped(false);
@@ -319,7 +319,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                    "Enter puts the keyboard on the title"))
             return false;
         if (!check(byText(QStringLiteral("Biblioteca")) != nullptr,
-                   "the breadcrumb leads to Biblioteca"))
+                   "the page leads back to Biblioteca"))
             return false;
         const int length = window->property("history").toList().size();
         const int index = window->property("historyIndex").toInt();

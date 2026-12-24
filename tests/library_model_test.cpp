@@ -559,7 +559,7 @@ private slots:
         QVERIFY(repo.setFranchiseMember(*group, QStringLiteral("second"), true));
 
         LibraryModel model(service, downloads, api);
-        // The breadcrumb's middle step: the franchise of a work, unless it carries the work's own
+        // Between the library and a work: its franchise, unless it carries the work's own
         // name, which the page's title already says.
         QCOMPARE(model.franchiseStep(QStringLiteral("second")).value(QStringLiteral("title")),
                  QVariant(QStringLiteral("Series")));

@@ -1,7 +1,7 @@
 import QtQuick
 import AnimeHub.Controls
 
-// A word that takes somewhere, among others in a line: a genre, a page of the breadcrumb.
+// A word that takes somewhere, among others in a line: a genre, the title of a series.
 AbstractButton {
     id: root
 

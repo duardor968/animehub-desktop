@@ -198,7 +198,6 @@ qt_add_qml_module(animehub-desktop
     qml/components/BackLink.qml
     qml/components/Backdrop.qml
     qml/components/Bone.qml
-    qml/components/Breadcrumb.qml
     qml/components/Card.qml
     qml/components/CardBones.qml
     qml/components/ConfirmDialog.qml

@@ -366,7 +366,7 @@ public:
     Q_INVOKABLE void addForLater(const QString& slug, const QString& title, const QUrl& poster);
     Q_INVOKABLE void downloadWork(const QString& slug, const QString& title, const QUrl& poster,
                                   const QList<double>& numbers);
-    // The breadcrumb's step between the library and an anime: its franchise, {id, title}. Empty
+    // What is between the library and an anime: its franchise, {id, title}. Empty
     // when it has none, when the franchise holds only this series or carries its name.
     Q_INVOKABLE QVariantMap franchiseStep(const QString& slug) const;
 

@@ -248,7 +248,7 @@ Item {
                 shown: beside.pane === 2
                 sourceComponent: FranchisePage {
                     app: page.app
-                    steps: [{ text: "Biblioteca", go: () => page.select("") }]
+                    home: ({ text: "Biblioteca", go: () => page.select("") })
                     onActivated: slug => page.select(slug)
                     onBack: page.back()
                     onRemoved: page.select("")

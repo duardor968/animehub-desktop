@@ -10,7 +10,7 @@ Item {
 
     required property AppController app
     // The place above it, {text, go}, for when the window has nowhere to go back to.
-    property var steps: []
+    property var home: null
 
     readonly property LibraryModel model: app.library
     readonly property bool underTabs: true
@@ -18,7 +18,7 @@ Item {
     readonly property var workList: franchise.works ?? []
     readonly property var slugs: franchise.slugs ?? []
     // As an anime's page: where the window was before, by its name.
-    readonly property var origin: ApplicationWindow.window?.origin ?? steps[0] ?? null // qmllint disable missing-property
+    readonly property var origin: ApplicationWindow.window?.origin ?? home // qmllint disable missing-property
     readonly property bool archive: model.archivedOnly
     readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
 
