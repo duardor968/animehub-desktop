@@ -43,10 +43,12 @@ Item {
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
 
-        // The upper-right triangle, with the picture's round corner and a crisp diagonal.
+        // The upper-right triangle, with the picture's round corner. The layer smooths its edges;
+        // Shape.CurveRenderer, which would do it alone, paints nothing on Direct3D 11.
         Shape {
             anchors.fill: parent
-            preferredRendererType: Shape.CurveRenderer
+            layer.enabled: true
+            layer.samples: 4
 
             ShapePath {
                 fillColor: root.checked ? Tokens.accent
