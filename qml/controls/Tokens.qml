@@ -34,6 +34,8 @@ QtObject {
     readonly property color overlay: contrast ? contrastBase : dark ? "#1e1e22" : "#ffffff"
     readonly property color overlayEdge: contrast ? contrastInk : dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.12)
     readonly property color hairline: contrast ? contrastInk : dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.10)
+    // Where a picture will be.
+    readonly property color placeholder: contrast ? contrastBase : dark ? "#1b1b1e" : "#e2e2e7"
     readonly property color shadow: dark ? "#000000" : "#1a1a26"
     readonly property color veil: Qt.rgba(0, 0, 0, dark ? 0.6 : 0.36)
 
@@ -61,6 +63,21 @@ QtObject {
     readonly property color success: contrast ? contrastInk : dark ? "#4cb782" : "#17734a"
     readonly property color warning: contrast ? contrastInk : dark ? "#d8a23a" : "#8a5700"
     readonly property color danger: contrast ? contrastInk : dark ? "#f0787f" : "#b92a35"
+
+    // A control over a picture has a backing of its own: the art under it can be anything.
+    readonly property color onArt: contrast ? contrastBase : dark ? Qt.rgba(0.13, 0.13, 0.15, 0.74) : Qt.rgba(1, 1, 1, 0.80)
+    readonly property color onArtHover: contrast ? contrastBase : dark ? Qt.rgba(0.22, 0.22, 0.25, 0.86) : "#ffffff"
+    readonly property color onArtPressed: contrast ? contrastBase : dark ? Qt.rgba(0.10, 0.10, 0.12, 0.86) : Qt.rgba(0.90, 0.90, 0.92, 0.95)
+    // A switch's track there: grey, so that its white choice stands out on the light theme too.
+    readonly property color onArtTrack: contrast ? contrastBase : dark ? onArt : Qt.rgba(0.85, 0.85, 0.88, 0.88)
+    // What is drawn on a picture is the same in both themes, for the picture under it is.
+    readonly property color artInk: "#ffffff"
+    readonly property color artScrim: "#10141c"
+    // A picture at rest is held back a little on dark, and has a hairline around it on light.
+    readonly property real restShade: dark && !contrast ? 0.12 : 0
+    readonly property color pictureEdge: contrast ? contrastInk : dark ? "transparent" : Qt.rgba(0, 0, 0, 0.08)
+    readonly property color liftShadow: dark ? Qt.rgba(0, 0, 0, 0.7) : Qt.rgba(0.1, 0.1, 0.16, 0.34)
+    readonly property color restShadow: Qt.rgba(0.1, 0.1, 0.16, 0.16)
 
     // A fill over whatever is behind.
     function layer(strength: real): color {
@@ -93,6 +110,8 @@ QtObject {
     // Segoe Fluent Icons is Windows' own; elsewhere Uno Fluent Icons draws the same codes.
     readonly property string iconFont: Qt.platform.os === "windows" ? "Segoe Fluent Icons" : "Symbols"
 
+    readonly property int heroSize: 48
+    readonly property int displaySize: 40
     readonly property int titleSize: 28
     readonly property int sectionSize: 20
     readonly property int subSize: 16
@@ -104,11 +123,20 @@ QtObject {
     readonly property int primaryHeight: 40
     readonly property int fieldRadius: 8
     readonly property int overlayRadius: 12
+    readonly property int pictureRadius: 10
+
+    // The window's frame: the tabs over the page, which its content runs under, and the bar below.
+    readonly property int topBarHeight: 44
+    readonly property int downloadBarHeight: 48
 
     readonly property bool reducedMotion: Application.styleHints.accessibility.motionPreference
                                           === Qt.MotionPreference.ReducedMotion
     readonly property int fast: reducedMotion ? 0 : 120
     readonly property int medium: reducedMotion ? 0 : 220
+    readonly property int slow: reducedMotion ? 0 : 360
+
+    readonly property int tooltipDelay: 450
+    readonly property int tooltipTimeout: 5000
 
     // The app says when the keyboard is in use (InputModality): the ring then also follows a focus
     // that something other than Tab moved, as the arrows in a list or a dialog that opens.
