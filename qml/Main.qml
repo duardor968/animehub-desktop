@@ -228,6 +228,10 @@ ApplicationWindow {
         }
         function onHideRequested() { window.hide() }
         function onCloseDecisionNeeded() { closeDialog.open() }
+        function onQuitDecisionNeeded() {
+            quitDialog.ask("¿Salir de AnimeHub?", window.app.quitNote, "Salir", "Cancelar",
+                           () => window.app.quit())
+        }
         function onAnimeRequested(slug) { window.openAnime(slug) }
         function onPageRequested(page) {
             window.showPage(page)
@@ -484,7 +488,6 @@ ApplicationWindow {
         id: changelogComponent
         ChangelogDialog {
             updater: window.app.updater
-            settings: window.app.settings
             releasesUrl: window.app.releasesUrl
             onOpenExternalRequested: target => window.app.openUrl(target)
         }
@@ -498,6 +501,9 @@ ApplicationWindow {
         id: closeDialog
         app: window.app
     }
+
+    // Asked only with downloads in progress.
+    ConfirmDialog { id: quitDialog }
 
     UpdateRestartDialog {
         id: updateRestartDialog
@@ -543,5 +549,5 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+4"; enabled: window.modalLayers === 0; onActivated: window.showPage(3) }
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
-    Shortcut { sequence: "Ctrl+Q"; enabled: window.modalLayers === 0; onActivated: window.app.quit() }
+    Shortcut { sequence: "Ctrl+Q"; enabled: window.modalLayers === 0; onActivated: window.app.requestQuit() }
 }

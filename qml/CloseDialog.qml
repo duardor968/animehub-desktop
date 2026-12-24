@@ -41,6 +41,7 @@ ModalDialog {
             color: Theme.ink
             font.pixelSize: Theme.body
             text: "Las descargas y los avisos siguen en segundo plano."
+                  + (dialog.app.quitNote !== "" ? " " + dialog.app.quitNote : "")
         }
 
         CheckBox {

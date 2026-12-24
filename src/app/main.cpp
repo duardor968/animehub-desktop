@@ -313,8 +313,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(smoke_sheet);
     const QCommandLineOption smoke_settings(
         QStringLiteral("smoke-settings-page"),
-        QStringLiteral("Categoría de Ajustes: general, appearance, downloads, network, "
-                       "linked-devices o about."),
+        QStringLiteral("Categoría de Ajustes: general, playback, library, appearance, downloads, "
+                       "network, linked-devices o about."),
         QStringLiteral("categoría"), QStringLiteral("downloads"));
     const QCommandLineOption smoke_view(
         QStringLiteral("smoke-library-view"),
@@ -458,7 +458,8 @@ int main(int argc, char* argv[]) {
                                  QStringLiteral("linked-devices")};
     if (smoke && (!sizeMatch.hasMatch() || !smokePages.contains(parser.value(smoke_page))))
         return 2;
-    const QStringList smokeSettings{QStringLiteral("general"),        QStringLiteral("appearance"),
+    const QStringList smokeSettings{QStringLiteral("general"),        QStringLiteral("playback"),
+                                    QStringLiteral("library"),        QStringLiteral("appearance"),
                                     QStringLiteral("downloads"),      QStringLiteral("network"),
                                     QStringLiteral("linked-devices"), QStringLiteral("about")};
     if (parser.isSet(smoke_settings) && (!smoke || parser.value(smoke_page) != u"settings" ||

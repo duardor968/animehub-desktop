@@ -173,6 +173,23 @@ AppController::AppController(AppPaths paths, QObject* parent)
     settings_ = std::make_unique<AppSettings>(settings_path, paths_.downloads);
     settings_->setIsolated(paths_.isolated);
     settings_->setPortable(paths_.portable);
+#ifndef QT_NO_DEBUG
+    if (paths_.smoke) {
+        // Ajustes looks the same whatever this computer has.
+        using platform::PlayerApp;
+        using platform::PlayerId;
+        settings_->setPlayerSource(
+            {.installed =
+                 [] {
+#ifdef Q_OS_WIN
+                     return QList<PlayerApp>{{.id = PlayerId::PotPlayer}, {.id = PlayerId::Vlc}};
+#else
+                     return QList<PlayerApp>{{.id = PlayerId::Vlc}, {.id = PlayerId::Showtime}};
+#endif
+                 },
+             .byDefault = [] { return std::optional(PlayerApp{.id = PlayerId::Vlc}); }});
+    }
+#endif
     auto database = storage::Database::open(db_path);
     if (!database) {
         qWarning("database open: %s", qPrintable(database.error().message));
@@ -446,6 +463,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                          shell::reveal(path);
                                      }
                                  }});
+    connect(downloads_view_.get(), &DownloadsView::barChanged, this,
+            &AppController::updateActivity);
+    connect(downloads_view_.get(), &DownloadsView::speedChanged, this,
+            &AppController::updateActivity);
     connect(downloads_view_.get(), &DownloadsView::windowShownChanged, this,
             [this] { library_model_->setWindowShown(downloads_view_->windowShown()); });
     connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_view_.get(),
@@ -891,10 +912,15 @@ void AppController::setupTray() {
         }
     });
     tray_menu_->addSeparator();
-    tray_menu_->addAction(QStringLiteral("Salir"), this, &AppController::quit);
+    tray_menu_->addAction(QStringLiteral("Salir"), this, &AppController::requestQuit);
 
     tray_ = std::make_unique<QSystemTrayIcon>(appIcon());
-    tray_->setToolTip(QStringLiteral("AnimeHub"));
+    const auto say = [this] {
+        const auto name = QStringLiteral("AnimeHub");
+        tray_->setToolTip(activity_.isEmpty() ? name : name + QLatin1Char('\n') + activity_);
+    };
+    say();
+    connect(this, &AppController::activityChanged, tray_.get(), say);
     tray_->setContextMenu(tray_menu_.get());
     connect(tray_.get(), &QSystemTrayIcon::activated, this,
             [this](QSystemTrayIcon::ActivationReason reason) {
@@ -1193,13 +1219,13 @@ void AppController::requestClose() {
             emit closeDecisionNeeded();
             return;
         }
-        quit();
+        requestQuit();
         return;
     case AppSettings::CloseAction::Tray:
         hideToTray();
         return;
     case AppSettings::CloseAction::Quit:
-        quit();
+        requestQuit();
         return;
     }
 }
@@ -1211,13 +1237,13 @@ void AppController::closeTo(AppSettings::CloseAction action, bool remember) {
     if (action == AppSettings::CloseAction::Tray) {
         hideToTray();
     } else {
-        quit();
+        quit(); // the question it answers already said what goes on
     }
 }
 
 void AppController::hideToTray() {
     if (!tray_) {
-        quit();
+        requestQuit();
         return;
     }
     emit hideRequested();
@@ -1231,6 +1257,43 @@ void AppController::hideToTray() {
               .text = QStringLiteral("Puedes cambiarlo en Ajustes"),
               .target = NoticeTarget{}.text()});
     }
+}
+
+void AppController::updateActivity() {
+    const int count = downloads_view_->activeTaskCount();
+    QString text;
+    if (count > 0) {
+        text = QStringLiteral("Descargando %1").arg(count);
+        if (const auto speed = downloads_view_->barSpeedText(); !speed.isEmpty()) {
+            text += QStringLiteral(" · ") + speed;
+        }
+    }
+    if (activity_ != text) {
+        activity_ = text;
+        emit activityChanged();
+    }
+}
+
+QString AppController::quitNote() const {
+    const int count = downloads_view_ ? downloads_view_->activeTaskCount() : 0;
+    if (count == 0) {
+        return {};
+    }
+    return count == 1
+               ? QStringLiteral("Si sales, la descarga en curso continuará al volver a abrir "
+                                "AnimeHub.")
+               : QStringLiteral("Si sales, las %1 descargas en curso continuarán al volver a abrir "
+                                "AnimeHub.")
+                     .arg(count);
+}
+
+void AppController::requestQuit() {
+    if (quitting_ || quitNote().isEmpty()) {
+        quit();
+        return;
+    }
+    emit showRequested();
+    emit quitDecisionNeeded();
 }
 
 void AppController::quit() {

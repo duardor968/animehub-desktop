@@ -196,29 +196,25 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         if (!check(waitFor(opened), "categories hold the focus on opening"))
             return false;
         const int count = categories->property("count").toInt();
-        if (!check(count == pages->childItems().size(), "one page per category"))
-            return false;
+        const auto page = [dialog] {
+            return qobject_cast<QQuickItem*>(dialog->property("currentPage").value<QObject*>());
+        };
         key(Qt::Key_Tab);
         if (!check(pages->isAncestorOf(window->activeFocusItem()), "Tab goes on to the page"))
             return false;
         categories->forceActiveFocus();
         for (int index = 0; index < count; ++index) {
             settle();
-            auto* page = pages->childItems().value(index);
-            if (!check(pages->property("currentIndex").toInt() == index && page->isVisible(),
+            if (!check(categories->property("currentIndex").toInt() == index && page() &&
+                           page()->isVisible(),
                        "the arrow keys open each category"))
                 return false;
-            const double content = page->property("contentHeight").toDouble();
-            const double room = page->property("availableHeight").toDouble();
+            const double content = page()->property("contentHeight").toDouble();
+            const double room = page()->property("availableHeight").toDouble();
             qInfo("Flow settings page %d: %.0f of %.0f px", index, content, room);
             if (!check(content <= room, "the page fits without scrolling"))
                 return false;
             key(Qt::Key_Down);
-        }
-        if (auto* expander = named("aboutEnginesExpander")) {
-            if (!check(!expander->property("expanded").toBool(),
-                       "engines expander starts collapsed"))
-                return false;
         }
         // Apariencia: the arrows choose the theme beside, which the whole window wears at once.
         QMetaObject::invokeMethod(dialog, "openAt", Q_ARG(QVariant, QStringLiteral("appearance")));
@@ -246,7 +242,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         QString provider;
         for (int step = 0; step < 30 && reason.isEmpty(); ++step) {
             if (auto* item = window->activeFocusItem()) {
-                const auto choice = item->property("modelData").toMap();
+                const auto choice = item->property("entry").toMap();
                 reason = choice.value(QStringLiteral("reason")).toString();
                 provider = choice.value(QStringLiteral("name")).toString();
             }

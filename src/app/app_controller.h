@@ -91,6 +91,10 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::SearchView* search READ search CONSTANT FINAL)
     Q_PROPERTY(animehub::app::StorageView* storage READ storage CONSTANT FINAL)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
+    // What goes on, as the tray says it: "Descargando 2 · 3,4 MB/s"; empty at rest.
+    Q_PROPERTY(QString activity READ activity NOTIFY activityChanged FINAL)
+    // What leaving does to the downloads in progress, in one line; empty without any.
+    Q_PROPERTY(QString quitNote READ quitNote NOTIFY activityChanged FINAL)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
     Q_PROPERTY(QString platformLabel READ platformLabel CONSTANT)
@@ -172,6 +176,10 @@ public:
     [[nodiscard]] bool restarting() const {
         return restarting_;
     }
+    [[nodiscard]] QString activity() const {
+        return activity_;
+    }
+    [[nodiscard]] QString quitNote() const;
     [[nodiscard]] AnimeView* libraryAnime() {
         return library_anime_.get();
     }
@@ -220,6 +228,8 @@ public:
     Q_INVOKABLE void continueWatching(const QString& slug);
     Q_INVOKABLE void requestClose();
     Q_INVOKABLE void closeTo(AppSettings::CloseAction action, bool remember);
+    // The person leaves: with downloads in progress the window asks first (quitDecisionNeeded).
+    Q_INVOKABLE void requestQuit();
     Q_INVOKABLE void quit();
     // False when it is not there.
     Q_INVOKABLE bool openDownloadFolder();
@@ -234,6 +244,8 @@ signals:
     void showRequested();
     void hideRequested();
     void closeDecisionNeeded();
+    void quitDecisionNeeded();
+    void activityChanged();
     void quittingChanged();
     void postUpdateReady(const QString& version);
     // A notice was clicked: the window shows this anime, or this one of its tabs.
@@ -261,6 +273,7 @@ private:
     bool applyUpdate();
     void hideToTray();
     void toggleQueue();
+    void updateActivity();
     void publishRemoteProfiles();
     void setupIntegrations(const QByteArray& user_agent);
     void finishSignIn(const QString& address);
@@ -311,6 +324,7 @@ private:
     QLocalServer instance_server_;
     QString sqlite_version_;
     QString place_;
+    QString activity_;
     QString problem_;
     bool notice_opened_ = false;
     int last_max_concurrent_ = 0;
