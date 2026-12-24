@@ -11,6 +11,8 @@ T.Button {
     // The icon after the text: a chevron.
     property bool trailingIcon: false
     property bool onArt: false
+    // What it does cannot be undone: its text in red.
+    property bool destructive: false
     // The edge at which it keeps its round corners, as one half of a SplitButton.
     property int half: 0
     readonly property bool primary: highlighted && !flat
@@ -44,6 +46,7 @@ T.Button {
         color: control.primary ? (control.enabled ? Tokens.accentInk : Tokens.inkAt(0.45))
                : !control.enabled ? Tokens.inkAt(control.flat ? 0.30 : 0.34)
                : control.checked ? Tokens.selectedInk
+               : control.destructive ? Tokens.danger
                : control.flat ? (control.hovered || control.down ? Tokens.ink : Tokens.secondary)
                : control.down ? Tokens.inkAt(0.72) : Tokens.ink
     }

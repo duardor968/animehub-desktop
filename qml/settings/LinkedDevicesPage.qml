@@ -176,6 +176,7 @@ SettingsPage {
 
             Button {
                 text: "Desvincular…"
+                destructive: true
                 enabled: !page.remote.busy
                 Accessible.name: "Desvincular " + browser.link.name
                 onClicked: {
