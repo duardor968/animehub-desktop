@@ -628,13 +628,16 @@ def works(app):
     app.click("Deshacer")
     app.wait(f"app.library.total === {total}")
 
-    app.scroll(WORKS, 0.5)
+    # A row whole at the top, for the click not to move it into view.
+    app.js("positionViewAtIndex(Math.floor(count / 2), 0)", **WORKS)
+    app.settle()
     place = at(app, WORKS)
     title = app.js("itemAt(leftMargin + 10, contentY + 200).text", **WORKS)
     app.click(like=title, in_=WORKS)
     expect(app.sees(like=title, name="pageTitle"), f"the page of {title}")
     app.key("Alt+Left")
-    expect(at(app, WORKS) == place, "the works where they were")
+    back = at(app, WORKS)
+    expect(back == place, f"the works where they were, at {place}, not {back}")
 
 
 @flow("franchise")
