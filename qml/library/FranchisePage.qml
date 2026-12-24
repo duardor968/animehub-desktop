@@ -189,7 +189,7 @@ Item {
                 fresh: work.modelData.fresh
                 quickAction: work.modelData.action
                 readonly property bool overActionDisc: {
-                    if (!card.showAction || !cardPointer.hovered)
+                    if (card.quickAction === "" || !cardPointer.hovered)
                         return false
                     const dx = cardPointer.point.position.x - card.width / 2
                     const dy = cardPointer.point.position.y - Math.round(card.width * 1.42) / 2
