@@ -9,6 +9,7 @@
 #include "library/library_repository.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -21,8 +22,11 @@
 #include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
+#include <algorithm>
 #include <atomic>
+#include <string>
 #include <thread>
 #ifdef Q_OS_WIN
 #define NOMINMAX
@@ -36,6 +40,7 @@
 using namespace animehub;
 using namespace animehub::backup;
 using namespace Qt::StringLiterals;
+using namespace std::chrono_literals;
 using storage::Database;
 
 namespace {
@@ -240,6 +245,74 @@ class BackupTest : public QObject {
 #else
         std::unique_ptr<Database> database_;
 #endif
+    };
+
+    // `library.sqlite3` opens, and another program takes the rest of it and lets it go, again and
+    // again: first for longer than SQLite insists, in all for less than AnimeHub does. SQLite says
+    // "disk I/O error". On Linux, where a file is nobody's, it is what is written that fails.
+    class TakenAndLetGo {
+    public:
+        explicit TakenAndLetGo(const QString& file) {
+            QVERIFY(QFileInfo(file).size() > 2 * kOpened);
+#ifdef Q_OS_WIN
+            file_ = QDir::toNativeSeparators(file).toStdWString();
+            take();
+            QVERIFY(handle_ != INVALID_HANDLE_VALUE);
+#else
+            std::signal(SIGXFSZ, SIG_IGN);
+            take();
+#endif
+            thread_ = std::jthread([this](const std::stop_token& stop) {
+                for (const auto held : {2000ms, 700ms, 500ms}) {
+                    for (const QDeadlineTimer end(held);
+                         !end.hasExpired() && !stop.stop_requested();)
+                        QThread::sleep(10ms);
+                    letGo();
+                    QThread::sleep(5ms);
+                    take();
+                }
+                letGo();
+            });
+        }
+        TakenAndLetGo(const TakenAndLetGo&) = delete;
+        TakenAndLetGo& operator=(const TakenAndLetGo&) = delete;
+
+    private:
+        static constexpr int kOpened = 65536; // what opening it reads or writes, and more
+#ifdef Q_OS_WIN
+        // It may be gone for a moment, as another takes its place. SQLite's own locks are at the
+        // first gigabyte.
+        void take() {
+            handle_ = CreateFileW(file_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  nullptr, OPEN_EXISTING, 0, nullptr);
+            if (handle_ == INVALID_HANDLE_VALUE)
+                return;
+            OVERLAPPED from{};
+            from.Offset = kOpened;
+            QVERIFY(
+                LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, 0x40000000 - kOpened, 0, &from));
+        }
+        void letGo() {
+            if (handle_ != INVALID_HANDLE_VALUE)
+                CloseHandle(handle_);
+        }
+        std::wstring file_;
+        HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+        static void limit(rlim_t bytes) {
+            rlimit limits{};
+            getrlimit(RLIMIT_FSIZE, &limits);
+            limits.rlim_cur = std::min(bytes, limits.rlim_max);
+            setrlimit(RLIMIT_FSIZE, &limits);
+        }
+        static void take() {
+            limit(kOpened);
+        }
+        static void letGo() {
+            limit(RLIM_INFINITY);
+        }
+#endif
+        std::jthread thread_; // the last: it ends before the rest goes
     };
 
     // A disk with little room, mounted in `folder` until the test ends. Only where that bothers
@@ -860,6 +933,23 @@ private slots:
         QVERIFY2(outcome.state == RestoreOutcome::State::Restored,
                  qPrintable(outcome.error.detail));
         QVERIFY(outcome.damagedLibrary.isEmpty());
+        wholeOrNothing(data_, true);
+    }
+
+    // It takes it and lets it go while it is being read: the restore starts again, and nothing is
+    // damaged.
+    void takenAndLetGoIsNoDamage() {
+        const auto copy = copyOf(u"Copia"_s);
+        fill(data_, u"Actual"_s, 60, 12);
+        queueOne(data_, u"actual-1"_s);
+        QVERIFY(stageRestore(data_, copy));
+        {
+            const TakenAndLetGo taken(libraryPath(data_));
+            const auto outcome = applyPendingRestore(data_);
+            QVERIFY2(outcome.state == RestoreOutcome::State::Restored,
+                     qPrintable(outcome.error.detail));
+            QVERIFY(outcome.damagedLibrary.isEmpty());
+        }
         wholeOrNothing(data_, true);
     }
 
@@ -1835,6 +1925,37 @@ private slots:
         QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
         QVERIFY(
             ask(data_, u"SELECT path FROM media_file ORDER BY id"_s).toString().startsWith(app));
+    }
+
+    // The same of the library that follows its folder.
+    void portableWaitsForItsLibrary() {
+        const auto app = path(u"USB E/AnimeHub"_s);
+        write(app + u"/portable"_s, "");
+        auto portable = findPortable(app + u"/AnimeHub.exe"_s);
+        QCOMPARE(*followPortable(*portable), false);
+        fill(portable->data, u"Obra"_s, 60, 12);
+        {
+            const auto database = Database::open(libraryPath(portable->data));
+            library::LibraryRepository library(**database);
+            for (int index = 1; index <= 60; ++index) {
+                for (int number = 1; number <= 12; ++number)
+                    QVERIFY(library.setEpisodeFile(
+                        u"obra-%1"_s.arg(index), number,
+                        app + u"/videos/Obra %1 - %2.mp4"_s.arg(index).arg(number), 5));
+            }
+        }
+        QVERIFY(QDir().rename(path(u"USB E"_s), path(u"USB F"_s)));
+        const auto moved = path(u"USB F/AnimeHub"_s);
+        portable = findPortable(moved + u"/AnimeHub.exe"_s);
+        {
+            const TakenAndLetGo taken(libraryPath(portable->data));
+            const auto followed = followPortable(*portable);
+            QVERIFY2(followed, followed ? "" : qPrintable(followed.error().detail));
+        }
+        const auto links = linkedFiles(portable->data);
+        QCOMPARE(links->size(), 720);
+        QVERIFY(std::ranges::all_of(
+            *links, [&moved](const auto& file) { return file.path.startsWith(moved + u'/'); }));
     }
 
     void portableFolder() {

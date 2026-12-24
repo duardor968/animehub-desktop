@@ -4,10 +4,13 @@
 #include "backup_archive.h"
 #include "storage/database.h"
 
+#include <QDeadlineTimer>
 #include <QStringList>
+#include <QThread>
 
 #include <chrono>
 #include <optional>
+#include <type_traits>
 
 namespace animehub::backup {
 
@@ -22,9 +25,26 @@ storage::Stored<void> leaveOutWhatStays(const storage::Database& library);
 // What an error with the library in use means. Only what SQLite says about its content is damage:
 // a full disk or a file another program holds pass, and nothing is decided on them.
 [[nodiscard]] BackupIssue issueOf(const storage::StorageError& error);
-// Opens the library in use, insisting for `patience` while something that may pass is in the way.
-Backed<std::unique_ptr<storage::Database>> openLibrary(const QString& library,
-                                                       std::chrono::milliseconds patience = {});
+// An error of SQLite's, as `issue`.
+[[nodiscard]] std::unexpected<BackupError> failed(BackupIssue issue,
+                                                  const storage::StorageError& error);
+// Opens the library in use.
+Backed<std::unique_ptr<storage::Database>> openLibrary(const QString& library);
+// Opens a library and does `work` with it, and all of it again for `patience` while another program
+// may have it. One that takes it or lets it go halfway makes SQLite fail at whatever it was doing,
+// not only as busy, and leaves a connection that may be of no more use.
+template <class Work>
+std::invoke_result_t<Work, storage::Database&>
+withLibrary(const QString& library, std::chrono::milliseconds patience, const Work& work) {
+    const QDeadlineTimer limit(patience);
+    while (true) {
+        const auto opened = openLibrary(library);
+        auto done = opened ? work(**opened) : std::unexpected(opened.error());
+        if (done || !done.error().mayPass || limit.hasExpired())
+            return done;
+        QThread::sleep(std::chrono::milliseconds(100));
+    }
+}
 
 // The newest library schema this AnimeHub knows.
 [[nodiscard]] int currentSchema();
@@ -45,8 +65,9 @@ Backed<BackupManifest> copyLibrary(const storage::Database& library, const QStri
 storage::Stored<BackupManifest> describeLibrary(const storage::Database& library);
 
 // Leaves the library in one file, with no journal beside it. Only whoever has it alone can: while
-// others keep it open it insists for some seconds and gives up as LibraryBusy.
-Backed<void> closeJournal(const storage::Database& library);
+// others keep it open it insists for `patience` and gives up as LibraryBusy.
+Backed<void> closeJournal(const storage::Database& library,
+                          std::chrono::milliseconds patience = std::chrono::seconds(5));
 
 } // namespace animehub::backup
 

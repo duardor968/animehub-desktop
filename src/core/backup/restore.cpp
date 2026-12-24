@@ -28,6 +28,8 @@ using storage::Stored;
 
 // How long a start waits for a library that another program holds.
 constexpr std::chrono::seconds kPatience{5};
+// And how much of it goes in one attempt to be alone with it, before opening it again.
+constexpr std::chrono::seconds kAttempt{1};
 
 QString stagingFolder(const QString& data) {
     return QDir(data).filePath(QStringLiteral("restore"));
@@ -145,6 +147,20 @@ Stored<void> keepWhatStays(Database& staged, const QString& current) {
     return kept;
 }
 
+// Changes the staged library, in one file again at the end. What fails is what is being restored,
+// never the library in use.
+Backed<void> changeStaged(const QString& data,
+                          const std::function<Stored<void>(Database& staged)>& change) {
+    auto done = withLibrary(stagedLibrary(data), kPatience, [&](Database& staged) -> Backed<void> {
+        if (const auto changed = change(staged); !changed)
+            return failed(BackupIssue::CannotWrite, changed.error());
+        return closeJournal(staged, kAttempt);
+    });
+    if (!done)
+        done.error().issue = BackupIssue::CannotWrite;
+    return done;
+}
+
 // Waits up to a minute for another start that is restoring. Its lock counts for as long as that
 // process lives, whatever a slow disk takes. One that says no process was left by a start that was
 // cut short as it made it.
@@ -212,16 +228,20 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
     if (!QDir().mkpath(copiesFolder(data)))
         return failed(BackupIssue::CannotWrite, copiesFolder(data));
     const auto unpacked = QDir(stagingFolder(data)).filePath(QStringLiteral("previous.sqlite3"));
-    const auto settings = readSettings(settingsPath(data));
-    if (!settings)
+    Backed<QJsonObject> settings;
+    if (!insist([&settings, &data] {
+            settings = readSettings(settingsPath(data));
+            return settings.has_value();
+        }))
         return std::unexpected(settings.error());
-    Backed<BackupManifest> saved;
-    {
-        const auto library = openLibrary(current, kPatience);
-        // Alone with it from here on: what the copy holds is the last thing written to it.
-        const auto closed = library ? closeJournal(**library) : std::unexpected(library.error());
-        saved = closed ? copyLibrary(**library, unpacked) : std::unexpected(closed.error());
-    }
+    auto saved = withLibrary(current, kPatience,
+                             [&unpacked](const Database& library) -> Backed<BackupManifest> {
+                                 // Alone with it from here on: what the copy holds is the last
+                                 // thing written to it.
+                                 if (const auto closed = closeJournal(library, kAttempt); !closed)
+                                     return std::unexpected(closed.error());
+                                 return copyLibrary(library, unpacked);
+                             });
     if (saved) {
         saved->kind = BackupKind::BeforeRestore;
         saved->settings = *settings;
@@ -230,13 +250,10 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
             return written;
         QFile::remove(unpacked);
         reached("saved");
-        const auto staged = Database::open(stagedLibrary(data));
-        if (!staged)
-            return failed(BackupIssue::CannotWrite, staged.error().message);
-        if (auto kept = keepWhatStays(**staged, current); !kept)
-            return failed(BackupIssue::CannotWrite, kept.error().message);
-        if (const auto closed = closeJournal(**staged); !closed)
-            return failed(BackupIssue::CannotWrite, closed.error().detail);
+        if (auto kept = changeStaged(
+                data, [&current](Database& staged) { return keepWhatStays(staged, current); });
+            !kept)
+            return kept;
         reached("queue");
         return {};
     }

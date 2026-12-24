@@ -30,6 +30,7 @@ struct BackupError {
     BackupIssue issue = BackupIssue::CannotRead;
     QString detail;       // for the log, or the path it is about
     QString version;      // NewerVersion: the AnimeHub that wrote it
+    bool mayPass = false; // SQLite's, of a file another program may hold for a moment
 };
 
 template <class T> using Backed = std::expected<T, BackupError>;

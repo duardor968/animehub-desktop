@@ -85,11 +85,14 @@ Backed<bool> followPortable(const Portable& portable) {
     if (has_moved) {
         const auto [from, to] = moved(before, portable.folder);
         if (QFileInfo::exists(libraryPath(portable.data))) {
-            const auto library = openLibrary(libraryPath(portable.data), 5s);
-            if (!library)
-                return std::unexpected(library.error());
-            if (auto done = relocateLibrary(**library, before, portable.folder); !done)
-                return failed(issueOf(done.error()), done.error().message);
+            const auto relocated = withLibrary(
+                libraryPath(portable.data), 5s, [&](storage::Database& library) -> Backed<void> {
+                    if (auto done = relocateLibrary(library, before, portable.folder); !done)
+                        return failed(issueOf(done.error()), done.error());
+                    return {};
+                });
+            if (!relocated)
+                return std::unexpected(relocated.error());
         }
         if (auto done = relocateRecords(portable.data, from, to); !done)
             return std::unexpected(done.error());

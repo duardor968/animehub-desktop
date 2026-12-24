@@ -2,10 +2,8 @@
 
 #include <QCryptographicHash>
 #include <QDataStream>
-#include <QDeadlineTimer>
 #include <QFile>
 #include <QSqlRecord>
-#include <QThread>
 #include <QtEndian>
 
 #include <algorithm>
@@ -149,20 +147,18 @@ BackupIssue issueOf(const storage::StorageError& error) {
     return BackupIssue::LibraryUnavailable;
 }
 
-Backed<std::unique_ptr<Database>> openLibrary(const QString& library,
-                                              std::chrono::milliseconds patience) {
-    using namespace std::chrono_literals;
-    const QDeadlineTimer limit(patience);
-    while (true) {
-        auto opened = Database::open(library);
-        if (opened)
-            return std::move(*opened);
-        const auto issue = issueOf(opened.error());
-        // Without a code it is not SQLite's: a newer library stays so.
-        if (issue == BackupIssue::LibraryDamaged || opened.error().code == 0 || limit.hasExpired())
-            return failed(issue, opened.error().message);
-        QThread::sleep(100ms);
-    }
+std::unexpected<BackupError> failed(BackupIssue issue, const storage::StorageError& error) {
+    // Without a code it is not SQLite's: a newer library stays so.
+    const bool may_pass = error.code != 0 && !error.corrupt() && (error.code & 0xff) != kFull;
+    return std::unexpected(
+        BackupError{.issue = issue, .detail = error.message, .mayPass = may_pass});
+}
+
+Backed<std::unique_ptr<Database>> openLibrary(const QString& library) {
+    auto opened = Database::open(library);
+    if (!opened)
+        return failed(issueOf(opened.error()), opened.error());
+    return std::move(*opened);
 }
 
 int currentSchema() {
@@ -242,11 +238,11 @@ Backed<BackupManifest> copyLibrary(const Database& library, const QString& targe
         return failed(about_library ? issueOf(error)
                       : unreadable  ? BackupIssue::LibraryUnavailable
                                     : BackupIssue::CannotWrite,
-                      error.message);
+                      error);
     }
     // From here on the library is read, whole: what fails is the copy.
     const auto unwritable = [](const storage::StorageError& error) {
-        return failed(BackupIssue::CannotWrite, error.message);
+        return failed(BackupIssue::CannotWrite, error);
     };
     const auto copy = Database::open(target);
     if (!copy)
@@ -259,23 +255,27 @@ Backed<BackupManifest> copyLibrary(const Database& library, const QString& targe
     const auto manifest = describeLibrary(**copy);
     if (!manifest)
         return unwritable(manifest.error());
-    if (const auto closed = closeJournal(**copy); !closed)
-        return failed(BackupIssue::CannotWrite, closed.error().detail);
+    if (auto closed = closeJournal(**copy); !closed) {
+        closed.error().issue = BackupIssue::CannotWrite;
+        return std::unexpected(closed.error());
+    }
     return *manifest;
 }
 
-Backed<void> closeJournal(const Database& library) {
+Backed<void> closeJournal(const Database& library, std::chrono::milliseconds patience) {
     using namespace std::chrono_literals;
-    const QDeadlineTimer limit(5s);
+    const QDeadlineTimer limit(patience);
     while (true) {
         auto mode = library.run(QStringLiteral("PRAGMA journal_mode = DELETE"));
         // Refused, it answers with an error or with the mode it stays in.
         if (mode && mode->next() && mode->value(0).toString() == u"delete")
             return {};
+        auto refused = failed(BackupIssue::LibraryBusy, QStringLiteral("open somewhere else"));
+        refused.error().mayPass = true;
         if (!mode && !mode.error().busy())
-            return failed(issueOf(mode.error()), mode.error().message);
-        if (limit.hasExpired())
-            return failed(BackupIssue::LibraryBusy, QStringLiteral("open somewhere else"));
+            refused = failed(issueOf(mode.error()), mode.error());
+        if (!refused.error().mayPass || limit.hasExpired())
+            return refused;
         QThread::sleep(100ms);
     }
 }
