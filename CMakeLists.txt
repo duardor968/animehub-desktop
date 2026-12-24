@@ -180,7 +180,6 @@ qt_add_qml_module(animehub-desktop
     qml/anime/EpisodeRow.qml
     qml/anime/EpisodeStep.qml
     qml/anime/EpisodesHeading.qml
-    qml/anime/FileDrag.qml
     qml/anime/HistoryDialog.qml
     qml/anime/NoteDialog.qml
     qml/anime/PageBox.qml
@@ -206,6 +205,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/EdgeProgress.qml
     qml/components/EmptyState.qml
     qml/components/EpisodeCard.qml
+    qml/components/FileDrag.qml
     qml/components/Glyph.qml
     qml/components/LazyPage.qml
     qml/components/Late.qml
