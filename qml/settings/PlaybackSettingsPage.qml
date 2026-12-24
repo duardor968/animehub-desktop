@@ -145,7 +145,10 @@ SettingsPage {
 
         visible: page.settings.player === "mpv" && !(mpvRow.visible && page.settings.userMpvConfig)
         label: "Mejora de imagen (Anime4K)"
+        // On Windows mpv opens on the fastest card, which a laptop may have to wake up first.
         detail: "Usa más la tarjeta gráfica"
+                + (Qt.platform.os === "windows" ? " y el vídeo tarda más en abrirse" : "")
+        sentence: true
 
         SettingChoice {
             model: ["Desactivada", "Rápida", "Calidad"]

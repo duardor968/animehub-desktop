@@ -1530,7 +1530,8 @@ def preferences(app):
     expect(not app.sees(anime4k), "Anime4K in AnimeHub's mpv alone")
     app.js("app.settings.player = 'mpv'")
     app.settle()
-    expect(app.sees("Usa más la tarjeta gráfica"), "what Anime4K costs")
+    expect(app.sees("Usa más la tarjeta gráfica"
+                    + (" y el vídeo tarda más en abrirse" if WINDOWS else "")), "what Anime4K costs")
     expect(setting("anime4k") == "off", "Anime4K off until it is chosen")
     app.click(anime4k, type="SettingChoice")
     app.settle()
