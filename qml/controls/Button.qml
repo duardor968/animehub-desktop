@@ -29,7 +29,7 @@ T.Button {
     readonly property real fullWidth: keepsIcon || !bare ? Math.max(iconWidth, label.whole + 2 * margin) : iconWidth
     readonly property real margin: primary ? 22 : flat ? 14 : 18
 
-    visible: wanted ? !folded : line !== null && line.more === control && line.given.some(piece => piece.folded)
+    visible: wanted ? !folded : line !== null && line.overflow === control && line.given.some(piece => piece.folded)
     display: keepsIcon && given ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
                             implicitContentWidth + leftPadding + rightPadding)

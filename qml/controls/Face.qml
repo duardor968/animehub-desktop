@@ -23,7 +23,9 @@ Rectangle {
     property bool quiet: false
     // What is written in says it has the keyboard with its line.
     property bool ringed: true
-    property int tone: main ? Face.Main : over || down || ring.visible ? Face.Lit : on ? Face.On : Face.Rest
+    // Under high contrast only a full fill does without a line beside it.
+    property int tone: main && (enabled || !Tokens.contrast) ? Face.Main : over || down || ring.visible ? Face.Lit
+                       : on && !Tokens.contrast ? Face.On : Face.Rest
 
     readonly property bool bodied: line === null && !quiet
     readonly property color fill: main ? (enabled ? (down ? Tokens.accentFillPressed : over ? Tokens.accentFillHover : Tokens.accentFill)
