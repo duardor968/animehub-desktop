@@ -201,10 +201,9 @@ class App:
     def scroll(self, view, to=1.0):
         """The view of a page, by its selector, as the wheel would, to a part of its length: 1 is
         the end."""
-        self.js(
-            "movementStarted(); contentY = originY + Math.max(0, contentHeight - height) * "
-            f"{to}; movementEnded()", **view,
-        )  # fmt: skip
+        go = f"contentY = originY + Math.max(0, contentHeight - height) * {to}; "
+        # Twice: how long a list is gets known on the way.
+        self.js(f"movementStarted(); {go}{go}movementEnded()", **view)
         self.settle()
 
     # JavaScript in the scope of the window, or of the object `on` finds.
