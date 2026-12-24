@@ -910,6 +910,12 @@ def playlist_keyboard(app):
     app.until("Deshacer fills it again", lambda: order(app) == whole)
     goes_on("once it is full again")
     app.click("Ver toda la lista de reproducción")
+    app.key("Down")
+    app.key("Menu")
+    app.js("app.upNext.removeEpisode(%r, 3)" % slugify(SERIES))
+    app.key("Esc")
+    app.settle()
+    expect(held(app).startswith("Inu to Densha, Episodio 1"), f"the next one, its menu over one gone, not {app.focus()}")
     row = held(app).split(",")[0]
     for key, stop in (("Tab", f"Ver, {row}"), ("Tab", f"Opciones de {row}"),
                       ("Shift+Backtab", f"Ver, {row}"), ("Shift+Backtab", f"{row}, Episodio"),
@@ -935,6 +941,18 @@ def playlist_shelf(app):
         app.settle()
         expect(app.js("app.upNext.count") == len(left), f"one less than {left}")
         expect(held(app).startswith(left[0]) and app.focus()["shown"], f"{left[0]} with the keyboard, not {app.focus()}")
+        if len(left) > 1:
+            # It leaves by itself with its menu open: as a card, and as a tile.
+            slug, number = {SERIES: (slugify(SERIES), 3), "Inu": ("inu-to-densha", 1)}[left[0]]
+            app.key("Menu")
+            app.js(f"app.upNext.removeEpisode('{slug}', {number})")
+            app.key("Esc")
+            app.settle()
+            expect(held(app).startswith(left[1]) and app.focus()["shown"],
+                   f"{left[1]} with the keyboard after the menu of one gone, not {app.focus()}")
+            app.js(f"app.upNext.playNext('{slug}', {number})")
+            app.js("focusRow(0)", type="PlaylistShelf")
+            app.settle()
     app.key("Delete")
     app.until("without any, the first of Para ver", lambda: not app.sees(like=PLAYLIST, role="Heading") and
               any(held(app) in card["labels"] for card in app.find(role="Button", in_=rows_of("Para ver"))))
@@ -1033,8 +1051,24 @@ def playlist_blocked(app):
     expect(app.js("app.upNext.count") == 4, "and nothing plays")
     app.key("Tab")
     app.until("gone with the keyboard", lambda: not app.sees(like=why))
-    app.js("window.width = 1700")
+    app.js("width = 1500", type="PlaylistShelf")  # a window is never wider than its screen
     app.until("beside the button, with room", lambda: app.sees(like=why))
+    app.key("Shift+Backtab")
+
+    # What can be played comes and goes with the keyboard on the button: it stays there, and works.
+    expect(held(app) == play, f"back on it, not {app.focus()}")
+    app.js("app.upNext.append('hibari-station', 10)")
+    app.until("one of them can be played", lambda: app.js("app.upNext.playable"))
+    app.js("app.upNext.removeEpisode('hibari-station', 10)")
+    app.until("none again", lambda: not app.js("app.upNext.playable"))
+    expect(held(app) == play and app.focus()["framed"], f"the keyboard still on it, not {app.focus()}")
+    app.js("app.upNext.append('hibari-station', 10)")
+    app.until("and again one", lambda: app.js("app.upNext.playable"))
+    expect(held(app) == play and app.focus()["framed"], f"the keyboard on it all along, not {app.focus()}")
+    app.key("Return")
+    app.until("Enter plays it, and it leaves once watched", lambda: app.js("app.upNext.count") == 4, 60)
+    app.js("app.upNext.clear()")
+    app.until("without the list, on something in sight", lambda: held(app) != "" and app.focus()["shown"])
 
 
 def one_behind(run, profile):

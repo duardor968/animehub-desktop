@@ -13,6 +13,7 @@ Item {
 
     // «Ver ficha», at that episode.
     signal opened(string slug, real number)
+    signal closed()
 
     // Without an `anchor`, at the pointer.
     function openFor(episode, anchor) {
@@ -35,6 +36,7 @@ Item {
             if (leaves)
                 root.list.remove(root.here())
             leaves = false
+            root.closed()
         }
 
         MenuEntry {

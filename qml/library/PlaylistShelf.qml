@@ -17,11 +17,23 @@ Shelf {
         parent: root
         list: root.list
         onOpened: (slug, number) => root.opened(slug, number)
+        // Its card may have left the list meanwhile.
+        onClosed: root.keep(row)
     }
 
     signal opened(string slug, real number)
     // «Ver todo».
     signal allRequested()
+
+    function keep(place) {
+        held = place
+        hold()
+    }
+    // Emptied with the keyboard on one of its buttons.
+    onVisibleChanged: {
+        if (!visible && list.count === 0 && (playing.focus || whole.focus))
+            keep(0)
+    }
 
     title: "Lista de reproducción"
     count: list.count
@@ -76,19 +88,28 @@ Shelf {
         }
     }
 
-    // Why nothing plays is said beside it where it fits; else on it, a stop of Tab then too: a button
-    // that is off tells nothing by itself.
+    // Why nothing plays is said beside it where it fits; else on it. The keyboard's stop is this one
+    // and never the button in it, which goes off: a button that is off tells nothing by itself, and
+    // what can be played comes and goes with the keyboard here.
     Control {
         id: playing
         readonly property bool blocked: root.list.blocked !== ""
 
+        function press() {
+            if (root.list.playable)
+                root.list.play()
+        }
+
         Layout.preferredWidth: play.tight ? implicitHeight : implicitWidth
-        focusPolicy: blocked ? Qt.TabFocus : Qt.NoFocus
+        focusPolicy: Qt.TabFocus
         hoverEnabled: true
         Accessible.role: Accessible.Button
-        Accessible.ignored: !blocked
-        Accessible.name: play.Accessible.name
+        Accessible.name: "Reproducir la lista de reproducción"
         Accessible.description: root.list.blocked
+        Accessible.onPressAction: press()
+        Keys.onReturnPressed: press()
+        Keys.onEnterPressed: press()
+        Keys.onSpacePressed: press()
         ToolTip.visible: blocked && !reason.visible && (hovered || activeFocus && InputModality.keyboard)
         ToolTip.delay: Tokens.tooltipDelay
         ToolTip.timeout: Tokens.tooltipTimeout
@@ -98,6 +119,7 @@ Shelf {
             id: play
             objectName: "playPlaylist"
             enabled: root.list.playable
+            focusPolicy: Qt.NoFocus
             text: "Reproducir"
             icon.source: Theme.source(Theme.icon.play)
             icon.width: 14
@@ -107,13 +129,13 @@ Shelf {
             display: tight ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
             leftPadding: tight ? 11 : 18
             rightPadding: leftPadding
-            Accessible.name: "Reproducir la lista de reproducción"
-            Accessible.ignored: playing.blocked
+            Accessible.ignored: true
             ToolTip.visible: hovered && tight
             ToolTip.delay: Tokens.tooltipDelay
             ToolTip.timeout: Tokens.tooltipTimeout
             ToolTip.text: text
-            onClicked: root.list.play()
+            onPressed: playing.forceActiveFocus(Qt.MouseFocusReason)
+            onClicked: playing.press()
         }
 
         FocusRing { target: playing; radiusInside: playing.height / 2 }
