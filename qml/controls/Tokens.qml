@@ -41,7 +41,7 @@ QtObject {
 
     readonly property color ink: contrast ? contrastInk : dark ? "#f4f4f5" : "#18181b"
     readonly property color secondary: contrast ? contrastInk : dark ? "#b4b4b8" : "#46464d"
-    readonly property color muted: contrast ? contrastInk : dark ? "#8b8b90" : "#61616a"
+    readonly property color muted: contrast ? contrastInk : dark ? "#a3a3a9" : "#5c5c65"
 
     // The accent marks the primary action, selection, keyboard focus and progress, nothing else.
     // The filled tones keep white text at AA (4.6:1 at rest, 5.1:1 hovered).
@@ -60,9 +60,9 @@ QtObject {
     readonly property color glow: dark ? accent : "#0b2a5c"
     readonly property color focusRing: contrast ? contrastInk : dark ? "#5ea2ff" : "#1f6feb"
 
-    readonly property color success: contrast ? contrastInk : dark ? "#4cb782" : "#17734a"
-    readonly property color warning: contrast ? contrastInk : dark ? "#d8a23a" : "#8a5700"
-    readonly property color danger: contrast ? contrastInk : dark ? "#f0787f" : "#b92a35"
+    readonly property color success: contrast ? contrastInk : dark ? "#4cb782" : "#156c45"
+    readonly property color warning: contrast ? contrastInk : dark ? "#d8a23a" : "#835300"
+    readonly property color danger: contrast ? contrastInk : dark ? "#f2848a" : "#b32833"
 
     // A control over a picture has a backing of its own: the art under it can be anything.
     readonly property color onArt: contrast ? contrastBase : dark ? Qt.rgba(0.13, 0.13, 0.15, 0.74) : Qt.rgba(1, 1, 1, 0.80)

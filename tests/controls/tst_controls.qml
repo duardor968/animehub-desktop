@@ -193,6 +193,25 @@ Item {
                 compare(item.contentItem.textFormat, Text.PlainText, String(item))
         }
 
+        function test_quietTextsReadOnEverySurface_data() {
+            return [{ tag: "dark", scheme: Qt.ColorScheme.Dark }, { tag: "light", scheme: Qt.ColorScheme.Light }]
+        }
+        function test_quietTextsReadOnEverySurface(data) {
+            Tokens.scheme = data.scheme
+            const linear = part => part <= 0.04045 ? part / 12.92 : Math.pow((part + 0.055) / 1.055, 2.4)
+            const light = color => 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+            for (const text of ["muted", "secondary", "accentText", "success", "warning", "danger"]) {
+                for (const surface of ["canvas", "base", "overlay"]) {
+                    // Alone, and under the fill of a row with the pointer.
+                    for (const fill of [0, 0.12]) {
+                        const tones = [light(Tokens[text]), light(Qt.tint(Tokens[surface], Tokens.layer(fill)))]
+                        const ratio = (Math.max(...tones) + 0.05) / (Math.min(...tones) + 0.05)
+                        verify(ratio >= 4.5, `${text} on ${surface} + ${fill}: ${ratio.toFixed(2)}`)
+                    }
+                }
+            }
+        }
+
         function test_spinBoxLessIsOnTheLeft() {
             mouseClick(spin, 10, 18)
             compare(spin.value, 1)
