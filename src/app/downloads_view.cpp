@@ -1327,8 +1327,7 @@ void DownloadsView::rebuild() {
                   .slug = subject->slug,
                   .title = subject->animeTitle,
                   .activeSummary = headerFigures(hero_running, hero_done, hero_total, hero_speed),
-                  .progress = !hero_running.isEmpty() ? combinedProgress(hero_running)
-                                                      : fractionOf(*subject),
+                  .progress = combinedProgress(hero_running),
                   .backdrop = series_info.backdrop.toString(),
                   .poster = series_info.poster,
                   .taskCount = hero_total};
@@ -1342,6 +1341,12 @@ void DownloadsView::rebuild() {
     QList<DownloadSeriesRow> active;
     for (auto it = queue.begin(); it != queue.end();) {
         if (subject && it->slug == subject->slug) {
+            // The figures under the bar are then the ones of the series, and so is it; one that
+            // starts from nothing goes without any.
+            if (header.activeSummary.isEmpty() &&
+                (header.mode != Mode::Active || header.progress > 0)) {
+                header.progress = it->progress;
+            }
             current.append(std::move(*it));
         } else if (it->running) {
             active.append(std::move(*it));

@@ -573,26 +573,30 @@ def downloads_scheduled(app, shot):
     shot(app, "minutes")
 
 
-def queue(change):
+def queue(*changes):
     """For `prepare`: the queue as the profile has it, changed."""
 
     def prepare(run, profile):
         with contextlib.closing(sqlite3.connect(profile / "library.sqlite3")) as db, db:
-            db.execute(change)
+            for change in changes:
+                db.execute(change)
 
     return prepare
 
 
-@group("downloads-together", prepare=queue("DELETE FROM download WHERE slug = 'hibari-station'"))
+WITHOUT_FIRST = "DELETE FROM download WHERE slug = 'hibari-station'"
+HELD = ("UPDATE download SET state = 'paused', forced = 0, error_code = NULL, error_detail = NULL,"
+        " retry_at = NULL WHERE state != 'completed'")  # fmt: skip
+
+
+@group("downloads-together", prepare=queue(WITHOUT_FIRST))
 def downloads_together(app, shot):
     """The series on top downloads two episodes at once."""
     app.page("Descargas")
     shot(app, "page")
 
 
-@group("downloads-held", prepare=queue(
-    "UPDATE download SET state = 'paused', forced = 0, error_code = NULL, error_detail = NULL,"
-    " retry_at = NULL WHERE state != 'completed'"))  # fmt: skip
+@group("downloads-held", prepare=queue(HELD))
 def downloads_held(app, shot):
     """The queue runs and all of it was paused by hand."""
     shot(app, "bar")
@@ -604,6 +608,13 @@ def downloads_held(app, shot):
     app.click("Compacta")
     app.js("toggle('kaze-no-kokai')", name="downloadsPage")
     shot(app, "compact")
+
+
+@group("downloads-held-series", prepare=queue(WITHOUT_FIRST, HELD))
+def downloads_held_series(app, shot):
+    """On top, a series of several episodes paused: the bar and the line under it, of all of them."""
+    app.page("Descargas")
+    shot(app, "page")
 
 
 @group("downloads-skipped", transfers=True, settings=SCHEDULED)

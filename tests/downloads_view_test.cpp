@@ -1044,6 +1044,50 @@ private slots:
                  QStringLiteral("Ep. 4 (64 %) y Ep. 5 (29 %) · 1 de 4 descargados"));
     }
 
+    // The bar on top is of what the line under it says: with nothing transferring, or while one
+    // that goes on looks for its file, of the series; while one transfers, of that one.
+    void theBarOnTopIsOfWhatItsLineSays_data() {
+        QTest::addColumn<int>("state");
+        QTest::addColumn<qint64>("bytes");
+        QTest::addColumn<double>("progress");
+        QTest::addColumn<QString>("figures");
+        const auto row = [](const char* name, downloads::TaskState state, qint64 bytes,
+                            double progress, const QString& figures) {
+            QTest::newRow(name) << static_cast<int>(state) << bytes << progress << figures;
+        };
+        const auto series = QStringLiteral("3 de 4 descargados · 320 MB de 400 MB");
+        row("paused", downloads::TaskState::Paused, 20'000'000, 0.8, series);
+        row("in line", downloads::TaskState::Queued, 20'000'000, 0.8, series);
+        row("with an error", downloads::TaskState::Failed, 20'000'000, 0.8, series);
+        row("looking for its file again", downloads::TaskState::Resolving, 20'000'000, 0.8, series);
+        row("looking for its file", downloads::TaskState::Resolving, 0, 0,
+            QStringLiteral("3 de 4 descargados · 300 MB de 400 MB"));
+        row("transferring", downloads::TaskState::Downloading, 20'000'000, 0.2,
+            QStringLiteral("20 % · 20 MB de 100 MB"));
+    }
+    void theBarOnTopIsOfWhatItsLineSays() {
+        QFETCH(int, state);
+        QFETCH(qint64, bytes);
+        QFETCH(double, progress);
+        QFETCH(QString, figures);
+        Fixture f;
+        QVERIFY(f.open());
+        for (const double number : {1, 2, 3, 4}) {
+            auto task = f.add(number, number < 4 ? downloads::TaskState::Completed
+                                                 : static_cast<downloads::TaskState>(state));
+            QVERIFY(task);
+            task->bytesTotal = 100'000'000;
+            task->bytesDone = number < 4 ? task->bytesTotal : bytes;
+            QVERIFY(f.queue->save(*task));
+        }
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.headerProgress(), progress);
+        QCOMPARE(view.headerActiveSummary().isEmpty() ? view.current()->rows().first().amountText
+                                                      : view.headerActiveSummary(),
+                 figures);
+    }
+
     // 2 animes downloading in parallel: activeSeriesCount == 2, barText leads with
     // "Descargando 2 animes", the 2nd anime sits in `active` with full expandable tasks, and
     // finishing Anime 1 strictly decreases pending counts without jumping backwards.
