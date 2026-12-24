@@ -60,7 +60,7 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY headerChanged)
     // "7,4": Spanish-formatted score alone; empty when missing or <= 0.
     Q_PROPERTY(QString scoreText READ scoreText NOTIFY headerChanged)
-    // "1.842 votos" / "1 voto"; empty when votes <= 0.
+    // "1.842"; empty when votes <= 0.
     Q_PROPERTY(QString votesText READ votesText NOTIFY headerChanged)
     // "En emisión", "Finalizado", "Próximamente", "En pausa", or empty if unknown.
     Q_PROPERTY(QString statusText READ statusText NOTIFY headerChanged)

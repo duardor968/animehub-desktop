@@ -16,6 +16,7 @@ Card {
     required property real number
     required property string label
     required property string title
+    required property string date
     required property string standing
     required property url imageUrl
     required property int watchState
@@ -38,7 +39,7 @@ Card {
     }
 
     text: label + (title !== "" ? " · " + title : "")
-    caption: standing
+    caption: (date !== "" ? date + " · " : "") + standing
     order: index
     quickAction: step.kind
     implicitHeight: Math.round(width * 9 / 16) + 42 + line.height

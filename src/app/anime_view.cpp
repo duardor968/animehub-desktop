@@ -841,8 +841,7 @@ QString AnimeView::votesText() const {
     if (!detail_ || !detail_->votes || *detail_->votes <= 0) {
         return {};
     }
-    const int count = *detail_->votes;
-    return count == 1 ? QStringLiteral("1 voto") : groupedInteger(count) + QStringLiteral(" votos");
+    return groupedInteger(*detail_->votes);
 }
 
 QVariantList AnimeView::genreChips() const {
@@ -922,8 +921,7 @@ QVariantList AnimeView::details() const {
     }
     // The header has the score; this is what it is worth.
     if (const auto voted = votesText(); !scoreText().isEmpty() && !voted.isEmpty()) {
-        details.append(
-            detail(QStringLiteral("Puntuación"), voted + QStringLiteral(" en AnimeAV1")));
+        details.append(detail(QStringLiteral("Votos"), voted + QStringLiteral(" en AnimeAV1")));
     }
     return details;
 }

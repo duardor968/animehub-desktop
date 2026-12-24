@@ -2,13 +2,15 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// What it is about: its first lines, and all of it when asked for. Whole, it can be selected.
+// What it is about: its first lines, and all of it when asked for, and whether it is for adults.
+// Whole, it can be selected.
 Column {
     id: root
 
     required property AnimeView view
     property int lines: 6
     property bool whole: false
+    readonly property bool told: view.synopsis !== "" || view.mature
 
     // Each anime opens folded; a download's progress never folds it again.
     readonly property string slug: view.slug
@@ -30,7 +32,7 @@ Column {
     }
     TextEdit {
         width: parent.width
-        visible: !folded.visible
+        visible: !folded.visible && root.view.synopsis !== ""
         // Its lines as far apart as those of the folded text, which only rich text can say.
         text: visible ? "<p style=\"line-height:120%; margin:0\">"
                         + root.view.synopsis.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>") + "</p>"
@@ -56,5 +58,9 @@ Column {
         flat: true
         text: root.whole ? "Mostrar menos" : "Mostrar más"
         onClicked: root.whole = !root.whole
+    }
+    StateChip {
+        text: root.view.mature ? "Contenido sensible" : ""
+        mood: "late"
     }
 }

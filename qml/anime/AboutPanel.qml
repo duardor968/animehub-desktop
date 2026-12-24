@@ -76,18 +76,14 @@ Item {
     Section {
         id: synopsis
         width: root.apart ? root.mainWidth : root.width
-        visible: root.withSynopsis && root.view.synopsis !== "" || root.view.mature
+        visible: root.withSynopsis && about.told
         title: "Sinopsis"
 
         Synopsis {
+            id: about
             width: parent.width
-            visible: root.withSynopsis && root.view.synopsis !== ""
             view: root.view
             lines: root.apart ? 12 : 6
-        }
-        StateChip {
-            text: root.view.mature ? "Contenido sensible" : ""
-            mood: "late"
         }
     }
 

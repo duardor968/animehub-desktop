@@ -932,7 +932,7 @@ private slots:
         QTRY_VERIFY(!online.view->refreshing());
 
         QCOMPARE(online.view->scoreText(), QStringLiteral("9,25"));
-        QCOMPARE(online.view->votesText(), QStringLiteral("917.992 votos"));
+        QCOMPARE(online.view->votesText(), QStringLiteral("917.992"));
         QCOMPARE(online.view->sourceUrl(),
                  QStringLiteral("https://animeav1.com/media/sousou-no-frieren"));
         QVERIFY(!online.view->mature());
@@ -952,10 +952,9 @@ private slots:
         QCOMPARE(rows.size(), 2); // type, state, episodes and score are in the header
         QCOMPARE(detailValue(rows, QStringLiteral("Emisión")),
                  QStringLiteral("Sep 2023 – Mar 2024"));
-        QCOMPARE(detailValue(rows, QStringLiteral("Puntuación")),
-                 QStringLiteral("917.992 votos en AnimeAV1"));
+        QCOMPARE(detailValue(rows, QStringLiteral("Votos")), QStringLiteral("917.992 en AnimeAV1"));
 
-        // 2) Mature anime with same-year range, 4-digit vote grouping ("1.842 votos"), and 7,4.
+        // 2) Mature anime with same-year range, 4-digit vote grouping ("1.842"), and 7,4.
         constexpr auto kMatureBody =
             R"({"data":{"id":"42","slug":"mature-show","title":"Mature Show",)"
             R"("synopsis":"Sinopsis.","posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,)"
@@ -971,17 +970,17 @@ private slots:
         QTRY_VERIFY(!online.view->refreshing());
         QVERIFY(online.view->mature());
         QCOMPARE(online.view->scoreText(), QStringLiteral("7,4"));
-        QCOMPARE(online.view->votesText(), QStringLiteral("1.842 votos"));
+        QCOMPARE(online.view->votesText(), QStringLiteral("1.842"));
         QCOMPARE(online.view->sourceUrl(),
                  QStringLiteral("https://animeav1.com/media/mature-show"));
         const auto mature_rows = online.view->details();
         QCOMPARE(detailValue(mature_rows, QStringLiteral("Emisión")),
                  QStringLiteral("Oct – Dic 2026"));
         QCOMPARE(online.view->metaLine(), QStringLiteral("TV · 2026 · 8 episodios"));
-        QCOMPARE(detailValue(mature_rows, QStringLiteral("Puntuación")),
-                 QStringLiteral("1.842 votos en AnimeAV1"));
+        QCOMPARE(detailValue(mature_rows, QStringLiteral("Votos")),
+                 QStringLiteral("1.842 en AnimeAV1"));
 
-        // 3) Singular vote ("1 voto") and startDate-only ("Oct 2026").
+        // 3) A single vote and startDate-only ("Oct 2026").
         constexpr auto kSingleVoteBody =
             R"({"data":{"id":"43","slug":"single-vote","title":"Single Vote",)"
             R"("synopsis":null,"posterUrl":null,"backdropUrl":null,"backdropSrcSet":null,)"
@@ -998,13 +997,13 @@ private slots:
               0);
         online.view->open(QStringLiteral("single-vote"));
         QTRY_VERIFY(!online.view->refreshing());
-        QCOMPARE(online.view->votesText(), QStringLiteral("1 voto"));
+        QCOMPARE(online.view->votesText(), QStringLiteral("1"));
         const auto single_rows = online.view->details();
         QCOMPARE(online.view->metaLine(), QStringLiteral("ONA · 2026"));
         QCOMPARE(online.view->statusText(), QStringLiteral("Próximamente"));
         QCOMPARE(detailValue(single_rows, QStringLiteral("Emisión")), QStringLiteral("Oct 2026"));
-        QCOMPARE(detailValue(single_rows, QStringLiteral("Puntuación")),
-                 QStringLiteral("1 voto en AnimeAV1"));
+        QCOMPARE(detailValue(single_rows, QStringLiteral("Votos")),
+                 QStringLiteral("1 en AnimeAV1"));
 
         // 4) A score with no votes: the header says it all ("8").
         constexpr auto kScoreOnlyBody =
@@ -1028,7 +1027,7 @@ private slots:
         const auto score_only_rows = online.view->details();
         QCOMPARE(detailValue(score_only_rows, QStringLiteral("Emisión")),
                  QStringLiteral("Abr 2026"));
-        QCOMPARE(detailValue(score_only_rows, QStringLiteral("Puntuación")), QString());
+        QCOMPARE(detailValue(score_only_rows, QStringLiteral("Votos")), QString());
 
         // 5) Offline fallback: stored genres split & slugified, the year in the header, no row
         // that repeats it.

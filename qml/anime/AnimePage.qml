@@ -376,14 +376,16 @@ Item {
             // On a narrow window what it is about comes before the episodes.
             Synopsis {
                 width: parent.width
-                visible: !page.sideBySide && !page.view.single && page.view.synopsis !== ""
+                visible: !page.sideBySide && !page.view.single && told
                 view: page.view
                 lines: 3
             }
             Column {
                 id: heading
                 width: page.mainWidth
-                visible: !page.view.single || page.view.episodes.total === 0
+                // Nothing is known of them without the network, which is said over this.
+                visible: page.view.episodes.total > 0 ? !page.view.single
+                         : page.view.problem === "" && (page.view.refreshing || !page.view.offline)
                 bottomPadding: 6
 
                 EpisodesHeading {
@@ -396,7 +398,6 @@ Item {
                 }
                 Label {
                     visible: page.view.loaded && !page.view.refreshing && page.view.episodes.total === 0
-                             && page.view.problem === ""
                     topPadding: 12
                     text: "Aún no hay episodios disponibles"
                     color: Tokens.muted
