@@ -20,6 +20,7 @@
 #include <QThreadPool>
 
 #include <algorithm>
+#include <initializer_list>
 #include <tuple>
 #include <utility>
 
@@ -280,12 +281,11 @@ QVariantList highlightsOf(const Statistics& statistics, const QVariantList& mont
                               timeText(statistics.watchedMs, statistics.estimatedMs)));
     }
     if (statistics.episodes > 0) {
-        const auto seen = std::ranges::count_if(
-            works, [](const Statistics::Work& work) { return work.episodes > 0; });
-        told.append(highlight(QStringLiteral("episodes"), QStringLiteral("Episodios"),
-                              spanish().toString(statistics.episodes),
-                              seen > 1 ? QStringLiteral("de ") + animes(static_cast<int>(seen))
-                                       : QString()));
+        // Those of the whole year, as below: one left halfway is of an anime too.
+        told.append(
+            highlight(QStringLiteral("episodes"), QStringLiteral("Episodios"),
+                      spanish().toString(statistics.episodes),
+                      works.size() > 1 ? animes(static_cast<int>(works.size())) : QString()));
     }
     if (statistics.finishedWorks > 0) {
         told.append(highlight(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
@@ -557,12 +557,15 @@ void StatsView::show(const Answer& answer) {
         figure(QStringLiteral("episodes"), QStringLiteral("Episodios"),
                spanish().toString(statistics.episodes), undated(statistics.undatedEpisodes)),
         figure(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
-               spanish().toString(statistics.finishedWorks), undated(statistics.undatedWorks)),
-        figure(QStringLiteral("streak"), QStringLiteral("Racha actual"),
-               streakText(streaks.current),
-               streaks.longest > streaks.current
-                   ? QStringLiteral("La más larga, ") + streakText(streaks.longest)
-                   : QString())};
+               spanish().toString(statistics.finishedWorks), undated(statistics.undatedWorks))};
+    // It is of today: a period that ended before has none.
+    if (period_ == Period::All || last() >= today_) {
+        figures_.append(figure(QStringLiteral("streak"), QStringLiteral("Racha actual"),
+                               streakText(streaks.current),
+                               streaks.longest > streaks.current
+                                   ? QStringLiteral("La más larga, ") + streakText(streaks.longest)
+                                   : QString()));
+    }
 
     QList<Span> spans;
     bars_caption_.clear();
@@ -842,9 +845,10 @@ void YearView::prepareImage(bool light) {
     }
     for (const auto& work :
          statistics_.works.first(std::min<qsizetype>(4, statistics_.works.size()))) {
+        // What they are ordered by.
+        const auto time = timeText(work.watchedMs, work.estimatedMs);
         card.works.append({.title = work.title,
-                           .detail = work.episodes > 0 ? display::episodes(work.episodes)
-                                                       : timeText(work.watchedMs, 0),
+                           .detail = time.isEmpty() ? display::episodes(work.episodes) : time,
                            .posterUrl = work.posterUrl});
     }
     image_busy_ = true;
@@ -916,10 +920,10 @@ struct Palette {
     QColor muted;
 };
 
-// `text` in up to `lines` lines of `width`, the last one cut with "…"; returns where it ends.
-qreal drawLines(QPainter& painter, const QString& text, const QPointF& at, qreal width, int lines) {
-    const QFontMetricsF metrics(painter.font());
-    QTextLayout layout(text, painter.font());
+// `text` in up to `lines` lines of `width`, the last one cut with "…".
+QStringList linesOf(const QString& text, const QFont& font, qreal width, int lines) {
+    const QFontMetricsF metrics(font);
+    QTextLayout layout(text, font);
     layout.beginLayout();
     QStringList parts;
     while (parts.size() < lines) {
@@ -935,8 +939,14 @@ qreal drawLines(QPainter& painter, const QString& text, const QPointF& at, qreal
                                       Qt::ElideRight, width));
     }
     layout.endLayout();
+    return parts;
+}
+
+// Draws them; returns where they end.
+qreal drawLines(QPainter& painter, const QString& text, const QPointF& at, qreal width, int lines) {
+    const QFontMetricsF metrics(painter.font());
     qreal y = at.y();
-    for (const auto& part : std::as_const(parts)) {
+    for (const auto& part : linesOf(text, painter.font(), width, lines)) {
         painter.drawText(QPointF(at.x(), y + metrics.ascent()), part);
         y += metrics.lineSpacing();
     }
@@ -952,6 +962,7 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
     constexpr int kInner = kWidth - 2 * kMargin;
     constexpr int kGap = 24;
     constexpr int kFactHeight = 76;
+    constexpr int kFiguresTop = 212;
     const auto colors = light ? Palette{.canvas = QColor(0xf6, 0xf6, 0xf8),
                                         .raised = QColor(0xe2, 0xe2, 0xe7),
                                         .stroke = QColor(0xdc, 0xdc, 0xe0),
@@ -968,12 +979,15 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
         made.setWeight(weight);
         return made;
     };
-    // Up to three posters are as wide as a third; four, a quarter.
-    const int columns = card.works.size() > 3 ? 4 : 3;
-    const int poster_width = (kInner - (columns - 1) * kGap) / columns;
+    // Three or four posters fill the width, each over its words; one or two, with them beside.
+    const auto columns = std::max<int>(1, static_cast<int>(card.works.size()));
+    const bool beside = columns < 3;
+    const int column = (kInner - (columns - 1) * kGap) / columns;
+    const int poster_width = columns == 1 ? 296 : columns == 2 ? 236 : column;
     const int poster_height = poster_width * 142 / 100;
     const int posters_top = 420;
-    const int posters_end = card.works.isEmpty() ? posters_top : posters_top + poster_height + 150;
+    const int posters_end =
+        card.works.isEmpty() ? posters_top : posters_top + poster_height + (beside ? 48 : 150);
     const int facts_end = posters_end + static_cast<int>(card.facts.size()) * kFactHeight;
     const int height = std::max(kLeast, facts_end + 64 + 56 + kMargin);
 
@@ -992,18 +1006,23 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
                           QRectF(QPointF((size.width() - shown.width()) / 2,
                                          (size.height() - shown.height()) / 2),
                                  shown));
-        const auto veil = [&](const QPointF& to, double from, double middle, double end) {
+        const auto veil = [&](const QPointF& to,
+                              std::initializer_list<std::pair<double, double>> stops) {
             QLinearGradient gradient(QPointF(), to);
-            for (const auto& [at, strength] :
-                 {std::pair{0.0, from}, std::pair{0.45, middle}, std::pair{1.0, end}}) {
+            for (const auto& [at, strength] : stops) {
                 auto color = colors.canvas;
                 color.setAlphaF(static_cast<float>(strength));
                 gradient.setColorAt(at, color);
             }
             painter.fillRect(place.adjusted(0, 0, 0, 1), gradient);
         };
-        veil(place.topRight(), light ? 0.80 : 0.62, light ? 0.62 : 0.42, light ? 0.30 : 0.10);
-        veil(place.bottomLeft(), 0.10, 0.45, 1.0);
+        veil(place.topRight(),
+             {{0.0, light ? 0.80 : 0.62}, {0.45, light ? 0.62 : 0.42}, {1.0, light ? 0.30 : 0.10}});
+        // From the figures down it is enough by itself for their small words to read on any art.
+        veil(place.bottomLeft(), {{0.0, 0.10},
+                                  {kFiguresTop / place.height(), 0.55},
+                                  {(kFiguresTop + 40) / place.height(), 0.77},
+                                  {1.0, 1.0}});
     }
 
     painter.setPen(colors.ink);
@@ -1027,7 +1046,7 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
         const auto x = kMargin + static_cast<qreal>(i * figure_width);
         painter.setPen(colors.ink);
         painter.setFont(font(figure_size, QFont::DemiBold));
-        const auto end = drawLines(painter, value, QPointF(x, 212), figure_width - kGap, 1);
+        const auto end = drawLines(painter, value, QPointF(x, kFiguresTop), figure_width - kGap, 1);
         painter.setPen(colors.muted);
         painter.setFont(font(28));
         drawLines(painter, caption, QPointF(x, end + 2), figure_width - kGap, 1);
@@ -1035,7 +1054,7 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
 
     for (qsizetype i = 0; i < card.works.size(); ++i) {
         const auto& work = card.works.at(i);
-        const QRectF place(kMargin + static_cast<qreal>(i * (poster_width + kGap)), posters_top,
+        const QRectF place(kMargin + static_cast<qreal>(i * (column + kGap)), posters_top,
                            poster_width, poster_height);
         QPainterPath shape;
         shape.addRoundedRect(place, 12, 12);
@@ -1053,19 +1072,33 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
             painter.restore();
         }
         painter.setPen(colors.ink);
-        painter.setFont(font(26, QFont::DemiBold));
-        auto end = place.bottom() + 12;
-        if (work.poster.isNull()) { // its place carries the title
+        const auto title_font = font(columns == 1 ? 44 : columns == 2 ? 30 : 26, QFont::DemiBold);
+        const auto detail_font = font(columns == 1 ? 30 : 24);
+        const bool titled = work.poster.isNull(); // its place carries the title
+        if (titled) {
             constexpr int kPadding = 20;
+            painter.setFont(font(26, QFont::DemiBold));
             drawLines(painter, work.title, place.topLeft() + QPointF(kPadding, kPadding),
                       place.width() - 2 * kPadding, 6);
-        } else {
-            end = drawLines(painter, work.title, QPointF(place.left(), place.bottom() + 14),
-                            place.width(), 2);
+        }
+        QPointF words(place.left(), place.bottom() + (titled ? 12 : 14));
+        qreal width = place.width();
+        const int most = beside ? 5 : 2;
+        if (beside) { // half way up the poster
+            words.setX(place.right() + kGap + (columns == 1 ? 8 : 0));
+            width = place.left() + column - words.x();
+            const auto lines = titled ? 0 : linesOf(work.title, title_font, width, most).size();
+            const auto tall = static_cast<qreal>(lines) * QFontMetricsF(title_font).lineSpacing() +
+                              QFontMetricsF(detail_font).lineSpacing();
+            words.setY(place.center().y() - tall / 2);
+        }
+        if (!titled) {
+            painter.setFont(title_font);
+            words.setY(drawLines(painter, work.title, words, width, most));
         }
         painter.setPen(colors.muted);
-        painter.setFont(font(24));
-        drawLines(painter, work.detail, QPointF(place.left(), end + 2), place.width(), 1);
+        painter.setFont(detail_font);
+        drawLines(painter, work.detail, words + QPointF(0, 2), width, 1);
     }
 
     for (qsizetype i = 0; i < card.facts.size(); ++i) {

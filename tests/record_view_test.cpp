@@ -15,6 +15,8 @@
 #include <QTest>
 #include <QTimer>
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 using namespace animehub;
@@ -211,6 +213,49 @@ private slots:
         view.remove(99);
         view.undo(); // nothing to undo
         QCOMPARE(view.rowCount(), 5);
+    }
+
+    // What «Deshacer» brings back is said by its row, wherever it is by then; End reads it all.
+    void theLineThatComesBackAndTheLastOne() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 200);
+        const auto today = QDate::currentDate();
+        for (int number = 1; number <= 150; ++number) {
+            f.play(QStringLiteral("frieren"), number, at(today.addDays(-number)));
+        }
+        HistoryView view(*f.service);
+        view.setActive(true);
+        QSignalSpy restored(&view, &HistoryView::lineRestored);
+        view.remove(4);
+        f.play(QStringLiteral("frieren"), 151, at(today, 0, 1)); // another, above it
+        view.undo();
+        QTRY_COMPARE(restored.size(), 1);
+        QCOMPARE(restored.takeFirst().first().toInt(), 5);
+        QCOMPARE(view.data(view.index(5), HistoryView::EpisodeRole).toDouble(), 5.0);
+        view.clear();
+        QTRY_VERIFY(view.empty());
+        view.undo();
+        QTRY_COMPARE(restored.size(), 1);
+        QCOMPARE(restored.first().first().toInt(), 0);
+
+        QSignalSpy whole(&view, &HistoryView::wholeRead);
+        QVERIFY(view.canFetchMore({}));
+        view.readWhole();
+        QTRY_COMPARE(whole.size(), 1);
+        QCOMPARE(view.rowCount(), 151);
+        QCOMPARE(view.data(view.index(150), HistoryView::EpisodeRole).toDouble(), 150.0);
+        view.readWhole(); // it is there
+        QCOMPARE(whole.size(), 2);
+        // Closed before it is read, nobody waits for it any more.
+        HistoryView closed(*f.service);
+        closed.setActive(true);
+        QSignalSpy late(&closed, &HistoryView::wholeRead);
+        closed.readWhole();
+        closed.setActive(false);
+        QTest::qWait(150);
+        QCOMPARE(late.size(), 0);
+        QCOMPARE(restored.size(), 1);
     }
 
     // A list asks for more as soon as rows leave or come, while they still do.
@@ -434,10 +479,12 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
             }
             QCOMPARE(figure("episodes", "value"), QString::number(episodes));
             QCOMPARE(current, 1);
+            QCOMPARE(figure("streak", "value"), QStringLiteral("4 días")); // it reaches today
             QVERIFY(stats.hasPrevious() && !stats.hasNext());
             stats.previous();
             QTRY_VERIFY(shown());
             QVERIFY(stats.hasNext());
+            QVERIFY(!keys(stats.figures()).contains(QStringLiteral("streak"))); // over
             stats.next();
             QTRY_VERIFY(shown());
             QCOMPARE(stats.bars(), bars);
@@ -467,7 +514,10 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(figure("episodes", "value"), QStringLiteral("1"));
         QVERIFY(!stats.hasPrevious());
         // One that cannot be read says so, and what is on view goes on under its own name.
+        // Nor is there a streak now in a year that is over.
         const auto figures = stats.figures();
+        QCOMPARE(keys(figures), (QStringList{QStringLiteral("time"), QStringLiteral("episodes"),
+                                             QStringLiteral("finished")}));
         QVERIFY(f.database->run(QStringLiteral("DROP TABLE viewing")));
         QSignalSpy message(&stats, &StatsView::message);
         stats.setPeriod(StatsView::Period::Month);
@@ -608,6 +658,98 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QVERIFY(copied[1].pixelColor(5, 40).lightness() < 90);
         const int foot = copied[1].height() - 5;
         QCOMPARE(copied[1].pixelColor(1070, foot), copied[0].pixelColor(1070, foot));
+        // One of the two was only left halfway: they are two all the same, there and below.
+        QVERIFY(f.database->run(
+            QStringLiteral("UPDATE viewing SET finished = 0 WHERE slug = 'mushishi'")));
+        f.service->announce(QStringLiteral("mushishi"));
+        const auto episodes = [&year] {
+            return named(year.highlights(), QStringLiteral("episodes"));
+        };
+        QTRY_COMPARE(episodes().value(QStringLiteral("value")).toString(), QStringLiteral("4"));
+        QCOMPARE(episodes().value(QStringLiteral("detail")).toString(), QStringLiteral("2 animes"));
+    }
+
+    // Over the worst art of each theme, black behind dark words and white behind light ones, the
+    // small words of the figures keep the contrast of a text.
+    void theFiguresReadOverAnyArt() {
+        const auto channel = [](double value) {
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        };
+        const auto luminance = [&](const QColor& color) {
+            return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) +
+                   0.0722 * channel(color.blueF());
+        };
+        for (const bool light : {false, true}) {
+            // «Animes terminados», the longest, up to the end of the row, where the art shows most.
+            app::YearCard card{
+                .year = 2025,
+                .figures = {{QStringLiteral("De anime"), QStringLiteral("25 h")},
+                            {QStringLiteral("Episodios"), QStringLiteral("61")},
+                            {QStringLiteral("Animes terminados"), QStringLiteral("5")}},
+                .works = {{.title = QStringLiteral("Mushishi")}}};
+            const auto plain = app::drawYearCard(card, {}, light);
+            card.art = QImage(1920, 1080, QImage::Format_RGB32);
+            card.art.fill(light ? Qt::black : Qt::white);
+            const auto image = app::drawYearCard(card, {}, light);
+            card.figures = {{QString(), QString()}, {QString(), QString()}, {QString(), QString()}};
+            const auto behind = app::drawYearCard(card, {}, light);
+            // The band of the captions: their ink, and the worst that is behind any letter.
+            const QRect band(72, 285, 936, 30);
+            double ink = light ? 1 : 0;
+            double under = light ? 1 : 0;
+            for (int y = band.top(); y <= band.bottom(); ++y) {
+                for (int x = band.left(); x <= band.right(); ++x) {
+                    const auto far = [light](double a, double b) {
+                        return light ? std::min(a, b) : std::max(a, b);
+                    };
+                    ink = far(ink, luminance(plain.pixelColor(x, y)));
+                    if (image.pixel(x, y) != behind.pixel(x, y)) {
+                        under = far(under, luminance(behind.pixelColor(x, y)));
+                    }
+                }
+            }
+            const auto contrast = (std::max(ink, under) + 0.05) / (std::min(ink, under) + 0.05);
+            qInfo("%s: %.2f", light ? "light" : "dark", contrast);
+            QVERIFY(contrast >= 4.5);
+        }
+    }
+
+    // One, two or three posters fill the width with their words, and none leaves a hole.
+    void theRowOfCoversForAnyNumber() {
+        const auto work = [](int i) {
+            QImage poster(260, 370, QImage::Format_RGB32);
+            poster.fill(QColor::fromHsv(80 * i, 200, 170));
+            return app::YearCard::Work{.title = QStringLiteral("Honzuki no Gekokujou: Shisho ni "
+                                                               "Naru Tame ni wa"),
+                                       .detail = QStringLiteral("4 h 24 min"),
+                                       .poster = poster};
+        };
+        for (const bool light : {false, true}) {
+            app::YearCard card{.year = 2025,
+                               .figures = {{QStringLiteral("De anime"), QStringLiteral("25 h")}}};
+            for (int count = 1; count <= 4; ++count) {
+                card.works.append(work(count - 1));
+                const auto image = app::drawYearCard(card, {}, light);
+                const auto canvas = image.pixelColor(5, image.height() - 5);
+                int right = 0;
+                for (int y = 430; y < 1000; ++y) {
+                    for (int x = 1079; x > right; --x) {
+                        if (qAbs(image.pixelColor(x, y).lightness() - canvas.lightness()) > 90) {
+                            right = x;
+                            break;
+                        }
+                    }
+                }
+                QVERIFY2(right > 800 && right <= 1008, qPrintable(QString::number(right)));
+                if (const auto keep = qEnvironmentVariable("ANIMEHUB_CARDS"); !keep.isEmpty()) {
+                    QDir().mkpath(keep);
+                    image.save(QDir(keep).filePath(
+                        QStringLiteral("%1-%2.png")
+                            .arg(light ? QStringLiteral("light") : QStringLiteral("dark"),
+                                 QString::number(count))));
+                }
+            }
+        }
     }
 
     // The image: off this thread, with the posters the cache has, legible in both themes and

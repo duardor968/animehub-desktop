@@ -139,12 +139,21 @@ Flickable {
 
             Flow {
                 id: figures
-                readonly property int columns: width >= 760 ? 4 : 2
+                // Three, in a period that is over: in one row while each fits.
+                readonly property int columns: width >= 760 ? 4
+                    : cells.count === 3 && 3 * widest + 2 * spacing <= width ? 3 : 2
+                readonly property real widest: {
+                    let most = 0
+                    for (let i = 0; i < cells.count; ++i)
+                        most = Math.max(most, cells.itemAt(i)?.implicitWidth ?? 0)
+                    return most
+                }
 
                 width: parent.width
                 spacing: 24
 
                 Repeater {
+                    id: cells
                     model: root.stats.figures.length
 
                     Figure {
