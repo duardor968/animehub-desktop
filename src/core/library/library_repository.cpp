@@ -1020,13 +1020,16 @@ Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
                   "other.included = 1 AND other.slug <> target.slug))"),
               QStringLiteral("DELETE FROM franchise_member WHERE slug = ?"),
               QStringLiteral("DELETE FROM episode_file WHERE slug = ?"),
+              QStringLiteral("DELETE FROM viewing WHERE slug = ?"),
+              QStringLiteral("DELETE FROM up_next WHERE slug = ?"),
               QStringLiteral(
                   "UPDATE episode SET state = 0, position_ms = 0, duration_ms = 0, state_at = "
                   "NULL, is_new = 0, file_path = NULL, file_size = NULL WHERE slug = ?"),
               // Back to an anime never added: added again, it notifies like any other.
               QStringLiteral(
                   "UPDATE anime SET in_library = 0, archived = 0, favorite = 0, notify = 1, "
-                  "auto_download = 0, added_at = NULL, last_activity_at = NULL WHERE slug = ?")}) {
+                  "auto_download = 0, added_at = NULL, last_activity_at = NULL, score = NULL, "
+                  "note = '', audio = NULL, watch_later = 0, keep_ahead = 0 WHERE slug = ?")}) {
             auto result = database_.run(sql, {slug});
             if (!result)
                 return std::unexpected(result.error());
@@ -1267,9 +1270,10 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
             }
             auto edge = database_.run(
                 QStringLiteral(
-                    "INSERT OR IGNORE INTO anime_relation(source_slug, target_slug) VALUES (?, ?)"),
+                    "INSERT OR IGNORE INTO anime_relation(source_slug, target_slug, kind) "
+                    "VALUES (?, ?, ?)"),
                 {incoming ? relation.anime.slug : detail.slug,
-                 incoming ? detail.slug : relation.anime.slug});
+                 incoming ? detail.slug : relation.anime.slug, api::relationKey(relation.kind)});
             if (!edge)
                 return std::unexpected(edge.error());
             return {};

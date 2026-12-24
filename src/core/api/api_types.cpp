@@ -87,4 +87,42 @@ AnimeStatus statusFromKey(QStringView key) {
     return AnimeStatus::Unknown;
 }
 
+QString relationKey(RelationKind kind) {
+    switch (kind) {
+    case RelationKind::Prequel:
+        return QStringLiteral("PREQUEL");
+    case RelationKind::Sequel:
+        return QStringLiteral("SEQUEL");
+    case RelationKind::MainStory:
+        return QStringLiteral("MAIN_STORY");
+    case RelationKind::FullStory:
+        return QStringLiteral("FULL_STORY");
+    case RelationKind::SideStory:
+        return QStringLiteral("SIDE_STORY");
+    case RelationKind::SpinOff:
+        return QStringLiteral("SPIN_OFF");
+    case RelationKind::Summary:
+        return QStringLiteral("SUMMARY");
+    case RelationKind::Alternative:
+        return QStringLiteral("ALTERNATIVE");
+    case RelationKind::AlternativeSetting:
+        return QStringLiteral("ALTERNATIVE_SETTING");
+    case RelationKind::Other:
+        break;
+    }
+    return QStringLiteral("OTHER");
+}
+
+RelationKind relationKindFromKey(QStringView key) {
+    for (const auto kind :
+         {RelationKind::Prequel, RelationKind::Sequel, RelationKind::MainStory,
+          RelationKind::FullStory, RelationKind::SideStory, RelationKind::SpinOff,
+          RelationKind::Summary, RelationKind::Alternative, RelationKind::AlternativeSetting}) {
+        if (key == relationKey(kind)) {
+            return kind;
+        }
+    }
+    return RelationKind::Other;
+}
+
 } // namespace animehub::api

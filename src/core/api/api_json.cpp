@@ -290,27 +290,6 @@ QList<AnimeSummary> readSummaries(Reader& reader, const QJsonArray& array, const
                                      });
 }
 
-std::optional<RelationKind> relationKindFromKey(QStringView key) {
-    static constexpr std::pair<std::u16string_view, RelationKind> kKinds[] = {
-        {u"PREQUEL", RelationKind::Prequel},
-        {u"SEQUEL", RelationKind::Sequel},
-        {u"MAIN_STORY", RelationKind::MainStory},
-        {u"FULL_STORY", RelationKind::FullStory},
-        {u"SIDE_STORY", RelationKind::SideStory},
-        {u"SPIN_OFF", RelationKind::SpinOff},
-        {u"SUMMARY", RelationKind::Summary},
-        {u"ALTERNATIVE", RelationKind::Alternative},
-        {u"ALTERNATIVE_SETTING", RelationKind::AlternativeSetting},
-        {u"OTHER", RelationKind::Other},
-    };
-    for (const auto& [name, kind] : kKinds) {
-        if (key == QStringView(name)) {
-            return kind;
-        }
-    }
-    return std::nullopt;
-}
-
 } // namespace
 
 bool isSafeSlug(QStringView slug) {
@@ -444,8 +423,7 @@ Decoded<AnimeDetail> decodeAnime(const QByteArray& body) {
     detail.genres = readCategories(reader, data, path, L("genres"));
     const auto read_relation = [&](const QJsonObject& item, const QString& item_path) {
         Relation relation;
-        const auto kind = relationKindFromKey(reader.text(item, item_path, L("kind")));
-        relation.kind = kind.value_or(RelationKind::Other);
+        relation.kind = relationKindFromKey(reader.text(item, item_path, L("kind")));
         relation.position = reader.integer(item, item_path, L("position"));
         relation.anime = readSummary(reader, reader.object(item, item_path, L("anime")),
                                      item_path + QStringLiteral(".anime"));

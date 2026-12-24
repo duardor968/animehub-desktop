@@ -182,6 +182,9 @@ struct ResolveRequest {
 [[nodiscard]] QString providerLabel(Provider provider);
 [[nodiscard]] QString statusKey(AnimeStatus status);
 [[nodiscard]] AnimeStatus statusFromKey(QStringView key);
+// "SEQUEL": how the API names a relation; one it does not know is Other.
+[[nodiscard]] QString relationKey(RelationKind kind);
+[[nodiscard]] RelationKind relationKindFromKey(QStringView key);
 
 } // namespace animehub::api
 

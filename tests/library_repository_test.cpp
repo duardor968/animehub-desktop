@@ -225,6 +225,24 @@ const QStringList kNewIndexes{QStringLiteral("anime_library"), QStringLiteral("a
                               QStringLiteral("anime_relation_target"),
                               QStringLiteral("episode_image")};
 
+// What schema 11 adds to tables that already existed.
+const QStringList kNewColumns{
+    QStringLiteral("anime.score"),      QStringLiteral("anime.note"),
+    QStringLiteral("anime.audio"),      QStringLiteral("anime.watch_later"),
+    QStringLiteral("anime.keep_ahead"), QStringLiteral("anime_relation.kind")};
+
+// Undoes schema 11, for a library as an earlier version left it.
+void dropSchemaEleven(storage::Database& database) {
+    for (const auto* table : {"viewing", "up_next"}) {
+        QVERIFY(database.run(QStringLiteral("DROP TABLE %1").arg(QLatin1StringView(table))));
+    }
+    for (const auto& column : kNewColumns) {
+        const auto parts = column.split(u'.');
+        QVERIFY(
+            database.run(QStringLiteral("ALTER TABLE %1 DROP COLUMN %2").arg(parts[0], parts[1])));
+    }
+}
+
 QStringList indexesOf(const storage::Database& database) {
     QStringList names;
     if (auto query = database.run(
@@ -262,6 +280,10 @@ QStringList dump(const storage::Database& database) {
         while (query->next()) {
             QStringList values;
             for (int column = 0; column < query->record().count(); ++column) {
+                if (kNewColumns.contains(QLatin1StringView(table) + u'.' +
+                                         query->record().fieldName(column))) {
+                    continue;
+                }
                 const auto value = query->value(column);
                 values.append(value.isNull() ? QStringLiteral("NULL") : value.toString());
             }
@@ -305,7 +327,7 @@ private slots:
     }
 
     void migratesToTheCurrentSchema() {
-        QCOMPARE(database_->schemaVersion(), 10);
+        QCOMPARE(database_->schemaVersion(), 11);
     }
 
     void fileReferenceLookupUsesTheReverseIndex() {
@@ -361,7 +383,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         const auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 10);
+        QCOMPARE(database.schemaVersion(), 11);
         // The library as it was before the migration stays beside it.
         const auto copy = QStringLiteral("%1.schema-%2.bak").arg(path).arg(version);
         QVERIFY(QFileInfo::exists(copy));
@@ -650,7 +672,21 @@ private slots:
         QVERIFY(repository_->setFlag(slug, Flag::AutoDownload, true));
         QVERIFY(repository_->setWatchState(slug, 1, WatchState::Watched));
         QVERIFY(repository_->setArchived(slug, true));
+        for (const auto* sql :
+             {"UPDATE anime SET score = 9, note = 'x', audio = 'DUB', watch_later = 1, keep_ahead "
+              "= 3 WHERE slug = ?",
+              "INSERT INTO viewing (slug, number, source, started_at, ended_at) VALUES (?, 1, "
+              "'player', 1, 2)",
+              "INSERT INTO up_next (slug, number, added_at) VALUES (?, 2, 1)"}) {
+            QVERIFY(database_->run(QString::fromLatin1(sql), {slug}));
+        }
         QVERIFY(repository_->removePersonalRecord(slug));
+        auto left = database_->run(
+            QStringLiteral("SELECT (SELECT COUNT(*) FROM viewing) + (SELECT COUNT(*) FROM up_next) "
+                           "+ (SELECT COUNT(*) FROM anime WHERE score IS NOT NULL OR note <> '' OR "
+                           "audio IS NOT NULL OR watch_later <> 0 OR keep_ahead <> 0)"));
+        QVERIFY(left && left->next());
+        QCOMPARE(left->value(0).toInt(), 0);
 
         // Added again, it is a new entry: notices on by default, nothing else kept.
         QVERIFY(repository_->setInLibrary(slug, true));
@@ -883,6 +919,13 @@ private slots:
         detail.relations = {relationTo(frieren().slug, api::RelationKind::Prequel),
                             relationTo(other.slug, api::RelationKind::SideStory)};
         QVERIFY(repository_->discoverFranchiseRelations(detail)->added.isEmpty());
+        // Each link keeps what it is.
+        auto kinds = database_->run(QStringLiteral(
+            "SELECT group_concat(target_slug || ' ' || kind, ', ') FROM (SELECT * FROM "
+            "anime_relation WHERE source_slug = 'crossover' ORDER BY target_slug)"));
+        QVERIFY(kinds && kinds->next());
+        QCOMPARE(kinds->value(0).toString(),
+                 QStringLiteral("another-show SIDE_STORY, %1 PREQUEL").arg(frieren().slug));
         QCOMPARE(repository_->franchises()->size(), 2);
         QCOMPARE(repository_->franchises()->at(0).members, QStringList{frieren().slug});
         QCOMPARE(repository_->franchises()->at(1).members, QStringList{other.slug});
@@ -2769,7 +2812,8 @@ private slots:
                                "?, 'paused', ?, 1, 1000, 1000)"),
                 {QStringLiteral("frieren-2"), 3, QStringLiteral("Sousou no Frieren 2"),
                  dir.filePath(QStringLiteral("Frieren 2 - 03"))}));
-            // Back to schema 9 as 0.7.1 left it: its tables, without the new indexes.
+            // Back to schema 9 as 0.7.1 left it: its tables, without what came later.
+            dropSchemaEleven(database);
             for (const auto& index : kNewIndexes) {
                 QVERIFY(database.run(QStringLiteral("DROP INDEX %1").arg(index)));
             }
@@ -2787,7 +2831,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 10);
+        QCOMPARE(database.schemaVersion(), 11);
         QCOMPARE(dump(database), before);
         const auto indexes = indexesOf(database);
         for (const auto& index : kNewIndexes) {
@@ -2813,6 +2857,25 @@ private slots:
             // Opening the copy migrates the copy; its rows are what the library had.
             QCOMPARE(dump(**saved), before);
         }
+        // The history starts with what was watched, when it was; nothing in progress.
+        auto viewings = database.run(QStringLiteral(
+            "SELECT v.number, v.source, v.ended_at = e.state_at, v.ended_at - v.started_at = "
+            "v.watched_ms, v.finished FROM viewing v JOIN episode e USING (slug, number) WHERE "
+            "v.slug = 'frieren' ORDER BY v.id"));
+        QVERIFY(viewings);
+        for (int number = 1; number <= 12; ++number) {
+            QVERIFY(viewings->next());
+            QCOMPARE(viewings->value(0).toDouble(), static_cast<double>(number));
+            QCOMPARE(viewings->value(1).toString(), QStringLiteral("imported"));
+            QVERIFY(viewings->value(2).toBool() && viewings->value(3).toBool());
+            QVERIFY(viewings->value(4).toBool());
+        }
+        QVERIFY(!viewings->next());
+        auto fresh = database.run(QStringLiteral(
+            "SELECT COUNT(*) FROM anime WHERE score IS NULL AND note = '' AND audio IS NULL AND "
+            "watch_later = 0 AND keep_ahead = 0"));
+        QVERIFY(fresh && fresh->next());
+        QVERIFY(fresh->value(0).toInt() > 2);
         const LibraryRepository repository(database);
         const auto entry = repository.entry(QStringLiteral("frieren"));
         QVERIFY(entry && *entry);
@@ -2867,7 +2930,7 @@ private slots:
             const auto later = storage::Database::open(path);
             QVERIFY(release->wait());
             QVERIFY2(later, why(later));
-            QCOMPARE((*later)->schemaVersion(), 10);
+            QCOMPARE((*later)->schemaVersion(), 11);
             QVERIFY(QFileInfo::exists(copy));
             QVERIFY(!QFileInfo::exists(partial));
         }
@@ -2898,14 +2961,14 @@ private slots:
                          qPrintable(opened.error().message));
             } else {
                 QVERIFY2(opened, why(opened));
-                QCOMPARE((*opened)->schemaVersion(), 10);
+                QCOMPARE((*opened)->schemaVersion(), 11);
             }
             QVERIFY(holder->wait());
         }
         // Free again: the next start makes the copy and updates.
         const auto opened = storage::Database::open(path);
         QVERIFY2(opened, why(opened));
-        QCOMPARE((*opened)->schemaVersion(), 10);
+        QCOMPARE((*opened)->schemaVersion(), 11);
         QVERIFY(QFileInfo::exists(copy));
         QVERIFY(!QFileInfo::exists(partial));
     }
