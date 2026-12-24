@@ -1223,6 +1223,84 @@ private slots:
         QVERIFY(!keep_->lookNow(kBebop));
     }
 
+    // Undone, a mark takes out of the queue what it put there, whatever became of it since, and
+    // nobody has refused those episodes. A finished one is the person's already.
+    void aMarkTakenBackLeavesTheQueue() {
+        for (const double number : {1, 2, 3, 4}) {
+            store(number);
+        }
+        f_.maxConcurrent = 1;
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        int transfers = 0;
+        QString partial;
+        f_.engine->setAddHandler([&](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            const bool first = ++transfers == 1; // 5; then 6, and 9 in its place
+            const auto bytes = first ? megaEncrypted() : megaEncrypted().first(3);
+            FakeTransferEngine::writeBytes(entry.partialPath, bytes);
+            if (transfers == 2) {
+                partial = entry.partialPath;
+            }
+            entry.status =
+                first ? decltype(entry.status)::Complete : decltype(entry.status)::Active;
+            entry.completedBytes = bytes.size();
+            entry.totalBytes = megaEncrypted().size();
+            return std::nullopt;
+        });
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
+        watch(1);
+        QCOMPARE(queued(), QList<double>{});
+        const auto marked = library_->change(
+            kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 4); });
+        QVERIFY(marked);
+        QVERIFY(!keep_->lookNow(kFrieren));
+        QCOMPARE(queued(), (QList<double>{5, 6, 7}));
+        QVERIFY(f_.enqueueMany(kFrieren, {9}));
+        f_.manager->pause(taskId(7));
+        f_.manager->setQueueRunning(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!partial.isEmpty(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kFrieren, 5)->state, TaskState::Completed);
+        library_->announce(kFrieren);
+        settle();
+
+        QVERIFY(library_->undo(*marked));
+        keep_->takeBack(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{9})); // the person asked for it
+        QCOMPARE(refused(), QStringList{});
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 5)->size(), 1);
+        QVERIFY(QFile::exists(pathOf(5)));
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(partial), kDownloadTestTimeout);
+
+        // Watched again, they are wanted again.
+        watch(2);
+        watch(3);
+        QCOMPARE(queued(), (QList<double>{6, 9}));
+    }
+
+    // What the rule still wants without the mark stays: it would only start over.
+    void aMarkTakenBackKeepsWhatIsWantedAnyway() {
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        room_ = 0;
+        watch(1);
+        QCOMPARE(queued(), QList<double>{});
+        room_ = 1LL << 40;
+        const auto marked =
+            library_->change(kFrieren, [this] { return library_->markWatched(kFrieren, 2); });
+        QVERIFY(marked);
+        QVERIFY(!keep_->lookNow(kFrieren));
+        QCOMPARE(queued(), (QList<double>{3, 4}));
+        const auto third = taskId(3);
+        QVERIFY(library_->undo(*marked));
+        keep_->takeBack(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{3}));
+        QCOMPARE(taskId(3), third);
+        QCOMPARE(refused(), QStringList{});
+    }
+
     // Red zone: with 1 and 5 on disk, finishing 5 would send 1 to the bin, but for each of these.
     void neverMovesToTheBin_data() {
         QTest::addColumn<QString>("what");

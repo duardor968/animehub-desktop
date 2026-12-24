@@ -264,7 +264,7 @@ void KeepAhead::start(bool acts, bool restored) {
     connect(&services_.downloads, &DownloadManager::dismissed, this,
             [this](const QString& slug, const QList<double>& numbers) {
                 const auto work = works_.find(slug);
-                if (work == works_.end()) {
+                if (work == works_.end() || taking_back_) {
                     return;
                 }
                 for (const auto number : numbers) {
@@ -431,7 +431,32 @@ std::optional<BinnedEpisodes> KeepAhead::lookNow(const QString& slug) {
     read_.remove(slug);
     hides_.reset();
     services_.downloads.disks().lookAgain();
+    works_[slug].queued.clear();
     return look(slug);
+}
+
+void KeepAhead::takeBack(const QString& slug) {
+    const auto work = works_.find(slug);
+    if (work == works_.end() || work->queued.isEmpty()) {
+        return;
+    }
+    const auto reading = readNow(slug);
+    if (!reading) {
+        qWarning("keep ahead: %s", qPrintable(reading.error().message));
+        return;
+    }
+    const auto wanted = wantedOf(slug, *work, *reading);
+    QList<qint64> gone;
+    for (const auto id : std::exchange(work->queued, {})) {
+        const auto task = services_.downloads.task(id);
+        if (task && task->state != TaskState::Completed && !wanted.contains(task->number)) {
+            gone.append(id);
+        }
+    }
+    // Nobody refused them.
+    taking_back_ = true;
+    services_.downloads.removeAll(gone);
+    taking_back_ = false;
 }
 
 KeepAhead::Memory KeepAhead::memory(const QString& slug) const {
@@ -981,30 +1006,40 @@ std::optional<BinnedEpisodes> KeepAhead::look(const QString& slug) {
     return gone;
 }
 
+bool KeepAhead::isHeld(const QString& slug, const Work& work,
+                       const library::EpisodeState& episode) const {
+    const auto& downloads = services_.downloads;
+    return !episode.filePath.isEmpty() || work.away.contains(episode.number) ||
+           downloads.activeTaskFor(slug, episode.number) ||
+           downloads.recordPending(slug, episode.number);
+}
+
+QList<double> KeepAhead::wantedOf(const QString& slug, const Work& work,
+                                  const Reading& reading) const {
+    QList<double> wanted;
+    for (const auto& episode : reading.episodes) {
+        // From the episode "Continuar" plays.
+        if (reading.resume && episode.number >= *reading.resume && !watched(episode) &&
+            wanted.size() < work.rule.episodes &&
+            (!work.skipped.contains(episode.number) || isHeld(slug, work, episode))) {
+            wanted.append(episode.number);
+        }
+    }
+    return wanted;
+}
+
 bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
     auto& downloads = services_.downloads;
     const auto settings = services_.settings();
     if (!work.away.isEmpty() && !isUsable(settings.directory)) {
         return false; // once the disk is back
     }
-    const auto on_its_way = [&](double number) {
-        return downloads.activeTaskFor(slug, number) || downloads.recordPending(slug, number);
-    };
-    // From the episode "Continuar" plays.
-    const auto& from = reading.resume;
-    int held = 0;
+    const auto wanted = wantedOf(slug, work, reading);
     qint64 largest = 0;
     QList<double> missing;
     for (const auto& episode : reading.episodes) {
         largest = std::max(largest, episode.fileSize);
-        if (watched(episode) || !from || episode.number < *from ||
-            held + missing.size() >= work.rule.episodes) {
-            continue;
-        }
-        if (!episode.filePath.isEmpty() || work.away.contains(episode.number) ||
-            on_its_way(episode.number)) {
-            ++held;
-        } else if (!work.skipped.contains(episode.number)) {
+        if (wanted.contains(episode.number) && !isHeld(slug, work, episode)) {
             missing.append(episode.number);
         }
     }
@@ -1063,6 +1098,8 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
         !queued) {
         qWarning("keep ahead: %s", qPrintable(queued.error()));
         work.wanted = true;
+    } else {
+        work.queued.unite(QSet<qint64>(queued->taskIds.cbegin(), queued->taskIds.cend()));
     }
     return *linked;
 }

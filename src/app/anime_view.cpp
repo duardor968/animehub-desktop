@@ -1603,12 +1603,16 @@ AnimeView::change(const std::function<library::Stored<void>()>& act) {
 }
 
 void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
-    // What the change sends to the bin by itself goes in its notice and comes back with it.
+    // What the change sends to the bin by itself goes in its notice and comes back with it, and
+    // what it queues by itself leaves the queue.
     const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
     undo_ = [this, change = std::move(change), binned] {
         report(services_.library.undo(change));
         if (binned) {
             sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files.size());
+        }
+        if (services_.keepAhead) {
+            services_.keepAhead->takeBack(change.slug);
         }
     };
     emit undoable(!binned

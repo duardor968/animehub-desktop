@@ -110,6 +110,9 @@ public:
     // Looks at the work at once, after a mark by hand, and returns what that sent to the bin for
     // the notice of the mark: binned() says nothing of it.
     std::optional<BinnedEpisodes> lookNow(const QString& slug);
+    // The mark was undone: what was queued since that look, and the rule no longer asks for,
+    // leaves the queue as if it had never been in it. A finished video stays.
+    void takeBack(const QString& slug);
 
     [[nodiscard]] Memory memory(const QString& slug) const;
     library::Stored<void> restore(const QString& slug, const Memory& memory);
@@ -132,6 +135,7 @@ private:
         int known = 0; // how many episodes it has
         // Downloads AnimeHub started by itself that finished since the last look.
         QSet<double> arrived;
+        QSet<qint64> queued; // the downloads it asked for since the last lookNow()
         // By this service, since AnimeHub started or not told yet.
         QList<library::TrashedFile> binned;
         // Watched since the bin was last thought of: some may go there, once the disks are known.
@@ -193,6 +197,12 @@ private:
     // Looks at the work again in a while: something in its folder is being written.
     void lookAgain(const QString& slug);
     void refuse(const QString& slug, Work& work, double number);
+    // The episodes the rule wants on disk now, without those the person refused.
+    [[nodiscard]] QList<double> wantedOf(const QString& slug, const Work& work,
+                                         const Reading& reading) const;
+    // Whether an episode is on disk, away or on its way.
+    [[nodiscard]] bool isHeld(const QString& slug, const Work& work,
+                              const library::EpisodeState& episode) const;
     // Whether the library got a video that was on disk.
     bool fill(const QString& slug, Work& work, const Reading& reading);
     // Gives the library those of `missing` that are in the work's `folder`, and leaves the rest.
@@ -228,6 +238,7 @@ private:
     // What the database does not have yet, in the order it was said.
     QList<Note> unsaved_;
     bool untold_unsaved_ = false;
+    bool taking_back_ = false; // what leaves the queue meanwhile was not refused
     bool save_failed_ = false;
     QTimer save_retry_timer_;
     bool acts_ = false;
