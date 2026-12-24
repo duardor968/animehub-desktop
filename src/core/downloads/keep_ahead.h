@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QTimer>
 
+#include <chrono>
 #include <functional>
 #include <optional>
 
@@ -44,7 +45,12 @@ struct BinnedEpisodes {
 // a file with other episodes in it, and whatever is outside the download folder all stay.
 //
 // A disk that is not there deletes nothing: its files are away, which counts as downloaded, and
-// the library gets them again once the disk is back.
+// the library gets them again once the disk is back. Meanwhile nothing is queued where they were:
+// the first download would make the folder again, and its files would look deleted. One that is
+// not there when the folder is back was deleted only if the folder is the one it was in; else it
+// is still away.
+//
+// A video already in the work's folder under the name a download gives it is taken as it is.
 //
 // The number is `anime.keep_ahead`. The rest has no column of its own yet and lives in
 // `maintenance`, a row each with the time it was said: `keep_ahead.bin/<slug>`,
@@ -64,9 +70,12 @@ public:
         // The system's by default; tests put theirs.
         std::function<bool(const QString& path)> inUse = {};
         std::function<qint64(const QString& directory)> freeSpace = {};
+        // How often what could not be written is written again.
+        std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
     };
 
     explicit KeepAhead(Services services, QObject* parent = nullptr);
+    ~KeepAhead() override; // the last chance for what could not be written
 
     // What it knows of a work, to give it back when leaving the library is undone.
     struct Memory {
@@ -121,9 +130,30 @@ private:
         QList<library::TrashedFile> binned;
         bool wanted = false; // there may be something to queue
     };
-    using Episodes = QList<library::EpisodeRecord>;
+    using Episodes = QList<library::EpisodeState>;
+    // What the library says of a work, read for many at once and in two turns: first its episodes.
+    struct Reading {
+        Episodes episodes;
+        bool complete = false; // with the rest
+        bool asked = false;    // in the library and with a number
+        bool forLater = false;
+        QString title;
+        std::optional<double> resume; // the episode "Continuar" plays
+    };
+    // A row of `maintenance` to write, or to delete with those under its name.
+    struct Note {
+        QString name;
+        bool said = false;
+    };
 
     void later(const QString& slug);
+    // The works that changed, a few in each turn of the event loop.
+    void lookAtDue();
+    [[nodiscard]] library::Stored<Episodes> episodesOf(const QString& slug) const;
+    // Into `read_`, in a number of queries that does not depend on the works.
+    library::Stored<void> readEpisodes(const QStringList& slugs);
+    library::Stored<void> readEntries(const QStringList& slugs);
+    library::Stored<Reading> readNow(const QString& slug);
     // What it sent to the bin, if anything.
     std::optional<BinnedEpisodes> look(const QString& slug);
     void snapshot(Work& work, const Episodes& episodes) const;
@@ -136,24 +166,45 @@ private:
     bool reunite(const QString& slug, Work& work, const Episodes& episodes);
     // Whether the disk or the folder `path` was in is not there, rather than the file alone.
     [[nodiscard]] bool isAway(const QString& path) const;
+    // Whether `path`, no longer away and not there, was in the folder there is now.
+    [[nodiscard]] bool wasDeleted(const QString& path, const Work& work) const;
+    // Whether a download into the work's folder, or the first one into `directory`, would take the
+    // place of files whose disk is not there.
+    [[nodiscard]] bool wouldHide(const QString& directory, const Work& work);
     void refuse(const QString& slug, Work& work, double number);
-    void fill(const QString& slug, const QString& title, Work& work, const Episodes& episodes);
+    // Whether the library got a video that was on disk.
+    bool fill(const QString& slug, Work& work, const Reading& reading);
+    // Gives the library those of `missing` that are in the work's folder, and leaves the rest.
+    library::Stored<bool> linkPresent(const QString& slug, const QString& title,
+                                      const QString& directory, QList<double>& missing, Work& work);
     std::optional<BinnedEpisodes> bin(const QString& slug, const QString& title,
                                       const Episodes& episodes);
-    [[nodiscard]] bool mayGo(const QString& slug, const library::EpisodeRecord& episode,
+    [[nodiscard]] bool mayGo(const QString& slug, const library::EpisodeState& episode,
                              const QString& directory) const;
     // Files that are no longer in the bin have nothing to tell.
     void forgetUntold(const QList<library::TrashedFile>& files);
     void saveUntold();
+    // Now or, if the database refuses, until it takes them.
+    void note(const QString& name, bool said);
+    void save();
+    library::Stored<void> writeNotes();
     void remember(const char* kind, const QString& slug, double number, const QString& path = {});
     void forget(const char* kind, const QString& slug, double number);
     library::Stored<void> forgetWork(const QString& slug);
+    void dropNotes(const QString& slug); // of a work that starts over
 
     Services services_;
     QHash<QString, Work> works_;
     QSet<QString> due_;
+    QHash<QString, Reading> read_; // of the works in `due_`, until they change again
+    std::optional<bool> hides_;    // wouldHide() of the whole folder, for one turn
     QList<BinnedEpisodes> untold_;
     QTimer timer_;
+    // What the database does not have yet, in the order it was said.
+    QList<Note> unsaved_;
+    bool untold_unsaved_ = false;
+    bool save_failed_ = false;
+    QTimer save_retry_timer_;
     bool acts_ = false;
 };
 

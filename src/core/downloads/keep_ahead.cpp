@@ -4,23 +4,28 @@
 #include "platform/file_use.h"
 #include "util/file_names.h"
 
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlQuery>
 #include <QStorageInfo>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <system_error>
 #include <utility>
 
 namespace animehub::downloads {
 using namespace Qt::StringLiterals;
+using namespace std::chrono_literals;
 
 namespace {
 
-using library::EpisodeRecord;
+using library::EpisodeState;
 using library::Stored;
 using library::WatchState;
 
@@ -31,6 +36,8 @@ constexpr auto kAway = "away";
 constexpr auto kBinned = "binned";
 // What a transfer needs beside its bytes (DownloadManager keeps the same margin).
 constexpr qint64 kSpaceMargin = 256LL * 1024 * 1024;
+// What one turn of the event loop gives to the works that changed: the window keeps its pace.
+constexpr auto kTurn = 8ms;
 
 QString prefixOf(const char* kind) {
     return QStringLiteral("keep_ahead.%1/").arg(QLatin1StringView(kind));
@@ -38,6 +45,14 @@ QString prefixOf(const char* kind) {
 
 QString nameOf(const char* kind, const QString& slug, double number) {
     return prefixOf(kind) + slug + u'/' + library::formatEpisodeNumber(number);
+}
+
+// The note `name` and those under it.
+Stored<void> deleteNotes(storage::Database& database, const QString& name) {
+    return database
+        .run(QStringLiteral("DELETE FROM maintenance WHERE name = ? OR substr(name, 1, ?) = ?"),
+             {name, name.size() + 1, name + u'/'})
+        .transform([](const QSqlQuery&) {});
 }
 
 QString toJson(const BinnedEpisodes& binned) {
@@ -88,12 +103,12 @@ bool isThere(const QString& folder) {
     return std::filesystem::exists(QFileInfo(folder).filesystemFilePath(), error);
 }
 
-bool watched(const EpisodeRecord& episode) {
+bool watched(const EpisodeState& episode) {
     return episode.state == WatchState::Watched;
 }
 
-const EpisodeRecord* find(const QList<EpisodeRecord>& episodes, double number) {
-    const auto it = std::ranges::find(episodes, number, &EpisodeRecord::number);
+const EpisodeState* find(const QList<EpisodeState>& episodes, double number) {
+    const auto it = std::ranges::find(episodes, number, &EpisodeState::number);
     return it == episodes.end() ? nullptr : &*it;
 }
 
@@ -110,15 +125,16 @@ KeepAhead::KeepAhead(Services services, QObject* parent)
     // Every change of an event together, and never from inside the call that made it.
     timer_.setSingleShot(true);
     timer_.setInterval(0);
-    connect(&timer_, &QTimer::timeout, this, [this] {
-        for (const auto& slug : std::exchange(due_, {})) {
-            if (const auto gone = look(slug)) {
-                untold_.append(*gone); // kept until told, also by the next AnimeHub
-                saveUntold();
-                emit binned(*gone);
-            }
-        }
-    });
+    connect(&timer_, &QTimer::timeout, this, &KeepAhead::lookAtDue);
+    save_retry_timer_.setSingleShot(true);
+    save_retry_timer_.setInterval(services_.saveRetryInterval);
+    connect(&save_retry_timer_, &QTimer::timeout, this, &KeepAhead::save);
+}
+
+KeepAhead::~KeepAhead() {
+    if (const auto saved = writeNotes(); !saved) {
+        qWarning("keep ahead: %s", qPrintable(saved.error().message));
+    }
 }
 
 void KeepAhead::start(bool acts, bool restored) {
@@ -190,10 +206,13 @@ void KeepAhead::start(bool acts, bool restored) {
     if (!acts_) {
         return;
     }
+    if (const auto read = readEpisodes(works_.keys()); !read) {
+        qWarning("keep ahead: %s", qPrintable(read.error().message));
+        acts_ = false;
+        return;
+    }
     for (auto work = works_.begin(); work != works_.end(); ++work) {
-        if (const auto episodes = services_.library.repository().episodes(work.key())) {
-            snapshot(*work, *episodes);
-        }
+        snapshot(*work, read_.value(work.key()).episodes);
         if (restored) {
             for (const auto& [number, path] : std::as_const(work->onDisk).asKeyValueRange()) {
                 if (!QFileInfo::exists(path) && !isAway(path)) {
@@ -203,7 +222,8 @@ void KeepAhead::start(bool acts, bool restored) {
         }
         // What was watched, or the room made, right before closing.
         work->wanted = work->lost.isEmpty();
-        later(work.key());
+        due_.insert(work.key());
+        timer_.start();
     }
     connect(&services_.library, &library::LibraryService::animeChanged, this,
             [this](const QString& slug) {
@@ -211,7 +231,7 @@ void KeepAhead::start(bool acts, bool restored) {
                 if (work == works_.end()) {
                     return;
                 }
-                if (const auto episodes = services_.library.repository().episodes(slug)) {
+                if (const auto episodes = episodesOf(slug)) {
                     missGone(slug, *work, *episodes);
                 }
                 later(slug);
@@ -243,7 +263,11 @@ void KeepAhead::start(bool acts, bool restored) {
     connect(&services_.downloads, &DownloadManager::taskCompleted, this, [this](qint64 id) {
         const auto task = services_.downloads.task(id);
         const auto work = task ? works_.find(task->slug) : works_.end();
-        if (work != works_.end() && task->origin == TaskOrigin::Automatic) {
+        if (work == works_.end()) {
+            return;
+        }
+        read_.remove(task->slug);
+        if (task->origin == TaskOrigin::Automatic) {
             work->arrived.insert(task->number);
         }
     });
@@ -294,12 +318,15 @@ Stored<void> KeepAhead::setRule(const QString& slug, KeepAheadRule rule) {
     if (!saved) {
         return saved;
     }
+    if (before.episodes == 0 || rule.episodes == 0) {
+        dropNotes(slug);
+    }
     if (rule.episodes == 0) {
         works_.remove(slug);
     } else {
         if (before.episodes == 0) {
             Work work;
-            if (const auto episodes = services_.library.repository().episodes(slug)) {
+            if (const auto episodes = episodesOf(slug)) {
                 snapshot(work, *episodes);
             }
             works_.insert(slug, work);
@@ -330,7 +357,7 @@ Stored<int> KeepAhead::bringBack(const BinnedEpisodes& binned, bool stay) {
     auto restored = services_.library.restore(binned.slug, binned.files);
     if (work != works_.end() && restored && !stay) {
         // As it was: nobody brought them back by hand.
-        if (const auto episodes = services_.library.repository().episodes(binned.slug)) {
+        if (const auto episodes = episodesOf(binned.slug)) {
             for (const auto& file : binned.files) {
                 if (const auto* episode = find(*episodes, file.number);
                     episode && !episode->filePath.isEmpty()) {
@@ -355,6 +382,8 @@ std::optional<BinnedEpisodes> KeepAhead::lookNow(const QString& slug) {
         return std::nullopt;
     }
     due_.remove(slug);
+    read_.remove(slug);
+    hides_.reset();
     return look(slug);
 }
 
@@ -405,36 +434,207 @@ void KeepAhead::forgetUntold(const QList<library::TrashedFile>& files) {
 }
 
 void KeepAhead::saveUntold() {
+    untold_unsaved_ = true;
+    save();
+}
+
+void KeepAhead::note(const QString& name, bool said) {
+    unsaved_.removeIf([&name](const Note& earlier) {
+        return earlier.name == name || earlier.name.startsWith(name + u'/');
+    });
+    unsaved_.append({.name = name, .said = said});
+    save();
+}
+
+void KeepAhead::save() {
+    // While something is still to be written, the database is known to refuse writes.
+    const bool again = save_failed_;
+    const auto saved = [&] {
+        std::optional<DownloadRepository::WithoutWaiting> quick;
+        if (again) {
+            quick.emplace(services_.database);
+        }
+        return writeNotes();
+    }();
+    save_failed_ = !saved;
+    if (saved) {
+        save_retry_timer_.stop();
+        return;
+    }
+    if (!again) {
+        qWarning("keep ahead: %s", qPrintable(saved.error().message));
+    }
+    save_retry_timer_.start();
+}
+
+Stored<void> KeepAhead::writeNotes() {
+    if (unsaved_.isEmpty() && !untold_unsaved_) {
+        return {};
+    }
     auto& database = services_.database;
-    const auto prefix = prefixOf(kBinned);
-    const auto saved = database.transaction([&]() -> Stored<void> {
-        if (auto gone =
-                database.run(QStringLiteral("DELETE FROM maintenance WHERE substr(name, 1, ?) = ?"),
-                             {prefix.size(), prefix});
-            !gone) {
-            return std::unexpected(gone.error());
+    const auto say = [&database](const QString& name) -> Stored<void> {
+        return database
+            .run(QStringLiteral("INSERT OR REPLACE INTO maintenance(name, done_at) VALUES (?, ?)"),
+                 {name, storage::nowMs()})
+            .transform([](const QSqlQuery&) {});
+    };
+    auto written = database.transaction([&]() -> Stored<void> {
+        for (const auto& note : std::as_const(unsaved_)) {
+            if (auto done = note.said ? say(note.name) : deleteNotes(database, note.name); !done) {
+                return done;
+            }
+        }
+        if (!untold_unsaved_) {
+            return {};
+        }
+        if (auto gone = deleteNotes(database, QStringLiteral("keep_ahead.binned")); !gone) {
+            return gone;
         }
         for (const auto& binned : std::as_const(untold_)) {
-            if (auto kept = database.run(
-                    QStringLiteral("INSERT OR REPLACE INTO maintenance(name, done_at) VALUES (?, "
-                                   "?)"),
-                    {prefix + toJson(binned), storage::nowMs()});
-                !kept) {
-                return std::unexpected(kept.error());
+            if (auto kept = say(prefixOf(kBinned) + toJson(binned)); !kept) {
+                return kept;
             }
         }
         return {};
     });
-    if (!saved) {
-        qWarning("keep ahead: %s", qPrintable(saved.error().message));
+    if (written) {
+        unsaved_.clear();
+        untold_unsaved_ = false;
     }
+    return written;
 }
 
 void KeepAhead::later(const QString& slug) {
+    read_.remove(slug);
     if (acts_ && works_.contains(slug)) {
         due_.insert(slug);
         timer_.start();
     }
+}
+
+void KeepAhead::lookAtDue() {
+    QElapsedTimer turn;
+    turn.start();
+    hides_.reset();
+    due_.removeIf([this](const QString& slug) { return !works_.contains(slug); });
+    QStringList unread;
+    for (const auto& slug : std::as_const(due_)) {
+        if (!read_.contains(slug)) {
+            unread.append(slug);
+        }
+    }
+    auto read = unread.isEmpty() ? Stored<void>() : readEpisodes(unread);
+    if (read && !unread.isEmpty() && turn.durationElapsed() > kTurn) {
+        timer_.start();
+        return;
+    }
+    if (read) {
+        QStringList half;
+        for (const auto& slug : std::as_const(due_)) {
+            if (!read_.value(slug).complete) {
+                half.append(slug);
+            }
+        }
+        if (!half.isEmpty()) {
+            read = readEntries(half);
+        }
+    }
+    if (!read) {
+        qWarning("keep ahead: %s", qPrintable(read.error().message));
+        due_.clear();
+        read_.clear();
+        return;
+    }
+    for (const auto& slug : due_.values()) {
+        if (turn.durationElapsed() > kTurn) {
+            break;
+        }
+        if (!read_.value(slug).complete) {
+            continue; // it changed right now
+        }
+        due_.remove(slug);
+        if (const auto gone = look(slug)) {
+            untold_.append(*gone); // kept until told, also by the next AnimeHub
+            saveUntold();
+            emit binned(*gone);
+        }
+    }
+    if (!due_.isEmpty()) {
+        timer_.start();
+    }
+}
+
+Stored<KeepAhead::Episodes> KeepAhead::episodesOf(const QString& slug) const {
+    return services_.library.repository().episodeStates({slug}).transform(
+        [&slug](auto works) { return works.take(slug); });
+}
+
+Stored<void> KeepAhead::readEpisodes(const QStringList& slugs) {
+    auto episodes = services_.library.repository().episodeStates(slugs);
+    if (!episodes) {
+        return std::unexpected(episodes.error());
+    }
+    for (const auto& slug : slugs) {
+        read_.insert(slug, {.episodes = episodes->take(slug)});
+    }
+    return {};
+}
+
+Stored<void> KeepAhead::readEntries(const QStringList& slugs) {
+    const auto& repository = services_.library.repository();
+    auto rules = services_.database.run(
+        QStringLiteral("SELECT slug FROM anime WHERE in_library = 1 AND keep_ahead > 0"));
+    if (!rules) {
+        return std::unexpected(rules.error());
+    }
+    QSet<QString> asked;
+    while (rules->next()) {
+        asked.insert(rules->value(0).toString());
+    }
+    rules->finish();
+    QHash<QString, library::LibraryEntry> entries;
+    if (slugs.size() == 1) {
+        auto entry = repository.entry(slugs.first());
+        if (!entry) {
+            return std::unexpected(entry.error());
+        }
+        if (*entry) {
+            entries.insert(slugs.first(), std::move(**entry));
+        }
+    } else {
+        auto all = repository.entries(true);
+        if (!all) {
+            return std::unexpected(all.error());
+        }
+        for (auto& entry : *all) {
+            const auto slug = entry.slug;
+            entries.insert(slug, std::move(entry));
+        }
+    }
+    for (const auto& slug : slugs) {
+        auto& reading = read_[slug];
+        const auto entry = entries.constFind(slug);
+        reading.complete = true;
+        reading.asked = asked.contains(slug) && entry != entries.cend();
+        if (reading.asked) {
+            reading.title = entry->title;
+            reading.forLater = entry->watchLater;
+            reading.resume = entry->resumeNumber;
+        }
+    }
+    return {};
+}
+
+Stored<KeepAhead::Reading> KeepAhead::readNow(const QString& slug) {
+    auto read = readEpisodes({slug});
+    if (read) {
+        read = readEntries({slug});
+    }
+    if (!read) {
+        read_.remove(slug);
+        return std::unexpected(read.error());
+    }
+    return read_.take(slug);
 }
 
 void KeepAhead::snapshot(Work& work, const Episodes& episodes) const {
@@ -489,14 +689,67 @@ void KeepAhead::missGone(const QString& slug, Work& work, const Episodes& episod
     });
 }
 
+bool KeepAhead::wasDeleted(const QString& path, const Work& work) const {
+    const QDir folder(QFileInfo(path).absolutePath());
+    if (!folder.exists()) {
+        return false; // a new download folder, or another series' disk
+    }
+    if (std::ranges::any_of(work.away, [&](const QString& other) {
+            return QDir(QFileInfo(other).absolutePath()) == folder && QFileInfo(other).isFile();
+        })) {
+        return true;
+    }
+    // On its own it says nothing if a download may have made the folder; one whose video is not
+    // there either is from before.
+    return std::ranges::none_of(services_.downloads.tasks(), [&](const Task& task) {
+        return QDir(QFileInfo(task.targetPath).absolutePath()) == folder &&
+               (task.state != TaskState::Completed || QFileInfo::exists(task.targetPath));
+    });
+}
+
+bool KeepAhead::wouldHide(const QString& directory, const Work& work) {
+    const auto inside = [&](const QString& path) { return util::isInside(path, directory); };
+    if (isThere(directory)) {
+        QSet<QString> folders;
+        for (const auto& files : {work.onDisk, work.away}) {
+            for (const auto& path : files) {
+                if (inside(path)) {
+                    folders.insert(QFileInfo(path).absolutePath());
+                }
+            }
+        }
+        return std::ranges::any_of(folders, [](const QString& folder) {
+            return isLink(folder) && !isThere(folder); // the series is on another disk
+        });
+    }
+    if (!hides_) {
+        const auto files = services_.library.repository().episodeFiles();
+        hides_ = !files || std::ranges::any_of(*files, inside,
+                                               [](const auto& file) { return std::get<2>(file); });
+        for (const auto& other : std::as_const(works_)) {
+            hides_ = *hides_ || std::ranges::any_of(other.away, inside);
+        }
+    }
+    return *hides_;
+}
+
 bool KeepAhead::reunite(const QString& slug, Work& work, const Episodes& episodes) {
     bool back = false;
-    for (const auto& [number, path] : QHash(work.away).asKeyValueRange()) {
+    QHash<double, QString> here;
+    QSet<double> deleted;
+    for (const auto& [number, path] : std::as_const(work.away).asKeyValueRange()) {
         if (isAway(path)) {
             continue;
         }
-        const QFileInfo file(path);
-        if (file.isFile()) {
+        if (QFileInfo(path).isFile()) {
+            here.insert(number, path);
+        } else if (wasDeleted(path, work)) {
+            here.insert(number, path);
+            deleted.insert(number);
+        }
+    }
+    for (const auto& [number, path] : std::as_const(here).asKeyValueRange()) {
+        if (const QFileInfo file(path); !deleted.contains(number)) {
             if (const auto stored =
                     services_.library.repository().setEpisodeFile(slug, number, path, file.size());
                 !stored) {
@@ -547,41 +800,30 @@ std::optional<BinnedEpisodes> KeepAhead::look(const QString& slug) {
         return std::nullopt;
     }
     auto& work = *found;
-    auto row = services_.database.run(
-        QStringLiteral("SELECT title, in_library, keep_ahead, watch_later FROM anime WHERE slug = "
-                       "?"),
-        {slug});
-    if (!row) {
-        qWarning("keep ahead: %s", qPrintable(row.error().message));
+    auto known = read_.value(slug).complete ? Stored<Reading>(read_.take(slug)) : readNow(slug);
+    if (!known) {
+        qWarning("keep ahead: %s", qPrintable(known.error().message));
         return std::nullopt;
     }
-    const bool known = row->next();
-    const auto title = row->value(0).toString();
-    const bool still_asked = known && row->value(1).toBool() && row->value(2).toInt() > 0;
-    const bool for_later = row->value(3).toBool();
-    row->finish();
-    if (!still_asked) {
+    auto reading = std::move(*known);
+    if (!reading.asked) {
         // Out of the library, a work starts over.
         works_.erase(found);
+        dropNotes(slug);
         if (const auto forgotten = forgetWork(slug); !forgotten) {
             qWarning("keep ahead: %s", qPrintable(forgotten.error().message));
         }
         emit ruleChanged(slug);
         return std::nullopt;
     }
-    auto episodes = services_.library.repository().episodes(slug);
-    if (!episodes) {
-        qWarning("keep ahead: %s", qPrintable(episodes.error().message));
-        return std::nullopt;
-    }
-    learn(slug, work, *episodes);
-    const bool reunited = reunite(slug, work, *episodes);
+    learn(slug, work, reading.episodes);
+    const bool reunited = reunite(slug, work, reading.episodes);
 
     // No longer watched, what went to the bin comes back from it: a mark undone, or the work
     // started over.
     QList<library::TrashedFile> back;
     work.binned.removeIf([&](const library::TrashedFile& file) {
-        const auto* episode = find(*episodes, file.number);
+        const auto* episode = find(reading.episodes, file.number);
         if (episode && watched(*episode)) {
             return false;
         }
@@ -595,53 +837,40 @@ std::optional<BinnedEpisodes> KeepAhead::look(const QString& slug) {
         forgetUntold(back);
     }
     if (!back.isEmpty() || reunited) {
-        if (auto reread = services_.library.repository().episodes(slug)) {
-            episodes = std::move(reread);
+        if (auto again = readNow(slug)) {
+            reading = std::move(*again);
         }
     }
 
     const auto before = std::exchange(work.watched, {});
     const auto known_before = work.known;
-    snapshot(work, *episodes);
+    snapshot(work, reading.episodes);
     const bool finished = !(QSet<double>(work.watched) - before).isEmpty();
     work.wanted = work.wanted || work.watched != before || work.known > known_before;
-    if (work.wanted && !for_later) { // saved for later, it waits until it is followed
-        fill(slug, title, work, *episodes);
-    }
-    auto gone = finished && work.rule.binWatched ? bin(slug, title, *episodes) : std::nullopt;
-    if (reunited) {
+    // Saved for later, it waits until it is followed.
+    const bool linked = work.wanted && !reading.forLater && fill(slug, work, reading);
+    auto gone = finished && work.rule.binWatched ? bin(slug, reading.title, reading.episodes)
+                                                 : std::nullopt;
+    if (reunited || linked) {
         services_.library.announce(slug);
     }
     return gone;
 }
 
-void KeepAhead::fill(const QString& slug, const QString& title, Work& work,
-                     const Episodes& episodes) {
+bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
     auto& downloads = services_.downloads;
-    // From the episode "Continuar" plays.
-    const auto entry = services_.library.repository().entry(slug);
-    if (!entry) {
-        qWarning("keep ahead: %s", qPrintable(entry.error().message));
-        work.wanted = true;
-        return;
+    if (!work.away.isEmpty() && !isThere(services_.settings().directory)) {
+        return false; // once the disk is back
     }
-    const auto from = *entry ? (*entry)->resumeNumber : std::nullopt;
-    const auto settings = services_.settings();
-    if (!work.away.isEmpty() && !isThere(settings.directory)) {
-        return; // once the disk is back
-    }
-    const auto tasks = downloads.tasks();
     const auto on_its_way = [&](double number) {
-        return downloads.activeTaskFor(slug, number) ||
-               std::ranges::any_of(tasks, [&](const Task& task) {
-                   return task.slug == slug && task.number == number &&
-                          downloads.recordPending(task.id);
-               });
+        return downloads.activeTaskFor(slug, number) || downloads.recordPending(slug, number);
     };
+    // From the episode "Continuar" plays.
+    const auto& from = reading.resume;
     int held = 0;
     qint64 largest = 0;
     QList<double> missing;
-    for (const auto& episode : episodes) {
+    for (const auto& episode : reading.episodes) {
         largest = std::max(largest, episode.fileSize);
         if (watched(episode) || !from || episode.number < *from ||
             held + missing.size() >= work.rule.episodes) {
@@ -655,36 +884,89 @@ void KeepAhead::fill(const QString& slug, const QString& title, Work& work,
         }
     }
     work.wanted = false;
-    if (!missing.isEmpty()) {
-        const auto free = services_.freeSpace(settings.directory);
-        auto room = free - kSpaceMargin;
-        for (const auto& task : tasks) {
-            if (task.state == TaskState::Failed && task.issue == TaskIssue::NoSpace &&
-                free < std::max(task.issueDetail.toLongLong(), 2 * task.bytesTotal)) {
-                work.wanted = true; // it would only pile up failed downloads
-                return;
-            }
-            if (task.state != TaskState::Failed && task.state != TaskState::Completed &&
-                task.state != TaskState::Cancelled) {
-                room -= std::max<qint64>(0, (task.bytesTotal > 0 ? task.bytesTotal : largest) -
-                                                task.bytesDone);
-            }
+    if (missing.isEmpty()) {
+        return false;
+    }
+    const auto settings = services_.settings();
+    if (settings.directory.isEmpty() || wouldHide(settings.directory, work)) {
+        work.wanted = true; // once the folder, or its disk, is back
+        return false;
+    }
+    const auto linked = linkPresent(slug, reading.title, settings.directory, missing, work);
+    if (!linked) {
+        qWarning("keep ahead: %s", qPrintable(linked.error().message));
+        work.wanted = true;
+        return false;
+    }
+    if (missing.isEmpty()) {
+        return *linked;
+    }
+    const auto free = services_.freeSpace(settings.directory);
+    auto room = free - kSpaceMargin;
+    for (const auto& task : downloads.tasks()) {
+        if (task.state == TaskState::Failed && task.issue == TaskIssue::NoSpace &&
+            free < std::max(task.issueDetail.toLongLong(), 2 * task.bytesTotal)) {
+            work.wanted = true; // it would only pile up failed downloads
+            return *linked;
         }
-        // A MEGA file takes twice its size until it is checked.
-        while (!missing.isEmpty() && room < largest * (missing.size() + 1)) {
-            missing.removeLast();
-            work.wanted = true; // the rest, once there is room
-        }
-        if (missing.isEmpty()) {
-            return;
-        }
-        if (const auto queued =
-                downloads.enqueueMany(slug, missing, title, TaskOrigin::Automatic, {}, settings);
-            !queued) {
-            qWarning("keep ahead: %s", qPrintable(queued.error()));
-            work.wanted = true;
+        if (task.state != TaskState::Failed && task.state != TaskState::Completed &&
+            task.state != TaskState::Cancelled) {
+            room -= std::max<qint64>(0, (task.bytesTotal > 0 ? task.bytesTotal : largest) -
+                                            task.bytesDone);
         }
     }
+    // A MEGA file takes twice its size until it is checked.
+    while (!missing.isEmpty() && room < largest * (missing.size() + 1)) {
+        missing.removeLast();
+        work.wanted = true; // the rest, once there is room
+    }
+    if (missing.isEmpty()) {
+        return *linked;
+    }
+    if (const auto queued = downloads.enqueueMany(slug, missing, reading.title,
+                                                  TaskOrigin::Automatic, {}, settings);
+        !queued) {
+        qWarning("keep ahead: %s", qPrintable(queued.error()));
+        work.wanted = true;
+    }
+    return *linked;
+}
+
+Stored<bool> KeepAhead::linkPresent(const QString& slug, const QString& title,
+                                    const QString& directory, QList<double>& missing, Work& work) {
+    auto& repository = services_.library.repository();
+    const auto folder = repository.workFolder(directory, slug, title);
+    if (!folder) {
+        return std::unexpected(folder.error());
+    }
+    const auto files = QDir(*folder).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name);
+    bool linked = false;
+    for (const auto number : QList(missing)) {
+        const auto name = QFileInfo(util::downloadBasePath(*folder, title, number)).fileName();
+        const auto video = std::ranges::find_if(files, [&](const QFileInfo& file) {
+            const auto episode = QFileInfo(episodeOf(file.filePath())).fileName();
+            return file.size() > 0 && episode != file.fileName() &&
+                   episode.compare(name, util::kPathCase) == 0;
+        });
+        if (video == files.end()) {
+            continue;
+        }
+        const auto path = video->absoluteFilePath();
+        const auto holds = repository.episodeFileMappings(path);
+        if (!holds) {
+            return std::unexpected(holds.error());
+        }
+        if (!holds->isEmpty()) {
+            continue; // another episode's, as the person said
+        }
+        if (auto stored = repository.setEpisodeFile(slug, number, path, video->size()); !stored) {
+            return std::unexpected(stored.error());
+        }
+        work.onDisk.insert(number, path);
+        missing.removeOne(number);
+        linked = true;
+    }
+    return linked;
 }
 
 std::optional<BinnedEpisodes> KeepAhead::bin(const QString& slug, const QString& title,
@@ -701,7 +983,7 @@ std::optional<BinnedEpisodes> KeepAhead::bin(const QString& slug, const QString&
     }
     playlist->finish();
     // The last one watched, by when and by number: it may be opened again.
-    const EpisodeRecord* latest = nullptr;
+    const EpisodeState* latest = nullptr;
     for (const auto& episode : episodes) {
         if (!watched(episode)) {
             continue;
@@ -749,7 +1031,7 @@ std::optional<BinnedEpisodes> KeepAhead::bin(const QString& slug, const QString&
     return binned;
 }
 
-bool KeepAhead::mayGo(const QString& slug, const EpisodeRecord& episode,
+bool KeepAhead::mayGo(const QString& slug, const EpisodeState& episode,
                       const QString& directory) const {
     if (directory.isEmpty() || services_.downloads.activeTaskFor(slug, episode.number)) {
         return false;
@@ -766,36 +1048,28 @@ bool KeepAhead::mayGo(const QString& slug, const EpisodeRecord& episode,
 
 void KeepAhead::remember(const char* kind, const QString& slug, double number,
                          const QString& path) {
-    if (const auto saved = services_.database.run(
-            QStringLiteral("INSERT OR REPLACE INTO maintenance(name, done_at) VALUES (?, ?)"),
-            {nameOf(kind, slug, number) + (path.isEmpty() ? QString() : u'/' + path),
-             storage::nowMs()});
-        !saved) {
-        qWarning("keep ahead: %s", qPrintable(saved.error().message));
-    }
+    note(nameOf(kind, slug, number) + (path.isEmpty() ? QString() : u'/' + path), true);
 }
 
 void KeepAhead::forget(const char* kind, const QString& slug, double number) {
-    const auto name = nameOf(kind, slug, number);
-    if (const auto gone = services_.database.run(
-            QStringLiteral("DELETE FROM maintenance WHERE name = ? OR substr(name, 1, ?) = ?"),
-            {name, name.size() + 1, name + u'/'}); // with its path
-        !gone) {
-        qWarning("keep ahead: %s", qPrintable(gone.error().message));
-    }
+    note(nameOf(kind, slug, number), false); // with its path
 }
 
 Stored<void> KeepAhead::forgetWork(const QString& slug) {
     for (const auto* kind : {kBin, kSkip, kKeep, kAway}) {
-        const auto name = prefixOf(kind) + slug;
-        const auto gone = services_.database.run(
-            QStringLiteral("DELETE FROM maintenance WHERE name = ? OR substr(name, 1, ?) = ?"),
-            {name, name.size() + 1, name + u'/'});
-        if (!gone) {
-            return std::unexpected(gone.error());
+        if (auto gone = deleteNotes(services_.database, prefixOf(kind) + slug); !gone) {
+            return gone;
         }
     }
     return {};
+}
+
+void KeepAhead::dropNotes(const QString& slug) {
+    unsaved_.removeIf([&slug](const Note& note) {
+        return std::ranges::any_of(std::array{kSkip, kKeep, kAway}, [&](const char* kind) {
+            return note.name.startsWith(prefixOf(kind) + slug + u'/');
+        });
+    });
 }
 
 } // namespace animehub::downloads

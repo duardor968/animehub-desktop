@@ -2,6 +2,7 @@
 #include "downloads/keep_ahead.h"
 #include "folder_link.h"
 
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -371,6 +372,195 @@ private slots:
         QVERIFY(queued().isEmpty()); // 2 is the next one
     }
 
+    // Red zone: with its disk away and an episode to queue, nothing makes the folder again: its
+    // files would look deleted, and stay out of the library once the disk is back.
+    void nothingIsQueuedInThePlaceOfADisk_data() {
+        QTest::addColumn<bool>("series"); // only the series is on it
+        QTest::newRow("the download folder") << false;
+        QTest::newRow("a series on another disk") << true;
+    }
+    void nothingIsQueuedInThePlaceOfADisk() {
+        QFETCH(bool, series);
+        auto disk = f_.downloadsDir;
+        if (series) {
+            disk = f_.root->filePath(u"Other disk"_s);
+            QVERIFY(QDir().mkpath(disk));
+            QVERIFY(QDir().mkpath(f_.downloadsDir));
+            QVERIFY(linkFolder(disk, QFileInfo(pathOf(1)).absolutePath()));
+        }
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(library_->markWatched(kFrieren, 1)); // 3 is missing now
+        QVERIFY(QDir().rename(disk, disk + u" away"_s));
+        restart();
+        QVERIFY(queued().isEmpty());
+        QCOMPARE(QFileInfo::exists(f_.downloadsDir), series);
+        library_->verifyFiles();
+        settle();
+        QVERIFY(queued().isEmpty());
+
+        QVERIFY(QDir().rename(disk + u" away"_s, disk));
+        restart();
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 2)->size(), 1);
+        QCOMPARE(refused(), QStringList{});
+        QCOMPARE(queued(), (QList<double>{3}));
+    }
+
+    // Nor for a work without files, if another one has them there.
+    void nothingIsQueuedInThePlaceOfAnotherWorksDisk() {
+        QVERIFY(f_.library->syncEpisodes(kBebop, {{.id = u"1"_s, .number = 1}}, false));
+        const auto other = f_.episodePath(kBebop, 1) + u".mp4"_s;
+        FakeTransferEngine::writeBytes(other, "video");
+        QVERIFY(f_.library->setEpisodeFile(kBebop, 1, other, 5));
+        QVERIFY(QDir().rename(f_.downloadsDir, f_.downloadsDir + u" away"_s));
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        QVERIFY(queued().isEmpty());
+        QVERIFY(!QFileInfo::exists(f_.downloadsDir));
+        QVERIFY(QDir().rename(f_.downloadsDir + u" away"_s, f_.downloadsDir));
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{1}));
+    }
+
+    // Red zone: a download by hand makes the folder again with the disk still away.
+    void aFolderMadeAgainIsNotItsDisk() {
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        const auto away = f_.downloadsDir + u" away"_s;
+        QVERIFY(QDir().rename(f_.downloadsDir, away));
+        library_->verifyFiles();
+        settle();
+        const auto noted = refused();
+        QCOMPARE(noted.size(), 2);
+        QVERIFY(f_.enqueueMany(kFrieren, {5}));
+        QVERIFY(QDir().mkpath(QFileInfo(pathOf(5)).absolutePath()));
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(refused(), noted);
+
+        QVERIFY(QDir(f_.downloadsDir).removeRecursively());
+        QVERIFY(QDir().rename(away, f_.downloadsDir));
+        library_->announce(kFrieren);
+        settle();
+        QCOMPARE(refused(), QStringList{});
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 1)->size(), 1);
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 2)->size(), 1);
+    }
+
+    void theOnlyFileDeletedWhileItsDiskWasAwayIsNotWanted() {
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        auto task = *f_.manager->task(taskId(1)); // the download it came from is still listed
+        task.state = TaskState::Completed;
+        task.targetPath = pathOf(1);
+        QVERIFY(f_.repository->save(task));
+        store(1);
+        restart();
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        const auto away = f_.downloadsDir + u" away"_s;
+        QVERIFY(QDir().rename(f_.downloadsDir, away));
+        library_->verifyFiles();
+        settle();
+        QVERIFY(QDir().rename(away, f_.downloadsDir));
+        QVERIFY(QFile::remove(pathOf(1)));
+        restart();
+        QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
+        QCOMPARE(queued(), (QList<double>{2}));
+    }
+
+    // A restored copy does not know what was downloaded after it: the video on disk is the
+    // library's again, not downloaded once more as "02 (2).mp4".
+    void aVideoAlreadyOnDiskIsNotDownloadedAgain() {
+        store(1);
+        FakeTransferEngine::writeBytes(pathOf(2), "whole video");
+        QSignalSpy announced(library_.get(), &library::LibraryService::animeChanged);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{3}));
+        QVERIFY(!announced.isEmpty());
+        const auto files = f_.library->episodeLocations(kFrieren, 2);
+        QCOMPARE(files->size(), 1);
+        QCOMPARE(QFileInfo(files->first().path), QFileInfo(pathOf(2)));
+        QCOMPARE(files->first().size, 11);
+        QCOMPARE(refused(), QStringList{}); // the person did not bring it back
+        QVERIFY(QFile::exists(pathOf(2)));
+    }
+
+    // Red zone: what is not certainly that episode is left as it is.
+    void aFileThatMayBeSomethingElseIsNotTaken_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::newRow("a second copy") << u"Sousou no Frieren - 02 (2).mp4"_s << QByteArray("v");
+        QTest::newRow("another title") << u"Frieren - 02.mp4"_s << QByteArray("v");
+        QTest::newRow("not a video") << u"Sousou no Frieren - 02.srt"_s << QByteArray("v");
+        QTest::newRow("empty") << u"Sousou no Frieren - 02.mkv"_s << QByteArray();
+        QTest::newRow("another episode's") << u"Sousou no Frieren - 02.mkv"_s << QByteArray("v");
+    }
+    void aFileThatMayBeSomethingElseIsNotTaken() {
+        QFETCH(QString, name);
+        QFETCH(QByteArray, bytes);
+        store(1);
+        const auto path = QFileInfo(pathOf(1)).dir().filePath(name);
+        FakeTransferEngine::writeBytes(path, bytes);
+        if (QLatin1StringView(QTest::currentDataTag()) == "another episode's"_L1) {
+            QVERIFY(f_.library->setEpisodeFile(kFrieren, 7, path, 1));
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{2}));
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QVERIFY(QFile::exists(path));
+    }
+
+    // Red zone: refused while the database takes no writes, it stays refused.
+    void aRefusalOutlivesALockedDatabase_data() {
+        QTest::addColumn<bool>("closing");
+        QTest::newRow("written later") << false;
+        QTest::newRow("written on closing") << true;
+    }
+    void aRefusalOutlivesALockedDatabase() {
+        QFETCH(bool, closing);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{1, 2}));
+        QVERIFY(f_.database->run(u"PRAGMA busy_timeout = 60"_s));
+        auto other = storage::Database::open(f_.dbPath);
+        QVERIFY(other);
+        QVERIFY((*other)->run(u"BEGIN IMMEDIATE"_s));
+        f_.manager->cancel(taskId(2));
+        QCOMPARE(refused(), QStringList{});
+        QVERIFY((*other)->run(u"ROLLBACK"_s));
+        const QStringList said{u"keep_ahead.skip/%1/2"_s.arg(kFrieren)};
+        if (!closing) {
+            QTRY_COMPARE_WITH_TIMEOUT(refused(), said, kDownloadTestTimeout);
+        }
+        restart();
+        QCOMPARE(refused(), said);
+        QVERIFY(!queued().contains(2));
+    }
+
+    // Asked for again before it could be written, nothing is refused.
+    void whatIsSaidLastWhileTheDatabaseIsLockedCounts() {
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(f_.database->run(u"PRAGMA busy_timeout = 60"_s));
+        auto other = storage::Database::open(f_.dbPath);
+        QVERIFY(other);
+        QVERIFY((*other)->run(u"BEGIN IMMEDIATE"_s));
+        emit f_.manager->dismissed(kFrieren, {1, 2});
+        emit f_.manager->taskAdded(taskId(1));
+        QVERIFY((*other)->run(u"ROLLBACK"_s));
+        const QStringList said{u"keep_ahead.skip/%1/2"_s.arg(kFrieren)};
+        QTRY_COMPARE_WITH_TIMEOUT(refused(), said, kDownloadTestTimeout);
+        restart();
+        QCOMPARE(refused(), said);
+    }
+
     // A copy names files that are not where it says: they were not deleted by the person.
     void aRestoredCopyRefusesNothing() {
         for (const double number : {1, 2, 3, 4}) {
@@ -426,6 +616,50 @@ private slots:
         QCOMPARE(names(), (QStringList{u"download.partial/frieren/E:/New/Anime/Frieren - 02.mp4"_s,
                                        u"keep_ahead.away/frieren/1/E:/New/Anime/Frieren - 01.mp4"_s,
                                        u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s}));
+    }
+
+    // Red zone: undone after the portable folder moved, the video goes back to where it is now.
+    void whatWentToTheBinComesBackToAPortableFolder() {
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        watch(1);
+        watch(2);
+        const auto before = pathOf(1);
+        QVERIFY(!QFile::exists(before));
+        keep_.reset();
+        const auto now = f_.root->filePath(u"Moved/Anime"_s);
+        QVERIFY(QDir().mkpath(QFileInfo(now).absolutePath()));
+        QVERIFY(QDir().rename(f_.downloadsDir, now));
+        QVERIFY(f_.library->relocateFiles(f_.downloadsDir, now));
+        QVERIFY(f_.repository->relocate(f_.downloadsDir, now));
+        f_.downloadsDir = now;
+        restart();
+        const auto told = keep_->takeUntold();
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(told.first().title, titleOf(kFrieren));
+        QCOMPARE(told.first().bytes, 100);
+        QCOMPARE(*keep_->bringBack(told.first()), 1);
+        QVERIFY(QFile::exists(pathOf(1)));
+        QVERIFY(!QFile::exists(before));
+        QCOMPARE(QFileInfo(f_.library->episodeLocations(kFrieren, 1)->first().path),
+                 QFileInfo(pathOf(1)));
+    }
+
+    // However many works have the rule, a start asks the library the same number of things.
+    void aStartCostsTheSameForAnyNumberOfWorks() {
+        const auto few = start(10, 2);
+        const auto many = start(185, 2);
+        qInfo("10 works: %lld queries, longest turn %.1f ms", few.queries, few.longest);
+        qInfo("185 works: %lld queries, longest turn %.1f ms", many.queries, many.longest);
+        QCOMPARE(many.queries, few.queries);
+        QVERIFY(f_.manager->tasks().isEmpty());
+
+        const auto gaps = start(185, 3);
+        qInfo("185 works, one episode to queue each: %lld queries, longest turn %.1f ms",
+              gaps.queries, gaps.longest);
+        QCOMPARE(f_.manager->tasks().size(), 185);
     }
 
     void theSeriesOwnAudioIsAskedFor() {
@@ -707,6 +941,65 @@ private slots:
     }
 
 private:
+    struct Cost {
+        qint64 queries = 0;
+        double longest = 0; // ms
+    };
+
+    // A start with `works` series of 24 episodes, two of them on disk, that keep `ahead`.
+    Cost start(int works, int ahead) {
+        keep_.reset();
+        QList<api::Episode> episodes;
+        for (int number = 1; number <= 24; ++number) {
+            episodes.append(
+                {.id = QString::number(number),
+                 .number = double(number),
+                 .title = u"Episode %1"_s.arg(number),
+                 .imageUrl = QUrl(u"https://media.example/episodes/work/%1.webp"_s.arg(number))});
+        }
+        for (int work = 0; work < works; ++work) {
+            library::AnimeRecord anime;
+            anime.slug = u"work-%1"_s.arg(work);
+            anime.title = u"Work %1"_s.arg(work);
+            if (!f_.library->saveSnapshot(anime) || !f_.library->setInLibrary(anime.slug, true) ||
+                !f_.library->syncEpisodes(anime.slug, episodes, false)) {
+                qFatal("the library was not made");
+            }
+            for (const double number : {1, 2}) {
+                const auto path = util::downloadBasePath(f_.downloadsDir + u'/' + anime.title,
+                                                         anime.title, number) +
+                                  u".mp4"_s;
+                FakeTransferEngine::writeBytes(path, "video");
+                if (!f_.library->setEpisodeFile(anime.slug, number, path, 5)) {
+                    qFatal("the library was not made");
+                }
+            }
+        }
+        if (!f_.database->run(u"UPDATE anime SET keep_ahead = ? WHERE slug LIKE 'work-%'"_s,
+                              {ahead})) {
+            qFatal("the library was not made");
+        }
+        Cost cost;
+        const auto before = f_.database->statementCount();
+        const auto timed = [&cost](const std::function<void()>& turn) {
+            QElapsedTimer timer;
+            timer.start();
+            turn();
+            cost.longest = std::max(cost.longest, double(timer.nsecsElapsed()) / 1e6);
+        };
+        timed([this] { makeKeepAhead(); });
+        // Until ten turns in a row ask for nothing.
+        for (int idle = 0; idle < 10; ++idle) {
+            const auto asked = f_.database->statementCount();
+            timed([] { QCoreApplication::processEvents(); });
+            if (f_.database->statementCount() != asked) {
+                idle = -1;
+            }
+        }
+        cost.queries = qint64(f_.database->statementCount() - before);
+        return cost;
+    }
+
     // AnimeHub closes and starts again.
     void restart(bool restored = false) {
         keep_.reset();
@@ -728,7 +1021,8 @@ private:
                                             .maxConcurrent = f_.maxConcurrent};
                 },
             .inUse = [this](const QString& path) { return open_.contains(path); },
-            .freeSpace = [this](const QString&) { return room_; }});
+            .freeSpace = [this](const QString&) { return room_; },
+            .saveRetryInterval = f_.saveRetryInterval});
         keep_->start(acts, restored);
     }
 
