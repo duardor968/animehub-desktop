@@ -452,7 +452,8 @@ QString AppSettings::startCommand() const {
     auto command = QLatin1Char('"') + QDir::toNativeSeparators(platform::launcherPath()) +
                    QStringLiteral("\" --tray");
     const QDir data = QFileInfo(settings_.fileName()).absoluteDir();
-    if (data != QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))) {
+    if (!portable_ &&
+        data != QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))) {
         command += QStringLiteral(" --data-dir \"") +
                    QDir::toNativeSeparators(data.absolutePath()) + QLatin1Char('"');
     }

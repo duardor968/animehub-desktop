@@ -1,8 +1,10 @@
 #include "app/app_settings.h"
+#include "platform/autostart.h"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -783,6 +785,27 @@ private slots:
         QVERIFY(dismissed.playerSuggestion().isEmpty());
 #endif
     }
+
+#ifdef Q_OS_LINUX
+    // Started at sign-in with `--data-dir`, a portable AnimeHub would be a test profile.
+    void portableStartsWithoutItsFolder() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto before = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
+        const auto restore = qScopeGuard([&before] {
+            before.isNull() ? qunsetenv("XDG_CONFIG_HOME") : qputenv("XDG_CONFIG_HOME", before);
+        });
+        AppSettings settings(root.filePath(QStringLiteral("settings.ini")), root.path());
+        settings.setStartWithWindows(true);
+        QVERIFY(platform::autostartCommand().contains(QStringLiteral("--data-dir")));
+        settings.setPortable(true);
+        QVERIFY(!settings.startWithWindows());
+        settings.setStartWithWindows(true);
+        QVERIFY(settings.startWithWindows());
+        QVERIFY(platform::autostartCommand().endsWith(QStringLiteral("\" --tray")));
+    }
+#endif
 };
 
 QTEST_GUILESS_MAIN(AppSettingsTest)

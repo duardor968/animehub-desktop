@@ -414,28 +414,23 @@ private slots:
 
         // Helper lambda to run a full staged update through the REAL AnimeHubUpdater.exe.
         auto runScenario = [&](const QString& stub_behavior, int expected_exit, QTemporaryDir& temp,
-                               QString& install_dir, QString& data_dir) {
+                               QString& install_dir, QString& data_dir, bool portable = false) {
             QVERIFY(temp.isValid());
             install_dir = temp.filePath(QStringLiteral("install"));
-            data_dir = temp.filePath(QStringLiteral("data"));
+            data_dir = portable ? install_dir + QStringLiteral("/data")
+                                : temp.filePath(QStringLiteral("data"));
             QDir().mkpath(install_dir);
-            QDir().mkpath(data_dir);
 
             const TestKey key = makeTestKey(0x91);
             const QString key_file = temp.filePath(QStringLiteral("rel.key"));
             writeFileBytes(key_file, key.seedHex.toLatin1());
 
-            // Seed v1 install with real stub executable as AnimeHub.exe + real SQLite DB +
-            // settings.
+            // Seed v1 install with real stub executable as AnimeHub.exe.
             QVERIFY(QFile::copy(stub_src, install_dir + QStringLiteral("/AnimeHub.exe")));
             writeFileBytes(install_dir + QStringLiteral("/resource.txt"), QByteArray("version-1"));
             writeFileBytes(install_dir + QStringLiteral("/obsolete.txt"), QByteArray("remove-me"));
             writeFileBytes(install_dir + QStringLiteral("/stub-behavior.txt"),
                            QByteArray("healthy"));
-            QVERIFY(createSampleSqliteDb(data_dir + QStringLiteral("/library.sqlite3"),
-                                         QStringLiteral("v1-intact-row")));
-            writeFileBytes(data_dir + QStringLiteral("/settings.ini"),
-                           QByteArray("theme=dark\nversion=1\n"));
 
             HttpTestServer server;
             QVERIFY(server.listen());
@@ -453,6 +448,15 @@ private slots:
                                QStringLiteral("1")},
                               &tool_out),
                 qPrintable(tool_out));
+
+            // The person's data comes after what was published: real SQLite DB + settings.
+            QDir().mkpath(data_dir);
+            QVERIFY(createSampleSqliteDb(data_dir + QStringLiteral("/library.sqlite3"),
+                                         QStringLiteral("v1-intact-row")));
+            writeFileBytes(data_dir + QStringLiteral("/settings.ini"),
+                           QByteArray("theme=dark\nversion=1\n"));
+            if (portable)
+                writeFileBytes(install_dir + QStringLiteral("/portable"), QByteArray());
 
             // Prepare v2 stage.
             const QString stage_v2 = temp.filePath(QStringLiteral("stage-v2"));
@@ -599,6 +603,23 @@ private slots:
                     .object();
             QCOMPARE(restored_state.value(QStringLiteral("installedReleaseSeq")).toInteger(-1),
                      4LL);
+        }
+
+        // --- Subcase C: Portable mode, with the data inside the folder that is updated ---
+        for (const bool healthy : {true, false}) {
+            QTemporaryDir temp;
+            QString install_dir;
+            QString data_dir;
+            runScenario(healthy ? QStringLiteral("healthy")
+                                : QStringLiteral("crash-after-db-migrate"),
+                        healthy ? 0 : 10, temp, install_dir, data_dir, true);
+            QCOMPARE(readFileBytes(install_dir + QStringLiteral("/resource.txt")),
+                     healthy ? QByteArray("version-2") : QByteArray("version-1"));
+            QVERIFY(QFileInfo::exists(install_dir + QStringLiteral("/portable")));
+            QCOMPARE(readSampleSqliteMarker(data_dir + QStringLiteral("/library.sqlite3")),
+                     QStringLiteral("v1-intact-row"));
+            QCOMPARE(readFileBytes(data_dir + QStringLiteral("/settings.ini")),
+                     QByteArray("theme=dark\nversion=1\n"));
         }
     }
 #endif

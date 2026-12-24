@@ -1,0 +1,154 @@
+#ifndef ANIMEHUB_APP_BACKUP_VIEW_H
+#define ANIMEHUB_APP_BACKUP_VIEW_H
+
+#include "app_settings.h"
+#include "backup/backup_service.h"
+#include "backup/restore.h"
+#include "library/library_service.h"
+
+#include <QObject>
+#include <QUrl>
+#include <QVariantList>
+#include <QtQmlIntegration>
+
+#include <optional>
+
+namespace animehub::app {
+
+// Ajustes › Copia de seguridad: saving and restoring the library, and finding the videos again
+// when they are in another folder or on another PC.
+class BackupView final : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Provided by the application")
+
+    Q_PROPERTY(Activity activity READ activity NOTIFY activityChanged FINAL)
+    // "Creando la copia…"; empty at rest.
+    Q_PROPERTY(QString activityText READ activityText NOTIFY activityChanged FINAL)
+    // What went wrong with the last thing asked for, in a full sentence; empty when it went well.
+    Q_PROPERTY(QString problem READ problem NOTIFY problemChanged FINAL)
+
+    // The copies in the data folder, newest first: [{path, kind, date, size, content}].
+    Q_PROPERTY(QVariantList copies READ copies NOTIFY copiesChanged FINAL)
+    // Why today's automatic copy could not be made; empty when there is nothing wrong.
+    Q_PROPERTY(QString automaticProblem READ automaticProblem NOTIFY copiesChanged FINAL)
+    // What a copy leaves out.
+    Q_PROPERTY(QString leftOutText READ leftOutText CONSTANT FINAL)
+
+    // The copy about to be restored, to confirm: {date, content, version, note}. Empty when none.
+    Q_PROPERTY(QVariantMap restoring READ restoring NOTIFY restoringChanged FINAL)
+
+    // Episodes that had a file and no longer do, and that count worded; empty when none is.
+    Q_PROPERTY(int missingEpisodes READ missingEpisodes NOTIFY missingChanged FINAL)
+    Q_PROPERTY(QString missingText READ missingText NOTIFY missingChanged FINAL)
+    // What a search found, before linking anything: {folder, found, missing, unknown, summary}
+    // with the counts of episodes found and missing and of videos not recognised. Empty when none.
+    Q_PROPERTY(QVariantMap search READ search NOTIFY searchChanged FINAL)
+    // Its details: [{title, detail}]; the first ones when there are many.
+    Q_PROPERTY(QVariantList foundWorks READ foundWorks NOTIFY searchChanged FINAL)
+    Q_PROPERTY(QVariantList missingWorks READ missingWorks NOTIFY searchChanged FINAL)
+    Q_PROPERTY(QVariantList unknownVideos READ unknownVideos NOTIFY searchChanged FINAL)
+
+    // Portable mode: where its data is; empty in a normal install.
+    Q_PROPERTY(QString portableText READ portableText CONSTANT FINAL)
+
+public:
+    enum class Activity { None, Creating, Checking, Restoring, Searching, Linking };
+    Q_ENUM(Activity)
+
+    // `portable_folder` is empty in a normal install.
+    BackupView(backup::BackupService& service, library::LibraryService& library,
+               AppSettings& settings, QString portable_folder = {}, QObject* parent = nullptr);
+
+    [[nodiscard]] Activity activity() const {
+        return activity_;
+    }
+    [[nodiscard]] QString activityText() const;
+    [[nodiscard]] QString problem() const {
+        return problem_;
+    }
+    [[nodiscard]] QVariantList copies() const;
+    [[nodiscard]] QString automaticProblem() const {
+        return automatic_problem_;
+    }
+    [[nodiscard]] static QString leftOutText();
+    [[nodiscard]] QVariantMap restoring() const;
+    [[nodiscard]] int missingEpisodes() const {
+        return missing_;
+    }
+    [[nodiscard]] QString missingText() const;
+    [[nodiscard]] QVariantMap search() const;
+    [[nodiscard]] QVariantList foundWorks() const;
+    [[nodiscard]] QVariantList missingWorks() const;
+    [[nodiscard]] QVariantList unknownVideos() const;
+    [[nodiscard]] QString portableText() const;
+
+    // The name a new copy is offered with: "AnimeHub 2026-12-23.ahbackup".
+    Q_INVOKABLE QString suggestedName() const;
+    Q_INVOKABLE void create(const QUrl& file);
+    // Reads the copies in the data folder; a page asks for them when it shows.
+    Q_INVOKABLE void refreshCopies();
+
+    // Checks the copy and shows it in `restoring`.
+    Q_INVOKABLE void openCopy(const QUrl& file);
+    Q_INVOKABLE void openCopyAt(const QString& path);
+    // Restores the one in `restoring`: AnimeHub closes and opens again with it.
+    Q_INVOKABLE void restore();
+    Q_INVOKABLE void dismissRestore();
+
+    Q_INVOKABLE void searchIn(const QUrl& folder);
+    // Links what `search` found. With `download_there`, new episodes are saved in that folder too.
+    Q_INVOKABLE void linkFound(bool download_there);
+    Q_INVOKABLE void dismissSearch();
+    // Stops what is under way.
+    Q_INVOKABLE void cancel();
+
+    // At the start, before the library forgets the files that are not where they were.
+    void rememberMissing();
+    // What a restore done at this start says, once the window can show it.
+    void announce(const backup::RestoreOutcome& outcome);
+
+    // "23 dic, 18:40"
+    [[nodiscard]] static QString momentText(const backup::BackupManifest& copy);
+    // "185 obras · 2310 episodios vistos"
+    [[nodiscard]] static QString contentText(const backup::BackupManifest& copy);
+    // Why something failed, in a full sentence.
+    [[nodiscard]] static QString describe(const backup::BackupError& error);
+
+signals:
+    void activityChanged();
+    void problemChanged();
+    void copiesChanged();
+    void restoringChanged();
+    void missingChanged();
+    void searchChanged();
+    // The copy was saved in `path`.
+    void created(const QString& path);
+    void linked();
+    // A copy is ready: AnimeHub has to start again to restore it.
+    void restartNeeded();
+    void message(const QString& text, bool problem);
+
+private:
+    bool begin(Activity activity);
+    void finish(const backup::BackupError* error = nullptr);
+    void advance(int progress);
+
+    backup::BackupService& service_;
+    library::LibraryService& library_;
+    AppSettings& settings_;
+    QString portable_folder_;
+    Activity activity_ = Activity::None;
+    int progress_ = 0; // videos looked at, or episodes linked
+    QString problem_;
+    QString automatic_problem_;
+    QList<backup::BackupCopy> copies_;
+    QString restoring_path_;
+    std::optional<backup::BackupManifest> restoring_;
+    std::optional<backup::SearchResult> search_;
+    int missing_ = 0;
+};
+
+} // namespace animehub::app
+
+#endif // ANIMEHUB_APP_BACKUP_VIEW_H

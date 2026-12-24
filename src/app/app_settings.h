@@ -125,6 +125,10 @@ public:
     bool isolated() const {
         return isolated_;
     }
+    // The library is beside the executable: AnimeHub finds it by itself when Windows starts it.
+    void setPortable(bool value) {
+        portable_ = value;
+    }
     bool preferredJDownloader() const;
     void setPreferredJDownloader(bool value);
     QString jdEndpoint() const;
@@ -321,7 +325,7 @@ private:
     [[nodiscard]] bool usable(api::Provider provider) const;
     // Whether `disabled` leaves a usable server on.
     [[nodiscard]] bool anyUsable(const QStringList& disabled) const;
-    // "C:\…\AnimeHub.exe" --tray, with this library's folder when it is not the default one.
+    // "C:\…\AnimeHub.exe" --tray, with this library's folder when AnimeHub would not find it.
     [[nodiscard]] QString startCommand() const;
 
     [[nodiscard]] const QList<platform::PlayerApp>& installedPlayers() const;
@@ -335,6 +339,7 @@ private:
     PlayerSource player_source_;
     mutable std::optional<QList<platform::PlayerApp>> installed_players_;
     std::optional<platform::PlayerApp> default_player_; // as of the last refreshPlayers()
+    bool portable_ = false;
 };
 
 } // namespace animehub::app

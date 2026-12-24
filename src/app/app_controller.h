@@ -3,6 +3,8 @@
 
 #include "anime_view.h"
 #include "app_settings.h"
+#include "backup/restore.h"
+#include "backup_view.h"
 #include "catalog_view.h"
 #include "downloads/aria2.h"
 #include "downloads_view.h"
@@ -42,6 +44,9 @@ struct AppPaths {
     QString downloads; // default download folder
     QUrl apiBase;
     bool isolated = false;
+    // Portable mode: `data` is beside the executable. In all else, a normal install.
+    bool portable = false;
+    backup::RestoreOutcome restore; // what this start restored
     bool transfers = true;
     bool smoke = false;
     // A capture of JDownloader's setup as on a PC without it.
@@ -74,6 +79,7 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::DiscordView* discord READ discord CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AniListView* anilist READ anilist CONSTANT FINAL)
     Q_PROPERTY(animehub::app::UpdateView* updater READ updater CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::BackupView* backup READ backup CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* libraryAnime READ libraryAnime CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* catalogAnime READ catalogAnime CONSTANT FINAL)
     Q_PROPERTY(animehub::app::HistoryView* history READ history CONSTANT FINAL)
@@ -153,8 +159,15 @@ public:
     [[nodiscard]] UpdateView* updater() {
         return update_view_.get();
     }
+    [[nodiscard]] BackupView* backup() {
+        return backup_view_.get();
+    }
     [[nodiscard]] bool quitting() const {
         return quitting_;
+    }
+    // It quits to start again: a copy waits to be restored.
+    [[nodiscard]] bool restarting() const {
+        return restarting_;
     }
     [[nodiscard]] AnimeView* libraryAnime() {
         return library_anime_.get();
@@ -284,6 +297,8 @@ private:
     std::unique_ptr<StorageView> storage_view_;
     std::unique_ptr<update::UpdateService> update_service_;
     std::unique_ptr<UpdateView> update_view_;
+    std::unique_ptr<backup::BackupService> backup_service_;
+    std::unique_ptr<BackupView> backup_view_;
     std::unique_ptr<QMenu> tray_menu_;
     std::unique_ptr<QSystemTrayIcon> tray_;
     std::unique_ptr<NoticePosters> posters_;
@@ -299,6 +314,7 @@ private:
     bool last_include_spinoffs_ = false;
     bool last_include_alternatives_ = false;
     bool quitting_ = false;
+    bool restarting_ = false;
 };
 
 } // namespace animehub::app

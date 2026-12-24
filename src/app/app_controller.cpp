@@ -167,6 +167,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
     const bool existing_profile = QFileInfo::exists(db_path);
     settings_ = std::make_unique<AppSettings>(settings_path, paths_.downloads);
     settings_->setIsolated(paths_.isolated);
+    settings_->setPortable(paths_.portable);
     auto database = storage::Database::open(db_path);
     if (!database) {
         qWarning("database open: %s", qPrintable(database.error().message));
@@ -461,6 +462,15 @@ AppController::AppController(AppPaths paths, QObject* parent)
     storage_view_ = std::make_unique<StorageView>(
         *library_, *library_model_, *downloads_, [this] { return settings_->downloadDirectory(); });
 
+    backup_service_ = std::make_unique<backup::BackupService>(paths_.data);
+    backup_view_ = std::make_unique<BackupView>(*backup_service_, *library_, *settings_,
+                                                paths_.portable ? paths_.data : QString());
+    connect(backup_view_.get(), &BackupView::message, this, &AppController::message);
+    connect(backup_view_.get(), &BackupView::restartNeeded, this, [this] {
+        restarting_ = true;
+        quit();
+    });
+
     update::InstallContext update_ctx;
     update_ctx.installDir = QCoreApplication::applicationDirPath();
     update_ctx.dataDir = paths_.data;
@@ -587,6 +597,7 @@ void AppController::start() {
                     qWarning("work folder %s kept: %s", qPrintable(skip.folder),
                              qPrintable(skip.reason));
         }
+        backup_view_->rememberMissing();
         library_->verifyFilesAsync();
         library_->startWatching(std::chrono::milliseconds(2000));
     }
@@ -632,6 +643,9 @@ void AppController::start() {
         if (anilist_) {
             anilist_->setEnabled(settings_->aniListSync());
         }
+        backup_service_->startAutomatic();
+        QMetaObject::invokeMethod(
+            this, [this] { backup_view_->announce(paths_.restore); }, Qt::QueuedConnection);
     }
     if (!paths_.smoke && !paths_.isolated && update_service_) {
         update_service_->consumePendingEnginesOnStartup();
@@ -1229,7 +1243,8 @@ void AppController::quit() {
         return;
     }
     downloads_->shutdown([this] {
-        if (update_service_) {
+        // The updater replaces the files AnimeHub would be starting from.
+        if (update_service_ && !restarting_) {
             update_service_->applyOnQuitIfReady();
         }
         QCoreApplication::quit();

@@ -1,8 +1,13 @@
 #include "ambient_palette.h"
 #include "app_controller.h"
+#include "backup/backup_service.h"
+#include "backup/library_copy.h"
+#include "backup/portable.h"
+#include "backup/restore.h"
 #include "glyph_provider.h"
 #include "input_modality.h"
 #include "network/proxy_config.h"
+#include "platform/autostart.h"
 #include "smoke_clock.h"
 #include "smoke_driver.h"
 #include "smoke_flow.h"
@@ -18,6 +23,8 @@
 #include <QMessageBox>
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
+#include <QProcess>
+#include <QPushButton>
 #include <QQmlApplicationEngine>
 #include <QQmlNetworkAccessManagerFactory>
 #include <QQuickStyle>
@@ -32,6 +39,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -160,6 +168,56 @@ private:
     QString proxy_password_;
     animehub::app::detail::ProxyUpdateRelay relay_;
 };
+
+// Starts AnimeHub again as this one was, once everything declared after it has closed the library.
+class RestartAtExit {
+public:
+    RestartAtExit() = default;
+    ~RestartAtExit() {
+        if (!wanted)
+            return;
+        if (!QProcess::startDetached(
+                animehub::platform::launcherPath(),
+                animehub::backup::restartArguments(QCoreApplication::arguments().sliced(1))))
+            qCritical("AnimeHub could not start again");
+    }
+    RestartAtExit(const RestartAtExit&) = delete;
+    RestartAtExit& operator=(const RestartAtExit&) = delete;
+
+    bool wanted = false;
+};
+
+// Says why AnimeHub cannot open and, when it is because the library is damaged, offers the newest
+// copy that is whole. Whether to start again, with that copy waiting to be restored.
+bool offerNewestCopy(const QString& data, const QString& problem) {
+    namespace backup = animehub::backup;
+    using animehub::app::BackupView;
+    QMessageBox box(QMessageBox::Critical, QStringLiteral("AnimeHub"), problem);
+    const auto copies = backup::isDamaged(backup::libraryPath(data)) ? backup::copiesIn(data)
+                                                                     : QList<backup::BackupCopy>();
+    const auto whole = std::ranges::find_if(copies, [](const backup::BackupCopy& copy) {
+        return backup::checkCopy(copy.path).has_value();
+    });
+    if (whole == copies.end()) {
+        box.exec();
+        return false;
+    }
+    box.setInformativeText(QStringLiteral("La copia más reciente es del %1: %2. Al restaurarla, el "
+                                          "archivo dañado se guarda aparte.")
+                               .arg(BackupView::momentText(whole->manifest),
+                                    BackupView::contentText(whole->manifest)));
+    const auto* restore = box.addButton(QStringLiteral("Restaurar copia"), QMessageBox::AcceptRole);
+    box.addButton(QStringLiteral("Cerrar"), QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() != restore)
+        return false;
+    if (const auto staged = backup::stageRestore(data, whole->path); !staged) {
+        QMessageBox::critical(nullptr, QStringLiteral("AnimeHub"),
+                              BackupView::describe(staged.error()));
+        return false;
+    }
+    return true;
+}
 
 } // namespace
 
@@ -450,10 +508,20 @@ int main(int argc, char* argv[]) {
     paths.data = parser.isSet(data_dir)
                      ? QDir(parser.value(data_dir)).absolutePath()
                      : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    // A test profile stays one beside a `portable` marker.
+    const auto portable = parser.isSet(data_dir)
+                              ? std::nullopt
+                              : animehub::backup::findPortable(animehub::platform::launcherPath());
+    if (portable) {
+        paths.portable = true;
+        paths.data = portable->data;
+    }
     paths.engines =
         QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("engines"));
     paths.downloads = QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
                           .filePath(QStringLiteral("AnimeHub"));
+    if (portable)
+        paths.downloads = QDir(paths.data).filePath(QStringLiteral("downloads"));
     paths.isolated = parser.isSet(data_dir);
     const QFileInfo defaultProfile(
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
@@ -477,6 +545,16 @@ int main(int argc, char* argv[]) {
     if (parser.isSet(sign_in) &&
         animehub::app::AppController::handOffSignIn(paths.data, parser.value(sign_in))) {
         return 0;
+    }
+    if (portable && !portable->writable) {
+        const auto problem =
+            QStringLiteral("AnimeHub está en modo portable, pero no puede escribir en %1.\n\nMueve "
+                           "su carpeta a un sitio en el que puedas escribir, o quita de ella el "
+                           "archivo «portable» para usar la biblioteca de este equipo.")
+                .arg(QDir::toNativeSeparators(paths.data));
+        qCritical("%s", qPrintable(problem));
+        QMessageBox::critical(nullptr, QStringLiteral("AnimeHub"), problem);
+        return 1;
     }
     paths.smoke = smoke;
     paths.fromNotice = from_notice;
@@ -515,13 +593,21 @@ int main(int argc, char* argv[]) {
     QQuickStyle::setStyle(QStringLiteral("FluentWinUI3"));
     QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 
+    if (!smoke)
+        paths.restore = animehub::backup::applyPendingRestore(paths.data);
+    if (portable) {
+        if (const auto moved = animehub::backup::followPortable(*portable); !moved)
+            qWarning("portable folder: %s", qPrintable(moved.error().detail));
+    }
+
+    RestartAtExit restart; // outlives the controller, which has the library open
     animehub::app::AppController controller(paths);
     if (!controller.ready()) {
         if (smoke) {
             qCritical("%s", qPrintable(controller.problem()));
             return 1;
         }
-        QMessageBox::critical(nullptr, QStringLiteral("AnimeHub"), controller.problem());
+        restart.wanted = offerNewestCopy(paths.data, controller.problem());
         return 1;
     }
     controller.listenForOtherInstances(paths.data);
@@ -806,7 +892,9 @@ int main(int argc, char* argv[]) {
         if (!parser.isSet(smoke_flow))
             QTimer::singleShot(25000, &app, [] { QCoreApplication::exit(4); });
     }
-    return QApplication::exec();
+    const int code = QApplication::exec();
+    restart.wanted = controller.restarting();
+    return code;
 }
 
 #include "main.moc"

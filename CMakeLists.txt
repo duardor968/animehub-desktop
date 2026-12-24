@@ -94,6 +94,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/app_controller.h
   src/app/app_settings.cpp
   src/app/app_settings.h
+  src/app/backup_view.cpp
+  src/app/backup_view.h
   src/app/card_model.cpp
   src/app/card_model.h
   src/app/catalog_view.cpp
