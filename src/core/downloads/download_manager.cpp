@@ -251,12 +251,6 @@ void DownloadManager::start(bool transfers) {
                 task.issueProvider.reset();
                 changed = true;
             }
-            // Looked for again before anything starts.
-            if (transfers_enabled_ && waitsForDisk(task)) {
-                task.state = TaskState::Queued;
-                task.issue = TaskIssue::None;
-                changed = true;
-            }
             tasks_.insert(task.id, task);
             syncEpisodeIndex(task);
             if (changed) {
@@ -1711,11 +1705,11 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
         return;
     }
     const QFileInfo target(task.targetPath);
-    if (!QDir().mkpath(target.absolutePath())) {
+    if (!disks().make(target.absolutePath())) {
         fail(id, TaskIssue::Storage, target.absolutePath());
         return;
     }
-    disks().learn(target.absolutePath());
+    disks().learn({target.absoluteFilePath()});
     // Both are MEGA-encrypted: the bytes land as `.mega` and are decrypted and checked after.
     const bool is_mega = provider == api::Provider::Mega || provider == api::Provider::TransferIt;
     live.partialPath =
@@ -2066,7 +2060,7 @@ void DownloadManager::finish(qint64 id, const QString& path, bool already_record
     if (task.engine == DownloadEngine::Native) {
         deletePartials(task.targetPath);
     }
-    disks().learn(QFileInfo(path).absolutePath());
+    disks().learn({path});
     task.targetPath = path;
     task.bytesDone = file.size;
     task.bytesTotal = file.size;
@@ -2262,7 +2256,7 @@ bool DownloadManager::reachable(const QString& directory) {
     }
     // Its episodes wait for its disk: made now, the folder would be on another one.
     disks().lookAgain();
-    return disks_.folder(directory) == FileState::Away || QDir().mkpath(directory);
+    return disks_.folder(directory) == FileState::Away || disks_.make(directory);
 }
 
 void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {

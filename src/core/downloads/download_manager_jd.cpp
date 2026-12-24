@@ -230,7 +230,7 @@ void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links)
         fail(id, TaskIssue::Storage); // it waits
         return;
     }
-    if (!QDir().mkpath(task.engineDestination)) {
+    if (!disks().make(task.engineDestination)) {
         fail(id, TaskIssue::Storage);
         return;
     }

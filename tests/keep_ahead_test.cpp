@@ -480,6 +480,60 @@ private slots:
         QCOMPARE(queued(), (QList<double>{2}));
     }
 
+    // The disk is back without the folder of the series: with the rest of it there, that is deleted
+    // too.
+    void aSeriesDeletedWithItsDiskAwayIsNotWanted_data() {
+        FakeDisk::rows();
+    }
+    void aSeriesDeletedWithItsDiskAwayIsNotWanted() {
+        QFETCH(const QString, instead);
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        store(1);
+        store(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        settle();
+        disk.unplug(instead);
+        library_->verifyFiles();
+        settle();
+        QCOMPARE(refused().size(), 2);
+        disk.plug();
+        QVERIFY(QDir(QFileInfo(pathOf(1)).absolutePath()).removeRecursively());
+        QTRY_COMPARE_WITH_TIMEOUT(refused(),
+                                  (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren),
+                                               u"keep_ahead.skip/%1/2"_s.arg(kFrieren)}),
+                                  kDownloadTestTimeout);
+        restart();
+        QCOMPARE(queued(), QList<double>{3});
+    }
+
+    // A mark undone while the disk was away sends nothing to the bin when it is back.
+    void aMarkUndoneWithItsDiskAwaySendsNothingToTheBin() {
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        watch(1);
+        watch(2);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        settle();
+        const auto first = pathOf(1);
+        QVERIFY(QFile::exists(first)); // it was watched before the rule
+        disk.unplug(u"nothing"_s);
+        const auto marked =
+            library_->change(kFrieren, [this] { return library_->markWatched(kFrieren, 3); });
+        QVERIFY(marked);
+        settle();
+        QVERIFY(library_->undo(*marked));
+        settle();
+        disk.plug();
+        library_->announce(kFrieren);
+        settle();
+        QVERIFY(QFile::exists(first));
+        QVERIFY(keep_->takeUntold().isEmpty());
+    }
+
     // The same path is not the same disk: another one, or the empty folder where it is mounted,
     // changes nothing and gets nothing, and once the disk is back all goes on by itself.
     void anotherDiskInItsPlaceIsNotItsDisk_data() {
@@ -608,7 +662,7 @@ private slots:
         const QStringList names{pathOf(1), pathOf(2)};
         disk.unplug(u"another disk"_s);
         restart();
-        QCOMPARE(volumes(), (QStringList{u"%3F/"_s + f_.downloadsDir}));
+        QCOMPARE(volumes(), QStringList{});
         for (const auto& name : names) {
             FakeTransferEngine::writeBytes(name, "another video");
         }
@@ -637,18 +691,21 @@ private slots:
         QCOMPARE(refused(), (QStringList{u"keep_ahead.skip/%1/1"_s.arg(kFrieren)}));
     }
 
-    // A library from before AnimeHub knew disks: learnt with its files in sight. With none, or
-    // not all, what is missing may be anywhere.
+    // A library from before AnimeHub knew disks: learnt with its files in sight. Those that are
+    // missing may be anywhere, each by itself: neither refused nor counted as downloaded, and the
+    // library's again if they turn up.
     void aLibraryWithoutDisksLearnsThemFromItsFiles_data() {
         QTest::addColumn<QString>("start");
         QTest::addColumn<QStringList>("known");
-        QTest::newRow("with its files") << u"files"_s << QStringList{u"disk"_s};
-        QTest::newRow("with one missing") << u"one"_s << QStringList{u"%3F"_s, u"disk"_s};
-        QTest::newRow("with its disk away") << u"none"_s << QStringList{u"%3F"_s};
+        QTest::addColumn<QList<double>>("next");
+        QTest::newRow("with its files") << u"files"_s << QStringList{u"disk"_s} << QList<double>{};
+        QTest::newRow("with one missing") << u"one"_s << QStringList{u"disk"_s} << QList<double>{2};
+        QTest::newRow("with another disk") << u"none"_s << QStringList{} << QList<double>{1, 2, 3};
     }
     void aLibraryWithoutDisksLearnsThemFromItsFiles() {
         QFETCH(const QString, start);
         QFETCH(const QStringList, known);
+        QFETCH(const QList<double>, next);
         FakeDisk disk(f_.root->path());
         onDisk(disk);
         for (const double number : {1, 2, 3}) {
@@ -670,7 +727,7 @@ private slots:
             expected.append(volume + u'/' + f_.downloadsDir);
         }
         QCOMPARE(volumes(), expected);
-        QVERIFY(queued().isEmpty());
+        QCOMPARE(queued(), next);
         for (const auto& name : refused()) {
             QVERIFY2(name.startsWith(u"keep_ahead.away/"), qPrintable(name));
         }
@@ -679,11 +736,27 @@ private slots:
             disk.plug();
             QTRY_COMPARE_WITH_TIMEOUT(refused(), QStringList{}, kDownloadTestTimeout);
             QCOMPARE(f_.library->episodeLocations(kFrieren, 2)->size(), 1);
+            QTRY_COMPARE(volumes(), (QStringList{u"disk/"_s + f_.downloadsDir}));
+            QCOMPARE(queued(), QList<double>{});
+        } else if (start == u"one") {
+            // Written since it was asked for, it is what the download itself leaves.
+            FakeTransferEngine::writeBytes(pathOf(2), QByteArray(100, 'v'));
+            library_->announce(kFrieren);
+            settle();
+            QCOMPARE(queued(), next);
+            QFile file(pathOf(2));
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addDays(-1),
+                                     QFileDevice::FileModificationTime));
+            file.close();
+            library_->announce(kFrieren);
+            settle();
+            QCOMPARE(queued(), QList<double>{});
         }
     }
 
     // The person moved the folder to another disk with AnimeHub, which says so to the library and
-    // the queue: the files are asked again.
+    // the queue: what is known follows them, and they are asked again.
     void aFolderMovedToAnotherDiskIsLearntAgain() {
         FakeDisk disk(f_.root->path());
         onDisk(disk);
@@ -698,7 +771,7 @@ private slots:
         QVERIFY(QDir().rename(before, now));
         QVERIFY(f_.library->relocateFiles(before, now));
         QVERIFY(f_.repository->relocate(before, now));
-        QCOMPARE(volumes(), QStringList{});
+        QCOMPARE(volumes(), (QStringList{u"disk/"_s + now}));
         f_.downloadsDir = now;
         restart();
         QCOMPARE(volumes(), (QStringList{u"system/"_s + now}));
@@ -720,8 +793,7 @@ private slots:
         disk.set(u"this computer's"_s);
         QVERIFY(QFile::remove(pathOf(2)));
         restart(true);
-        QCOMPARE(volumes(), (QStringList{u"%3F/"_s + f_.downloadsDir,
-                                         u"this%20computer%27s/"_s + f_.downloadsDir}));
+        QCOMPARE(volumes(), (QStringList{u"this%20computer%27s/"_s + f_.downloadsDir}));
         library_->verifyFiles();
         settle();
         QCOMPARE(refused(), QStringList{});
@@ -830,8 +902,8 @@ private slots:
         QVERIFY(queued().isEmpty());
     }
 
-    // Moved, and its disk goes: before AnimeHub sees it there nobody can tell, and after it is
-    // away. Either way nothing is deleted, downloaded nor thrown away, and it comes back whole.
+    // Moved, and its disk goes, whether AnimeHub saw it there or not: it is away. Nothing is
+    // deleted, downloaded nor thrown away, and it comes back whole.
     void aFolderThatWasMovedWaitsForItsDisk_data() {
         QTest::addColumn<QString>("instead");
         QTest::addColumn<bool>("seen");
@@ -1122,16 +1194,21 @@ private slots:
             }
             return all;
         };
-        for (const auto& name : {u"download.partial/frieren/D:/Old/Anime/Frieren - 02.mp4"_s,
-                                 u"keep_ahead.away/frieren/1/D:/Old/Anime/Frieren - 01.mp4"_s,
-                                 u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s}) {
+        for (const auto& name :
+             {u"download.partial/frieren/D:/Old/Anime/Frieren - 02.mp4"_s,
+              u"keep_ahead.away/frieren/1/D:/Old/Anime/Frieren - 01.mp4"_s,
+              u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s,
+              u"video/%3F/D:/Old/Anime/Frieren - 04.mp4"_s, u"volume/serial%3A1/D:/Old/Anime"_s,
+              u"volume/serial%3A2/E:/New/Anime"_s}) {
             QVERIFY(f_.database->run(u"INSERT INTO maintenance(name, done_at) VALUES (?, 1)"_s,
                                      {name}));
         }
         QVERIFY(f_.repository->relocate(u"D:/Old"_s, u"E:/New"_s));
         QCOMPARE(names(), (QStringList{u"download.partial/frieren/E:/New/Anime/Frieren - 02.mp4"_s,
                                        u"keep_ahead.away/frieren/1/E:/New/Anime/Frieren - 01.mp4"_s,
-                                       u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s}));
+                                       u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s,
+                                       u"video/%3F/E:/New/Anime/Frieren - 04.mp4"_s,
+                                       u"volume/serial%3A1/E:/New/Anime"_s}));
     }
 
     // Red zone: undone after the portable folder moved, the video goes back to where it is now.
@@ -1382,6 +1459,123 @@ private slots:
         QCOMPARE(queued(), (QList<double>{6, 9}));
     }
 
+    // What the person asks for after the mark is the person's: undoing the mark leaves it, and what
+    // it has downloaded.
+    void whatIsAskedForAfterAMarkStays_data() {
+        QTest::addColumn<QString>("how");
+        for (const auto* how : {"asked for", "asked for with others", "forced"}) {
+            QTest::newRow(how) << QString::fromLatin1(how);
+        }
+    }
+    void whatIsAskedForAfterAMarkStays() {
+        QFETCH(const QString, how);
+        for (const double number : {1, 2, 3, 4}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
+        watch(1);
+        const auto marked = library_->change(
+            kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 4); });
+        QVERIFY(marked);
+        QVERIFY(!keep_->lookNow(kFrieren));
+        QCOMPARE(queued(), (QList<double>{5, 6, 7}));
+        const auto sixth = taskId(6);
+        if (how == u"forced") {
+            f_.manager->forceTask(sixth);
+        } else if (how == u"asked for") {
+            QCOMPARE(f_.manager->enqueue(kFrieren, 6, titleOf(kFrieren), TaskOrigin::Manual),
+                     sixth);
+        } else {
+            QVERIFY(f_.enqueueMany(kFrieren, {6, 9}));
+            f_.manager->setQueueRunning(false);
+        }
+        QVERIFY(library_->undo(*marked));
+        keep_->takeBack(kFrieren);
+        settle();
+        QCOMPARE(queued(),
+                 how == u"asked for with others" ? (QList<double>{6, 9}) : (QList<double>{6}));
+        QCOMPARE(taskId(6), sixth);
+        QCOMPARE(refused(), QStringList{});
+    }
+
+    // Undone, a mark also leaves the finished downloads as they were: the row of an episode it had
+    // queued again is back, and nothing is left of the other, not even with JDownloader.
+    void aMarkTakenBackLeavesTheHistoryAsItWas_data() {
+        QTest::addColumn<bool>("jdownloader");
+        QTest::newRow("AnimeHub") << false;
+        QTest::newRow("JDownloader") << true;
+    }
+    void aMarkTakenBackLeavesTheHistoryAsItWas() {
+        QFETCH(const bool, jdownloader);
+        QVERIFY(f_.enqueueMany(kFrieren, {5}));
+        auto finished = *f_.taskFor(kFrieren, 5);
+        finished.state = TaskState::Completed;
+        finished.targetPath = pathOf(5); // which is no longer there
+        QVERIFY(f_.repository->save(finished));
+        for (const double number : {1, 2, 3, 4}) {
+            store(number);
+        }
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        if (jdownloader) {
+            f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        }
+        restart();
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        watch(1);
+        QCOMPARE(queued(), QList<double>{});
+        const auto marked = library_->change(
+            kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 3); });
+        QVERIFY(marked);
+        QVERIFY(!keep_->lookNow(kFrieren));
+        QCOMPARE(queued(), QList<double>{5});
+        const auto again = taskId(5);
+        QVERIFY(again != finished.id);
+        if (jdownloader) {
+            f_.manager->setQueueRunning(true);
+            QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        }
+        QVERIFY(library_->undo(*marked));
+        keep_->takeBack(kFrieren);
+        settle();
+        const auto rows = [this] {
+            QStringList all;
+            auto found = f_.database->run(u"SELECT id || ' ' || state FROM download ORDER BY id"_s);
+            while (found && found->next()) {
+                all.append(found->value(0).toString());
+            }
+            return all;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(rows(), QStringList{u"%1 completed"_s.arg(finished.id)},
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->tasks().size(), 1);
+        QCOMPARE(f_.manager->tasks().first().id, finished.id);
+        QCOMPARE(jd.removed, jdownloader ? 1 : 0);
+        QCOMPARE(refused(), QStringList{});
+    }
+
+    // Only the last mark is undone: what an earlier one brought stays, wanted or not.
+    void onlyTheLastMarkIsTakenBack() {
+        store(1);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QVERIFY(library_->markWatched(kFrieren, 1));
+        QVERIFY(!keep_->lookNow(kFrieren));
+        QCOMPARE(queued(), (QList<double>{2, 3}));
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
+        const auto marked = library_->change(
+            kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 5); });
+        QVERIFY(marked);
+        QVERIFY(!keep_->lookNow(kFrieren));
+        QCOMPARE(queued(), (QList<double>{2, 3, 6}));
+        QVERIFY(library_->undo(*marked));
+        keep_->takeBack(kFrieren);
+        settle();
+        QCOMPARE(queued(), (QList<double>{2, 3}));
+    }
+
     // What the rule still wants without the mark stays: it would only start over.
     void aMarkTakenBackKeepsWhatIsWantedAnyway() {
         store(1);
@@ -1612,7 +1806,9 @@ private:
                 [this] {
                     return DownloadSettings{.directory = f_.downloadsDir,
                                             .providers = f_.providers,
-                                            .maxConcurrent = f_.maxConcurrent};
+                                            .maxConcurrent = f_.maxConcurrent,
+                                            .engine = f_.downloadEngine,
+                                            .jdEndpoint = f_.jdEndpoint};
                 },
             .inUse = [this](const QString& path) { return open_.contains(path); },
             .freeSpace = [this](const QString&) { return room_; },

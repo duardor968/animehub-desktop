@@ -50,7 +50,8 @@ struct BinnedEpisodes {
 // KnownDisks). Only one that is not there with its own disk in place was deleted. With another
 // disk in its place, none, or nobody to tell, it is away: that counts as downloaded, and the
 // library gets it again once it is back. Meanwhile nothing is queued where it was: the first
-// download would make the folder again, and its files would look deleted.
+// download would make the folder again, and its files would look deleted. One that is lost, never
+// seen on the disk there is, counts for nothing: neither downloaded nor refused.
 //
 // A video already in the work's folder under the name a download gives it is taken as it is, once
 // nobody is writing it and unless the folder is also another work's.
@@ -135,7 +136,11 @@ private:
         int known = 0; // how many episodes it has
         // Downloads AnimeHub started by itself that finished since the last look.
         QSet<double> arrived;
-        QSet<qint64> queued; // the downloads it asked for since the last lookNow()
+        // Of the downloads it asked for, and the person did not after it: those since the last
+        // lookNow(), those of files that were lost, and the finished row each one replaced.
+        QSet<qint64> queued;
+        QSet<qint64> again;
+        QHash<qint64, Task> replaced;
         // By this service, since AnimeHub started or not told yet.
         QList<library::TrashedFile> binned;
         // Watched since the bin was last thought of: some may go there, once the disks are known.
@@ -187,8 +192,6 @@ private:
     [[nodiscard]] FileState stateOf(const QString& path, bool found);
     // Whether downloads may go to `folder` by themselves.
     [[nodiscard]] bool isUsable(const QString& folder);
-    // Whether `path`, that left the library as its disk did, was in the folder there is now.
-    [[nodiscard]] bool wasDeleted(const QString& path, const Work& work) const;
     // Whether a download into the work's folder, or the first one into `directory`, would take the
     // place of files that are away.
     [[nodiscard]] bool wouldHide(const QString& directory, const Work& work);
@@ -200,17 +203,21 @@ private:
     // The episodes the rule wants on disk now, without those the person refused.
     [[nodiscard]] QList<double> wantedOf(const QString& slug, const Work& work,
                                          const Reading& reading) const;
-    // Whether an episode is on disk, away or on its way.
+    // Whether an episode is on disk, away or on its way. One nobody can find is not: whatever
+    // became of its file, the rule goes on.
     [[nodiscard]] bool isHeld(const QString& slug, const Work& work,
                               const library::EpisodeState& episode) const;
+    // Takes out of the queue `ids`, which nobody asked for but the rule.
+    void withdraw(Work& work, const QList<qint64>& ids);
     // Whether the library got a video that was on disk.
     bool fill(const QString& slug, Work& work, const Reading& reading);
     // Gives the library those of `missing` that are in the work's `folder`, and leaves the rest.
     // One that is still being written leaves `missing` too: it is on its way.
     library::Stored<bool> linkPresent(const QString& slug, const QString& title,
                                       const QString& folder, QList<double>& missing, Work& work);
+    // `waits` says whether some may go once their disk is there.
     std::optional<BinnedEpisodes> bin(const QString& slug, const QString& title,
-                                      const Episodes& episodes);
+                                      const Episodes& episodes, bool& waits);
     [[nodiscard]] bool mayGo(const QString& slug, const library::EpisodeState& episode,
                              const QString& directory);
     // Files that are no longer in the bin have nothing to tell.
@@ -238,6 +245,7 @@ private:
     // What the database does not have yet, in the order it was said.
     QList<Note> unsaved_;
     bool untold_unsaved_ = false;
+    bool took_up_ = false;     // the queue of the last time
     bool taking_back_ = false; // what leaves the queue meanwhile was not refused
     bool save_failed_ = false;
     QTimer save_retry_timer_;

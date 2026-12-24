@@ -2090,19 +2090,20 @@ private slots:
         QCOMPARE(transfers, 2);
     }
 
-    // Who replaced the disk says so by choosing the folder again: downloads go there.
-    void aFolderChosenAgainIsTheNewDisk() {
+    // Who replaced the disk says so, by choosing the same folder again or where it says that there
+    // is another: downloads go there. Until then they wait, also after another start.
+    void aDiskThatReplacedAnotherIsTakenWhenSaid() {
         FakeDisk disk(f_.root->path());
         downloadTo(disk);
         disk.unplug(u"another disk"_s);
         QVERIFY(f_.enqueueMany(kBebop, {1}));
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->issue, TaskIssue::DiskAway,
                                   kDownloadTestTimeout);
-        const auto folder = f_.downloadsDir;
-        f_.downloadsDir = f_.root->filePath(u"elsewhere"_s);
-        f_.manager->reconcileConcurrency();
-        f_.downloadsDir = folder;
-        f_.manager->reconcileConcurrency();
+        f_.restart();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->issueDetail, kAnotherDisk,
+                                  kDownloadTestTimeout);
+        QCOMPARE(everythingIn(disk.place()), QStringList{f_.downloadsDir});
+        QVERIFY(f_.manager->useDisk(f_.downloadsDir));
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state, TaskState::Completed,
                                   kDownloadTestTimeout);
         QVERIFY(QFile::exists(f_.taskFor(kBebop, 1)->targetPath));
