@@ -250,7 +250,7 @@ void applyBestLocation(const QList<EpisodeLocation>& locations, Episode& episode
 } // namespace
 
 LibraryRepository::LibraryRepository(storage::Database& database)
-    : database_(database), history_(database) {}
+    : database_(database), history_(database), up_next_(database) {}
 
 Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& snapshot, bool mark_refreshed) {
     if (auto written = writeSnapshot(snapshot, mark_refreshed); !written) {
@@ -1196,6 +1196,11 @@ Stored<void> LibraryRepository::leaveWatchLater(const QString& slug) {
 Stored<void> LibraryRepository::setWatchState(const QString& slug, double number, WatchState state,
                                               qint64 position_ms, qint64 duration_ms) {
     return database_.transaction([&]() -> Stored<void> {
+        if (state == WatchState::Watched) {
+            if (auto left = UpNext::leave(database_, slug, number, number); !left) {
+                return left;
+            }
+        }
         if (auto written = writeWatchState(slug, number, state, position_ms, duration_ms);
             !written) {
             return written;
@@ -1252,6 +1257,11 @@ Stored<void> LibraryRepository::markEpisodes(const QString& slug, const QList<do
                 !kept) {
                 return kept;
             }
+            if (watched) {
+                if (auto left = UpNext::leave(database_, slug, number, number); !left) {
+                    return left;
+                }
+            }
             if (auto written = writeWatchState(
                     slug, number, watched ? WatchState::Watched : WatchState::Unwatched, 0, 0);
                 !written) {
@@ -1280,6 +1290,11 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
         }
         if (auto started = leaveWatchLater(slug); !started) {
             return started;
+        }
+        if (auto left =
+                UpNext::leave(database_, slug, std::numeric_limits<double>::lowest(), number, true);
+            !left) {
+            return left;
         }
         auto result = database_.run(
             QStringLiteral("UPDATE episode SET state = 2, position_ms = 0, state_at = ?, "

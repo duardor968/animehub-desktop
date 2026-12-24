@@ -4,6 +4,7 @@
 #include "api/api_types.h"
 
 #include <QDateTime>
+#include <QHashFunctions>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -13,6 +14,17 @@
 namespace animehub::library {
 
 enum class WatchState { Unwatched = 0, Watching = 1, Watched = 2 };
+
+// An episode of the library, by what names it.
+struct EpisodeKey {
+    QString slug;
+    double number = 0;
+
+    bool operator==(const EpisodeKey&) const = default;
+};
+[[nodiscard]] inline size_t qHash(const EpisodeKey& key, size_t seed = 0) {
+    return qHashMulti(seed, key.slug, key.number);
+}
 
 // What the library keeps of an anime: a metadata snapshot (so it works offline) plus the
 // user's own flags.

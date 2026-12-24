@@ -145,6 +145,10 @@ public:
     Stored<void> undo(const WorkChange& change);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
 
+    // Puts an episode in the playlist (UpNext), or moves it there; its work joins the library if
+    // it is not in it.
+    Stored<void> addToPlaylist(const EpisodeKey& episode, UpNext::Place place);
+
     // Viewings that leave the history, and back; what is watched does not change. See History.
     Stored<int> removeHistory(const QList<qint64>& ids);
     void clearHistory(QObject* context, std::function<void(Stored<int>)> done);

@@ -300,6 +300,22 @@ Stored<void> LibraryService::seen(const QString& slug) {
     return changed(repository_.clearNew(slug), slug);
 }
 
+Stored<void> LibraryService::addToPlaylist(const EpisodeKey& episode, UpNext::Place place) {
+    const auto record = repository_.anime(episode.slug);
+    if (!record) {
+        return std::unexpected(record.error());
+    }
+    if (!*record) {
+        return std::unexpected(storage::StorageError{QStringLiteral("unknown anime")});
+    }
+    if (!(*record)->inLibrary) {
+        if (auto added = add(**record); !added) {
+            return added;
+        }
+    }
+    return changed(repository_.upNext().put(episode, place), episode.slug);
+}
+
 Stored<int> LibraryService::removeHistory(const QList<qint64>& ids) {
     auto removal = repository_.history().remove(ids);
     if (removal) {

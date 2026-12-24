@@ -5,6 +5,7 @@
 #include "library_types.h"
 #include "next_season.h"
 #include "storage/database.h"
+#include "up_next.h"
 
 #include <QHash>
 #include <QList>
@@ -62,7 +63,7 @@ struct WorkChange {
         QMap<qint64, QVariantList> marks;    // the marks by hand in the history, by id
         bool excluded = false;               // taken out by hand: nothing brings it back
         int files = 0;
-        int listed = 0; // in the play queue
+        UpNextBackup upNext; // its episodes in the playlist
     };
     // The rest of the library before, of a work it did not follow: following it brings those of
     // its franchise, once its detail arrives.
@@ -198,6 +199,10 @@ public:
     [[nodiscard]] History& history() {
         return history_;
     }
+    // The playlist. An episode leaves it as it is marked as watched, by a player or by hand.
+    [[nodiscard]] UpNext& upNext() {
+        return up_next_;
+    }
 
     // With `id`, a file that comes back takes the one it had among the copies of the episode.
     Stored<void> setEpisodeFile(const QString& slug, double number, const QString& path,
@@ -266,6 +271,7 @@ private:
 
     storage::Database& database_;
     History history_;
+    UpNext up_next_;
 };
 
 } // namespace animehub::library

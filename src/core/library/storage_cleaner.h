@@ -24,9 +24,6 @@ struct CleanupRules {
 // The disk has the last word (a link, the bin), looked at when its turn comes.
 [[nodiscard]] std::optional<Kept> keptBecause(const StoredFile& file, const CleanupRules& rules);
 
-// An episode, however many files it has: slug, number.
-using EpisodeKey = std::pair<QString, double>;
-
 // How many episodes stay and why, one with two copies once. Of a file with several, the file.
 class KeptCount {
 public:

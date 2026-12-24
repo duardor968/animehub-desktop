@@ -88,16 +88,20 @@ Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     marks->finish();
     auto rest = database_.run(
         QStringLiteral("SELECT EXISTS(SELECT 1 FROM personal_exclusion WHERE slug = ?), "
-                       "(SELECT COUNT(*) FROM episode_file WHERE slug = ?), "
-                       "(SELECT COUNT(*) FROM up_next WHERE slug = ?)"),
-        {slug, slug, slug});
+                       "(SELECT COUNT(*) FROM episode_file WHERE slug = ?)"),
+        {slug, slug});
     if (!rest) {
         return std::unexpected(rest.error());
     }
     rest->next();
     rows.excluded = rest->value(0).toBool();
     rows.files = rest->value(1).toInt();
-    rows.listed = rest->value(2).toInt();
+    rest->finish();
+    auto playlist = up_next_.backUp(slug);
+    if (!playlist) {
+        return std::unexpected(playlist.error());
+    }
+    rows.upNext = std::move(*playlist);
     return rows;
 }
 
@@ -216,6 +220,7 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                                                return now->anime[column] != after.anime[column];
                                            })) ||
              now->files > after.files || now->listed > after.listed ||
+             now->upNext.chosen.size() > after.upNext.chosen.size() ||
              std::ranges::any_of(now->episodes.keys(), played));
 
         QStringList columns;
@@ -252,6 +257,16 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         }
         if (auto done = undoEpisodes(change, *now, played, restored); !done) {
             return done;
+        }
+        // What it took of the playlist, if the work is there to be watched.
+        if (before.anime.value(kInLibrary).toBool() &&
+            (!goes_on || now->anime[kInLibrary].toBool())) {
+            auto taken = before.upNext;
+            taken.chosen.subtract(after.upNext.chosen).subtract(now->upNext.chosen);
+            erase_if(taken.chosen, [&](const EpisodeKey& key) { return played(key.number); });
+            if (auto done = UpNext::putBack(database_, taken); !done) {
+                return done;
+            }
         }
         return goes_on || !around ? Stored<void>() : takeOutBrought(change, out);
     });

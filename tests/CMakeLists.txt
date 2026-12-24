@@ -169,6 +169,7 @@ elseif(LINUX)
 endif()
 
 animehub_add_test(next-season-test next_season_test.cpp)
+animehub_add_test(up-next-test up_next_test.cpp)
 animehub_add_test(storage-cleaner-test storage_cleaner_test.cpp)
 animehub_add_test(storage-view-test storage_view_test.cpp ../src/app/storage_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
 target_include_directories(storage-view-test PRIVATE ../src)
