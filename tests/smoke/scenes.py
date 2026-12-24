@@ -118,6 +118,12 @@ def library(app, shot):
     shot(app, "group-menu")
     app.key("Esc")
     app.click("Buscar en la biblioteca", role="EditableText")
+    app.type("wasu")
+    app.click(like="Wasuremono Center", role="ListItem", right=True)
+    shot(app, "failed-menu")
+    app.key("Esc")
+    app.click("Buscar en la biblioteca", role="EditableText")
+    app.key("Ctrl+A")
     app.type("yo")
     shot(app, "search")
     app.type("zz")
@@ -141,6 +147,14 @@ def grid(app, shot):
     shot(app, "archive-menu")
     app.choose("Eliminar…")
     shot(app, "archive-delete")
+    app.key("Esc")
+    for entry in ("Viendo", "Archivo"):
+        app.click(like="Filtrar la biblioteca")
+        app.click(like=entry, role="MenuItem")
+    shot(app, "archive-from-watching")
+    app.click(like="Filtrar la biblioteca")
+    app.click(like="Solo en disco", role="MenuItem")
+    shot(app, "archive-on-disk")
 
 
 @group("history")
@@ -274,6 +288,15 @@ def franchise(app, shot):
     app.scroll(rows_of("Biblioteca"), 0.4)
     app.click("Minatogawa Rowing", role="ListItem")
     shot(app, "three")
+    app.long_franchise("A media tarde")
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click("A media tarde", role="ListItem")
+    app.scroll(rows_of("Animes de la franquicia"), 0.5)
+    shot(app, "scrolled")
+    app.scroll(rows_of("Animes de la franquicia"), 0)
+    app.click(in_=rows_of("Animes de la franquicia"), type="PosterCard", nth=0, right=True)
+    app.choose("Quitar de la franquicia")
+    shot(app, "left")
 
 
 @group("anime")

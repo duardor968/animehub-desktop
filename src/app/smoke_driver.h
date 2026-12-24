@@ -534,7 +534,15 @@ private:
         const auto sequence = QKeySequence::fromString(keys, QKeySequence::PortableText);
         if (sequence.isEmpty())
             return fail(QStringLiteral("no such key: ") + keys);
-        for (auto* object : stage_.objects()) {
+        const auto combination = sequence[0];
+        const auto code = combination.key();
+        // What has the keyboard may keep the keys for itself, as a text does Ctrl+A.
+        QKeyEvent override(QEvent::ShortcutOverride, code, combination.keyboardModifiers());
+        override.ignore();
+        if (auto* item = stage_.window()->activeFocusItem())
+            QCoreApplication::sendEvent(item, &override);
+        const auto all = override.isAccepted() ? QList<QObject*>() : stage_.objects();
+        for (auto* object : all) {
             if (!object->inherits("QQuickShortcut") || !object->property("enabled").toBool())
                 continue;
             auto wanted = object->property("sequences").toList();
@@ -551,8 +559,6 @@ private:
                 return settle();
             }
         }
-        const auto combination = sequence[0];
-        const auto code = combination.key();
         key(code, combination.keyboardModifiers(),
             code == Qt::Key_Space ? QStringLiteral(" ") : QString());
         if (!quick)

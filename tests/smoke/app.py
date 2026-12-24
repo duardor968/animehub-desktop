@@ -200,6 +200,11 @@ class App:
         self.js(f"window.openAnime('{slugify(title)}')")
         self.settle()
 
+    def long_franchise(self, title):
+        """One with two dozen works, which none of the library's has: its page scrolls in any window."""
+        self.js(f"app.library.createFranchise('{title}', app.library.allWorks().slice(0, 24))")
+        self.settle()
+
     def key(self, *keys):
         for key in keys:
             self.send("key", text=key)

@@ -1091,9 +1091,364 @@ def franchise(app):
     app.click("Más opciones")
     app.choose("Añadir anime…")
     app.js(f"currentIndex = indexOfValue('{slugify('Hoshikuzu Ferry: El último muelle')}')",
-           id="FranchisePage.choices")  # fmt: skip
+           id="FranchiseMenu.choices")  # fmt: skip
     app.click("Añadir", role="Button")
     expect(app.js("count", **works) == 4, "it back in its place")
+
+
+@flow("franchise-bar")
+def franchise_bar(app):
+    """What to do with a long franchise stays at hand down its page, for the pointer and the keyboard."""
+    bar, works = {"type": "PinnedBar"}, rows_of("Animes de la franquicia")
+    title = "A media tarde"
+    app.long_franchise(title)
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click(title, role="ListItem")
+    expect(app.sees(title, name="pageTitle"), "its page")
+    expect(not app.sees(title, in_=bar), "at its top, only the header")
+    action = next(
+        text for row in app.find(like=" ep. ", type="Button") for text in row["labels"] if "," not in text
+    )
+    app.scroll(works, 0.5)
+    expect(app.sees(title, in_=bar), "its name in the bar")
+    expect(app.sees(action, in_=bar), f"and its main action, «{action}»")
+
+    # The keyboard: in it, and what it goes through does not stay under it.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=action, type="Button", in_=bar)
+    expect(app.focus()["framed"], "the main action of the bar with the keyboard")
+    app.key("Tab")
+    expect("Más opciones" in app.focus()["labels"], "then what else there is")
+    app.key("Tab")
+    app.js("currentIndex = count - 1", **works)
+    for _ in range(2):
+        app.key("Up")
+        top = app.focus()["box"][1]
+        foot = app.find(**bar)[0]["box"]
+        expect(top >= foot[1] + foot[3], f"the poster whole under the bar, not at {top}")
+
+    # Its menu is the franchise's; and the header comes back with the keyboard where it was.
+    app.click("Más opciones", in_=bar)
+    expect(app.sees("Añadir anime…", role="MenuItem"), "the menu of the franchise")
+    app.key("Esc")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=action, type="Button", in_=bar)
+    app.scroll(works, 0)
+    expect(not app.sees(title, in_=bar), "it goes when the header is back")
+    expect(action in app.focus()["labels"], f"the same action of the header with the keyboard, not {app.focus()}")
+
+
+@flow("home-narrow")
+def home_narrow(app):
+    """However wide the list is, the button beside «Para descargar» leaves its title whole."""
+    said = set()
+    app.js("window.width = 960")
+    for width in range(240, 481, 20):
+        app.js(f"list.SplitView.preferredWidth = {width}", type="LibraryList")
+        app.settle()
+        cut = app.js("truncated", label="Para descargar", type="Label", in_=HOME)
+        expect(not cut, f"«Para descargar» whole beside a list {width} wide")
+        said.update(app.find(like="Descargar 2", type="Button", in_=HOME)[0]["labels"])
+    expect("Descargar 295 episodios" in said and "Descargar 295" in said, f"as much as fits, not {said}")
+
+
+def heading(app):
+    """What the posters or the list say of themselves: their name and their count."""
+    return app.js("title + ' ' + count", type="PageHeading", in_={"type": "LibraryGrid"})
+
+
+def chosen_filter(app):
+    """What the selector over the list says: its name and its count."""
+    field = app.find(like="Filtrar la biblioteca: ")[0]
+    said = next(text for text in field["labels"] if text.startswith("Filtrar la biblioteca: "))
+    name, amount = said.removeprefix("Filtrar la biblioteca: ").rsplit(", ", 1)
+    return name, int(amount)
+
+
+def choose_filter(app, *entries):
+    for entry in entries:
+        app.click(like="Filtrar la biblioteca")
+        app.click(like=entry, role="MenuItem")
+
+
+@flow("archive-whole")
+def archive_whole(app):
+    """The Archivo shows all it has, whatever the library is narrowed to, and gives that back."""
+    here = {"type": "LibraryGrid"}
+    names = ["Todos", "Viendo", "En emisión", "Sin empezar", "Vistos", "Favoritos", "Para ver",
+             "Ver más tarde"]  # fmt: skip
+
+    def whole(how):
+        expect(heading(app) == "Archivo 4", f"«Archivo 4» on the page, {how}, not {heading(app)}")
+        expect(chosen_filter(app) == ("Archivo", 4), f"it in the selector, {how}, not {chosen_filter(app)}")
+        shown = app.js("count", **WORKS)
+        expect(shown == 4, f"its four posters, {how}, not {shown}")
+        expect(at(app, WORKS) == 0, f"from its beginning, {how}")
+        expect(app.js("count", **rows_of("Biblioteca")) == 4, f"its four rows, {how}")
+
+    for name in names:
+        for on_disk in (False, True):
+            choose_filter(app, name)
+            if on_disk:
+                choose_filter(app, "Solo en disco")
+            was = chosen_filter(app)
+            choose_filter(app, "Archivo")
+            whole(f"from the selector with {was}")
+            kept = app.js("[app.settings.value('library/filter', 0), app.settings.value('library/onDiskOnly', false)].join()")
+            expect(kept == f"{names.index(name)},{str(on_disk).lower()}", f"{was} kept for the next start, not {kept}")
+            app.js("app.library.archivedOnly = false")
+            app.settle()
+            expect(chosen_filter(app) == was, f"{was} back, not {chosen_filter(app)}")
+            app.key("Ctrl+K")
+            app.type("archivo")
+            app.wait("!search.searching", name="searchPanel")
+            app.key("Return")
+            whole(f"from Ctrl+K with {was}")
+            app.click("Inicio", role="ListItem")
+            expect(chosen_filter(app) == was, f"{was} back in Inicio, not {chosen_filter(app)}")
+            if on_disk:
+                choose_filter(app, "Solo en disco")
+
+    # Narrowed inside, it says why it shows nothing and how to see all of it.
+    choose_filter(app, "Archivo", "Solo en disco")
+    expect(chosen_filter(app) == ("Archivo · En disco", 0), f"it narrowed, not {chosen_filter(app)}")
+    expect(app.sees("Ningún anime del Archivo en disco", in_=here), "why there is nothing")
+    app.click("Mostrar todos", in_=here)
+    whole("with all of it asked for")
+    choose_filter(app, "Solo en disco")
+    app.click("Mostrar todos", in_=rows_of("Biblioteca"))
+    whole("the same from the list")
+    app.click("Densetsu no Bentō", role="ListItem")
+    app.key("Alt+Left")
+    whole("back from one of its works")
+    app.click("Buscar en la biblioteca", role="EditableText")
+    app.type("zzz")
+    expect(app.sees("Sin resultados para «zzz»", in_=here), "the search that hides them, on the page")
+    expect(app.sees("Nada en el Archivo coincide con «zzz»"), "and in the list")
+    app.click("Borrar la búsqueda", in_=here)
+    whole("without the search")
+    # The tab again: the home, as from any other place of the library.
+    app.page("Biblioteca")
+    expect(app.sees(**HOME) and not app.js("app.library.archivedOnly"), "Inicio with the tab again")
+    app.key("Alt+Left")
+    whole("back from Inicio")
+    app.click("Animes", role="ListItem")
+    expect(not app.js("app.library.archivedOnly") and heading(app).startswith(chosen_filter(app)[0]),
+           "«Animes» to leave it, with the filter it had")  # fmt: skip
+
+
+@flow("filter-stays")
+def filter_stays(app):
+    """A filter chosen on the posters narrows them; from another page it leads to the home."""
+    here = {"type": "LibraryGrid"}
+    app.click("Animes", role="ListItem")
+    for name in ("Viendo", "Vistos", "Todos"):
+        choose_filter(app, name)
+        title = "Animes" if name == "Todos" else name
+        said = f"{title} {chosen_filter(app)[1]}"
+        expect(app.sees(**here) and heading(app) == said, f"«{said}» on the posters")
+    # Through the Archivo and back, still on them.
+    choose_filter(app, "Archivo", "Viendo")
+    expect(app.sees(**here) and heading(app).startswith("Viendo "), "the posters after the Archivo")
+    app.anime("Lemon Soda Detectives")
+    choose_filter(app, "Todos")
+    expect(app.sees(**HOME), "the home from an anime")
+
+
+@flow("choose-all")
+def choose_all(app):
+    """Ctrl+A chooses what is on view, as posters and as a list, unless a text has the keyboard."""
+    app.click("Animes", role="ListItem")
+    total = app.js("app.library.total")
+    for view in ("Portadas", "Lista"):
+        app.click(view)
+        app.key("Ctrl+A")
+        expect(app.sees(f"{total} seleccionados"), f"all {total} chosen in {view}")
+        app.key("Esc")
+        expect(not app.sees(in_=CHOSEN), "Esc to let go of them")
+    app.click("Buscar en la biblioteca", role="EditableText")
+    app.type("yo")
+    app.key("Ctrl+A")
+    expect(not app.sees(in_=CHOSEN), "Ctrl+A for the text in the search")
+    app.type("aki")
+    expect(app.js("app.library.search") == "aki", "the text written over")
+    app.click("Inicio", role="ListItem")
+    app.key("Ctrl+A")
+    expect(not app.sees(in_=CHOSEN), "nothing chosen out of the posters")
+
+
+@flow("way-back")
+def way_back(app):
+    """A franchise says where it was opened from and leads back there, to the same place; what is
+    empty by then is passed over."""
+    title = "Hoshikuzu Ferry"
+    works = rows_of("Animes de la franquicia")
+
+    def link(name):
+        expect(app.sees(f"Volver a {name}", role="Button"), f"«‹ {name}» on {title}")
+
+    def from_animes():
+        app.click("Animes", role="ListItem")
+        app.scroll(WORKS, 0.3)
+        app.click(like=title, role="Button", in_=WORKS)
+        expect(app.sees(title, name="pageTitle"), "its page")
+
+    app.click("Animes", role="ListItem")
+    app.scroll(WORKS, 0.3)
+    app.hover(like=title, role="Button", in_=WORKS)  # whole on view, as a press brings it
+    left = at(app, WORKS)
+    expect(left > 0, "the posters scrolled")
+    from_animes()
+    link("Animes")
+    app.click("Volver a Animes", role="Button")
+    expect(app.sees(**WORKS) and at(app, WORKS) == left, "the posters where they were")
+    # From an anime too, and its page says the franchise.
+    app.click(like=title, role="Button", in_=WORKS)
+    app.scroll(works)
+    down = at(app, works)
+    app.click(like="Tercera travesía", in_=works)
+    link(title)
+    app.click(f"Volver a {title}", role="Button")
+    expect(at(app, works) == down, f"the franchise where it was, at {down}, not {at(app, works)}")
+    link("Animes")
+    app.click("Inicio", role="ListItem")
+    app.click(title, role="ListItem")
+    link("Inicio")
+    app.page("Catálogo")
+    app.page("Biblioteca")
+    link("Catálogo")
+
+    # Gone to the Archivo, it is not a place to go back to.
+    from_animes()
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar")
+    app.wait("!libraryPage.selectedGroup")
+    app.key("Alt+Left")
+    expect(not app.sees(like="no tiene animes todavía"), "no empty franchise")
+    expect(app.sees(**WORKS), "the posters before it")
+    app.key("Alt+Right")
+    expect(app.js("!libraryPage.selectedGroup && !libraryPage.showGrid"), "and forward past it")
+    app.key("Alt+Left")
+    app.click("Deshacer")
+    app.wait("app.library.total > 50")
+    app.key("Alt+Right")
+    expect(app.sees(title, name="pageTitle"), "it there again once it is back")
+
+
+@flow("library-menus")
+def library_menus(app):
+    """The menu of a work whose downloads failed, its franchise from any page, and the one menu of a
+    franchise wherever it is."""
+
+    def entries():
+        found = app.find(role="MenuItem")
+        return [row["labels"][0] for row in sorted(found, key=lambda row: row["box"][1])]
+
+    def library():
+        with sqlite3.connect(f"{(app.profile / 'library.sqlite3').as_uri()}?mode=ro", uri=True) as db:
+            tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            found = {name: sorted(map(repr, db.execute(f'SELECT * FROM "{name}"'))) for name in tables}
+        db.close()
+        return found
+
+    def row(title):
+        """The menu of a row of the list, brought on view."""
+        app.js(f"window.openAnime('{slugify(title)}')")
+        app.settle()
+        app.click(like=title, role="ListItem", right=True)
+
+    row("Wasuremono Center")
+    expect("Reintentar" in entries(), f"«Reintentar» for what failed, not {entries()}")
+    app.key("Esc")
+    row("Lemon Soda Detectives")
+    expect("Reintentar" not in entries(), "nothing to try again without a failure")
+    app.key("Esc")
+
+    # Out of its franchise from the schedule, and undone to the last row.
+    before = library()
+    app.page("Horario")
+    airing = {"name": "schedulePage"}
+    app.click(like="Hoshikuzu Ferry: Tercera travesía, episodio", role="Button", in_=airing, right=True)
+    app.choose("Quitar de la franquicia")
+    expect(app.sees("Quitado de la franquicia"), "it said")
+    changed = [name for name, rows in library().items() if rows != before[name]]
+    expect(changed == ["franchise_member"], f"only that written, not {changed}")
+    app.click("Deshacer")
+    app.until("everything as it was", lambda: library() == before)
+    # And into a new one.
+    app.click(like="Kuroshio Delivery, episodio", role="Button", in_=airing, right=True)
+    app.choose("Crear franquicia…")
+    app.type("Los repartos")
+    app.key("Return")
+    expect(app.sees("Los repartos", name="pageTitle"), "its page")
+    app.key("Alt+Left")
+    expect(app.js("tabs.currentIndex") == 2, "and the schedule before it")
+    app.page("Biblioteca")
+
+    common = ["Añadir anime…", "Copiar título", "Quitar de la biblioteca…"]
+    title = "Amefuri Techō"
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click(title, role="ListItem", right=True)
+    expect(entries() == ["Ver franquicia", "Expandir todas las franquicias", *common], f"in the list, not {entries()}")
+    app.choose("Añadir anime…")
+    app.js("currentIndex = indexOfValue('kinmokusei')", id="FranchiseMenu.choices")
+    app.click("Añadir", role="Button")
+    app.click("Animes", role="ListItem")
+    app.click(like=title, role="Button", in_=WORKS, right=True)
+    expect(entries() == ["Ver franquicia", "Seleccionar", *common], f"on the posters, not {entries()}")
+    app.choose("Ver franquicia")
+    expect(app.js("count", **rows_of("Animes de la franquicia")) == 4, "the one just added in it")
+    app.click("Más opciones")
+    expect(entries() == common, f"on its page, not {entries()}")
+    app.key("Esc")
+    # From the list, taken out while something else is on view: that stays.
+    app.anime("Aoi Rensa")
+    app.click(title, role="ListItem", right=True)
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar")
+    expect(app.sees("Aoi Rensa", name="pageTitle"), "the page on view still there")
+    expect(not app.sees(title, role="ListItem"), "the franchise out of the list")
+    app.click("Deshacer")
+    app.until("it back", lambda: app.sees(title, role="ListItem"))
+
+
+@flow("archive-everything")
+def archive_everything(app):
+    """The whole library to the Archivo and back: every row of the home goes and comes, with nothing
+    said in the log."""
+    app.click("Inicio", role="ListItem")
+    for _ in range(2):
+        app.js("app.library.archive(app.library.allWorks(), true)")
+        app.until("nothing left", lambda: app.js("app.library.total") == 0)
+        expect(app.sees("Tu biblioteca está vacía"), "where to begin")
+        app.click("Deshacer")
+        app.until("all of it back", lambda: app.js("app.library.total") > 50)
+        expect(app.sees(like="Para ver"), "the home as it was")
+
+
+def film_among_the_latest(run, profile):
+    """A film the library does not have, first among the episodes added last."""
+    get = run.answers.get
+
+    def answer(path, query):
+        found = get(path, query)
+        if path == "home":
+            film = run.answers.library.by_slug["kippu-wa-ichimai"]
+            found["data"]["recentEpisodes"].insert(
+                0, {"anime": run.answers.summary(film), "episode": run.answers.episode(film, 1)}
+            )
+        return found
+
+    run.answers.get = answer
+
+
+@flow("film-menu", variant="empty", prepare=film_among_the_latest)
+def film_menu(app):
+    """A film out of the library is downloaded whole: its menu does not number it."""
+    app.until("the episodes added last", lambda: app.sees("Episodios recientes"))
+    app.scroll(HOME)
+    app.click("Kippu wa Ichimai", role="Button", right=True)
+    entries = [text for row in app.find(role="MenuItem") for text in row["labels"][:1]]
+    expect("Descargar" in entries and "Descargar ep. 1" not in entries, f"«Descargar», not {entries}")
 
 
 @flow("work-menu")
@@ -1631,7 +1986,8 @@ def everywhere_places(app):
     """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
 
     def library(grid=False, history="", archive=False, chosen=0):
-        place = f'{{"slug":"","group":0,"grid":{str(grid).lower()},"history":"{history}"}}'
+        place = (f'{{"slug":"","group":0,"grid":{str(grid).lower()},"history":"{history}",'
+                 f'"archive":{str(archive).lower()}}}')  # fmt: skip
         return f"{place} {str(archive).lower()},{chosen},,false"
 
     # What is typed for each, and where it ends.
@@ -1689,6 +2045,8 @@ def everywhere_places(app):
                 place == "the Archivo" and record
             ):
                 found, end = found.split(" ")[0], end.split(" ")[0]
+                if place == "the Archivo":
+                    end = end.replace('"archive":false', '"archive":true')
             if found != end:
                 wrong.append(f"{name} from {place}: {found}, not {end}")
     expect(not wrong, "each to end in its place:\n" + "\n".join(wrong))
