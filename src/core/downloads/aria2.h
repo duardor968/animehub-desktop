@@ -45,7 +45,8 @@ public:
     [[nodiscard]] qint64 speedLimit() const {
         return speed_limit_;
     }
-    // Proxy applied on start (aria2.conf / process env) and live via aria2.changeGlobalOption.
+    // Proxy applied on start (aria2.conf / process env) and live via aria2.changeGlobalOption. The
+    // system's is looked up on another thread, each time it is needed: starting waits for it.
     void setProxy(const network::ProxyConfig& config, const QString& password = {});
     [[nodiscard]] const network::ProxyConfig& proxyConfig() const {
         return proxy_config_;
@@ -85,6 +86,9 @@ private:
     void call(const QString& method, QJsonArray params, QObject* context, Done done);
     void waitUntilReady(int attempt);
     void applySpeedLimit();
+    void launch();
+    void lookUpProxy();
+    void useProxy(const platform::SystemProxyInfo& system);
     void applyProxy();
     void waitStopped(const QString& gid, int attempts_left, std::function<void()> stopped);
     [[nodiscard]] QUrl endpoint() const;
@@ -108,6 +112,7 @@ private:
     QString proxy_password_;
     network::Aria2ProxyOptions pending_proxy_;
     network::Aria2ProxyOptions applied_proxy_;
+    quint64 proxy_lookup_ = 0; // the last one asked for; an older answer is ignored
     bool proxy_dirty_ = false;
     bool changing_proxy_ = false;
 };

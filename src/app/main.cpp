@@ -694,13 +694,27 @@ int main(int argc, char* argv[]) {
     // Ensure InputModality installs its event filter immediately before the first interaction.
     (void)engine.singletonInstance<animehub::app::InputModality*>(QStringLiteral("AnimeHub"),
                                                                   QStringLiteral("InputModality"));
-    controller.start();
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+    if (!window)
+        return 1;
+    if (smoke || !window->isVisible()) {
+        controller.start();
+    } else {
+        // The window's first frame goes first: the queue, the network (which may look for a proxy)
+        // and the tray wait for it. A window that shows none, minimized, starts them anyway.
+        auto* due = new QTimer(&controller);
+        due->setSingleShot(true);
+        QObject::connect(due, &QTimer::timeout, &controller, [&controller, due] {
+            due->deleteLater();
+            controller.start();
+        });
+        QObject::connect(
+            window, &QQuickWindow::frameSwapped, due, [due] { due->start(0); },
+            Qt::SingleShotConnection);
+        due->start(std::chrono::seconds(2));
+    }
     if (smoke) {
-        if (engine.rootObjects().isEmpty())
-            return 1;
-        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
-        if (!window)
-            return 1;
+        QMetaObject::invokeMethod(window, "makeDialogs");
         if (!smokeHidden)
             window->setVisibility(QWindow::Windowed);
         window->resize(sizeMatch.captured(1).toInt(), sizeMatch.captured(2).toInt());

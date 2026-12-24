@@ -171,8 +171,8 @@ ProxyView::ProxyView(AppSettings& settings, QString data_dir, bool isolated, QUr
     }
 
     load();
-    system_proxy_ = deps_.resolveSystemProxy(probe_url_);
     updateAria2Socks5Warning();
+    refreshSystemProxy();
 }
 
 ProxyView::~ProxyView() {
@@ -194,14 +194,18 @@ bool ProxyView::hasSavedManualConfig() const {
 }
 
 QString ProxyView::systemProxySummary() const {
+    if (!system_proxy_) {
+        return QStringLiteral("Buscando…");
+    }
     if (systemProxyActive()) {
-        return system_proxy_.displaySummary;
+        return system_proxy_->displaySummary;
     }
     return QStringLiteral("Sin proxy configurado en el sistema");
 }
 
 bool ProxyView::systemProxyActive() const {
-    return system_proxy_.active && !system_proxy_.displaySummary.trimmed().isEmpty();
+    return system_proxy_ && system_proxy_->active &&
+           !system_proxy_->displaySummary.trimmed().isEmpty();
 }
 
 void ProxyView::setProbeUrl(const QUrl& url) {
@@ -293,16 +297,21 @@ bool ProxyView::saveManual(Protocol protocol, const QString& host, int port, boo
 }
 
 void ProxyView::refreshSystemProxy() {
-    const auto resolved = deps_.resolveSystemProxy(probe_url_);
-    const bool changed = resolved != system_proxy_;
-    system_proxy_ = resolved;
-    updateAria2Socks5Warning();
-    if (changed) {
-        emit systemProxyChanged();
-        if (config_.mode == network::ProxyMode::System) {
-            emit proxyApplied(currentConfig(), currentPassword());
-        }
-    }
+    platform::lookUpSystemProxy(probe_url_, deps_.resolveSystemProxy)
+        .then(this,
+              [this, lookup = ++system_proxy_lookup_](const platform::SystemProxyInfo& resolved) {
+                  if (lookup != system_proxy_lookup_ || resolved == system_proxy_) {
+                      return;
+                  }
+                  // The first answer is the proxy everything already goes through.
+                  const bool changed = system_proxy_.has_value();
+                  system_proxy_ = resolved;
+                  updateAria2Socks5Warning();
+                  emit systemProxyChanged();
+                  if (changed && config_.mode == network::ProxyMode::System) {
+                      emit proxyApplied(currentConfig(), currentPassword());
+                  }
+              });
 }
 
 void ProxyView::testConnection() {
@@ -396,7 +405,8 @@ void ProxyView::updateAria2Socks5Warning() {
     if (config_.mode == network::ProxyMode::Manual) {
         next = config_.protocol == network::ProxyProtocol::Socks5;
     } else if (config_.mode == network::ProxyMode::System) {
-        next = network::resolveAria2Proxy(config_, currentPassword(), system_proxy_)
+        next = network::resolveAria2Proxy(config_, currentPassword(),
+                                          system_proxy_.value_or(platform::SystemProxyInfo{}))
                    .aria2UnsupportedSocks5;
     }
     if (next != aria2_socks5_warning_) {

@@ -84,6 +84,7 @@ public:
         return has_stored_password_;
     }
     [[nodiscard]] bool hasSavedManualConfig() const;
+    // Looked up on another thread, from the start on and with each refreshSystemProxy().
     [[nodiscard]] QString systemProxySummary() const;
     [[nodiscard]] bool systemProxyActive() const;
     [[nodiscard]] bool aria2Socks5Warning() const {
@@ -156,7 +157,8 @@ private:
     network::ProxyConfig config_;
     QString password_;
     bool has_stored_password_ = false;
-    platform::SystemProxyInfo system_proxy_;
+    std::optional<platform::SystemProxyInfo> system_proxy_; // none until first looked up
+    quint64 system_proxy_lookup_ = 0; // the last one asked for; an older answer is ignored
     bool aria2_socks5_warning_ = false;
 
     QString validation_error_;

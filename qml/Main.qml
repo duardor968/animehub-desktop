@@ -150,10 +150,10 @@ ApplicationWindow {
         if (!version)
             return
         if (window.app.settings.autoOpenReleaseNotes) {
-            changelogDialog.open()
+            changelog().open()
         } else {
             toast.show("AnimeHub se ha actualizado a " + version, false, "Ver novedades",
-                       () => changelogDialog.open())
+                       () => changelog().open())
         }
     }
     onVisibleChanged: {
@@ -306,7 +306,7 @@ ApplicationWindow {
             display: AbstractButton.IconOnly
             text: news ? "Ajustes (hay novedades sin leer)" : "Ajustes (Ctrl+,)"
             Accessible.name: news ? text : "Ajustes"
-            onClicked: settingsDialog.open()
+            onClicked: window.settings().open()
 
             Rectangle {
                 visible: settingsButton.news
@@ -415,7 +415,7 @@ ApplicationWindow {
     }
     Connections {
         target: window.app.updater
-        function onOpenAboutRequested() { settingsDialog.openAt("about") }
+        function onOpenAboutRequested() { window.settings().openAt("about") }
         function onRestartConfirmationRequested() { updateRestartDialog.open() }
     }
     // What a model tells the user: how something went, with the way to undo it, to start what was
@@ -446,18 +446,50 @@ ApplicationWindow {
         function onSlugChanged() { rememberLater.restart() }
     }
 
-    SettingsDialog {
-        id: settingsDialog
-        app: window.app
-        onOpenChangelogRequested: changelogDialog.open()
+    // The three that hold much are made the first time they are asked for.
+    property SettingsDialog settingsDialog: null
+    property ChangelogDialog changelogDialog: null
+    property JDownloaderSetup jdSetup: null
+    function settings() {
+        if (!settingsDialog)
+            settingsDialog = settingsComponent.createObject(window) as SettingsDialog
+        return settingsDialog
     }
-
-    ChangelogDialog {
-        id: changelogDialog
-        updater: window.app.updater
-        settings: window.app.settings
-        releasesUrl: window.app.releasesUrl
-        onOpenExternalRequested: target => window.app.openUrl(target)
+    function changelog() {
+        if (!changelogDialog)
+            changelogDialog = changelogComponent.createObject(window) as ChangelogDialog
+        return changelogDialog
+    }
+    function setup() {
+        if (!jdSetup)
+            jdSetup = setupComponent.createObject(window) as JDownloaderSetup
+        return jdSetup
+    }
+    // For the captures and walks, which look them up by name.
+    function makeDialogs() {
+        settings()
+        changelog()
+        setup()
+    }
+    Component {
+        id: settingsComponent
+        SettingsDialog {
+            app: window.app
+            onOpenChangelogRequested: window.changelog().open()
+        }
+    }
+    Component {
+        id: changelogComponent
+        ChangelogDialog {
+            updater: window.app.updater
+            settings: window.app.settings
+            releasesUrl: window.app.releasesUrl
+            onOpenExternalRequested: target => window.app.openUrl(target)
+        }
+    }
+    Component {
+        id: setupComponent
+        JDownloaderSetup { app: window.app }
     }
 
     CloseDialog {
@@ -498,11 +530,7 @@ ApplicationWindow {
     DownloadOffer {
         id: downloadOffer
         downloads: window.app.downloads
-        onSetupRequested: jdSetup.begin(0, false)
-    }
-    JDownloaderSetup {
-        id: jdSetup
-        app: window.app
+        onSetupRequested: window.setup().begin(0, false)
     }
 
     Shortcut { sequence: "Alt+Left"; enabled: window.modalLayers === 0; onActivated: window.travel(-1) }
@@ -512,6 +540,6 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+3"; enabled: window.modalLayers === 0; onActivated: window.showPage(2) }
     Shortcut { sequence: "Ctrl+4"; enabled: window.modalLayers === 0; onActivated: window.showPage(3) }
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
-    Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: settingsDialog.open() }
+    Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
     Shortcut { sequence: "Ctrl+Q"; enabled: window.modalLayers === 0; onActivated: window.app.quit() }
 }

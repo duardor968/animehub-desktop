@@ -14,6 +14,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
 #include <QUrl>
 
 #include <memory>
@@ -27,6 +28,11 @@ using network::ProxyProtocol;
 namespace {
 
 struct FakePlatform {
+    // A lookup still running reads this.
+    ~FakePlatform() {
+        QThreadPool::globalInstance()->waitForDone();
+    }
+
     QHash<QString, platform::Credential> credentials;
     platform::SystemProxyInfo systemProxy;
     bool storeShouldFail = false;
@@ -183,6 +189,13 @@ private slots:
             ProxyView view(settings, root.path(), false, {}, fake.makeDependencies());
             QSignalSpy applied_spy(&view, &ProxyView::proxyApplied);
 
+            // The OS proxy is looked up without holding the start back, and finding it applies
+            // nothing: everything goes through it already.
+            QVERIFY(!view.systemProxyActive());
+            QCOMPARE(view.systemProxySummary(), QStringLiteral("Buscando…"));
+            QTRY_VERIFY(view.systemProxyActive());
+            QCOMPARE(applied_spy.size(), 0);
+
             // Default state is System with detected OS proxy summary.
             QCOMPARE(view.mode(), ProxyView::Mode::System);
             QCOMPARE(view.protocol(), ProxyView::Protocol::Http);
@@ -256,6 +269,7 @@ private slots:
 
             // Refresh system proxy transitions: SOCKS5 OS proxy triggers aria2Socks5Warning in
             // System mode and re-emits proxyApplied so running network/aria2 layers refresh live.
+            QTRY_VERIFY(reloaded.systemProxyActive());
             reloaded.setMode(ProxyView::Mode::System);
             QVERIFY(!reloaded.aria2Socks5Warning());
 
@@ -266,14 +280,14 @@ private slots:
                 .displaySummary = QStringLiteral("socks5://127.0.0.1:1080"),
             };
             reloaded.refreshSystemProxy();
+            QTRY_COMPARE(reloaded.systemProxySummary(), QStringLiteral("socks5://127.0.0.1:1080"));
             QVERIFY(reloaded.systemProxyActive());
-            QCOMPARE(reloaded.systemProxySummary(), QStringLiteral("socks5://127.0.0.1:1080"));
             QVERIFY(reloaded.aria2Socks5Warning());
             QCOMPARE(refreshed_apply_spy.size(), 1);
 
             fake.systemProxy = platform::SystemProxyInfo{};
             reloaded.refreshSystemProxy();
-            QVERIFY(!reloaded.systemProxyActive());
+            QTRY_VERIFY(!reloaded.systemProxyActive());
             QCOMPARE(reloaded.systemProxySummary(),
                      QStringLiteral("Sin proxy configurado en el sistema"));
             QVERIFY(!reloaded.aria2Socks5Warning());

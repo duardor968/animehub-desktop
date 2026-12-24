@@ -60,15 +60,10 @@ void applyProxy(QNetworkAccessManager& manager, const ProxyConfig& config,
 // Resolves proxy options for aria2c. Native aria2c supports HTTP/HTTPS proxies via `--all-proxy`
 // and does NOT support SOCKS5; when SOCKS5 is configured (manually or by the OS),
 // `aria2UnsupportedSocks5` is set to true and `clear` is set to true so the UI can warn honestly.
+// `system_proxy` is what the OS has (platform::lookUpSystemProxy), read only in System mode.
 [[nodiscard]] Aria2ProxyOptions
 resolveAria2Proxy(const ProxyConfig& config, const QString& password,
-                  const QUrl& probe_url = QUrl(QStringLiteral("https://animehub-api.duardo.dev")));
-
-// Pure overload taking an already-resolved SystemProxyInfo (for deterministic tests and avoiding
-// duplicate OS queries).
-[[nodiscard]] Aria2ProxyOptions resolveAria2Proxy(const ProxyConfig& config,
-                                                  const QString& password,
-                                                  const platform::SystemProxyInfo& system_proxy);
+                  const platform::SystemProxyInfo& system_proxy = {});
 
 // Safe summary for logs and diagnostics; never exposes passwords or usernames.
 [[nodiscard]] QString redactedSummary(const ProxyConfig& config);

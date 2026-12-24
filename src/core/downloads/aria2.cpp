@@ -148,10 +148,15 @@ void Aria2::start() {
     starting_ = true;
     changing_limit_ = false;
     changing_proxy_ = false;
-    applied_limit_ = speed_limit_;
     if (proxy_config_.mode == network::ProxyMode::System) {
-        pending_proxy_ = network::resolveAria2Proxy(proxy_config_, proxy_password_);
+        lookUpProxy();
+    } else {
+        launch();
     }
+}
+
+void Aria2::launch() {
+    applied_limit_ = speed_limit_;
     applied_proxy_ = pending_proxy_;
     proxy_dirty_ = false;
     port_ = freeLocalPort();
@@ -304,9 +309,34 @@ void Aria2::applySpeedLimit() {
 void Aria2::setProxy(const network::ProxyConfig& config, const QString& password) {
     proxy_config_ = config;
     proxy_password_ = password;
-    pending_proxy_ = network::resolveAria2Proxy(proxy_config_, proxy_password_);
+    if (config.mode == network::ProxyMode::System) {
+        // Stopped, it looks for it on starting.
+        if (starting_ || ready_) {
+            lookUpProxy();
+        }
+        return;
+    }
+    ++proxy_lookup_;
+    useProxy({});
+}
+
+void Aria2::lookUpProxy() {
+    platform::lookUpSystemProxy().then(
+        this, [this, lookup = ++proxy_lookup_](const platform::SystemProxyInfo& system) {
+            if (lookup == proxy_lookup_) {
+                useProxy(system);
+            }
+        });
+}
+
+void Aria2::useProxy(const platform::SystemProxyInfo& system) {
+    pending_proxy_ = network::resolveAria2Proxy(proxy_config_, proxy_password_, system);
     proxy_dirty_ = true;
-    applyProxy();
+    if (starting_ && process_.state() == QProcess::NotRunning) {
+        launch(); // it was waiting for this
+    } else {
+        applyProxy();
+    }
 }
 
 void Aria2::applyProxy() {

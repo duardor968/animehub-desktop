@@ -320,14 +320,6 @@ Aria2ProxyOptions resolveAria2Proxy(const ProxyConfig& config, const QString& pa
     return {};
 }
 
-Aria2ProxyOptions resolveAria2Proxy(const ProxyConfig& config, const QString& password,
-                                    const QUrl& probe_url) {
-    if (config.mode != ProxyMode::System) {
-        return resolveAria2Proxy(config, password, platform::SystemProxyInfo{});
-    }
-    return resolveAria2Proxy(config, password, platform::resolveSystemProxy(probe_url));
-}
-
 QString redactedSummary(const ProxyConfig& config) {
     switch (config.mode) {
     case ProxyMode::None:
