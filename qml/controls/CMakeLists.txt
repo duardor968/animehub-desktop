@@ -15,9 +15,13 @@ qt_add_qml_module(animehub-controls
     Icon.qml
     Surface.qml
     ButtonLabel.qml
+    Face.qml
+    LineFace.qml
+    BarLine.qml
     EditMenu.qml
     AbstractButton.qml
     ApplicationWindow.qml
+    Bar.qml
     BusyIndicator.qml
     Button.qml
     CheckBox.qml

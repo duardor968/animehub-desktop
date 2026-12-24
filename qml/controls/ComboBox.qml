@@ -10,12 +10,14 @@ T.ComboBox {
                             implicitContentWidth + leftPadding + rightPadding)
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              implicitContentHeight + topPadding + bottomPadding)
-    leftPadding: mirrored ? 34 : 14
-    rightPadding: mirrored ? 14 : 34
+    leftPadding: mirrored ? 38 : 16
+    rightPadding: mirrored ? 16 : 38
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
+    font.weight: Font.DemiBold
 
     delegate: ItemDelegate {
+        id: option
         required property var model
         required property int index
 
@@ -24,14 +26,30 @@ T.ComboBox {
         highlighted: control.highlightedIndex === index
         ticked: control.currentIndex === index
         hoverEnabled: control.hoverEnabled
+        rightPadding: 38
+        font.weight: Font.Normal
+        background: LineFace {
+            lit: option.hovered || option.highlighted
+            pressed: option.down
+            first: option.index === 0
+            last: option.index === control.count - 1
+        }
+
+        Icon {
+            visible: option.ticked
+            x: option.width - width - 14
+            y: (option.height - height) / 2
+            size: 14
+            source: "image://glyph/e73e"
+        }
     }
 
     indicator: Icon {
-        x: control.mirrored ? 14 : control.width - width - 14
+        x: control.mirrored ? 15 : control.width - width - 15
         y: (control.height - height) / 2
         size: 12
         source: "image://glyph/e70d"
-        color: control.enabled ? Tokens.secondary : Tokens.edge(0.25)
+        color: control.enabled ? Tokens.ink : Tokens.inkAt(0.34)
     }
 
     // A TextInput and not a Text: ComboBox measures its widest option with it.
@@ -60,16 +78,14 @@ T.ComboBox {
         }
     }
 
-    background: Rectangle {
+    background: Face {
         implicitWidth: 160
         implicitHeight: Tokens.controlHeight
-        radius: Tokens.fieldRadius
-        color: Tokens.layer(!control.enabled ? 0.04 : control.down ? 0.05 : control.hovered ? 0.11 : 0.07)
-        border.width: Tokens.outline
-        border.color: Tokens.outlineOf(control.enabled)
-        Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
-
-        FocusRing { target: control; radiusInside: parent.radius }
+        target: control
+        over: control.hovered
+        down: control.down
+        on: control.editable && control.activeFocus
+        ringed: !control.editable
     }
 
     // Under the box, or over it where the window ends too soon.
@@ -80,7 +96,7 @@ T.ComboBox {
                          control.Window.height - topMargin - bottomMargin)
         margins: 8
         z: 300 // as a menu
-        padding: 6
+        padding: 1
         font: control.font
 
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.fast } }

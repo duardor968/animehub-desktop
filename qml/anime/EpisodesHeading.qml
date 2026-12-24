@@ -40,24 +40,26 @@ RowLayout {
         visible: running
     }
     Item { Layout.fillWidth: true }
-    PageBox {
-        visible: root.episodes.pageCount > 1
-        episodes: root.episodes
-        onMoved: root.moved()
-    }
-    Button {
-        visible: root.episodes.watchedBefore > 0
-        flat: true
-        text: (root.episodes.showWatched ? "Ocultar " : "Mostrar ")
-              + (root.episodes.watchedBefore === 1 ? "el visto" : "los " + root.episodes.watchedBefore + " vistos")
-        onClicked: root.episodes.showWatched = !root.episodes.showWatched
-    }
-    ToolButton {
-        visible: root.episodes.total > 1
-        icon.source: Theme.source(Theme.icon.multiSelect)
-        display: AbstractButton.IconOnly
-        text: root.selecting ? "Salir de la selección (Esc)" : "Seleccionar episodios"
-        checked: root.selecting
-        onClicked: root.selectionToggled()
+    Bar {
+        PageBox {
+            visible: root.episodes.pageCount > 1
+            episodes: root.episodes
+            onMoved: root.moved()
+        }
+        Button {
+            visible: root.episodes.watchedBefore > 0
+            flat: true
+            text: (root.episodes.showWatched ? "Ocultar " : "Mostrar ")
+                  + (root.episodes.watchedBefore === 1 ? "el visto" : "los " + root.episodes.watchedBefore + " vistos")
+            onClicked: root.episodes.showWatched = !root.episodes.showWatched
+        }
+        ToolButton {
+            visible: root.episodes.total > 1
+            icon.source: Theme.source(Theme.icon.multiSelect)
+            display: AbstractButton.IconOnly
+            text: root.selecting ? "Salir de la selección (Esc)" : "Seleccionar episodios"
+            checked: root.selecting
+            onClicked: root.selectionToggled()
+        }
     }
 }

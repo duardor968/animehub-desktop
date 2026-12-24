@@ -449,7 +449,7 @@ Item {
 
                 EpisodesHeading {
                     width: parent.width
-                    height: 36
+                    height: Tokens.controlHeight
                     view: page.view
                     selecting: page.selecting
                     onMoved: page.showEpisodes()
@@ -543,9 +543,7 @@ Item {
     }
     Component {
         id: actions
-        Actions {
-            onArt: page.head !== null && page.head.hero.roomy && page.hasBanner && !Tokens.contrast
-        }
+        Actions {}
     }
 
     // The main one still at hand once those of the header have gone under it. The bar of the chosen

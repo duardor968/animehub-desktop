@@ -3,30 +3,21 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// What to do with the anime: the one main action, by what the person would do next, the quiet ones
-// beside it and the rest under «⋯»; then its figures. Where they do not all fit in a line, the
-// quietest go under «⋯» first: the folder, the bell, the star.
+// What to do with the anime, in one bar: the main action, by what the person would do next, the
+// quiet ones after it and the rest under «⋯»; then its figures. Where they do not all fit, the quietest
+// make room first: the folder, the bell and the star go under «⋯», then what is seen again, and
+// adding and downloading stay as their icons.
 Flow {
     id: root
 
     required property AnimeView view
-    // Over the art they bring a backing of their own.
-    property bool onArt: false
     // Episodes are being chosen: their bar has the main action, and this one steps back.
     property bool selecting: false
     // Only the main one and «⋯», in the bar that stays when the page scrolls.
     property bool brief: false
     // Where the line of its buttons ends, and what it takes whole.
     readonly property real buttonsHeight: buttons.height
-    readonly property real buttonsWidth: {
-        let sum = tools.implicitWidth + 1
-        for (const item of buttons.children)
-            if (item !== tools && item.visible)
-                sum += item.implicitWidth + buttons.spacing
-        return sum
-    }
-    // In that bar there is one line.
-    readonly property real most: brief ? width - tools.implicitWidth - buttons.spacing : width
+    readonly property real buttonsWidth: buttons.fullWidth
 
     signal chooseRange()
     signal chooseEpisodes()
@@ -51,62 +42,28 @@ Flow {
 
     // The keyboard on the main one, or on what there is first.
     function enter(reason) {
-        for (const item of buttons.children) {
-            if (item.visible && item.enabled) {
-                (item === tools ? moreButton : (item as SplitButton)?.button ?? item).forceActiveFocus(reason)
-                return
-            }
-        }
-    }
-
-    // One height for the line; the quieter ones are a little lower than the main one.
-    component Quiet: Button {
-        height: Tokens.primaryHeight
-        topInset: 2
-        bottomInset: 2
-        onArt: root.onArt
-    }
-    component Tool: ToolButton {
-        height: Tokens.primaryHeight
-        topInset: 2
-        bottomInset: 2
-        onArt: root.onArt
-        display: AbstractButton.IconOnly
+        const first = buttons.shown.find(item => item.enabled)
+        const button = (first as SplitButton)?.button ?? first
+        button?.forceActiveFocus(reason)
     }
 
     spacing: 28
 
-    Flow {
+    Bar {
         id: buttons
 
-        // What the ones with a text take, without the folder's.
-        readonly property real worded: {
-            let sum = 0
-            for (const item of children)
-                if (item !== folder && item !== tools && item.visible)
-                    sum += item.width + spacing
-            return sum
-        }
-        // The icons that fit after them.
-        readonly property int room: Math.floor((root.width - worded + tools.spacing) / (Tokens.primaryHeight + tools.spacing))
-        // With a main action that leaves the usual one beside it, the first has the line for itself
-        // unless all of them fit in it: no icon is left alone at its end.
-        readonly property Item alone: root.brief ? null : root.archived ? restore : rewatch.visible ? main : null
-        readonly property bool parted: alone !== null && room < (star.wanted ? 2 : 1) + (bell.wanted ? 1 : 0)
-        // All of them where they have a line of their own anyway.
-        readonly property int icons: parted || room <= 0 ? 3 : room
+        // The first of them: its text is what is cut if there is still no room.
+        readonly property Item lead: root.archived ? restore : root.downloadLeads ? download : root.leads ? main : join
 
-        width: parted ? Math.min(root.width, Math.max(alone.width, worded - alone.width - spacing + tools.width) + 1)
-                      : Math.min(root.width, worded + tools.width + (folder.visible ? folder.width + spacing : 0) + 1)
-        spacing: 8
+        available: root.width
+        yields: [folder, bell, star, rewatch].concat(lead === join ? [] : join, lead === download ? [] : download)
+        more: moreButton
 
-        Quiet {
+        Button {
             id: restore
             visible: root.archived
-            width: Math.min(implicitWidth, root.most)
+            width: implicitWidth - (buttons.lead === restore ? buttons.lacking : 0)
             highlighted: !root.selecting
-            topInset: highlighted ? 0 : 2
-            bottomInset: topInset
             text: "Restaurar a la biblioteca"
             icon.source: Theme.source(Theme.icon.undo)
             onClicked: root.restoreAsked()
@@ -114,12 +71,8 @@ Flow {
         Button {
             id: main
             visible: root.leads && !root.downloadLeads && !(root.archived && root.brief)
-            width: Math.min(implicitWidth, root.most)
-            height: Tokens.primaryHeight
-            topInset: highlighted ? 0 : 2
-            bottomInset: topInset
+            width: implicitWidth - (buttons.lead === main ? buttons.lacking : 0)
             highlighted: !root.selecting && !root.view.primaryQuiet && !root.archived
-            onArt: root.onArt
             enabled: !root.pending && root.view.primaryEnabled
             text: root.pending ? "Cargando…" : root.view.primaryText
             icon.source: Theme.source(!enabled ? Theme.icon.clock : ({
@@ -132,19 +85,14 @@ Flow {
                 [AnimeView.Paused]: Theme.icon.download,
                 [AnimeView.Failed]: Theme.icon.retry
             })[root.action] ?? Theme.icon.play)
-            readonly property string hint: root.view.primaryHint !== "" ? root.view.primaryHint
-                                           : implicitWidth > root.most ? text : ""
-            ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard)) && hint !== ""
-            ToolTip.delay: Tokens.tooltipDelay
-            ToolTip.timeout: Tokens.tooltipTimeout
-            ToolTip.text: hint
+            hint: root.view.primaryHint
             Accessible.description: root.view.primaryHint
             onClicked: root.view.primary()
 
             ProgressBar {
                 visible: root.transferring && root.view.primaryProgress > 0
                 x: 20
-                y: main.height - 7
+                y: main.height - 9
                 width: main.width - 40
                 value: root.view.primaryProgress
                 tone: main.highlighted ? Tokens.accentInk : Tokens.accent
@@ -153,14 +101,11 @@ Flow {
         }
         // The one button to download, with the rest of what can be asked for behind its arrow.
         SplitButton {
-            visible: root.splits
-            readonly property bool loud: root.downloadLeads && !root.selecting && !root.archived
-            width: Math.min(implicitWidth, root.most)
-            height: Tokens.primaryHeight
-            topPadding: loud ? 0 : 2
-            bottomPadding: topPadding
-            highlighted: loud
-            onArt: root.onArt
+            id: download
+            wanted: root.splits
+            keepsIcon: buttons.lead !== download
+            width: implicitWidth - (buttons.lead === download ? buttons.lacking : 0)
+            highlighted: root.downloadLeads && !root.selecting && !root.archived
             text: root.view.batchDownloadText
             iconSource: Theme.source(Theme.icon.download)
             menu: downloadMenu
@@ -168,64 +113,61 @@ Flow {
             onClicked: root.view.downloadUnwatched()
             onMenuRequested: downloadMenu.rebuild()
         }
-        Quiet {
+        Button {
             id: rewatch
-            visible: root.view.canRewatch && !root.brief
+            wanted: root.view.canRewatch && !root.brief
             text: root.view.rewatchText
             icon.source: Theme.source(root.view.rewatchDownloads ? Theme.icon.download : Theme.icon.play)
             onClicked: root.view.rewatch()
         }
         // Watching or downloading also adds it; this is for keeping it without either.
-        Quiet {
-            visible: root.view.loaded && !root.view.inLibrary && (!root.brief || !root.leads)
+        Button {
+            id: join
+            wanted: root.view.loaded && !root.view.inLibrary && (!root.brief || !root.leads)
+            keepsIcon: buttons.lead !== join
+            width: implicitWidth - (buttons.lead === join ? buttons.lacking : 0)
             highlighted: !root.leads && !root.selecting
-            topInset: highlighted ? 0 : 2
-            bottomInset: topInset
             text: "Añadir a la biblioteca"
             icon.source: Theme.source(Theme.icon.add)
             onClicked: root.view.joinLibrary()
         }
-        Quiet {
+        Button {
             id: folder
-            visible: !root.brief && root.view.onDiskCount > 0
-                     && buttons.worded + implicitWidth + buttons.spacing + tools.width <= root.width
+            wanted: !root.brief && root.view.onDiskCount > 0
             text: "Abrir la carpeta"
             icon.source: Theme.source("e838")
             onClicked: root.view.openFolder()
         }
-        Row {
-            id: tools
-            spacing: 8
-
-            Tool {
-                id: star
-                readonly property bool wanted: root.view.loaded && !root.brief
-                visible: wanted && buttons.icons > 1
-                icon.source: Theme.source(root.view.favorite ? Theme.icon.starFilled : Theme.icon.star)
-                text: root.view.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
-                Accessible.checkable: true
-                Accessible.checked: root.view.favorite
-                onClicked: root.view.setFavorite(!root.view.favorite)
-            }
-            Tool {
-                id: bell
-                readonly property bool wanted: root.view.airing && root.view.inLibrary && !root.brief
-                visible: wanted && buttons.icons > 2
-                icon.source: Theme.source(root.view.notify ? Theme.icon.bell : Theme.icon.bellOff)
-                text: "Episodios nuevos: " + root.newsTexts[root.news].toLowerCase()
-                Accessible.role: Accessible.ButtonMenu
-                onClicked: newsMenu.show(bell, true)
-            }
-            Tool {
-                id: moreButton
-                visible: root.view.loaded
-                icon.source: Theme.source(Theme.icon.more)
-                text: "Más opciones"
-                Accessible.role: Accessible.ButtonMenu
-                onClicked: {
-                    moreMenu.folderExists = !folder.visible && root.view.hasFolder()
-                    moreMenu.show(moreButton, true)
-                }
+        ToolButton {
+            id: star
+            wanted: root.view.loaded && !root.brief
+            display: AbstractButton.IconOnly
+            checked: root.view.favorite
+            icon.source: Theme.source(root.view.favorite ? Theme.icon.starFilled : Theme.icon.star)
+            text: root.view.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
+            Accessible.checkable: true
+            Accessible.checked: root.view.favorite
+            onClicked: root.view.setFavorite(!root.view.favorite)
+        }
+        ToolButton {
+            id: bell
+            wanted: root.view.airing && root.view.inLibrary && !root.brief
+            display: AbstractButton.IconOnly
+            icon.source: Theme.source(root.view.notify ? Theme.icon.bell : Theme.icon.bellOff)
+            text: "Episodios nuevos: " + root.newsTexts[root.news].toLowerCase()
+            Accessible.role: Accessible.ButtonMenu
+            onClicked: newsMenu.show(bell, true)
+        }
+        ToolButton {
+            id: moreButton
+            wanted: root.view.loaded
+            display: AbstractButton.IconOnly
+            icon.source: Theme.source(Theme.icon.more)
+            text: "Más opciones"
+            Accessible.role: Accessible.ButtonMenu
+            onClicked: {
+                moreMenu.folderExists = !folder.visible && root.view.hasFolder()
+                moreMenu.show(moreButton, true)
             }
         }
     }
@@ -413,11 +355,17 @@ Flow {
         // Looked for when the menu opens: the folder appears with the first download.
         property bool folderExists: false
 
-        entries: [watchedEntry, unwatchedEntry, positionEntry, laterEntry, favoriteEntry,
+        entries: [rewatchEntry, watchedEntry, unwatchedEntry, positionEntry, laterEntry, favoriteEntry,
                   downloadsSeparator, watchedAgainEntry, automaticEntry, pauseAllEntry, resumeAllEntry, retryAllEntry,
                   otherSeparator, folderEntry, trailerEntry, sourceEntry, linkEntry, titleEntry,
                   removalSeparator, cancelAllEntry, trashWatchedEntry, trashFilmEntry, removeEntry]
 
+        MenuEntry {
+            id: rewatchEntry
+            wanted: rewatch.folded
+            text: root.view.rewatchText
+            onTriggered: root.view.rewatch()
+        }
         MenuEntry {
             id: watchedEntry
             wanted: root.view.watchedProgress < 1

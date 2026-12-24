@@ -1,25 +1,19 @@
 import QtQuick
-import QtQuick.Layouts
 
-// The track its SegmentButtons share. `Accessible.name` says what they choose. `onArt`, over a picture.
-Rectangle {
-    id: track
+// One choice of a few, all on view, as the SegmentButtons of a bar. `Accessible.name` says what they
+// choose. The arrows go from one to the next; Space or Enter chooses.
+Bar {
+    id: group
 
     property bool onArt: false
-    default property alias segments: row.data
 
-    implicitWidth: row.implicitWidth + 6
-    implicitHeight: row.implicitHeight + 6
-    radius: height / 2
-    color: onArt ? Tokens.onArtTrack : Tokens.layer(0.07)
-    border.width: Tokens.outline
-    border.color: Tokens.outlineOf(enabled)
-    Accessible.role: Accessible.Grouping
-
-    RowLayout {
-        id: row
-        anchors.fill: parent
-        anchors.margins: 3
-        spacing: 3
+    function step(by: int): bool {
+        const next = shown[shown.findIndex(choice => choice.activeFocus) + by]
+        next?.forceActiveFocus(by > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        return next !== undefined
     }
+
+    Accessible.role: Accessible.Grouping
+    Keys.onRightPressed: event => event.accepted = step(1)
+    Keys.onLeftPressed: event => event.accepted = step(-1)
 }

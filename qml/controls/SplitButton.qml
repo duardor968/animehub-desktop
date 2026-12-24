@@ -1,9 +1,9 @@
 import QtQuick
 import QtQuick.Templates as T
 
-// An action with others like it behind an arrow, one pill in two halves. Without `menu` to open
-// there is no arrow. The menu lines up with the pill's end.
-T.Control {
+// An action with others like it behind an arrow: two pieces of one bar. Without `menu` to open there
+// is no arrow. The menu lines up with its end.
+Bar {
     id: control
 
     property string text
@@ -18,6 +18,9 @@ T.Control {
     readonly property alias button: main
     readonly property alias arrow: arrowButton
 
+    readonly property real iconWidth: main.iconWidth + arrowWidth
+    readonly property real arrowWidth: menu !== null ? arrowButton.implicitWidth : 0
+
     signal clicked()
     // Before the menu opens, for whoever prepares it.
     signal menuRequested()
@@ -28,48 +31,37 @@ T.Control {
         menu.popup(arrowButton, arrowButton.width - menu.width, arrowButton.height + 4)
     }
 
-    implicitWidth: main.implicitWidth + (menu ? 2 + arrowButton.implicitWidth : 0)
-    implicitHeight: main.implicitHeight
+    implicitWidth: main.implicitWidth + arrowWidth
     Accessible.role: Accessible.Grouping
     Accessible.name: actionName
 
-    contentItem: Item {
-        Button {
-            id: main
-            width: Math.min(implicitWidth, control.width - (control.menu ? 2 + arrowButton.width : 0))
-            height: parent.height
-            highlighted: control.highlighted
-            onArt: control.onArt
-            half: control.menu ? Qt.LeftEdge : 0
-            text: control.text
-            icon.source: control.iconSource
-            Accessible.name: control.actionName
-            Accessible.description: control.hint
-            T.ToolTip.visible: (hovered || visualFocus) && control.hint !== ""
-            T.ToolTip.delay: Tokens.tooltipDelay
-            T.ToolTip.timeout: Tokens.tooltipTimeout
-            T.ToolTip.text: control.hint
-            onClicked: control.clicked()
-        }
-        Button {
-            id: arrowButton
-            visible: control.menu !== null
-            x: main.width + 2
-            height: parent.height
-            highlighted: control.highlighted
-            onArt: control.onArt
-            half: Qt.RightEdge
-            display: T.AbstractButton.IconOnly
-            icon.source: "image://glyph/e70d"
-            icon.width: 12
-            text: control.menuText
-            Accessible.role: Accessible.ButtonMenu
-            T.ToolTip.visible: hovered && !(control.menu?.visible ?? false)
-            T.ToolTip.delay: Tokens.tooltipDelay
-            T.ToolTip.timeout: Tokens.tooltipTimeout
-            T.ToolTip.text: text
-            Keys.onDownPressed: control.openMenu()
-            onClicked: control.openMenu()
-        }
+    Button {
+        id: main
+        width: Math.min(implicitWidth, control.width - control.arrowWidth)
+        height: control.height
+        highlighted: control.highlighted
+        keepsIcon: control.keepsIcon
+        display: control.keepsIcon && control.given ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
+        text: control.text
+        icon.source: control.iconSource
+        Accessible.name: control.actionName
+        Accessible.description: control.hint
+        hint: control.hint
+        onClicked: control.clicked()
+    }
+    Button {
+        id: arrowButton
+        wanted: control.menu !== null
+        height: control.height
+        highlighted: control.highlighted
+        display: T.AbstractButton.IconOnly
+        icon.source: "image://glyph/e70d"
+        icon.width: 12
+        icon.height: 12
+        text: control.menuText
+        Accessible.role: Accessible.ButtonMenu
+        T.ToolTip.visible: hovered && !(control.menu?.visible ?? false)
+        Keys.onDownPressed: control.openMenu()
+        onClicked: control.openMenu()
     }
 }

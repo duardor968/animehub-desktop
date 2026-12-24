@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Templates as T
 
-// With a text, box and text share one focus ring; without one it is as wide as its track, flush
-// with whatever it is aligned to.
+// With a text it is a control of its own, box and text, alone or in a Bar; without one it is as wide
+// as its track, flush with whatever it is aligned to.
 T.Switch {
     id: control
 
@@ -12,11 +12,12 @@ T.Switch {
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              implicitContentHeight + topPadding + bottomPadding,
                              implicitIndicatorHeight + topPadding + bottomPadding)
-    leftPadding: text !== "" ? 6 : 0
-    rightPadding: text !== "" ? 8 : 0
+    leftPadding: text !== "" ? 14 : 0
+    rightPadding: text !== "" ? 16 : 0
     spacing: 10
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
+    font.weight: Font.DemiBold
 
     Accessible.onPressAction: click()
 
@@ -59,13 +60,23 @@ T.Switch {
         text: control.text
         textFormat: Text.PlainText
         font: control.font
-        color: !control.enabled ? Tokens.inkAt(0.34) : control.down ? Tokens.inkAt(0.72) : Tokens.ink
+        color: control.enabled ? Tokens.ink : Tokens.inkAt(0.34)
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
 
     background: Item {
-        implicitHeight: control.text !== "" ? 32 : 0
-        FocusRing { target: control; radiusInside: control.text !== "" ? 6 : 11 }
+        readonly property int tone: cell.tone
+
+        implicitHeight: control.text !== "" ? Tokens.controlHeight : 0
+        Face {
+            id: cell
+            anchors.fill: parent
+            visible: control.text !== ""
+            target: control
+            over: control.hovered
+            down: control.down
+        }
+        FocusRing { target: control; wanted: control.text === ""; radiusInside: 11 }
     }
 }

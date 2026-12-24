@@ -19,6 +19,9 @@ Item {
     // Asked for while the text is hidden too: one that asks only when it comes back is told 0, and
     // the button does not grow.
     readonly property real wanted: caption.implicitWidth
+    // Its width with all there is to see, whatever is on view, and whether its text is cut.
+    readonly property real whole: (iconShown ? target.icon.width + target.spacing : 0) + Math.ceil(wanted)
+    readonly property bool cut: textShown && textRoom < wanted
     readonly property real textRoom: textShown ? Math.min(wanted, Math.max(0, width - iconRoom)) : 0
     readonly property bool iconLast: trailingIcon !== target.mirrored
     readonly property real start: centered ? Math.round((width - iconRoom - textRoom) / 2)

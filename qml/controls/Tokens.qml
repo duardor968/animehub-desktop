@@ -55,25 +55,16 @@ QtObject {
     readonly property color accentFillPressed: contrast ? contrastPick : "#1859c4"
     readonly property color accentInk: contrast ? contrastPickInk : "#ffffff"
     readonly property color accentText: contrast ? contrastInk : dark ? "#6ea8ff" : "#0b57d0"
-    // A selected toggle: tinted, with its own ink.
-    readonly property color selected: contrast ? contrastPick : Qt.alpha(accent, 0.22)
-    readonly property color selectedHover: contrast ? contrastPick : Qt.alpha(accent, 0.32)
-    readonly property color selectedEdge: contrast ? contrastInk : Qt.alpha(accent, 0.70)
-    readonly property color selectedInk: contrast ? contrastPickInk : dark ? "#d6e6ff" : "#0b4bab"
-    // Under the primary action: a glow on dark, a shadow on light.
-    readonly property color glow: dark ? accent : "#0b2a5c"
     readonly property color focusRing: contrast ? contrastInk : dark ? "#5ea2ff" : "#1f6feb"
 
     readonly property color success: contrast ? contrastInk : dark ? "#4cb782" : "#156c45"
     readonly property color warning: contrast ? contrastInk : dark ? "#d8a23a" : "#835300"
     readonly property color danger: contrast ? contrastInk : dark ? "#f2848a" : "#b32833"
 
-    // A control over a picture has a backing of its own: the art under it can be anything.
-    readonly property color onArt: contrast ? contrastBase : dark ? Qt.rgba(0.13, 0.13, 0.15, 0.74) : Qt.rgba(1, 1, 1, 0.80)
-    readonly property color onArtHover: contrast ? contrastBase : dark ? Qt.rgba(0.22, 0.22, 0.25, 0.86) : "#ffffff"
-    readonly property color onArtPressed: contrast ? contrastBase : dark ? Qt.rgba(0.10, 0.10, 0.12, 0.86) : Qt.rgba(0.90, 0.90, 0.92, 0.95)
-    // A switch's track there: grey, so that its white choice stands out on the light theme too.
-    readonly property color onArtTrack: contrast ? contrastBase : dark ? onArt : Qt.rgba(0.85, 0.85, 0.88, 0.88)
+    // The body of a control or of a bar of them: the same over the canvas and over any picture.
+    readonly property color body: contrast ? contrastBase : dark ? Qt.rgba(0.107, 0.107, 0.123, 0.95) : Qt.rgba(1, 1, 1, 0.95)
+    readonly property color bodyEdge: edge(0.12)
+    readonly property color division: contrast ? contrastInk : layer(0.15)
     // What is drawn on a picture is the same in both themes, for the picture under it is.
     readonly property color artInk: "#ffffff"
     readonly property color artScrim: "#10141c"
@@ -122,9 +113,14 @@ QtObject {
     readonly property int bodySize: 14
     readonly property int metaSize: 12
 
-    // One height for whatever stands in a line; a primary action is a little taller.
-    readonly property int controlHeight: 36
-    readonly property int primaryHeight: 40
+    // One height for every control with a body, alone or in a bar; the quiet ones of a row, that have
+    // none, are a little lower.
+    readonly property int controlHeight: 44
+    readonly property int quietHeight: 36
+    readonly property int controlRadius: 12
+    // The pages that still tell them apart.
+    readonly property int primaryHeight: controlHeight
+    // A row's fill under the pointer.
     readonly property int fieldRadius: 8
     readonly property int overlayRadius: 12
     readonly property int pictureRadius: 10
