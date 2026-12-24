@@ -1062,7 +1062,7 @@ void DownloadsView::rebuild() {
             const auto episode = series.episodes.value(*next);
             if (episode.state == library::WatchState::Watched) {
                 row.watchText = QStringLiteral("Volver a ver");
-            } else if (episode.state == library::WatchState::Watching && episode.positionMs > 0) {
+            } else if (episode.positionMs > 0) {
                 row.watchText = QStringLiteral("Continuar ep. ") + display::episodeNumber(*next);
             } else {
                 row.watchText = QStringLiteral("Ver ep. ") + display::episodeNumber(*next);
@@ -1947,12 +1947,12 @@ void DownloadsView::playEpisode(const QString& slug, double number, const QStrin
         return;
     }
     const auto& record = **episode;
-    const auto started = player_.play(
-        {.slug = slug,
-         .number = number,
-         .filePath = record.filePath,
-         .title = title + QStringLiteral(" · ") + display::episode(number),
-         .startMs = record.state == library::WatchState::Watching ? record.positionMs : 0});
+    const auto started =
+        player_.play({.slug = slug,
+                      .number = number,
+                      .filePath = record.filePath,
+                      .title = title + QStringLiteral(" · ") + display::episode(number),
+                      .startMs = record.positionMs});
     if (!started) {
         emit message(display::storageError(started.error()), true);
     }

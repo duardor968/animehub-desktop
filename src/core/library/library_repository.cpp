@@ -149,15 +149,20 @@ void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
             best_watching = &row;
         }
     }
+    const auto resumeAt = [&entry](const UnwatchedRow& row) {
+        entry.resumeNumber = row.number;
+        if (row.positionMs > 0 || row.state == static_cast<int>(WatchState::Watching)) {
+            entry.resumePositionMs = row.positionMs;
+            entry.resumeDurationMs = row.durationMs;
+        }
+    };
     if (best_watching) {
-        entry.resumeNumber = best_watching->number;
-        entry.resumePositionMs = best_watching->positionMs;
-        entry.resumeDurationMs = best_watching->durationMs;
+        resumeAt(*best_watching);
     } else {
         const double threshold = last_watched.value_or(-1.0);
         for (const auto& row : rows) {
             if (row.state == static_cast<int>(WatchState::Unwatched) && row.number > threshold) {
-                entry.resumeNumber = row.number;
+                resumeAt(row);
                 break;
             }
         }
@@ -167,7 +172,7 @@ void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
             for (const auto& row : rows) {
                 if (row.state == static_cast<int>(WatchState::Unwatched) &&
                     std::isfinite(row.number) && row.number == std::trunc(row.number)) {
-                    entry.resumeNumber = row.number;
+                    resumeAt(row);
                     break;
                 }
             }
@@ -516,7 +521,8 @@ FROM episode WHERE slug = ?
     }
     auto ahead = database_.run(QStringLiteral(R"sql(
 SELECT number,
-       EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = episode.slug AND f.number = episode.number)
+       EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = episode.slug AND f.number = episode.number),
+       position_ms, duration_ms
 FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
 )sql"),
                                {entry.slug, *entry.resumeNumber});
@@ -525,6 +531,11 @@ FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
     }
     while (ahead->next()) {
         const auto number = ahead->value(0).toDouble();
+        if (number == *entry.resumeNumber && ahead->value(2).toLongLong() > 0) {
+            // In progress, or left halfway for another one.
+            entry.resumePositionMs = ahead->value(2).toLongLong();
+            entry.resumeDurationMs = ahead->value(3).toLongLong();
+        }
         if (ahead->value(1).toBool()) {
             entry.resumeOnDisk = entry.resumeOnDisk || number == *entry.resumeNumber;
             ++entry.unwatchedOnDisk;
@@ -929,22 +940,23 @@ Stored<void> LibraryRepository::writeWatchState(const QString& slug, double numb
     if (auto ensured = ensureEpisode(slug, number); !ensured) {
         return ensured;
     }
-    const bool watching = state == WatchState::Watching;
     auto result = database_.run(
         QStringLiteral("UPDATE episode SET state = ?, position_ms = ?, duration_ms = "
                        "CASE WHEN ? > 0 THEN ? ELSE duration_ms END, state_at = ?, is_new = 0 "
                        "WHERE slug = ? AND number = ?"),
-        {static_cast<int>(state), watching ? std::max<qint64>(position_ms, 0) : 0, duration_ms,
+        {static_cast<int>(state),
+         state == WatchState::Watched ? 0 : std::max<qint64>(position_ms, 0), duration_ms,
          duration_ms, nowMs(), slug, number});
     if (!result) {
         return std::unexpected(result.error());
     }
-    if (watching) {
-        // Only one episode of an anime is "in progress" at a time.
-        auto others =
-            database_.run(QStringLiteral("UPDATE episode SET state = 0, position_ms = 0 WHERE "
-                                         "slug = ? AND state = 1 AND number <> ?"),
-                          {slug, number});
+    if (state == WatchState::Watching) {
+        // Only one episode of an anime is "in progress" at a time. The one left for it keeps its
+        // minute, for when it is played again.
+        auto others = database_.run(
+            QStringLiteral("UPDATE episode SET state = 0 WHERE slug = ? AND state = 1 AND "
+                           "number <> ?"),
+            {slug, number});
         if (!others) {
             return std::unexpected(others.error());
         }

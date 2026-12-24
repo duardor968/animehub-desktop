@@ -509,6 +509,24 @@ private slots:
         QCOMPARE((*entry)->resumePositionMs, 5'000);
         const auto fourth = repository_->episode(slug, 4);
         QCOMPARE((*fourth)->state, WatchState::Unwatched); // one episode in progress at a time
+        QCOMPARE((*fourth)->positionMs, 61'000);           // the one left keeps its minute
+        // It goes on there when its turn comes, in the list and on its own; a mark clears it.
+        QVERIFY(repository_->setWatchState(slug, 3, WatchState::Watched));
+        entry = repository_->entry(slug);
+        QCOMPARE((*entry)->resumeNumber, 4.0);
+        QCOMPARE((*entry)->resumePositionMs, 61'000);
+        QCOMPARE((*entry)->resumeDurationMs, 1'440'000);
+        const auto listed = repository_->entries();
+        const auto same = std::ranges::find(*listed, slug, &LibraryEntry::slug);
+        QVERIFY(same != listed->cend());
+        QCOMPARE(same->resumeNumber, 4.0);
+        QCOMPARE(same->resumePositionMs, 61'000);
+        QCOMPARE(same->resumeDurationMs, 1'440'000);
+        QVERIFY(repository_->setWatchState(slug, 4, WatchState::Unwatched));
+        QCOMPARE((*repository_->episode(slug, 4))->positionMs, 0);
+        QCOMPARE((*repository_->entry(slug))->resumePositionMs, 0);
+        QVERIFY(repository_->setWatchState(slug, 4, WatchState::Unwatched, 61'000)); // an undo
+        QCOMPARE((*repository_->episode(slug, 4))->positionMs, 61'000);
         QVERIFY((*entry)->lastActivityAt.isValid());
 
         QVERIFY(repository_->setWatchedThrough(slug, 4));

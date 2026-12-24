@@ -297,12 +297,14 @@ QVariant EpisodeModel::data(const QModelIndex& index, int role) const {
     case WatchStateRole:
         return static_cast<int>(episode.state);
     case ProgressRole:
-        return episode.state == library::WatchState::Watching && episode.durationMs > 0
+        // In progress, or left halfway for another one.
+        return (episode.state == library::WatchState::Watching || episode.positionMs > 0) &&
+                       episode.durationMs > 0
                    ? static_cast<double>(episode.positionMs) /
                          static_cast<double>(episode.durationMs)
                    : -1.0;
     case ProgressTextRole:
-        if (episode.state == library::WatchState::Watching && episode.positionMs > 0) {
+        if (episode.positionMs > 0) {
             return episode.durationMs > 0
                        ? display::clock(episode.positionMs) + QStringLiteral(" de ") +
                              display::clock(episode.durationMs)

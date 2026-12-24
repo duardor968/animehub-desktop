@@ -128,6 +128,7 @@ public:
 
     // Where the player, or the position a person typed, leaves an episode. Marks by hand are the
     // ones below: those are part of the history too.
+    // An unwatched episode may have a minute too: it was left halfway for another one.
     Stored<void> setWatchState(const QString& slug, double number, WatchState state,
                                qint64 position_ms = 0, qint64 duration_ms = 0);
     Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);

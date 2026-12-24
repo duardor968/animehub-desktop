@@ -985,7 +985,7 @@ std::expected<void, QString> AppController::play(const library::LibraryEntry& an
          .filePath = episode.filePath,
          .title = single ? anime.title
                          : anime.title + QStringLiteral(" · ") + display::episode(episode.number),
-         .startMs = episode.state == library::WatchState::Watching ? episode.positionMs : 0});
+         .startMs = episode.positionMs});
     if (!started && !QFile::exists(episode.filePath) &&
         library_repository_->clearEpisodeFile(anime.slug, episode.number)) {
         library_->announce(anime.slug);

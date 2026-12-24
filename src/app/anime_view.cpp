@@ -1065,8 +1065,7 @@ QString AnimeView::primaryText() const {
     switch (summary_.primary) {
     case PrimaryAction::Play: {
         const auto episode = summary_.target ? episodes_.episode(*summary_.target) : std::nullopt;
-        const bool resume =
-            episode && episode->state == WatchState::Watching && episode->positionMs > 0;
+        const bool resume = episode && episode->positionMs > 0;
         return (resume ? QStringLiteral("Continuar") : QStringLiteral("Ver")) + object({});
     }
     case PrimaryAction::Rewatch:
@@ -1425,7 +1424,7 @@ void AnimeView::play(double number) {
          .number = number,
          .filePath = episode->filePath,
          .title = single() ? title() : title() + QStringLiteral(" · ") + display::episode(number),
-         .startMs = episode->state == WatchState::Watching ? episode->positionMs : 0});
+         .startMs = episode->positionMs});
     if (!started) {
         if (!QFile::exists(episode->filePath)) {
             report(services_.library.repository().clearEpisodeFile(slug_, number));

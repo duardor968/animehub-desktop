@@ -525,6 +525,13 @@ private slots:
         QCOMPARE(one_left.view->primaryText(), QStringLiteral("Continuar ep. 2"));
         QVERIFY(one_left.view->showSecondaryDownload());
         QCOMPARE(one_left.view->batchDownloadText(), QStringLiteral("Descargar ep. 8"));
+        // Left for the next one and back to it: it goes on at its minute.
+        QVERIFY(one_left.repo->setWatchState(QStringLiteral("a"), 3, library::WatchState::Watching,
+                                             5'000, 1'440'000));
+        QVERIFY(
+            one_left.repo->setWatchState(QStringLiteral("a"), 3, library::WatchState::Unwatched));
+        one_left.show();
+        QCOMPARE(one_left.view->primaryText(), QStringLiteral("Continuar ep. 2"));
 
         // 7) Caught-up airing (8/8 watched) with missing files -> DownloadAll (not Upcoming).
         Fixture caught_up_airing;
