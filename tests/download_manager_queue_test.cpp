@@ -1719,6 +1719,45 @@ private slots:
         QVERIFY(!leftovers(f_.downloadsDir).isEmpty());
     }
 
+    // Its files are looked for in another thread: the transfer that starts first must not take
+    // them.
+    void aRemovalUndoneBeforeItsFilesAreGoneDownloadsFromNothing() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.engine->activeGids().size(), 2, kDownloadTestTimeout);
+        f_.manager->pauseAll();
+        // No transfer holds the files any more.
+        int found = 0;
+        f_.restart(true, [&found](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            found += QFileInfo::exists(entry.partialPath) ? 1 : 0;
+            FakeTransferEngine::writeBytes(entry.partialPath, megaEncrypted());
+            entry.status = decltype(entry.status)::Complete;
+            entry.completedBytes = entry.totalBytes = megaEncrypted().size();
+            return std::nullopt;
+        });
+        const auto back = f_.taskFor(kFrieren, 1)->id;
+        const auto gone = f_.taskFor(kFrieren, 2)->id;
+        const auto partial = f_.taskOf(back)->targetPath + QStringLiteral(".mega");
+        const auto other = f_.taskOf(gone)->targetPath + QStringLiteral(".mega");
+        QVERIFY(QFileInfo::exists(partial) && QFileInfo::exists(other));
+        const auto removed = f_.manager->removeAll({back, gone});
+        QCOMPARE(removed.size(), 2);
+        const auto first = std::ranges::find(removed, back, &Task::id);
+        QCOMPARE(f_.manager->putBack({*first}), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(other), kDownloadTestTimeout);
+
+        const int added = f_.engine->addCount();
+        f_.manager->resume(back);
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(back)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.engine->addCount(), added + 1);
+        QCOMPARE(found, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(leftovers(f_.downloadsDir).isEmpty(), kDownloadTestTimeout);
+    }
+
     void putBackChangesNothingWhenItCannotBeSaved() {
         QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
         const auto removed = f_.manager->removeAll({f_.taskFor(kFrieren, 1)->id});

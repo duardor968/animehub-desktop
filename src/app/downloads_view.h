@@ -476,6 +476,7 @@ private:
     };
 
     void rebuild();
+    void rebuildLater();
     [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
                               bool in_line, const Context& context);
     [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks) const;

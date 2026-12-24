@@ -672,7 +672,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     const auto full_later = [this] {
         invalidateDiskCache();
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
     };
     // A task's file and folder are looked at again when that task changes, not on every change.
     const auto task_later = [this](qint64 id) {
@@ -680,7 +680,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
             invalidateTask(*task);
         }
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
     };
     connect(&manager_, &downloads::DownloadManager::loaded, this, full_later);
     connect(&manager_, &downloads::DownloadManager::taskAdded, this, task_later);
@@ -689,7 +689,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         // Cancelling may take an empty folder with it; the folders are few, the files many.
         dir_exists_cache_.clear();
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
     });
     connect(&manager_, &downloads::DownloadManager::taskChanged, this, &DownloadsView::taskChanged);
     // The library has the video now, maybe long after the episode finished (recordPending()):
@@ -699,11 +699,11 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
             invalidateSeries(task->slug);
         }
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
     });
     connect(&manager_, &downloads::DownloadManager::megaQuotaChanged, this, [this] {
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
     });
     connect(&manager_, &downloads::DownloadManager::actionNotSaved, this, [this] {
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
@@ -747,7 +747,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         if (std::ranges::any_of(tasks, [](const Task& task) { return !inLine(task.state); })) {
             completed_dirty_ = true;
         }
-        rebuild_timer_.start();
+        rebuildLater();
     });
 
     last_schedule_ = settings_.downloadSchedule();
@@ -1668,10 +1668,17 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const
     return problems;
 }
 
+void DownloadsView::rebuildLater() {
+    // Not started again by each of a thousand episodes: on Windows that costs more than the rest.
+    if (!rebuild_timer_.isActive()) {
+        rebuild_timer_.start();
+    }
+}
+
 // Counts the bytes the session downloads: what a transfer adds between two looks at it, and
 // the rest of the file when it ends. Decrypting a MEGA file is not downloading.
 void DownloadsView::taskChanged(qint64 id) {
-    rebuild_timer_.start();
+    rebuildLater();
     const auto task = manager_.task(id);
     if (!task) {
         invalidateDiskCache();
@@ -1931,7 +1938,7 @@ void DownloadsView::setWindowShown(bool shown) {
     if (shown) {
         invalidateDiskCache();
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
     }
     emit windowShownChanged();
     tellBinned();
@@ -2326,7 +2333,7 @@ void DownloadsView::setKeepAhead(downloads::KeepAhead& keep_ahead) {
             [this](const downloads::BinnedEpisodes& episodes) {
                 invalidateDiskCache();
                 completed_dirty_ = true;
-                rebuild_timer_.start();
+                rebuildLater();
                 binned_.append(episodes);
                 tellBinned();
             });
@@ -2380,7 +2387,7 @@ void DownloadsView::tellBinned() {
         }
         invalidateDiskCache();
         completed_dirty_ = true;
-        rebuild_timer_.start();
+        rebuildLater();
         sayMissingInBin(missing);
     };
     emit undoable(text);

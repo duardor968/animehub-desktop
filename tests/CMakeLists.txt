@@ -275,6 +275,7 @@ endif()
 qt_add_executable(download-queue-probe download_queue_probe.cpp ../src/app/library_model.cpp
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
   ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
+  ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/episode_model.cpp
   ../src/app/app_settings.cpp)
 target_include_directories(download-queue-probe PRIVATE ../src)
 target_compile_definitions(download-queue-probe PRIVATE

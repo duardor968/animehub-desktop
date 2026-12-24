@@ -1,10 +1,14 @@
 // What a long queue costs the interface's thread: each action of the Downloads page, with its
-// save and the page's update, on 1,000 episodes in line. Not a test: it is run by hand, in
-// Release, before and after a change to the queue or its page.
-//   .\scripts\run.ps1 out\build\windows-release\download-queue-probe.exe [episodes]
+// save and what follows it (that page, the library and the page of a series in the queue), on
+// 1,000 episodes in line. Not a test: it is run by hand, in Release, before and after a change to
+// the queue or its page. The Release presets build no tests:
+//   cmake --preset windows-release -B <folder> -DBUILD_TESTING=ON
+//   cmake --build <folder> --target download-queue-probe
+//   .\scripts\run.ps1 <folder>\download-queue-probe.exe [episodes]
 // Each line gives the call itself and the longest turn of the event loop until it settles: the
 // median of five, and the worst in parentheses.
 
+#include "app/anime_view.h"
 #include "app/app_settings.h"
 #include "app/downloads_view.h"
 #include "app/library_model.h"
@@ -12,6 +16,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QThread>
 
 #include <cstdio>
 
@@ -25,6 +30,9 @@ public:
     using QCoreApplication::QCoreApplication;
 
     bool notify(QObject* receiver, QEvent* event) override {
+        if (!QThread::isMainThread()) {
+            return QCoreApplication::notify(receiver, event);
+        }
         if (depth_++ > 0) {
             const bool done = QCoreApplication::notify(receiver, event);
             --depth_;
@@ -51,6 +59,7 @@ struct Page {
     std::unique_ptr<app::AppSettings> settings;
     std::unique_ptr<app::LibraryModel> list;
     std::unique_ptr<app::DownloadsView> view;
+    std::unique_ptr<app::AnimeView> anime;
     QStringList slugs;
 
     void open(int series, int episodes) {
@@ -91,9 +100,13 @@ struct Page {
         list = std::make_unique<app::LibraryModel>(*library, *queue.manager, *queue.api);
         list->start();
         view = std::make_unique<app::DownloadsView>(*queue.manager, *library, *player, *settings);
+        anime = std::make_unique<app::AnimeView>(
+            app::Services{*queue.api, *library, *queue.manager, *player, *settings});
+        anime->open(slugs.last());
     }
 
     ~Page() {
+        anime.reset();
         view.reset();
         list.reset();
         queue.cleanup();

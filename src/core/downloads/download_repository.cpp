@@ -72,7 +72,9 @@ constexpr auto kUpdate =
     "queue_order = ?, updated_at = ?, finished_at = ?, paused_with_all = ?, engine = ?, "
     "engine_endpoint = ?, engine_device = ?, engine_job_id = ?, engine_link_ids = ?, "
     "engine_submission = ?, engine_phase = ?, engine_destination = ?, forced = ? WHERE id = ?";
-// The same, then what a task never changes.
+// Moving a series may number the whole queue again: only that, and no index with it.
+constexpr auto kMove = "UPDATE download SET queue_order = ?, updated_at = ? WHERE id = ?";
+// What kUpdate sets, then what a task never changes.
 constexpr auto kRestore =
     "INSERT INTO download (state, provider, source_id, target_path, bytes_done, bytes_total, "
     "error_code, error_detail, attempts, retry_at, queue_order, updated_at, finished_at, "
@@ -379,7 +381,8 @@ Stored<QList<qint64>> DownloadRepository::remoteTaskIds(const QString& sourceReq
 }
 
 Stored<void> DownloadRepository::write(const QueueWrite& changes) {
-    if (changes.changed.isEmpty() && changes.removed.isEmpty() && changes.restored.isEmpty()) {
+    if (changes.changed.isEmpty() && changes.moved.isEmpty() && changes.removed.isEmpty() &&
+        changes.restored.isEmpty()) {
         return {};
     }
     return database_.transaction([&] { return writeRows(changes); });
@@ -405,6 +408,12 @@ Stored<void> DownloadRepository::writeRows(const QueueWrite& changes) {
     };
     if (auto saved = each(QLatin1StringView(kUpdate), changes.changed, updateBindings); !saved) {
         return saved;
+    }
+    if (auto moved =
+            each(QLatin1StringView(kMove), changes.moved,
+                 [](const Task& task) { return QVariantList{task.queueOrder, nowMs(), task.id}; });
+        !moved) {
+        return moved;
     }
     if (auto removed = each(QStringLiteral("DELETE FROM download WHERE id = ?"), changes.removed,
                             [](qint64 id) { return QVariantList{id}; });

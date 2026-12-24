@@ -60,7 +60,12 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     });
     for (const auto signal :
          {&downloads::DownloadManager::taskAdded, &downloads::DownloadManager::taskRemoved}) {
-        connect(&downloads_, signal, &rebuild_timer_, qOverload<>(&QTimer::start));
+        connect(&downloads_, signal, &rebuild_timer_, [this] {
+            // Not started again by each of a thousand episodes.
+            if (!rebuild_timer_.isActive()) {
+                rebuild_timer_.start();
+            }
+        });
     }
     connect(&downloads_, &downloads::DownloadManager::loaded, &rebuild_timer_,
             qOverload<>(&QTimer::start));

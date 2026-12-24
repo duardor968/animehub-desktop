@@ -315,7 +315,7 @@ AnimeView::AnimeView(Services services, QObject* parent)
             }
             // Another series moving in the queue moves the next episode's place in it.
             if (summary_.place > 0) {
-                update(groups_.action | groups_.loading);
+                updateFromQueue();
             }
             return;
         }
@@ -332,7 +332,7 @@ AnimeView::AnimeView(Services services, QObject* parent)
         if (moved) {
             invalidateFolder();
         }
-        update(groups_.action | groups_.loading);
+        updateFromQueue();
     };
     connect(&services_.downloads, &downloads::DownloadManager::taskAdded, this,
             [on_task](qint64 id) { on_task(id, true); });
@@ -342,9 +342,8 @@ AnimeView::AnimeView(Services services, QObject* parent)
         if (slug_.isEmpty()) {
             return;
         }
-        readTasks();
         invalidateFolder();
-        update(groups_.action | groups_.loading);
+        updateFromQueue(true);
     });
     connect(&services_.settings, &AppSettings::dubbedChanged, this, [this] {
         if (!slug_.isEmpty()) {
@@ -560,7 +559,22 @@ void AnimeView::syncSynopsis() {
     emit synopsisChanged();
 }
 
+// The summary and the tasks read the whole queue, which tells of each of the episodes an action
+// changes: they are read once, after the last one.
+void AnimeView::updateFromQueue(bool removed) {
+    summary_stale_ = true;
+    tasks_stale_ |= removed;
+    update(groups_.loading);
+}
+
 void AnimeView::notifyChanges() {
+    if (std::exchange(tasks_stale_, false)) {
+        readTasks();
+    }
+    if (std::exchange(summary_stale_, false)) {
+        summary_ = summarize();
+        dirty_ |= groups_.action;
+    }
     notifier_.emitChanges(*this, std::exchange(dirty_, 0));
 }
 

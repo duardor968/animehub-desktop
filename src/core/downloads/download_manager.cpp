@@ -97,6 +97,12 @@ bool hasVideoExtension(const QString& path) {
     return kExtensions.contains(QFileInfo(path).suffix().toLower());
 }
 
+// What a transfer leaves beside its episode until it ends.
+QStringList partialsOf(const QString& final_path) {
+    return {final_path + QStringLiteral(".part"), final_path + QStringLiteral(".part.aria2"),
+            final_path + QStringLiteral(".mega"), final_path + QStringLiteral(".mega.aria2")};
+}
+
 // The series whose episodes take places among those of another one.
 QSet<QString> scatteredSeries(const QList<Task>& line) {
     QMap<qint64, QString> places;
@@ -1610,6 +1616,9 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
         fail(id, TaskIssue::Storage, QStringLiteral("destination outside the download folder"));
         return;
     }
+    if (discarded_.remove(task.targetPath)) {
+        deletePartials(task.targetPath);
+    }
     // Finished already, when the queue could not be saved: nothing is downloaded twice.
     if (const auto path = finishedFile(task, size)) {
         task.provider = provider;
@@ -2103,7 +2112,14 @@ bool DownloadManager::act(const std::function<Plan(bool resume)>& build) {
     auto plan = build(true);
     bool refused = false;
     if (!plan.tasks.isEmpty()) {
-        if (const auto saved = write({.changed = plan.tasks.values()}); !saved) {
+        QueueWrite changes;
+        for (const auto& task : std::as_const(plan.tasks)) {
+            auto placed = tasks_.value(task.id);
+            placed.queueOrder = task.queueOrder;
+            const bool moved = placed == task && !unsaved_.contains(task.id);
+            (moved ? changes.moved : changes.changed).append(task);
+        }
+        if (const auto saved = write(changes); !saved) {
             refused = !plan.resumed.isEmpty();
             if (refused) {
                 plan = build(false);
@@ -2315,9 +2331,50 @@ void DownloadManager::dropTransfer(qint64 id, std::function<void()> stopped) {
 }
 
 void DownloadManager::deletePartials(const QString& final_path) {
-    removeFiles({final_path + QStringLiteral(".part"), final_path + QStringLiteral(".part.aria2"),
-                 final_path + QStringLiteral(".mega"), final_path + QStringLiteral(".mega.aria2")},
-                10);
+    removeFiles(partialsOf(final_path), 10);
+}
+
+void DownloadManager::discardPartials(const QStringList& final_paths) {
+    if (final_paths.isEmpty()) {
+        return;
+    }
+    const auto search = ++discard_search_;
+    for (const auto& path : final_paths) {
+        discarded_.insert(path, search);
+    }
+    QPointer<DownloadManager> self(this);
+    QThreadPool::globalInstance()->start([self, search, final_paths] {
+        QStringList found;
+        for (const auto& path : final_paths) {
+            if (std::ranges::any_of(partialsOf(path), [](const QString& partial) {
+                    return QFileInfo::exists(partial);
+                })) {
+                found.append(path);
+            }
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, search, final_paths, found] {
+            if (!self || self->stopping_) {
+                return; // the next start sweeps them
+            }
+            // Of an episode asked for again, its own start decides.
+            QSet<QString> in_line;
+            for (const auto& task : std::as_const(self->tasks_)) {
+                if (inLine(task)) {
+                    in_line.insert(task.targetPath);
+                }
+            }
+            for (const auto& path : found) {
+                if (!in_line.contains(path)) {
+                    self->deletePartials(path);
+                }
+            }
+            for (const auto& path : final_paths) {
+                if (!in_line.contains(path) && self->discarded_.value(path) == search) {
+                    self->discarded_.remove(path);
+                }
+            }
+        });
+    });
 }
 
 void DownloadManager::removeFiles(const QStringList& paths, int attempts_left) {
@@ -2559,6 +2616,7 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         tasks_[item.task.id] = item.task;
         syncEpisodeIndex(tasks_[item.task.id]);
     }
+    QStringList discarded;
     for (const auto& item : planned) {
         const auto id = item.task.id;
         switch (item.kind) {
@@ -2572,6 +2630,12 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         case CancelKind::Native:
             if (item.hasStaging) {
                 dropStaging(id);
+            }
+            if (live_.value(id).gid.isEmpty()) {
+                dropTransfer(id);
+                discarded.append(item.task.targetPath);
+                live_.remove(id);
+                break;
             }
             // The partial files go once the engine has let go of them, unless the episode was
             // asked for again meanwhile: they are then that task's.
@@ -2587,6 +2651,7 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
             break;
         }
     }
+    discardPartials(discarded);
     for (const auto& task : std::as_const(changes.changed)) {
         emit taskChanged(task.id);
     }
@@ -2614,6 +2679,7 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
     QList<Task> given_up;
     QList<qint64> unfinished;
     QList<qint64> done;
+    QStringList discarded;
     for (const auto id : QSet<qint64>(ids.cbegin(), ids.cend())) {
         const auto it = tasks_.constFind(id);
         if (it == tasks_.cend()) {
@@ -2626,7 +2692,7 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
         }
         done.append(id);
         if (it->state == TaskState::Failed) {
-            deletePartials(it->targetPath);
+            discarded.append(it->targetPath);
             given_up.append(*it);
         }
     }
@@ -2634,6 +2700,7 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
         return {};
     }
     cancelBatch(unfinished, true, done);
+    discardPartials(discarded);
     announceDismissed(given_up);
     pump();
     return before;

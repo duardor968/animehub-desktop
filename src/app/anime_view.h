@@ -472,6 +472,7 @@ private:
     // once per event-loop turn.
     void update(quint64 groups);
     void syncSynopsis();
+    void updateFromQueue(bool removed = false);
     // Announces the groups of properties that changed since the last time.
     void notifyChanges();
     void report(const storage::Stored<void>& result);
@@ -534,8 +535,10 @@ private:
         quint64 folder = 0;
         quint64 all = 0;
     } groups_;
-    quint64 dirty_ = 0;      // the groups to read on the next notifyChanges()
-    mutable QString folder_; // downloadFolder, native separators
+    quint64 dirty_ = 0;          // the groups to read on the next notifyChanges()
+    bool summary_stale_ = false; // the queue changed since: made again there
+    bool tasks_stale_ = false;   // and one of its episodes left it
+    mutable QString folder_;     // downloadFolder, native separators
     mutable bool folder_stale_ = true;
     mutable int folder_reads_ = 0;
     bool positioned_ = false;

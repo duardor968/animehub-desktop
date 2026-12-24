@@ -344,6 +344,9 @@ private:
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
     void removeFiles(const QStringList& paths, int attempts_left);
+    // The same for the episodes that leave the queue, maybe a thousand: which of them have any is
+    // asked off the interface's thread.
+    void discardPartials(const QStringList& final_paths);
     void removeLeftovers(const QList<Leftover>& found);
     [[nodiscard]] bool isCurrent(qint64 id, quint64 generation, TaskState state) const;
     // Tasks holding one of the `maxConcurrent` slots of their kind: native ones looking for
@@ -413,6 +416,11 @@ private:
     QHash<qint64, Task> undeleted_;
     QHash<qint64, FinishedFile> unrecorded_;
     bool save_failure_reported_ = false;
+    // Episodes that left the queue with their partial files maybe still on disk, by the search
+    // that looks for them. One asked for again deletes them before its transfer starts, and
+    // starts from nothing.
+    QHash<QString, quint64> discarded_;
+    quint64 discard_search_ = 0;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;

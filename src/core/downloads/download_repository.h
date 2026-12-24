@@ -14,6 +14,7 @@ using storage::Stored;
 // Rows that change, rows that go and rows that come back with the id they had, together.
 struct QueueWrite {
     QList<Task> changed;
+    QList<Task> moved; // only their place in the queue
     QList<qint64> removed;
     QList<Task> restored;
 };
