@@ -37,7 +37,8 @@ Item {
 
     readonly property int gap: Theme.posterGap
     readonly property int columns: Math.max(1, Math.round((width + gap) / (itemTarget + gap)))
-    readonly property real cardWidth: (width - (columns - 1) * gap) / columns
+    // Never below 0, as a page not laid out yet would say: the list would build every card.
+    readonly property real cardWidth: Math.max(0, (width - (columns - 1) * gap) / columns)
     readonly property bool tiled: tile !== null && list.count > 0 && list.count < Math.min(tileBelow, columns)
     // The first whole card on view; kept across resizes so the row never stops mid-card.
     property int first: 0

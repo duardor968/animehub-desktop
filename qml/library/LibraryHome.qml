@@ -109,7 +109,7 @@ Item {
         Column {
             id: content
             x: Theme.section
-            width: Math.min(1280, page.width - 2 * Theme.section)
+            width: Math.max(0, Math.min(1280, page.width - 2 * Theme.section))
             topPadding: root.led ? 0 : Tokens.topBarHeight + 24
             bottomPadding: Theme.section
             spacing: 30
