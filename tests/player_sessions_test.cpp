@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
 #include <QUrlQuery>
 
 #ifdef Q_OS_WIN
@@ -23,6 +24,8 @@
 #include <QDBusObjectPath>
 #endif
 
+#include <future>
+#include <memory>
 #include <utility>
 
 using namespace animehub;
@@ -316,6 +319,7 @@ class PlayerSessionsTest final : public QObject {
     QList<QStringList> started_;
     std::unique_ptr<Player> player_;
     QStringList problems_;
+    QStringList said_; // what plays: "2", "2 paused", "-"
 
     [[nodiscard]] QString path(int number) const {
         return QDir::toNativeSeparators(root_->filePath(
@@ -347,6 +351,13 @@ class PlayerSessionsTest final : public QObject {
             *library_, [this] { return settings_; }, [](const QString&) { return false; });
         connect(player_.get(), &Player::problem, this,
                 [this](const QString& text) { problems_.append(text); });
+        connect(player_.get(), &Player::playbackChanged, this,
+                [this](const QString& slug, double number, bool paused) {
+                    said_.append(slug.isEmpty()
+                                     ? QStringLiteral("-")
+                                     : QString::number(number) +
+                                           (paused ? QStringLiteral(" paused") : QString()));
+                });
     }
 
 private slots:
@@ -369,6 +380,7 @@ private slots:
         }
         started_.clear();
         problems_.clear();
+        said_.clear();
     }
 
     void cleanup() {
@@ -436,6 +448,10 @@ private slots:
         const int stopped = vlc.looks;
         QTRY_VERIFY_WITH_TIMEOUT(vlc.looks >= stopped + 2, 10'000);
         QVERIFY(player_->isTracking());
+        // Still stopped a while later, nothing plays; a moment of it, between two files, says none.
+        const QStringList played{QStringLiteral("1"), QStringLiteral("2"),
+                                 QStringLiteral("2 paused"), QStringLiteral("-")};
+        QTRY_COMPARE_WITH_TIMEOUT(said_, played, 10'000);
 
         // AnimeHub closes: what was seen last is kept, and VLC is told nothing.
         player_.reset();
@@ -578,8 +594,8 @@ private slots:
         };
         settings_.app.reset();
         QVERIFY(player_->play(request(1)));
+        QTRY_COMPARE(started_.size(), 1);
         QCOMPARE(asked, QStringList{QStringLiteral("mp4")});
-        QCOMPARE(started_.size(), 1);
         QVERIFY(player_->isTracking());
         QCOMPARE(episode(1).state, library::WatchState::Unwatched); // opening it is not watching it
 
@@ -589,12 +605,49 @@ private slots:
                                        .program = QStringLiteral("mpv")};
         };
         QVERIFY(player_->play(request(1, 5'000)));
+        QTRY_COMPARE(started_.size(), 2);
         QVERIFY(player_->isTracking());
         QVERIFY(started_.at(1).at(0).startsWith(QStringLiteral("--input-ipc-server=")));
         QCOMPARE(
             started_.at(1).mid(1, 4),
             (QStringList{QStringLiteral("--{"), QStringLiteral("--start=5.0"),
                          QStringLiteral("--force-media-title=Frieren · Episodio 1"), path(1)}));
+    }
+
+    // A system slow to say its player holds nothing: the person plays another meanwhile, and only
+    // that one opens. Without a player at all, the person is told.
+    void theSystemMayTakeItsTimeToAnswer() {
+        use(platform::PlayerId::Vlc);
+        const auto answer = std::make_shared<std::promise<void>>();
+        settings_.kind = PlayerKind::System;
+        settings_.systemPlayer = [app = settings_.app,
+                                  wait = answer->get_future().share()](const QString& suffix) {
+            if (suffix == u"mp4") {
+                wait.wait();
+            }
+            return suffix == u"avi" ? std::nullopt : app;
+        };
+        settings_.app.reset();
+        QVERIFY(player_->play(request(1)));
+        QVERIFY(started_.isEmpty());
+        auto other = request(2);
+        other.filePath = root_->filePath(QStringLiteral("2.mkv"));
+        QVERIFY(QFile::copy(path(2), other.filePath));
+        QVERIFY(player_->play(other));
+        QTRY_COMPARE(started_.size(), 1);
+        QVERIFY(started_.at(0).contains(QDir::toNativeSeparators(other.filePath)));
+        answer->set_value();
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(started_.size(), 1);
+
+        other.filePath = root_->filePath(QStringLiteral("2.avi"));
+        QVERIFY(QFile::copy(path(2), other.filePath));
+        QVERIFY(player_->play(other));
+        QTRY_COMPARE(problems_.size(), 1);
+        QVERIFY(problems_.first().contains(
+            QStringLiteral("no tiene una aplicación asociada a este tipo de archivo")));
+        QCOMPARE(episode(2).state, library::WatchState::Unwatched);
     }
 
 #ifdef Q_OS_WIN
@@ -633,6 +686,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 4'000, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
 
+        mpc.tell(0x50000002, QStringLiteral("1"));
+        QCoreApplication::processEvents();
+        QCOMPARE(said_, (QStringList{QStringLiteral("1"), QStringLiteral("2"),
+                                     QStringLiteral("2 paused")}));
+
         // Stopped, it says 0: what was seen last stands.
         mpc.tell(0x50000008, QStringLiteral("61.000"));
         mpc.tell(0x50000002, QStringLiteral("2"));
@@ -643,6 +701,7 @@ private slots:
         QVERIFY(player_->play(request(3)));
         QTRY_VERIFY_WITH_TIMEOUT(mpc.closed, 10'000);
         QTRY_COMPARE(episode(2).positionMs, 61'000);
+        QCOMPARE(said_.last(), QStringLiteral("-"));
 
         // AnimeHub closes: the player is left alone, and what it still tells goes nowhere.
         FakeMpc next(started_.at(1));
@@ -656,6 +715,37 @@ private slots:
         QVERIFY(!next.closed);
         QCOMPARE(episode(3).positionMs, 30'000);
         QCOMPARE(problems_, QStringList());
+    }
+
+    // MPC-BE tells only the name: of two episodes in its list that have it, neither.
+    void aNameOfTwoEpisodesIsNeither() {
+        QStringList files;
+        for (const auto* folder : {"uno", "dos"}) {
+            QVERIFY(QDir(root_->path()).mkpath(QString::fromLatin1(folder)));
+            const auto file =
+                root_->filePath(QString::fromLatin1(folder) + QStringLiteral("/Cap.mp4"));
+            QVERIFY(QFile::copy(path(1), file));
+            QVERIFY(
+                library_->setEpisodeFile(kSlug, 10.0 + static_cast<double>(files.size()), file, 5));
+            files.append(file);
+        }
+        use(platform::PlayerId::MpcBe);
+        QVERIFY(player_->play(
+            {.slug = kSlug, .number = 3, .filePath = path(3), .title = QStringLiteral("Frieren")}));
+        FakeMpc mpc(started_.at(0));
+        QCOMPARE(mpc.files.size(), 3);
+        mpc.connect();
+        mpc.open(QFileInfo(path(3)).fileName());
+        mpc.tell(0x50000007, QStringLiteral("30.000"));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(3).positionMs, 30'000, 10'000);
+        mpc.open(QStringLiteral("Cap.mp4"));
+        mpc.tell(0x50000007, QStringLiteral("1439.000"));
+        QCoreApplication::processEvents();
+        QCOMPARE(said_, (QStringList{QStringLiteral("3"), QStringLiteral("-")}));
+        player_.reset();
+        QCOMPARE(episode(10).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(11).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(3).positionMs, 30'000);
     }
 
     // Windows of other programs are not heard.
@@ -736,6 +826,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 9'000, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
         QCOMPARE(haruna.jumps.size(), 2); // only the first file starts later
+        haruna.status = QStringLiteral("Paused");
+        QTRY_COMPARE_WITH_TIMEOUT(
+            said_,
+            (QStringList{QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("2 paused")}),
+            10'000);
 
         // Stopped, it says 0.
         haruna.status = QStringLiteral("Stopped");
@@ -746,6 +841,7 @@ private slots:
 
         // Another episode waits for this one to close, and then opens.
         QVERIFY(player_->play(request(3)));
+        QCOMPARE(said_.last(), QStringLiteral("-"));
         QTRY_COMPARE_WITH_TIMEOUT(started_.size(), 2, 10'000);
         QVERIFY(!haruna.bus.interface()->isServiceRegistered(haruna.service));
         QVERIFY(other.bus.interface()->isServiceRegistered(other.service));

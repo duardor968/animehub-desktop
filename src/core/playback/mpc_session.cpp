@@ -76,7 +76,13 @@ void MpcSession::ask() {
         }
         return;
     }
-    if (!file_known_ || !following()) {
+    if (!following()) {
+        return;
+    }
+    if (stopped_ || !file_known_) {
+        nothingPlaying();
+    }
+    if (!file_known_) {
         return;
     }
     if (listed_ < items().size()) {
@@ -105,6 +111,7 @@ void MpcSession::receive(quint32 number, const QString& text) {
         file_known_ = file_known_ && text == u"2";
     } else if (number == kPlayMode) {
         stopped_ = text == u"2";
+        setPaused(text == u"1");
     } else if (number == kNowPlaying) {
         // From the end: a title may carry a "|", a file name cannot.
         const auto duration = text.lastIndexOf(u'|');

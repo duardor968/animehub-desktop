@@ -814,7 +814,7 @@ private slots:
     }
 
     // Skipping to the next episode (Av Pág) and closing mpv halfway: each episode is saved where
-    // it was left (the library then keeps only the last one in progress), and the one never
+    // it was left (the library then has only the last one in progress), and the one never
     // reached stays as it was.
     void savesEachEpisodeWhereMpvLeftIt_data() {
         profileModes();
@@ -879,11 +879,58 @@ private slots:
         QVERIFY2(firstLeftAt >= 1000 && firstLeftAt < 3000,
                  qPrintable(QString::number(firstLeftAt)));
         QCOMPARE(stateOf(1), library::WatchState::Unwatched);
+        QCOMPARE(positionOf(1), firstLeftAt); // kept for when it is played again
         QCOMPARE(stateOf(2), library::WatchState::Watching);
         QVERIFY2(positionOf(2) >= 1000 && positionOf(2) < 3000,
                  qPrintable(QString::number(positionOf(2))));
         QCOMPARE(stateOf(3), library::WatchState::Unwatched);
         QCOMPARE(viewings(), (QStringList{QStringLiteral("1 left"), QStringLiteral("2 left")}));
+    }
+
+    // What plays, as it changes: it starts, pauses, goes on, is another episode and ends.
+    void saysWhatPlays() {
+        const auto first = addEpisode(1);
+        addEpisode(2);
+        const auto config = headlessConfig(QStringLiteral("loop-file=inf\n"));
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QStringList said;
+        QObject::connect(
+            &player, &Player::playbackChanged, &player,
+            [&](const QString& slug, double number, bool paused) {
+                said.append(slug.isEmpty() ? QStringLiteral("-")
+                                           : QString::number(number) +
+                                                 (paused ? QStringLiteral(" paused") : QString()));
+            });
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 1,
+                             .filePath = first,
+                             .title = QStringLiteral("Clip · Episodio 1")}));
+        MpvClient client;
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        // It repeats: a check that fails must not leave it running.
+        const auto quit = qScopeGuard([&client] { client.send({QStringLiteral("quit")}); });
+        QTRY_COMPARE_WITH_TIMEOUT(said, QStringList{QStringLiteral("1")}, 10'000);
+        client.send({QStringLiteral("set_property"), QStringLiteral("pause"), true});
+        QTRY_COMPARE_WITH_TIMEOUT(said.last(), QStringLiteral("1 paused"), 10'000);
+        client.send({QStringLiteral("set_property"), QStringLiteral("pause"), false});
+        QTRY_COMPARE_WITH_TIMEOUT(said.last(), QStringLiteral("1"), 10'000);
+        client.send({QStringLiteral("playlist-next")});
+        QTRY_COMPARE_WITH_TIMEOUT(said.last(), QStringLiteral("2"), 10'000);
+        client.send({QStringLiteral("quit")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 10'000);
+        QCOMPARE(said,
+                 (QStringList{QStringLiteral("1"), QStringLiteral("1 paused"), QStringLiteral("1"),
+                              QStringLiteral("2"), QStringLiteral("-")}));
     }
 
     // Going back to an episode goes on where it was left, not at the minute the player was opened

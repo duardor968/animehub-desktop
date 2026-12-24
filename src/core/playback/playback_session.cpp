@@ -16,6 +16,13 @@ constexpr qint64 kSaveIntervalMs = 5000;
 // get there.
 constexpr qint64 kStartMarginMs = 1500;
 constexpr qint64 kStartWaitMs = 5000;
+// A jump into the ending is not watching it: two positions in a row have to be there, this far
+// apart (players asked once a second; mpv tells dozens). In the last moment one is enough, as the
+// player goes on to the next file before saying another.
+constexpr qint64 kSeenWaitMs = 800;
+constexpr qint64 kAtEndMs = 1500;
+// How long a player says that nothing plays before it is so, and not a change of file.
+constexpr qint64 kSilenceMs = 3000;
 
 QString episodeKey(const QString& slug, double number) {
     return slug + QLatin1Char('\n') + QString::number(number, 'g', 15);
@@ -28,6 +35,18 @@ QString fileKey(const QString& file) {
 #else
     return clean;
 #endif
+}
+
+// Whether `file` tells no more than a name: that alone, or a path only the player sees, as Flatpak
+// gives a sandbox its files in /run/user/<id>/doc/<key>/.
+bool isOnlyName(const QString& file) {
+#ifdef Q_OS_LINUX
+    if (file.startsWith(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) +
+                        QStringLiteral("/doc/"))) {
+        return true;
+    }
+#endif
+    return !QFileInfo(file).isAbsolute();
 }
 
 } // namespace
@@ -69,6 +88,7 @@ void PlaybackSession::finish() {
     if (following_) {
         save(true);
         following_ = false;
+        announce();
     }
     stopFollowing();
 }
@@ -77,6 +97,7 @@ void PlaybackSession::close() {
     if (following_) {
         save(true);
         following_ = false;
+        announce();
     }
     closePlayer();
 }
@@ -108,6 +129,8 @@ bool PlaybackSession::playing(const QString& file) {
     position_ms_ = -1;
     duration_ms_ = 0;
     reached_end_ = false;
+    seen_ = false;
+    ending_.invalidate();
     saved_at_ = {};
     start_ms_ = 0;
     return true;
@@ -118,6 +141,9 @@ void PlaybackSession::setDuration(qint64 ms) {
 }
 
 void PlaybackSession::setPosition(qint64 ms) {
+    playing_ = true;
+    silent_.invalidate();
+    announce();
     if (start_ms_ > 0) {
         if (!starting_.isValid()) {
             starting_.start();
@@ -128,7 +154,48 @@ void PlaybackSession::setPosition(qint64 ms) {
         start_ms_ = 0;
     }
     position_ms_ = ms;
+    if (!countsAsWatched(ms, duration_ms_)) {
+        ending_.invalidate();
+        seen_ = false;
+    } else if (duration_ms_ - ms <= kAtEndMs) {
+        seen_ = true;
+    } else if (!ending_.isValid()) {
+        ending_.start();
+    } else if (ending_.elapsed() >= kSeenWaitMs) {
+        seen_ = true;
+    }
     save(false);
+}
+
+void PlaybackSession::setPaused(bool paused) {
+    paused_ = paused;
+    if (playing_) {
+        announce();
+    }
+}
+
+void PlaybackSession::nothingPlaying(bool certain) {
+    if (!playing_) {
+        return;
+    }
+    if (!silent_.isValid()) {
+        silent_.start();
+    }
+    if (certain || silent_.elapsed() >= kSilenceMs) {
+        playing_ = false;
+        announce();
+    }
+}
+
+void PlaybackSession::announce() {
+    const auto now = following_ && playing_ ? episode_ : std::nullopt;
+    const bool paused = now && paused_;
+    if (now == announced_ && paused == announced_paused_) {
+        return;
+    }
+    announced_ = now;
+    announced_paused_ = paused;
+    emit playbackChanged(now ? now->slug : QString(), now ? now->number : 0, paused);
 }
 
 void PlaybackSession::reachedEnd() {
@@ -136,22 +203,26 @@ void PlaybackSession::reachedEnd() {
     save(true);
 }
 
+// What is kept of a playback: the only place that decides it, for every player. The order matters:
+// each rule goes in its place.
 void PlaybackSession::save(bool final_save) {
     if (!following_ || !episode_ || (!reached_end_ && position_ms_ < 0)) {
         return;
     }
     const auto& [slug, number] = *episode_;
-    const bool watched = reached_end_ || countsAsWatched(position_ms_, duration_ms_);
+    // 1. Whether it is seen.
+    const bool seen = reached_end_ || seen_;
+    // 2. What every position leaves behind, one seen before included: how long it is played.
     const auto marked = library_.recordPlayback({.slug = slug,
                                                  .number = number,
                                                  .positionMs = position_ms_,
                                                  .durationMs = duration_ms_,
-                                                 .finished = watched,
+                                                 .finished = seen,
                                                  .closed = final_save});
     if (!marked) {
         qWarning("playback: %s", qPrintable(marked.error().message));
     }
-    // Watched already, by this playback or because the person said so meanwhile.
+    // 3. Seen already, by this playback or because the person said so meanwhile: it stays so.
     const QString key = episodeKey(slug, number);
     if (watched_.contains(key) || marked.value_or(false)) {
         if (final_save) {
@@ -159,36 +230,30 @@ void PlaybackSession::save(bool final_save) {
         }
         return;
     }
+    // 4. When it counts as started: from the first position.
+    // 5. Not too often. mpv tells the position a moment before the length.
     const auto now = QDateTime::currentDateTimeUtc();
-    // mpv tells the position a moment before the length.
     if (!final_save &&
         (duration_ms_ <= 0 || (saved_at_.isValid() && saved_at_.msecsTo(now) < kSaveIntervalMs))) {
         return;
     }
     saved_at_ = now;
-    const auto stored = watched
-                            ? library_.setWatchState(slug, number, library::WatchState::Watched)
-                            : library_.setWatchState(slug, number, library::WatchState::Watching,
-                                                     position_ms_, duration_ms_);
+    // 6. Its state.
+    const auto stored = seen ? library_.setWatchState(slug, number, library::WatchState::Watched)
+                             : library_.setWatchState(slug, number, library::WatchState::Watching,
+                                                      position_ms_, duration_ms_);
     if (!stored) {
         qWarning("playback: %s", qPrintable(stored.error().message));
         return;
     }
-    if (watched) {
+    if (seen) {
         watched_.insert(key);
     }
     emit progressChanged(slug, number);
 }
 
 qsizetype PlaybackSession::itemOf(const QString& file) const {
-    // A name alone, or a path only the player sees: Flatpak gives a sandbox its files in
-    // /run/user/<id>/doc/<key>/.
-    bool by_name = !QFileInfo(file).isAbsolute();
-#ifdef Q_OS_LINUX
-    by_name = by_name ||
-              file.startsWith(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) +
-                              QStringLiteral("/doc/"));
-#endif
+    const bool by_name = isOnlyName(file);
     const auto wanted = fileKey(by_name ? QFileInfo(file).fileName() : file);
     qsizetype found = -1;
     for (qsizetype i = 0; i < items_.size(); ++i) {
@@ -219,29 +284,43 @@ std::optional<PlaybackSession::Episode> PlaybackSession::episodeAt(const QString
     return std::nullopt;
 }
 
+// Two episodes of that name: neither.
+std::optional<PlaybackSession::Episode> PlaybackSession::episodeNamed(const QString& name) const {
+    QList<Episode> found;
+    const auto add = [&found](const std::optional<Episode>& episode) {
+        if (episode && !found.contains(*episode)) {
+            found.append(*episode);
+        }
+    };
+    const auto file_name = QFileInfo(name).fileName();
+    for (const auto& item : items_) {
+        if (fileKey(QFileInfo(item.filePath).fileName()) == fileKey(file_name)) {
+            add(Episode{.slug = slug_, .number = item.number});
+        }
+    }
+    // A title with a bar in it (PotPlayer's window) names no file of a folder.
+    if (QFileInfo(name).isAbsolute() || file_name == name) {
+        for (const auto& folder : folders_) {
+            add(episodeAt(QDir(folder).filePath(file_name)));
+        }
+    }
+    return found.size() == 1 ? std::optional(found.first()) : std::nullopt;
+}
+
 std::optional<PlaybackSession::Episode> PlaybackSession::episodeFor(const QString& file) {
     const QString trimmed = file.trimmed();
     if (trimmed.isEmpty()) {
         return std::nullopt;
     }
-    if (const auto item = itemOf(file); item >= 0) {
+    const bool only_name = isOnlyName(trimmed);
+    if (const auto item = only_name ? -1 : itemOf(file); item >= 0) {
         return Episode{.slug = slug_, .number = items_.at(item).number};
     }
     // Only what is found is remembered: a file may be recorded in the library while it plays.
     if (const auto it = known_.constFind(trimmed); it != known_.cend()) {
         return *it;
     }
-    std::optional<Episode> found;
-    if (QFileInfo(trimmed).isAbsolute()) {
-        found = episodeAt(trimmed);
-    } else if (!trimmed.contains(QLatin1Char('/')) && !trimmed.contains(QLatin1Char('\\')) &&
-               trimmed != QLatin1StringView(".") && trimmed != QLatin1StringView("..")) {
-        for (const auto& folder : std::as_const(folders_)) {
-            if (found = episodeAt(QDir(folder).filePath(trimmed)); found) {
-                break;
-            }
-        }
-    }
+    const auto found = only_name ? episodeNamed(trimmed) : episodeAt(trimmed);
     if (found) {
         known_.insert(trimmed, *found);
     }

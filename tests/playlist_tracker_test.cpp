@@ -7,6 +7,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -191,6 +192,78 @@ private slots:
             QCOMPARE(episode(number).state, library::WatchState::Unwatched);
         }
         QVERIFY(viewings().isEmpty());
+    }
+
+    // A jump into the ending and back is not watching it; staying there is.
+    void aGlimpseOfTheEndingIsNotWatchingIt() {
+        const auto position = std::make_shared<std::atomic<qint64>>(1'350'000);
+        const auto looks = std::make_shared<std::atomic<int>>(0);
+        playback::PlaylistTracker tracker(
+            *library_, {folder_},
+            [position, looks] {
+                ++*looks;
+                return std::optional(at(1, *position));
+            },
+            std::chrono::milliseconds(10));
+        const auto looked = [&looks] {
+            const int before = *looks;
+            return QTest::qWaitFor([&] { return *looks >= before + 3; }, 5000);
+        };
+        QVERIFY(looked());
+        QCOMPARE(episode(1).state, library::WatchState::Watching);
+        *position = 700'000;
+        QVERIFY(looked());
+        tracker.finish();
+        QCOMPARE(episode(1).state, library::WatchState::Watching);
+        QCOMPARE(episode(1).positionMs, 700'000);
+
+        *position = 1'350'000;
+        playback::PlaylistTracker staying(
+            *library_, {folder_}, [position] { return std::optional(at(1, *position)); },
+            std::chrono::milliseconds(10));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watched, 15'000);
+    }
+
+    // The window tells a name: of two episodes that have it, neither; of one with two copies, it.
+    void aNameOfTwoEpisodesIsNeither() {
+        const auto other = root_->filePath(QStringLiteral("other"));
+        QVERIFY(QDir().mkpath(other));
+        const auto copy = [&](const QString& name, double number) {
+            for (const auto& folder : {folder_, other}) {
+                const auto path = QDir(folder).filePath(name);
+                QFile file(path);
+                const bool written = file.open(QIODevice::WriteOnly) && file.write("video") == 5;
+                file.close();
+                if (!written || !library_->setEpisodeFile(kSlug, number, path, 5)) {
+                    return false;
+                }
+                number += name == u"Cap.mp4" ? 1 : 0;
+            }
+            return true;
+        };
+        QVERIFY(copy(QStringLiteral("Cap.mp4"), 10)); // 10 and 11
+        QVERIFY(copy(QStringLiteral("Copia.mp4"), 12));
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("Cap.mp4"),
+                                                  .positionMs = 1'429'900,
+                                                  .durationMs = 1'430'000});
+        window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("Copia.mp4"),
+                                                  .positionMs = 50'000,
+                                                  .durationMs = 1'430'000,
+                                                  .paused = true});
+        playback::PlaylistTracker tracker(
+            *library_, {folder_, other}, [window] { return window->next(); },
+            std::chrono::milliseconds(10));
+        QSignalSpy playing(&tracker, &playback::PlaylistTracker::playbackChanged);
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
+        QTRY_COMPARE(playing.size(), 1);
+        QCOMPARE(playing.first(), (QVariantList{kSlug, 12.0, true}));
+        tracker.finish();
+        QCOMPARE(playing.size(), 2);
+        QCOMPARE(playing.last(), (QVariantList{QString(), 0.0, false}));
+        QCOMPARE(episode(10).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(11).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(12).positionMs, 50'000);
     }
 
     // A new playback replaces the PotPlayer AnimeHub started: where it was is saved first, then

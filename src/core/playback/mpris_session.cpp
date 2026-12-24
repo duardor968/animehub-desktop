@@ -169,13 +169,20 @@ void MprisSession::received(const QString& service, const QVariantMap& propertie
     // In microseconds, whole or not. Stopped, or still opening, there is nothing to take.
     const auto length =
         static_cast<qint64>(metadata.value(QStringLiteral("mpris:length")).toDouble() / 1000.0);
-    if (service != service_ || !following() || file.isEmpty() || length <= 0 ||
-        (status != u"Playing" && status != u"Paused")) {
+    if (service != service_ || !following()) {
+        return;
+    }
+    if (status != u"Playing" && status != u"Paused") {
+        nothingPlaying();
+        return;
+    }
+    if (file.isEmpty() || length <= 0) {
         return;
     }
     const auto position =
         static_cast<qint64>(properties.value(QStringLiteral("Position")).toDouble() / 1000.0);
     playing(file);
+    setPaused(status == u"Paused");
     if (start_ms_ > 0) {
         goToStart(metadata, position);
     }

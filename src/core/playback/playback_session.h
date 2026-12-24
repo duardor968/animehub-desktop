@@ -21,8 +21,9 @@ namespace animehub::playback {
 
 // A player AnimeHub started, followed while it goes through its files: each library episode it
 // plays keeps its position every few seconds and when it is left, and is marked watched once,
-// when it reaches its end. Files outside the library are ignored. What differs from one player to
-// another, how it tells the file and the position and how it is closed, is in the subclasses.
+// when it reaches its end. Files outside the library are ignored, and so is a name that could be
+// two episodes. What differs from one player to another, how it tells the file and the position
+// and how it is closed, is in the subclasses.
 class PlaybackSession : public QObject {
     Q_OBJECT
 
@@ -40,6 +41,9 @@ public:
 signals:
     // The library state of this episode changed (progress, watched).
     void progressChanged(const QString& slug, double number);
+    // What plays now, when it changes: the episode and whether it is paused. An empty slug when
+    // it is none of the library's, stopped or no longer followed.
+    void playbackChanged(const QString& slug, double number, bool paused);
     // The player closed.
     void gone();
     // The player started, and it cannot be followed.
@@ -69,14 +73,20 @@ protected:
     // follows is about this one. True when it is another episode.
     bool playing(const QString& file);
     void setDuration(qint64 ms);
+    // Playing or paused there.
     void setPosition(qint64 ms);
+    void setPaused(bool paused);
+    // Nothing plays: at once when the player is `certain`; otherwise once it has said so for a
+    // few seconds, as it also does between two files.
+    void nothingPlaying(bool certain = false);
     // The player reached the end of the file.
     void reachedEnd();
 
     // The item `file` is, or -1.
     [[nodiscard]] qsizetype itemOf(const QString& file) const;
-    // The library episode `file` is: one of the items, a library file by its path, or by its name
-    // in the folders of the items, whether AnimeHub listed it or the player added it.
+    // The library episode `file` is: one of the items, a library file by its path, or the only one
+    // of that name among the items and in their folders, whether AnimeHub listed it or the player
+    // added it.
     [[nodiscard]] virtual std::optional<Episode> episodeFor(const QString& file);
     [[nodiscard]] std::optional<Episode> episodeAt(const QString& path) const;
     [[nodiscard]] const QStringList& folders() const {
@@ -91,7 +101,9 @@ protected:
     }
 
 private:
+    [[nodiscard]] std::optional<Episode> episodeNamed(const QString& name) const;
     void save(bool final_save);
+    void announce();
 
     library::LibraryRepository& library_;
     QString slug_;
@@ -105,6 +117,8 @@ private:
     qint64 position_ms_ = -1;
     qint64 duration_ms_ = 0;
     bool reached_end_ = false;
+    bool seen_ = false;    // at its end long enough to count as watched
+    QElapsedTimer ending_; // since the first position in a row that counts as watched
     QDateTime saved_at_;
     // Where the first file starts, until the player gets there: players that seek after opening
     // report the beginning first.
@@ -112,6 +126,12 @@ private:
     QElapsedTimer starting_;
     QHash<QString, Episode> known_;
     QSet<QString> watched_; // episodes already marked watched in this session
+
+    bool playing_ = false;
+    bool paused_ = false;
+    QElapsedTimer silent_; // since the player first said that nothing plays
+    std::optional<Episode> announced_;
+    bool announced_paused_ = false;
 };
 
 } // namespace animehub::playback
