@@ -5,6 +5,7 @@
 #include <QLocale>
 #include <QTimeZone>
 
+#include <algorithm>
 #include <cmath>
 
 namespace animehub::app::schedule {
@@ -86,7 +87,8 @@ QString todayHeading(const QDate& today_date) {
     return name.isEmpty() ? QStringLiteral("Hoy") : QStringLiteral("Hoy · ") + name;
 }
 
-std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime& now, bool stale) {
+std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime& now, bool stale,
+                                 const QDateTime& as_of) {
     const auto& basis = slot.basisPublishedAt;
     const auto latest = slot.latestEpisode.number;
     if (!basis.isValid() || !now.isValid() || basis > now || basis.secsTo(now) > kMaxAgeSeconds) {
@@ -117,6 +119,7 @@ std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime
                           .time = time_text,
                           .state = QStringLiteral("finale"),
                           .stateLabel = QStringLiteral("Final"),
+                          .until = {},
                           .isToday = is_today};
     }
     if (slot.anime.status == api::AnimeStatus::Finished) {
@@ -129,15 +132,17 @@ std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime
                           .time = time_text,
                           .state = QStringLiteral("aired"),
                           .stateLabel = QStringLiteral("Emitido"),
+                          .until = {},
                           .isToday = is_today};
     }
-    if (stale || latest != std::trunc(latest)) {
+    if (latest != std::trunc(latest)) {
         return WeeklySlot{.number = latest,
                           .weekday = slot_weekday,
                           .slotMinutes = slot_minutes,
                           .time = time_text,
                           .state = {},
                           .stateLabel = {},
+                          .until = {},
                           .isToday = is_today};
     }
     // Wall-clock seconds in the local calendar week keep the 3-hour grace across DST shifts.
@@ -146,14 +151,33 @@ std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime
     const qint64 slot_week_secs =
         static_cast<qint64>(slot_weekday) * 86400LL + QTime(0, 0).secsTo(local_basis.time());
     const bool is_late = now_week_secs >= slot_week_secs + kGraceSeconds;
-    return WeeklySlot{.number = latest + 1,
+    // What was known then had not aired; each slot after that, up to this week's, brought one.
+    const auto known = as_of.isValid() ? to_zone(as_of) : local_now;
+    int number = 0;
+    for (auto at = local_basis.addDays(7); at.date() <= week_start.addDays(6); at = at.addDays(7)) {
+        number += at > known ? 1 : 0;
+    }
+    WeeklySlot result{.number = latest + std::max(1, number),
                       .weekday = slot_weekday,
                       .slotMinutes = slot_minutes,
                       .time = time_text,
-                      .state = is_late ? QStringLiteral("late") : QStringLiteral("upcoming"),
-                      .stateLabel =
-                          is_late ? QStringLiteral("Retrasado") : QStringLiteral("Próximo"),
+                      .state = {},
+                      .stateLabel = {},
+                      .until = {},
                       .isToday = is_today};
+    if (!is_late) {
+        result.state = QStringLiteral("upcoming");
+        result.stateLabel = QStringLiteral("Próximo");
+    } else if (!stale) {
+        result.state = QStringLiteral("late");
+        result.stateLabel = QStringLiteral("Retrasado");
+    }
+    const int minutes = slot_minutes - (local_now.time().hour() * 60 + local_now.time().minute());
+    if (is_today && minutes > 0) {
+        result.until = minutes < 60 ? QStringLiteral("en %1 min").arg(minutes)
+                                    : QStringLiteral("en %1 h").arg(qRound(minutes / 60.0));
+    }
+    return result;
 }
 
 QString day(const Next& next, const QDateTime& now) {

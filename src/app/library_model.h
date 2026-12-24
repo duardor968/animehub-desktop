@@ -73,13 +73,21 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(int upcomingCount READ upcomingCount NOTIFY scheduleChanged)
     Q_PROPERTY(QString todayHeading READ todayHeading NOTIFY scheduleChanged)
     // Full catalog Monday–Sunday weekly schedule, sorted by (weekday, slotMinutes, title).
-    Q_PROPERTY(QVariantList weeklySchedule READ weeklySchedule NOTIFY scheduleChanged)
+    // With a signal of its own: "en 28 min" changes by the minute, and only its page cares.
+    Q_PROPERTY(QVariantList weeklySchedule READ weeklySchedule NOTIFY weeklyScheduleChanged)
     Q_PROPERTY(int todayWeekday READ todayWeekday NOTIFY scheduleChanged)
     Q_PROPERTY(bool scheduleStale READ scheduleStale NOTIFY scheduleChanged)
     Q_PROPERTY(bool scheduleLoaded READ scheduleLoaded NOTIFY scheduleChanged)
     // Nothing to show: the first load failed and no copy was saved.
     Q_PROPERTY(bool scheduleFailed READ scheduleFailed NOTIFY scheduleChanged)
+    // Why it failed, for the person: "Revisa la conexión."
+    Q_PROPERTY(QString scheduleProblem READ scheduleProblem NOTIFY scheduleChanged)
+    // When what is on view was brought ("las 10:41", "ayer") while the network does not answer.
+    Q_PROPERTY(QString scheduleSince READ scheduleSince NOTIFY scheduleChanged)
+    Q_PROPERTY(bool scheduleRefreshing READ scheduleRefreshing NOTIFY scheduleRefreshingChanged)
     Q_PROPERTY(QString localTimeText READ localTimeText NOTIFY clockChanged)
+    // The local clock in minutes since midnight, to place it among the day's slots.
+    Q_PROPERTY(int nowMinutes READ nowMinutes NOTIFY clockChanged)
     // Whether the window is on screen; pauses the clock timer while hidden in tray.
     Q_PROPERTY(bool windowShown READ windowShown WRITE setWindowShown NOTIFY windowShownChanged)
 
@@ -252,7 +260,26 @@ public:
     [[nodiscard]] QString localTimeText() const {
         return local_time_text_;
     }
+    [[nodiscard]] QString scheduleProblem() const {
+        return schedule_problem_;
+    }
+    [[nodiscard]] QString scheduleSince() const {
+        return schedule_since_;
+    }
+    [[nodiscard]] bool scheduleRefreshing() const {
+        return schedule_refreshing_;
+    }
+    [[nodiscard]] int nowMinutes() const {
+        return now_minutes_;
+    }
+    // On opening its page: asks again unless it did within the last half minute.
     Q_INVOKABLE void refreshSchedule();
+    // "Reintentar": asks now.
+    Q_INVOKABLE void retrySchedule();
+    // The day and hour of a saved copy, after "Datos de": "las 10:41", "ayer", "hace 3 días".
+    [[nodiscard]] static QString since(const QDateTime& at, const QDateTime& now);
+    // Why the API gave nothing, for the person.
+    [[nodiscard]] static QString reasonOf(const api::ApiError& error);
     // The episode `slug` airs next by the schedule this model holds, as its page states it: none
     // when it is not on it, or late by a copy that cannot tell late from aired.
     [[nodiscard]] std::optional<schedule::Next> nextAiring(const QString& slug) const;
@@ -269,6 +296,15 @@ public:
     Q_INVOKABLE int rowFor(const QString& slug) const;
     Q_INVOKABLE QString slugAt(int row) const;
     Q_INVOKABLE bool contains(const QString& slug) const;
+    // What a work's menu offers, wherever its card is: `inLibrary`, `archived`, `single` (a
+    // film), `episode` (the card's, if it can be downloaded; else -1) and `missing`, the unwatched
+    // ones the library still needs.
+    Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
+    // For a work known by its card alone. Both say how it went (`addedToLibrary`,
+    // `queuedHeld`, `message`).
+    Q_INVOKABLE void addWork(const QString& slug, const QString& title, const QUrl& poster);
+    Q_INVOKABLE void downloadWork(const QString& slug, const QString& title, const QUrl& poster,
+                                  const QList<double>& numbers);
     // The breadcrumb's step between the library and an anime: its franchise, {id, title}. Empty
     // when it has none, when the franchise holds only this series or carries its name.
     Q_INVOKABLE QVariantMap franchiseStep(const QString& slug) const;
@@ -290,6 +326,8 @@ signals:
     void featuredChanged();
     void upcomingChanged();
     void scheduleChanged();
+    void weeklyScheduleChanged();
+    void scheduleRefreshingChanged();
     void clockChanged();
     void windowShownChanged();
     void archivedOnlyChanged();
@@ -299,6 +337,10 @@ signals:
     void membershipChanged();
     // Some entry was read again.
     void entriesChanged();
+    // For the window's toast: what was asked from a work's menu.
+    void addedToLibrary(const QString& slug, const QString& title);
+    void queuedHeld(const QString& slug, int count);
+    void message(const QString& text, bool problem);
 
 private:
     // Reads the whole list again: works joined or left, franchises changed.
@@ -313,6 +355,8 @@ private:
     void rebuildRows(bool force_groups_emit = false);
     void rebuildShelves();
     void tickClock();
+    // To the next minute, and never more than half a minute: the hour or its zone may change.
+    void startClock();
     void updateClock(const QDateTime& now, bool notify);
     void rebuildSchedule(bool force_emit = false);
     // What a finished work goes on with, and when it was finished.
@@ -347,6 +391,11 @@ private:
     [[nodiscard]] static bool following(const library::LibraryEntry& entry);
     [[nodiscard]] static bool toWatch(const library::LibraryEntry& entry);
     [[nodiscard]] QList<double> pendingOf(const library::LibraryEntry& entry) const;
+    // Those not on disk nor queued, whether it is followed or not.
+    [[nodiscard]] QList<double> missingOf(const library::LibraryEntry& entry) const;
+    // What is known of a work: its saved record, its slot in the schedule or its card.
+    [[nodiscard]] library::AnimeRecord recordOf(const QString& slug, const QString& title,
+                                                const QUrl& poster) const;
     [[nodiscard]] bool unfolded(qint64 id) const;
     [[nodiscard]] static QString sortKey(const QString& title);
     [[nodiscard]] static QString distinctTitle(const QString& title, const QString& franchise);
@@ -418,7 +467,14 @@ private:
     bool schedule_unconfirmed_ = false; // initial cache copy painted while network is in flight
     bool schedule_loaded_ = false;
     bool schedule_failed_ = false;
+    bool schedule_offline_ = false;    // the last request failed: a saved copy is on view
+    bool schedule_refreshing_ = false; // a request is on its way
+    QDateTime schedule_as_of_;         // when `schedule_` was brought
+    QString schedule_since_;
+    QString schedule_problem_;
+    quint64 schedule_generation_ = 0; // the answer of a later request wins
     QString local_time_text_;
+    int now_minutes_ = 0;
     QElapsedTimer schedule_fetch_elapsed_;
     bool window_shown_ = true;
     bool started_ = false;

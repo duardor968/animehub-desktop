@@ -86,7 +86,7 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     schedule_timer_.setInterval(std::chrono::minutes(30));
     connect(&schedule_timer_, &QTimer::timeout, this, &LibraryModel::fetchSchedule);
     // "Hoy", "Próximo", "Retrasado" and the local clock depend on wall-clock time.
-    clock_timer_.setInterval(std::chrono::seconds(30));
+    clock_timer_.setSingleShot(true);
     connect(&clock_timer_, &QTimer::timeout, this, &LibraryModel::tickClock);
     updateClock(QDateTime::currentDateTimeUtc(), false);
     readFailures();
@@ -118,8 +118,14 @@ void LibraryModel::start() {
     fetchSchedule();
     schedule_timer_.start();
     if (window_shown_) {
-        clock_timer_.start();
+        startClock();
     }
+}
+
+void LibraryModel::startClock() {
+    constexpr int kMinute = 60'000;
+    const int into = QDateTime::currentDateTimeUtc().time().msecsSinceStartOfDay() % kMinute;
+    clock_timer_.start(std::min(kMinute / 2, kMinute - into + 20));
 }
 
 void LibraryModel::setWindowShown(bool shown) {
@@ -132,7 +138,7 @@ void LibraryModel::setWindowShown(bool shown) {
     } else {
         tickClock();
         if (started_) {
-            clock_timer_.start();
+            startClock();
         }
     }
     emit windowShownChanged();
@@ -142,6 +148,10 @@ void LibraryModel::setWindowShown(bool shown) {
 // refreshes wait for the network so a cached copy never flashes the stale warning strip.
 void LibraryModel::fetchSchedule() {
     schedule_fetch_elapsed_.restart();
+    const auto generation = ++schedule_generation_;
+    if (!std::exchange(schedule_refreshing_, true)) {
+        emit scheduleRefreshingChanged();
+    }
     if (schedule_failed_) {
         schedule_failed_ = false;
         emit scheduleChanged();
@@ -150,10 +160,20 @@ void LibraryModel::fetchSchedule() {
         schedule_loaded_ ? api::CachePolicy::NetworkElseCache : api::CachePolicy::CacheThenNetwork;
     api_.schedule(
         this,
-        [this, policy](const api::Result<api::Schedule>& result) {
+        [this, policy, generation](const api::Result<api::Schedule>& result) {
+            if (generation != schedule_generation_) {
+                return;
+            }
+            const bool optimistic_cache = result && result->origin == api::Origin::Cache &&
+                                          policy == api::CachePolicy::CacheThenNetwork;
+            if (!optimistic_cache && std::exchange(schedule_refreshing_, false)) {
+                emit scheduleRefreshingChanged();
+            }
             if (!result) {
-                if (schedule_loaded_ && !schedule_stale_) {
+                schedule_problem_ = reasonOf(result.error());
+                if (schedule_loaded_ && (!schedule_stale_ || !schedule_offline_)) {
                     schedule_stale_ = true;
+                    schedule_offline_ = true;
                     schedule_unconfirmed_ = false;
                     rebuildSchedule(true);
                 } else if (!schedule_loaded_ && !schedule_failed_) {
@@ -163,14 +183,18 @@ void LibraryModel::fetchSchedule() {
                 return; // the shelf keeps what it had; offline it may have nothing to show
             }
             schedule_ = result->value.entries;
-            const bool optimistic_cache = (policy == api::CachePolicy::CacheThenNetwork) &&
-                                          (result->origin == api::Origin::Cache);
+            schedule_as_of_ = result->origin == api::Origin::Cache
+                                  ? result->savedAt
+                                  : QDateTime::currentDateTimeUtc();
+            const bool offline = !optimistic_cache && result->origin == api::Origin::Cache;
             const bool stale =
                 optimistic_cache ? false
                                  : ((result->origin == api::Origin::Cache) || result->value.stale);
             const bool unconfirmed = optimistic_cache;
             const bool meta_changed = (schedule_stale_ != stale) ||
-                                      (schedule_unconfirmed_ != unconfirmed) || !schedule_loaded_;
+                                      (schedule_unconfirmed_ != unconfirmed) ||
+                                      (schedule_offline_ != offline) || !schedule_loaded_;
+            schedule_offline_ = offline;
             schedule_stale_ = stale;
             schedule_unconfirmed_ = unconfirmed;
             schedule_loaded_ = true;
@@ -192,6 +216,38 @@ std::optional<schedule::Next> LibraryModel::nextAiring(const QString& slug) cons
         return std::nullopt;
     }
     return next;
+}
+
+void LibraryModel::retrySchedule() {
+    if (!schedule_refreshing_) {
+        fetchSchedule();
+    }
+}
+
+QString LibraryModel::since(const QDateTime& at, const QDateTime& now) {
+    const auto local = at.toLocalTime();
+    const auto days = local.date().daysTo(now.toLocalTime().date());
+    if (days <= 0) {
+        return (local.time().hour() == 1 ? QStringLiteral("la ") : QStringLiteral("las ")) +
+               display::time(at);
+    }
+    return days == 1 ? QStringLiteral("ayer") : QStringLiteral("hace %1 días").arg(days);
+}
+
+QString LibraryModel::reasonOf(const api::ApiError& error) {
+    using Kind = api::ApiError::Kind;
+    switch (error.kind) {
+    case Kind::Offline:
+    case Kind::Timeout:
+        return QStringLiteral("Revisa la conexión.");
+    case Kind::RateLimited:
+        return QStringLiteral("Demasiadas peticiones seguidas. Espera un momento.");
+    case Kind::NotFound:
+    case Kind::Server:
+    case Kind::Contract:
+        break;
+    }
+    return QStringLiteral("El servidor de AnimeHub no responde bien. Prueba en unos minutos.");
 }
 
 void LibraryModel::refreshSchedule() {
@@ -228,16 +284,17 @@ bool LibraryModel::toWatch(const LibraryEntry& entry) {
 // The episodes a followed anime still needs on disk: from the next one to watch on, without
 // those already queued.
 QList<double> LibraryModel::pendingOf(const LibraryEntry& entry) const {
-    QList<double> pending;
-    if (!following(entry)) {
-        return pending;
-    }
+    return following(entry) ? missingOf(entry) : QList<double>{};
+}
+
+QList<double> LibraryModel::missingOf(const LibraryEntry& entry) const {
+    QList<double> missing;
     for (const auto number : entry.missingEpisodes) {
         if (!downloads_.activeTaskFor(entry.slug, number)) {
-            pending.append(number);
+            missing.append(number);
         }
     }
-    return pending;
+    return missing;
 }
 
 namespace {
@@ -249,6 +306,76 @@ bool isSingle(const library::LibraryEntry& entry) {
 }
 
 } // namespace
+
+QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
+    const auto* entry = entryFor(slug);
+    const bool archived = entry != nullptr && entry->archived;
+    QVariantMap state{{QStringLiteral("inLibrary"), entry != nullptr && !archived},
+                      {QStringLiteral("archived"), archived},
+                      {QStringLiteral("single"), entry != nullptr && isSingle(*entry)},
+                      {QStringLiteral("episode"), -1.0},
+                      {QStringLiteral("missing"), QVariantList{}}};
+    if (archived) {
+        return state;
+    }
+    if (entry != nullptr) {
+        QVariantList missing;
+        for (const auto number : missingOf(*entry)) {
+            missing.append(number);
+        }
+        state.insert(QStringLiteral("missing"), missing);
+    }
+    if (episode >= 0 && !downloads_.activeTaskFor(slug, episode)) {
+        const auto stored = library_.repository().episode(slug, episode);
+        if (stored && (!*stored || (*stored)->filePath.isEmpty())) {
+            state.insert(QStringLiteral("episode"), episode);
+        }
+    }
+    return state;
+}
+
+library::AnimeRecord LibraryModel::recordOf(const QString& slug, const QString& title,
+                                            const QUrl& poster) const {
+    if (const auto stored = library_.repository().anime(slug); stored && *stored) {
+        return **stored;
+    }
+    const auto slot = std::ranges::find(
+        schedule_, slug, [](const api::ScheduleEntry& entry) { return entry.anime.slug; });
+    if (slot != schedule_.end()) {
+        return library::snapshotOf(slot->anime);
+    }
+    library::AnimeRecord record;
+    record.slug = slug;
+    record.title = title;
+    record.posterUrl = poster;
+    return record;
+}
+
+void LibraryModel::addWork(const QString& slug, const QString& title, const QUrl& poster) {
+    if (contains(slug)) {
+        return;
+    }
+    // Its details and episodes follow from the network.
+    if (const auto added = library_.add(recordOf(slug, title, poster)); !added) {
+        emit message(display::storageError(added.error().message), true);
+        return;
+    }
+    emit addedToLibrary(slug, title);
+}
+
+void LibraryModel::downloadWork(const QString& slug, const QString& title, const QUrl& poster,
+                                const QList<double>& numbers) {
+    const auto queued = downloads_.enqueueMany(slug, numbers, title, downloads::TaskOrigin::Manual);
+    if (!queued) {
+        emit message(display::storageError(queued.error()), true);
+        return;
+    }
+    // Only what is queued joins the library: a refused download leaves it as it was.
+    addWork(slug, title, poster);
+    if (queued->added > 0 && !queued->started) {
+        emit queuedHeld(slug, queued->added);
+    }
+}
 
 // Where the user is with the anime; whether it airs is the page's business, not the list's.
 QString LibraryModel::captionOf(const LibraryEntry& entry) {
@@ -802,6 +929,8 @@ void LibraryModel::updateClock(const QDateTime& now, bool notify) {
     const auto time_text = display::time(now);
     const bool time_changed = (local_time_text_ != time_text);
     local_time_text_ = time_text;
+    const auto local_time = now.toLocalTime().time();
+    now_minutes_ = local_time.hour() * 60 + local_time.minute();
     if (!notify) {
         const auto local_date = now.toLocalTime().date();
         today_weekday_ = local_date.dayOfWeek() - 1;
@@ -817,6 +946,9 @@ void LibraryModel::tickClock() {
     const auto now = QDateTime::currentDateTimeUtc();
     updateClock(now, true);
     rebuildSchedule(false);
+    if (started_ && window_shown_) {
+        startClock();
+    }
 }
 
 QString LibraryModel::downloadPendingOf(const QString& slug) {
@@ -922,6 +1054,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
         QString title;
         QString posterUrl;
         QString backdropUrl;
+        QString category;
         schedule::WeeklySlot slot;
         bool inLibrary = false;
         bool followed = false;
@@ -929,8 +1062,8 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     QList<WeeklyItem> weekly_items;
     weekly_items.reserve(schedule_.size());
     for (const auto& entry_slot : schedule_) {
-        const auto derived =
-            schedule::weekly(entry_slot, now, schedule_stale_ || schedule_unconfirmed_);
+        const auto derived = schedule::weekly(
+            entry_slot, now, schedule_stale_ || schedule_unconfirmed_, schedule_as_of_);
         if (!derived) {
             continue;
         }
@@ -947,6 +1080,9 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
                              .title = title,
                              .posterUrl = poster.toString(),
                              .backdropUrl = backdrop.toString(),
+                             .category = entry_slot.anime.category
+                                             ? display::category(entry_slot.anime.category->name)
+                                             : QString(),
                              .slot = *derived,
                              .inLibrary = lib != nullptr && !lib->archived,
                              .followed = lib && !lib->archived && !lib->watchLater});
@@ -977,6 +1113,8 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
                         {QStringLiteral("isToday"), item.slot.isToday},
                         {QStringLiteral("state"), item.slot.state},
                         {QStringLiteral("stateLabel"), item.slot.stateLabel},
+                        {QStringLiteral("until"), item.slot.until},
+                        {QStringLiteral("category"), item.category},
                         {QStringLiteral("inLibrary"), item.inLibrary},
                         // For "Solo los que sigo": one kept for later is not.
                         {QStringLiteral("followed"), item.followed}});
@@ -985,9 +1123,21 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     const int next_upcoming_count = static_cast<int>(today_entries.size());
     const bool upcoming_changed = (upcoming_list != upcoming_) || (days != upcoming_days_) ||
                                   (next_upcoming_count != upcoming_count_);
-    const bool schedule_changed = upcoming_changed || (weekly_list != weekly_schedule_) ||
-                                  (next_today_weekday != today_weekday_) ||
-                                  (next_today_heading != today_heading_) || force_emit;
+    const auto next_since = schedule_offline_ ? since(schedule_as_of_, now) : QString();
+    const bool weekly_changed = weekly_list != weekly_schedule_;
+    // What is left until an episode is the week's page's alone.
+    const auto same_airing = [](const QVariant& a, const QVariant& b) {
+        auto one = a.toMap();
+        auto other = b.toMap();
+        one.remove(QStringLiteral("until"));
+        other.remove(QStringLiteral("until"));
+        return one == other;
+    };
+    const bool airings_changed =
+        weekly_changed && !std::ranges::equal(weekly_list, weekly_schedule_, same_airing);
+    const bool schedule_changed =
+        upcoming_changed || airings_changed || (next_today_weekday != today_weekday_) ||
+        (next_today_heading != today_heading_) || (next_since != schedule_since_) || force_emit;
 
     upcoming_ = std::move(upcoming_list);
     upcoming_days_ = std::move(days);
@@ -995,12 +1145,16 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     weekly_schedule_ = std::move(weekly_list);
     today_weekday_ = next_today_weekday;
     today_heading_ = next_today_heading;
+    schedule_since_ = next_since;
 
     if (upcoming_changed || force_emit) {
         emit upcomingChanged();
     }
     if (schedule_changed) {
         emit scheduleChanged();
+    }
+    if (weekly_changed) {
+        emit weeklyScheduleChanged();
     }
 }
 

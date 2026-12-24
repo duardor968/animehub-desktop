@@ -355,7 +355,8 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
 
     LibraryModel list(service, manager, api);
     // It has no schedule here, and a new one never asks for it.
-    const Bindings list_shown(list, {"localTimeText", "error", "scheduleFailed"});
+    const Bindings list_shown(list, {"localTimeText", "nowMinutes", "error", "scheduleFailed",
+                                     "scheduleProblem", "scheduleRefreshing"});
     const Delegates list_rows(list);
     const Delegates ready_rows(*list.readyShelf());
     const Delegates missing_rows(*list.downloadShelf());

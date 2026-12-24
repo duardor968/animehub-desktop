@@ -951,6 +951,33 @@ private slots:
         QCOMPARE(stale_aired->state, QStringLiteral("aired"));
         QCOMPARE(stale_aired->stateLabel, QStringLiteral("Emitido"));
 
+        // The saved copy says the episode the network will say, whenever it was saved: the slots
+        // that went by since then brought one each, the ones before had not.
+        const auto saved = [&](const api::ScheduleEntry& entry, QDate day) {
+            return app::schedule::weekly(entry, fixed_now, true,
+                                         QDateTime(day, QTime(20, 0), madrid));
+        };
+        QCOMPARE(saved(late_entry, QDate(2026, 11, 24))->number, 5.0);
+        QCOMPARE(saved(sun_entry, QDate(2026, 11, 22))->number, 7.0);
+        QCOMPARE(saved(sun_entry, QDate(2026, 11, 22))->state, QStringLiteral("upcoming"));
+        const auto older = slot_at(api::AnimeStatus::Airing, 4, QDate(2026, 11, 13), QTime(18, 0));
+        QCOMPARE(app::schedule::weekly(older, fixed_now)->number, 5.0); // last Friday had none
+        QCOMPARE(saved(older, QDate(2026, 11, 24))->number, 5.0);
+        QCOMPARE(saved(older, QDate(2026, 11, 14))->number, 6.0); // last Friday's was not known
+
+        // What is left, only for today's still to come.
+        const auto left = [&](QTime time) {
+            return app::schedule::weekly(
+                       slot_at(api::AnimeStatus::Airing, 4, QDate(2026, 11, 18), time), fixed_now)
+                ->until;
+        };
+        QCOMPARE(left(QTime(15, 28)), QStringLiteral("en 28 min"));
+        QCOMPARE(left(QTime(15, 1)), QStringLiteral("en 1 min"));
+        QCOMPARE(left(QTime(15, 0)), QString());
+        QCOMPARE(left(QTime(16, 19)), QStringLiteral("en 1 h"));
+        QCOMPARE(left(QTime(23, 0)), QStringLiteral("en 8 h"));
+        QCOMPARE(sun_upcoming->until, QString());
+
         // 2) Full LibraryModel integration: Hoy-only rail vs full Mon–Sun catalog weeklySchedule.
         HttpTestServer server;
         QVERIFY(server.listen());
@@ -1315,10 +1342,190 @@ private slots:
         // the network request actually fails.
         fail_schedule = true;
         LibraryModel offline_model(service, downloads, api);
+        QSignalSpy refreshing(&offline_model, &LibraryModel::scheduleRefreshingChanged);
         offline_model.start();
         QTRY_VERIFY(offline_model.scheduleLoaded());
+        const auto numbers = [](const LibraryModel& model) {
+            QHash<QString, QString> found;
+            for (const auto& entry : model.weeklySchedule()) {
+                const auto map = entry.toMap();
+                found.insert(map.value(QStringLiteral("slug")).toString(),
+                             map.value(QStringLiteral("episode")).toString());
+            }
+            return found;
+        };
+        QCOMPARE(numbers(offline_model), numbers(online_model));
         QTRY_COMPARE(server.count("/api/v1/schedule"), before + 3);
         QTRY_VERIFY(offline_model.scheduleStale());
+        QCOMPARE(numbers(offline_model), numbers(online_model));
+        QVERIFY(offline_model.scheduleSince().startsWith(QStringLiteral("la")));
+        QVERIFY(!offline_model.scheduleRefreshing());
+        QCOMPARE(refreshing.size(), 2);
+
+        // "Reintentar" asks at once, however recent the last request.
+        fail_schedule = false;
+        offline_model.refreshSchedule();
+        QCOMPARE(server.count("/api/v1/schedule"), before + 3);
+        offline_model.retrySchedule();
+        QVERIFY(offline_model.scheduleRefreshing());
+        QTRY_VERIFY(!offline_model.scheduleStale());
+        QCOMPARE(offline_model.scheduleSince(), QString());
+        QVERIFY(!offline_model.scheduleRefreshing());
+    }
+
+    void savedCopiesSayTheirAge() {
+        const QDateTime now(QDate(2026, 12, 23), QTime(12, 0));
+        const auto since = [&now](QDate day, QTime time) {
+            return LibraryModel::since(QDateTime(day, time), now);
+        };
+        QCOMPARE(since(QDate(2026, 12, 23), QTime(10, 41)), QStringLiteral("las 10:41"));
+        QCOMPARE(since(QDate(2026, 12, 23), QTime(1, 5)), QStringLiteral("la 01:05"));
+        QCOMPARE(since(QDate(2026, 12, 22), QTime(23, 59)), QStringLiteral("ayer"));
+        QCOMPARE(since(QDate(2026, 12, 20), QTime(12, 0)), QStringLiteral("hace 3 días"));
+    }
+
+#ifdef Q_OS_UNIX
+    // The clock's zone changes with the app open, and the local day with it: the week follows.
+    void theWeekFollowsTheTimeZone() {
+        const auto zone = qgetenv("TZ");
+        const auto restore = qScopeGuard([&zone] {
+            zone.isNull() ? qunsetenv("TZ") : qputenv("TZ", zone);
+            tzset();
+        });
+        qputenv("TZ", "UTC0");
+        tzset();
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        // Out one minute before this moment, in any zone.
+        const auto basis = QDateTime::currentDateTimeUtc().addSecs(-60);
+        const auto iso = basis.toString(Qt::ISODateWithMs);
+        const QJsonObject anime{{QStringLiteral("id"), QStringLiteral("1")},
+                                {QStringLiteral("slug"), QStringLiteral("late-show")},
+                                {QStringLiteral("title"), QStringLiteral("Late Show")},
+                                {QStringLiteral("status"), QStringLiteral("AIRING")},
+                                {QStringLiteral("mature"), false}};
+        const QJsonObject slot{{QStringLiteral("anime"), anime},
+                               {QStringLiteral("latestEpisode"),
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("e")},
+                                            {QStringLiteral("number"), 3},
+                                            {QStringLiteral("publishedAt"), iso}}},
+                               {QStringLiteral("basisPublishedAt"), iso},
+                               {QStringLiteral("isFinalEpisode"), false}};
+        server.json("/api/v1/schedule",
+                    QJsonDocument(QJsonObject{{QStringLiteral("data"), QJsonArray{slot}},
+                                              {QStringLiteral("meta"),
+                                               QJsonObject{{QStringLiteral("fetchedAt"), iso},
+                                                           {QStringLiteral("nextRefreshAt"), iso},
+                                                           {QStringLiteral("stale"), false}}}})
+                        .toJson());
+        api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        LibraryModel model(service, downloads, api);
+        model.start();
+        QTRY_COMPARE(model.weeklySchedule().size(), 1);
+        // A zone whose local time is 12 hours away lands on the other half of the day.
+        for (const char* tz : {"UTC0", "XXX-12", "XXX+11"}) {
+            qputenv("TZ", tz);
+            tzset();
+            model.refreshSchedule();
+            const auto local = QDateTime::currentDateTime();
+            const auto aired = basis.toLocalTime();
+            QCOMPARE(model.todayWeekday(), local.date().dayOfWeek() - 1);
+            QVERIFY(std::abs(model.nowMinutes() -
+                             (local.time().hour() * 60 + local.time().minute())) <= 1);
+            const auto item = model.weeklySchedule().first().toMap();
+            QCOMPARE(item.value(QStringLiteral("weekday")).toInt(), aired.date().dayOfWeek() - 1);
+            QCOMPARE(item.value(QStringLiteral("time")).toString(),
+                     aired.time().toString(QStringLiteral("HH:mm")));
+        }
+    }
+#endif
+
+    // The right-click menu of a work, wherever its card is: what it offers and what it does.
+    void theMenuOfAWork() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        auto settings = [&cache] {
+            downloads::DownloadSettings chosen;
+            chosen.directory = cache.path();
+            return chosen;
+        };
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo}, settings);
+        LibraryModel model(service, downloads, api);
+        downloads.start(true);
+        const auto slug = QStringLiteral("new-one");
+        const auto value = [&](const char* key, double episode = -1) {
+            return model.workState(slug, episode).value(QLatin1StringView(key));
+        };
+
+        // Not in the library: its card's episode can be downloaded.
+        QVERIFY(!value("inLibrary").toBool());
+        QVERIFY(value("missing").toList().isEmpty());
+        QCOMPARE(value("episode").toDouble(), -1.0);
+        QCOMPARE(value("episode", 3).toDouble(), 3.0);
+
+        QSignalSpy added(&model, &LibraryModel::addedToLibrary);
+        model.addWork(slug, QStringLiteral("New One"),
+                      QUrl(QStringLiteral("https://i.test/p.webp")));
+        QCOMPARE(added.size(), 1);
+        QTRY_VERIFY(value("inLibrary").toBool());
+        QCOMPARE(repo.anime(slug)->value().title, QStringLiteral("New One"));
+        model.addWork(slug, QStringLiteral("New One"), {});
+        QCOMPARE(added.size(), 1);
+
+        QVERIFY(repo.syncEpisodes(slug,
+                                  {{.id = QStringLiteral("n1"), .number = 1},
+                                   {.id = QStringLiteral("n2"), .number = 2},
+                                   {.id = QStringLiteral("n3"), .number = 3}},
+                                  false));
+        service.announce(slug);
+        QTRY_COMPARE(value("missing").toList(), (QVariantList{1.0, 2.0, 3.0}));
+
+        // Queued, it is no longer offered; on disk, neither.
+        model.downloadWork(slug, QStringLiteral("New One"), {}, {2});
+        QVERIFY(downloads.activeTaskFor(slug, 2));
+        QCOMPARE(value("missing").toList(), (QVariantList{1.0, 3.0}));
+        QCOMPARE(value("episode", 2).toDouble(), -1.0);
+        QVERIFY(repo.setEpisodeFile(slug, 3, cache.filePath(QStringLiteral("3.mkv")), 10));
+        QCOMPARE(value("episode", 3).toDouble(), -1.0);
+        QCOMPARE(value("episode", 1).toDouble(), 1.0);
+
+        // Archived: only back to the library.
+        QVERIFY(model.archive({slug}, true));
+        QVERIFY(value("archived").toBool());
+        QVERIFY(!value("inLibrary").toBool());
+        QCOMPARE(value("episode", 1).toDouble(), -1.0);
+        QVERIFY(value("missing").toList().isEmpty());
+
+        // A download of a work that was not there brings it in.
+        model.downloadWork(QStringLiteral("other"), QStringLiteral("Other"), {}, {7});
+        QCOMPARE(added.size(), 2);
+        QVERIFY(downloads.activeTaskFor(QStringLiteral("other"), 7));
+        downloads.shutdown([] {});
     }
 
     // Expanding/collapsing franchises emits granular rowsInserted/rowsRemoved + header

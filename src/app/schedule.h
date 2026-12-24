@@ -31,6 +31,7 @@ struct WeeklySlot {
     QString time;        // "HH:mm" local time
     QString state;       // "aired", "finale", "upcoming", "late", or "" when stale/special
     QString stateLabel;  // "Emitido", "Final", "Próximo", "Retrasado", or ""
+    QString until;       // "en 28 min", "en 2 h": still to come today
     bool isToday = false;
 };
 
@@ -41,10 +42,11 @@ struct WeeklySlot {
 // days run from today to six days on, so a slot never reads as a date a week away.
 [[nodiscard]] std::optional<Next> agenda(const api::ScheduleEntry& slot, const QDateTime& now);
 // For the Monday–Sunday weekly board: derives the episode number and 4-state status ("Emitido",
-// "Final", "Próximo", "Retrasado" — never "Ahora") for the current calendar week. When `stale` is
-// true, un-aired entries keep their slot and episode but suppress predicted status (`state` empty).
+// "Final", "Próximo", "Retrasado" — never "Ahora") for the current calendar week. A `stale` copy
+// cannot tell late from aired: it leaves "Retrasado" out. Whatever the copy, the episode is the one
+// the network would say: a weekly slot that went by after `as_of` (when it was saved) brought one.
 [[nodiscard]] std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime& now,
-                                               bool stale = false);
+                                               bool stale = false, const QDateTime& as_of = {});
 // True when `next` belongs under "Hoy" (aired today, due today, or already past due).
 [[nodiscard]] bool isToday(const Next& next, const QDateTime& now);
 // Capitalized Spanish weekday name for `weekday` in 0 (Lunes) .. 6 (Domingo).
