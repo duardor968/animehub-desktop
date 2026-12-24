@@ -253,14 +253,15 @@ QString percent(double fraction) {
 
 AnimeView::AnimeView(Services services, QObject* parent)
     : QObject(parent), services_(std::move(services)), episodes_(this), related_(this),
-      notifier_(staticMetaObject, {"slugChanged", "synopsisChanged"}),
+      history_(services_.library), notifier_(staticMetaObject, {"slugChanged", "synopsisChanged"}),
       groups_{.header = notifier_.mask(&AnimeView::headerChanged),
               .flags = notifier_.mask(&AnimeView::flagsChanged),
+              .record = notifier_.mask(&AnimeView::recordChanged),
               .action = notifier_.mask(&AnimeView::actionChanged),
               .loading = notifier_.mask(&AnimeView::loadingChanged),
               .folder = notifier_.mask(&AnimeView::downloadFolderChanged)} {
-    groups_.all =
-        groups_.header | groups_.flags | groups_.action | groups_.loading | groups_.folder;
+    groups_.all = groups_.header | groups_.flags | groups_.record | groups_.action |
+                  groups_.loading | groups_.folder;
     // Downloads report progress several times a second: one repaint per event-loop turn.
     notify_timer_.setSingleShot(true);
     notify_timer_.setInterval(0);
@@ -280,6 +281,11 @@ AnimeView::AnimeView(Services services, QObject* parent)
                     loadFailed();
                 }
             });
+    connect(&history_, &HistoryView::message, this, &AnimeView::message);
+    connect(&history_, &HistoryView::undoable, this, [this](const QString& text) {
+        undo_ = [this] { history_.undo(); };
+        emit undoable(text);
+    });
     // A download changes the main action and its figures, not the header; its progress ticks
     // several times a second. The folder is looked for again only when a task can change it:
     // a new one (of any series: their names must not collide) or one of this anime that moved
@@ -355,6 +361,7 @@ void AnimeView::open(const QString& slug, const library::AnimeRecord& hint) {
     next_airing_.reset();
     positioned_ = false;
     related_.setCards({});
+    history_.setSlug(slug_);
     emit slugChanged();
     invalidateFolder();
     readTasks();
@@ -1572,43 +1579,31 @@ void AnimeView::retryDownload(double number) {
     }
 }
 
-QList<AnimeView::SavedState>
-AnimeView::saveStates(const std::function<bool(const library::EpisodeRecord&)>& chosen) const {
-    QList<SavedState> saved;
+library::WatchBackup
+AnimeView::backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen) {
+    QList<double> numbers;
     for (const auto& episode : episodes_.episodes()) {
         if (chosen(episode)) {
-            saved.append({.number = episode.number,
-                          .state = episode.state,
-                          .positionMs = episode.positionMs,
-                          .durationMs = episode.durationMs});
+            numbers.append(episode.number);
         }
     }
-    return saved;
+    if (numbers.isEmpty()) {
+        return {};
+    }
+    auto backup = services_.library.repository().backUpWatch(slug_, numbers);
+    if (!backup) {
+        report(std::unexpected(backup.error()));
+        return {};
+    }
+    return std::move(*backup);
 }
 
-void AnimeView::offerUndo(const QString& text, QList<SavedState> saved) {
-    if (saved.isEmpty()) {
+void AnimeView::offerUndo(const QString& text, library::WatchBackup backup) {
+    if (backup.episodes.isEmpty()) {
         return;
     }
-    undo_ = [this, slug = slug_, saved = std::move(saved)] { restore(slug, saved); };
+    undo_ = [this, backup = std::move(backup)] { report(services_.library.restoreWatch(backup)); };
     emit undoable(text);
-}
-
-void AnimeView::restore(const QString& slug, const QList<SavedState>& saved) {
-    // Only one episode is in progress at a time: it goes last, after the others are back.
-    auto ordered = saved;
-    std::ranges::stable_partition(
-        ordered, [](const SavedState& state) { return state.state != WatchState::Watching; });
-    auto& repository = services_.library.repository();
-    for (const auto& state : ordered) {
-        if (auto stored = repository.setWatchState(slug, state.number, state.state,
-                                                   state.positionMs, state.durationMs);
-            !stored) {
-            report(stored);
-            break;
-        }
-    }
-    services_.library.announce(slug);
 }
 
 void AnimeView::undo() {
@@ -1631,7 +1626,7 @@ void AnimeView::markWatchedThrough(double number) {
     if (episodes.isEmpty()) {
         return;
     }
-    auto saved = saveStates([number](const library::EpisodeRecord& episode) {
+    auto saved = backUp([number](const library::EpisodeRecord& episode) {
         return episode.number <= number && episode.state != WatchState::Watched;
     });
     joinLibrary();
@@ -1650,7 +1645,7 @@ void AnimeView::markAllWatched() {
     if (episodes.isEmpty()) {
         return;
     }
-    auto saved = saveStates(
+    auto saved = backUp(
         [](const library::EpisodeRecord& episode) { return episode.state != WatchState::Watched; });
     joinLibrary();
     const auto result = services_.library.markWatchedThrough(slug_, episodes.last().number);
@@ -1663,9 +1658,11 @@ void AnimeView::markAllWatched() {
 }
 
 void AnimeView::markAllUnwatched() {
-    auto saved = saveStates([](const library::EpisodeRecord& episode) {
+    // Every episode: one that is no longer watched may still have a mark in the history.
+    const bool any = std::ranges::any_of(episodes_.episodes(), [](const auto& episode) {
         return episode.state != WatchState::Unwatched;
     });
+    auto saved = backUp([any](const library::EpisodeRecord&) { return any; });
     const auto result = services_.library.markAllUnwatched(slug_);
     report(result);
     if (result) {
@@ -1678,28 +1675,29 @@ void AnimeView::markAllUnwatched() {
 void AnimeView::markSelection(bool watched) {
     const auto numbers = episodes_.selection();
     const auto target = watched ? WatchState::Watched : WatchState::Unwatched;
-    auto saved = saveStates([&numbers, target](const library::EpisodeRecord& episode) {
+    auto saved = backUp([&numbers, target](const library::EpisodeRecord& episode) {
         return episode.state != target && numbers.contains(episode.number);
     });
     episodes_.clearSelection();
-    if (saved.isEmpty()) {
+    if (saved.episodes.isEmpty()) {
         return;
     }
     if (watched) {
         joinLibrary();
     }
-    auto& repository = services_.library.repository();
-    for (const auto& state : saved) {
-        if (auto stored = repository.setWatchState(slug_, state.number, target); !stored) {
-            report(stored);
-            break;
-        }
+    QList<double> changed;
+    for (const auto& episode : std::as_const(saved.episodes)) {
+        changed.append(episode.number);
     }
-    services_.library.announce(slug_);
-    const auto count = saved.size();
+    const auto result = services_.library.markEpisodes(slug_, changed, watched);
+    report(result);
+    if (!result) {
+        return;
+    }
+    const auto count = changed.size();
     const auto text = count == 1
                           ? QStringLiteral("Episodio %1 marcado como %2")
-                                .arg(display::episodeNumber(saved.first().number),
+                                .arg(display::episodeNumber(changed.first()),
                                      watched ? QStringLiteral("visto") : QStringLiteral("no visto"))
                           : QStringLiteral("%1 episodios marcados como %2")
                                 .arg(QString::number(count), watched ? QStringLiteral("vistos")
@@ -1853,10 +1851,13 @@ void AnimeView::openSource() {
 }
 
 void AnimeView::setFavorite(bool value) {
-    const bool joins = value && !inLibrary(); // marking something is a way of keeping it
-    const auto result = services_.library.setFlag(slug_, library::Flag::Favorite, value);
-    report(result);
-    if (result && joins && inLibrary()) {
+    const bool was_in_library = inLibrary();
+    report(services_.library.setFlag(slug_, library::Flag::Favorite, value));
+    announceJoined(was_in_library); // marking something is a way of keeping it
+}
+
+void AnimeView::announceJoined(bool was_in_library) {
+    if (!was_in_library && inLibrary()) {
         emit addedToLibrary(slug_, title());
     }
 }
@@ -1867,6 +1868,39 @@ void AnimeView::setNotify(bool value) {
 
 void AnimeView::setAutoDownload(bool value) {
     report(services_.library.setFlag(slug_, library::Flag::AutoDownload, value));
+}
+
+// The person's own record: score and note.
+
+int AnimeView::ownScore() const {
+    return record_ ? record_->score.value_or(0) : 0;
+}
+
+QString AnimeView::ownScoreText() const {
+    return ownScore() > 0 ? QStringLiteral("%1 de 10").arg(ownScore())
+                          : QStringLiteral("Sin puntuar");
+}
+
+QString AnimeView::note() const {
+    return record_ ? record_->note : QString();
+}
+
+void AnimeView::setOwnScore(int score) {
+    if (score < 0 || score > 10 || score == ownScore()) {
+        return;
+    }
+    const bool was_in_library = inLibrary();
+    report(services_.library.setScore(slug_, score > 0 ? std::optional(score) : std::nullopt));
+    announceJoined(was_in_library);
+}
+
+void AnimeView::setNote(const QString& note) {
+    if (note.trimmed() == this->note()) {
+        return;
+    }
+    const bool was_in_library = inLibrary();
+    report(services_.library.setNote(slug_, note));
+    announceJoined(was_in_library);
 }
 
 } // namespace animehub::app

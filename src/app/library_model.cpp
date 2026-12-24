@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ranges>
+#include <utility>
 
 namespace animehub::app {
 namespace {
@@ -383,6 +384,19 @@ void LibraryModel::setGrouped(bool grouped) {
     emit filterChanged();
     rebuildRows();
     rebuildShelves();
+}
+
+void LibraryModel::setOrder(Order order) {
+    // A saved value from another version falls back to the title.
+    if (order < Order::Title || order > Order::Score) {
+        order = Order::Title;
+    }
+    if (order_ == order) {
+        return;
+    }
+    order_ = order;
+    emit orderChanged();
+    rebuildRows();
 }
 
 QList<int> LibraryModel::filterCounts() const {
@@ -873,6 +887,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         int entry = -1;
         qint64 group = 0;
         int depth = 0;
+        int score = 0;
     };
     QList<DraftRow> draft;
     QSet<QString> in_group;
@@ -880,24 +895,27 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     if (grouped_) {
         for (const auto& group : franchises_) {
             int visible_members = 0;
+            int best = 0;
             const bool group_named = named(group.title);
             for (const auto& slug : group.members) {
                 const auto idx = entry_index_.constFind(slug);
                 if (idx == entry_index_.cend())
                     continue;
                 in_group.insert(slug);
-                if (shown(entries_[*idx], group_named))
+                if (shown(entries_[*idx], group_named)) {
                     ++visible_members;
+                    best = std::max(best, entries_[*idx].score.value_or(0));
+                }
             }
             if (visible_members == 0)
                 continue;
             shown_count += visible_members;
-            draft.append({-1, group.id, 0});
+            draft.append({-1, group.id, 0, best});
         }
     }
     for (int i = 0; i < entries_.size(); ++i) {
         if (shown(entries_[i], false) && !in_group.contains(entries_[i].slug)) {
-            draft.append({i, 0, 0});
+            draft.append({i, 0, 0, entries_[i].score.value_or(0)});
             ++shown_count;
         }
     }
@@ -909,6 +927,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         return group ? sortKey(group->title) : QString();
     };
     std::ranges::stable_sort(draft, [&](const DraftRow& a, const DraftRow& b) {
+        if (order_ == Order::Score && a.score != b.score)
+            return a.score > b.score;
         return QString::localeAwareCompare(title_key(a), title_key(b)) < 0;
     });
     if (grouped_) {
@@ -963,7 +983,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                          .isGroup = false,
                          .depth = item.depth,
                          .expanded = item.group != 0 && unfolded(item.group),
-                         .ready = entry.unwatchedOnDisk > 0});
+                         .ready = entry.unwatchedOnDisk > 0,
+                         .score = entry.score.value_or(0)});
             if (item.depth == 0) {
                 auto card = workMap(entry);
                 card.insert(QStringLiteral("groupId"), 0);
@@ -1085,6 +1106,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         if (a.ready != b.ready) {
             roles.append(ReadyRole);
         }
+        if (a.score != b.score) {
+            roles.append(ScoreRole);
+        }
         return roles;
     };
     const auto unique_keys = [&row_key](const QList<Row>& list) {
@@ -1101,8 +1125,10 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     };
 
     // Reconcile incrementally by stable row identity so expanding/collapsing franchises and
-    // refreshes keep ListView delegates, currentIndex, and scroll position intact.
-    if (unique_keys(rows_) && unique_keys(rows)) {
+    // refreshes keep ListView delegates, currentIndex, and scroll position intact. Another order
+    // moves nearly every row: one reset costs less than a thousand moves.
+    const bool reordered = std::exchange(rows_order_, order_) != order_;
+    if (!reordered && unique_keys(rows_) && unique_keys(rows)) {
         QSet<QString> wanted;
         wanted.reserve(rows.size());
         for (const auto& row : rows) {
@@ -1269,6 +1295,8 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return row.expanded;
     case ReadyRole:
         return row.ready;
+    case ScoreRole:
+        return row.score;
     default:
         return {};
     }
@@ -1392,6 +1420,7 @@ QVariantMap LibraryModel::workMap(const LibraryEntry& entry) const {
             {QStringLiteral("caption"), captionOf(entry)},
             {QStringLiteral("progress"), progressOf(entry)},
             {QStringLiteral("archived"), entry.archived},
+            {QStringLiteral("score"), entry.score.value_or(0)},
             {QStringLiteral("bytesText"),
              entry.downloadedBytes > 0 ? display::bytes(entry.downloadedBytes) : QString()},
             {QStringLiteral("diskText"),
@@ -1630,6 +1659,7 @@ QHash<int, QByteArray> LibraryModel::roleNames() const {
         {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
         {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
         {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"},
+        {ScoreRole, "score"},
     };
     return kRoles;
 }

@@ -332,6 +332,46 @@ QString retry(const QDateTime& at) {
     return QStringLiteral("Se reintenta a las ") + time(at);
 }
 
+QString duration(qint64 ms) {
+    if (ms <= 0) {
+        return QStringLiteral("0 min");
+    }
+    const qint64 minutes = (ms + 30'000) / 60'000;
+    if (minutes == 0) {
+        return QStringLiteral("Menos de 1 min");
+    }
+    const qint64 hours = minutes / 60;
+    if (hours == 0) {
+        return QStringLiteral("%1 min").arg(minutes);
+    }
+    return minutes % 60 == 0 || hours >= 100
+               ? spanish().toString(hours >= 100 ? (minutes + 30) / 60 : hours) +
+                     QStringLiteral(" h")
+               : QStringLiteral("%1 h %2 min").arg(hours).arg(minutes % 60);
+}
+
+QString pastDay(const QDate& day, const QDate& today) {
+    const auto days = day.daysTo(today);
+    if (days == 0) {
+        return QStringLiteral("Hoy");
+    }
+    if (days == 1) {
+        return QStringLiteral("Ayer");
+    }
+    const auto date = dayDate(day, today);
+    if (day.year() != today.year()) {
+        return date;
+    }
+    auto name = spanish().dayName(day.dayOfWeek());
+    name[0] = name[0].toUpper();
+    return name + QStringLiteral(", ") + date;
+}
+
+QString episodes(int count) {
+    return count == 1 ? QStringLiteral("1 episodio")
+                      : spanish().toString(count) + QStringLiteral(" episodios");
+}
+
 QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile) {
     QStringList parts{QStringLiteral("MEGA llegó a su límite")};
     if (known) {

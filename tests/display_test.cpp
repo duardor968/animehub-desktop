@@ -202,6 +202,28 @@ private slots:
         QCOMPARE(display::bytes(2'000'000'000), QStringLiteral("2,0 GB"));
     }
 
+    void aDurationIsReadAtAGlance() {
+        constexpr qint64 kMinute = 60'000;
+        QCOMPARE(display::duration(0), QStringLiteral("0 min"));
+        QCOMPARE(display::duration(9'000), QStringLiteral("Menos de 1 min"));
+        QCOMPARE(display::duration(24 * kMinute), QStringLiteral("24 min"));
+        QCOMPARE(display::duration(59 * kMinute + 40'000), QStringLiteral("1 h"));
+        QCOMPARE(display::duration(61 * kMinute), QStringLiteral("1 h 1 min"));
+        QCOMPARE(display::duration(99 * 60 * kMinute + 59 * kMinute),
+                 QStringLiteral("99 h 59 min"));
+        QCOMPARE(display::duration(100 * 60 * kMinute + 29 * kMinute), QStringLiteral("100 h"));
+        QCOMPARE(display::duration(12'345 * 60 * kMinute), QStringLiteral("12.345 h"));
+        QCOMPARE(display::episodes(0), QStringLiteral("0 episodios"));
+        QCOMPARE(display::episodes(1), QStringLiteral("1 episodio"));
+        QCOMPARE(display::episodes(12'000), QStringLiteral("12.000 episodios"));
+        const QDate today(2026, 1, 2);
+        QCOMPARE(display::pastDay(today, today), QStringLiteral("Hoy"));
+        QCOMPARE(display::pastDay(today.addDays(-1), today), QStringLiteral("Ayer"));
+        QCOMPARE(display::pastDay(QDate(2025, 12, 30), today), QStringLiteral("30 dic 2025"));
+        QCOMPARE(display::pastDay(QDate(2026, 5, 4), QDate(2026, 5, 20)),
+                 QStringLiteral("Lunes, 4 may"));
+    }
+
     void remainingDurationAndSpanishPlurals() {
         QCOMPARE(display::remaining(0), QStringLiteral("menos de un minuto"));
         QCOMPARE(display::remaining(59), QStringLiteral("menos de un minuto"));

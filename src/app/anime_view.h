@@ -5,6 +5,7 @@
 #include "card_model.h"
 #include "downloads/download_manager.h"
 #include "episode_model.h"
+#include "history_view.h"
 #include "library/library_service.h"
 #include "notify_snapshot.h"
 #include "playback/player.h"
@@ -91,6 +92,15 @@ class AnimeView final : public QObject {
     Q_PROPERTY(bool favorite READ favorite NOTIFY flagsChanged)
     Q_PROPERTY(bool notify READ notify NOTIFY flagsChanged)
     Q_PROPERTY(bool autoDownload READ autoDownload NOTIFY flagsChanged)
+
+    // The person's own record of it. `score` above is the community's.
+    // 1 to 10, or 0 without one.
+    Q_PROPERTY(int ownScore READ ownScore NOTIFY recordChanged FINAL)
+    // "8 de 10", or "Sin puntuar".
+    Q_PROPERTY(QString ownScoreText READ ownScoreText NOTIFY recordChanged FINAL)
+    Q_PROPERTY(QString note READ note NOTIFY recordChanged FINAL)
+    // Its playbacks and marks; read while its `active` is set.
+    Q_PROPERTY(animehub::app::HistoryView* history READ history CONSTANT FINAL)
 
     // Dual-Role main action: Play/Rewatch when the target episode is on disk (paired with the
     // secondary batch download SplitButton whenever others are missing); otherwise stays on global
@@ -197,6 +207,13 @@ public:
     [[nodiscard]] bool favorite() const;
     [[nodiscard]] bool notify() const;
     [[nodiscard]] bool autoDownload() const;
+
+    [[nodiscard]] int ownScore() const;
+    [[nodiscard]] QString ownScoreText() const;
+    [[nodiscard]] QString note() const;
+    [[nodiscard]] HistoryView* history() {
+        return &history_;
+    }
 
     [[nodiscard]] PrimaryAction primaryAction() const {
         return summary_.primary;
@@ -309,6 +326,9 @@ public:
     Q_INVOKABLE void setFavorite(bool value);
     Q_INVOKABLE void setNotify(bool value);
     Q_INVOKABLE void setAutoDownload(bool value);
+    // 1 to 10; 0 takes it away. A score or a note brings the anime into the library.
+    Q_INVOKABLE void setOwnScore(int score);
+    Q_INVOKABLE void setNote(const QString& note);
     Q_INVOKABLE void reload();
     // Reverts the change last announced with `undoable`.
     Q_INVOKABLE void undo();
@@ -320,6 +340,8 @@ signals:
     void headerChanged();
     // In the library, favorite, notices, automatic download.
     void flagsChanged();
+    // The person's score and note.
+    void recordChanged();
     // The main action, the figures beside it and the episode counts.
     void actionChanged();
     void loadingChanged();
@@ -364,13 +386,6 @@ private:
         int failed = 0;
         qint64 partialBytes = 0;
     };
-    struct SavedState {
-        double number = 0;
-        library::WatchState state = library::WatchState::Unwatched;
-        qint64 positionMs = 0;
-        qint64 durationMs = 0;
-    };
-
     void readLibrary();
     void readTasks();
     void fetchDetail();
@@ -400,11 +415,13 @@ private:
     // Joins the library when it is not there yet, saying so.
     void joinLibrary();
     void rememberRelated();
-    [[nodiscard]] QList<SavedState>
-    saveStates(const std::function<bool(const library::EpisodeRecord&)>& chosen) const;
-    void offerUndo(const QString& text, QList<SavedState> saved);
+    // The state and the history of the chosen episodes, to undo a mark.
+    [[nodiscard]] library::WatchBackup
+    backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen);
+    void offerUndo(const QString& text, library::WatchBackup backup);
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
-    void restore(const QString& slug, const QList<SavedState>& saved);
+    // Says it when a change of the person's record (a mark, a score) brought it in.
+    void announceJoined(bool was_in_library);
 
     Services services_;
     QString slug_;
@@ -415,6 +432,7 @@ private:
     QList<downloads::Task> tasks_;              // every task of this anime, finished ones too
     EpisodeModel episodes_;
     CardModel related_;
+    HistoryView history_;
     Summary summary_;
     QString last_synopsis_;
     QString problem_;
@@ -424,6 +442,7 @@ private:
     struct Groups {
         quint64 header = 0;
         quint64 flags = 0;
+        quint64 record = 0;
         quint64 action = 0;
         quint64 loading = 0;
         quint64 folder = 0;

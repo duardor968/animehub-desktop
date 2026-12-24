@@ -48,6 +48,12 @@ namespace animehub::app::display {
 [[nodiscard]] QString when(const QDateTime& at, const QDateTime& now);
 // When a waiting download tries again: "Se reintenta a las 11:40".
 [[nodiscard]] QString retry(const QDateTime& at);
+// How long something was watched: "Menos de 1 min", "24 min", "1 h 5 min", "312 h".
+[[nodiscard]] QString duration(qint64 ms);
+// A day gone by, as a heading: "Hoy", "Ayer", "Lunes, 21 dic", "21 dic 2025".
+[[nodiscard]] QString pastDay(const QDate& day, const QDate& today);
+// "1 episodio", "12 episodios".
+[[nodiscard]] QString episodes(int count);
 // MEGA's quota and what the episode does meanwhile: "MEGA llegó a su límite · se libera a las
 // 15:20 · sigue con Pixeldrain"; without MEGA's time, "MEGA llegó a su límite · sigue con…".
 [[nodiscard]] QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile);

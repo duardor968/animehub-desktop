@@ -31,6 +31,9 @@ class LibraryModel final : public QAbstractListModel {
     // franchise's anime under it.
     Q_PROPERTY(bool onDiskOnly READ onDiskOnly WRITE setOnDiskOnly NOTIFY filterChanged)
     Q_PROPERTY(bool grouped READ grouped WRITE setGrouped NOTIFY filterChanged)
+    // By title, or by the person's score: the best first, those without one last. A franchise goes
+    // by the best of its works on the list.
+    Q_PROPERTY(Order order READ order WRITE setOrder NOTIFY orderChanged)
     Q_PROPERTY(bool hasGroups READ hasGroups NOTIFY groupsChanged)
     Q_PROPERTY(bool allExpanded READ allExpanded NOTIFY groupsChanged)
     // How many anime each filter lets through, by Filter value, with "solo en disco" applied.
@@ -81,6 +84,10 @@ public:
     enum class Filter { All, Watching, Airing, NotStarted, Watched, Favorites, ToWatch };
     Q_ENUM(Filter)
 
+    // New values go last: the choice is saved.
+    enum class Order { Title, Score };
+    Q_ENUM(Order)
+
     enum Role {
         SlugRole = Qt::UserRole + 1,
         TitleRole,
@@ -95,6 +102,8 @@ public:
         ExpandedRole,
         // Something unwatched is on disk: the row reads bright, as Steam's installed games.
         ReadyRole,
+        // The person's score, 1 to 10; 0 without one, and for a franchise.
+        ScoreRole,
     };
 
     LibraryModel(library::LibraryService& library, downloads::DownloadManager& downloads,
@@ -122,6 +131,10 @@ public:
     }
     [[nodiscard]] QList<int> filterCounts() const;
     void setGrouped(bool grouped);
+    [[nodiscard]] Order order() const {
+        return order_;
+    }
+    void setOrder(Order order);
     [[nodiscard]] QString search() const {
         return search_;
     }
@@ -238,6 +251,7 @@ public:
 
 signals:
     void filterChanged();
+    void orderChanged();
     void groupsChanged();
     void searchChanged();
     void countChanged();
@@ -311,9 +325,11 @@ private:
         int depth = 0;
         bool expanded = false;
         bool ready = false;
+        int score = 0;
         bool operator==(const Row&) const = default;
     };
     QList<Row> rows_;
+    Order rows_order_ = Order::Title; // the one rows_ are in
     QList<library::FranchiseRecord> franchises_;
     QHash<qint64, int> franchise_index_;
     QHash<QString, int> member_franchise_index_;
@@ -332,6 +348,7 @@ private:
     Filter filter_ = Filter::All;
     bool on_disk_only_ = false;
     bool grouped_ = true;
+    Order order_ = Order::Title;
     QString search_;
     QString featured_slug_;
     QVariantMap featured_;

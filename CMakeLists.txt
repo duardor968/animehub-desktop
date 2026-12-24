@@ -103,6 +103,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/episode_model.h
   src/app/glyph_provider.cpp
   src/app/glyph_provider.h
+  src/app/history_view.cpp
+  src/app/history_view.h
   src/app/input_modality.cpp
   src/app/input_modality.h
   src/app/jdownloader_view.cpp

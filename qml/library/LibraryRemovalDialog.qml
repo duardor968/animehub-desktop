@@ -37,7 +37,7 @@ ModalDialog {
             color: Theme.ink
             text: {
                 const removal = "Al eliminar " + (dialog.several ? "los registros personales" : "el registro personal")
-                    + ", se borran el visto, el progreso y el favorito de forma permanente (esta acción no se puede deshacer). "
+                    + ", se borran el visto, el progreso, el favorito, la puntuación, la nota y el historial de forma permanente (esta acción no se puede deshacer). "
                     + "Los vídeos siguen en el disco, pero dejan de figurar como descargados."
                 if (dialog.archived)
                     return removal

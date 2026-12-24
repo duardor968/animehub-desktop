@@ -576,6 +576,133 @@ private slots:
         QCOMPARE(joined.size(), 1);
     }
 
+    // Marks by hand and their undo: the history says each one once, and undone, all of it is as
+    // it was, the day an episode was watched included.
+    void marksAndTheirUndoLeaveTheHistoryCoherent() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 6));
+        QVERIFY(f.watch(1));
+        QVERIFY(f.repo->setWatchState(QStringLiteral("a"), 3, library::WatchState::Watching,
+                                      600'000, 1'440'000));
+        QVERIFY(f.db->run(QStringLiteral(
+            "INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, "
+            "finished) VALUES ('a', 1, 'player', 1000, 1441000, 1440000, 1)")));
+        QVERIFY(f.db->run(QStringLiteral("UPDATE episode SET state_at = number * 1000")));
+        const auto rows = [&f](const QString& sql) {
+            QStringList rows;
+            auto query = f.db->run(sql);
+            while (query && query->next()) {
+                rows.append(query->value(0).toString());
+            }
+            return rows;
+        };
+        const auto history = [&rows] {
+            return rows(QStringLiteral("SELECT source || ' ' || CAST(number AS INTEGER) FROM "
+                                       "viewing ORDER BY source, number"));
+        };
+        const auto everything = [&rows] {
+            return rows(QStringLiteral("SELECT id || source || number || ended_at FROM viewing "
+                                       "ORDER BY id")) +
+                   rows(QStringLiteral("SELECT number || '/' || state || '/' || position_ms || "
+                                       "'/' || duration_ms || '/' || COALESCE(state_at, '') FROM "
+                                       "episode ORDER BY number"));
+        };
+        f.show();
+        const QStringList played{QStringLiteral("player 1")};
+        const auto start = everything();
+        f.view->markWatchedThrough(4);
+        f.view->undo();
+        QCOMPARE(everything(), start);
+
+        f.view->markWatchedThrough(4);
+        QCOMPARE(history(), (QStringList{QStringLiteral("marked 2"), QStringLiteral("marked 3"),
+                                         QStringLiteral("marked 4"), QStringLiteral("player 1")}));
+        f.view->markWatchedThrough(4); // again: nothing new to say
+        QCOMPARE(history().size(), 4);
+        const auto four = everything();
+        f.view->markAllWatched();
+        QCOMPARE(history().size(), 6);
+        f.view->undo();
+        QCOMPARE(everything(), four);
+        f.view->markAllUnwatched();
+        QCOMPARE(history(), played); // what was really played stays
+        f.view->undo();
+        QCOMPARE(everything(), four);
+        f.view->episodes()->toggle(2, false);
+        f.view->episodes()->toggle(3, false);
+        f.view->markSelection(false);
+        QCOMPARE(history(), (QStringList{QStringLiteral("marked 4"), QStringLiteral("player 1")}));
+        f.view->undo();
+        QCOMPARE(everything(), four);
+    }
+
+    void scoreAndNoteAreThePersons() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        QVERIFY(f.repo->setInLibrary(QStringLiteral("a"), false));
+        f.show();
+        QCOMPARE(f.view->ownScore(), 0);
+        QCOMPARE(f.view->ownScoreText(), QStringLiteral("Sin puntuar"));
+        QSignalSpy record(f.view.get(), &AnimeView::recordChanged);
+        QSignalSpy header(f.view.get(), &AnimeView::headerChanged);
+        QSignalSpy joined(f.view.get(), &AnimeView::addedToLibrary);
+        f.view->setNote(QStringLiteral("  \n")); // nothing to keep
+        f.view->setOwnScore(11);
+        f.view->setOwnScore(-1);
+        QTest::qWait(20);
+        QCOMPARE(record.size(), 0);
+        QVERIFY(!f.view->inLibrary());
+
+        f.view->setOwnScore(8); // scoring it is a way of keeping it
+        QVERIFY(f.view->inLibrary());
+        QCOMPARE(joined.size(), 1);
+        QCOMPARE(f.view->ownScore(), 8);
+        QCOMPARE(f.view->ownScoreText(), QStringLiteral("8 de 10"));
+        QTRY_COMPARE(record.size(), 1);
+        header.clear();
+        f.view->setNote(QStringLiteral("  Hasta el arco 2.\nVolver en verano. "));
+        QCOMPARE(f.view->note(), QStringLiteral("Hasta el arco 2.\nVolver en verano."));
+        QTRY_COMPARE(record.size(), 2);
+        QCOMPARE(header.size(), 0);
+        QCOMPARE(joined.size(), 1);
+
+        // It is there the next time, and it goes with the work.
+        AnimeView again(
+            app::Services{*f.api, *f.library, *f.manager, *f.player, *f.settings, {}, nullptr});
+        again.open(QStringLiteral("a"));
+        QCOMPARE(again.ownScore(), 8);
+        QCOMPARE(again.note(), f.view->note());
+        f.view->setOwnScore(0);
+        QCOMPARE(f.view->ownScoreText(), QStringLiteral("Sin puntuar"));
+        f.view->setOwnScore(6);
+        QVERIFY(f.library->remove(QStringLiteral("a")));
+        QCOMPARE(f.view->ownScore(), 0);
+        QCOMPARE(f.view->note(), QString());
+    }
+
+    // The page's own history: that of the anime it shows, with the page's undo.
+    void itsHistoryFollowsThePage() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show();
+        auto* history = f.view->history();
+        history->setActive(true);
+        QVERIFY(history->empty());
+        f.view->markWatchedThrough(3);
+        QTRY_COMPARE(history->rowCount(), 1);
+        QCOMPARE(history->data(history->index(0), app::HistoryView::TextRole).toString(),
+                 QStringLiteral("3 episodios marcados como vistos"));
+        QSignalSpy undoable(f.view.get(), &AnimeView::undoable);
+        history->remove(0);
+        QCOMPARE(undoable.size(), 1);
+        QVERIFY(history->empty());
+        QVERIFY(f.view->watchedProgress() == 1); // it only tells
+        f.view->undo();
+        QTRY_COMPARE(history->rowCount(), 1);
+        f.view->open(QStringLiteral("b"));
+        QVERIFY(history->empty());
+    }
+
     // Opened with neither a saved record nor a card, the page still adds what the API told it.
     void addsFromTheLoadedDetail() {
         Fixture f;

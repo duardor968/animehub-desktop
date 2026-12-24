@@ -1411,6 +1411,82 @@ private slots:
 
     // A background refresh or a playback tick updates the work's row in place: no reset, no rows
     // moved, inserted or removed, so the selection and the list's scroll stay where they were.
+    // By score: the best first and those without one last, by title when tied; a franchise goes
+    // by its best work on the list, and its works keep their own order.
+    void ordersByThePersonsScore() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        const auto add = [&](const QString& title, std::optional<int> score) {
+            library::AnimeRecord record;
+            record.slug = title.toLower();
+            record.title = title;
+            record.status = api::AnimeStatus::Finished;
+            QVERIFY(repo.saveSnapshot(record));
+            QVERIFY(repo.setInLibrary(record.slug, true));
+            QVERIFY(repo.setScore(record.slug, score));
+        };
+        add(QStringLiteral("Akira"), std::nullopt);
+        add(QStringLiteral("Bocchi"), 7);
+        add(QStringLiteral("Clannad"), 7);
+        add(QStringLiteral("Saga 1"), 4);
+        add(QStringLiteral("Saga 2"), 9);
+        add(QStringLiteral("Zeta"), 10);
+        const auto saga = repo.createFranchise(QStringLiteral("Saga"));
+        QVERIFY(saga);
+        QVERIFY(repo.setFranchiseMember(*saga, QStringLiteral("saga 1"), true));
+        QVERIFY(repo.setFranchiseMember(*saga, QStringLiteral("saga 2"), true));
+
+        LibraryModel model(service, downloads, api);
+        const auto titles = [&model] {
+            QStringList titles;
+            for (int row = 0; row < model.rowCount(); ++row) {
+                titles.append(model.data(model.index(row), LibraryModel::TitleRole).toString());
+            }
+            return titles.join(QStringLiteral(", "));
+        };
+        model.expandAll();
+        QCOMPARE(titles(), QStringLiteral("Akira, Bocchi, Clannad, Saga, Saga 1, Saga 2, Zeta"));
+        QSignalSpy changed(&model, &LibraryModel::orderChanged);
+        QSignalSpy reset(&model, &QAbstractItemModel::modelReset);
+        model.setOrder(LibraryModel::Order::Score);
+        const auto by_score = QStringLiteral("Zeta, Saga, Saga 1, Saga 2, Bocchi, Clannad, Akira");
+        QCOMPARE(titles(), by_score);
+        QCOMPARE(reset.size(), 1); // at once, not row by row
+        QCOMPARE(model.data(model.index(0), LibraryModel::ScoreRole).toInt(), 10);
+        QCOMPARE(model.data(model.index(1), LibraryModel::ScoreRole).toInt(), 0); // a franchise
+        QCOMPARE(model.data(model.index(3), LibraryModel::ScoreRole).toInt(), 9);
+        model.setOrder(LibraryModel::Order::Score);
+        QCOMPARE(changed.size(), 1);
+
+        // A new score moves its row, and only that.
+        QVERIFY(service.setScore(QStringLiteral("clannad"), 8));
+        QTRY_COMPARE(titles(),
+                     QStringLiteral("Zeta, Saga, Saga 1, Saga 2, Clannad, Bocchi, Akira"));
+        QCOMPARE(reset.size(), 1);
+        // Its best work out of the list, the franchise goes by the other.
+        model.setSearch(QStringLiteral("a"));
+        QVERIFY(service.remove(QStringLiteral("saga 2")));
+        QTRY_COMPARE(titles(), QStringLiteral("Zeta, Clannad, Saga, Saga 1, Akira"));
+        model.setSearch({});
+        // A choice saved by another version.
+        model.setOrder(static_cast<LibraryModel::Order>(7));
+        QCOMPARE(model.order(), LibraryModel::Order::Title);
+        QCOMPARE(titles(), QStringLiteral("Akira, Bocchi, Clannad, Saga, Saga 1, Zeta"));
+    }
+
     void backgroundChangesUpdateOneRowInPlace() {
         auto opened = storage::Database::open(QStringLiteral(":memory:"));
         QVERIFY(opened);
