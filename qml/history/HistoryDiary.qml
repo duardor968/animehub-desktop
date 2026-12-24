@@ -27,11 +27,25 @@ Item {
             if (item && item.y - contentY < root.dayHeight)
                 contentY = Math.max(originY, item.y - root.dayHeight)
         }
+        // End, asked for and still being read.
+        property bool toEnd: false
+
         function go(row) {
+            toEnd = false
             if (count === 0)
                 return
             currentIndex = Math.max(0, Math.min(row, count - 1))
             reveal(currentIndex)
+        }
+        // The keyboard at a line, there or the nearest one to where it was.
+        function hold(row) {
+            go(row)
+            if (count > 0)
+                forceActiveFocus(InputModality.reason)
+        }
+        function takeOut(row) {
+            root.history.remove(row)
+            hold(row)
         }
         // The lines wholly on view, to page by them.
         function perPage() { return Math.max(1, Math.floor((height - root.dayHeight) / 60)) }
@@ -57,6 +71,8 @@ Item {
         Accessible.role: Accessible.List
         Accessible.name: "Historial"
 
+        onMovementStarted: toEnd = false
+
         // Reached with Tab, it starts at a line on view.
         onActiveFocusChanged: {
             if (!activeFocus || !Tokens.keyboardInUse || count === 0)
@@ -67,19 +83,23 @@ Item {
             reveal(currentIndex)
         }
         Keys.onPressed: event => {
+            forceLayout() // lines that have just come move the current one
             const to = ({ [Qt.Key_Up]: currentIndex - 1, [Qt.Key_Down]: currentIndex + 1,
                           [Qt.Key_PageUp]: currentIndex - perPage(), [Qt.Key_PageDown]: currentIndex + perPage(),
-                          [Qt.Key_Home]: 0, [Qt.Key_End]: count - 1 })[event.key]
+                          [Qt.Key_Home]: 0 })[event.key]
             // Alt+arrows are the window's.
             if (event.modifiers & (Qt.AltModifier | Qt.ControlModifier))
                 return
             event.accepted = true
             if (to !== undefined)
                 go(to)
-            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+            else if (event.key === Qt.Key_End) {
+                toEnd = true
+                root.history.readWhole()
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                 open(currentIndex)
             else if (event.key === Qt.Key_Delete)
-                root.history.remove(currentIndex)
+                takeOut(currentIndex)
             else if (event.key === Qt.Key_Menu)
                 rowMenu.openFor(currentIndex, itemAtIndex(currentIndex))
             else
@@ -117,7 +137,7 @@ Item {
                 hold()
                 root.opened(slug, episode)
             }
-            onRemoveRequested: root.history.remove(index)
+            onRemoveRequested: list.takeOut(index)
             onMenuRequested: {
                 hold()
                 rowMenu.openFor(index, null)
@@ -159,7 +179,7 @@ Item {
             id: removeEntry
             text: "Quitar del historial"
             detail: "Supr"
-            onTriggered: root.history.remove(rowMenu.row)
+            onTriggered: list.takeOut(rowMenu.row)
         }
     }
     Connections {
@@ -171,6 +191,19 @@ Item {
         function onRowsInserted() {
             if (atTop)
                 Qt.callLater(list.positionViewAtBeginning)
+        }
+        function onWholeRead() {
+            if (list.toEnd)
+                list.go(list.count - 1)
+        }
+        // «Deshacer» goes as it is pressed and leaves the keyboard on nothing, not even an item of
+        // the window: it comes back with the line, unless the person has taken it elsewhere.
+        function onLineRestored(row) {
+            const held = list.ApplicationWindow.window?.activeFocusItem
+            if (list.activeFocus || !held?.parent)
+                list.hold(row)
+            else
+                list.go(row)
         }
     }
     // Lines that come or go while the menu is open: it is still about the same one.

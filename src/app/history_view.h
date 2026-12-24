@@ -93,6 +93,8 @@ public:
     [[nodiscard]] bool canFetchMore(const QModelIndex& parent) const override;
     void fetchMore(const QModelIndex& parent) override;
 
+    // Reads all that is left, for its end: wholeRead() once it is there.
+    Q_INVOKABLE void readWhole();
     Q_INVOKABLE void remove(int row);
     // The whole history, whatever this one shows; the page asks first (clearQuestion).
     Q_INVOKABLE void clear();
@@ -103,6 +105,9 @@ signals:
     void activeChanged();
     void countChanged();
     void summaryChanged();
+    void wholeRead();
+    // undo() brought back a line, or all of them, from this row on.
+    void lineRestored(int row);
     void undoable(const QString& text);
     void message(const QString& text, bool problem);
 
@@ -132,7 +137,11 @@ private:
     std::optional<qint64> next_;
     QString summary_;
     QDate today_;
-    int removal_ = 0; // what undo() brings back
+    int removal_ = 0;    // what undo() brings back
+    qint64 removed_ = 0; // its line, by its oldest viewing; 0 when it was all of them
+    // What the next reading is for: all that is left, and what undo() brought back.
+    bool whole_ = false;
+    bool restored_ = false;
     // One reading at a time; what it was asked of may not be what is on view when it answers.
     bool reading_ = false;
     bool stale_ = false;

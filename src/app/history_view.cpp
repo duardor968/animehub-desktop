@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace animehub::app {
@@ -76,6 +77,7 @@ void HistoryView::setActive(bool active) {
         reload();
     } else {
         reload_timer_.stop();
+        whole_ = restored_ = false;
     }
     emit activeChanged();
 }
@@ -85,6 +87,7 @@ void HistoryView::setSlug(const QString& slug) {
         return;
     }
     slug_ = slug;
+    whole_ = restored_ = false;
     stale_ = true; // what is being read is of the other
     show({.gone = lines_.size()});
     read_ = false;
@@ -122,15 +125,16 @@ void HistoryView::reload() {
     stale_ = false;
     // As much as was on view, so that what the person looks at stays in place. It may be years:
     // even comparing it takes a while.
+    const int least = whole_ ? std::numeric_limits<int>::max()
+                             : std::max(kPageLines, static_cast<int>(lines_.size()));
     reading_ = true;
     history.ask<Change>(
         this,
-        [slug = slug_, now = lines_](const library::History& all) mutable {
+        [slug = slug_, least, now = lines_](const library::History& all) mutable {
             const auto lines = std::exchange(now, {});
-            return all.page(slug, {}, std::max(kPageLines, static_cast<int>(lines.size())))
-                .transform([&lines](library::HistoryPage page) {
-                    return changeOf(lines, std::move(page));
-                });
+            return all.page(slug, {}, least).transform([&lines](library::HistoryPage page) {
+                return changeOf(lines, std::move(page));
+            });
         },
         [this](storage::Stored<Change> change) {
             reading_ = false;
@@ -146,6 +150,8 @@ void HistoryView::reload() {
 }
 
 void HistoryView::read(storage::Stored<Change> change) {
+    const bool whole = std::exchange(whole_, false);
+    const bool restored = std::exchange(restored_, false);
     if (!change) {
         report(change.error());
         return;
@@ -158,6 +164,17 @@ void HistoryView::read(storage::Stored<Change> change) {
         emit countChanged(); // read, and there is nothing
     }
     readSummary();
+    if (whole && !next_) {
+        emit wholeRead();
+    }
+    if (restored) {
+        const auto line = std::ranges::find_if(lines_, [this](const HistoryLine& each) {
+            return removed_ == 0 || each.ids.contains(removed_);
+        });
+        if (line != lines_.end()) {
+            emit lineRestored(static_cast<int>(line - lines_.begin()));
+        }
+    }
 }
 
 HistoryView::Change HistoryView::changeOf(const QList<HistoryLine>& now,
@@ -365,12 +382,23 @@ void HistoryView::fetchMore(const QModelIndex& parent) {
     emit countChanged();
 }
 
+void HistoryView::readWhole() {
+    if (!next_) {
+        emit wholeRead();
+        return;
+    }
+    whole_ = true;
+    reload();
+}
+
 void HistoryView::remove(int row) {
     if (row < 0 || row >= lines_.size() || writing_) {
         return;
     }
+    const auto oldest = lines_.at(row).ids.last();
     const auto removal = library_.removeHistory(lines_.at(row).ids);
     if (removal) {
+        removed_ = oldest;
         stale_ = stale_ || reading_;
         beginRemoveRows({}, row, row);
         lines_.removeAt(row);
@@ -388,6 +416,9 @@ void HistoryView::clear() {
     writing_ = true;
     library_.clearHistory(this, [this](const storage::Stored<int>& removal) {
         writing_ = false;
+        if (removal) {
+            removed_ = 0;
+        }
         if (active_) {
             reload();
         }
@@ -416,6 +447,7 @@ void HistoryView::undo() {
                          [this](const storage::Stored<void>& undone) {
                              writing_ = false;
                              if (active_) {
+                                 restored_ = undone.has_value();
                                  reload();
                              }
                              if (!undone) {

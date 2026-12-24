@@ -22,6 +22,10 @@ ItemDelegate {
     property bool focused: false
     readonly property bool lit: hovered || remove.hovered || focused
     readonly property string what: [text, detail].filter(part => part !== "").join(" · ")
+    // Marked, in its one line: the state whole, which episodes while the title still has room, and
+    // the title in what is left.
+    readonly property bool brief: marked && detail !== ""
+                                  && whole.advanceWidth + 12 + Math.min(name.implicitWidth, room * 0.5) > room
 
     signal removeRequested()
     signal menuRequested()
@@ -33,7 +37,7 @@ ItemDelegate {
     Accessible.role: Accessible.ListItem
     Accessible.name: [time, title, what].join(", ")
     Accessible.description: "Quitar del historial (Supr)"
-    ToolTip.visible: hovered && !remove.hovered && (name.truncated || line.truncated)
+    ToolTip.visible: hovered && !remove.hovered && (name.truncated || line.truncated || brief)
     ToolTip.delay: Tokens.tooltipDelay
     ToolTip.timeout: Tokens.tooltipTimeout
     ToolTip.text: title + "\n" + what
@@ -83,7 +87,7 @@ ItemDelegate {
         id: name
         x: hour.x + hour.width + 58
         y: root.marked ? (root.height - height) / 2 : (root.height - height - line.height - 3) / 2
-        width: Math.min(Math.ceil(implicitWidth), root.room * (root.marked ? 0.6 : 1))
+        width: Math.min(Math.ceil(implicitWidth), root.room - (root.marked ? line.width + 12 : 0))
         text: root.title
         color: root.marked ? Tokens.secondary : Tokens.ink
         elide: Text.ElideRight
@@ -94,12 +98,17 @@ ItemDelegate {
         id: line
         x: root.marked ? name.x + name.width + 12 : name.x
         y: root.marked ? (root.height - height) / 2 + 1 : name.y + name.height + 3
-        width: Math.min(Math.ceil(implicitWidth), root.room - (x - name.x))
-        text: root.what
+        width: Math.min(Math.ceil(implicitWidth), root.room)
+        text: root.brief ? root.text : root.what
         color: Tokens.muted
         elide: Text.ElideRight
         font.pixelSize: Tokens.metaSize
         Accessible.ignored: true
+    }
+    TextMetrics {
+        id: whole
+        font: line.font
+        text: root.marked ? root.what : ""
     }
     readonly property real room: width - sidePadding - remove.width - 8 - name.x
 
