@@ -1,3 +1,4 @@
+#include "platform/graphics_adapter.h"
 #include "playback/player.h"
 
 #include <QDir>
@@ -65,6 +66,8 @@ public:
                 buffer_.remove(0, newline + 1);
                 if (message.value(u"event").toString() == u"property-change" && onChange) {
                     onChange(message.value(u"name").toString(), message.value(u"data"));
+                } else if (message.contains(u"request_id") && onReply) {
+                    onReply(message.value(u"data"));
                 }
             }
         });
@@ -81,6 +84,7 @@ public:
     }
 
     std::function<void(const QString& name, const QJsonValue& value)> onChange;
+    std::function<void(const QJsonValue& data)> onReply; // what a command sent gives back
 
 private:
     QLocalSocket socket_;
@@ -152,11 +156,14 @@ class PlayerTest final : public QObject {
         return path;
     }
 
-    // A copy of the profile the build stages, without a window or sound, and every file in it.
-    QString headlessProfile(const QString& extra = {}) {
+    // A copy of the profile the build stages, without a window or sound, and every file in it, in
+    // the folder of a copy of AnimeHub when given.
+    QString headlessProfile(const QString& extra = {}, const QString& folder = {}) {
         const QDir staged(QStringLiteral(ANIMEHUB_MPV_PROFILE));
-        const QDir copy(dir_->filePath(
-            QStringLiteral("profile-%1").arg(QRandomGenerator::global()->generate())));
+        const QDir copy(
+            QDir(dir_->filePath(folder))
+                .filePath(
+                    QStringLiteral("profile-%1").arg(QRandomGenerator::global()->generate())));
         for (const auto& file : profileFiles(staged.path())) {
             const auto target = copy.filePath(staged.relativeFilePath(file));
             if (!QDir().mkpath(QFileInfo(target).absolutePath()) || !QFile::copy(file, target)) {
@@ -193,7 +200,7 @@ class PlayerTest final : public QObject {
     QString fakeProfile() {
         const QDir profile(dir_->filePath(QStringLiteral("profile")));
         for (const auto* file :
-             {"mpv.conf", "input.conf", "scripts/animehub/main.lua",
+             {"mpv.conf", "input.conf", "scripts/animehub/main.lua", "scripts/animehub/anime4k.lua",
               "scripts/animehub/thumbfast.lua", "scripts/animehub/modernz/main.lua",
               "scripts/animehub/modernz/modernz.lua",
               "scripts/animehub/modernz/modernz-locale.json", "fonts/modernz-icons.ttf"}) {
@@ -204,6 +211,99 @@ class PlayerTest final : public QObject {
             }
         }
         return profile.path();
+    }
+
+    // mpv without a window has no size to look at: in this copy of the profile, anime4k.lua gets
+    // the one `resizeTo` says, and what mpv has loaded after each change is told back
+    // (Anime4kProbe).
+    static void giveWindowSizes(const QString& profile) {
+        QFile script(profile + QStringLiteral("/scripts/animehub/anime4k.lua"));
+        if (!script.open(QIODevice::ReadOnly)) {
+            qFatal("cannot read anime4k.lua");
+        }
+        const auto released = script.readAll();
+        script.close();
+        if (!script.open(QIODevice::WriteOnly)) {
+            qFatal("cannot write anime4k.lua");
+        }
+        script.write(R"(local observe, seen = mp.observe_property, {}
+local names = { ["osd-dimensions"] = "window", ["video-out-params"] = "video" }
+function mp.observe_property(name, kind, changed)
+    if not names[name] then -- the rest of AnimeHub's script
+        return observe(name, kind, changed)
+    end
+    local function told(value)
+        changed(name, value)
+        seen[names[name]] = value
+        seen.shaders = mp.get_property_native("glsl-shaders")
+        mp.set_property_native("user-data/test/seen", seen)
+    end
+    if names[name] == "video" then
+        return observe(name, kind, function(_, value) told(value) end)
+    end
+    mp.register_script_message("window", function(size)
+        told(require("mp.utils").parse_json(size))
+    end)
+end
+)" + released);
+    }
+
+    struct Anime4kProbe {
+        MpvClient client;
+        QJsonObject reply;  // to the last question
+        QJsonArray shaders; // mpv's option, as it is now
+        int videoWidth = 0;
+        int windowWidth = 0;
+
+        // Once it answers.
+        void watch() {
+            client.onReply = [this](const QJsonValue& data) {
+                if (data.isObject()) {
+                    reply = data.toObject();
+                }
+            };
+            client.onChange = [this](const QString& name, const QJsonValue& value) {
+                if (name == u"glsl-shaders") {
+                    shaders = value.toArray();
+                } else if (name == u"video-out-params/dw") {
+                    videoWidth = value.toInt();
+                } else if (name == u"osd-dimensions/w") {
+                    windowWidth = value.toInt();
+                }
+            };
+            client.observe(1, QStringLiteral("glsl-shaders"));
+            client.observe(2, QStringLiteral("video-out-params/dw"));
+            client.observe(3, QStringLiteral("osd-dimensions/w"));
+        }
+        // The window's size, with black at each side of the video.
+        void resizeTo(int width, int height, int sides = 0) {
+            const QJsonObject size{{QStringLiteral("w"), width},  {QStringLiteral("h"), height},
+                                   {QStringLiteral("ml"), sides}, {QStringLiteral("mr"), sides},
+                                   {QStringLiteral("mt"), 0},     {QStringLiteral("mb"), 0}};
+            client.send({QStringLiteral("script-message"), QStringLiteral("window"),
+                         QString::fromUtf8(QJsonDocument(size).toJson(QJsonDocument::Compact))});
+        }
+        // Whether anime4k.lua has decided for a window this wide and a video this wide.
+        bool decided(int window, int video) {
+            client.send({QStringLiteral("get_property"), QStringLiteral("user-data/test/seen")});
+            return reply.value(u"window").toObject().value(u"w").toInt() == window &&
+                   reply.value(u"video").toObject().value(u"dw").toInt() == video;
+        }
+    };
+
+    // The names of `shaders`, all of them in `profile`: "Clamp_Highlights Restore_CNN_M ...".
+    static QString anime4kOf(const QJsonArray& shaders, const QString& profile) {
+        const auto folder = QDir::fromNativeSeparators(profile) +
+                            QStringLiteral("/scripts/animehub/anime4k/Anime4K_");
+        QStringList names;
+        for (const auto& shader : shaders) {
+            auto path = QDir::fromNativeSeparators(shader.toString());
+            if (!QFileInfo(path).isFile() || !path.startsWith(folder)) {
+                return QStringLiteral("not of the profile: ") + path;
+            }
+            names.append(path.mid(folder.size()).chopped(5)); // ".glsl"
+        }
+        return names.join(u' ');
     }
 
     // The real mpv started detached, as the app does, and the server it was told to open.
@@ -637,8 +737,17 @@ private slots:
         settings.profileAsConfigDirectory = false;
         auto expected = list;
 
+        settings.anime4k = QStringLiteral("fast");
+        QStringList improved{QStringLiteral("--script-opts-append=animehub-anime4k=fast")};
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        QCOMPARE(launch.arguments, base + withProfile + improved + list);
+        settings.graphicsAdapter = QStringLiteral("Graphics Card 2");
+        improved.append(QStringLiteral("--d3d11-adapter=Graphics Card 2"));
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        QCOMPARE(launch.arguments, base + withProfile + improved + list);
+
         // The user's own mpv setup (Linux): only the IPC server, the start, the titles and the
-        // list; no next-episode notice, as AnimeHub's script is not there.
+        // list; no next-episode notice nor Anime4K, as AnimeHub's script is not there.
         settings.userMpvConfig = true;
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         expected = QStringList{QStringLiteral("--input-ipc-server=pipe")} + list;
@@ -812,6 +921,211 @@ private slots:
         // mpv wrote nothing in the profile, even when it is its settings folder.
         QCOMPARE(profileFiles(profile), before);
     }
+
+    // Anime4K's own mode A presets, in the order of its instructions, while the video (64x48) is
+    // shown larger than it is, wherever AnimeHub's folder is.
+    void improvesTheImageWhileItIsShownLarger_data() {
+        QTest::addColumn<bool>("profileAsConfig");
+        QTest::addColumn<QString>("preset");
+        QTest::addColumn<QString>("names");
+        const auto fast = QStringLiteral("Clamp_Highlights Restore_CNN_M Upscale_CNN_x2_M "
+                                         "AutoDownscalePre_x2 AutoDownscalePre_x4 "
+                                         "Upscale_CNN_x2_S");
+        const auto quality = QStringLiteral("Clamp_Highlights Restore_CNN_VL Upscale_CNN_x2_VL "
+                                            "AutoDownscalePre_x2 AutoDownscalePre_x4 "
+                                            "Upscale_CNN_x2_M");
+        for (const bool as_config : {false, true}) {
+            const auto* mode = as_config ? "as mpv's folder" : "over the data folder";
+            QTest::addRow("fast, %s", mode) << as_config << QStringLiteral("fast") << fast;
+            QTest::addRow("quality, %s", mode) << as_config << QStringLiteral("quality") << quality;
+        }
+    }
+    void improvesTheImageWhileItIsShownLarger() {
+        QFETCH(bool, profileAsConfig);
+        QFETCH(QString, preset);
+        QFETCH(QString, names);
+        // What mpv separates lists by, on each system.
+#ifdef Q_OS_WIN
+        const auto folder = QStringLiteral("Año; nuevo, AnimeHub");
+#else
+        const auto folder = QStringLiteral("Año: nuevo; de, AnimeHub");
+#endif
+        const auto profile = headlessProfile(QStringLiteral("loop-file=inf\n"), folder);
+        giveWindowSizes(profile);
+        const auto config = headlessConfig();
+        const auto first = addEpisode(1);
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                              .configDirectory = config,
+                              .profileDirectory = profile,
+                              .profileAsConfigDirectory = profileAsConfig,
+                              .anime4k = preset,
+                              .graphicsAdapter = platform::fastestGraphicsAdapter(),
+                              .episodeLabel = spanishEpisode,
+                              .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 1,
+                             .filePath = first,
+                             .title = QStringLiteral("Clip · Episodio 1")}));
+        Anime4kProbe mpv;
+        QTRY_VERIFY_WITH_TIMEOUT(mpv.client.connectTo(socketName(server)), 15'000);
+        const auto quit = qScopeGuard([&] { mpv.client.send({QStringLiteral("quit")}); });
+        mpv.watch();
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.videoWidth, 64, 15'000);
+
+        const auto shown = [&](int width, int height, int sides = 0) -> QString {
+            mpv.resizeTo(width, height, sides);
+            if (!QTest::qWaitFor([&] { return mpv.decided(width, 64); }, 15'000)) {
+                return QStringLiteral("no answer");
+            }
+            return anime4kOf(mpv.reply.value(u"shaders").toArray(), profile);
+        };
+        QCOMPARE(shown(64, 48), QString());      // its own size
+        QCOMPARE(shown(32, 24), QString());      // smaller
+        QCOMPARE(shown(192, 48, 64), QString()); // a wide window that shows it at its size
+        QCOMPARE(shown(76, 57), QString());      // less than Anime4K's upscalers ask for
+        QCOMPARE(shown(1920, 1200, 160), names); // full screen
+        QCOMPARE(shown(0, 0), names);            // no window for a moment
+        QTRY_COMPARE_WITH_TIMEOUT(anime4kOf(mpv.shaders, profile), names, 5000);
+        QCOMPARE(shown(65, 48), QString()); // back in its window
+        QCOMPARE(shown(78, 59), names);
+        QTRY_COMPARE_WITH_TIMEOUT(anime4kOf(mpv.shaders, profile), names, 5000);
+    }
+
+    // Without a preset, mpv has no shader but those of whoever set it up; with one's own setup,
+    // whatever AnimeHub's setting says.
+    void leavesTheImageAlone_data() {
+        QTest::addColumn<bool>("userMpvConfig");
+        QTest::addColumn<QString>("preset");
+        QTest::newRow("off") << false << QStringLiteral("off");
+        QTest::newRow("one's own setup") << true << QStringLiteral("quality");
+    }
+    void leavesTheImageAlone() {
+        QFETCH(bool, userMpvConfig);
+        QFETCH(QString, preset);
+        const auto own = QStringLiteral("glsl-shaders-append=own.glsl\nloop-file=inf\n");
+        const auto profile = headlessProfile(own);
+        const auto user = headlessConfig(own);
+        const auto before = qgetenv("MPV_HOME");
+        const auto restore = qScopeGuard(
+            [&] { before.isNull() ? qunsetenv("MPV_HOME") : qputenv("MPV_HOME", before); });
+        qputenv("MPV_HOME", QFile::encodeName(user));
+        const auto first = addEpisode(1);
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                              .configDirectory = dir_->filePath(QStringLiteral("data")),
+                              .profileDirectory = profile,
+                              .userMpvConfig = userMpvConfig,
+                              .anime4k = preset,
+                              .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play(
+            {.slug = QStringLiteral("clip"), .number = 1, .filePath = first, .title = {}}));
+        Anime4kProbe mpv;
+        QTRY_VERIFY_WITH_TIMEOUT(mpv.client.connectTo(socketName(server)), 15'000);
+        const auto quit = qScopeGuard([&] { mpv.client.send({QStringLiteral("quit")}); });
+        mpv.watch();
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.videoWidth, 64, 15'000);
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders, QJsonArray{QStringLiteral("own.glsl")}, 5000);
+    }
+
+#ifdef Q_OS_LINUX
+    // On a screen of its own (Xvfb), mpv's real window: it gets the shaders when it goes to full
+    // screen and leaves them after. With one that does not compile the episode is played to its
+    // end all the same.
+    void followsTheWindowToFullScreen_data() {
+        QTest::addColumn<bool>("broken");
+        QTest::newRow("as released") << false;
+        QTest::newRow("one does not compile") << true;
+    }
+    void followsTheWindowToFullScreen() {
+        QFETCH(bool, broken);
+        QProcess screen;
+        screen.start(QStringLiteral("Xvfb"),
+                     {QStringLiteral("-displayfd"), QStringLiteral("1"), QStringLiteral("-screen"),
+                      QStringLiteral("0"), QStringLiteral("160x120x24")});
+        QVERIFY2(screen.waitForReadyRead(30'000), "Xvfb gives the screen for this test");
+        const auto before = qgetenv("DISPLAY");
+        const auto restore = qScopeGuard([&] {
+            before.isNull() ? qunsetenv("DISPLAY") : qputenv("DISPLAY", before);
+            screen.terminate();
+            screen.waitForFinished();
+        });
+        qputenv("DISPLAY", ':' + screen.readAllStandardOutput().trimmed());
+
+        const auto log = dir_->filePath(QStringLiteral("mpv.log"));
+        const auto profile = headlessProfile(
+            QStringLiteral("vo=gpu\ngpu-context=x11egl\ngpu-sw=yes\nloop-file=inf\nlog-file=") +
+            log + u'\n');
+        if (broken) {
+            QFile shader(profile +
+                         QStringLiteral("/scripts/animehub/anime4k/Anime4K_Restore_CNN_M.glsl"));
+            QVERIFY(shader.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            shader.write("//!DESC broken\n//!HOOK MAIN\n//!BIND HOOKED\n"
+                         "vec4 hook() { return not_a_name; }\n");
+        }
+        const auto first = addEpisode(1);
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                              .configDirectory = dir_->filePath(QStringLiteral("data")),
+                              .profileDirectory = profile,
+                              .anime4k = QStringLiteral("fast"),
+                              .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play(
+            {.slug = QStringLiteral("clip"), .number = 1, .filePath = first, .title = {}}));
+        Anime4kProbe mpv;
+        QTRY_VERIFY_WITH_TIMEOUT(mpv.client.connectTo(socketName(server)), 15'000);
+        const auto quit = qScopeGuard([&] { mpv.client.send({QStringLiteral("quit")}); });
+        mpv.watch();
+        const auto fullScreen = [&mpv](bool on) {
+            mpv.client.send({QStringLiteral("set_property"), QStringLiteral("fullscreen"), on});
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.windowWidth, 64, 30'000); // the window is the video's size
+        QCOMPARE(mpv.shaders, QJsonArray());
+        fullScreen(true);
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders.size(), 6, 30'000);
+        QCOMPARE(mpv.windowWidth, 160);
+
+        // They run: the renderer says each step it takes, or what does not compile.
+        const auto runs = [&mpv, &log, broken] {
+            if (broken) {
+                QFile file(log);
+                return file.open(QIODevice::ReadOnly) && file.readAll().contains("not_a_name");
+            }
+            mpv.client.send({QStringLiteral("get_property"), QStringLiteral("vo-passes")});
+            return QJsonDocument(mpv.reply).toJson().contains(
+                "Anime4K-v3.2-Upscale-CNN-x2-(M)-Depth-to-Space");
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(runs(), 60'000);
+        fullScreen(false);
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders, QJsonArray(), 30'000);
+        fullScreen(true);
+        mpv.client.send(
+            {QStringLiteral("set_property"), QStringLiteral("loop-file"), QStringLiteral("no")});
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watched, 60'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 15'000);
+    }
+#endif
 
     // Skipping to the next episode (Av Pág) and closing mpv halfway: each episode is saved where
     // it was left (the library then has only the last one in progress), and the one never

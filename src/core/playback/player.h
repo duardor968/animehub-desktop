@@ -55,6 +55,12 @@ struct PlayerSettings {
     // Linux: the system's mpv keeps the user's own ~/.config/mpv, and gets only the IPC server,
     // the start position, the titles and the playlist.
     bool userMpvConfig = false;
+    // The profile's Anime4K preset, as its anime4k.lua names them ("fast", "quality"); any other,
+    // none.
+    QString anime4k;
+    // With that preset, the graphics card mpv uses (platform::fastestGraphicsAdapter()); empty, the
+    // one it takes by itself.
+    QString graphicsAdapter;
     EpisodeLabel episodeLabel;
     // Where mpv saves the screenshots, unless it keeps the user's own setup.
     QString screenshotDirectory = screenshotFolder();
@@ -88,8 +94,9 @@ struct PotPlayerLaunch {
 // update of the app updates it, and AnimeHub never writes a file mpv reads. mpv writes in
 // settings.configDirectory (<data>/mpv). Pointed at that folder (the bundled mpv), mpv also
 // loads what is in it, then the profile on top: its mpv.conf over the options it sets, its
-// input.conf, its script (the controls this mpv can run, the place of each episode while mpv is
-// open and the next-episode notice, told each file's next episode) and the controls' icon font.
+// input.conf, its script (the controls this mpv can run, the Anime4K preset it is told, the place
+// of each episode while mpv is open and the next-episode notice, told each file's next episode)
+// and the controls' icon font.
 // With settings.profileAsConfigDirectory, the profile is mpv's settings folder itself, and only
 // watch-later and caches go to <data>/mpv. Keys of one's own come with settings.userMpvConfig
 // (Linux): the user's own mpv, without any of this.

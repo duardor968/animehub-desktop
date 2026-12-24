@@ -39,6 +39,7 @@ constexpr std::array kProfileFiles{
     kProfileConfig,
     kProfileInput,
     QLatin1StringView("scripts/animehub/main.lua"),
+    QLatin1StringView("scripts/animehub/anime4k.lua"),
     QLatin1StringView("scripts/animehub/thumbfast.lua"),
     QLatin1StringView("scripts/animehub/modernz/main.lua"),
     QLatin1StringView("scripts/animehub/modernz/modernz.lua"),
@@ -601,6 +602,13 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
         if (with_profile && QFileInfo(settings.mpvExecutable).isAbsolute()) {
             launch.arguments << QStringLiteral("--script-opts-append=thumbfast-mpv_path=") +
                                     QDir::toNativeSeparators(settings.mpvExecutable);
+        }
+        if (with_profile && !settings.anime4k.isEmpty()) {
+            launch.arguments << QStringLiteral("--script-opts-append=animehub-anime4k=") +
+                                    settings.anime4k;
+            if (!settings.graphicsAdapter.isEmpty()) {
+                launch.arguments << QStringLiteral("--d3d11-adapter=") + settings.graphicsAdapter;
+            }
         }
     }
 

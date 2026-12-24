@@ -124,6 +124,7 @@ qt_add_library(animehub-core STATIC
   platform/link_scheme.h
   platform/credentials.h
   platform/file_use.h
+  platform/graphics_adapter.h
   platform/installed_apps.cpp
   platform/installed_apps.h
   platform/notifier.h
@@ -157,13 +158,13 @@ qt_add_library(animehub-core STATIC
 if(WIN32)
   target_sources(animehub-core PRIVATE
     platform/aes_win.cpp platform/autostart_win.cpp platform/credentials_win.cpp
-    platform/file_use_win.cpp
+    platform/file_use_win.cpp platform/graphics_adapter_win.cpp
     platform/installed_apps_win.cpp platform/message_window.h platform/message_window_win.cpp
     platform/notifier_win.cpp platform/notifier_win.h platform/player_window_win.cpp
     playback/mpc_session.cpp playback/mpc_session.h
     platform/link_scheme_win.cpp
     platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp)
-  target_link_libraries(animehub-core PRIVATE bcrypt advapi32 ole32 oleaut32 runtimeobject
+  target_link_libraries(animehub-core PRIVATE bcrypt advapi32 dxgi ole32 oleaut32 runtimeobject
     shell32 shlwapi user32 winhttp)
 elseif(LINUX)
   # AES from OpenSSL's libcrypto and secrets in the desktop's keyring (Secret Service).
@@ -173,7 +174,7 @@ elseif(LINUX)
   target_sources(animehub-core PRIVATE
     platform/aes_linux.cpp platform/autostart_linux.cpp platform/credentials_linux.cpp
     platform/link_scheme_linux.cpp
-    platform/file_use_linux.cpp
+    platform/file_use_linux.cpp platform/graphics_adapter_linux.cpp
     platform/installed_apps_linux.cpp platform/notifier_linux.cpp
     platform/player_window_linux.cpp
     platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp
