@@ -207,6 +207,12 @@ endif()
 animehub_configure_target(library-refresh-probe)
 set_target_properties(library-refresh-probe PROPERTIES WIN32_EXECUTABLE FALSE)
 
+# Not a test: run by hand to count what a library asks the API in a day (see its header).
+qt_add_executable(library-day-probe library_day_probe.cpp)
+target_link_libraries(library-day-probe PRIVATE animehub-core animehub-test-support Qt6::Test)
+animehub_configure_target(library-day-probe)
+set_target_properties(library-day-probe PROPERTIES WIN32_EXECUTABLE FALSE)
+
 # The controls and QML components on their own, as Qt Quick Test cases.
 find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest)
 qt_add_executable(qml-components-test qml_components_test.cpp support/noninteractive_guard.cpp)
