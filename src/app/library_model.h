@@ -250,12 +250,14 @@ public:
     // Several works at once. The rows between two, both in, by their `key`; every one shown.
     Q_INVOKABLE QStringList worksBetween(const QString& from, const QString& to) const;
     Q_INVOKABLE QStringList allWorks() const;
-    // What can be done with them: `missing`, the unwatched episodes to download, `favorite` and
-    // `watchLater` when all of them are, and `title` with a single one.
+    // What they are, as the page shows them (`chosen`, and `animes` alone where that is long), and
+    // what can be done with them: `missing`, the unwatched episodes to download, by its name
+    // (`downloadText`) and `begun` when they are the rest of something; `whole`, with the watched
+    // ones too; `favorite` and `watchLater` when all of them are, and `title` with a single one.
     Q_INVOKABLE QVariantMap selection(const QStringList& slugs) const;
     Q_INVOKABLE void setFavorite(const QStringList& slugs, bool favorite);
     Q_INVOKABLE void setWatchLater(const QStringList& slugs, bool later);
-    Q_INVOKABLE void downloadWorks(const QStringList& slugs);
+    Q_INVOKABLE void downloadWorks(const QStringList& slugs, bool watched_too = false);
     // The failed downloads of a work, again.
     Q_INVOKABLE void retryDownloads(const QString& slug);
     // Reverts what was last announced with `undoable`.
@@ -467,6 +469,8 @@ private:
     [[nodiscard]] static bool following(const library::LibraryEntry& entry);
     [[nodiscard]] static bool toWatch(const library::LibraryEntry& entry);
     [[nodiscard]] QList<double> pendingOf(const library::LibraryEntry& entry) const;
+    // Seen, stored or on its way in some part: what it lacks is the rest.
+    [[nodiscard]] bool begun(const library::LibraryEntry& entry) const;
     // Those not on disk nor queued, whether it is followed or not.
     [[nodiscard]] QList<double> missingOf(const library::LibraryEntry& entry) const;
     // What is known of a work: its saved record, its slot in the schedule or its card.

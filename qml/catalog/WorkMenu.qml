@@ -84,7 +84,7 @@ Item {
         MenuEntry {
             id: missingEntry
             wanted: root.several
-            text: "Descargar no vistos (" + root.missing.length + ")"
+            text: root.known.downloadText ?? ""
             onTriggered: {
                 // As on its page: a long series asks first.
                 if (root.missing.length < 25)
@@ -197,7 +197,8 @@ Item {
             onClosed: question.active = false
         }
         onLoaded: (item as ConfirmDialog).ask(
-                      "¿Descargar " + root.missing.length + " episodios de " + root.work.title + "?",
+                      "¿Descargar los " + root.missing.length + " episodios " + (root.known.begun ? "restantes " : "")
+                      + "de " + root.work.title + "?",
                       "Se guardarán en " + root.app.settings.nativeDownloadDirectory + ".",
                       "Descargar", "Cancelar", () => root.download(root.missing))
     }

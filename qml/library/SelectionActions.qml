@@ -16,7 +16,10 @@ Rectangle {
     readonly property bool archive: library.archivedOnly
     // Read again as the library changes.
     readonly property var facts: library.total >= 0 ? library.selection(slugs) : ({})
-    readonly property bool tight: available < 800
+    // With everything in line; else the quiet ones go to the «⋯».
+    readonly property bool tight: available < 20 + close.width + amount.whole + (facts.missing > 0 ? get.width + 6 : 0)
+                                            + (archive ? [every, removal] : [every, star, later]).reduce((sum, one) => sum + one.implicitWidth + 6, 0)
+                                            + more.width + 12
 
     signal cleared()
     signal everythingChosen()
@@ -24,15 +27,17 @@ Rectangle {
     signal removalRequested(var slugs, string title)
 
     // As the home's: a large batch asks first.
-    function download() {
+    function download(watchedToo) {
         const works = slugs
-        if (facts.missing < 25) {
-            library.downloadWorks(works)
+        const count = watchedToo ? facts.whole : facts.missing
+        if (count < 25) {
+            library.downloadWorks(works, watchedToo)
             return
         }
-        confirm.ask("¿Descargar " + facts.missing + " episodios?",
+        confirm.ask(watchedToo ? "¿Descargar " + count + " episodios, también los vistos?"
+                               : "¿Descargar los " + count + " episodios" + (facts.begun ? " restantes?" : "?"),
                     "Se guardarán en " + app.settings.nativeDownloadDirectory + ".",
-                    "Descargar", "Cancelar", () => library.downloadWorks(works))
+                    "Descargar", "Cancelar", () => library.downloadWorks(works, watchedToo))
     }
     function restore() {
         if (!library.archive(slugs, false))
@@ -72,6 +77,7 @@ Rectangle {
         spacing: 6
 
         ToolButton {
+            id: close
             anchors.verticalCenter: parent.verticalCenter
             icon.source: Theme.source(Theme.icon.cancel)
             icon.width: 14
@@ -82,40 +88,54 @@ Rectangle {
         Label {
             id: amount
             anchors.verticalCenter: parent.verticalCenter
+            readonly property real whole: Math.ceil(measure.advanceWidth(root.facts.chosen ?? "")) + rightPadding
+            // Where the franchises too do not fit, the animes they come to.
+            readonly property bool brief: root.available < 20 + close.width + whole + more.width + 12
+                                                           + (root.facts.missing > 0 ? get.width + 6 : 0)
+
             rightPadding: 8
-            text: root.slugs.length === 1 ? "1 seleccionado" : root.slugs.length + " seleccionados"
+            text: (brief ? root.facts.animes : root.facts.chosen) ?? ""
             font.weight: Font.DemiBold
             font.features: ({ "tnum": 1 })
+
+            FontMetrics { id: measure; font: amount.font }
         }
         Choice {
+            id: every
             visible: !root.tight && root.slugs.length < root.library.shownCount
             text: "Seleccionar todo"
             onClicked: root.everythingChosen()
         }
         Choice {
+            id: star
             visible: !root.tight && !root.archive
             text: favoriteEntry.text
             onClicked: root.toggleFavorite()
         }
         Choice {
+            id: later
             visible: !root.tight && !root.archive
             text: laterEntry.text
             onClicked: root.toggleLater()
         }
         Choice {
+            id: removal
             visible: !root.tight && root.archive
             text: "Eliminar…"
             onClicked: root.remove()
         }
-        Button {
+        // As on the page of an anime.
+        SplitButton {
+            id: get
             anchors.verticalCenter: parent.verticalCenter
             highlighted: true
-            visible: !root.archive
-            enabled: root.facts.missing > 0
-            text: !enabled ? "Descargar" : root.facts.missing === 1 ? "Descargar 1 episodio"
-                                         : "Descargar " + root.facts.missing + " episodios"
-            icon.source: Theme.source(Theme.icon.download)
-            onClicked: root.download()
+            visible: !root.archive && root.facts.missing > 0
+            text: root.facts.downloadText ?? ""
+            iconSource: Theme.source(Theme.icon.download)
+            menu: root.facts.whole > root.facts.missing ? watchedMenu : null
+            menuText: "Elegir qué descargar"
+            onClicked: root.download(false)
+            onMenuRequested: watchedMenu.rebuild()
         }
         Button {
             anchors.verticalCenter: parent.verticalCenter
@@ -134,6 +154,18 @@ Rectangle {
             text: "Más opciones"
             Accessible.role: Accessible.ButtonMenu
             onClicked: menu.show(more, true)
+        }
+    }
+
+    ActionMenu {
+        id: watchedMenu
+
+        entries: [watchedEntry]
+
+        MenuEntry {
+            id: watchedEntry
+            text: "Descargar también los vistos (" + root.facts.whole + ")"
+            onTriggered: root.download(true)
         }
     }
 

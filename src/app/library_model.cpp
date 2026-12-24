@@ -49,6 +49,13 @@ bool isSingle(const library::AnimeRecord& record) {
     return record.episodeCount.value_or(record.category == u"Película" ? 1 : 0) == 1;
 }
 
+// As the page of an anime names it.
+QString batchText(int count, bool begun) {
+    return (begun ? QStringLiteral("Descargar restantes (%1)")
+                  : QStringLiteral("Descargar todo (%1)"))
+        .arg(count);
+}
+
 // "Continuar ep. 5" for an episode under way, "Ver ep. 5" for one still to begin.
 QString playText(const LibraryEntry& entry) {
     const auto verb =
@@ -366,6 +373,11 @@ QList<double> LibraryModel::missingOf(const LibraryEntry& entry) const {
     return missing;
 }
 
+bool LibraryModel::begun(const LibraryEntry& entry) const {
+    return entry.watchedEpisodes > 0 || entry.downloadedEpisodes > 0 ||
+           transfers_.contains(entry.slug);
+}
+
 QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     const auto* entry = entryFor(slug);
     const bool archived = entry != nullptr && entry->archived;
@@ -396,6 +408,9 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
             missing.append(number);
         }
         state.insert(QStringLiteral("missing"), missing);
+        state.insert(QStringLiteral("begun"), begun(*entry));
+        state.insert(QStringLiteral("downloadText"),
+                     batchText(static_cast<int>(missing.size()), begun(*entry)));
     }
     if (episode >= 0 && !downloads_.activeTaskFor(slug, episode)) {
         const auto stored = library_.repository().episode(slug, episode);
@@ -2239,20 +2254,52 @@ QStringList LibraryModel::allWorks() const {
 
 QVariantMap LibraryModel::selection(const QStringList& slugs) const {
     int missing = 0;
+    int whole = 0;
+    bool rest = false;
     bool favorite = !slugs.isEmpty();
     bool later = !slugs.isEmpty();
     QString title;
+    QString text;
     for (const auto& slug : slugs) {
         const auto* entry = entryFor(slug);
         if (entry == nullptr) {
             continue;
         }
-        missing += static_cast<int>(missingOf(*entry).size());
+        const auto lacking = missingOf(*entry);
+        const auto transfers = transfers_.value(slug);
+        missing += static_cast<int>(lacking.size());
+        whole += std::max(static_cast<int>(lacking.size()),
+                          entry->knownEpisodes - entry->downloadedEpisodes -
+                              static_cast<int>(transfers.running.size() + transfers.waiting.size() +
+                                               transfers.paused.size() + transfers.failed.size()));
+        rest = rest || begun(*entry);
+        if (slugs.size() == 1 && lacking.size() == 1) {
+            text = isSingle(*entry)
+                       ? QStringLiteral("Descargar")
+                       : QStringLiteral("Descargar ep. ") + display::episodeNumber(lacking.first());
+        }
         favorite = favorite && entry->favorite;
         later = later && entry->watchLater;
         title = slugs.size() == 1 ? entry->title : QString();
     }
-    return {{QStringLiteral("missing"), missing},
+    // A franchise is one of them when all it shows is chosen.
+    const QSet<QString> chosen(slugs.cbegin(), slugs.cend());
+    const auto franchises = std::ranges::count_if(rows_, [&chosen](const Row& row) {
+        return row.isGroup && std::ranges::all_of(row.works, [&chosen](const QString& slug) {
+                   return chosen.contains(slug);
+               });
+    });
+    const auto animes = slugs.size() == 1 ? QStringLiteral("1 anime")
+                                          : QStringLiteral("%1 animes").arg(slugs.size());
+    return {{QStringLiteral("animes"), animes},
+            {QStringLiteral("chosen"),
+             franchises == 0   ? animes
+             : franchises == 1 ? QStringLiteral("1 franquicia · ") + animes
+                               : QStringLiteral("%1 franquicias · ").arg(franchises) + animes},
+            {QStringLiteral("missing"), missing},
+            {QStringLiteral("whole"), whole},
+            {QStringLiteral("begun"), rest},
+            {QStringLiteral("downloadText"), text.isEmpty() ? batchText(missing, rest) : text},
             {QStringLiteral("favorite"), favorite},
             {QStringLiteral("watchLater"), later},
             {QStringLiteral("title"), title}};
@@ -2316,12 +2363,25 @@ void LibraryModel::setWatchLater(const QStringList& slugs, bool later) {
              });
 }
 
-void LibraryModel::downloadWorks(const QStringList& slugs) {
+void LibraryModel::downloadWorks(const QStringList& slugs, bool watched_too) {
     int added = 0;
     QStringList failed;
     for (const auto& slug : slugs) {
         const auto* entry = entryFor(slug);
-        const auto missing = entry ? missingOf(*entry) : QList<double>{};
+        auto missing = entry ? missingOf(*entry) : QList<double>{};
+        if (entry != nullptr && watched_too) {
+            const auto episodes = library_.repository().episodes(slug);
+            if (!episodes) {
+                failed.append(display::storageError(episodes.error().message));
+                continue;
+            }
+            missing.clear();
+            for (const auto& episode : *episodes) {
+                if (episode.filePath.isEmpty() && !downloads_.activeTaskFor(slug, episode.number)) {
+                    missing.append(episode.number);
+                }
+            }
+        }
         if (missing.isEmpty()) {
             continue;
         }

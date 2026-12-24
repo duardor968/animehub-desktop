@@ -1047,9 +1047,8 @@ def works(app):
     app.click(like="Fuyu no Denwa", in_=WORKS, right=True)
     app.choose("Seleccionar")
     app.click(like="Garasu no Mori", in_=WORKS)
-    expect(app.sees("2 seleccionados"), "two chosen")
-    app.click("Más opciones", in_=CHOSEN)
-    app.choose("Añadir a favoritos")
+    expect(app.sees("2 animes", in_=CHOSEN), "two chosen")
+    app.click("Añadir a favoritos", in_=CHOSEN)
     app.wait(starred)
     app.click("Deshacer")
     app.wait(f"!{starred}")
@@ -1261,7 +1260,7 @@ def choose_all(app):
     for view in ("Portadas", "Lista"):
         app.click(view)
         app.key("Ctrl+A")
-        expect(app.sees(f"{total} seleccionados"), f"all {total} chosen in {view}")
+        expect(app.sees(like=f"{total} animes", in_=CHOSEN), f"all {total} chosen in {view}")
         app.key("Esc")
         expect(not app.sees(in_=CHOSEN), "Esc to let go of them")
     app.click("Buscar en la biblioteca", role="EditableText")
@@ -1273,6 +1272,34 @@ def choose_all(app):
     app.click("Inicio", role="ListItem")
     app.key("Ctrl+A")
     expect(not app.sees(in_=CHOSEN), "nothing chosen out of the posters")
+
+
+@flow("chosen")
+def chosen(app):
+    """The bar of the chosen ones says them as the posters show them, and downloads what is left of
+    them or, asked for, the watched ones too."""
+    app.js("window.width = 1366")
+    app.click("Animes", role="ListItem")
+    app.click(like="Hoshikuzu Ferry", in_=WORKS, right=True)
+    app.choose("Seleccionar")
+    expect(app.sees("1 franquicia · 4 animes", in_=CHOSEN), "a franchise and its animes")
+    app.click(like="Fuyu no Denwa", in_=WORKS)
+    expect(app.sees("1 franquicia · 5 animes", in_=CHOSEN), "one more anime")
+    facts = app.js("facts", type="SelectionActions")
+    left, whole = int(facts["missing"]), int(facts["whole"])
+    expect(0 < left < whole, f"some left and some watched, not {left} and {whole}")
+    app.click("Elegir qué descargar", in_=CHOSEN)
+    app.choose(f"Descargar también los vistos ({whole})")
+    expect(app.sees(f"¿Descargar {whole} episodios, también los vistos?"), "it asked first")
+    app.click("Cancelar")
+    app.click(f"Descargar restantes ({left})", type="Button", in_=CHOSEN)
+    expect(app.sees(like="Las descargas están desactivadas"), "asked for, where nothing downloads")
+    expect(app.sees("1 franquicia · 5 animes", in_=CHOSEN), "still chosen")
+    app.key("Esc")
+    app.click(like="Garasu no Mori", in_=WORKS, right=True)
+    app.choose("Seleccionar")
+    expect(app.sees("1 anime", in_=CHOSEN), "one anime")
+    expect(not app.sees(like="Descargar", in_=CHOSEN), "nothing to download in one all seen")
 
 
 @flow("way-back")

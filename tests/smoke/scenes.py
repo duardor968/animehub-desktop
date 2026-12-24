@@ -269,6 +269,10 @@ def select(app, shot):
     app.click("Más opciones")
     shot(app, "menu")
     app.key("Esc")
+    app.click(like="Hoshikuzu Ferry", in_=GRID)
+    app.click("Elegir qué descargar")
+    shot(app, "download-menu")
+    app.key("Esc")
     app.click("Lista")
     shot(app, "list")
 

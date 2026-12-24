@@ -435,6 +435,16 @@ private slots:
         auto selected = model.selection({a, b});
         QCOMPARE(selected.value(QStringLiteral("missing")).toInt(), 4);
         QVERIFY(!selected.value(QStringLiteral("favorite")).toBool());
+        // By the names the page of an anime gives it; the watched ones apart.
+        const auto text = [](const QVariantMap& facts, const char* key) {
+            return facts.value(QLatin1StringView(key)).toString();
+        };
+        QCOMPARE(text(selected, "chosen"), QStringLiteral("2 animes"));
+        QCOMPARE(text(selected, "downloadText"), QStringLiteral("Descargar restantes (4)"));
+        QCOMPARE(selected.value(QStringLiteral("whole")).toInt(), 5);
+        QCOMPARE(text(model.selection({b}), "downloadText"), QStringLiteral("Descargar todo (2)"));
+        QCOMPARE(text(model.selection({b}), "chosen"), QStringLiteral("1 anime"));
+        QCOMPARE(model.selection({c}).value(QStringLiteral("missing")).toInt(), 0);
 
         // What was already one stays one when it is undone.
         model.setFavorite({a, b}, true);
@@ -467,6 +477,12 @@ private slots:
         QVERIFY(model.createFranchise(QStringLiteral("Greek"), {a, b}));
         QCOMPARE(model.franchise().value(QStringLiteral("works")).toList().size(), 2);
         const auto id = model.franchise().value(QStringLiteral("id")).toLongLong();
+        // What is chosen, as the page shows it: a franchise once all of it is.
+        QCOMPARE(text(model.selection({a, b}), "chosen"),
+                 QStringLiteral("1 franquicia · 2 animes"));
+        QCOMPARE(text(model.selection({a, b, c}), "chosen"),
+                 QStringLiteral("1 franquicia · 3 animes"));
+        QCOMPARE(text(model.selection({a, c}), "chosen"), QStringLiteral("2 animes"));
         QCOMPARE(model.workState(a, -1).value(QStringLiteral("franchise")).toLongLong(), id);
         QCOMPARE(model.workState(c, -1).value(QStringLiteral("franchise")).toLongLong(), 0);
 
@@ -479,6 +495,11 @@ private slots:
         QCOMPARE(message.takeLast().first().toString(), QStringLiteral("3 episodios en cola"));
         QTRY_VERIFY(!model.selection({a}).value(QStringLiteral("watchLater")).toBool());
         QTRY_COMPARE(model.selection({a, b}).value(QStringLiteral("missing")).toInt(), 0);
+        // The watched ones, which that left out.
+        QCOMPARE(model.selection({a, b, c}).value(QStringLiteral("whole")).toInt(), 3);
+        model.downloadWorks({a, b, c}, true);
+        QCOMPARE(message.takeLast().first().toString(), QStringLiteral("3 episodios en cola"));
+        QTRY_COMPARE(model.selection({a, b, c}).value(QStringLiteral("whole")).toInt(), 0);
 
         QVERIFY(model.removePersonal({c}));
         QCOMPARE(message.takeLast().first().toString(),
