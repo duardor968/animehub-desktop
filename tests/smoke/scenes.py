@@ -28,6 +28,9 @@ HOME = {"type": "QQuickFlickable", "in": {"name": "libraryPage"}, "nth": 0}
 GRID = rows_of("Animes")
 ANIME = rows_of("Episodios")
 CATALOG = rows_of("Catálogo")
+HISTORY = rows_of("Historial")
+STATISTICS = {"type": "StatisticsPane"}
+YEAR = {"type": "YearPane"}
 DOWNLOADS = {"type": "QQuickFlickable", "in": {"name": "downloadsPage"}, "nth": 0}
 
 
@@ -119,6 +122,83 @@ def grid(app, shot):
     shot(app, "archive-menu")
     app.choose("Eliminar…")
     shot(app, "archive-delete")
+
+
+@group("history")
+def history(app, shot):
+    app.click("Historial", role="ListItem")
+    shot(app, "page")
+    app.scroll(HISTORY)
+    shot(app, "end")
+    app.js("positionViewAtBeginning()", **HISTORY)
+    app.settle()
+    app.click(like="Hoshikuzu Ferry: Segunda travesía", role="ListItem", in_=HISTORY, right=True)
+    shot(app, "menu")
+    app.key("Esc", "Down", "Down")
+    shot(app, "keyboard")
+    app.key("Delete")
+    shot(app, "removed")
+    app.click("Borrar historial")
+    shot(app, "clear")
+
+
+@group("statistics")
+def statistics(app, shot):
+    def shown(name):
+        app.wait("!app.stats.loading")
+        shot(app, name)
+
+    app.js("libraryPage.openHistory('statistics')")
+    shown("week")
+    app.click("Anterior")
+    shown("last-week")
+    app.click("Mes")
+    shown("month")
+    app.click("Año")
+    shown("year")
+    app.scroll(STATISTICS)
+    shown("year-end")
+    app.click("Todo")
+    shown("all")
+    app.scroll(STATISTICS)
+    shown("all-end")
+
+
+@group("year")
+def year(app, shot):
+    app.js("libraryPage.openHistory('year')")
+    app.wait("!app.yearInReview.loading")
+    shot(app, "page")
+    app.scroll(YEAR, 0.5)
+    shot(app, "middle")
+    app.scroll(YEAR)
+    shot(app, "end")
+    app.scroll(YEAR, 0)
+    app.click(name="shareYear")
+    app.wait("view.imageReady", name="yearImageDialog")
+    shot(app, "image")
+    app.click("Claro")
+    app.wait("view.imageReady", name="yearImageDialog")
+    shot(app, "image-light")
+
+
+@group("everywhere")
+def everywhere(app, shot):
+    app.key("Ctrl+K")
+    shot(app, "start")
+    app.type("ho")
+    app.wait("!search.searching", name="searchPanel")
+    shot(app, "results")
+    app.key("End")
+    shot(app, "results-end")
+    app.key("Ctrl+A")
+    app.type("descargas")
+    app.wait("!search.searching", name="searchPanel")
+    shot(app, "actions")
+    app.key("Ctrl+A")
+    app.type("qwxyz")
+    app.wait("!search.searching", name="searchPanel")
+    shot(app, "nothing")
 
 
 @group("franchise")
@@ -458,6 +538,15 @@ def pages(app, shot):
     shot(app, "library")
     app.click("Animes", role="ListItem")
     shot(app, "grid")
+    for tab in ("history", "statistics", "year"):
+        app.js(f"libraryPage.openHistory('{tab}')")
+        app.wait("!app.stats.loading && !app.yearInReview.loading")
+        shot(app, tab)
+    app.key("Ctrl+K")
+    app.type("ho")
+    app.wait("!search.searching", name="searchPanel")
+    shot(app, "search")
+    app.key("Esc")
     for page, name in {
         "Catálogo": "catalog",
         "Horario": "schedule",
@@ -486,6 +575,11 @@ def many(app, shot):
     shot(app, "grid")
     app.scroll(GRID)
     shot(app, "grid-end")
+    for tab in ("history", "statistics", "year"):
+        app.js(f"libraryPage.openHistory('{tab}')")
+        app.settle()
+        app.wait("!app.stats.loading && !app.yearInReview.loading")
+        shot(app, tab)
 
 
 @group("offline", variant="offline")

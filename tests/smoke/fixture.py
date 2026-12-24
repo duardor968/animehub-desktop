@@ -54,6 +54,7 @@ class Library:
         self.now = datetime.fromisoformat(data["now"])
         self.genres = data["genres"]
         self.downloads = data["downloads"]
+        self.history = data["history"]
         self.works = [self._work(index, work, data) for index, work in enumerate(data["works"])]
         if count == 1:
             self.works = [work for work in self.works if work["files"] and work["watching"]][:1]
@@ -61,6 +62,7 @@ class Library:
         elif count:
             self.downloads = []
             self._grow(count)
+            self.history += self._years()
         self.by_title = {work["title"]: work for work in self.works}
         self.by_slug = {work["slug"]: work for work in self.works}
 
@@ -125,6 +127,40 @@ class Library:
                     "watching": None,
                 }
             )
+
+    def _years(self, lines=20_000):
+        """A history that never ends: an episode every three hours, back for some seven years."""
+        seen = [work for work in self.works if work["library"] and len(work["watched"]) > 3]
+        last = self.now.replace(tzinfo=None) - 5 * DAY
+        return [
+            {
+                "work": seen[turn % len(seen)]["title"],
+                "episodes": str(seen[turn % len(seen)]["watched"][turn // len(seen) % 4]),
+                "at": (last - timedelta(hours=3.1 * turn)).isoformat(timespec="seconds"),
+                "minutes": 20 + turn % 7,
+            }
+            for turn in range(lines)
+        ]
+
+    def viewings(self):
+        """What was played or marked, a row per episode: work, number and the columns of `viewing`."""
+        rows = []
+        for line in self.history:
+            work = self.by_title.get(line["work"])
+            if not work or not work["library"]:
+                continue
+            at = datetime.fromisoformat(line["at"]).replace(tzinfo=timezone.utc)
+            marked = line.get("by") == "marked"
+            played = 0 if marked else int(line["minutes"] * 60_000)
+            for turn, number in enumerate(numbers(line["episodes"])):
+                started = ms(at) + (0 if marked else int(turn * line.get("every", 1) * 3_600_000))
+                rows.append(
+                    (
+                        work["slug"], number, "marked" if marked else "player",
+                        started, started + played, played, not line.get("left", False),
+                    )  # fmt: skip
+                )
+        return sorted(rows, key=lambda row: row[4])
 
     def related(self, work):
         """The other works of its franchise with how each relates to it."""
@@ -397,6 +433,11 @@ def write_profile(template, folder, library, answers, downloads=True, settings=N
             for number in work["files"]:
                 add_file(work, number, (290 + int(work["id"]) % 9 * 17 + number % 5 * 8) * MB)
 
+        db.executemany(
+            "INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, finished)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [row for row in library.viewings() if row[3] <= ms(now)],
+        )
         for name in dict.fromkeys(work["franchise"] for work in kept if work["franchise"]):
             members = [work for work in kept if work["franchise"] == name]
             franchise = insert("franchise", title=name)

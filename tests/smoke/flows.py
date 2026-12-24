@@ -425,6 +425,204 @@ def leave(app):
     expect(app.process.wait(20) == 0, "AnimeHub to leave")
 
 
+# ---- What was watched
+
+HISTORY = rows_of("Historial")
+
+
+def pane(app, tab):
+    app.click(tab, role="PageTab")
+    app.wait("!app.stats.loading && !app.yearInReview.loading")
+
+
+@flow("history")
+def history(app):
+    def lines():
+        """What each line on view is about, from above."""
+        rows = [row for row in app.find(role="ListItem", in_=HISTORY) if row["shown"]]
+        return [" ".join(row["labels"]) for row in sorted(rows, key=lambda row: row["box"][1])]
+
+    def top():
+        return app.js("itemAt(width / 2, contentY + 60)?.slug + ' ' + contentY", **HISTORY)
+
+    def first_on_view():
+        row = app.js("indexAt(width / 2, contentY + 60)", **HISTORY)
+        return app.js(f"itemAtIndex({row}).title + itemAtIndex({row}).text"
+                      f" + Math.round(itemAtIndex({row}).y - contentY)", **HISTORY)  # fmt: skip
+
+    app.anime(SERIES)
+    app.click("Historial", role="ListItem")
+
+    # Walked with the keyboard, it brings more.
+    app.key("Tab", "Tab")
+    while not app.js("activeFocus", **HISTORY):
+        app.key("Tab")
+    for _ in range(12):
+        app.key("PgDown")
+
+    # What arrives above moves nothing of what is read.
+    whole = app.js("app.history.count")
+    expect(whole > 50, f"more lines as they are walked, not only {whole}")
+    seen = first_on_view()
+    app.js("app.libraryAnime.markWatched(7)")
+    app.until("the mark is in the history", lambda: app.js("app.history.count") == whole + 1)
+    app.settle()  # the list lays out what the model has said
+    expect(first_on_view() == seen, f"{seen} where it was, not {first_on_view()}")
+
+    # There and back, with the keyboard, to the same line at the same height.
+    before = top()
+    line = app.js("currentItem.title + currentItem.text", **HISTORY)
+    title = app.js("currentItem.title", **HISTORY)
+    app.key("Return")
+    expect(app.sees(title, name="pageTitle"), f"the page of {title}")
+    app.click("Historial", role="Link")
+    expect(top() == before, f"the line it was opened from, {before}, not {top()}")
+    app.key("Alt+Left", "Alt+Left")
+    expect(top() == before, "the same with Alt+←")
+    held = app.js("currentItem.title + currentItem.text", **HISTORY)
+    expect(held == line, f"{line} still in hand, not {held}")
+
+    # The newest first.
+    app.js("positionViewAtBeginning()", **HISTORY)
+    expect("7" in lines()[0] and SERIES in lines()[0], f"it at the top, not {lines()[0]}")
+
+    # Out, one or all, and back.
+    app.click(like=SERIES, role="ListItem", in_=HISTORY, right=True)
+    app.choose("Quitar del historial")
+    app.until("the line goes", lambda: SERIES not in lines()[0])
+    app.click("Deshacer")
+    app.until("Deshacer brings it back, in sight", lambda: SERIES in lines()[0])
+    whole = app.js("app.history.count")
+    app.click("Borrar historial")
+    app.click("Cancelar")
+    expect(app.js("app.history.count") == whole, "nothing gone at Cancelar")
+    app.click("Borrar historial")
+    app.click("Borrar historial", in_={"type": "ConfirmDialog"}, role="Button")
+    app.until("the history is empty", lambda: app.js("app.history.empty"))
+    expect(not app.sees("Borrar historial"), "nothing left to clear")
+    app.click("Deshacer")
+    app.until("and all of it back", lambda: app.js("app.history.count") >= 50)
+    expect(SERIES in lines()[0], "from its beginning")
+
+
+@flow("statistics")
+def statistics(app):
+    def title():
+        return app.js("app.stats.periodText")
+
+    def reading():
+        app.wait("!app.stats.loading")
+
+    app.click("Historial", role="ListItem")
+    pane(app, "Estadísticas")
+    week = title()
+    app.click("Anterior")
+    reading()
+    expect(title() != week, "another week")
+    app.click("Siguiente")
+    reading()
+    expect(title() == week, f"{week} again, not {title()}")
+    expect(not app.js("app.stats.hasNext"), "nothing after this week")
+
+    app.click("Año")
+    reading()
+    bars = {"type": "TimeBars"}
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **bars)
+    app.key("Home", "Right")
+    expect(app.js("shown", **bars) == 1, "the second bar in hand")
+    expect(app.js("told(bars[1])", **bars).startswith("Febrero"), "February's figures")
+    app.key("End")
+    expect(app.js("bars[shown].current", **bars), "to come no further than this month")
+
+    work = app.find(type="PosterCard")[0]["labels"][0]
+    app.click(work, type="PosterCard")
+    app.click("Historial", role="Link")
+    expect(app.js("app.stats.active") and title() == "2026", "the statistics of the year again")
+
+
+@flow("year")
+def year(app):
+    app.click("Historial", role="ListItem")
+    offered = app.js("app.yearInReview.offered")
+    expect(offered == 2025, f"in March, the year that ended and not {offered}")
+    pane(app, "Resumen de 2025")
+    expect(app.sees("2025 en anime"), "its title")
+    app.click(name="yearChoice")
+    app.key("Home", "Return")
+    app.wait("!app.yearInReview.loading")
+    chosen = app.js("app.yearInReview.year")
+    expect(chosen != 2025, "the other year")
+    expect(app.sees(f"Resumen de {chosen}", role="PageTab"), "its tab to say it")
+
+    app.click(name="shareYear")
+    dialog = {"name": "yearImageDialog"}
+    app.wait("view.imageReady", **dialog)
+    dark = app.js("String(view.imageUrl)", **dialog)
+    app.click("Claro")
+    app.until("the light one is drawn", lambda: app.js("view.imageReady", **dialog)
+              and app.js("String(view.imageUrl)", **dialog) != dark)  # fmt: skip
+    app.key("Esc")
+    expect(not app.sees(**dialog), "Esc to close the image")
+    expect(app.focus()["name"] == "shareYear", "the keyboard back in Compartir")
+
+
+# ---- Everything, with Ctrl+K
+
+
+@flow("everywhere")
+def everywhere(app):
+    panel = {"name": "searchPanel"}
+
+    def found(text):
+        app.key("Ctrl+A")
+        app.type(text)
+        app.wait("!search.searching", **panel)
+        rows = app.find(role="ListItem", in_=rows_of("Resultados"))
+        return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][1])]
+
+    app.key("Ctrl+2", "Tab", "Tab")
+    held = app.focus()["labels"]
+    app.key("Ctrl+K")
+    expect(app.focus()["name"] == "searchField", "to write at once")
+    app.key("Esc")
+    expect(not app.sees(**panel) and app.focus()["labels"] == held, f"{held} in hand again")
+    app.click(name="searchButton")
+    expect(app.sees(**panel), "the same with the mouse")
+    app.key("Ctrl+K")
+    expect(not app.sees(**panel), "Ctrl+K to close it too")
+
+    app.key("Ctrl+K")
+    rows = found("lemon")
+    expect(rows[0] == SERIES, f"the work first, not {rows}")
+    app.key("Return")
+    expect(app.sees(SERIES, name="pageTitle"), "its page")
+    app.key("Alt+Left")
+    expect(app.js("tabs.currentIndex") == 1, "and back to where it was opened")
+
+    app.key("Ctrl+K")
+    found("ho")
+    count = app.js("search.count", **panel)
+    app.key("End")
+    expect(app.js("search.current", **panel) == count - 1, "End to go to the last")
+    app.key("Down")
+    app.key("Home")
+    expect(app.js("search.current", **panel) == 0, "Home to go to the first")
+
+    expect("Estadísticas" in found("estadisticas")[0], "a page by its name, without its accent")
+    app.key("Return")
+    expect(app.js("libraryPage.showHistory && libraryPage.historyTab") == "statistics", "that page")
+    app.key("Ctrl+K")
+    found("apariencia")
+    app.key("Return")
+    expect(app.sees(name="settingsDialog"), "a section of the settings")
+    app.key("Esc")
+
+    app.key("Ctrl+K")
+    expect(not found("qwxyz"), "nothing by that name")
+    app.key("Return")
+    expect(app.js("tabs.currentIndex") == 1 and not app.sees(**panel), "the catalogue to look for it")
+
+
 # ---- The keyboard
 
 
@@ -470,6 +668,10 @@ def keyboard(app):
         app.key(f"Ctrl+{number}")
         round_of(page, 8)
     app.key("Ctrl+1")
+    for part, least in (("history", 9), ("statistics", 14), ("year", 14)):
+        app.js(f"libraryPage.openHistory('{part}')")
+        app.wait("!app.stats.loading && !app.yearInReview.loading")
+        round_of(f"Historial, {part}", least)
     app.anime(SERIES)
     order = episodes(round_of("la ficha", 12))
     expect(order == list(range(1, 13)), f"the episodes in order, not {order}")
