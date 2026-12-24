@@ -78,6 +78,21 @@ private slots:
         model.setArchivedOnly(true);
         QCOMPARE(model.total(), 1);
         QCOMPARE(model.rowCount(), 2); // group plus its expanded archived member
+        // Opened with the library narrowed, the Archivo is whole all the same.
+        model.setArchivedOnly(false);
+        model.setFilter(LibraryModel::Filter::WatchLater);
+        model.setOnDiskOnly(true);
+        QCOMPARE(model.rowCount(), 0);
+        QSignalSpy narrowed(&model, &LibraryModel::filterChanged);
+        model.setArchivedOnly(true);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.filter(), LibraryModel::Filter::All);
+        QVERIFY(!model.onDiskOnly());
+        QCOMPARE(narrowed.size(), 1);
+        model.setFilter(LibraryModel::Filter::Watched); // and may be narrowed there
+        model.setArchivedOnly(true);
+        QCOMPARE(model.filter(), LibraryModel::Filter::Watched);
+        model.setFilter(LibraryModel::Filter::All);
         model.setGrouped(false);
         QCOMPARE(model.rowCount(), 1);
         QCOMPARE(model.slugAt(0), QStringLiteral("a"));

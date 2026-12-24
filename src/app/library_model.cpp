@@ -1842,6 +1842,12 @@ void LibraryModel::setArchivedOnly(bool archived) {
     }
     archived_only_ = archived;
     collapsed_filtered_.clear();
+    // It opens whole: the filter was the library's, and would leave it empty.
+    if (archived && (filter_ != Filter::All || on_disk_only_)) {
+        filter_ = Filter::All;
+        on_disk_only_ = false;
+        emit filterChanged();
+    }
     emit archivedOnlyChanged();
     reload();
 }

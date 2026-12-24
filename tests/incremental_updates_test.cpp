@@ -383,10 +383,10 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
     const auto differences = [&] {
         LibraryModel fresh_list(service, manager, api);
         fresh_list.setGrouped(list.grouped());
+        fresh_list.setArchivedOnly(list.archivedOnly()); // first: the Archivo opens unfiltered
         fresh_list.setFilter(list.filter());
         fresh_list.setOnDiskOnly(list.onDiskOnly());
         fresh_list.setSearch(list.search());
-        fresh_list.setArchivedOnly(list.archivedOnly());
         fresh_list.expandAll();
         fresh_list.openFranchise(franchise);
         // Its own service: what it asks for on opening reaches nobody else.
