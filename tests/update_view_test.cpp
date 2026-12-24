@@ -597,7 +597,7 @@ private slots:
         QCOMPARE(history.size(), 5);
         QCOMPARE(view.unreadReleaseCount(), 3);
         QVERIFY(view.hasUnreadReleaseNotes());
-        QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("3 nuevas"));
+        QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("3 sin leer"));
 
         // Strictly newest-first SemVer order and future 0.8.0 filtered out.
         const QVariantMap r0 = history[0].toMap();
@@ -691,7 +691,7 @@ private slots:
 
         QCOMPARE(view.unreadReleaseCount(), 1);
         QVERIFY(view.hasUnreadReleaseNotes());
-        QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("Nueva"));
+        QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("Sin leer"));
 
         // External UpdateService::markReleaseNotesSeen() propagates through
         // releaseNotesStateChanged.

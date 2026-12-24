@@ -543,9 +543,9 @@ QString UpdateView::unreadReleaseBadge() const {
         return {};
     }
     if (unread_release_count_ == 1) {
-        return QStringLiteral("Nueva");
+        return QStringLiteral("Sin leer");
     }
-    return QStringLiteral("%1 nuevas").arg(unread_release_count_);
+    return QStringLiteral("%1 sin leer").arg(unread_release_count_);
 }
 
 void UpdateView::markReleaseNotesSeen() {
