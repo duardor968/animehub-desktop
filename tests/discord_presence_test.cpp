@@ -313,6 +313,36 @@ private slots:
         QCOMPARE(presence_->state(), DiscordPresence::State::Idle);
     }
 
+    // A player that says it pauses: at once, however long its last minutes are.
+    void pausedByItsWord() {
+        presence_->setEnabled(true);
+        presence_->playbackChanged(u"frieren"_s, 5, true); // before anything is known of it
+        played(u"frieren"_s, 5, 60'000);
+        QTRY_COMPARE(discord_->activities.size(), 1);
+        presence_->playbackChanged(u"other"_s, 1, true);
+        QCOMPARE(presence_->state(), DiscordPresence::State::Shown);
+        for (const auto watched : {false, true}) {
+            if (watched) {
+                played(u"frieren"_s, 5, 0, 1'440'000, WatchState::Watched);
+            }
+            const auto times = shown().value(u"timestamps").toObject();
+            presence_->playbackChanged(u"frieren"_s, 5, true);
+            QCOMPARE(presence_->state(), DiscordPresence::State::Idle);
+            QTRY_VERIFY(discord_->activities.last().isNull());
+            presence_->heard(u"frieren"_s, 5); // the position it is left at
+            QTest::qWait(50);
+            QCOMPARE(presence_->state(), DiscordPresence::State::Idle);
+            presence_->playbackChanged(u"frieren"_s, 5, false);
+            QTRY_COMPARE(presence_->state(), DiscordPresence::State::Shown);
+            QTRY_VERIFY(!shown().isEmpty());
+            // As much is left as when it stopped.
+            const auto after = shown().value(u"timestamps").toObject();
+            QVERIFY(after.value(u"end").toInteger() >= times.value(u"end").toInteger() + 50);
+            QCOMPARE(after.value(u"end").toInteger() - after.value(u"start").toInteger(),
+                     1'440'000);
+        }
+    }
+
     void closedPlayer() {
         presence_->setEnabled(true);
         played(u"frieren"_s, 5, 60'000);

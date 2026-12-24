@@ -36,6 +36,10 @@ void NowPlaying::heard(const QString& slug, double number) {
     const auto& episode = **stored;
     const auto now = QDateTime::currentMSecsSinceEpoch();
     const bool same = slug == slug_ && number == number_ && position_ms_ >= 0;
+    if (paused_ && same) {
+        return; // the position it was left at
+    }
+    paused_.reset();
     if (episode.state == library::WatchState::Watched) {
         if (!same) {
             forget(); // its last minutes, and nobody knows how many
@@ -68,6 +72,26 @@ void NowPlaying::heard(const QString& slug, double number) {
     }
     // The position stored as the player closes looks like any other until the player is gone.
     QTimer::singleShot(0, this, &NowPlaying::check);
+}
+
+void NowPlaying::playbackChanged(const QString& slug, double number, bool paused) {
+    if (!active_ || slug != slug_ || number != number_) {
+        return; // its first position says the rest
+    }
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (paused && current_) {
+        paused_ = current_;
+        paused_at_ = now;
+        show(std::nullopt);
+    } else if (!paused && paused_) {
+        auto next = *std::exchange(paused_, std::nullopt);
+        next.startedAtMs += now - paused_at_;
+        if (next.endsAtMs) {
+            *next.endsAtMs += now - paused_at_;
+        }
+        heard_at_ = now;
+        show(std::move(next));
+    }
 }
 
 void NowPlaying::check() {
@@ -103,6 +127,7 @@ void NowPlaying::show(std::optional<Episode> episode) {
 
 void NowPlaying::forget() {
     slug_.clear();
+    paused_.reset();
     position_ms_ = -1;
     finishing_ = false;
     show(std::nullopt);

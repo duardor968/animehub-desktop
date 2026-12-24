@@ -44,6 +44,9 @@ public:
     void setActive(bool active);
     // The player stored where this episode is.
     void heard(const QString& slug, double number);
+    // The person paused this episode, or went on with it. A player that never says it is told
+    // apart by its silence; one that does is believed until it says the opposite.
+    void playbackChanged(const QString& slug, double number, bool paused);
 
     // None while nothing plays or it is paused.
     [[nodiscard]] const std::optional<Episode>& current() const {
@@ -69,6 +72,9 @@ private:
     double number_ = 0;
     qint64 position_ms_ = -1;
     qint64 heard_at_ = 0;
+    // What was shown as it was paused by its own word, and when.
+    std::optional<Episode> paused_;
+    qint64 paused_at_ = 0;
     // Watched already: the player no longer stores its position, and its end is the one foreseen.
     bool finishing_ = false;
 };
