@@ -11,6 +11,11 @@ project(
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ANIMEHUB_ENABLE_CLANG_TIDY "Run clang-tidy while compiling" OFF)
+# The public identifiers of AnimeHub on each service (not secrets). Without one, that integration
+# does not exist in the app.
+set(ANIMEHUB_DISCORD_APP_ID "" CACHE STRING "Application ID from discord.com/developers")
+set(ANIMEHUB_ANILIST_CLIENT_ID "" CACHE STRING
+  "Client ID from anilist.co/settings/developer, redirecting to http://127.0.0.1:38917/anilist")
 option(ANIMEHUB_BUNDLE_ENGINES "Download and verify aria2 and mpv next to the executable" ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Sql Qml Quick QuickControls2 Widgets)
@@ -107,6 +112,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/history_view.h
   src/app/input_modality.cpp
   src/app/input_modality.h
+  src/app/integrations_view.cpp
+  src/app/integrations_view.h
   src/app/jdownloader_view.cpp
   src/app/jdownloader_view.h
   src/app/library_model.cpp
@@ -265,6 +272,8 @@ target_link_libraries(animehub-desktop
 animehub_configure_target(animehub-desktop)
 target_compile_definitions(animehub-desktop PRIVATE
   ANIMEHUB_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}"
+  ANIMEHUB_DISCORD_APP_ID="${ANIMEHUB_DISCORD_APP_ID}"
+  ANIMEHUB_ANILIST_CLIENT_ID="${ANIMEHUB_ANILIST_CLIENT_ID}"
 )
 if(DEFINED ANIMEHUB_ARIA2_VERSION)
   target_compile_definitions(animehub-desktop PRIVATE

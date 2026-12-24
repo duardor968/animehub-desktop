@@ -62,6 +62,11 @@ class AppSettings final : public QObject {
                    relationPolicyChanged FINAL)
     Q_PROPERTY(bool includeAlternatives READ includeAlternatives WRITE setIncludeAlternatives NOTIFY
                    relationPolicyChanged FINAL)
+    // The integrations the person turns on: neither does anything until then.
+    Q_PROPERTY(bool discordActivity READ discordActivity WRITE setDiscordActivity NOTIFY
+                   discordActivityChanged FINAL)
+    Q_PROPERTY(
+        bool aniListSync READ aniListSync WRITE setAniListSync NOTIFY aniListSyncChanged FINAL)
     Q_PROPERTY(bool startWithWindows READ startWithWindows WRITE setStartWithWindows NOTIFY
                    startWithWindowsChanged)
     Q_PROPERTY(bool isolated READ isolated CONSTANT)
@@ -183,6 +188,10 @@ public:
     void setIncludeSpinOffs(bool enabled);
     [[nodiscard]] bool includeAlternatives() const;
     void setIncludeAlternatives(bool enabled);
+    [[nodiscard]] bool discordActivity() const;
+    void setDiscordActivity(bool enabled);
+    [[nodiscard]] bool aniListSync() const;
+    void setAniListSync(bool enabled);
     // Windows starts this AnimeHub, in the tray, when the user signs in. An entry left by a moved
     // copy or by another library does not count: turning it on writes this one.
     [[nodiscard]] bool startWithWindows() const;
@@ -268,6 +277,8 @@ signals:
     void userMpvConfigChanged();
     void notificationsChanged();
     void relationPolicyChanged();
+    void discordActivityChanged();
+    void aniListSyncChanged();
     void startWithWindowsChanged();
     // How JDownloader is reached, whether it downloads everything, its address and program.
     void jdownloaderChanged();

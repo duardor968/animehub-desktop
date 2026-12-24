@@ -7,6 +7,7 @@
 #include "downloads/aria2.h"
 #include "downloads_view.h"
 #include "history_view.h"
+#include "integrations_view.h"
 #include "jdownloader_view.h"
 #include "library_model.h"
 #include "notice_posters.h"
@@ -68,6 +69,8 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::JDownloaderView* jdownloader READ jdownloader CONSTANT FINAL)
     Q_PROPERTY(animehub::app::ProxyView* proxy READ proxy CONSTANT FINAL)
     Q_PROPERTY(animehub::app::RemoteView* remote READ remote CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::DiscordView* discord READ discord CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::AniListView* anilist READ anilist CONSTANT FINAL)
     Q_PROPERTY(animehub::app::UpdateView* updater READ updater CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* libraryAnime READ libraryAnime CONSTANT FINAL)
     Q_PROPERTY(animehub::app::AnimeView* catalogAnime READ catalogAnime CONSTANT FINAL)
@@ -134,6 +137,12 @@ public:
     }
     RemoteView* remote() {
         return remote_view_.get();
+    }
+    [[nodiscard]] DiscordView* discord() {
+        return discord_view_.get();
+    }
+    [[nodiscard]] AniListView* anilist() {
+        return anilist_view_.get();
     }
     [[nodiscard]] UpdateView* updater() {
         return update_view_.get();
@@ -211,6 +220,7 @@ private:
     void notifyNewEpisodes(const QString& slug, const QList<double>& numbers);
     void notifyUpdate();
     void show(const platform::Notice& notice);
+    void withdraw(const QString& tag);
     // Takes away the notices of what the window has in front.
     void withdrawSeen();
     void useNotifier();
@@ -221,6 +231,7 @@ private:
     bool applyUpdate();
     void hideToTray();
     void publishRemoteProfiles();
+    void setupIntegrations(const QByteArray& user_agent);
 
     AppPaths paths_;
     QNetworkAccessManager network_;
@@ -240,6 +251,11 @@ private:
     std::unique_ptr<remote::RemoteService> remote_service_;
     std::unique_ptr<RemoteView> remote_view_;
     std::unique_ptr<playback::Player> player_;
+    // None without the public identifier of each service.
+    std::unique_ptr<integrations::DiscordPresence> discord_;
+    std::unique_ptr<DiscordView> discord_view_;
+    std::unique_ptr<integrations::anilist::Service> anilist_;
+    std::unique_ptr<AniListView> anilist_view_;
     std::unique_ptr<LibraryModel> library_model_;
     std::unique_ptr<CatalogView> catalog_view_;
     std::unique_ptr<DownloadsView> downloads_view_;

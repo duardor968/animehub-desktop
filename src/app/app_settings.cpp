@@ -55,6 +55,8 @@ const auto kUserMpvConfig = QStringLiteral("playback/userMpvConfig");
 const auto kNotifications = QStringLiteral("notifications/enabled");
 const auto kIncludeSpinOffs = QStringLiteral("library/includeSpinOffs");
 const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
+const auto kDiscordActivity = QStringLiteral("integrations/discordActivity");
+const auto kAniListSync = QStringLiteral("integrations/aniListSync");
 const auto kCloseAction = QStringLiteral("window/closeAction");
 const auto kUpdateMode = QStringLiteral("updates/mode");
 const auto kAutoOpenReleaseNotes = QStringLiteral("updates/autoOpenReleaseNotes");
@@ -96,6 +98,8 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kNotifications, {&S::notificationsChanged}},
         {kIncludeSpinOffs, {&S::relationPolicyChanged}},
         {kIncludeAlternatives, {&S::relationPolicyChanged}},
+        {kDiscordActivity, {&S::discordActivityChanged}},
+        {kAniListSync, {&S::aniListSyncChanged}},
         {kCloseAction, {&S::closeActionChanged}},
         {kUpdateMode, {&S::updateModeChanged}},
         {kAutoOpenReleaseNotes, {&S::autoOpenReleaseNotesChanged}},
@@ -422,6 +426,26 @@ bool AppSettings::notifications() const {
 
 void AppSettings::setNotifications(bool enabled) {
     write(kNotifications, enabled);
+}
+
+bool AppSettings::discordActivity() const {
+    return settings_.value(kDiscordActivity, false).toBool();
+}
+
+void AppSettings::setDiscordActivity(bool enabled) {
+    if (enabled != discordActivity()) {
+        write(kDiscordActivity, enabled);
+    }
+}
+
+bool AppSettings::aniListSync() const {
+    return settings_.value(kAniListSync, false).toBool();
+}
+
+void AppSettings::setAniListSync(bool enabled) {
+    if (enabled != aniListSync()) {
+        write(kAniListSync, enabled);
+    }
 }
 
 QString AppSettings::startCommand() const {

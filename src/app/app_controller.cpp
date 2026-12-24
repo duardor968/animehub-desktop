@@ -4,6 +4,7 @@
 #include "library/work_folders.h"
 #include "network/proxy_config.h"
 #include "notice_actions.h"
+#include "platform/credentials.h"
 #include "platform/installed_apps.h"
 #include "platform/trash.h"
 #include "shell.h"
@@ -70,6 +71,14 @@ QString homepageString() {
 #else
     return QStringLiteral("https://github.com/duardor968/animehub-desktop");
 #endif
+}
+
+const auto kAniListNotice = QStringLiteral("anilist");
+
+// The public identifier of an integration: the build's, or the one a test gives.
+QString integrationId(const char* variable, const char* built) {
+    const auto given = qEnvironmentVariable(variable).trimmed();
+    return given.isEmpty() ? QString::fromLatin1(built) : given;
 }
 
 update::UpdateMode toCoreUpdateMode(AppSettings::UpdateMode mode) {
@@ -374,6 +383,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &library::LibraryService::announce);
     connect(player_.get(), &playback::Player::problem, this,
             [this](const QString& text) { emit message(text, true); });
+    setupIntegrations(api_options.userAgent);
 
     const Services::Shell anime_shell{.open =
                                           [this](const QString& path) {
@@ -583,6 +593,14 @@ void AppController::start() {
             });
         }
     }
+    if (!paths_.smoke) {
+        if (discord_) {
+            discord_->setEnabled(settings_->discordActivity());
+        }
+        if (anilist_) {
+            anilist_->setEnabled(settings_->aniListSync());
+        }
+    }
     if (!paths_.smoke && !paths_.isolated && update_service_) {
         update_service_->consumePendingEnginesOnStartup();
         if (settings_->updateMode() != AppSettings::UpdateMode::Manual) {
@@ -611,6 +629,67 @@ void AppController::start() {
                 },
                 Qt::QueuedConnection);
         }
+    }
+}
+
+void AppController::setupIntegrations(const QByteArray& user_agent) {
+    if (const auto id = integrationId("ANIMEHUB_DISCORD_APP_ID", ANIMEHUB_DISCORD_APP_ID);
+        !id.isEmpty()) {
+        discord_ = std::make_unique<integrations::DiscordPresence>(
+            *library_repository_, *api_, [this] { return player_->isTracking(); },
+            integrations::DiscordPresence::Options{.applicationId = id});
+        connect(player_.get(), &playback::Player::progressChanged, discord_.get(),
+                &integrations::DiscordPresence::heard);
+    }
+    discord_view_ = std::make_unique<DiscordView>(*settings_, discord_.get());
+
+    namespace anilist = integrations::anilist;
+    if (const auto id = integrationId("ANIMEHUB_ANILIST_CLIENT_ID", ANIMEHUB_ANILIST_CLIENT_ID);
+        !id.isEmpty()) {
+        anilist::Service::Options options;
+        options.signIn.clientId = id;
+        options.client.userAgent = user_agent;
+        // A stand-in for AniList, for tests.
+        if (const auto stand_in = qEnvironmentVariable("ANIMEHUB_ANILIST_URL");
+            !stand_in.isEmpty()) {
+            options.client.endpoint = QUrl(stand_in);
+            options.signIn.authorize = QUrl(stand_in).resolved(QUrl(QStringLiteral("/authorize")));
+        }
+        // One session per data folder, as with MyJDownloader.
+        const auto target = QStringLiteral("AnimeHub/AniList/") + instanceName(paths_.data);
+        anilist_ = std::make_unique<anilist::Service>(
+            *library_, *database_, network_,
+            anilist::Service::Store{.read =
+                                        [target] {
+                                            const auto saved = platform::readCredential(target);
+                                            return saved ? saved->secret : QByteArray();
+                                        },
+                                    .save =
+                                        [target](const QByteArray& token) {
+                                            return platform::storeCredential(
+                                                target, {.user = QStringLiteral("AniList"),
+                                                         .secret = token});
+                                        },
+                                    .remove = [target] { platform::removeCredential(target); }},
+            std::move(options));
+    }
+    anilist_view_ = std::make_unique<AniListView>(*settings_, anilist_.get(),
+                                                  [this](const QUrl& url) { openUrl(url); });
+    connect(anilist_view_.get(), &AniListView::sessionExpired, this,
+            [this](const QString& title, const QString& text) {
+                // In the tray, the window's own notice would go by unseen.
+                if (downloads_view_->windowShown()) {
+                    emit message(title + QStringLiteral(". ") + text, true);
+                } else if (settings_->notifications()) {
+                    show({.tag = kAniListNotice,
+                          .title = title,
+                          .text = text,
+                          .target = NoticeTarget{}.text()});
+                }
+            });
+    if (anilist_) {
+        connect(anilist_.get(), &anilist::Service::signedIn, this,
+                [this] { withdraw(kAniListNotice); });
     }
 }
 
@@ -822,12 +901,16 @@ void AppController::withdrawSeen() {
         return;
     }
     for (const auto& tag : notices_->toldBy(place_)) {
-        if (notifier_) {
-            notifier_->withdraw(tag);
-        }
-        if (tray_notifier_) {
-            tray_notifier_->withdraw(tag);
-        }
+        withdraw(tag);
+    }
+}
+
+void AppController::withdraw(const QString& tag) {
+    if (notifier_) {
+        notifier_->withdraw(tag);
+    }
+    if (tray_notifier_) {
+        tray_notifier_->withdraw(tag);
     }
 }
 
