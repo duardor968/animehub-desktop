@@ -55,6 +55,8 @@ class AppSettings final : public QObject {
     // Linux: the system's mpv keeps the user's own ~/.config/mpv instead of AnimeHub's profile.
     Q_PROPERTY(bool userMpvConfig READ userMpvConfig WRITE setUserMpvConfig NOTIFY
                    userMpvConfigChanged FINAL)
+    // Anime4K in AnimeHub's mpv profile, from the next playback: "off", "fast" or "quality".
+    Q_PROPERTY(QString anime4k READ anime4k WRITE setAnime4k NOTIFY anime4kChanged FINAL)
     Q_PROPERTY(
         bool notifications READ notifications WRITE setNotifications NOTIFY notificationsChanged)
     Q_PROPERTY(bool includeSpinOffs READ includeSpinOffs WRITE setIncludeSpinOffs NOTIFY
@@ -189,6 +191,8 @@ public:
     void setPlayerSource(PlayerSource source);
     [[nodiscard]] bool userMpvConfig() const;
     void setUserMpvConfig(bool enabled);
+    [[nodiscard]] QString anime4k() const;
+    void setAnime4k(const QString& preset);
     [[nodiscard]] bool notifications() const;
     void setNotifications(bool enabled);
     [[nodiscard]] bool includeSpinOffs() const;
@@ -284,6 +288,7 @@ signals:
     void playerChanged();
     void playerSuggestionChanged();
     void userMpvConfigChanged();
+    void anime4kChanged();
     void notificationsChanged();
     void relationPolicyChanged();
     void discordActivityChanged();

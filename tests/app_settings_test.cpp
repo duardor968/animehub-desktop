@@ -609,6 +609,34 @@ private slots:
         QVERIFY(!AppSettings(path, root.path()).userMpvConfig());
     }
 
+    void anime4kPersists() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        AppSettings settings(path, root.path());
+        SettingsSignals changed_spy(settings);
+        QCOMPARE(settings.anime4k(), QStringLiteral("off"));
+
+        for (const auto& preset : {QStringLiteral("fast"), QStringLiteral("quality")}) {
+            settings.setAnime4k(preset);
+            settings.setAnime4k(preset);
+            QCOMPARE(AppSettings(path, root.path()).anime4k(), preset);
+        }
+        settings.setAnime4k(QStringLiteral("ultra"));
+        QCOMPARE(settings.anime4k(), QStringLiteral("quality"));
+        QCOMPARE(changed_spy.size(), 2);
+        QCOMPARE(changed_spy.count("anime4kChanged"), 2);
+
+        settings.setAnime4k(QStringLiteral("off"));
+        QCOMPARE(AppSettings(path, root.path()).anime4k(), QStringLiteral("off"));
+
+        // What a later version left there.
+        settings.setAnime4k(QStringLiteral("fast"));
+        QSettings(path, QSettings::IniFormat)
+            .setValue(QStringLiteral("playback/imageEnhancement"), QStringLiteral("ultra"));
+        QCOMPARE(AppSettings(path, root.path()).anime4k(), QStringLiteral("off"));
+    }
+
     // Each setting names itself; a change made of several writes is one sync and one signal each.
     void changesAreAnnouncedByWhatChanged() {
         QTemporaryDir root;

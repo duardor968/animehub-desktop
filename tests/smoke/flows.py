@@ -9,7 +9,7 @@ import sqlite3
 import time
 import traceback
 
-from app import Failure, rows_of
+from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
 from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes
 
@@ -955,6 +955,25 @@ def preferences(app):
     app.until("it is the one in use", lambda: setting("player") == "vlc")
     expect(not app.sees("VLC es tu reproductor predeterminado"), "the offer gone once answered")
     expect(app.focus()["labels"][0] == "Reproductor", "the keyboard on the setting")
+
+    anime4k = "Mejora de imagen (Anime4K)"
+    expect(not app.sees(anime4k), "Anime4K in AnimeHub's mpv alone")
+    app.js("app.settings.player = 'mpv'")
+    app.settle()
+    expect(app.sees("Usa más la tarjeta gráfica"), "what Anime4K costs")
+    expect(setting("anime4k") == "off", "Anime4K off until it is chosen")
+    app.click(anime4k, type="SettingChoice")
+    app.settle()
+    app.click("Calidad", type="ItemDelegate")
+    app.until("the one chosen", lambda: setting("anime4k") == "quality")
+    app.key("Up")
+    app.until("the keyboard changes it too", lambda: setting("anime4k") == "fast")
+    app.js("app.settings.userMpvConfig = true")
+    app.settle()
+    expect(app.sees(anime4k) == WINDOWS, "nothing of it with one's own mpv settings (Linux)")
+    app.js("app.settings.userMpvConfig = false")
+    app.js("app.settings.player = 'vlc'")
+    app.settle()
 
     app.click("Descargas", type="ItemDelegate")
     expect(app.sees("Necesitan JDownloader"), "why two servers cannot be used, in sight")

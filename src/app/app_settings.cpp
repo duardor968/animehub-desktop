@@ -52,6 +52,7 @@ const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
 // The default player whose suggestion was answered.
 const auto kPlayerSuggestionAnswered = QStringLiteral("playback/playerSuggestionAnswered");
 const auto kUserMpvConfig = QStringLiteral("playback/userMpvConfig");
+const auto kAnime4k = QStringLiteral("playback/imageEnhancement");
 const auto kNotifications = QStringLiteral("notifications/enabled");
 const auto kIncludeSpinOffs = QStringLiteral("library/includeSpinOffs");
 const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
@@ -96,6 +97,7 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kPlayer, {&S::playerChanged, &S::playerSuggestionChanged}},
         {kPlayerSuggestionAnswered, {&S::playerSuggestionChanged}},
         {kUserMpvConfig, {&S::userMpvConfigChanged}},
+        {kAnime4k, {&S::anime4kChanged}},
         {kNotifications, {&S::notificationsChanged}},
         {kIncludeSpinOffs, {&S::relationPolicyChanged}},
         {kIncludeAlternatives, {&S::relationPolicyChanged}},
@@ -399,6 +401,17 @@ bool AppSettings::userMpvConfig() const {
 
 void AppSettings::setUserMpvConfig(bool enabled) {
     write(kUserMpvConfig, enabled);
+}
+
+QString AppSettings::anime4k() const {
+    const auto stored = settings_.value(kAnime4k).toString();
+    return stored == u"fast" || stored == u"quality" ? stored : QStringLiteral("off");
+}
+
+void AppSettings::setAnime4k(const QString& preset) {
+    if (preset == u"off" || preset == u"fast" || preset == u"quality") {
+        write(kAnime4k, preset);
+    }
 }
 
 bool AppSettings::notifications() const {

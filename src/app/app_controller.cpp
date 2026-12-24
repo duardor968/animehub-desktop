@@ -6,6 +6,7 @@
 #include "notice_actions.h"
 #include "platform/autostart.h"
 #include "platform/credentials.h"
+#include "platform/graphics_adapter.h"
 #include "platform/installed_apps.h"
 #include "platform/link_scheme.h"
 #include "platform/trash.h"
@@ -401,6 +402,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
         *library_repository_,
         [this] {
             auto choice = settings_->playerChoice();
+            const auto anime4k = settings_->anime4k();
             return playback::PlayerSettings{
                 .kind = choice.kind,
                 .mpvExecutable = mpvExecutable(paths_.engines),
@@ -413,6 +415,11 @@ AppController::AppController(AppPaths paths, QObject* parent)
                 .profileAsConfigDirectory = true,
                 .userMpvConfig = settings_->userMpvConfig(),
 #endif
+                .anime4k = anime4k,
+                // Many times the work of a plain playback: too much for the card of a laptop's
+                // screen, when it has a better one.
+                .graphicsAdapter =
+                    anime4k == u"off" ? QString() : platform::fastestGraphicsAdapter(),
                 .episodeLabel = display::episode,
                 .app = std::move(choice.app),
                 .systemPlayer = platform::defaultPlayer,

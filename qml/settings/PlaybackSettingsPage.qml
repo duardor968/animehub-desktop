@@ -135,4 +135,24 @@ SettingsPage {
             Accessible.name: mpvRow.label
         }
     }
+
+    // In AnimeHub's mpv profile alone: with one's own setup, or in another player, nothing of it
+    // is there.
+    SettingRow {
+        id: anime4kRow
+
+        readonly property var presets: ["off", "fast", "quality"]
+
+        visible: page.settings.player === "mpv" && !(mpvRow.visible && page.settings.userMpvConfig)
+        label: "Mejora de imagen (Anime4K)"
+        detail: "Usa más la tarjeta gráfica"
+
+        SettingChoice {
+            model: ["Desactivada", "Rápida", "Calidad"]
+            syncedIndex: anime4kRow.presets.indexOf(page.settings.anime4k)
+            onActivated: index => page.settings.anime4k = anime4kRow.presets[index]
+            Accessible.name: anime4kRow.label
+            Accessible.description: anime4kRow.detail
+        }
+    }
 }
