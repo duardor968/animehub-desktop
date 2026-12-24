@@ -1103,7 +1103,7 @@ def backup(app):
     app.js("app.library.addWork('asagao-no-rakugo', 'Asagao no Rakugo', '')")
     app.until("one more", lambda: count(app, library) == works)
     app.click("Restaurar…")
-    expect(app.sees("Todavía no hay copias en este PC."), "none of its own yet")
+    expect(app.sees("Todavía no hay copias en este equipo."), "none of its own yet")
     app.js(f"restoreFrom('{(app.profile / 'settings.ini').as_uri()}')", **section)
     app.until("that it is none", lambda: app.sees(like="no es una copia de seguridad"))
     app.js(f"restoreFrom('{saved.as_uri()}')", **section)

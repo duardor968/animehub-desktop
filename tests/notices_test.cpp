@@ -373,7 +373,7 @@ private slots:
             auto failed = task(kDandadan, QStringLiteral("Dandadan"), number);
             failed.engine = downloads::DownloadEngine::JDownloaderLocal;
             failed.issue = TaskIssue::Engine;
-            failed.issueDetail = QStringLiteral("JDownloader no responde en este PC.");
+            failed.issueDetail = QStringLiteral("JDownloader no responde en este equipo.");
             world.notices->downloadFailed(failed);
         }
         auto other = task(kFrieren, QStringLiteral("Sousou no Frieren"), 12);
@@ -381,8 +381,9 @@ private slots:
         world.notices->downloadFailed(other);
         world.last(2);
         QCOMPARE(world.shown.at(0).title, QStringLiteral("Sin conexión con JDownloader"));
-        QCOMPARE(world.shown.at(0).text,
-                 QStringLiteral("2 episodios sin descargar. JDownloader no responde en este PC."));
+        QCOMPARE(
+            world.shown.at(0).text,
+            QStringLiteral("2 episodios sin descargar. JDownloader no responde en este equipo."));
         QCOMPARE(opens(world.shown.at(0).actions.first().target), QStringLiteral("retry dandadan"));
         QCOMPARE(world.shown.at(1).title, QStringLiteral("Sousou no Frieren"));
     }

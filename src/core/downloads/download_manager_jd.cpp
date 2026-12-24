@@ -203,7 +203,7 @@ void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
     }
     fail(id, TaskIssue::Engine,
          task.engine == DownloadEngine::JDownloaderLocal
-             ? u"JDownloader no responde en este PC. Activa su API local o usa MyJDownloader."_s
+             ? u"JDownloader no responde en este equipo. Activa su API local o usa MyJDownloader."_s
          : failure == myjd::Failure::DeviceOffline
              ? u"JDownloader no está conectado a MyJDownloader en ese equipo. Ábrelo allí o "
                u"elige otro equipo en Ajustes."_s
@@ -228,7 +228,7 @@ void DownloadManager::submitJd(qint64 id, const QList<api::ResolvedLink>& links)
         (task.engine == DownloadEngine::JDownloaderCloud && task.engineDevice.isEmpty())) {
         fail(
             id, TaskIssue::Engine,
-            u"Configura JDownloader en este PC o conecta tu cuenta de MyJDownloader en Ajustes."_s);
+            u"Configura JDownloader en este equipo o conecta tu cuenta de MyJDownloader en Ajustes."_s);
         return;
     }
     if (!QDir().mkpath(task.engineDestination)) {

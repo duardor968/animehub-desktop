@@ -141,7 +141,7 @@ ModalDialog {
         Label {
             Layout.fillWidth: true
             visible: list.count === 0 && !dialog.summed && !dialog.restoring
-            text: "Todavía no hay copias en este PC."
+            text: "Todavía no hay copias en este equipo."
             color: Tokens.secondary
             wrapMode: Text.Wrap
         }

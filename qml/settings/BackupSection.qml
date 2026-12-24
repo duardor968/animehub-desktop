@@ -130,7 +130,7 @@ ColumnLayout {
         }
         Button {
             id: finding
-            text: "Buscar tus episodios en este PC…"
+            text: "Buscar tus episodios en este equipo…"
             enabled: section.idle
             onClicked: folderDialog.open()
         }

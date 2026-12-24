@@ -415,10 +415,9 @@ private slots:
         QVERIFY(id);
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
         QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::Engine);
-        QCOMPARE(
-            f_.taskOf(*id)->issueDetail,
-            QStringLiteral(
-                "JDownloader no responde en este PC. Activa su API local o usa MyJDownloader."));
+        QCOMPARE(f_.taskOf(*id)->issueDetail,
+                 QStringLiteral("JDownloader no responde en este equipo. Activa su API local o usa "
+                                "MyJDownloader."));
         QVERIFY(!f_.taskOf(*id)->handedOver());
 
         auto& jd = f_.jds.emplace_back();

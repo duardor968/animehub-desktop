@@ -52,10 +52,9 @@ private slots:
         }
         QVERIFY(f_.jdLaunchedAt.last().msecsTo(QDateTime::currentDateTimeUtc()) >= 45);
         QCOMPARE(f_.taskOf(*id)->issue, TaskIssue::Engine);
-        QCOMPARE(
-            f_.taskOf(*id)->issueDetail,
-            QStringLiteral(
-                "JDownloader no responde en este PC. Activa su API local o usa MyJDownloader."));
+        QCOMPARE(f_.taskOf(*id)->issueDetail,
+                 QStringLiteral("JDownloader no responde en este equipo. Activa su API local o usa "
+                                "MyJDownloader."));
         QVERIFY(!QFileInfo::exists(staging));
         QVERIFY(f_.stagingFolders().isEmpty());
 

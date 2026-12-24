@@ -270,7 +270,7 @@ private slots:
         QVERIFY(jd);
         jd->issue = downloads::TaskIssue::Engine;
         jd->issueDetail = QStringLiteral(
-            "JDownloader no responde en este PC. Activa su API local o usa MyJDownloader.");
+            "JDownloader no responde en este equipo. Activa su API local o usa MyJDownloader.");
         QVERIFY(f.queue->save(*jd));
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
@@ -1747,9 +1747,9 @@ private slots:
             QStringLiteral("No hay conexión con AnimeHub · se reintenta a las 15:20"), {},
             QStringLiteral("wait"), QStringLiteral("Reintentar ahora"));
         row("JDownloader closed", TaskState::Failed, TaskIssue::Engine,
-            QStringLiteral("JDownloader no responde en este PC."),
-            QStringLiteral("JDownloader no responde en este PC"), {}, QStringLiteral("jdownloader"),
-            QStringLiteral("Conectar JDownloader"), true);
+            QStringLiteral("JDownloader no responde en este equipo."),
+            QStringLiteral("JDownloader no responde en este equipo"), {},
+            QStringLiteral("jdownloader"), QStringLiteral("Conectar JDownloader"), true);
         row("JDownloader without an answer", TaskState::Failed, TaskIssue::Engine, {},
             QStringLiteral("Envío sin confirmar · revisa la descarga en JDownloader antes de "
                            "volver a enviarla"),
