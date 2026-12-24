@@ -873,7 +873,9 @@ def playlist_missing(app):
 
     # A work that leaves takes its own, and brings them back.
     app.anime("Kinmokusei")
-    app.js("view.setInLibrary(false)", type="AnimePage")
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar", role="Button")
     app.until("the film leaves the list", lambda: app.js("app.upNext.count") == 2)
     app.click("Deshacer")
     app.until("and comes back with its work", lambda: app.js("app.upNext.count") == 3)
