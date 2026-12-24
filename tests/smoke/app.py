@@ -74,11 +74,19 @@ def start(exe, profile, size, scale, api, now, *options):
     return process, log
 
 
+THEMES = ("dark", "light", "contrast")  # the last: the system's high contrast, and no motion
+
+
+def theme_options(theme):
+    return ["--smoke-theme", "light" if theme == "light" else "dark"]
+
+
 class App:
-    def __init__(self, exe, profile, size, scale, api, now, servers=None, transfers=False):
+    def __init__(self, exe, profile, size, scale, api, now, servers=None, transfers=False,
+                 theme="dark"):  # fmt: skip
         self.socket = None
         listener = socket.create_server(("127.0.0.1", 0))
-        options = ["--smoke-driver", str(listener.getsockname()[1])]
+        options = ["--smoke-driver", str(listener.getsockname()[1]), *theme_options(theme)]
         if servers:
             options += ["--smoke-servers", servers]
         if transfers:
@@ -92,6 +100,8 @@ class App:
         finally:
             listener.close()
         self.answers = self.socket.makefile("r", encoding="utf-8")
+        if theme == "contrast":
+            self.send("contrast")
         self.settle()
 
     def _accept(self, listener):
@@ -152,11 +162,11 @@ class App:
 
     def page(self, name):
         """One of the tabs above: Biblioteca, Catálogo, Horario or Descargas."""
-        self.click(name, type="PageTab")
+        self.click(name, role="PageTab")
 
     def choose(self, entry):
         """An entry of the menu that is open."""
-        self.click(entry, type="MenuEntry")
+        self.click(entry, role="MenuItem")
 
     def anime(self, title):
         """The page of a work of the library, as a notification opens it."""
@@ -180,6 +190,15 @@ class App:
     def focus(self):
         return self.send("focus")
 
+    def scroll(self, view, to=1.0):
+        """The view of a page, by its selector, as the wheel would, to a part of its length: 1 is
+        the end."""
+        self.js(
+            "movementStarted(); contentY = originY + Math.max(0, contentHeight - height) * "
+            f"{to}; movementEnded()", **view,
+        )  # fmt: skip
+        self.settle()
+
     # JavaScript in the scope of the window, or of the object `on` finds.
     def js(self, code, **on):
         return self.send("eval", js=code, on=on or None)
@@ -199,6 +218,11 @@ class App:
 
     def settle(self):
         self.send("settle")
+
+
+def rows_of(name):
+    """For `in_`: the list or the grid with that name."""
+    return {"label": name, "list": True}
 
 
 def selector(label, on):

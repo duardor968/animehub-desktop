@@ -1,14 +1,15 @@
 """What each page must do, used as a person would: a flow is one run of the app that fails at the
 first thing that does not happen. The last ones live in the app (src/app/smoke_flow.h); the rest
 are walked from here, on a real queue with aria2 and a real mpv, with every wait on what it is
-waiting for."""
+waiting for. Things are found by what a person reads or hears of them, never by where they are, so
+that a page can be laid out anew without touching its flow."""
 
 import contextlib
 import sqlite3
 import traceback
 
-from app import Failure
-from fixture import CLIP, JDOWNLOADER
+from app import Failure, rows_of
+from fixture import CLIP, JDOWNLOADER, slugify
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -81,19 +82,19 @@ def downloads(app):
         # Watched in part or whole: downloading that again is in the menus, not on the button.
         for title, menu, entry in wanted:
             app.anime(title)
-            app.click(id=menu)
+            app.click(menu)
             app.choose(entry)
 
-    def line():
-        """The series that wait or have ended, from above."""
-        rows = app.find(id="SeriesRow.headerTrigger")
-        names = [(row["box"][1], row["labels"][0].split(",")[0]) for row in rows]
-        return [name for _, name in sorted(names)]
+    def line(section="A continuación"):
+        """The series of a section, from above."""
+        rows = [(row["box"][1], title) for title in (FIRST, SECOND, THIRD)
+                for row in app.find(like=f"{title},", role="Button", in_=rows_of(section))]  # fmt: skip
+        return [title for _, title in sorted(rows)]
 
     queue(
-        (FIRST, "PrimaryActions.chevronBtn", "Descargar también los vistos (8)"),
-        (SECOND, "AnimePage.moreButton", "Descargar vistos (4)"),
-        (THIRD, "AnimePage.moreButton", "Descargar vistos (12)"),
+        (FIRST, "Elegir qué descargar", "Descargar también los vistos (8)"),
+        (SECOND, "Más opciones", "Descargar vistos (4)"),
+        (THIRD, "Más opciones", "Descargar vistos (12)"),
     )
     app.page("Descargas")
     app.until("the first series transfers", lambda: "downloading" in states(app, FIRST).values())
@@ -112,7 +113,7 @@ def downloads(app):
 
     app.until("in the place it had", lambda: line() == [FIRST, THIRD])
     for _ in range(2):  # unfolded and folded again, so that the rows below stay in sight
-        app.click(like=f"{THIRD},", id="SeriesRow.headerTrigger")
+        app.click(like=f"{THIRD},", role="Button", in_=rows_of("A continuación"))
     app.key("Alt+Up")
     app.until("Alt+↑ takes it one place up", lambda: line() == [THIRD, FIRST])
 
@@ -127,13 +128,13 @@ def downloads(app):
     app.until("the first series arrives", lambda: len(files(app, FIRST)) == 8, 60)
     app.until("the missing file fails", lambda: states(app, SECOND).get(3) == "failed", 60)
     del app.run.files[gone]
-    app.click(like="Reintentar", in_={"name": "downloadsPage"}, type="Button")
+    app.click(like="Reintentar", in_={"name": "downloadsPage"}, role="Button")
     app.until("the retry brings it", lambda: len(files(app, SECOND)) == 4, 60)
     for title in (FIRST, SECOND):
         app.until(f"{title} is completed", lambda: set(states(app, title).values()) == {"completed"})
         sizes = set(files(app, title).values())
         expect(sizes == {CLIP.stat().st_size}, f"whole files of {title}, not {sizes}")
-    app.until("both are under Completadas", lambda: set(line()) == {FIRST, SECOND})
+    app.until("both are under Completadas", lambda: set(line("Completadas")) == {FIRST, SECOND})
 
     app.click(f"Más opciones de {SECOND}")
     app.choose("Quitar…")
@@ -168,9 +169,9 @@ def finished(app):
 @flow("anime", transfers=True)
 def anime(app):
     def row(number):
-        """What the row of an episode says: date, state and download."""
-        found = app.find(like=f"Episodio {number},", id="EpisodeRow.rowButton")
-        return found[0]["labels"][0] if found else ""
+        """What an episode says of itself: date, state and download."""
+        found = app.find(like=f"Episodio {number},")
+        return ", ".join(found[0]["labels"]) if found else ""
 
     app.anime(SERIES)
     expect("Visto" in row(1) and "Visto" not in row(4), "the first watched and the fourth not")
@@ -201,13 +202,48 @@ def anime(app):
     app.until("and its row plays it", lambda: app.sees("Ver episodio 3"))
 
 
+# ---- The home
+
+
+def shelf(app, name):
+    """The works of a row of the home, each once."""
+    cards = sorted(app.find(type="PosterCard", in_=rows_of(name)), key=lambda card: card["box"][0])
+    found = [card["labels"][0] for card in cards]
+    expect(len(found) == len(set(found)), f"each work once in {name}, not {found}")
+    return found
+
+
+@flow("home")
+def home(app):
+    # The queue is read once the page is there, and takes from the row what it already holds.
+    app.until("the queue is read", lambda: "Hibari Station" not in shelf(app, "Para descargar"))
+    expect(shelf(app, "Para ver")[0] == "Hibari Station", "what goes on first")
+
+
+@flow("home-changes", transfers=True, prepare=slow_downloads)
+def home_changes(app):
+    first, second, third, *_ = shelf(app, "Para descargar")
+    for title in (first, third):
+        app.js(f"app.library.downloadPendingOf('{slugify(title)}')")
+    app.until("two leave the row at once", lambda: shelf(app, "Para descargar")[0] == second)
+    for title in (first, third):
+        app.js(f"app.downloads.cancelSeries('{slugify(title)}')")
+    app.until("and come back to their places",
+              lambda: shelf(app, "Para descargar")[:3] == [first, second, third])  # fmt: skip
+
+
 # ---- Schedule and search
 
 
 @flow("schedule")
 def schedule(app):
+    page = {"name": "schedulePage"}
+
     def works():
-        return {row["labels"][0] for row in app.find(type="SchedulePosterCard")}
+        """The works on view, by what each card says: «Ō, episodio 9, 15:02, Emitido»."""
+        cards = app.find(like=", episodio ", role="Button", in_=page)
+        return {next(text for text in card["labels"] if ", episodio " in text).split(", episodio ")[0]
+                for card in cards}  # fmt: skip
 
     app.page("Horario")
     today = works()
@@ -217,92 +253,148 @@ def schedule(app):
     app.click("Solo los que sigo")
     expect("Fūrin Yokochō" not in works(), "only what the library has")
     app.click("Solo los que sigo")
-    app.click("Hibari Station", type="SchedulePosterCard")
+    app.click(like="Hibari Station, episodio", role="Button", in_=page)
     expect(app.sees("Hibari Station", name="pageTitle"), "the page of the work")
-    app.click("Horario", id="Breadcrumb.link")
+    app.click("Horario", role="Link")
     expect("Hibari Station" in works(), "the way back to the same day")
 
 
 @flow("search")
 def search(app):
+    def listed():
+        """The works in the library's list, as the list shows them."""
+        rows = app.find(role="ListItem", in_=rows_of("Biblioteca"))
+        return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][1])]
+
+    whole = listed()
     app.key("Tab", "Ctrl+F")
     app.type("tennis")
-    found = [row["labels"][0] for row in app.find(type="ItemDelegate")]
-    expect(found == ["Kumo no Shita no Tennis"], f"one work in the list, not {found}")
+    expect(listed() == ["Kumo no Shita no Tennis"], f"one work in the list, not {listed()}")
     app.key("Esc")
-    expect(len(app.find(type="ItemDelegate")) > 5, "the whole list back")
-    app.click(id="LibraryList.search")
+    expect(listed() == whole, "the whole list back")
+    app.click("Inicio")  # the mouse, and then the keyboard at once
+    app.key("Ctrl+F")
+    for asked, title in {
+        "yuki": "Yuki no Meikyū",  # far down the list: its row is made anew
+        "MEIKYU": "Yuki no Meikyū",
+        "ryusei kit": "Ryūsei Kitchen",
+        "segunda travesia": "Hoshikuzu Ferry",
+    }.items():
+        app.type(asked)
+        expect(title in listed()[:1], f"{title} first for «{asked}», not {listed()}")
+        expect(len(listed()) == (2 if title == "Hoshikuzu Ferry" else 1), "nothing else")
+        app.key("Ctrl+A", "Delete")
+    expect(listed() == whole, "the whole list back when nothing is asked")
+
     app.type("mizu")
-    app.click("Buscar en el catálogo")
-    app.until("the catalogue finds it", lambda: app.sees("Mizu no Kioku", type="PosterCard"))
-    expect(len(app.find(type="PosterCard")) == 1, "a single result")
-    app.click("Mizu no Kioku", type="PosterCard")
+    app.click("Buscar en el catálogo", role="Button")
+    app.until("the catalogue finds it", lambda: app.sees("Mizu no Kioku", role="Button"))
+    expect(not app.sees("Sora no Kagi", role="Button"), "nothing else among the results")
+    app.click("Mizu no Kioku", role="Button")
     app.click("Añadir a la biblioteca")
     app.until("it is added", lambda: not app.sees("Añadir a la biblioteca"))
     app.page("Biblioteca")
-    expect(app.sees("Mizu no Kioku", type="ItemDelegate"), "it in the library's list")
+    app.until("it is in the library's list", lambda: "Mizu no Kioku" in listed())
 
 
 # ---- The keyboard
-
-# Known: stops that the page does not scroll back to, so their frame is not seen.
-OUT_OF_SIGHT = {
-    "Catálogo": {"Siguientes"},
-    "la ficha": {"Biblioteca", SERIES, "Copiar título"},
-}
 
 
 @flow("keyboard")
 def keyboard(app):
     """Tab goes round every page and every kind of dialog: each stop is on screen and shows that
     it has the keyboard, and the round ends where it began."""
+    width, height = map(int, SIZE.split("x"))
 
     def key_of(stop):
         return stop["type"], stop["id"], *stop["labels"], *stop["box"][:1]
 
+    def tab(place, key="Tab"):
+        app.send("key", text=key, quick=True)
+        stop = app.focus()
+        expect(stop, f"the keyboard somewhere in {place}")
+        what = f"{place}: {stop['type']} {stop['labels'][:1]}"
+        expect(stop["shown"] and stop["enabled"], f"{what} to answer")
+        x, y, w, h = stop["box"]
+        expect(-1 <= x + w / 2 <= width + 1 and -1 <= y + h / 2 <= height + 1, f"{what} in sight")
+        expect(stop["framed"], f"{what} framed")
+        return stop
+
     def round_of(place, least):
-        width, height = map(int, SIZE.split("x"))
-
-        def tab():
-            app.send("key", text="Tab", quick=True)
-            stop = app.focus()
-            expect(stop, f"the keyboard somewhere in {place}")
-            return stop
-
-        def in_sight(stop):
-            x, y, w, h = stop["box"]
-            return -1 <= x + w / 2 <= width + 1 and -1 <= y + h / 2 <= height + 1
-
-        stops = [tab()]
-        lost = set()
+        stops = [tab(place)]
         for _ in range(200):
-            stop = tab()
-            if not in_sight(stop):
-                app.settle()  # the page may be on its way to it
-                stop = app.focus()
-            what = f"{place}: {stop['type']} {stop['labels'][:1]}"
-            expect(stop["shown"] and stop["enabled"], f"{what} to answer")
-            if not in_sight(stop):
-                lost.add(stop["labels"][0])
-            expect(stop.get("visualFocus") is not False, f"{what} framed")
+            stop = tab(place)
             if key_of(stop) == key_of(stops[0]):
                 break
             stops.append(stop)
         else:
             raise Failure(f"Tab never comes back in {place}")
-        expect(lost <= OUT_OF_SIGHT.get(place, set()), f"every stop of {place} in sight: {lost}")
         expect(len(stops) >= least, f"at least {least} stops in {place}, not {len(stops)}")
+        return stops
+
+    def episodes(stops):
+        """The episodes whose stops are among these, in the order they are gone through."""
+        said = [text.split(",")[0] for stop in stops for text in stop["labels"][-1:]
+                if text.startswith("Episodio ")]  # fmt: skip
+        return [int(text.split()[1]) for text in dict.fromkeys(said)]
 
     for number, page in enumerate(("Biblioteca", "Catálogo", "Horario", "Descargas"), 1):
         app.key(f"Ctrl+{number}")
         round_of(page, 8)
     app.key("Ctrl+1")
     app.anime(SERIES)
-    round_of("la ficha", 12)
+    order = episodes(round_of("la ficha", 12))
+    expect(order == list(range(1, 13)), f"the episodes in order, not {order}")
+    # From the middle, once scrolled there and up a little: the rows above were made after those
+    # below them.
+    app.scroll(rows_of("Episodios"))
+    app.scroll(rows_of("Episodios"), 0.5)
+    app.click(like="Episodio 9,")
+    back = episodes([tab("la ficha", "Shift+Tab") for _ in range(26)])
+    expect(back == list(range(8, 0, -1)), f"up the episodes, not {back}")
+
     app.key("Ctrl+,")
     round_of("Ajustes", 5)
-    app.key("Tab", "Esc")  # known: on the (i) of a row, where the round ends, Esc closes nothing
-    expect(not app.sees(name="settingsDialog"), "Esc to close Ajustes")
+    while not str(app.focus()["labels"][:1]).startswith("['Más información"):
+        tab("Ajustes")
+    app.key("Esc")
+    expect(not app.sees(name="settingsDialog"), "Esc to close Ajustes from the ⓘ of a row")
+
+
+@flow("menus")
+def menus(app):
+    """The library's column, its menus and a dialog, without the mouse."""
+
+    def on():
+        return next(iter(app.focus()["labels"]), "")
+
+    def steps(key, until, what):
+        for _ in range(20):
+            if until():
+                return
+            app.key(key)
+        raise Failure(f"{what} never had the keyboard")
+
+    steps("Tab", lambda: on() == "Todos", "the filter")
+    app.key("Return")
+    app.key("Down", "Down", "Down", "Return")
+    expect(on() == "Viendo", f"the third filter chosen and the keyboard back on it, not {on()}")
+    app.key("Return", "Down", "Return")
+    expect(on() == "Todos", "the first filter again")
+
+    steps("Tab", lambda: app.focus()["role"] == "ListItem", "a row")
+    app.key("Down", "Down")
+    title = on()
+    expect(app.sees(title, name="pageTitle"), f"the arrows to open {title}")
+    app.key("Menu")
+    app.until("the row's menu opens", lambda: app.sees("Crear franquicia…", role="MenuItem"))
+    app.key("Esc")
+    expect(on() == title, "Esc to give the keyboard back to the row")
+    app.key("Menu", "Down", "Down", "Return")
+    expect(app.sees(name="createFranchiseTitle"), "the dialog the menu opens")
+    app.type("Una saga")
+    app.key("Return")
+    expect(app.sees("Una saga", role="ListItem"), "the franchise in the list")
 
 
 # ---- The app's own, shorter: after the long ones, they fill the free turns

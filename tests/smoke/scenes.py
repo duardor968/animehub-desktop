@@ -2,29 +2,32 @@
 is the beginning of the names of its captures, so two runs can be compared by name."""
 
 import contextlib
+from pathlib import Path
 
-from app import Failure
+from app import Failure, rows_of
 from fixture import JDOWNLOADER, link_device
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
 
 
-def group(prefix, **stand):
-    """Marks a walk; `stand` is what Stand.app() needs to prepare its run."""
+def group(prefix, once=False, **stand):
+    """Marks a walk; `stand` is what Stand.app() needs to prepare its run, and `once` leaves it to
+    the last of the sizes."""
 
     def mark(walk):
-        walk.prefix, walk.stand = prefix, stand
+        walk.prefix, walk.once, walk.stand = prefix, once, stand
         GROUPS.append(walk)
         return walk
 
     return mark
 
 
-HOME = {"type": "QQuickFlickable", "nth": 0}
-GRID = {"id": "LibraryGrid.grid"}
-ANIME = {"id": "AnimePage.list"}
-CATALOG = {"id": "CatalogPage.grid"}
+PIECES = Path(__file__).resolve().parent.parent / "qml" / "Pieces.qml"
+HOME = {"type": "QQuickFlickable", "in": {"name": "libraryPage"}, "nth": 0}
+GRID = rows_of("Animes")
+ANIME = rows_of("Episodios")
+CATALOG = rows_of("Catálogo")
 DOWNLOADS = {"type": "QQuickFlickable", "in": {"name": "downloadsPage"}, "nth": 0}
 
 
@@ -67,44 +70,36 @@ def walk(stand, size, scenes, shots):
         yield app
 
 
-def scroll(app, view, to=1.0):
-    """A page's scrolling view, by its selector, at a part of its length: 1 is the end."""
-    if view is ANIME:
-        app.js("page.scrolled = true", **view)  # as the wheel says; untouched, it stays above
-    app.js(f"contentY = originY + Math.max(0, contentHeight - height) * {to}", **view)
-    app.settle()
-
-
 @group("library")
 def library(app, shot):
     shot(app, "home")
-    scroll(app, HOME)
+    app.scroll(HOME)
     shot(app, "home-end")
     app.click(like="Descargar 2", type="Button")
     shot(app, "home-download")
     app.key("Esc")
-    app.click(id="LibraryList.filterButton")
+    app.click(like="Filtrar la biblioteca")
     shot(app, "filter-menu")
-    app.choose("Viendo (24)")
+    app.choose("Viendo")
     shot(app, "filter-watching")
-    app.click(id="LibraryList.filterButton")
-    app.choose("Todos (56)")
+    app.click(like="Filtrar la biblioteca")
+    app.choose("Todos")
     app.click(name="toggleGroupsButton")
     shot(app, "groups-open")
-    app.click("Aoi Rensa", type="ItemDelegate", right=True)
+    app.click("Aoi Rensa", role="ListItem", right=True)
     shot(app, "row-menu")
     app.choose("Crear franquicia…")
     shot(app, "create-franchise")
     app.key("Esc")
-    app.click("Aoi Rensa", type="ItemDelegate", right=True)
+    app.click("Aoi Rensa", role="ListItem", right=True)
     app.choose("Quitar de la biblioteca…")
     shot(app, "remove")
     app.key("Esc")
     app.click(name="toggleGroupsButton")
-    app.click("Amefuri Techō", type="ItemDelegate", right=True)
+    app.click("Amefuri Techō", role="ListItem", right=True)
     shot(app, "group-menu")
     app.key("Esc")
-    app.click(id="LibraryList.search")
+    app.click("Buscar en la biblioteca", role="EditableText")
     app.type("yo")
     shot(app, "search")
     app.type("zz")
@@ -113,14 +108,14 @@ def library(app, shot):
 
 @group("grid")
 def grid(app, shot):
-    app.click("Cuadrícula")
+    app.click("Animes", role="ListItem")
     shot(app, "all")
-    scroll(app, GRID)
+    app.scroll(GRID)
     shot(app, "end")
-    app.click(id="LibraryList.filterButton")
-    app.choose("Archivo (4)")
+    app.click(like="Filtrar la biblioteca")
+    app.choose("Archivo")
     shot(app, "archive")
-    app.click("Densetsu no Bentō", type="ItemDelegate", right=True)
+    app.click("Densetsu no Bentō", role="ListItem", right=True)
     shot(app, "archive-menu")
     app.choose("Eliminar…")
     shot(app, "archive-delete")
@@ -128,14 +123,14 @@ def grid(app, shot):
 
 @group("franchise")
 def franchise(app, shot):
-    app.click("Hoshikuzu Ferry", type="ItemDelegate")
+    app.click("Hoshikuzu Ferry", role="ListItem")
     shot(app, "page")
     app.click("Más opciones")
     shot(app, "menu")
     app.choose("Añadir anime…")
     shot(app, "add")
     app.key("Esc")
-    app.click("Hoshikuzu Ferry", type="PosterCard", right=True)
+    app.click("Hoshikuzu Ferry", role="Button", right=True)
     shot(app, "work-menu")
 
 
@@ -143,10 +138,10 @@ def franchise(app, shot):
 def anime(app, shot):
     app.anime(LONG)
     shot(app, "airing")
-    scroll(app, ANIME)
+    app.scroll(ANIME)
     shot(app, "airing-end")
-    scroll(app, ANIME, 0)
-    app.click(id="AnimePage.moreButton")
+    app.scroll(ANIME, 0)
+    app.click("Más opciones")
     shot(app, "menu")
     app.choose("Quitar de la biblioteca…")
     shot(app, "remove")
@@ -194,24 +189,24 @@ def kinds(app, shot):
 def long(app, shot):
     app.anime("Kaze no Kōkai")
     shot(app, "page")
-    scroll(app, ANIME)
+    app.scroll(ANIME)
     shot(app, "end")
 
 
 @group("anime-downloads")
 def anime_downloads(app, shot):
     app.anime("Origami Senki")
-    app.click(id="PrimaryActions.chevronBtn")
+    app.click("Elegir qué descargar")
     shot(app, "menu")
     app.choose("Elegir un rango…")
     shot(app, "range")
     app.key("Esc")
-    app.click(id="PrimaryActions.chevronBtn")
+    app.click("Elegir qué descargar")
     app.choose("Elegir episodios…")
     shot(app, "choosing")
-    scroll(app, ANIME, 0.3)
-    for row in (2, 3):
-        app.click(id="EpisodeRow.rowButton", nth=row)
+    app.scroll(ANIME, 0.3)
+    for number in (8, 9):
+        app.click(like=f"Episodio {number},")
     shot(app, "chosen")
     if app.sees(id="SelectionBar.more"):  # where the bar is narrow
         app.click(id="SelectionBar.more")
@@ -219,17 +214,17 @@ def anime_downloads(app, shot):
         app.key("Esc")
     app.key("Esc")
     app.anime("Tatami to Uchūsen")
-    app.click(id="AnimePage.moreButton")
+    app.click("Más opciones")
     app.choose("Descargar los episodios nuevos")
     shot(app, "automatic")
     app.key("Esc")
     app.anime("Aoi Rensa")
-    app.click(id="AnimePage.moreButton")
+    app.click("Más opciones")
     app.choose("Descargar vistos (25)")
     shot(app, "confirm")
     app.key("Esc")
     app.anime("Kaze no Kōkai")
-    app.click(id="AnimePage.moreButton")
+    app.click("Más opciones")
     app.choose("Cancelar descargas")
     shot(app, "cancel")
 
@@ -238,26 +233,26 @@ def anime_downloads(app, shot):
 def catalog(app, shot):
     app.page("Catálogo")
     shot(app, "home")
-    scroll(app, CATALOG)
+    app.scroll(CATALOG)
     shot(app, "end")
-    scroll(app, CATALOG, 0)
-    for box, name in {"status": "status", "genreBox": "genre", "orderBox": "order"}.items():
-        app.click(id=f"CatalogPage.{box}")
+    app.scroll(CATALOG, 0)
+    for box, name in {"Estado": "status", "Género": "genre", "Orden": "order"}.items():
+        app.click(box, role="ComboBox")
         shot(app, name)
         app.key("Esc")
-    app.click(id="CatalogPage.search")
+    app.click("Buscar en el catálogo", role="EditableText")
     app.type("yuki")
-    app.until("the results of yuki", lambda: app.sees("(1)"))
+    app.until("the results of yuki", lambda: not app.sees("Sora no Kagi", role="Button"))
     shot(app, "search")
     app.type("zz")
-    app.until("no results", lambda: app.sees("(0)"))
+    app.until("no results", lambda: not app.sees("Yuki no Meikyū", role="Button"))
     shot(app, "search-nothing")
     app.key("Ctrl+A", "Delete")
     app.type("mizu")
-    app.until("the results of mizu", lambda: app.sees("Mizu no Kioku", type="PosterCard"))
-    app.click("Mizu no Kioku", type="PosterCard")
+    app.until("the results of mizu", lambda: app.sees("Mizu no Kioku", role="Button"))
+    app.click("Mizu no Kioku", role="Button")
     shot(app, "anime")
-    app.click(id="AnimePage.moreButton")
+    app.click("Más opciones")
     shot(app, "anime-menu")
 
 
@@ -279,10 +274,10 @@ def downloads(app, shot):
     app.send("speed")
     shot(app, "page")
     for part, name in ((0.4, "middle"), (0.7, "low"), (1, "end")):
-        scroll(app, DOWNLOADS, part)
+        app.scroll(DOWNLOADS, part)
         shot(app, name)
-    scroll(app, DOWNLOADS, 0)
-    app.click(id="DownloadsHeader.stripMoreButton")
+    app.scroll(DOWNLOADS, 0)
+    app.click("Más opciones de Descargas")
     shot(app, "page-menu")
     app.key("Esc")
     app.click(name="scheduleTriggerButton")
@@ -297,6 +292,7 @@ def downloads(app, shot):
 
 @group("downloads-paused", settings={"downloads/queueRunning": "false"})
 def downloads_paused(app, shot):
+    shot(app, "bar")
     app.page("Descargas")
     shot(app, "page")
 
@@ -321,7 +317,7 @@ def downloads_series(app, shot):
     shot(app, "failed-menu")
     app.key("Esc")
     app.click("Más opciones de Kaze no Kōkai")
-    app.click(like="Cancelar", type="MenuEntry")
+    app.click(like="Cancelar", role="MenuItem")
     shot(app, "cancel")
     app.key("Esc")
     app.click("Más opciones de Inu to Densha")
@@ -339,7 +335,7 @@ def downloads_series(app, shot):
 @group("settings")
 def settings(app, shot):
     app.key("Ctrl+,")
-    names = ("downloads", "general", "network", "linked-devices", "about")
+    names = ("general", "appearance", "downloads", "network", "linked-devices", "about")
     for name in names:
         app.js(f"openAt('{name}')", name="settingsDialog")
         app.settle()
@@ -413,7 +409,7 @@ def updates(app, shot):
 
 def pages(app, shot):
     shot(app, "library")
-    app.click("Cuadrícula") if app.sees("Cuadrícula") else None
+    app.click("Animes", role="ListItem")
     shot(app, "grid")
     for page, name in {
         "Catálogo": "catalog",
@@ -437,12 +433,11 @@ def one(app, shot):
 @group("many", variant="many")
 def many(app, shot):
     shot(app, "library")
-    app.js("positionViewAtEnd()", id="LibraryList.list")
-    app.settle()
+    app.scroll(rows_of("Biblioteca"))
     shot(app, "list-end")
-    app.click("Cuadrícula")
+    app.click("Animes", role="ListItem")
     shot(app, "grid")
-    scroll(app, GRID)
+    app.scroll(GRID)
     shot(app, "grid-end")
 
 
@@ -462,19 +457,19 @@ def errors(app, shot):
 
 @group("hover")
 def hover(app, shot):
-    app.hover("Hibari Station", type="PosterCard")
+    app.hover("Hibari Station", role="Button")
     shot(app, "library", hover=True)
     app.page("Catálogo")
-    app.hover("Asagao no Rakugo", type="PosterCard")
+    app.hover("Asagao no Rakugo", role="Button")
     shot(app, "catalog", hover=True)
     app.page("Horario")
-    app.hover("Asagao no Rakugo", type="SchedulePosterCard")
+    app.hover(like="Asagao no Rakugo, episodio", role="Button")
     shot(app, "schedule", hover=True)
     app.page("Descargas")
-    app.hover(like="Tatami to Uchūsen,", id="SeriesRow.headerTrigger")
+    app.hover(like="Tatami to Uchūsen,", role="Button", in_=rows_of("A continuación"))
     shot(app, "downloads", hover=True)
     app.anime("Lemon Soda Detectives")
-    app.hover(like="Episodio 2,", id="EpisodeRow.rowButton")
+    app.hover(like="Episodio 2,")
     shot(app, "episode", hover=True)
 
 
@@ -491,3 +486,15 @@ def keyboard(app, shot):
         app.page(page)
         app.key(*["Tab"] * stop)
         shot(app, name)
+
+
+@group("pieces", once=True)
+def pieces(app, shot):
+    """Every shared piece in each of its states, those that no page has now too."""
+    app.js("width = maximumWidth = 1500; height = maximumHeight = 1900")
+    app.js(
+        f"Qt.createComponent('{PIECES.as_uri()}').createObject(contentItem, "
+        "{ app: app, width: width, height: height, z: 100 }) !== null"
+    )
+    app.settle()
+    shot(app, "all")

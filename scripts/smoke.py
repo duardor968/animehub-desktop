@@ -3,6 +3,7 @@
 synthetic library of tests/smoke. No network, no window on the screen, no installed library.
 
   python scripts/smoke.py capture --out after --before before   # captures and sheet.html
+  python scripts/smoke.py --theme light capture --out light     # dark (default), light, contrast
   python scripts/smoke.py flows [--repeat 10]                   # what each page must do
 """
 
@@ -26,7 +27,7 @@ import fixture  # noqa: E402
 import flows  # noqa: E402
 import scenes  # noqa: E402
 import sheet  # noqa: E402
-from app import WINDOWS, App, Failure, start  # noqa: E402
+from app import THEMES, WINDOWS, App, Failure, start, theme_options  # noqa: E402
 from server import Server  # noqa: E402
 
 # Physical pixels and scale. The window is laid out in the size divided by the scale.
@@ -37,8 +38,8 @@ MAX_JOBS = 12
 class Stand:
     """What every run needs: the build, the server, a display and a place for the profiles."""
 
-    def __init__(self, exe):
-        self.exe = exe
+    def __init__(self, exe, theme):
+        self.exe, self.theme = exe, theme
         self.server = Server()
         self.libraries = {}
         self.display = None
@@ -130,7 +131,7 @@ class Stand:
         pixels, _, percent = size.partition("@")
         scale = int(percent or 100) / 100
         window = "x".join(str(round(int(side) / scale)) for side in pixels.split("x"))
-        with App(self.exe, profile, window, scale, api, self.now(), run.base, transfers) as app:
+        with App(self.exe, profile, window, scale, api, self.now(), run.base, transfers, self.theme) as app:
             app.run, app.profile = run, profile
             yield app
 
@@ -140,7 +141,7 @@ class Stand:
         size = "1100x720"
         process, log = start(
             self.exe, profile, size, 1, api, self.now(),
-            "--smoke-flow", flow, "--smoke-screenshot", str(shot),
+            "--smoke-flow", flow, "--smoke-screenshot", str(shot), *theme_options(self.theme),
         )  # fmt: skip
         with log:
             try:
@@ -184,7 +185,13 @@ def capture(stand, options):
 
     groups = [g for g in scenes.GROUPS if not options.only or scenes.wanted(g, options.only)]
     taken = in_parallel(
-        [(size, group) for group in groups for size in options.sizes], walk, options.jobs
+        [
+            (size, group)
+            for group in groups
+            for size in (options.sizes[-1:] if group.once else options.sizes)
+        ],
+        walk,
+        options.jobs,
     )
     print(f"{sum(taken)} captures in {out}")
     closed = sorted(name for name, opened in popups.items() if not opened)
@@ -225,6 +232,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--exe", type=Path, default=ROOT / "out/build" / preset)
     parser.add_argument("--jobs", type=int, default=min(MAX_JOBS, max(2, (os.cpu_count() or 4) // 2)))
+    parser.add_argument("--theme", choices=THEMES, default="dark")
     commands = parser.add_subparsers(dest="command", required=True)
     taking = commands.add_parser("capture", help="photograph every page, dialog, menu and state")
     taking.add_argument("--out", type=Path, default=ROOT / "out/smoke/captures")
@@ -245,7 +253,7 @@ def main():
     if options.command == "flows":  # they look at what happens, not at how it is drawn
         os.environ["QT_QUICK_BACKEND"] = "software"  # several times faster without a GPU
     started = time.monotonic()
-    with Stand(options.exe.resolve()) as stand:
+    with Stand(options.exe.resolve(), options.theme) as stand:
         good = (capture if options.command == "capture" else run_flows)(stand, options)
     print(f"{time.monotonic() - started:.0f} s")
     return 0 if good else 1

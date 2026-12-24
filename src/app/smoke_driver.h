@@ -9,6 +9,7 @@
 #include "smoke_stage.h"
 #include "update_view.h"
 
+#include <QAccessible>
 #include <QDir>
 #include <QExposeEvent>
 #include <QFileInfo>
@@ -19,20 +20,42 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
-#include <QMouseEvent>
+#include <QMetaEnum>
 #include <QNetworkProxy>
+#include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlExpression>
 #include <QShowEvent>
 #include <QStyleHints>
 #include <QTcpSocket>
+#include <private/qaccessibilityhints_p.h>
 #include <private/qquickwindow_p.h>
 
 #include <algorithm>
 #include <ranges>
 
+// Qt Test's own way in: unlike an event made by hand, it knows where the button went down, which is
+// how a click is told from a drag.
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_handleMouseEvent(QWindow* window, const QPointF& local, const QPointF& global,
+                                      Qt::MouseButtons state, Qt::MouseButton button,
+                                      QEvent::Type type, Qt::KeyboardModifiers mods, int timestamp);
+QT_END_NAMESPACE
+
 namespace animehub::app::smoke {
+// Qt only reads the system's contrast and motion settings, which a walk never touches: an explicit
+// instantiation may name the private members that hold them.
+template <auto Contrast, auto Motion> struct HintsAccess {
+    friend void preferAccessible(QAccessibilityHintsPrivate& hints) {
+        hints.*Contrast = Qt::ContrastPreference::HighContrast;
+        hints.*Motion = Qt::MotionPreference::ReducedMotion;
+    }
+};
+template struct HintsAccess<&QAccessibilityHintsPrivate::m_contrastPreference,
+                            &QAccessibilityHintsPrivate::m_motionPreference>;
+void preferAccessible(QAccessibilityHintsPrivate& hints);
+
 class Driver {
 public:
     Driver(QQuickWindow* window, QNetworkAccessManager* network, DownloadsView* downloads,
@@ -106,7 +129,11 @@ private:
         }
         if (name == u"focus") {
             const auto* item = stage_.window()->activeFocusItem();
-            return item ? describe(item) : QJsonValue();
+            if (!item)
+                return {};
+            auto described = describe(item);
+            described.insert(QStringLiteral("framed"), framed(item));
+            return described;
         }
         if (name == u"click" || name == u"hover")
             return point(selector, name == u"click",
@@ -149,6 +176,13 @@ private:
         }
         if (name == u"popups")
             return popups();
+        if (name == u"contrast") { // the system's high contrast and reduced motion, both on
+            auto* hints = const_cast<QAccessibilityHints*>(qGuiApp->styleHints()->accessibility());
+            preferAccessible(*static_cast<QAccessibilityHintsPrivate*>(QObjectPrivate::get(hints)));
+            emit hints->contrastPreferenceChanged(Qt::ContrastPreference::HighContrast);
+            emit hints->motionPreferenceChanged(Qt::MotionPreference::ReducedMotion);
+            return settle();
+        }
         // What only a real download, JDownloader or a published update would bring.
         if (name == u"offer") {
             downloads_->previewOffer(text == u"servers" ? DownloadsView::Offer::Servers
@@ -228,6 +262,12 @@ private:
                     texts.append(value);
         return texts;
     }
+    // What it is for whoever does not see it: "Button", "ListItem", "Link", "Heading"…
+    static QString role(const QObject* object) {
+        const auto* item = QAccessible::queryAccessibleInterface(const_cast<QObject*>(object));
+        const auto role = item ? item->role() : QAccessible::NoRole;
+        return QString::fromLatin1(QMetaEnum::fromType<QAccessible::Role>().valueToKey(role));
+    }
     static bool shown(const QObject* object) {
         if (const auto* item = qobject_cast<const QQuickItem*>(object))
             return item->isVisible() && item->width() > 0 && item->height() > 0;
@@ -237,8 +277,20 @@ private:
         return object->metaObject()->indexOfSignal("clicked()") >= 0;
     }
 
+    // Whether it shows that it has the keyboard: a frame of its own, or the caret of a text.
+    bool framed(const QQuickItem* item) const {
+        if (item->inherits("QQuickTextInput") || item->inherits("QQuickTextEdit"))
+            return true;
+        const auto inside = stage_.objects(const_cast<QQuickItem*>(item));
+        return std::ranges::any_of(inside, [item](const QObject* object) {
+            return typeName(object) == u"FocusRing" && shown(object) &&
+                   object->property("target").value<QQuickItem*>() == item;
+        });
+    }
+
     QJsonObject describe(const QObject* object) const {
         QJsonObject result{{QStringLiteral("type"), typeName(object)},
+                           {QStringLiteral("role"), role(object)},
                            {QStringLiteral("id"), qmlId(object)},
                            {QStringLiteral("name"), object->objectName()},
                            {QStringLiteral("labels"), QJsonArray::fromStringList(labels(object))},
@@ -248,14 +300,13 @@ private:
             result.insert(QStringLiteral("enabled"), item->isEnabled());
             result.insert(QStringLiteral("box"),
                           QJsonArray{box.x(), box.y(), box.width(), box.height()});
-            const auto framed = item->property("visualFocus");
-            if (framed.isValid())
-                result.insert(QStringLiteral("visualFocus"), framed.toBool());
         }
         return result;
     }
 
-    // name (objectName), id, type, label (exact) or like (a part of it); in: only inside another;
+    // label (exact) or like (a part of it), with its role: what a person finds it by, and what is
+    // still there when a page moves it. list: a list or a grid. name (objectName), id, type; in:
+    // only inside another;
     // hidden: also what is not shown; nth: one of several, from the end if negative.
     QList<QObject*> find(const QJsonObject& selector) const {
         QObject* root = nullptr;
@@ -275,8 +326,10 @@ private:
         const auto name = text("name");
         const auto id = text("id");
         const auto type = text("type");
+        const auto wanted = text("role");
         const auto label = text("label");
         const auto like = text("like");
+        const bool list = selector.value(QStringLiteral("list")).toBool();
         const bool hidden = selector.value(QStringLiteral("hidden")).toBool();
         QList<QObject*> result;
         const auto all = stage_.objects(root);
@@ -293,6 +346,9 @@ private:
                     })))
                     continue;
             }
+            if ((!wanted.isEmpty() && role(object) != wanted) ||
+                (list && !object->inherits("QQuickItemView")))
+                continue;
             result.append(object);
         }
         // The button rather than the label inside it.
@@ -365,25 +421,30 @@ private:
     }
 
     QJsonValue point(const QJsonObject& selector, bool click, Qt::MouseButton button) {
-        auto found = find(selector);
-        if (found.isEmpty()) // on its way: what follows a download comes to the page a little later
-            stage_.waitFor(
-                [&] {
-                    found = find(selector);
-                    return !found.isEmpty();
-                },
-                std::chrono::seconds(5));
-        QQuickItem* item = nullptr;
-        for (auto* object : found)
-            if ((item = qobject_cast<QQuickItem*>(object)))
-                break;
+        const auto first = [&]() -> QQuickItem* {
+            const auto found = find(selector);
+            for (auto* object : found)
+                if (auto* item = qobject_cast<QQuickItem*>(object))
+                    return item;
+            return nullptr;
+        };
         const auto what = QString::fromUtf8(QJsonDocument(selector).toJson(QJsonDocument::Compact));
-        if (!item)
+        QPointer<QQuickItem> item;
+        // On its way: what follows a download comes to the page a little later, or moves to another
+        // part of it, as a new item, while the page comes to rest.
+        const auto still = [&] {
+            item = first();
+            if (!item)
+                return false;
+            if (!click || item->isEnabled())
+                reveal(item);
+            settle();
+            return item && first() == item;
+        };
+        if (!stage_.waitFor(still, std::chrono::seconds(5)) || !item)
             return fail(QStringLiteral("nothing on screen is ") + what);
         if (click && !item->isEnabled())
             return fail(QStringLiteral("disabled: ") + what);
-        reveal(item);
-        settle();
         auto at = item->mapToScene(item->boundingRect().center());
         if (click && covering(item, at, button)) { // by a bar over the list: a little further
             center(item);
@@ -426,8 +487,10 @@ private:
     }
 
     void pointer(QEvent::Type type, QPointF at, Qt::MouseButton one, Qt::MouseButtons all) {
-        QMouseEvent event(type, at, at, at, one, all, Qt::NoModifier);
-        QCoreApplication::sendEvent(stage_.window(), &event);
+        auto* window = stage_.window();
+        clock_ += 1000; // never a double click
+        qt_handleMouseEvent(window, at, window->mapToGlobal(at), all, one, type, Qt::NoModifier,
+                            clock_);
     }
 
     void key(int code, Qt::KeyboardModifiers modifiers, const QString& text) {
@@ -548,6 +611,7 @@ private:
     QTcpSocket socket_;
     QString error_;
     QMap<QString, bool> popups_;
+    int clock_ = 0;
 };
 } // namespace animehub::app::smoke
 
