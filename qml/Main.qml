@@ -472,6 +472,8 @@ ApplicationWindow {
     Voice { model: window.app.history }
     Voice { model: window.app.stats }
     Voice { model: window.app.yearInReview }
+    // Ajustes says it itself while it is open.
+    Voice { model: window.app.storage; enabled: !window.settingsDialog?.visible }
     Connections {
         target: window.app.catalogAnime
         function onSlugChanged() { rememberLater.restart() }
