@@ -18,8 +18,9 @@
 namespace animehub::app {
 
 // What was watched in a week, a month, a year or ever: time, episodes, finished anime, when, by
-// genre and by anime. Time is what was really played; episodes and anime are those the library
-// counts as watched.
+// genre and by anime. Episodes and anime are those the library counts as watched. Time is what
+// was really played and, for the episodes nobody timed, what they usually last: then it says "≈".
+// By day, month or year, and in a row, only what was really played counts.
 class StatsView final : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -47,7 +48,7 @@ class StatsView final : public QObject {
     Q_PROPERTY(QVariantList bars READ bars NOTIFY changed FINAL)
     Q_PROPERTY(QString barsCaption READ barsCaption NOTIFY changed FINAL)
     // Every genre, the most watched first: [{name, timeText, episodesText, share}]. An anime
-    // counts in all of its own. The share is of time, or of episodes when no time is known.
+    // counts in all of its own. The share is of time.
     Q_PROPERTY(QVariantList genres READ genres NOTIFY changed FINAL)
     // The ten most watched: [{slug, title, posterUrl, timeText, episodesText}].
     Q_PROPERTY(QVariantList works READ works NOTIFY changed FINAL)
@@ -150,14 +151,15 @@ class YearView final : public QObject {
     Q_PROPERTY(QList<int> years READ years NOTIFY changed FINAL)
     Q_PROPERTY(bool empty READ empty NOTIFY changed FINAL)
     // What is worth telling, in order: [{key, caption, value, detail, slug, posterUrl}]; the last
-    // three may be empty. Only what the year has: with three episodes, two or three of them.
+    // three may be empty. Only what the year has.
     Q_PROPERTY(QVariantList highlights READ highlights NOTIFY changed FINAL)
     // The five most watched, as in StatsView.
     Q_PROPERTY(QVariantList works READ works NOTIFY changed FINAL)
     // Its twelve months, as the bars of StatsView.
     Q_PROPERTY(QVariantList months READ months NOTIFY changed FINAL)
 
-    // The image: prepareImage() draws it, then it can be seen (`imageUrl`), saved and copied.
+    // The image: prepareImage() draws it, then it can be seen (`imageUrl`), saved and copied. It
+    // is drawn again when what it tells changes.
     Q_PROPERTY(bool imageBusy READ imageBusy NOTIFY imageChanged FINAL)
     Q_PROPERTY(bool imageReady READ imageReady NOTIFY imageChanged FINAL)
     Q_PROPERTY(QUrl imageUrl READ imageUrl NOTIFY imageChanged FINAL)
@@ -243,6 +245,7 @@ private:
     QImage image_;
     QUrl image_url_;
     bool image_busy_ = false;
+    bool image_light_ = false;
     int image_request_ = 0; // the one whose answer counts
     // What a worker comes back to, if the view still exists.
     std::shared_ptr<YearView*> alive_;

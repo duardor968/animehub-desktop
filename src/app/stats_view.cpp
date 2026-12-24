@@ -154,14 +154,28 @@ QList<Span> yearSpans(const QDate& from, const QDate& to) {
     return spans;
 }
 
+// "24 h 17 min", or "≈ 30 h 2 min" when nobody timed all of it.
+QString timeText(qint64 watched_ms, qint64 estimated_ms) {
+    if (watched_ms + estimated_ms <= 0) {
+        return {}; // played some other time
+    }
+    return (estimated_ms > 0 ? QStringLiteral("≈ ") : QString()) +
+           display::duration(watched_ms + estimated_ms);
+}
+
 struct Genre {
     QString name;
     qint64 watchedMs = 0;
+    qint64 estimatedMs = 0;
     int episodes = 0;
     int works = 0;
+
+    [[nodiscard]] qint64 timeMs() const {
+        return watchedMs + estimatedMs;
+    }
 };
 
-// The most watched first: by time or, when none is known, by episodes.
+// The one with the most time first.
 QList<Genre> genresOf(const Statistics& statistics) {
     QHash<QString, qsizetype> known;
     QList<Genre> genres;
@@ -175,15 +189,13 @@ QList<Genre> genresOf(const Statistics& statistics) {
             }
             auto& genre = genres[at];
             genre.watchedMs += work.watchedMs;
+            genre.estimatedMs += work.estimatedMs;
             genre.episodes += work.episodes;
             ++genre.works;
         }
     }
     std::ranges::sort(genres, [](const Genre& a, const Genre& b) {
-        if (a.watchedMs != b.watchedMs) {
-            return a.watchedMs > b.watchedMs;
-        }
-        return a.episodes != b.episodes ? a.episodes > b.episodes
+        return a.timeMs() != b.timeMs() ? a.timeMs() > b.timeMs()
                                         : QString::localeAwareCompare(a.name, b.name) < 0;
     });
     return genres;
@@ -197,8 +209,7 @@ QVariantList worksOf(const Statistics& statistics, int most) {
             QVariantMap{{QStringLiteral("slug"), work.slug},
                         {QStringLiteral("title"), work.title},
                         {QStringLiteral("posterUrl"), work.posterUrl},
-                        {QStringLiteral("timeText"),
-                         work.watchedMs > 0 ? display::duration(work.watchedMs) : QString()},
+                        {QStringLiteral("timeText"), timeText(work.watchedMs, work.estimatedMs)},
                         {QStringLiteral("episodesText"),
                          work.episodes > 0 ? display::episodes(work.episodes) : QString()}});
     }
@@ -248,8 +259,8 @@ QString workDetail(const Statistics::Work& work) {
     if (work.episodes > 0) {
         parts.append(display::episodes(work.episodes));
     }
-    if (work.watchedMs > 0) {
-        parts.append(display::duration(work.watchedMs));
+    if (const auto time = timeText(work.watchedMs, work.estimatedMs); !time.isEmpty()) {
+        parts.append(time);
     }
     return parts.join(QStringLiteral(" · "));
 }
@@ -259,9 +270,9 @@ QVariantList highlightsOf(const Statistics& statistics, const QVariantList& mont
                           const QDate& today) {
     QVariantList told;
     const auto& works = statistics.works;
-    if (statistics.watchedMs > 0) {
+    if (statistics.watchedMs + statistics.estimatedMs > 0) {
         told.append(highlight(QStringLiteral("time"), QStringLiteral("Tiempo"),
-                              display::duration(statistics.watchedMs)));
+                              timeText(statistics.watchedMs, statistics.estimatedMs)));
     }
     if (statistics.episodes > 0) {
         const auto seen = std::ranges::count_if(
@@ -318,7 +329,8 @@ QVariantList highlightsOf(const Statistics& statistics, const QVariantList& mont
     }
     const auto scored = std::ranges::max_element(
         works, {}, [](const Statistics::Work& work) { return work.score.value_or(0); });
-    if (scored != works.end() && scored->score) {
+    if (std::ranges::count_if(
+            works, [](const Statistics::Work& work) { return work.score.has_value(); }) > 1) {
         told.append(highlight(QStringLiteral("score"), QStringLiteral("Mejor puntuado"),
                               scored->title, QStringLiteral("%1 de 10").arg(*scored->score),
                               &*scored));
@@ -532,10 +544,11 @@ void StatsView::show(const Answer& answer) {
     const auto undated = [](int count) {
         return count > 0 ? spanish().toString(count) + QStringLiteral(" sin fecha") : QString();
     };
+    const auto time = timeText(statistics.watchedMs, statistics.estimatedMs);
     const auto streaks = streaksOf(answer.playedDays, today_);
     figures_ = {
         figure(QStringLiteral("time"), QStringLiteral("Tiempo"),
-               display::duration(statistics.watchedMs)),
+               time.isEmpty() ? display::duration(0) : time),
         figure(QStringLiteral("episodes"), QStringLiteral("Episodios"),
                spanish().toString(statistics.episodes), undated(statistics.undatedEpisodes)),
         figure(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
@@ -574,17 +587,14 @@ void StatsView::show(const Answer& answer) {
 
     genres_.clear();
     const auto genres = genresOf(statistics);
-    const bool by_time = !genres.isEmpty() && genres.first().watchedMs > 0;
+    const auto most = genres.isEmpty() ? 0 : genres.first().timeMs();
     for (const auto& genre : genres) {
-        const auto most = by_time ? static_cast<double>(genres.first().watchedMs)
-                                  : static_cast<double>(genres.first().episodes);
-        const auto value =
-            by_time ? static_cast<double>(genre.watchedMs) : static_cast<double>(genre.episodes);
-        genres_.append(
-            QVariantMap{{QStringLiteral("name"), genre.name},
-                        {QStringLiteral("timeText"), display::duration(genre.watchedMs)},
-                        {QStringLiteral("episodesText"), display::episodes(genre.episodes)},
-                        {QStringLiteral("share"), most > 0 ? value / most : 0.0}});
+        genres_.append(QVariantMap{
+            {QStringLiteral("name"), genre.name},
+            {QStringLiteral("timeText"), timeText(genre.watchedMs, genre.estimatedMs)},
+            {QStringLiteral("episodesText"), display::episodes(genre.episodes)},
+            {QStringLiteral("share"),
+             most > 0 ? static_cast<double>(genre.timeMs()) / static_cast<double>(most) : 0.0}});
     }
     works_ = worksOf(statistics, kTopWorks);
 }
@@ -716,8 +726,15 @@ void YearView::refresh() {
                 year_ = shown_; // what is on view is not of the year asked for
                 emit message(display::storageError(answer.error().message), true);
             }
-            if (before != on_view()) {
-                emit changed();
+            if (before == on_view()) {
+                return;
+            }
+            // The image is of what is on view: drawn again, as it was.
+            const bool drawn = image_busy_ || imageReady();
+            dropImage();
+            emit changed();
+            if (drawn) {
+                prepareImage(image_light_);
             }
         });
     if (loading_ || was_loading) {
@@ -780,6 +797,7 @@ void YearView::prepareImage(bool light) {
         return;
     }
     dropImage();
+    image_light_ = light;
     YearCard card{.year = year_};
     const QStringList figures{QStringLiteral("time"), QStringLiteral("episodes"),
                               QStringLiteral("finished")};
@@ -798,7 +816,7 @@ void YearView::prepareImage(bool light) {
          statistics_.works.first(std::min<qsizetype>(4, statistics_.works.size()))) {
         card.works.append({.title = work.title,
                            .detail = work.episodes > 0 ? display::episodes(work.episodes)
-                                                       : display::duration(work.watchedMs),
+                                                       : timeText(work.watchedMs, 0),
                            .posterUrl = work.posterUrl});
     }
     image_busy_ = true;
@@ -985,8 +1003,15 @@ QImage drawYearCard(const YearCard& card, const QString& font_family, bool light
         }
         painter.setPen(colors.ink);
         painter.setFont(font(26, QFont::DemiBold));
-        const auto end = drawLines(painter, work.title, QPointF(place.left(), place.bottom() + 14),
-                                   place.width(), 2);
+        auto end = place.bottom() + 12;
+        if (work.poster.isNull()) { // its place carries the title
+            constexpr int kPadding = 20;
+            drawLines(painter, work.title, place.topLeft() + QPointF(kPadding, kPadding),
+                      place.width() - 2 * kPadding, 6);
+        } else {
+            end = drawLines(painter, work.title, QPointF(place.left(), place.bottom() + 14),
+                            place.width(), 2);
+        }
         painter.setPen(colors.muted);
         painter.setFont(font(24));
         drawLines(painter, work.detail, QPointF(place.left(), end + 2), place.width(), 1);

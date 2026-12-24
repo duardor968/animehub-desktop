@@ -398,7 +398,14 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
                 .value(QString::fromLatin1(what))
                 .toString();
         };
-        QCOMPARE(figure("time", "value"), QStringLiteral("2 h"));
+        // Four and one played; one more nobody timed, and it says so.
+        QCOMPARE(figure("time", "value"), QStringLiteral("≈ 2 h 24 min"));
+        QCOMPARE(stats.works().first().toMap().value(QStringLiteral("timeText")).toString(),
+                 QStringLiteral("1 h 36 min"));
+        QCOMPARE(stats.works().last().toMap().value(QStringLiteral("timeText")).toString(),
+                 QStringLiteral("≈ 48 min"));
+        QCOMPARE(stats.genres().last().toMap().value(QStringLiteral("timeText")).toString(),
+                 QStringLiteral("≈ 48 min"));
         QCOMPARE(figure("episodes", "value"), QStringLiteral("6"));
         QCOMPARE(figure("episodes", "detail"), QStringLiteral("1 sin fecha"));
         QCOMPARE(figure("finished", "value"), QStringLiteral("1"));
@@ -420,6 +427,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
                                                                        : 12);
             int episodes = 0;
             int current = 0;
+            QVERIFY(!figure("time", "value").contains(u'≈')); // all of it was played
             for (const auto& bar : bars) {
                 episodes += bar.toMap().value(QStringLiteral("episodes")).toInt();
                 current += bar.toMap().value(QStringLiteral("current")).toBool() ? 1 : 0;
@@ -544,6 +552,14 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
                 posters.insert(file);
             }
         }
+        QVERIFY(f.service->setScore(titles[0].toLower(), 3));
+        {
+            YearView one(*f.service, {}, {});
+            one.setActive(true);
+            QTRY_VERIFY(!one.loading());
+            // The best of one is nothing to tell.
+            QVERIFY(named(one.highlights(), QStringLiteral("score")).isEmpty());
+        }
         QVERIFY(f.service->setScore(titles[2].toLower(), 9));
         QList<QImage> copied;
         YearView year(*f.service, cache, [&copied](const QImage& image) { copied.append(image); });
@@ -579,9 +595,17 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
             QCOMPARE(saved.pixelColor(5, 5).lightness() > 128, light);
             // The posters the cache has are on it; the one it has not leaves its place.
             for (int i = 0; i < 4; ++i) {
-                const auto seen = saved.pixelColor(180 + i * 240, 570);
+                const auto seen = saved.pixelColor(180 + i * 240, 715);
                 QCOMPARE(seen.rgb() == ink(i).rgb(), i != 1);
                 QCOMPARE(seen.saturation() < 80, i == 1);
+                // And its place says which one it is.
+                int written = 0;
+                for (int y = 425; y < 700; ++y) {
+                    for (int x = 85 + i * 240; x < 275 + i * 240; ++x) {
+                        written += qAbs(saved.pixelColor(x, y).lightness() - seen.lightness()) > 90;
+                    }
+                }
+                QCOMPARE(written > 200, i == 1);
             }
             QVERIFY(saved.textKeys().isEmpty());
             QFile raw(file);
@@ -599,6 +623,14 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
             year.copyImage();
             QCOMPARE(copied.size(), light ? 2 : 1);
         }
+        // What it tells changes: it is drawn again, in the same theme.
+        const auto drawn = year.imageUrl();
+        f.play(titles[4].toLower(), 12, at(QDate(now, 1, 20)), 3 * kEpisode);
+        f.service->announce(titles[4].toLower());
+        QTRY_VERIFY(year.imageReady() && year.imageUrl() != drawn);
+        year.copyImage();
+        QCOMPARE(copied.last().pixelColor(5, 5), copied.at(1).pixelColor(5, 5));
+        QVERIFY(copied.last() != copied.at(1));
         QSignalSpy refused(&year, &YearView::message);
         year.saveImage(QUrl::fromLocalFile(f.root.filePath(QStringLiteral("none/such.png"))));
         QTRY_COMPARE(refused.size(), 1);
