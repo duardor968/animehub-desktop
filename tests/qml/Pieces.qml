@@ -138,14 +138,20 @@ Rectangle {
                 model: sheet.app.library.readyShelf
                 Button { text: "Descargar 26 episodios"; icon.source: Theme.source(Theme.icon.download) }
             }
-            PinnedBar {
-                shown: true
-                title: sheet.featured.title ?? "Un anime"
-                posterUrl: sheet.featured.posterUrl ?? ""
-                actions: Row {
-                    spacing: 8
-                    SplitButton { text: "Descargar todo (12)"; highlighted: true; iconSource: Theme.source(Theme.icon.download); menu: menu }
-                    ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
+            // On its own: it paints all there is above it in what holds it.
+            Item {
+                width: parent.width
+                height: bar.height
+                PinnedBar {
+                    id: bar
+                    shown: true
+                    title: sheet.featured.title ?? "Un anime"
+                    posterUrl: sheet.featured.posterUrl ?? ""
+                    actions: Row {
+                        spacing: 8
+                        SplitButton { text: "Descargar todo (12)"; highlighted: true; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                        ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
+                    }
                 }
             }
 
