@@ -57,6 +57,18 @@ private slots:
         QCOMPARE(sweep(), 0);
     }
 
+    // aria2 writes its control file under another name first: ended right then, that is its trace.
+    void whatAria2WasSavingGoesWithItsPartialFile() {
+        const QStringList left{
+            file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s),
+            file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part.aria2__temp"_s),
+            file(u"Sousou no Frieren/Sousou no Frieren - 02.mp4.mega"_s),
+            file(u"Sousou no Frieren/Sousou no Frieren - 02.mp4.mega.aria2"_s),
+            file(u"Sousou no Frieren/Sousou no Frieren - 02.mp4.mega.aria2__temp"_s)};
+        QCOMPARE(sweep(), left.size());
+        QVERIFY(!QFileInfo::exists(f_.downloadsDir + u"/Sousou no Frieren"_s));
+    }
+
     // Red zone: the person's files, JDownloader's and other programs'.
     void whatIsNotAnimeHubsStays_data() {
         QTest::addColumn<QString>("name");
@@ -80,6 +92,7 @@ private slots:
         row("a partial of a second copy", episode + u" (2).mp4.part"_s);
         row("a browser's download", episode + u".mp4.crdownload"_s);
         row("aria2's of another program", episode + u".torrent.aria2"_s);
+        row("what aria2 was saving for another program", episode + u".torrent.aria2__temp"_s);
         row("a folder AnimeHub did not make", u"Mis series/Sousou no Frieren - 01.mp4.part"_s);
         row("the download folder itself", u"Sousou no Frieren - 01.mp4.part"_s);
         row("JDownloader's folder", u"Sousou no Frieren/.jd-1/Sousou no Frieren - 01.mp4.part"_s);

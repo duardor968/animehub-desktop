@@ -146,7 +146,7 @@ QList<Leftover> findLeftovers(const QString& directory, const QList<KnownWork>& 
     // <episode>[ (2)].<video>.<what was left>
     static const QRegularExpression kLeft(
         QStringLiteral("^(.+ - \\d{2,}(?:\\.\\d+)?)( \\(\\d+\\))?\\.(?:mp4|mkv|avi|webm|mov|m4v|ts)"
-                       "\\.(?:((?:part|mega)(?:\\.aria2)?)|([A-Za-z]{6}))$"));
+                       "\\.(?:((?:part|mega)(?:\\.aria2(?:__temp)?)?)|([A-Za-z]{6}))$"));
     QSet<QString> recorded;
     for (const auto& download : downloads) {
         recorded.insert(episodeOf(download.path).toLower());
@@ -170,8 +170,10 @@ QList<Leftover> findLeftovers(const QString& directory, const QList<KnownWork>& 
                 }
                 const auto path = file.absoluteFilePath();
                 const auto control = u".aria2"_s;
+                const auto saving = u".aria2__temp"_s;
                 if (!recorded.contains(episode.toLower()) && !path.endsWith(control) &&
-                    !QFileInfo::exists(path + control)) {
+                    !path.endsWith(saving) && !QFileInfo::exists(path + control) &&
+                    !QFileInfo::exists(path + saving)) {
                     continue;
                 }
             } else {

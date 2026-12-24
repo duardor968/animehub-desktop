@@ -7,8 +7,8 @@
 #include <optional>
 
 // What a transfer or a decryption cut half-way leaves beside the episodes: the bytes of a server
-// (`.part`, `.mega`), aria2's control file (`.aria2`) and the temporary copy a MEGA file is
-// decrypted into (`<video>.XXXXXX`).
+// (`.part`, `.mega`), aria2's control file (`.aria2`, or `.aria2__temp` when aria2 ended while
+// writing it) and the temporary copy a MEGA file is decrypted into (`<video>.XXXXXX`).
 namespace animehub::downloads {
 
 // A work AnimeHub knows: what its folder and its files are named by.
