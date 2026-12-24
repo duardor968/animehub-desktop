@@ -8,7 +8,9 @@
 
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QSet>
+#include <QVariantList>
 
 #include <functional>
 
@@ -51,18 +53,29 @@ struct GroupLinkedResult {
     QStringList createdMembers; // all members across newly created franchises
 };
 
-// What some episodes had before a mark by hand, their place in the history included, to undo it.
-struct WatchBackup {
-    struct Episode {
-        double number = 0;
-        WatchState state = WatchState::Unwatched;
-        qint64 positionMs = 0;
-        qint64 durationMs = 0;
-        std::optional<qint64> stateAt;
+// What a work was before the person changed it by hand, and after: taken back, all of it is as it
+// was, but for what the person has done to it since.
+struct WorkChange {
+    struct Rows {
+        QVariantList anime;                  // the person's columns
+        QMap<double, QVariantList> episodes; // by number: what is watched of each
+        QMap<qint64, QVariantList> marks;    // the marks by hand in the history, by id
+        bool excluded = false;               // taken out by hand: nothing brings it back
+        int files = 0;
+        int listed = 0; // in the play queue
+    };
+    // The rest of the library before, of a work it did not follow: following it brings those of
+    // its franchise, once its detail arrives.
+    struct Around {
+        QSet<QString> library;
+        QHash<qint64, QString> franchises; // their titles
+        QSet<std::pair<qint64, QString>> members;
+        QSet<std::pair<QString, QString>> relations;
     };
     QString slug;
-    QList<Episode> episodes;
-    QList<Viewing> marks;
+    Rows before;
+    Rows after;
+    std::optional<Around> around;
 };
 
 // SQLite access for anime snapshots, the user's flags and per-episode state.
@@ -159,9 +172,10 @@ public:
     // Watched up to `number` included; later episodes stay as they are.
     Stored<void> setWatchedThrough(const QString& slug, double number);
     Stored<void> setAllUnwatched(const QString& slug);
-    [[nodiscard]] Stored<WatchBackup> backUpWatch(const QString& slug,
-                                                  const QList<double>& numbers) const;
-    Stored<void> restoreWatch(const WatchBackup& backup);
+    // Does something of the person's to a work, by hand, so that it can be taken back.
+    Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
+    // Answers the works that go out of the library with it: those it brought.
+    Stored<QStringList> undo(const WorkChange& change);
 
     // Every report of a player, for the history: how long the episode is really played. The
     // answer: the person marked it as watched since it started, so it is not "Viendo" again.
@@ -216,6 +230,11 @@ private:
     Stored<void> writeWatchState(const QString& slug, double number, WatchState state,
                                  qint64 position_ms, qint64 duration_ms);
     Stored<void> touch(const QString& slug);
+    [[nodiscard]] Stored<WorkChange::Rows> rowsOf(const QString& slug) const;
+    [[nodiscard]] Stored<WorkChange::Around> around() const;
+    Stored<void> undoEpisodes(const WorkChange& change, const WorkChange::Rows& now,
+                              const std::function<bool(double)>& played, QList<double>& restored);
+    Stored<void> takeOutBrought(const WorkChange& change, QStringList& out);
     Stored<void> leaveWatchLater(const QString& slug);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;

@@ -7,8 +7,12 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QSignalSpy>
+#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -179,6 +183,51 @@ QString shown(const app::EpisodeSpan& span) {
     }
     return rows.join(u' ');
 }
+
+// The whole library, row by row; without the columns that only say when something was fetched.
+QStringList everythingIn(const storage::Database& db, const QStringList& fetched = {}) {
+    QStringList rows;
+    auto tables = db.run(QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'table' AND "
+                                        "name NOT LIKE 'sqlite_%' ORDER BY name"));
+    while (tables && tables->next()) {
+        const auto table = tables->value(0).toString();
+        auto query = db.run(QStringLiteral("SELECT * FROM ") + table);
+        QStringList found;
+        while (query && query->next()) {
+            const auto record = query->record();
+            QStringList values;
+            for (int column = 0; column < record.count(); ++column) {
+                if (!fetched.contains(record.fieldName(column))) {
+                    values.append(record.fieldName(column) + u'=' +
+                                  (record.isNull(column) ? QStringLiteral("null")
+                                                         : record.value(column).toString()));
+                }
+            }
+            found.append(table + u' ' + values.join(u' '));
+        }
+        found.sort();
+        rows += found;
+    }
+    return rows;
+}
+
+// What of one list the other does not have, for a failure to say it.
+QString missingFrom(const QStringList& rows, const QStringList& others) {
+    QStringList gone;
+    std::ranges::copy_if(rows, std::back_inserter(gone),
+                         [&others](const QString& row) { return !others.contains(row); });
+    return gone.join(u'\n');
+}
+
+qsizetype watchedIn(AnimeView& view) {
+    return std::ranges::count(view.episodes()->episodes(), library::WatchState::Watched,
+                              &library::EpisodeRecord::state);
+}
+
+#define COMPARE_LIBRARY(actual, expected)                                                          \
+    QVERIFY2((actual) == (expected),                                                               \
+             qPrintable(QStringLiteral("now:\n%1\nbefore:\n%2")                                    \
+                            .arg(missingFrom(actual, expected), missingFrom(expected, actual))))
 
 } // namespace
 
@@ -1703,6 +1752,231 @@ private slots:
         QVERIFY(watched(2));
         QCOMPARE(f.view->titleOf(QStringLiteral("a")), QStringLiteral("Anime"));
         QCOMPARE(f.view->titleOf(QStringLiteral("nobody")), QString());
+    }
+
+    // Whatever Deshacer takes back, the library is left as it was, row by row: an anime outside it
+    // is outside again, one taken out by hand is so too, and one saved for later goes on waiting.
+    void undoLeavesTheLibraryAsItWas_data() {
+        QTest::addColumn<QString>("place");
+        QTest::addColumn<QString>("change");
+        for (const auto* place :
+             {"outside", "taken out", "in the library", "for later", "archived"}) {
+            for (const auto* change :
+                 {"mark", "unmark", "range", "all", "none", "selection", "selection unmarked",
+                  "position", "score", "no score", "note", "no note", "for later", "download"}) {
+                QTest::addRow("%s: %s", place, change)
+                    << QString::fromLatin1(place) << QString::fromLatin1(change);
+            }
+        }
+    }
+    void undoLeavesTheLibraryAsItWas() {
+        QFETCH(QString, place);
+        QFETCH(QString, change);
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 6));
+        // Some of it seen before: one played, one marked and one half way.
+        QVERIFY(f.repo->markEpisodes(slug, {1, 2}, true));
+        QVERIFY(f.repo->setWatchState(slug, 3, library::WatchState::Watching, 600'000, 1'440'000));
+        QVERIFY(f.repo->setScore(slug, 7));
+        QVERIFY(f.repo->setNote(slug, QStringLiteral("Hasta el arco 2.")));
+        QVERIFY(f.db->run(QStringLiteral(
+            "INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, "
+            "finished) VALUES ('a', 1, 'player', 1000, 1441000, 1440000, 1)")));
+        QVERIFY(f.db->run(QStringLiteral("UPDATE episode SET state_at = number * 1000 WHERE "
+                                         "state <> 0")));
+        QVERIFY(
+            f.db->run(QStringLiteral("UPDATE anime SET added_at = 500, last_activity_at = 900")));
+        if (place == u"outside" || place == u"taken out") {
+            QVERIFY(f.repo->setInLibrary(slug, false));
+        }
+        if (place == u"taken out") {
+            QVERIFY(f.db->run(QStringLiteral("INSERT INTO personal_exclusion VALUES ('a')")));
+        } else if (place == u"for later") {
+            QVERIFY(f.repo->setWatchLater(slug, true));
+        } else if (place == u"archived") {
+            QVERIFY(f.repo->setArchived(slug, true));
+        }
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.show(slug, change == u"download");
+        QTRY_VERIFY(!f.view->refreshing());
+        // News, which the page of one in the library has already taken by showing it.
+        if (!f.view->inLibrary()) {
+            QVERIFY(f.db->run(QStringLiteral("UPDATE episode SET is_new = 1 WHERE number = 4")));
+        }
+        const auto before = everythingIn(*f.db);
+        const auto choose = [&f](const QList<double>& numbers) {
+            for (const auto number : numbers) {
+                f.view->episodes()->toggle(number, false);
+            }
+        };
+        const QHash<QString, std::function<void()>> changes{
+            {QStringLiteral("mark"), [&] { f.view->markWatched(4); }},
+            {QStringLiteral("unmark"), [&] { f.view->markUnwatched(2); }},
+            {QStringLiteral("range"), [&] { f.view->markWatchedThrough(5); }},
+            {QStringLiteral("all"), [&] { f.view->markAllWatched(); }},
+            {QStringLiteral("none"), [&] { f.view->markAllUnwatched(); }},
+            {QStringLiteral("selection"),
+             [&] {
+                 choose({2, 3, 5});
+                 f.view->markSelection(true);
+             }},
+            {QStringLiteral("selection unmarked"),
+             [&] {
+                 choose({1, 2, 3});
+                 f.view->markSelection(false);
+             }},
+            {QStringLiteral("position"), [&] { f.view->continueFrom(4, QStringLiteral("12:30")); }},
+            {QStringLiteral("score"), [&] { f.view->setOwnScore(9); }},
+            {QStringLiteral("no score"), [&] { f.view->setOwnScore(0); }},
+            {QStringLiteral("note"), [&] { f.view->setNote(QStringLiteral("Otra cosa.")); }},
+            {QStringLiteral("no note"), [&] { f.view->setNote(QString()); }},
+            {QStringLiteral("for later"), [&] { f.view->setWatchLater(!f.view->watchLater()); }},
+            {QStringLiteral("download"), [&] { f.view->download(5); }}};
+        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        changes.value(change)();
+        QVERIFY(everythingIn(*f.db) != before);
+        QCOMPARE(offers.size(), 1);
+        f.view->undo();
+        COMPARE_LIBRARY(everythingIn(*f.db), before);
+        // And the page says so.
+        QCOMPARE(f.view->inLibrary(), place != u"outside" && place != u"taken out");
+        QCOMPARE(f.view->watchLater(), place == u"for later");
+        QCOMPARE(f.view->ownScore(), 7);
+        QCOMPARE(watchedIn(*f.view), 2);
+        f.view->undo(); // once
+        COMPARE_LIBRARY(everythingIn(*f.db), before);
+    }
+
+    // Joining brings the rest of the franchise once its detail arrives; taken back, they go too,
+    // but for what the person has already made theirs.
+    void undoTakesBackWhatTheAnimeBrought_data() {
+        QTest::addColumn<QString>("place");
+        QTest::addColumn<bool>("kept");
+        QTest::newRow("outside") << QStringLiteral("outside") << false;
+        QTest::newRow("taken out") << QStringLiteral("taken out") << false;
+        QTest::newRow("for later") << QStringLiteral("for later") << false;
+        QTest::newRow("beside its franchise") << QStringLiteral("beside") << false;
+        QTest::newRow("one of them kept") << QStringLiteral("outside") << true;
+    }
+    void undoTakesBackWhatTheAnimeBrought() {
+        QFETCH(QString, place);
+        QFETCH(bool, kept);
+        const auto slug = QStringLiteral("sousou-no-frieren");
+        const auto second = QStringLiteral("frieren-2");
+        const auto before_it = QStringLiteral("frieren-0");
+        // Its detail, with a sequel and an earlier part.
+        auto answer = QJsonDocument::fromJson(frierenDetail()).object();
+        auto detail = answer[QStringLiteral("data")].toObject();
+        QJsonArray relations;
+        const std::array<std::tuple<QString, QString, QString>, 2> others{
+            {{QStringLiteral("SEQUEL"), second, QStringLiteral("2026-01-16T00:00:00.000Z")},
+             {QStringLiteral("PREQUEL"), before_it, QStringLiteral("2020-01-16T00:00:00.000Z")}}};
+        for (const auto& [kind, other, date] : others) {
+            const QJsonObject anime{
+                {QStringLiteral("id"), other},
+                {QStringLiteral("slug"), other},
+                {QStringLiteral("title"), other},
+                {QStringLiteral("synopsis"), QJsonValue::Null},
+                {QStringLiteral("posterUrl"), QJsonValue::Null},
+                {QStringLiteral("backdropUrl"), QJsonValue::Null},
+                {QStringLiteral("backdropSrcSet"), QJsonValue::Null},
+                {QStringLiteral("category"), detail[QStringLiteral("category")]},
+                {QStringLiteral("status"), QStringLiteral("FINISHED")},
+                {QStringLiteral("startDate"), date},
+                {QStringLiteral("mature"), false}};
+            relations.append(QJsonObject{{QStringLiteral("kind"), kind},
+                                         {QStringLiteral("position"), relations.size()},
+                                         {QStringLiteral("anime"), anime}});
+        }
+        detail[QStringLiteral("relations")] = relations;
+        answer[QStringLiteral("data")] = detail;
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        serve(server, kFrieren, QJsonDocument(answer).toJson(), 0);
+        serve(server, kFrierenEpisodes, kTwoEpisodes, 0);
+
+        Fixture f;
+        f.apiUrl = server.url(QStringLiteral("/api/v1/"));
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show(slug);
+        QTRY_VERIFY(f.view->loaded() && !f.view->refreshing());
+        QTRY_VERIFY(f.repo->anime(second)->has_value());
+        if (place == u"taken out") {
+            QVERIFY(f.db->run(QStringLiteral("INSERT INTO personal_exclusion VALUES (?)"), {slug}));
+        } else if (place == u"for later") {
+            f.view->setWatchLater(true);
+            QTRY_VERIFY(!f.library->isRefreshing(slug));
+        } else if (place == u"beside") {
+            // The sequel was there, alone in a franchise of the app's.
+            QVERIFY(f.repo->setInLibrary(second, true));
+            const auto franchise = f.repo->createFranchise(second);
+            QVERIFY(franchise);
+            QVERIFY(f.db->run(QStringLiteral("INSERT INTO franchise_member (franchise_id, slug) "
+                                             "VALUES (?, ?)"),
+                              {*franchise, second}));
+        }
+        QTest::qWait(0);
+        const QStringList fetched{QStringLiteral("refreshed_at"),
+                                  QStringLiteral("episodes_synced_at")};
+        const auto before = everythingIn(*f.db, fetched);
+        f.view->markAllWatched();
+        QTRY_VERIFY(!f.library->isRefreshing(slug));
+        const auto grouped = f.repo->franchiseForSlug(slug);
+        QVERIFY(grouped && grouped->has_value());
+        if (place == u"beside") { // the earlier part would come later, with its own detail
+            QCOMPARE((*grouped)->title, f.view->title());
+            QCOMPARE((*grouped)->members.size(), 2);
+        } else {
+            QCOMPARE((*grouped)->title, before_it); // its earliest part names it
+            QCOMPARE((*grouped)->members.size(), 3);
+            QVERIFY(f.repo->anime(before_it)->value().inLibrary);
+        }
+        if (kept) {
+            QVERIFY(f.library->setFlag(second, library::Flag::Favorite, true));
+        }
+        QSignalSpy lists(f.library.get(), &library::LibraryService::listChanged);
+        f.view->undo();
+        QCOMPARE(lists.size(), 1);
+        QVERIFY(!f.repo->anime(before_it)->value().inLibrary);
+        QCOMPARE(f.view->inLibrary(), place == u"for later");
+        if (kept) {
+            QVERIFY(f.repo->anime(second)->value().inLibrary);
+        } else {
+            COMPARE_LIBRARY(everythingIn(*f.db, fetched), before);
+        }
+    }
+
+    // What the person did after a change is theirs: taking the change back leaves it alone.
+    void undoRespectsWhatCameAfter() {
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 6));
+        QVERIFY(f.repo->setInLibrary(slug, false));
+        f.show();
+        f.view->markWatched(1);
+        f.view->setFavorite(true);
+        f.view->undo();
+        QVERIFY(f.view->inLibrary()); // a favourite of the library
+        QVERIFY(f.view->favorite());
+        QCOMPARE(watchedIn(*f.view), 0);
+
+        // Half way one, it was marked; then another was started: that one goes on.
+        QVERIFY(f.repo->setWatchState(slug, 2, library::WatchState::Watching, 60'000, 1'440'000));
+        f.library->announce(slug);
+        f.view->markWatched(2);
+        QVERIFY(f.repo->setWatchState(slug, 3, library::WatchState::Watching, 90'000, 1'440'000));
+        f.view->undo();
+        const auto episodes = f.repo->episodes(slug);
+        QCOMPARE(episodes->at(1).state, library::WatchState::Unwatched);
+        QCOMPARE(episodes->at(1).positionMs, 60'000);
+        QCOMPARE(episodes->at(2).state, library::WatchState::Watching);
+
+        // Marked, and then played: it stays as the player left it.
+        f.view->markWatched(5);
+        QVERIFY(f.repo->setWatchState(slug, 5, library::WatchState::Watching, 30'000, 1'440'000));
+        f.view->undo();
+        QCOMPARE(f.repo->episodes(slug)->at(4).positionMs, 30'000);
     }
 
     // Without a connection the page says so, and since when is what it shows.

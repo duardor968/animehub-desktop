@@ -140,7 +140,9 @@ public:
     Stored<void> markAllUnwatched(const QString& slug);
     Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
     // Undoes a mark: the episodes and their history are as `backup` says.
-    Stored<void> restoreWatch(const WatchBackup& backup);
+    // What `act` does to a work, kept to take it back whole: what it was, and what it brought.
+    Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
+    Stored<void> undo(const WorkChange& change);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
 
     // Viewings that leave the history, and back; what is watched does not change. See History.

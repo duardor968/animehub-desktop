@@ -788,9 +788,9 @@ private slots:
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
         watch(1);
         QSignalSpy signalled(keep_.get(), &KeepAhead::binned);
-        const auto before = f_.library->backUpWatch(kFrieren, {2, 3});
-        QVERIFY(before);
-        QVERIFY(library_->markWatchedThrough(kFrieren, 3));
+        const auto marked = library_->change(
+            kFrieren, [this] { return library_->markWatchedThrough(kFrieren, 3); });
+        QVERIFY(marked);
         beside_.clear();
         const auto binned = keep_->lookNow(kFrieren);
         QVERIFY(binned);
@@ -801,7 +801,7 @@ private slots:
         QCOMPARE(signalled.size(), 0);
         QVERIFY(keep_->takeUntold().isEmpty());
 
-        QVERIFY(library_->restoreWatch(*before));
+        QVERIFY(library_->undo(*marked));
         QCOMPARE(*keep_->bringBack(*binned, false), 2);
         settle();
         QVERIFY(QFile::exists(pathOf(1)) && QFile::exists(pathOf(2)));

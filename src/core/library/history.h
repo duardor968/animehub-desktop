@@ -159,11 +159,6 @@ public:
     // what was really played, or has a known length, stays.
     Stored<void> mark(const QString& slug, double first, double last, qint64 now);
     Stored<void> unmark(const QString& slug, double first, double last);
-    // What marks by hand left in those episodes, and putting exactly that back.
-    [[nodiscard]] Stored<QList<Viewing>> marks(const QString& slug,
-                                               const QList<double>& numbers) const;
-    Stored<void> restoreMarks(const QString& slug, const QList<double>& numbers,
-                              const QList<Viewing>& marks);
 
     // The history of a work, or of all (empty `slug`), from `before` back, by whole days and at
     // least `lines` lines of it while there are.

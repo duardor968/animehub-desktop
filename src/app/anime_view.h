@@ -491,11 +491,15 @@ private:
     void joinLibrary();
     [[nodiscard]] library::AnimeRecord snapshot() const;
     void rememberRelated();
-    // The state and the history of the chosen episodes, to undo a mark.
-    [[nodiscard]] library::WatchBackup
-    backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen);
-    // `watch_later`: the mark took it out of "Ver más tarde"; undone, it goes back.
-    void offerUndo(const QString& text, library::WatchBackup backup, bool watch_later = false);
+    // What `act` does to the anime, to take it back; nothing if it could not be done, said here.
+    [[nodiscard]] std::optional<library::WorkChange>
+    change(const std::function<library::Stored<void>()>& act);
+    void offerUndo(const QString& text, library::WorkChange change);
+    // `act` leaves the chosen episodes in that state; `text` says it, with the way to undo it, when
+    // any of them was not in it already.
+    void mark(const QString& text, library::WatchState state, const QList<double>& chosen,
+              const std::function<library::Stored<void>()>& act);
+    [[nodiscard]] QList<double> everyNumber() const;
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
     // Of `files` in the bin, those that did not come back.
     void sayRestored(const library::Stored<int>& restored, qsizetype files);

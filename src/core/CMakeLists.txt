@@ -103,6 +103,7 @@ qt_add_library(animehub-core STATIC
   library/next_season.h
   library/storage_cleaner.cpp
   library/storage_cleaner.h
+  library/work_change.cpp
   library/work_folders.cpp
   library/work_folders.h
   network/proxy_config.cpp

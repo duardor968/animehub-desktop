@@ -311,56 +311,6 @@ Stored<void> History::unmark(const QString& slug, double first, double last) {
     return {};
 }
 
-Stored<QList<Viewing>> History::marks(const QString& slug, const QList<double>& numbers) const {
-    auto query = database_.run(
-        QStringLiteral("SELECT id, number, source, started_at, ended_at, watched_ms, finished "
-                       "FROM viewing WHERE slug = ? AND source <> 'player' AND watched_ms = 0 "
-                       "ORDER BY id"),
-        {slug});
-    if (!query) {
-        return std::unexpected(query.error());
-    }
-    const QSet<double> wanted(numbers.begin(), numbers.end());
-    QList<Viewing> marks;
-    while (query->next()) {
-        if (!wanted.contains(query->value(1).toDouble())) {
-            continue;
-        }
-        marks.append({.id = query->value(0).toLongLong(),
-                      .number = query->value(1).toDouble(),
-                      .source = query->value(2).toString(),
-                      .startedAt = query->value(3).toLongLong(),
-                      .endedAt = query->value(4).toLongLong(),
-                      .watchedMs = query->value(5).toLongLong(),
-                      .finished = query->value(6).toBool()});
-    }
-    return marks;
-}
-
-Stored<void> History::restoreMarks(const QString& slug, const QList<double>& numbers,
-                                   const QList<Viewing>& marks) {
-    for (const auto number : numbers) {
-        if (auto cleared = unmark(slug, number, number); !cleared) {
-            return cleared;
-        }
-    }
-    auto insert = database_.prepare(
-        QStringLiteral("INSERT INTO viewing (id, slug, number, source, started_at, ended_at, "
-                       "watched_ms, finished) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
-    if (!insert) {
-        return std::unexpected(insert.error());
-    }
-    for (const auto& mark : marks) {
-        if (auto added =
-                database_.execute(*insert, {mark.id, slug, mark.number, mark.source, mark.startedAt,
-                                            mark.endedAt, mark.watchedMs, mark.finished ? 1 : 0});
-            !added) {
-            return added;
-        }
-    }
-    return {};
-}
-
 Stored<HistoryPage> History::page(const QString& slug, std::optional<qint64> before,
                                   int lines) const {
     // CROSS JOIN: the viewings first, by their index on the date, so a page reads only its own.

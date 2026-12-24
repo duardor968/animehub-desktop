@@ -280,8 +280,21 @@ Stored<void> LibraryService::markEpisodes(const QString& slug, const QList<doubl
     return changed(repository_.markEpisodes(slug, numbers, watched), slug);
 }
 
-Stored<void> LibraryService::restoreWatch(const WatchBackup& backup) {
-    return changed(repository_.restoreWatch(backup), backup.slug);
+Stored<WorkChange> LibraryService::change(const QString& slug,
+                                          const std::function<Stored<void>()>& act) {
+    return repository_.change(slug, act);
+}
+
+Stored<void> LibraryService::undo(const WorkChange& change) {
+    const auto out = repository_.undo(change);
+    if (!out) {
+        return std::unexpected(out.error());
+    }
+    for (const auto& brought : *out) {
+        emit animeChanged(brought);
+    }
+    // One it did not follow may have joined, or gone out of "Ver más tarde".
+    return changed({}, change.slug, change.around.has_value());
 }
 
 Stored<void> LibraryService::seen(const QString& slug) {

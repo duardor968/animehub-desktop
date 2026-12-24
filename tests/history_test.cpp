@@ -428,10 +428,11 @@ private slots:
         QVERIFY(!says().value_or(true));
         QVERIFY(library_->markEpisodes(kSlug, {2}, true)); // another one
         QVERIFY(!says().value_or(true));
-        const auto backup = library_->backUpWatch(kSlug, {1});
-        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        const auto marked =
+            library_->change(kSlug, [this] { return library_->markEpisodes(kSlug, {1}, true); });
+        QVERIFY(marked);
         QVERIFY(says().value_or(false));
-        QVERIFY(library_->restoreWatch(*backup));
+        QVERIFY(library_->undo(*marked));
         QVERIFY(!says().value_or(true));
         QVERIFY(library_->setWatchedThrough(kSlug, 3));
         QVERIFY(says().value_or(false));
@@ -465,7 +466,7 @@ private slots:
         QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watching, 5 * kMinute, kEpisode));
         const auto everything = [this] {
             QStringList rows;
-            for (const auto* table : {"viewing", "episode"}) {
+            for (const auto* table : {"viewing", "episode", "anime"}) {
                 auto query = database_->run(
                     QStringLiteral("SELECT * FROM %1 ORDER BY 1, 2").arg(QLatin1StringView(table)));
                 while (query && query->next()) {
@@ -479,21 +480,16 @@ private slots:
             return rows;
         };
         const auto before = everything();
-        QList<double> all;
-        for (int number = 1; number <= 12; ++number) {
-            all.append(number);
-        }
-        const std::array<std::function<bool()>, 4> marks{
-            [&] { return library_->setAllUnwatched(kSlug).has_value(); },
-            [&] { return library_->setWatchedThrough(kSlug, 12).has_value(); },
-            [&] { return library_->markEpisodes(kSlug, {1, 3, 5}, false).has_value(); },
-            [&] { return library_->markEpisodes(kSlug, {4, 5, 6}, true).has_value(); }};
+        const std::array<std::function<Stored<void>()>, 4> marks{
+            [&] { return library_->setAllUnwatched(kSlug); },
+            [&] { return library_->setWatchedThrough(kSlug, 12); },
+            [&] { return library_->markEpisodes(kSlug, {1, 3, 5}, false); },
+            [&] { return library_->markEpisodes(kSlug, {4, 5, 6}, true); }};
         for (const auto& mark : marks) {
-            const auto backup = library_->backUpWatch(kSlug, all);
-            QVERIFY(backup);
-            QVERIFY(mark());
+            const auto marked = library_->change(kSlug, mark);
+            QVERIFY(marked);
             QVERIFY(everything() != before);
-            QVERIFY(library_->restoreWatch(*backup));
+            QVERIFY(library_->undo(*marked));
             QCOMPARE(everything(), before);
         }
     }

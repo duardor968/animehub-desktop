@@ -1396,13 +1396,7 @@ void AnimeView::setInLibrary(bool value) {
     if (!record_) {
         return;
     }
-    const bool auto_download = record_->autoDownload;
-    const bool watch_later = record_->watchLater;
-    const auto audio = record_->audio;
-    // The next episodes would be downloaded again if their files and marks did not come back.
-    auto saved = backUp([](const library::EpisodeRecord& episode) {
-        return episode.state != WatchState::Unwatched;
-    });
+    // The next episodes would be downloaded again if their files did not come back.
     QList<std::pair<double, library::EpisodeLocation>> files;
     for (const auto& episode : episodes_.episodes()) {
         if (episode.filePath.isEmpty()) {
@@ -1417,29 +1411,15 @@ void AnimeView::setInLibrary(bool value) {
     }
     const auto ahead =
         services_.keepAhead ? services_.keepAhead->memory(slug_) : downloads::KeepAhead::Memory{};
-    const auto result = services_.library.remove(slug_);
-    report(result);
-    if (!result) {
+    auto done = change([this] { return services_.library.remove(slug_); });
+    if (!done) {
         return;
     }
-    undo_ = [this, slug = slug_, auto_download, watch_later, audio, saved = std::move(saved),
-             files = std::move(files), ahead] {
-        auto& repository = services_.library.repository();
-        report(repository.setInLibrary(slug, true));
+    undo_ = [this, slug = slug_, removed = std::move(*done), files = std::move(files), ahead] {
+        report(services_.library.undo(removed));
         for (const auto& [number, file] : files) {
-            report(repository.setEpisodeFile(slug, number, file.path, file.size));
-        }
-        if (!saved.episodes.isEmpty()) {
-            report(repository.restoreWatch(saved));
-        }
-        if (auto_download) {
-            report(repository.setFlag(slug, library::Flag::AutoDownload, true));
-        }
-        if (watch_later) {
-            report(repository.setWatchLater(slug, true));
-        }
-        if (audio) {
-            report(repository.setAudio(slug, audio));
+            report(
+                services_.library.repository().setEpisodeFile(slug, number, file.path, file.size));
         }
         if (ahead.rule.episodes > 0) {
             report(services_.keepAhead->restore(slug, ahead));
@@ -1530,8 +1510,6 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
         });
         return numbers;
     }();
-    const bool joins = !inLibrary();
-    const bool later = watchLater();
     // Only what is queued joins the library: a refused download leaves it as it was.
     const auto queued =
         services_.downloads.enqueueMany(slug_, wanted, title(), downloads::TaskOrigin::Manual);
@@ -1539,7 +1517,10 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
         emit message(display::storageError(queued.error()), true);
         return;
     }
-    joinLibrary();
+    const auto joined = change([this] {
+        joinLibrary();
+        return library::Stored<void>();
+    });
     if (queued->added > 0 && !queued->started) {
         emit queuedHeld(slug_, queued->added);
     } else if (queued->added > 0) {
@@ -1549,13 +1530,10 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
                 ids.append(task->id);
             }
         }
-        undo_ = [this, slug = slug_, ids, joins, later] {
+        undo_ = [this, ids, joined] {
             services_.downloads.removeAll(ids);
-            if (joins) {
-                report(services_.library.remove(slug));
-            } else if (later) {
-                report(services_.library.repository().setWatchLater(slug, true));
-                services_.library.announce(slug);
+            if (joined) {
+                report(services_.library.undo(*joined));
             }
         };
         emit undoable(single() ? QStringLiteral("Añadido a la cola")
@@ -1642,37 +1620,21 @@ void AnimeView::retryDownload(double number) {
     }
 }
 
-library::WatchBackup
-AnimeView::backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen) {
-    QList<double> numbers;
-    for (const auto& episode : episodes_.episodes()) {
-        if (chosen(episode)) {
-            numbers.append(episode.number);
-        }
+std::optional<library::WorkChange>
+AnimeView::change(const std::function<library::Stored<void>()>& act) {
+    auto change = services_.library.change(slug_, act);
+    if (!change) {
+        report(std::unexpected(change.error()));
+        return std::nullopt;
     }
-    if (numbers.isEmpty()) {
-        return {};
-    }
-    auto backup = services_.library.repository().backUpWatch(slug_, numbers);
-    if (!backup) {
-        report(std::unexpected(backup.error()));
-        return {};
-    }
-    return std::move(*backup);
+    return std::move(*change);
 }
 
-void AnimeView::offerUndo(const QString& text, library::WatchBackup backup, bool watch_later) {
-    if (backup.episodes.isEmpty()) {
-        return;
-    }
-    // What the mark sends to the bin by itself goes in its notice and comes back with it.
+void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
+    // What the change sends to the bin by itself goes in its notice and comes back with it.
     const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
-    undo_ = [this, backup = std::move(backup), watch_later, binned] {
-        report(services_.library.restoreWatch(backup));
-        if (watch_later) { // after them: an episode watched ends it
-            report(services_.library.repository().setWatchLater(backup.slug, true));
-            services_.library.announce(backup.slug);
-        }
+    undo_ = [this, change = std::move(change), binned] {
+        report(services_.library.undo(change));
         if (binned) {
             sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files.size());
         }
@@ -1686,6 +1648,22 @@ void AnimeView::offerUndo(const QString& text, library::WatchBackup backup, bool
                             QStringLiteral(" · ") + display::bytes(binned->bytes));
 }
 
+void AnimeView::mark(const QString& text, WatchState state, const QList<double>& chosen,
+                     const std::function<library::Stored<void>()>& act) {
+    const bool changes = std::ranges::any_of(episodes_.episodes(), [&](const auto& episode) {
+        return chosen.contains(episode.number) && episode.state != state;
+    });
+    auto done = change([&] {
+        if (state == WatchState::Watched) {
+            joinLibrary();
+        }
+        return act();
+    });
+    if (done && changes) {
+        offerUndo(text, std::move(*done));
+    }
+}
+
 void AnimeView::undo() {
     if (auto undo = std::exchange(undo_, {})) {
         undo();
@@ -1693,118 +1671,81 @@ void AnimeView::undo() {
 }
 
 void AnimeView::markWatched(double number) {
-    auto saved = backUp([number](const library::EpisodeRecord& episode) {
-        return episode.number == number && episode.state != WatchState::Watched;
-    });
-    const bool later = watchLater();
-    joinLibrary();
-    const auto result = services_.library.markWatched(slug_, number);
-    report(result);
-    if (result) {
-        offerUndo(single() ? QStringLiteral("Marcado como visto")
-                           : display::episode(number) + QStringLiteral(" marcado como visto"),
-                  std::move(saved), later);
-    }
+    mark(single() ? QStringLiteral("Marcado como visto")
+                  : display::episode(number) + QStringLiteral(" marcado como visto"),
+         WatchState::Watched, {number},
+         [&] { return services_.library.markWatched(slug_, number); });
 }
 
 void AnimeView::markUnwatched(double number) {
-    auto saved = backUp([number](const library::EpisodeRecord& episode) {
-        return episode.number == number && episode.state != WatchState::Unwatched;
-    });
-    const auto result = services_.library.markUnwatched(slug_, number);
-    report(result);
-    if (result) {
-        offerUndo(single() ? QStringLiteral("Marcado como no visto")
-                           : display::episode(number) + QStringLiteral(" marcado como no visto"),
-                  std::move(saved));
-    }
+    mark(single() ? QStringLiteral("Marcado como no visto")
+                  : display::episode(number) + QStringLiteral(" marcado como no visto"),
+         WatchState::Unwatched, {number},
+         [&] { return services_.library.markUnwatched(slug_, number); });
 }
 
 void AnimeView::markWatchedThrough(double number) {
-    const auto& episodes = episodes_.episodes();
-    if (episodes.isEmpty()) {
+    QList<double> numbers;
+    for (const auto& episode : episodes_.episodes()) {
+        if (episode.number <= number) {
+            numbers.append(episode.number);
+        }
+    }
+    if (numbers.isEmpty()) {
         return;
     }
-    auto saved = backUp([number](const library::EpisodeRecord& episode) {
-        return episode.number <= number && episode.state != WatchState::Watched;
-    });
-    const bool later = watchLater();
-    joinLibrary();
-    const auto result = services_.library.markWatchedThrough(slug_, number);
-    report(result);
-    if (result) {
-        offerUndo(QStringLiteral("Episodios %1–%2 marcados como vistos")
-                      .arg(display::episodeNumber(episodes.first().number),
-                           display::episodeNumber(number)),
-                  std::move(saved), later);
+    mark(QStringLiteral("Episodios %1–%2 marcados como vistos")
+             .arg(display::episodeNumber(numbers.first()), display::episodeNumber(number)),
+         WatchState::Watched, numbers,
+         [&] { return services_.library.markWatchedThrough(slug_, number); });
+}
+
+QList<double> AnimeView::everyNumber() const {
+    QList<double> numbers;
+    for (const auto& episode : episodes_.episodes()) {
+        numbers.append(episode.number);
     }
+    return numbers;
 }
 
 void AnimeView::markAllWatched() {
-    const auto& episodes = episodes_.episodes();
-    if (episodes.isEmpty()) {
+    const auto numbers = everyNumber();
+    if (numbers.isEmpty()) {
         return;
     }
-    auto saved = backUp(
-        [](const library::EpisodeRecord& episode) { return episode.state != WatchState::Watched; });
-    const bool later = watchLater();
-    joinLibrary();
-    const auto result = services_.library.markWatchedThrough(slug_, episodes.last().number);
-    report(result);
-    if (result) {
-        offerUndo(single() ? QStringLiteral("Marcado como visto")
-                           : QStringLiteral("Todo marcado como visto"),
-                  std::move(saved), later);
-    }
+    mark(single() ? QStringLiteral("Marcado como visto")
+                  : QStringLiteral("Todo marcado como visto"),
+         WatchState::Watched, numbers,
+         [&] { return services_.library.markWatchedThrough(slug_, numbers.last()); });
 }
 
 void AnimeView::markAllUnwatched() {
-    // Every episode: one that is no longer watched may still have a mark in the history.
-    const bool any = std::ranges::any_of(episodes_.episodes(), [](const auto& episode) {
-        return episode.state != WatchState::Unwatched;
-    });
-    auto saved = backUp([any](const library::EpisodeRecord&) { return any; });
-    const auto result = services_.library.markAllUnwatched(slug_);
-    report(result);
-    if (result) {
-        offerUndo(single() ? QStringLiteral("Marcado como no visto")
-                           : QStringLiteral("Todo marcado como no visto"),
-                  std::move(saved));
-    }
+    mark(single() ? QStringLiteral("Marcado como no visto")
+                  : QStringLiteral("Todo marcado como no visto"),
+         WatchState::Unwatched, everyNumber(),
+         [&] { return services_.library.markAllUnwatched(slug_); });
 }
 
 void AnimeView::markSelection(bool watched) {
-    const auto numbers = episodes_.selection();
-    const auto target = watched ? WatchState::Watched : WatchState::Unwatched;
-    auto saved = backUp([&numbers, target](const library::EpisodeRecord& episode) {
-        return episode.state != target && numbers.contains(episode.number);
-    });
+    const auto state = watched ? WatchState::Watched : WatchState::Unwatched;
+    QList<double> numbers;
+    for (const auto number : episodes_.selection()) {
+        if (episodes_.episode(number)->state != state) {
+            numbers.append(number);
+        }
+    }
     episodes_.clearSelection();
-    if (saved.episodes.isEmpty()) {
+    if (numbers.isEmpty()) {
         return;
     }
-    const bool later = watched && watchLater();
-    if (watched) {
-        joinLibrary();
-    }
-    QList<double> changed;
-    for (const auto& episode : std::as_const(saved.episodes)) {
-        changed.append(episode.number);
-    }
-    const auto result = services_.library.markEpisodes(slug_, changed, watched);
-    report(result);
-    if (!result) {
-        return;
-    }
-    const auto count = changed.size();
-    const auto text = count == 1
-                          ? QStringLiteral("Episodio %1 marcado como %2")
-                                .arg(display::episodeNumber(changed.first()),
-                                     watched ? QStringLiteral("visto") : QStringLiteral("no visto"))
-                          : QStringLiteral("%1 episodios marcados como %2")
-                                .arg(QString::number(count), watched ? QStringLiteral("vistos")
-                                                                     : QStringLiteral("no vistos"));
-    offerUndo(text, std::move(saved), later);
+    const auto count = numbers.size();
+    mark(count == 1 ? QStringLiteral("Episodio %1 marcado como %2")
+                          .arg(display::episodeNumber(numbers.first()),
+                               watched ? QStringLiteral("visto") : QStringLiteral("no visto"))
+                    : QStringLiteral("%1 episodios marcados como %2")
+                          .arg(QString::number(count),
+                               watched ? QStringLiteral("vistos") : QStringLiteral("no vistos")),
+         state, numbers, [&] { return services_.library.markEpisodes(slug_, numbers, watched); });
 }
 
 bool AnimeView::clockValid(double number, const QString& clock) const {
@@ -1823,8 +1764,13 @@ void AnimeView::continueFrom(double number, const QString& clock) {
     if (!parsed.complete) {
         return; // the dialog does not let an invalid position through
     }
-    joinLibrary();
-    report(services_.library.markWatching(slug_, number, parsed.ms));
+    auto done = change([&] {
+        joinLibrary();
+        return services_.library.markWatching(slug_, number, parsed.ms);
+    });
+    if (done) {
+        offerUndo(QStringLiteral("Posición guardada"), std::move(*done));
+    }
 }
 
 void AnimeView::trashFile(double number) {
@@ -1998,8 +1944,15 @@ void AnimeView::setOwnScore(int score) {
         return;
     }
     const bool was_in_library = inLibrary();
-    report(services_.library.setScore(slug_, score > 0 ? std::optional(score) : std::nullopt));
+    auto done = change([&] {
+        return services_.library.setScore(slug_, score > 0 ? std::optional(score) : std::nullopt);
+    });
     announceJoined(was_in_library);
+    if (done) {
+        offerUndo(score > 0 ? QStringLiteral("Puntuación guardada")
+                            : QStringLiteral("Puntuación quitada"),
+                  std::move(*done));
+    }
 }
 
 void AnimeView::setNote(const QString& note) {
@@ -2007,8 +1960,13 @@ void AnimeView::setNote(const QString& note) {
         return;
     }
     const bool was_in_library = inLibrary();
-    report(services_.library.setNote(slug_, note));
+    auto done = change([&] { return services_.library.setNote(slug_, note); });
     announceJoined(was_in_library);
+    if (done) {
+        offerUndo(note.trimmed().isEmpty() ? QStringLiteral("Nota quitada")
+                                           : QStringLiteral("Nota guardada"),
+                  std::move(*done));
+    }
 }
 
 // --- What to watch next, "Ver más tarde", audio and link ---
@@ -2123,19 +2081,19 @@ void AnimeView::setWatchLater(bool value) {
     if (value == watchLater()) {
         return;
     }
-    if (!value) {
-        report(services_.library.follow(slug_));
-        return;
-    }
     const auto snapshot = this->snapshot();
     if (snapshot.slug.isEmpty()) {
         return;
     }
-    const bool joins = !inLibrary();
-    const auto saved = services_.library.saveForLater(snapshot);
-    report(saved);
-    if (saved && joins) {
-        emit addedToLibrary(slug_, title());
+    const bool was_in_library = inLibrary();
+    auto done = change([&] {
+        return value ? services_.library.saveForLater(snapshot) : services_.library.follow(slug_);
+    });
+    announceJoined(was_in_library);
+    if (done) {
+        offerUndo(value ? QStringLiteral("Añadido a Ver más tarde")
+                        : QStringLiteral("Quitado de Ver más tarde"),
+                  std::move(*done));
     }
 }
 

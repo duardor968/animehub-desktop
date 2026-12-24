@@ -1,0 +1,433 @@
+// What the person changes of a work by hand, and taking it back: LibraryRepository::change and
+// undo.
+#include "library_repository.h"
+
+#include <QSqlRecord>
+
+#include <algorithm>
+#include <array>
+#include <ranges>
+
+namespace animehub::library {
+namespace {
+
+// The person's columns of a work. The first ones say whether it is there and followed; what the
+// person does to it afterwards keeps them as they are.
+constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "watch_later",
+                                  "favorite",   "notify",   "auto_download", "score",
+                                  "note",       "audio",    "keep_ahead",    "last_activity_at"};
+constexpr qsizetype kInLibrary = 0;
+constexpr qsizetype kExisting = 4;
+
+// The columns of an episode the person's marks write.
+constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_ms", "is_new"};
+constexpr qsizetype kState = 0;
+constexpr qsizetype kStateColumns = 3; // what a playback writes too
+
+constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
+constexpr std::array kMarkColumns = {"number",   "source",     "started_at",
+                                     "ended_at", "watched_ms", "finished"};
+
+template <std::size_t Size>
+QString named(const std::array<const char*, Size>& columns, QLatin1StringView after = {}) {
+    QStringList names;
+    for (const auto* column : columns) {
+        names.append(QLatin1StringView(column) + after);
+    }
+    return names.join(QStringLiteral(", "));
+}
+
+QVariantList valuesOf(const QSqlQuery& query, int first = 0) {
+    QVariantList values;
+    for (int column = first; column < query.record().count(); ++column) {
+        values.append(query.value(column));
+    }
+    return values;
+}
+
+} // namespace
+
+Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
+    WorkChange::Rows rows;
+    auto anime = database_.run(
+        QStringLiteral("SELECT %1 FROM anime WHERE slug = ?").arg(named(kPersonal)), {slug});
+    if (!anime) {
+        return std::unexpected(anime.error());
+    }
+    if (anime->next()) {
+        rows.anime = valuesOf(*anime);
+    }
+    anime->finish();
+    auto episodes = database_.run(
+        QStringLiteral("SELECT number, %1 FROM episode WHERE slug = ?").arg(named(kEpisode)),
+        {slug});
+    if (!episodes) {
+        return std::unexpected(episodes.error());
+    }
+    while (episodes->next()) {
+        rows.episodes.insert(episodes->value(0).toDouble(), valuesOf(*episodes, 1));
+    }
+    episodes->finish();
+    auto marks = database_.run(QStringLiteral("SELECT id, %1 FROM viewing WHERE slug = ? AND %2")
+                                   .arg(named(kMarkColumns), QLatin1StringView(kMark)),
+                               {slug});
+    if (!marks) {
+        return std::unexpected(marks.error());
+    }
+    while (marks->next()) {
+        rows.marks.insert(marks->value(0).toLongLong(), valuesOf(*marks, 1));
+    }
+    marks->finish();
+    auto rest = database_.run(
+        QStringLiteral("SELECT EXISTS(SELECT 1 FROM personal_exclusion WHERE slug = ?), "
+                       "(SELECT COUNT(*) FROM episode_file WHERE slug = ?), "
+                       "(SELECT COUNT(*) FROM up_next WHERE slug = ?)"),
+        {slug, slug, slug});
+    if (!rest) {
+        return std::unexpected(rest.error());
+    }
+    rest->next();
+    rows.excluded = rest->value(0).toBool();
+    rows.files = rest->value(1).toInt();
+    rows.listed = rest->value(2).toInt();
+    return rows;
+}
+
+Stored<WorkChange::Around> LibraryRepository::around() const {
+    WorkChange::Around around;
+    auto works = database_.run(QStringLiteral("SELECT slug FROM anime WHERE in_library = 1"));
+    if (!works) {
+        return std::unexpected(works.error());
+    }
+    while (works->next()) {
+        around.library.insert(works->value(0).toString());
+    }
+    works->finish();
+    auto franchises = database_.run(QStringLiteral("SELECT id, title FROM franchise"));
+    if (!franchises) {
+        return std::unexpected(franchises.error());
+    }
+    while (franchises->next()) {
+        around.franchises.insert(franchises->value(0).toLongLong(),
+                                 franchises->value(1).toString());
+    }
+    franchises->finish();
+    auto members = database_.run(QStringLiteral("SELECT franchise_id, slug FROM franchise_member"));
+    if (!members) {
+        return std::unexpected(members.error());
+    }
+    while (members->next()) {
+        around.members.insert({members->value(0).toLongLong(), members->value(1).toString()});
+    }
+    members->finish();
+    auto relations =
+        database_.run(QStringLiteral("SELECT source_slug, target_slug FROM anime_relation"));
+    if (!relations) {
+        return std::unexpected(relations.error());
+    }
+    while (relations->next()) {
+        around.relations.insert({relations->value(0).toString(), relations->value(1).toString()});
+    }
+    return around;
+}
+
+Stored<WorkChange> LibraryRepository::change(const QString& slug,
+                                             const std::function<Stored<void>()>& act) {
+    WorkChange change{.slug = slug};
+    auto before = rowsOf(slug);
+    if (!before) {
+        return std::unexpected(before.error());
+    }
+    change.before = std::move(*before);
+    const auto followed = followedSlugs();
+    if (!followed) {
+        return std::unexpected(followed.error());
+    }
+    if (!followed->contains(slug)) {
+        auto around = this->around();
+        if (!around) {
+            return std::unexpected(around.error());
+        }
+        change.around = std::move(*around);
+    }
+    if (auto done = act(); !done) {
+        return std::unexpected(done.error());
+    }
+    auto after = rowsOf(slug);
+    if (!after) {
+        return std::unexpected(after.error());
+    }
+    change.after = std::move(*after);
+    return change;
+}
+
+Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
+    const auto& [slug, before, after, around] = change;
+    QStringList out;
+    QList<double> restored;
+    auto stored = database_.transaction([&]() -> Stored<void> {
+        const auto now = rowsOf(slug);
+        if (!now) {
+            return std::unexpected(now.error());
+        }
+        if (now->anime.isEmpty() || after.anime.isEmpty()) {
+            return {};
+        }
+        const auto played = [&](double number) {
+            const auto row = now->episodes.value(number);
+            const auto left = after.episodes.value(number);
+            return left.isEmpty() ? !row.isEmpty() && row[kState].toInt() != 0
+                                  : row.first(std::min(row.size(), kStateColumns)) !=
+                                        left.first(kStateColumns);
+        };
+        // Gone on with since: it stays where it is, with what it brought.
+        const bool goes_on = now->anime.sliced(kExisting) != after.anime.sliced(kExisting) ||
+                             now->files > after.files || now->listed > after.listed ||
+                             std::ranges::any_of(now->episodes.keys(), played);
+
+        QStringList columns;
+        QVariantList values;
+        for (qsizetype column = goes_on ? kExisting : 0; column < std::ssize(kPersonal); ++column) {
+            // Not stored before, it was as a work nobody has touched: out of the library.
+            const auto was = !before.anime.isEmpty() ? before.anime[column]
+                             : column == kInLibrary  ? QVariant(0)
+                                                     : after.anime[column];
+            if (was != after.anime[column] && now->anime[column] == after.anime[column]) {
+                columns.append(QLatin1StringView(kPersonal.at(column)) + QStringLiteral(" = ?"));
+                values.append(was);
+            }
+        }
+        if (!columns.isEmpty()) {
+            values.append(slug);
+            if (auto done = database_.run(QStringLiteral("UPDATE anime SET %1 WHERE slug = ?")
+                                              .arg(columns.join(QStringLiteral(", "))),
+                                          values);
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+        if (!goes_on && before.excluded != after.excluded) {
+            if (auto done = database_.run(
+                    before.excluded
+                        ? QStringLiteral(
+                              "INSERT OR IGNORE INTO personal_exclusion (slug) VALUES (?)")
+                        : QStringLiteral("DELETE FROM personal_exclusion WHERE slug = ?"),
+                    {slug});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+        if (auto done = undoEpisodes(change, *now, played, restored); !done) {
+            return done;
+        }
+        return goes_on || !around ? Stored<void>() : takeOutBrought(change, out);
+    });
+    if (!stored) {
+        return std::unexpected(stored.error());
+    }
+    for (const auto number : std::as_const(restored)) {
+        history_.said(slug, number, number,
+                      before.episodes.value(number)[kState].toInt() ==
+                          static_cast<int>(WatchState::Watched));
+    }
+    return out;
+}
+
+Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const WorkChange::Rows& now,
+                                             const std::function<bool(double)>& played,
+                                             QList<double>& restored) {
+    const auto& [slug, before, after, around] = change;
+    const auto watching = static_cast<int>(WatchState::Watching);
+    // Only one is in progress at a time: one started since keeps being it.
+    const bool another = std::ranges::any_of(now.episodes.keys(), [&](double number) {
+        return now.episodes[number][kState].toInt() == watching &&
+               (played(number) || before.episodes.value(number) == after.episodes.value(number));
+    });
+    for (const auto& [number, left] : after.episodes.asKeyValueRange()) {
+        if (!before.episodes.contains(number)) {
+            // Made for the mark.
+            if (now.episodes.value(number) == left) {
+                if (auto done = database_.run(
+                        QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ?"),
+                        {slug, number});
+                    !done) {
+                    return std::unexpected(done.error());
+                }
+            }
+            continue;
+        }
+        auto was = before.episodes[number];
+        if (was == left || !now.episodes.contains(number) || played(number)) {
+            continue;
+        }
+        if (another && was[kState].toInt() == watching) {
+            was[kState] = static_cast<int>(WatchState::Unwatched);
+        }
+        if (auto done = database_.run(
+                QStringLiteral("UPDATE episode SET %1 = ? WHERE slug = ? AND number = ?")
+                    .arg(named(kEpisode, QLatin1StringView(" = ?")).chopped(4)),
+                was + QVariantList{slug, number});
+            !done) {
+            return std::unexpected(done.error());
+        }
+        restored.append(number);
+    }
+    for (const auto id : after.marks.keys()) {
+        if (!before.marks.contains(id)) {
+            if (auto done = database_.run(QStringLiteral("DELETE FROM viewing WHERE id = ? AND %1")
+                                              .arg(QLatin1StringView(kMark)),
+                                          {id});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+    }
+    for (const auto& [id, mark] : before.marks.asKeyValueRange()) {
+        if (!after.marks.contains(id)) {
+            if (auto done = database_.run(QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, "
+                                                         "%1) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+                                              .arg(named(kMarkColumns)),
+                                          QVariantList{id, slug} + mark);
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+    }
+    return {};
+}
+
+Stored<void> LibraryRepository::takeOutBrought(const WorkChange& change, QStringList& out) {
+    const auto& slug = change.slug;
+    const auto& around = *change.around;
+    auto group = database_.run(
+        QStringLiteral("SELECT f.id, f.title, EXISTS(SELECT 1 FROM franchise_member WHERE "
+                       "franchise_id = f.id AND manual = 1) FROM franchise_member m JOIN "
+                       "franchise f ON f.id = m.franchise_id WHERE m.slug = ? AND m.included = 1"),
+        {slug});
+    if (!group) {
+        return std::unexpected(group.error());
+    }
+    if (group->next()) {
+        const auto id = group->value(0).toLongLong();
+        const auto title = group->value(1).toString();
+        const bool manual = group->value(2).toBool();
+        group->finish();
+        // The app put them there with it, nobody has touched them since, and no other work the
+        // library already followed is what brings them.
+        auto brought = database_.run(QStringLiteral(R"sql(
+SELECT a.slug, a.favorite = 0 AND a.score IS NULL AND a.note = '' AND a.audio IS NULL AND
+       a.watch_later = 0 AND a.keep_ahead = 0 AND a.auto_download = 0 AND
+       a.last_activity_at IS NULL AND
+       NOT EXISTS (SELECT 1 FROM episode e WHERE e.slug = a.slug AND
+                   (e.state <> 0 OR e.position_ms > 0)) AND
+       NOT EXISTS (SELECT 1 FROM viewing v WHERE v.slug = a.slug) AND
+       NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = a.slug) AND
+       NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = a.slug) AND
+       NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = a.slug AND
+                   d.state NOT IN ('completed', 'cancelled'))
+FROM franchise_member m JOIN anime a ON a.slug = m.slug
+WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 1 AND a.slug <> ?
+)sql"),
+                                     {id, slug});
+        if (!brought) {
+            return std::unexpected(brought.error());
+        }
+        const auto followed = followedSlugs();
+        if (!followed) {
+            return std::unexpected(followed.error());
+        }
+        bool stays = false;
+        while (brought->next()) {
+            const auto other = brought->value(0).toString();
+            if (around.library.contains(other)) {
+                continue;
+            }
+            auto links = database_.run(
+                QStringLiteral("SELECT target_slug FROM anime_relation WHERE source_slug = ? "
+                               "UNION SELECT source_slug FROM anime_relation WHERE target_slug = "
+                               "?"),
+                {other, other});
+            if (!links) {
+                return std::unexpected(links.error());
+            }
+            bool elsewhere = false;
+            while (links->next()) {
+                const auto linked = links->value(0).toString();
+                elsewhere = elsewhere || (linked != slug && around.library.contains(linked) &&
+                                          followed->contains(linked));
+            }
+            if (brought->value(1).toBool() && !elsewhere) {
+                out.append(other);
+            } else {
+                stays = true;
+            }
+        }
+        brought->finish();
+        for (const auto& other : std::as_const(out)) {
+            if (auto done = database_.run(
+                    QStringLiteral("UPDATE anime SET in_library = 0, archived = 0, notify = 1, "
+                                   "added_at = NULL WHERE slug = ?"),
+                    {other});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+        for (const auto& member : out + QStringList{slug}) {
+            if (!around.members.contains({id, member})) {
+                if (auto done = database_.run(QStringLiteral("DELETE FROM franchise_member WHERE "
+                                                             "franchise_id = ? AND slug = ? AND "
+                                                             "manual = 0"),
+                                              {id, member});
+                    !done) {
+                    return std::unexpected(done.error());
+                }
+            }
+        }
+        if (const auto was = around.franchises.constFind(id); was != around.franchises.cend()) {
+            if (!manual && *was != title) {
+                if (auto done = database_.run(
+                        QStringLiteral("UPDATE franchise SET title = ? WHERE id = ?"), {*was, id});
+                    !done) {
+                    return std::unexpected(done.error());
+                }
+            }
+        } else if (!manual && !stays) {
+            if (auto done =
+                    database_.run(QStringLiteral("DELETE FROM franchise WHERE id = ?"), {id});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        } else if (auto synced = syncAutoFranchiseTitle(id); !synced) {
+            return synced;
+        }
+    }
+    // The library keeps the relations only of what it follows.
+    for (const auto& work : out + QStringList{slug}) {
+        auto links = database_.run(QStringLiteral("SELECT source_slug, target_slug FROM "
+                                                  "anime_relation WHERE source_slug = ? OR "
+                                                  "target_slug = ?"),
+                                   {work, work});
+        if (!links) {
+            return std::unexpected(links.error());
+        }
+        QList<std::pair<QString, QString>> fresh;
+        while (links->next()) {
+            std::pair link{links->value(0).toString(), links->value(1).toString()};
+            if (!around.relations.contains(link)) {
+                fresh.append(std::move(link));
+            }
+        }
+        links->finish();
+        for (const auto& [source, target] : std::as_const(fresh)) {
+            if (auto done = database_.run(QStringLiteral("DELETE FROM anime_relation WHERE "
+                                                         "source_slug = ? AND target_slug = ?"),
+                                          {source, target});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+    }
+    return {};
+}
+
+} // namespace animehub::library
