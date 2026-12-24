@@ -278,6 +278,7 @@ private:
     };
 
     void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
+    void failRefresh(const QString& slug, const api::ApiError& error);
     void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
     [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
     void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added,

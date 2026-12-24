@@ -806,6 +806,28 @@ private slots:
         QCOMPARE(QSet<double>(numbers.begin(), numbers.end()).size(), 60);
     }
 
+    // A page the database does not take is not written: the moment stays and it is asked again.
+    void aPageThatCannotBeWrittenIsAskedForAgain() {
+        own(u"one"_s);
+        upToDate();
+        const auto since = keptUntil();
+        server_->change(u"one"_s);
+        server_->change(u"one"_s, 1);
+        server_->now += FakeApi::kStep;
+        QVERIFY(database_->run(u"CREATE TEMP TRIGGER full BEFORE UPDATE OF synopsis ON main.anime "
+                               "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"_s));
+        auto often = policy();
+        often.changesRetry = 20ms;
+        start(often);
+        QTRY_VERIFY(server_->refreshed(u"one"_s) >= 2);
+        QCOMPARE(keptUntil(), since);
+        QVERIFY(database_->run(u"DROP TRIGGER full"_s));
+        QTRY_COMPARE(keptUntil(), server_->until());
+        QCOMPARE((*repository_->anime(u"one"_s))->synopsis, server_->works[u"one"_s].synopsis);
+        QCOMPARE(told_.size(), 1);
+        QCOMPARE(newEpisodes(u"one"_s), 1);
+    }
+
     // RED ZONE. A refresh made for a broken picture finds the episode first.
     void anEpisodeFoundByARepairIsTold() {
         own(u"one"_s);

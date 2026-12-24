@@ -597,16 +597,20 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
         slug, this,
         [this, slug, flag_new, full_episodes](const api::Result<api::AnimeDetail>& detail) {
             if (!detail) {
-                refreshing_.remove(slug);
-                full_episodes_refreshing_.remove(slug);
-                settle(slug);
-                emit refreshFailed(slug, detail.error().message);
-                handleRefreshFailure(slug, detail.error());
+                failRefresh(slug, detail.error());
                 return;
             }
             store(detail->value, flag_new, full_episodes);
         },
         api::CachePolicy::NetworkOnly, refresh_as_of_.value(slug).text);
+}
+
+void LibraryService::failRefresh(const QString& slug, const api::ApiError& error) {
+    refreshing_.remove(slug);
+    full_episodes_refreshing_.remove(slug);
+    settle(slug);
+    emit refreshFailed(slug, error.message);
+    handleRefreshFailure(slug, error);
 }
 
 void LibraryService::refreshShown(const QString& slug, QObject* context,
@@ -662,60 +666,61 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
 void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes) {
     const auto& slug = detail.slug;
     const auto franchises_before = repository_.franchiseStamp();
-    if (const auto discovered = repository_.discoverFranchiseRelations(detail, relation_policy_);
-        !discovered) {
+    const auto discovered = repository_.discoverFranchiseRelations(detail, relation_policy_);
+    if (!discovered) {
         qWarning("library: %s", qPrintable(discovered.error().message));
-    } else {
-        fresh_media_slugs_.insert(slug);
-        QStringList all_discovered = discovered->added;
-        QStringList updated = discovered->changed;
-        bool group_created = false;
-        if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
-            qWarning("library: %s", qPrintable(grouped.error().message));
-        } else {
-            group_created = grouped->created > 0;
-            for (const auto& admitted : grouped->admitted) {
-                if (!all_discovered.contains(admitted)) {
-                    all_discovered.append(admitted);
-                }
-            }
-        }
-        if (group_created) {
-            // `detail` may now belong to a newly created franchise: re-run relation admission in
-            // SQLite (zero extra network calls) so its own neighbors enter BFS now.
-            if (const auto second_pass =
-                    repository_.discoverFranchiseRelations(detail, relation_policy_);
-                !second_pass) {
-                qWarning("library: %s", qPrintable(second_pass.error().message));
-            } else {
-                for (const auto& added : second_pass->added) {
-                    if (!all_discovered.contains(added)) {
-                        all_discovered.append(added);
-                    }
-                }
-                updated += second_pass->changed;
-            }
-        }
-        for (const auto& added : all_discovered) {
-            emit animeChanged(added);
-        }
-        // Its answer also updated the works it links to: their own refresh, later, finds that
-        // already stored and says nothing.
-        updated.removeDuplicates();
-        for (const auto& related : std::as_const(updated)) {
-            if (!all_discovered.contains(related)) {
-                emit animeChanged(related);
-            }
-        }
-        recordFranchiseNotifications(all_discovered);
-        // Works joined, a franchise was born, or an automatic title followed an earlier work.
-        const auto franchises_after = repository_.franchiseStamp();
-        if (!all_discovered.isEmpty() || group_created || !franchises_before || !franchises_after ||
-            *franchises_before != *franchises_after) {
-            emit listChanged();
-        }
-        enqueueFranchiseExpansion(slug, all_discovered, group_created, true);
+        failRefresh(slug, {.message = discovered.error().message});
+        return;
     }
+    fresh_media_slugs_.insert(slug);
+    QStringList all_discovered = discovered->added;
+    QStringList updated = discovered->changed;
+    bool group_created = false;
+    if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
+        qWarning("library: %s", qPrintable(grouped.error().message));
+    } else {
+        group_created = grouped->created > 0;
+        for (const auto& admitted : grouped->admitted) {
+            if (!all_discovered.contains(admitted)) {
+                all_discovered.append(admitted);
+            }
+        }
+    }
+    if (group_created) {
+        // `detail` may now belong to a newly created franchise: re-run relation admission in
+        // SQLite (zero extra network calls) so its own neighbors enter BFS now.
+        if (const auto second_pass =
+                repository_.discoverFranchiseRelations(detail, relation_policy_);
+            !second_pass) {
+            qWarning("library: %s", qPrintable(second_pass.error().message));
+        } else {
+            for (const auto& added : second_pass->added) {
+                if (!all_discovered.contains(added)) {
+                    all_discovered.append(added);
+                }
+            }
+            updated += second_pass->changed;
+        }
+    }
+    for (const auto& added : all_discovered) {
+        emit animeChanged(added);
+    }
+    // Its answer also updated the works it links to: their own refresh, later, finds that
+    // already stored and says nothing.
+    updated.removeDuplicates();
+    for (const auto& related : std::as_const(updated)) {
+        if (!all_discovered.contains(related)) {
+            emit animeChanged(related);
+        }
+    }
+    recordFranchiseNotifications(all_discovered);
+    // Works joined, a franchise was born, or an automatic title followed an earlier work.
+    const auto franchises_after = repository_.franchiseStamp();
+    if (!all_discovered.isEmpty() || group_created || !franchises_before || !franchises_after ||
+        *franchises_before != *franchises_after) {
+        emit listChanged();
+    }
+    enqueueFranchiseExpansion(slug, all_discovered, group_created, true);
     // The anime itself is announced once its episodes are in, if anything changed.
     const auto start = episodesStart(slug);
     const int first_page = full_episodes ? 1 : start.page;
