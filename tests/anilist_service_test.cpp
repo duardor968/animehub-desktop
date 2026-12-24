@@ -1121,7 +1121,7 @@ private slots:
             QStringList rows;
             auto query = database_->run(
                 u"SELECT slug, number, state, position_ms, state_at, is_new FROM episode "
-                "ORDER BY slug, number"_s);
+                u"ORDER BY slug, number"_s);
             while (query->next()) {
                 QStringList row;
                 for (int column = 0; column < 6; ++column) {

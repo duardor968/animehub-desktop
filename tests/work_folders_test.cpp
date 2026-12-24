@@ -243,7 +243,7 @@ private slots:
         QVERIFY(queue_->create(u"mashle"_s, 2, u"Mashle"_s, api::Audio::Sub,
                                downloads::TaskOrigin::Manual, root_ + u"/mashle/Mashle - 02"_s));
         QVERIFY(database_->run(u"CREATE TRIGGER refuse BEFORE UPDATE ON download BEGIN "
-                               "SELECT RAISE(ABORT, 'refused'); END"_s));
+                               u"SELECT RAISE(ABORT, 'refused'); END"_s));
         const auto result = migrateWorkFolders(*database_, root_);
         QVERIFY(result);
         QVERIFY(result->moved.isEmpty());

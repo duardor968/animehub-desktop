@@ -71,7 +71,7 @@ private slots:
         QSignalSpy authorized(&sign_in, &SignIn::authorized);
         QSignalSpy denied(&sign_in, &SignIn::denied);
         QCOMPARE(sign_in.page(), QUrl(u"https://anilist.co/api/v2/oauth/authorize?client_id=4321&"
-                                      "response_type=token"_s));
+                                      u"response_type=token"_s));
         QVERIFY(!sign_in.start());
         QVERIFY(!sign_in.isActive());
         QCOMPARE(releases, 0);
