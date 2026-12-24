@@ -272,7 +272,7 @@ elseif(WIN32)
 endif()
 
 # Not a test: run by hand to measure a queue of 1,000 episodes (see its header).
-qt_add_executable(download-queue-probe download_queue_probe.cpp ../src/app/library_model.cpp
+qt_add_executable(download-queue-probe download_queue_probe.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
   ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
   ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/episode_model.cpp

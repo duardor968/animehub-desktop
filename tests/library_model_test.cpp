@@ -337,7 +337,7 @@ private slots:
         downloads.start(true);
         QTRY_COMPARE(problem(0), QStringLiteral("No se pudieron descargar 2 episodios"));
 
-        downloads.forget(ids.first());
+        downloads.removeAll({ids.first()});
         QTRY_COMPARE(problem(0), QStringLiteral("No se pudo descargar · Ep. 2"));
 
         QVERIFY(model.createFranchise(QStringLiteral("Franquicia"), record.slug));
