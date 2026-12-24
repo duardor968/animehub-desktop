@@ -4,6 +4,7 @@
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 
+#include <QAbstractItemModelTester>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -12,10 +13,17 @@
 #include <QLocale>
 #include <QMetaProperty>
 #include <QNetworkAccessManager>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlExpression>
+#include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
+
+#include <algorithm>
+#include <numeric>
 
 using namespace animehub;
 using animehub::testing::HttpTestServer;
@@ -766,7 +774,7 @@ private slots:
         app::DownloadsView later(*g.manager, *g.library, *g.player, *g.settings);
         g.manager->start();
         QTRY_COMPARE(g.manager->task(second->id)->state, downloads::TaskState::Failed);
-        g.manager->forget(second->id);
+        g.manager->removeAll({second->id});
         later.setWindowShown(true);
         QCOMPARE(later.offer(), QString());
     }
@@ -1511,6 +1519,624 @@ private slots:
         QCOMPARE(f.settings->scheduleStartAtMs(), qint64{0});
         QVERIFY(!view.scheduleBlocked());
         QCOMPARE(view.scheduleSummary(), QStringLiteral("Programar"));
+    }
+
+    // The queue's button is one thing with one name: header, bar and tray read it from here.
+    void theQueuesButtonSaysWhatItDoes() {
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(f.add(1, downloads::TaskState::Queued));
+        auto now = QDateTime(QDate::currentDate(), QTime(14, 30), QTimeZone::LocalTime);
+        f.manager->shutdown([] {});
+        auto services = f.services();
+        services.nowLocal = [&now] { return now; };
+        f.manager = std::make_unique<downloads::DownloadManager>(
+            services, [&f] { return f.settings->downloads(); });
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.queueActionText(), QStringLiteral("Pausar cola"));
+        QVERIFY(!view.queueStarts());
+        view.toggleQueueRunning();
+        QCOMPARE(view.queueActionText(), QStringLiteral("Reanudar cola"));
+        QVERIFY(view.queueStarts());
+        view.toggleQueueRunning();
+        QVERIFY(view.queueRunning());
+
+        f.settings->setScheduleStartMinute(23 * 60);
+        f.settings->setScheduleEndMinute(7 * 60);
+        f.settings->setScheduleDaysMask(0x7F);
+        QSignalSpy controls(&view, &app::DownloadsView::controlsChanged);
+        f.settings->setScheduleMode(1);
+        QVERIFY(controls.size() > 0);
+        QCOMPARE(view.queueActionText(), QStringLiteral("Iniciar ahora"));
+        QVERIFY(view.queueStarts());
+        view.toggleQueueRunning();
+        QVERIFY(!view.scheduleBlocked());
+        QCOMPARE(view.queueActionText(), QStringLiteral("Pausar cola"));
+        // Paused beats the schedule: nothing starts in either.
+        view.clearScheduleOverride();
+        view.pauseQueue();
+        QCOMPARE(view.queueActionText(), QStringLiteral("Reanudar cola"));
+    }
+
+    void aLineThatNobodyPausedIsQueued() {
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(f.add(1, downloads::TaskState::Queued));
+        f.manager->start(false);
+        app::DownloadsView one(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(one.barState(), QStringLiteral("queued"));
+        QVERIFY(!one.barPaused());
+        QCOMPARE(one.barText(), QStringLiteral("En cola · 1 episodio"));
+
+        QVERIFY(f.add(2, downloads::TaskState::Queued));
+        auto waiting = f.add(3, downloads::TaskState::Waiting);
+        waiting->issue = downloads::TaskIssue::Network;
+        waiting->retryAt = QDateTime::currentDateTimeUtc().addSecs(600);
+        QVERIFY(f.queue->save(*waiting));
+        QVERIFY(f.add(4, downloads::TaskState::Failed));
+        f.reloadManager();
+        app::DownloadsView many(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(many.barState(), QStringLiteral("queued"));
+        QCOMPARE(many.barText(), QStringLiteral("En cola · 3 episodios"));
+        QCOMPARE(many.barProblem(), QStringLiteral("1 con error"));
+
+        // One paused among them, and it says so.
+        QVERIFY(f.add(5, downloads::TaskState::Paused));
+        f.reloadManager();
+        app::DownloadsView held(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(held.barState(), QStringLiteral("paused"));
+        QCOMPARE(held.barText(), QStringLiteral("En pausa · 5 episodios pendientes"));
+    }
+
+    void aFoldedSeriesSaysWhyAndWhatToDo_data() {
+        using downloads::TaskIssue;
+        using downloads::TaskState;
+        QTest::addColumn<int>("state");
+        QTest::addColumn<int>("issue");
+        QTest::addColumn<QString>("detail");
+        QTest::addColumn<bool>("jdownloader");
+        QTest::addColumn<QString>("submission"); // what JDownloader has of it
+        QTest::addColumn<QString>("one");
+        QTest::addColumn<QString>("two");
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<QString>("actionText");
+        const auto row = [](const char* name, TaskState state, TaskIssue issue,
+                            const QString& detail, const QString& one, const QString& two,
+                            const QString& action, const QString& text, bool jd = false,
+                            const QString& submission = {}) {
+            QTest::newRow(name) << int(state) << int(issue) << detail << jd << submission << one
+                                << (two.isEmpty() ? one : two) << action << text;
+        };
+        const auto retry = QStringLiteral("retry");
+        const auto again = QStringLiteral("Reintentar");
+        row("no space", TaskState::Failed, TaskIssue::NoSpace, QStringLiteral("123"),
+            QStringLiteral("No queda espacio en el disco"), {}, retry, again);
+        row("folder", TaskState::Failed, TaskIssue::Storage, QStringLiteral("D:/x"),
+            QStringLiteral("No se puede escribir en la carpeta de descargas"), {}, retry, again);
+        row("damaged", TaskState::Failed, TaskIssue::Integrity, {},
+            QStringLiteral("El archivo llegó dañado varias veces"), QStringLiteral("2 dañados"),
+            retry, again);
+        row("removed", TaskState::Failed, TaskIssue::SourceRemoved, {},
+            QStringLiteral("El servidor ya no tiene este archivo"),
+            QStringLiteral("2 retirados del servidor"), QStringLiteral("remove"),
+            QStringLiteral("Quitar de la lista"));
+        row("no servers", TaskState::Failed, TaskIssue::NoSource, {},
+            QStringLiteral("Sin servidores disponibles"), {}, retry, again);
+        row("aria2", TaskState::Failed, TaskIssue::Engine, {},
+            QStringLiteral("El motor de descargas se detuvo"), {}, retry, again);
+        row("MEGA", TaskState::Waiting, TaskIssue::Quota, downloads::kMegaStatedTime,
+            QStringLiteral("MEGA llegó a su límite · se libera a las 15:20"), {},
+            QStringLiteral("wait"), QStringLiteral("Reintentar ahora"));
+        row("MEGA without its time", TaskState::Waiting, TaskIssue::Quota, {},
+            QStringLiteral("MEGA llegó a su límite · se reintenta a las 15:20"), {},
+            QStringLiteral("wait"), QStringLiteral("Reintentar ahora"));
+        row("transfer.it", TaskState::Waiting, TaskIssue::Quota, downloads::kTransferItQuota,
+            QStringLiteral("transfer.it llegó a su límite · se reintenta a las 15:20"), {},
+            QStringLiteral("wait"), QStringLiteral("Reintentar ahora"));
+        row("network", TaskState::Waiting, TaskIssue::Network, {},
+            QStringLiteral("No hay conexión con AnimeHub · se reintenta a las 15:20"), {},
+            QStringLiteral("wait"), QStringLiteral("Reintentar ahora"));
+        row("JDownloader closed", TaskState::Failed, TaskIssue::Engine,
+            QStringLiteral("JDownloader no responde en este PC."),
+            QStringLiteral("JDownloader no responde en este PC"), {}, QStringLiteral("jdownloader"),
+            QStringLiteral("Conectar JDownloader"), true);
+        row("JDownloader without an answer", TaskState::Failed, TaskIssue::Engine, {},
+            QStringLiteral("Envío sin confirmar · revisa la descarga en JDownloader antes de "
+                           "volver a enviarla"),
+            {}, QStringLiteral("remove"), QStringLiteral("Quitar de la lista"), true,
+            QStringLiteral("intent"));
+        row("JDownloader's own", TaskState::Failed, TaskIssue::Integrity,
+            QStringLiteral("JDownloader no pudo extraer el archivo."),
+            QStringLiteral("JDownloader no pudo extraer el archivo"),
+            QStringLiteral("2 con error en JDownloader"), retry, again, true);
+    }
+    void aFoldedSeriesSaysWhyAndWhatToDo() {
+        QFETCH(int, state);
+        QFETCH(int, issue);
+        QFETCH(QString, detail);
+        QFETCH(bool, jdownloader);
+        QFETCH(QString, submission);
+        QFETCH(QString, one);
+        QFETCH(QString, two);
+        QFETCH(QString, action);
+        QFETCH(QString, actionText);
+        Fixture f;
+        QVERIFY(f.open());
+        const auto stuck = [&](double number) {
+            auto task = f.add(number, static_cast<downloads::TaskState>(state),
+                              jdownloader ? downloads::DownloadEngine::JDownloaderLocal
+                                          : downloads::DownloadEngine::Native);
+            task->issue = static_cast<downloads::TaskIssue>(issue);
+            task->issueDetail = detail;
+            task->engineSubmission = submission;
+            if (task->state == downloads::TaskState::Waiting) {
+                task->retryAt = QDate::currentDate().startOfDay().addSecs((15 * 60 + 20) * 60);
+            }
+            return static_cast<bool>(f.queue->save(*task));
+        };
+        QVERIFY(stuck(1));
+        QVERIFY(f.add(2, downloads::TaskState::Paused));
+        f.reloadManager();
+        {
+            app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+            const auto& series = view.current()->rows().first();
+            QCOMPARE(series.problemText, one);
+            QCOMPARE(series.problems.size(), 1);
+            QCOMPARE(series.problems.first().count, 1);
+            QCOMPARE(series.problems.first().action, action);
+            QCOMPARE(series.problems.first().actionText, actionText);
+            const auto index = view.current()->index(0);
+            const auto role = [&](app::DownloadSeriesModel::Role wanted) {
+                return view.current()->data(index, wanted);
+            };
+            QCOMPARE(role(app::DownloadSeriesModel::ProblemTextRole).toString(), one);
+            QCOMPARE(role(app::DownloadSeriesModel::ProblemActionRole).toString(), action);
+            QCOMPARE(role(app::DownloadSeriesModel::ProblemActionTextRole).toString(), actionText);
+            QCOMPARE(role(app::DownloadSeriesModel::ProblemsRole)
+                         .toList()
+                         .first()
+                         .toMap()
+                         .value(QStringLiteral("text"))
+                         .toString(),
+                     one);
+        }
+        QVERIFY(stuck(3));
+        f.reloadManager();
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.current()->rows().first().problemText, two);
+        QCOMPARE(view.current()->rows().first().problems.first().count, 2);
+    }
+
+    void severalReasonsReadInOneLine() {
+        using downloads::TaskIssue;
+        using downloads::TaskState;
+        Fixture f;
+        QVERIFY(f.open());
+        const auto at = [](int hour, int minute) {
+            return QDate::currentDate().startOfDay().addSecs((hour * 60 + minute) * 60);
+        };
+        double number = 0;
+        const auto stuck = [&](TaskState state, TaskIssue issue, const QDateTime& retry = {},
+                               const QString& detail = {}) {
+            auto task = f.add(++number, state);
+            task->issue = issue;
+            task->retryAt = retry;
+            task->issueDetail = detail;
+            return static_cast<bool>(f.queue->save(*task));
+        };
+        const auto text = [&f] {
+            f.reloadManager();
+            app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+            return view.current()->rows().first().problemText;
+        };
+        QVERIFY(
+            stuck(TaskState::Waiting, TaskIssue::Quota, at(15, 40), downloads::kTransferItQuota));
+        QVERIFY(
+            stuck(TaskState::Waiting, TaskIssue::Quota, at(15, 20), downloads::kMegaStatedTime));
+        QCOMPARE(text(), QStringLiteral("1 en espera de transfer.it hasta las 15:40 · "
+                                        "1 en espera de MEGA hasta las 15:20"));
+        QVERIFY(stuck(TaskState::Failed, TaskIssue::SourceRemoved));
+        QCOMPARE(text(), QStringLiteral("1 retirado del servidor · "
+                                        "1 en espera de transfer.it hasta las 15:40 · "
+                                        "1 en espera de MEGA hasta las 15:20"));
+        // The most shared first, and a line that does not grow without end.
+        QVERIFY(stuck(TaskState::Failed, TaskIssue::NoSpace));
+        QVERIFY(stuck(TaskState::Failed, TaskIssue::NoSpace));
+        QCOMPARE(text(), QStringLiteral("2 sin espacio en el disco · 1 retirado del servidor · "
+                                        "1 en espera de transfer.it hasta las 15:40 · 1 más"));
+    }
+
+    void aWaitOfTheNetworkAmongOthersSaysWhenItTriesAgain() {
+        Fixture f;
+        QVERIFY(f.open());
+        for (const double number : {1, 2}) {
+            auto task = f.add(number, downloads::TaskState::Waiting);
+            task->issue = downloads::TaskIssue::Network;
+            task->retryAt = QDate::currentDate().startOfDay().addSecs((15 + number) * 3600);
+            QVERIFY(f.queue->save(*task));
+        }
+        auto failed = f.add(3, downloads::TaskState::Failed);
+        failed->issue = downloads::TaskIssue::Integrity;
+        QVERIFY(f.queue->save(*failed));
+        f.reloadManager();
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.current()->rows().first().problemText,
+                 QStringLiteral("1 dañado · 2 sin conexión con AnimeHub, se reintentan a las "
+                                "16:00"));
+    }
+
+    // The same fixes as the offers, from the row, whenever the person wants.
+    void theActionOfAProblemFixesIt() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.settings->hideJdownloaderOffer();
+        f.settings->hideServersOffer();
+        f.serve({QStringLiteral("MP4UPLOAD"), QStringLiteral("ONE_FICHIER")});
+        const auto task =
+            f.add(1, downloads::TaskState::Queued, downloads::DownloadEngine::JDownloaderLocal);
+        QVERIFY(task);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto problem = [&view] {
+            const auto& rows = view.current()->rows();
+            return rows.isEmpty() || rows.first().problems.isEmpty()
+                       ? app::DownloadProblem{}
+                       : rows.first().problems.first();
+        };
+        f.manager->start();
+        QTRY_COMPARE(problem().action, QStringLiteral("jdownloader"));
+        QCOMPARE(problem().text, QStringLiteral("Solo está en 1Fichier y MP4Upload, que se "
+                                                "descargan con JDownloader"));
+        QCOMPARE(problem().actionText, QStringLiteral("Usar JDownloader"));
+        QSignalSpy setup(&view, &app::DownloadsView::jdownloaderRequested);
+        view.fixProblem(QStringLiteral("a"), QStringLiteral("jdownloader"));
+        QCOMPARE(setup.size(), 1);
+        QCOMPARE(f.resolves(), 1);
+
+        f.settings->setJdownloader(app::AppSettings::JDownloader::Local);
+        view.retryWithJdownloader();
+        QTRY_COMPARE(problem().action, QStringLiteral("servers"));
+        QCOMPARE(problem().text, QStringLiteral("Solo está en 1Fichier, desactivado en Ajustes"));
+        QCOMPARE(problem().actionText, QStringLiteral("Activar y reintentar"));
+        const int asked = f.resolves();
+        view.fixProblem(QStringLiteral("a"), QStringLiteral("retry")); // not its action
+        QCOMPARE(f.manager->task(task->id)->state, downloads::TaskState::Failed);
+        view.fixProblem(QStringLiteral("a"), QStringLiteral("servers"));
+        QVERIFY(!f.settings->disabledProviders().contains(QStringLiteral("ONE_FICHIER")));
+        QTRY_COMPARE(f.resolves(), asked + 1);
+    }
+
+    void aSeriesAndAnEpisodeMoveInLine() {
+        Fixture f;
+        QVERIFY(f.open());
+        for (const auto* slug : {"a", "b", "c", "d"}) {
+            const auto name = QString::fromLatin1(slug);
+            library::AnimeRecord anime{.slug = name, .title = name.toUpper()};
+            QVERIFY(f.repo->saveSnapshot(anime));
+            QVERIFY(f.addFor(name, name.toUpper(), 1, downloads::TaskState::Queued));
+        }
+        QVERIFY(f.add(2, downloads::TaskState::Queued));
+        QVERIFY(f.add(3, downloads::TaskState::Queued));
+        QVERIFY(f.add(4, downloads::TaskState::Completed));
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const QAbstractItemModelTester tester(view.queue());
+        const QAbstractItemModelTester episodes_tester(view.headerTasks());
+        using Move = app::DownloadsView::Move;
+        const auto line = [&view] {
+            QString slugs = view.current()->rows().first().slug + QLatin1Char('|');
+            for (const auto& row : view.queue()->rows()) {
+                slugs += row.slug;
+            }
+            return slugs;
+        };
+        const auto slug = [](const char* name) { return QString::fromLatin1(name); };
+        QCOMPARE(line(), QStringLiteral("a|bcd"));
+        QVERIFY(view.current()->rows().first().first);
+        QVERIFY(!view.current()->rows().first().last);
+        QVERIFY(!view.queue()->rows().first().canMoveUp);
+        QVERIFY(view.queue()->rows().first().canMoveDown);
+        QVERIFY(view.queue()->rows().last().last);
+        QVERIFY(!view.queue()->rows().last().canMoveDown);
+
+        view.move(slug("b"), Move::Down);
+        QCOMPARE(line(), QStringLiteral("a|cbd"));
+        view.move(slug("d"), Move::Up);
+        QCOMPARE(line(), QStringLiteral("a|cdb"));
+        view.move(slug("c"), Move::Up); // the first of its section
+        view.move(slug("b"), Move::Down);
+        view.move(slug("a"), Move::Down); // alone in its own
+        view.move(slug("nobody"), Move::First);
+        QCOMPARE(line(), QStringLiteral("a|cdb"));
+        QSignalSpy moved(view.queue(), &QAbstractItemModel::rowsMoved);
+        view.move(slug("c"), Move::Last);
+        QCOMPARE(line(), QStringLiteral("a|dbc"));
+        QCOMPARE(moved.size(), 1); // one row went down, not the others up
+        view.move(slug("a"), Move::Last);
+        QCOMPARE(line(), QStringLiteral("d|bca"));
+        view.move(slug("a"), Move::First);
+        QCOMPARE(line(), QStringLiteral("a|dbc"));
+
+        const auto episodes = [&view] {
+            QList<double> numbers;
+            for (const auto& row : view.headerTasks()->rows()) {
+                numbers.append(row.number);
+            }
+            return numbers;
+        };
+        const auto id = [&view](double number) {
+            const auto& rows = view.headerTasks()->rows();
+            return std::ranges::find(rows, number, &app::DownloadEpisodeRow::number)->id;
+        };
+        QCOMPARE(episodes(), (QList<double>{1, 2, 3, 4}));
+        QVERIFY(!view.headerTasks()->rows()[0].canMoveUp);
+        QVERIFY(view.headerTasks()->rows()[0].canMoveDown);
+        QVERIFY(!view.headerTasks()->rows()[2].canMoveDown); // the last still in line
+        QVERIFY(!view.headerTasks()->rows()[3].canMoveUp);   // completed
+        view.moveEpisode(id(3), Move::First);
+        QCOMPARE(episodes(), (QList<double>{4, 3, 1, 2})); // what is done, then the order given
+        view.moveEpisode(id(3), Move::Down);
+        QCOMPARE(episodes(), (QList<double>{4, 1, 3, 2}));
+        view.moveEpisode(id(2), Move::Up);
+        QCOMPARE(episodes(), (QList<double>{1, 2, 3, 4}));
+        view.moveEpisode(id(1), Move::Last);
+        QCOMPARE(episodes(), (QList<double>{4, 2, 3, 1}));
+        view.moveEpisode(id(4), Move::First); // completed: it has no place in line
+        view.moveEpisode(id(2), Move::Up);
+        QCOMPARE(episodes(), (QList<double>{4, 2, 3, 1}));
+        QCOMPARE(line(), QStringLiteral("a|dbc"));
+    }
+
+    // As the page calls them: a selection of rows in JavaScript.
+    void severalLeaveFromThePageWithOneNoticeAndItsUndo() {
+        Fixture f;
+        QVERIFY(f.open());
+        QList<qint64> ids;
+        for (const double number : {1, 2, 3}) {
+            ids.append(f.add(number, downloads::TaskState::Queued)->id);
+        }
+        const auto kept = f.addOnDisk(4, 10);
+        QVERIFY(kept);
+        auto failed = f.add(5, downloads::TaskState::Failed);
+        QVERIFY(failed);
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QQmlEngine engine;
+        QQmlEngine::setObjectOwnership(&view, QQmlEngine::CppOwnership);
+        engine.rootContext()->setContextProperty(QStringLiteral("downloads"), &view);
+        const auto run = [&](const QString& code) {
+            QQmlExpression expression(engine.rootContext(), nullptr, code);
+            expression.evaluate();
+            QVERIFY2(!expression.hasError(), qPrintable(expression.error().toString()));
+        };
+        QSignalSpy undoable(&view, &app::DownloadsView::undoable);
+        QSignalSpy messages(&view, &app::DownloadsView::message);
+        run(QStringLiteral("downloads.removeDownloads([%1, %2, %3])")
+                .arg(ids[0])
+                .arg(ids[2])
+                .arg(failed->id));
+        QCOMPARE(undoable.size(), 1);
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("3 descargas quitadas"));
+        QCOMPARE(f.manager->tasks().size(), 2);
+        run(QStringLiteral("downloads.undo()"));
+        QCOMPARE(f.manager->tasks().size(), 5);
+        QCOMPARE(f.manager->task(failed->id)->state, downloads::TaskState::Failed);
+
+        run(QStringLiteral("downloads.removeSeries(['a', 'b'])"));
+        QCOMPARE(undoable.size(), 2);
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("5 descargas quitadas"));
+        QVERIFY(f.manager->tasks().isEmpty());
+        QVERIFY(QFile::exists(kept->targetPath)); // the video stays
+        run(QStringLiteral("downloads.undo()"));
+        QCOMPARE(f.manager->tasks().size(), 5);
+
+        run(QStringLiteral("downloads.cancel(%1)").arg(ids[1]));
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("Descarga quitada"));
+        view.cancelSeries(QStringLiteral("a"));
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("3 descargas quitadas"));
+        QCOMPARE(f.manager->tasks().size(), 1); // the finished one is not in line
+        view.undo();
+        QCOMPARE(f.manager->tasks().size(), 4);
+        view.removeDownloads({});
+        view.removeSeries({QStringLiteral("nobody")});
+        QCOMPARE(undoable.size(), 4);
+        QCOMPARE(messages.size(), 0);
+    }
+
+    void theVideosOfASeriesInTheBinComeBackWithItsRow() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto bin = f.root.filePath(QStringLiteral("bin.mp4"));
+        f.library = std::make_unique<library::LibraryService>(
+            *f.repo, *f.api, nullptr,
+            [&bin](const QString& path) {
+                return QFile::rename(path, bin) ? std::optional(bin) : std::nullopt;
+            },
+            [](const QString& from, const QString& path) { return QFile::rename(from, path); });
+        const auto task = f.addOnDisk(1, 5);
+        QVERIFY(task);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QSignalSpy undoable(&view, &app::DownloadsView::undoable);
+        view.trashSeries(QStringLiteral("a"));
+        QCOMPARE(undoable.size(), 1);
+        QVERIFY(!QFile::exists(task->targetPath));
+        QVERIFY(f.manager->tasks().isEmpty());
+        view.undo();
+        QVERIFY(QFile::exists(task->targetPath));
+        QCOMPARE(f.manager->tasks().size(), 1);
+        QTRY_COMPARE(view.completed()->rows().size(), 1);
+        QCOMPARE(view.completed()->rows().first().filesOnDisk, 1);
+    }
+
+    // The notice waits for the person to look, and one tells of all that went meanwhile.
+    void whatTheWindowOfEpisodesBinnedIsToldOnceSeen() {
+        Fixture f;
+        QVERIFY(f.open());
+        const auto slug = f.anime.slug;
+        QVERIFY(f.repo->setInLibrary(slug, true));
+        QDir().mkpath(f.root.filePath(QStringLiteral("bin")));
+        f.library = std::make_unique<library::LibraryService>(
+            *f.repo, *f.api, nullptr,
+            [&f](const QString& path) {
+                const auto to =
+                    f.root.filePath(QStringLiteral("bin/") + QFileInfo(path).fileName());
+                return QFile::rename(path, to) ? std::optional(to) : std::nullopt;
+            },
+            [](const QString& from, const QString& path) { return QFile::rename(from, path); });
+        QList<QString> paths;
+        for (const double number : {1, 2, 3}) {
+            paths.append(f.addOnDisk(number, 5)->targetPath);
+        }
+        f.manager->start(true);
+        downloads::KeepAhead keep({.database = *f.db,
+                                   .library = *f.library,
+                                   .downloads = *f.manager,
+                                   .settings =
+                                       [&f] {
+                                           return downloads::DownloadSettings{
+                                               .directory =
+                                                   f.root.filePath(QStringLiteral("Anime"))};
+                                       },
+                                   .inUse = [](const QString&) { return false; }});
+        keep.start();
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        view.setKeepAhead(keep);
+        QSignalSpy undoable(&view, &app::DownloadsView::undoable);
+        QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
+        QVERIFY(keep.setRule(slug, {.episodes = 1, .binWatched = true}));
+        for (const double number : {1, 2, 3}) {
+            QVERIFY(f.library->markWatched(slug, number));
+            QTRY_COMPARE(binned.size(), int(number) - 1);
+        }
+        QCOMPARE(undoable.size(), 0); // hidden, behind the player
+        view.setWindowShown(true);
+        QCOMPARE(undoable.size(), 1);
+        QCOMPARE(undoable.first().first().toString(),
+                 QStringLiteral("2 episodios vistos de A movidos a la Papelera · 0 KB"));
+        QVERIFY(!QFile::exists(paths[0]) && !QFile::exists(paths[1]) && QFile::exists(paths[2]));
+        view.undo();
+        QVERIFY(QFile::exists(paths[0]) && QFile::exists(paths[1]));
+        view.setWindowShown(false);
+        view.setWindowShown(true);
+        QCOMPARE(undoable.size(), 1);
+    }
+
+    // A view keeps the delegates of the rows that stay, whatever leaves, arrives or moves.
+    void theModelsFollowAnyChange() {
+        app::DownloadSeriesModel model;
+        const QAbstractItemModelTester tester(
+            &model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        // A view of its own, that only knows what the signals say.
+        QStringList view;
+        connect(&model, &QAbstractItemModel::rowsInserted, &model,
+                [&](const QModelIndex&, int first, int last) {
+                    for (int row = first; row <= last; ++row) {
+                        view.insert(row, model.rows()[row].slug);
+                    }
+                });
+        connect(&model, &QAbstractItemModel::rowsRemoved, &model,
+                [&view](const QModelIndex&, int first, int last) {
+                    view.remove(first, last - first + 1);
+                });
+        connect(&model, &QAbstractItemModel::rowsMoved, &model,
+                [&view](const QModelIndex&, int from, int, const QModelIndex&, int to) {
+                    view.move(from, to > from ? to - 1 : to);
+                });
+        QRandomGenerator random(20261223);
+        for (int step = 0; step < 400; ++step) {
+            QList<int> names(12);
+            std::iota(names.begin(), names.end(), 0);
+            std::shuffle(names.begin(), names.end(), random);
+            QList<app::DownloadSeriesRow> rows;
+            QStringList slugs;
+            for (const int name : names.first(random.bounded(13))) {
+                slugs.append(QString::number(name));
+                rows.append({.slug = slugs.last(), .failed = int(random.bounded(3))});
+            }
+            model.setRows(rows);
+            QCOMPARE(view, slugs);
+            QVERIFY(model.rows() == rows);
+        }
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        model.setRows({});
+        QList<app::DownloadSeriesRow> many;
+        for (int name = 0; name < 100; ++name) {
+            many.append({.slug = QString::number(name)});
+        }
+        inserted.clear();
+        model.setRows(many);
+        QCOMPARE(inserted.size(), 1);
+        removed.clear();
+        many.remove(10, 50);
+        model.setRows(many);
+        QCOMPARE(removed.size(), 1);
+    }
+
+    // Only what changes is worded again: after anything, the page says what a new one would.
+    void wordingOnlyWhatChangedSaysTheSame() {
+        Fixture f;
+        QVERIFY(f.open());
+        for (const auto* slug : {"a", "b", "c"}) {
+            const auto name = QString::fromLatin1(slug);
+            QVERIFY(
+                f.repo->saveSnapshot(library::AnimeRecord{.slug = name, .title = name.toUpper()}));
+            for (const double number : {1, 2, 3, 4}) {
+                QVERIFY(f.addFor(name, name.toUpper(), number, downloads::TaskState::Queued));
+            }
+        }
+        QVERIFY(f.addOnDisk(5, 100));
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto same = [&] {
+            app::DownloadsView fresh(*f.manager, *f.library, *f.player, *f.settings);
+            QTRY_COMPARE(view.queue()->rows().size(), fresh.queue()->rows().size());
+            QTRY_VERIFY(view.queue()->rows() == fresh.queue()->rows());
+            QTRY_VERIFY(view.current()->rows() == fresh.current()->rows());
+            QTRY_VERIFY(view.completed()->rows() == fresh.completed()->rows());
+            QTRY_VERIFY(view.headerTasks()->rows() == fresh.headerTasks()->rows());
+        };
+        const auto id = [&f](const char* slug, double number) {
+            for (const auto& task : f.manager->tasks()) {
+                if (task.slug == QLatin1StringView(slug) && task.number == number) {
+                    return task.id;
+                }
+            }
+            return qint64{0};
+        };
+        using Move = app::DownloadsView::Move;
+        const auto slug = [](const char* name) { return QString::fromLatin1(name); };
+        same();
+        const QList<std::function<void()>> steps{
+            [&] { view.pause(id("b", 2)); },
+            [&] { view.moveEpisode(id("b", 4), Move::First); },
+            [&] { view.moveEpisode(id("a", 3), Move::Up); },
+            [&] { view.move(slug("c"), Move::First); },
+            [&] { view.cancel(id("a", 1)); },
+            [&] { view.undo(); },
+            [&] { view.toggleQueueRunning(); },
+            [&] { view.pauseQueue(); },
+            [&] {
+                QVERIFY(f.repo->clearEpisodeFile(f.anime.slug, 5));
+                f.library->announce(slug("a"));
+            },
+            [&] { view.removeSeries({slug("b")}); },
+            [&] { view.undo(); },
+            [&] { view.resumeSeries(slug("b")); },
+            [&] { view.pauseSeries(slug("a")); },
+        };
+        for (qsizetype step = 0; step < steps.size(); ++step) {
+            steps[step]();
+            same();
+            if (QTest::currentTestFailed()) {
+                qWarning("after step %lld", static_cast<long long>(step));
+                return;
+            }
+        }
     }
 };
 QTEST_GUILESS_MAIN(DownloadsViewTest)

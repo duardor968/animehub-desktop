@@ -150,12 +150,9 @@ public:
                 EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
     void pause(qint64 id);
     void resume(qint64 id);
-    // `forget`: the cancelled episode leaves the list too, in the same transaction.
-    void cancel(qint64 id, bool forget = false);
+    void cancel(qint64 id);
     void retry(qint64 id);
     void retryAll(const QList<qint64>& ids);
-    void forget(qint64 id);
-    void forgetAll(const QList<qint64>& ids);
     // Out of the list in one transaction, whatever their state: the unfinished ones are cancelled
     // and their partial files go, the finished ones keep their video. Returns them as they were,
     // for putBack(); what JDownloader already has leaves once JDownloader lets it go.
@@ -177,8 +174,7 @@ public:
     void retryWaiting(const QString& slug);
     void retryMegaQuota();
     // Every task not finished; partial files go.
-    void cancelSeries(const QString& slug, bool forget = false);
-    void forgetSeries(const QString& slug); // completed, cancelled and failed rows leave the list
+    void cancelSeries(const QString& slug);
     // "Descargar ahora": the series goes first, its paused tasks go on, and it takes the running
     // slots it can use from the series last in line; those continue later from their partial
     // files.

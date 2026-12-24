@@ -98,9 +98,9 @@ std::optional<int> typos(const QString& asked, const QStringList& words) {
 } // namespace
 
 SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
-                       std::function<bool()> queue_running, QObject* parent)
+                       std::function<QString()> queue_action, QObject* parent)
     : QAbstractListModel(parent), api_(api), library_(library),
-      queue_running_(std::move(queue_running)) {
+      queue_action_(std::move(queue_action)) {
     debounce_.setSingleShot(true);
     connect(&debounce_, &QTimer::timeout, this, &SearchView::askCatalog);
     connect(&library_, &LibraryModel::entriesChanged, this, [this] { index_stale_ = true; });
@@ -264,7 +264,6 @@ QList<SearchView::Row> SearchView::recentRows() const {
 }
 
 QList<SearchView::Action> SearchView::actions() const {
-    const bool running = !queue_running_ || queue_running_();
     // The names the app gives them; the words, others they are looked for by.
     return {
         {.id = QStringLiteral("page.library"),
@@ -301,8 +300,8 @@ QList<SearchView::Action> SearchView::actions() const {
          .title = QStringLiteral("Archivo"),
          .words = QStringLiteral("archivados")},
         {.id = QStringLiteral("queue.toggle"),
-         .title = running ? QStringLiteral("Pausar cola") : QStringLiteral("Reanudar cola"),
-         .words = QStringLiteral("descargas detener continuar")},
+         .title = queue_action_(),
+         .words = QStringLiteral("cola descargas pausar reanudar iniciar detener continuar")},
         {.id = QStringLiteral("downloads.folder"),
          .title = QStringLiteral("Abrir la carpeta de descargas"),
          .words = QStringLiteral("archivos vídeos")},

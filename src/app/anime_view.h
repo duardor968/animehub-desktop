@@ -4,6 +4,7 @@
 #include "app_settings.h"
 #include "card_model.h"
 #include "downloads/download_manager.h"
+#include "downloads/keep_ahead.h"
 #include "episode_model.h"
 #include "history_view.h"
 #include "library/library_service.h"
@@ -38,6 +39,8 @@ struct Services {
     Shell shell{};
     // The weekly schedule the home already holds; none: no next airing.
     const LibraryModel* schedule = nullptr;
+    // "Descargar los próximos episodios"; none: off, and it cannot be turned on.
+    downloads::KeepAhead* keepAhead = nullptr;
 };
 
 // One anime's page: its details, the user's flags, the main action and the figures beside it,
@@ -101,6 +104,15 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QString note READ note NOTIFY recordChanged FINAL)
     // Its playbacks and marks; read while its `active` is set.
     Q_PROPERTY(animehub::app::HistoryView* history READ history CONSTANT FINAL)
+    // The next episodes to watch are always on disk: how many, 0 for off, which is also the
+    // index of its text in `keepAheadTexts`. Turning it on brings the anime into the library.
+    Q_PROPERTY(int keepAhead READ keepAhead NOTIFY keepAheadChanged FINAL)
+    Q_PROPERTY(QString keepAheadLabel READ keepAheadLabel CONSTANT FINAL)
+    Q_PROPERTY(QStringList keepAheadTexts READ keepAheadTexts CONSTANT FINAL)
+    // And the ones already watched go to the bin by themselves; only while `keepAhead` is on.
+    Q_PROPERTY(bool binWatched READ binWatched NOTIFY keepAheadChanged FINAL)
+    Q_PROPERTY(QString binWatchedLabel READ binWatchedLabel CONSTANT FINAL)
+    Q_PROPERTY(QString binWatchedDetail READ binWatchedDetail CONSTANT FINAL)
 
     // Dual-Role main action: Play when the target episode is on disk (paired with the secondary
     // batch download SplitButton whenever others are missing); otherwise stays on global
@@ -240,6 +252,12 @@ public:
     [[nodiscard]] HistoryView* history() {
         return &history_;
     }
+    [[nodiscard]] int keepAhead() const;
+    [[nodiscard]] static QString keepAheadLabel();
+    [[nodiscard]] static QStringList keepAheadTexts();
+    [[nodiscard]] bool binWatched() const;
+    [[nodiscard]] static QString binWatchedLabel();
+    [[nodiscard]] static QString binWatchedDetail();
 
     [[nodiscard]] PrimaryAction primaryAction() const {
         return summary_.primary;
@@ -376,6 +394,8 @@ public:
     Q_INVOKABLE void setWatchLater(bool value);
     // For the downloads asked for from now on.
     Q_INVOKABLE void setAudio(animehub::app::AnimeView::Audio audio);
+    Q_INVOKABLE void setKeepAhead(int episodes);
+    Q_INVOKABLE void setBinWatched(bool value);
     Q_INVOKABLE void reload();
     // Reverts the change last announced with `undoable`.
     Q_INVOKABLE void undo();
@@ -389,6 +409,7 @@ signals:
     void flagsChanged();
     // The person's score and note.
     void recordChanged();
+    void keepAheadChanged();
     // The main action, the figures beside it and the episode counts.
     void actionChanged();
     void loadingChanged();

@@ -1421,6 +1421,50 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(server.count("/api/v1/schedule"), 1);
     }
+
+    void theNextEpisodesAreKeptOnDiskWhenAskedFor() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Airing));
+        QVERIFY(f.repo->setInLibrary(QStringLiteral("a"), false));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        downloads::KeepAhead keep(
+            {.database = *f.db, .library = *f.library, .downloads = *f.manager, .settings = [&f] {
+                 return downloads::DownloadSettings{.directory = f.downloads};
+             }});
+        keep.start();
+        app::Services services{*f.api, *f.library, *f.manager, *f.player, *f.settings};
+        services.keepAhead = &keep;
+        f.view = std::make_unique<AnimeView>(services);
+        f.view->open(QStringLiteral("a"));
+        QCOMPARE(f.view->keepAhead(), 0);
+        QVERIFY(!f.view->binWatched());
+        QCOMPARE(f.view->keepAheadTexts().size(), downloads::KeepAhead::kMostEpisodes + 1);
+        QSignalSpy changed(f.view.get(), &AnimeView::keepAheadChanged);
+
+        f.view->setKeepAhead(2); // brings it into the library
+        QVERIFY(f.view->inLibrary());
+        QCOMPARE(f.view->keepAhead(), 2);
+        QCOMPARE(changed.size(), 1);
+        QTRY_COMPARE(f.manager->tasks().size(), 2);
+        f.view->setBinWatched(true);
+        QVERIFY(f.view->binWatched());
+        f.view->setKeepAhead(0);
+        QCOMPARE(f.view->keepAhead(), 0);
+        QVERIFY(!f.view->binWatched());
+        QCOMPARE(changed.size(), 3);
+        QCOMPARE(f.manager->tasks().size(), 2); // what is queued stays
+
+        // Another page of the same anime follows.
+        AnimeView other(services);
+        other.open(QStringLiteral("a"));
+        QSignalSpy followed(&other, &AnimeView::keepAheadChanged);
+        f.view->setKeepAhead(1);
+        QCOMPARE(followed.size(), 1);
+        QCOMPARE(other.keepAhead(), 1);
+        f.view.reset();
+    }
 };
 
 QTEST_GUILESS_MAIN(AnimeViewTest)

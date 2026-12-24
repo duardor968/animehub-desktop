@@ -9,6 +9,7 @@
 #include <QString>
 
 #include <map>
+#include <optional>
 
 // Spanish wording shared by the views: numbers, sizes, durations and states.
 namespace animehub::app::display {
@@ -55,6 +56,10 @@ namespace animehub::app::display {
 [[nodiscard]] QString day(const QDate& day, const QDate& today);
 // That day and the time: "Martes 11:42", "Hoy 22:00", "7 nov, 11:42".
 [[nodiscard]] QString when(const QDateTime& at, const QDateTime& now);
+// Why some episodes do not go, after how many they are: "2 sin espacio en el disco", "1 sin
+// conexión con MEGA" (`server`, for a connection issue).
+[[nodiscard]] QString issueCount(downloads::TaskIssue issue, qsizetype count,
+                                 std::optional<api::Provider> server = {});
 // When a waiting download tries again: "Se reintenta a las 11:40".
 [[nodiscard]] QString retry(const QDateTime& at);
 // How long something was watched: "Menos de 1 min", "24 min", "1 h 5 min", "312 h".

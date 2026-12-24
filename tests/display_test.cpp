@@ -71,6 +71,22 @@ private slots:
     }
 
     // The agenda's day headings and lines, by the same rule.
+    void whyAFewEpisodesDoNotGoReadsAfterTheirCount() {
+        using downloads::TaskIssue;
+        QCOMPARE(display::issueCount(TaskIssue::NoSpace, 2),
+                 QStringLiteral("2 sin espacio en el disco"));
+        QCOMPARE(display::issueCount(TaskIssue::SourceRemoved, 1),
+                 QStringLiteral("1 retirado del servidor"));
+        QCOMPARE(display::issueCount(TaskIssue::SourceRemoved, 3),
+                 QStringLiteral("3 retirados del servidor"));
+        QCOMPARE(display::issueCount(TaskIssue::Connection, 1, api::Provider::Pixeldrain),
+                 QStringLiteral("1 sin conexión con Pixeldrain"));
+        QCOMPARE(display::issueCount(TaskIssue::Connection, 2),
+                 QStringLiteral("2 sin conexión con el servidor"));
+        QCOMPARE(display::issueCount(TaskIssue::Quota, 4, api::Provider::TransferIt),
+                 QStringLiteral("4 en espera de transfer.it"));
+    }
+
     void theAgendaUsesTheSameDays() {
         const QDateTime now(QDate(2026, 10, 31), QTime(9, 0));
         const app::schedule::Next tuesday{.number = 5,

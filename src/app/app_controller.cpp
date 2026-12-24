@@ -446,8 +446,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                               }
                                           }};
     library_model_ = std::make_unique<LibraryModel>(*library_, *downloads_, *api_);
-    const Services services{*api_,      *library_,   *downloads_,         *player_,
-                            *settings_, anime_shell, library_model_.get()};
+    keep_ahead_ = std::make_unique<downloads::KeepAhead>(downloads::KeepAhead::Services{
+        *database_, *library_, *downloads_, [this] { return settings_->downloads(); }});
+    const Services services{*api_,      *library_,   *downloads_,          *player_,
+                            *settings_, anime_shell, library_model_.get(), keep_ahead_.get()};
     catalog_view_ = std::make_unique<CatalogView>(*api_, *library_model_);
     downloads_view_ = std::make_unique<DownloadsView>(
         *downloads_, *library_, *player_, *settings_, nullptr,
@@ -469,6 +471,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &AppController::updateActivity);
     connect(downloads_view_.get(), &DownloadsView::windowShownChanged, this,
             [this] { library_model_->setWindowShown(downloads_view_->windowShown()); });
+    downloads_view_->setKeepAhead(*keep_ahead_);
     connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_view_.get(),
             &DownloadsView::retryWithJdownloader);
     library_anime_ = std::make_unique<AnimeView>(services);
@@ -478,12 +481,12 @@ AppController::AppController(AppPaths paths, QObject* parent)
     year_view_ = std::make_unique<YearView>(
         *library_, QDir(paths_.data).filePath(QStringLiteral("cache/images")),
         [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
-    search_view_ = std::make_unique<SearchView>(*api_, *library_model_,
-                                                [this] { return downloads_view_->queueRunning(); });
+    search_view_ = std::make_unique<SearchView>(
+        *api_, *library_model_, [this] { return downloads_view_->queueActionText(); });
     // The pages are the window's; these are done here.
     connect(search_view_.get(), &SearchView::actionRequested, this, [this](const QString& id) {
         if (id == u"queue.toggle") {
-            toggleQueue();
+            downloads_view_->toggleQueueRunning();
         } else if (id == u"downloads.folder") {
             openDownloadFolder();
         }
@@ -613,11 +616,13 @@ void AppController::start() {
         api::ResponseCache::pruneAsync(QDir(paths_.data).filePath(QStringLiteral("cache/api")),
                                        std::chrono::hours(24 * 30));
     }
+    // A test profile only touches the download folder when it is inside itself.
+    const auto directory = settings_->downloadDirectory();
+    const bool tidies = !paths_.smoke && paths_.transfers &&
+                        (!paths_.isolated || util::isInside(directory, paths_.data));
     if (!paths_.smoke && paths_.transfers) {
-        // Before the queue starts: folders named by slug take their work's title. A test profile
-        // only renames inside itself.
-        const auto directory = settings_->downloadDirectory();
-        if (!paths_.isolated || util::isInside(directory, paths_.data)) {
+        // Before the queue starts: folders named by slug take their work's title.
+        if (tidies) {
             const auto renamed = library::migrateWorkFolders(*database_, directory);
             if (!renamed)
                 qWarning("work folders: %s", qPrintable(renamed.error().message));
@@ -626,16 +631,23 @@ void AppController::start() {
                     qWarning("work folder %s kept: %s", qPrintable(skip.folder),
                              qPrintable(skip.reason));
         }
+        // Knows the files as they were left, before the library looks for them again.
+        keep_ahead_->start(!paths_.staleFiles);
         if (!paths_.staleFiles) {
             backup_view_->refreshFiles();
             library_->verifyFilesAsync();
         }
         library_->startWatching(std::chrono::milliseconds(2000));
+    } else {
+        keep_ahead_->start(false);
     }
     downloads_->setQueueRunning(settings_->queueRunning());
     connect(downloads_.get(), &downloads::DownloadManager::queueStateChanged, this,
             [this] { settings_->setQueueRunning(downloads_->queueRunning()); });
     downloads_->start(paths_.transfers);
+    if (tidies) {
+        downloads_->sweepLeftovers();
+    }
     if (!paths_.smoke)
         jdownloader_view_->start();
     library_model_->start();
@@ -889,20 +901,17 @@ void AppController::setupTray() {
     tray_menu_ = std::make_unique<QMenu>();
     tray_menu_->setDefaultAction(tray_menu_->addAction(QStringLiteral("Abrir AnimeHub"), this,
                                                        &AppController::showRequested));
-    // Matches the Downloads page's queue switch: pausing stops active normal transfers and
-    // prevents new normal starts while keeping forced downloads running, persisted in settings.
-    const bool initially_running = downloads_view_->queueRunning();
-    auto* pause = tray_menu_->addAction(initially_running ? QStringLiteral("Pausar cola")
-                                                          : QStringLiteral("Reanudar cola"));
-    pause->setEnabled(paths_.transfers);
-    connect(pause, &QAction::triggered, this, &AppController::toggleQueue);
+    // The queue's button of the Downloads page and the bar, with the same name.
+    auto* queue = tray_menu_->addAction(downloads_view_->queueActionText(), downloads_view_.get(),
+                                        &DownloadsView::toggleQueueRunning);
+    queue->setEnabled(paths_.transfers);
+    // Also while the menu is open: some desktops keep a copy of it.
+    connect(downloads_view_.get(), &DownloadsView::controlsChanged, queue,
+            [this, queue] { queue->setText(downloads_view_->queueActionText()); });
     auto* update_action = tray_menu_->addAction(QString());
     update_action->setVisible(false);
     connect(update_action, &QAction::triggered, this, &AppController::applyUpdate);
-    connect(tray_menu_.get(), &QMenu::aboutToShow, this, [this, pause, update_action] {
-        const bool running = downloads_view_->queueRunning();
-        pause->setText(running ? QStringLiteral("Pausar cola") : QStringLiteral("Reanudar cola"));
-        pause->setEnabled(paths_.transfers);
+    connect(tray_menu_.get(), &QMenu::aboutToShow, this, [this, update_action] {
         const bool ready = update_service_ && update_service_->isReadyToApply() &&
                            !update_service_->availableVersion().isEmpty();
         update_action->setVisible(ready);
@@ -1143,14 +1152,6 @@ void AppController::openNotice(const QString& target) {
                  return true;
              }})
         .run(target);
-}
-
-void AppController::toggleQueue() {
-    if (downloads_view_->queueRunning()) {
-        downloads_view_->pauseQueue();
-    } else {
-        downloads_view_->toggleQueueRunning();
-    }
 }
 
 void AppController::openLibraryAnime(const QString& slug) {

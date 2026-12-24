@@ -3,43 +3,64 @@
 #include <QQmlEngine>
 #include <QSet>
 
+#include <algorithm>
+
 namespace animehub::app {
 namespace {
 
 // Turns `current` into `next` through removals, moves and insertions keyed by `key_of`, so a
-// view keeps the delegates of the rows that stay. The callbacks change `current` themselves.
+// view keeps the delegates of the rows that stay. What leaves or arrives together does so in one
+// step, and a row that goes further down moves once instead of every row it jumps over. The
+// callbacks change `current` themselves.
 template <typename Row, typename KeyOf, typename Remove, typename Move, typename Insert,
           typename Update>
 void reconcile(const QList<Row>& current, const QList<Row>& next, KeyOf key_of, Remove remove,
                Move move, Insert insert, Update update) {
-    QSet<decltype(key_of(Row{}))> wanted;
-    for (const auto& row : next) {
-        wanted.insert(key_of(row));
+    using Key = decltype(key_of(Row{}));
+    QHash<Key, qsizetype> places;
+    places.reserve(next.size());
+    for (qsizetype i = 0; i < next.size(); ++i) {
+        places.insert(key_of(next[i]), i);
     }
-    for (auto i = current.size() - 1; i >= 0; --i) {
-        if (!wanted.contains(key_of(current[i]))) {
-            remove(static_cast<int>(i));
-        }
-    }
-    for (int i = 0; i < next.size(); ++i) {
-        const auto key = key_of(next[i]);
-        if (i < current.size() && key_of(current[i]) == key) {
-            update(i, next[i]);
+    QSet<Key> staying;
+    for (auto end = current.size(); end > 0;) {
+        if (const auto key = key_of(current[end - 1]); places.contains(key)) {
+            staying.insert(key);
+            --end;
             continue;
         }
-        int found = -1;
-        for (auto j = i + 1; j < current.size(); ++j) {
-            if (key_of(current[j]) == key) {
-                found = static_cast<int>(j);
-                break;
+        auto first = end - 1;
+        while (first > 0 && !places.contains(key_of(current[first - 1]))) {
+            --first;
+        }
+        remove(static_cast<int>(first), static_cast<int>(end - first));
+        end = first;
+    }
+    for (qsizetype i = 0; i < next.size();) {
+        const auto key = key_of(next[i]);
+        if (!staying.contains(key)) {
+            auto end = i + 1;
+            while (end < next.size() && !staying.contains(key_of(next[end]))) {
+                ++end;
+            }
+            insert(static_cast<int>(i), next.sliced(i, end - i));
+            i = end;
+            continue;
+        }
+        if (key_of(current[i]) != key) {
+            if (key_of(current[i + 1]) == key) {
+                const auto place = std::min(places.value(key_of(current[i])), current.size() - 1);
+                move(static_cast<int>(i), static_cast<int>(place));
+            } else {
+                auto found = i + 2;
+                while (key_of(current[found]) != key) {
+                    ++found;
+                }
+                move(static_cast<int>(found), static_cast<int>(i));
             }
         }
-        if (found >= 0) {
-            move(found, i);
-            update(i, next[i]);
-        } else {
-            insert(i, next[i]);
-        }
+        update(static_cast<int>(i), next[i]);
+        ++i;
     }
 }
 
@@ -49,19 +70,19 @@ void DownloadEpisodesModel::setRows(const QList<DownloadEpisodeRow>& rows) {
     const auto count = rows_.size();
     reconcile(
         rows_, rows, [](const DownloadEpisodeRow& row) { return row.id; },
-        [this](int i) {
-            beginRemoveRows({}, i, i);
-            rows_.removeAt(i);
+        [this](int i, int gone) {
+            beginRemoveRows({}, i, i + gone - 1);
+            rows_.remove(i, gone);
             endRemoveRows();
         },
         [this](int from, int to) {
-            beginMoveRows({}, from, from, {}, to);
+            beginMoveRows({}, from, from, {}, to > from ? to + 1 : to);
             rows_.move(from, to);
             endMoveRows();
         },
-        [this](int i, const DownloadEpisodeRow& row) {
-            beginInsertRows({}, i, i);
-            rows_.insert(i, row);
+        [this](int i, const QList<DownloadEpisodeRow>& added) {
+            beginInsertRows({}, i, i + static_cast<int>(added.size()) - 1);
+            rows_ = rows_.first(i) + added + rows_.sliced(i);
             endInsertRows();
         },
         [this](int i, const DownloadEpisodeRow& row) {
@@ -140,6 +161,10 @@ QVariant DownloadEpisodesModel::data(const QModelIndex& index, int role) const {
         return row.forced;
     case CanForceRole:
         return row.canForce;
+    case CanMoveUpRole:
+        return row.canMoveUp;
+    case CanMoveDownRole:
+        return row.canMoveDown;
     case PartialRole:
         return row.partial;
     default:
@@ -176,6 +201,8 @@ QHash<int, QByteArray> DownloadEpisodesModel::roleNames() const {
                                                {CanCancelRole, "canCancel"},
                                                {ForcedRole, "forced"},
                                                {CanForceRole, "canForce"},
+                                               {CanMoveUpRole, "canMoveUp"},
+                                               {CanMoveDownRole, "canMoveDown"},
                                                {PartialRole, "partial"}};
     return kRoles;
 }
@@ -193,23 +220,28 @@ void DownloadSeriesModel::setRows(QList<DownloadSeriesRow> rows) {
     const auto count = rows_.size();
     reconcile(
         rows_, rows, [](const DownloadSeriesRow& row) { return row.slug; },
-        [this](int i) {
-            beginRemoveRows({}, i, i);
-            const auto slug = rows_.takeAt(i).slug;
+        [this](int i, int gone) {
+            beginRemoveRows({}, i, i + gone - 1);
+            const auto removed = rows_.sliced(i, gone);
+            rows_.remove(i, gone);
             endRemoveRows();
-            if (auto* model = episodes_.take(slug)) {
-                model->deleteLater();
+            for (const auto& row : removed) {
+                if (auto* model = episodes_.take(row.slug)) {
+                    model->deleteLater();
+                }
             }
         },
         [this](int from, int to) {
-            beginMoveRows({}, from, from, {}, to);
+            beginMoveRows({}, from, from, {}, to > from ? to + 1 : to);
             rows_.move(from, to);
             endMoveRows();
         },
-        [this](int i, const DownloadSeriesRow& row) {
-            episodesOf(row.slug)->setRows(row.episodes);
-            beginInsertRows({}, i, i);
-            rows_.insert(i, row);
+        [this](int i, const QList<DownloadSeriesRow>& added) {
+            for (const auto& row : added) {
+                episodesOf(row.slug)->setRows(row.episodes);
+            }
+            beginInsertRows({}, i, i + static_cast<int>(added.size()) - 1);
+            rows_ = rows_.first(i) + added + rows_.sliced(i);
             endInsertRows();
         },
         [this](int i, const DownloadSeriesRow& row) {
@@ -295,6 +327,28 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
         return row.filesGone;
     case CanRetryNowRole:
         return row.canRetryNow;
+    case LastRole:
+        return row.last;
+    case CanMoveUpRole:
+        return row.canMoveUp;
+    case CanMoveDownRole:
+        return row.canMoveDown;
+    case ProblemsRole: {
+        QVariantList problems;
+        for (const auto& problem : row.problems) {
+            problems.append(QVariantMap{{QStringLiteral("text"), problem.text},
+                                        {QStringLiteral("count"), problem.count},
+                                        {QStringLiteral("action"), problem.action},
+                                        {QStringLiteral("actionText"), problem.actionText}});
+        }
+        return problems;
+    }
+    case ProblemTextRole:
+        return row.problemText;
+    case ProblemActionRole:
+        return row.problems.isEmpty() ? QString() : row.problems.first().action;
+    case ProblemActionTextRole:
+        return row.problems.isEmpty() ? QString() : row.problems.first().actionText;
     case EpisodesRole:
     case TasksRole:
         return QVariant::fromValue(episodes_.value(row.slug));
@@ -333,6 +387,13 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {CancelCountRole, "cancelCount"},
                                                {FilesGoneRole, "filesGone"},
                                                {CanRetryNowRole, "canRetryNow"},
+                                               {LastRole, "last"},
+                                               {CanMoveUpRole, "canMoveUp"},
+                                               {CanMoveDownRole, "canMoveDown"},
+                                               {ProblemsRole, "problems"},
+                                               {ProblemTextRole, "problemText"},
+                                               {ProblemActionRole, "problemAction"},
+                                               {ProblemActionTextRole, "problemActionText"},
                                                {EpisodesRole, "episodes"},
                                                {TasksRole, "tasks"},
                                                {TaskCountRole, "taskCount"}};

@@ -336,6 +336,41 @@ QString issue(const downloads::Task& task) {
     return issue(task.issue);
 }
 
+QString issueCount(downloads::TaskIssue issue, qsizetype count,
+                   std::optional<api::Provider> server) {
+    using downloads::TaskIssue;
+    const auto what = [&]() -> QString {
+        switch (issue) {
+        case TaskIssue::None:
+            return QStringLiteral("con error");
+        case TaskIssue::NoSource:
+            return QStringLiteral("sin servidores disponibles");
+        case TaskIssue::SourceRemoved:
+            return count == 1 ? QStringLiteral("retirado del servidor")
+                              : QStringLiteral("retirados del servidor");
+        case TaskIssue::Quota:
+            return QStringLiteral("en espera de ") + provider(server.value_or(api::Provider::Mega));
+        case TaskIssue::RateLimited:
+            return QStringLiteral("en espera de AnimeHub");
+        case TaskIssue::Network:
+            return QStringLiteral("sin conexión con AnimeHub");
+        case TaskIssue::Connection:
+            return QStringLiteral("sin conexión con ") +
+                   (server ? provider(*server) : QStringLiteral("el servidor"));
+        case TaskIssue::NoSpace:
+            return QStringLiteral("sin espacio en el disco");
+        case TaskIssue::Storage:
+            return QStringLiteral("sin acceso a la carpeta de descargas");
+        case TaskIssue::Integrity:
+            return count == 1 ? QStringLiteral("dañado") : QStringLiteral("dañados");
+        case TaskIssue::Engine:
+            return QStringLiteral("con el motor de descargas detenido");
+        }
+        return {};
+    }();
+    return QString::number(count) + QLatin1Char(' ') + what;
+}
+
 namespace {
 
 QString dayDate(const QDate& day, const QDate& today) {

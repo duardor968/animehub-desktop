@@ -35,9 +35,23 @@ struct DownloadEpisodeRow {
     bool canCancel = false;
     bool forced = false;
     bool canForce = false;
+    bool canMoveUp = false; // another episode of the series still in line goes before it
+    bool canMoveDown = false;
     QString partial; // what cancelling deletes ("143 MB"); empty when nothing
 
     bool operator==(const DownloadEpisodeRow&) const = default;
+};
+
+// Why some episodes of a series do not go, and what can be done about it.
+struct DownloadProblem {
+    QString text; // "No queda espacio en el disco"
+    int count = 0;
+    // "retry", "wait" (it goes on by itself; the button does not wait), "jdownloader" (its
+    // setup), "servers" (turns on the ones that have it), "remove".
+    QString action;
+    QString actionText; // "Reintentar"
+
+    bool operator==(const DownloadProblem&) const = default;
 };
 
 // A series on the Downloads page: its episodes in the list and what they add up to.
@@ -51,16 +65,23 @@ struct DownloadSeriesRow {
     double progress = 0;
     int failed = 0;
     QString failedText; // "1 con error"
+    // The reasons, failures first, and all of them in one line for the folded row: the only
+    // one in full, several counted ("2 sin espacio en el disco · 1 retirado del servidor").
+    QList<DownloadProblem> problems;
+    QString problemText;
     bool canPause = false;
     bool canResume = false;
     bool canRetry = false;
     bool canRetryNow = false; // some episode waits to try again by itself
     QString engineLine;       // as its episodes', when JDownloader downloads some of them
     bool first = false;       // first in line
-    QString cancelText;       // what cancelling deletes, said in full; empty when nothing
-    int filesOnDisk = 0;      // completed episodes whose file is still there
-    QString diskText;         // "26 episodios · 9,1 GB"
-    QString watchText;        // "Ver ep. 5", "Continuar ep. 13"; empty when nothing to watch
+    bool last = false;        // last in line
+    bool canMoveUp = false;   // another series of its section goes before it
+    bool canMoveDown = false;
+    QString cancelText;  // what cancelling deletes, said in full; empty when nothing
+    int filesOnDisk = 0; // completed episodes whose file is still there
+    QString diskText;    // "26 episodios · 9,1 GB"
+    QString watchText;   // "Ver ep. 5", "Continuar ep. 13"; empty when nothing to watch
     bool hasFolder = false;
     // Why it does not go as it should, beyond failures: "MEGA llegó a su límite · se libera a las
     // 15:20 · sigue con Pixeldrain". Empty when nothing to say.
@@ -116,6 +137,8 @@ public:
         CanCancelRole,
         ForcedRole,
         CanForceRole,
+        CanMoveUpRole,
+        CanMoveDownRole,
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -173,6 +196,14 @@ public:
         CancelCountRole,
         FilesGoneRole,
         CanRetryNowRole,
+        LastRole,
+        CanMoveUpRole,
+        CanMoveDownRole,
+        ProblemsRole,
+        ProblemTextRole,
+        // The first problem's, which is what the folded row offers.
+        ProblemActionRole,
+        ProblemActionTextRole,
         EpisodesRole,
         TasksRole,
         TaskCountRole,

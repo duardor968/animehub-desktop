@@ -4,6 +4,7 @@
 #include "app_settings.h"
 #include "download_series_model.h"
 #include "downloads/download_manager.h"
+#include "downloads/keep_ahead.h"
 #include "library/library_service.h"
 #include "notify_snapshot.h"
 #include "playback/player.h"
@@ -39,6 +40,10 @@ class DownloadsView final : public QObject {
 
     // JDownloader 2-style global queue state, scheduler, and concurrency telemetry.
     Q_PROPERTY(bool queueRunning READ queueRunning NOTIFY controlsChanged FINAL)
+    // What toggleQueueRunning() does now, with the one name every surface gives it: "Pausar cola",
+    // "Reanudar cola" or, waiting for its schedule, "Iniciar ahora". `queueStarts`: it starts.
+    Q_PROPERTY(QString queueActionText READ queueActionText NOTIFY controlsChanged FINAL)
+    Q_PROPERTY(bool queueStarts READ queueStarts NOTIFY controlsChanged FINAL)
     Q_PROPERTY(bool scheduleBlocked READ scheduleBlocked NOTIFY controlsChanged FINAL)
     Q_PROPERTY(bool scheduleOverridden READ scheduleOverridden NOTIFY controlsChanged FINAL)
     Q_PROPERTY(QString scheduleSummary READ scheduleSummary NOTIFY controlsChanged FINAL)
@@ -121,6 +126,9 @@ public:
     };
     Q_ENUM(Mode)
     enum class Offer { None, JDownloader, Servers };
+    // Where a series or an episode goes in line: to an end, or past the one next to it.
+    enum class Move { First, Up, Down, Last };
+    Q_ENUM(Move)
 
     struct Shell {
         std::function<void(const QString&)> open;
@@ -130,6 +138,9 @@ public:
     DownloadsView(downloads::DownloadManager& manager, library::LibraryService& library,
                   playback::Player& player, AppSettings& settings, QObject* parent = nullptr,
                   Shell shell = {});
+
+    // Tells what `keep_ahead` moves to the bin, with its undo.
+    void setKeepAhead(downloads::KeepAhead& keep_ahead);
 
     // Whether a path is on disk, as a file or as a folder (`directory`); tests count the looks.
     using DiskProbe = std::function<bool(const QString& path, bool directory)>;
@@ -163,6 +174,10 @@ public:
 
     [[nodiscard]] bool queueRunning() const {
         return queue_running_;
+    }
+    [[nodiscard]] QString queueActionText() const;
+    [[nodiscard]] bool queueStarts() const {
+        return !queue_running_ || schedule_blocked_;
     }
     [[nodiscard]] bool scheduleBlocked() const {
         return schedule_blocked_;
@@ -236,8 +251,9 @@ public:
         return bar_.mode;
     }
     [[nodiscard]] QString barState() const;
+    // Held by the person or the schedule; what waits for its turn or to retry is not.
     [[nodiscard]] bool barPaused() const {
-        return bar_.mode == Mode::Paused || bar_.mode == Mode::Waiting;
+        return bar_.mode == Mode::Paused || (bar_.mode == Mode::Waiting && !bar_.moves);
     }
     [[nodiscard]] bool barError() const {
         return bar_.mode == Mode::Failed;
@@ -337,12 +353,23 @@ public:
     // for every episode (DownloadManager::retryWaiting).
     Q_INVOKABLE void retryWaiting(const QString& slug);
     Q_INVOKABLE void retryMegaQuota();
+    // The action of a series' problems (DownloadProblem::action) on every episode it is for.
+    Q_INVOKABLE void fixProblem(const QString& slug, const QString& action);
     Q_INVOKABLE void prioritize(const QString& slug);
+    // `Up` and `Down` go past the series shown next to it in its section, `First` and `Last` to
+    // the ends of the whole line; an episode moves among its series' unfinished ones.
+    Q_INVOKABLE void move(const QString& slug, animehub::app::DownloadsView::Move where);
+    Q_INVOKABLE void moveEpisode(qint64 id, animehub::app::DownloadsView::Move where);
     // Drag and drop in "A continuación": the series at `from` goes to `to`.
     Q_INVOKABLE void moveSeries(int from, int to);
-    // Stops the series' unfinished episodes and deletes their partial files.
+    // Out of the list at once with one notice and its undo, whatever their state: what was not
+    // finished stops and loses its partial files, and the videos stay. The rest of the removals
+    // below are the same for part of a series.
+    Q_INVOKABLE void removeDownloads(const QList<qint64>& ids);
+    Q_INVOKABLE void removeSeries(const QStringList& slugs);
+    // The series' unfinished episodes.
     Q_INVOKABLE void cancelSeries(const QString& slug);
-    // Leaves the list; the files stay.
+    // The series' finished and failed episodes.
     Q_INVOKABLE void forgetSeries(const QString& slug);
     // Moves the series' downloaded files to the Recycle Bin, then it leaves the list.
     Q_INVOKABLE void trashSeries(const QString& slug);
@@ -375,6 +402,8 @@ signals:
     void totalChanged();
     void message(const QString& text, bool problem);
     void undoable(const QString& text);
+    // A problem asked for JDownloader's setup.
+    void jdownloaderRequested();
     void offerChanged();
     void windowShownChanged();
 
@@ -408,6 +437,7 @@ private:
         QString bannerText;
         bool waitingSchedule = false;
         bool queuePaused = false;
+        bool moves = false; // nothing in it is held: it goes on by itself
         QString problem;
         QString notice;
         double progress = 0;
@@ -425,7 +455,31 @@ private:
         qint64 bytes = 0;
     };
 
+    // What the texts of every series depend on, besides their tasks.
+    struct Context {
+        bool queueRunning = true;
+        bool scheduleBlocked = false;
+        QDateTime nextStart;
+        QDateTime quotaUntil; // MEGA's; invalid when it has none
+        bool quotaKnown = false;
+        bool jdownloader = false;
+        QStringList disabledServers;
+        QDate today;
+
+        bool operator==(const Context&) const = default;
+    };
+    // A series as it was last worded, and from what: only what changed is worded again.
+    struct Worded {
+        QList<downloads::Task> tasks;
+        DownloadSeriesRow row;
+        QString amounts; // "3 de 12 descargados · 1,1 GB de 4,2 GB", for the header
+    };
+
     void rebuild();
+    [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
+                              bool in_line, const Context& context);
+    [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks) const;
+    [[nodiscard]] QString actionFor(const downloads::Task& task) const;
     void reorderNow();
     void taskChanged(qint64 id);
     void sample();
@@ -449,6 +503,9 @@ private:
         QList<downloads::Task> tasks;
         QList<api::Provider> servers;
     };
+    // Where the episode is, of the servers the downloads do not use.
+    [[nodiscard]] std::pair<Offer, QList<api::Provider>>
+    elsewhere(const downloads::Task& task) const;
     [[nodiscard]] std::pair<Offer, QList<api::Provider>>
     offerFor(const downloads::Task& task) const;
     [[nodiscard]] OfferMatch offerMatch(Offer kind) const;
@@ -457,6 +514,13 @@ private:
     void updateOffer();
     void presentOffer(Offer kind, const OfferMatch& match);
     void closeOffer(bool never);
+
+    void remove(const QList<qint64>& ids);
+    void putBack(const QList<downloads::Task>& tasks);
+    [[nodiscard]] QList<qint64> finishedOf(const QString& slug) const;
+    void sayMissingInBin(qsizetype missing);
+    // Says what went to the bin once the person is looking.
+    void tellBinned();
 
     downloads::DownloadManager& manager_;
     library::LibraryService& library_;
@@ -470,11 +534,15 @@ private:
     DownloadEpisodesModel header_tasks_;
     QStringList line_order_; // every series in line, in order
     QHash<QString, SeriesInfo> infos_;
+    QHash<QString, Worded> worded_;
+    Context context_;
     QHash<QString, bool> file_exists_cache_;
     QHash<QString, bool> dir_exists_cache_;
     DiskProbe disk_probe_;
     NotifySnapshot notifier_;
     std::function<void()> undo_;
+    downloads::KeepAhead* keep_ahead_ = nullptr;
+    QList<downloads::BinnedEpisodes> binned_; // not said yet
     bool completed_dirty_ = true;
     QTimer rebuild_timer_;
 

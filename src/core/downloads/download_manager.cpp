@@ -2499,12 +2499,12 @@ void DownloadManager::planResume(Plan& plan, qint64 id) const {
     plan.resumed.insert(id);
 }
 
-void DownloadManager::cancel(qint64 id, bool forget) {
+void DownloadManager::cancel(qint64 id) {
     const auto it = tasks_.constFind(id);
     if (it == tasks_.cend() || finished(it->state)) {
         return;
     }
-    if (cancelBatch({id}, forget)) {
+    if (cancelBatch({id}, false)) {
         pump();
     }
 }
@@ -2604,24 +2604,6 @@ void DownloadManager::announceDismissed(const QList<Task>& tasks) {
     for (auto it = episodes.cbegin(); it != episodes.cend(); ++it) {
         emit dismissed(it.key(), it.value());
     }
-}
-
-void DownloadManager::forget(qint64 id) {
-    forgetAll({id});
-}
-
-void DownloadManager::forgetAll(const QList<qint64>& ids) {
-    QList<qint64> gone;
-    for (const auto id : ids) {
-        if (const auto it = tasks_.constFind(id); it != tasks_.cend() && finished(it->state)) {
-            gone.append(id);
-        }
-    }
-    removeAll(gone);
-}
-
-void DownloadManager::forgetSeries(const QString& slug) {
-    forgetAll(idsOf(slug));
 }
 
 QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
@@ -2870,8 +2852,8 @@ void DownloadManager::retryFailed(const QString& slug) {
     retryAll(idsOf(slug));
 }
 
-void DownloadManager::cancelSeries(const QString& slug, bool forget) {
-    if (cancelBatch(idsOf(slug), forget)) {
+void DownloadManager::cancelSeries(const QString& slug) {
+    if (cancelBatch(idsOf(slug), false)) {
         pump();
     }
 }

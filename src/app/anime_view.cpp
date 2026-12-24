@@ -253,7 +253,8 @@ QString percent(double fraction) {
 
 AnimeView::AnimeView(Services services, QObject* parent)
     : QObject(parent), services_(std::move(services)), episodes_(this), related_(this),
-      history_(services_.library), notifier_(staticMetaObject, {"slugChanged", "synopsisChanged"}),
+      history_(services_.library),
+      notifier_(staticMetaObject, {"slugChanged", "synopsisChanged", "keepAheadChanged"}),
       groups_{.header = notifier_.mask(&AnimeView::headerChanged),
               .flags = notifier_.mask(&AnimeView::flagsChanged),
               .record = notifier_.mask(&AnimeView::recordChanged),
@@ -279,6 +280,15 @@ AnimeView::AnimeView(Services services, QObject* parent)
     };
     connect(&services_.library, &library::LibraryService::animeChanged, this, on_stored);
     connect(&services_.library, &library::LibraryService::refreshed, this, on_stored);
+    if (services_.keepAhead) {
+        connect(services_.keepAhead, &downloads::KeepAhead::ruleChanged, this,
+                [this](const QString& slug) {
+                    if (slug == slug_) {
+                        emit keepAheadChanged();
+                    }
+                });
+        connect(this, &AnimeView::slugChanged, this, &AnimeView::keepAheadChanged);
+    }
     connect(&services_.library, &library::LibraryService::refreshFailed, this,
             [this](const QString& slug, const QString&) {
                 if (slug == slug_) {
@@ -2136,6 +2146,57 @@ void AnimeView::setAudio(Audio audio) {
 
 QString AnimeView::shareUrl() const {
     return slug_.isEmpty() ? QString() : display::webPage(slug_);
+}
+
+// --- The next episodes on disk ---
+
+int AnimeView::keepAhead() const {
+    return services_.keepAhead ? services_.keepAhead->rule(slug_).episodes : 0;
+}
+
+QString AnimeView::keepAheadLabel() {
+    return QStringLiteral("Descargar los próximos episodios");
+}
+
+QStringList AnimeView::keepAheadTexts() {
+    QStringList texts{QStringLiteral("No"), QStringLiteral("1 episodio")};
+    for (int episodes = 2; episodes <= downloads::KeepAhead::kMostEpisodes; ++episodes) {
+        texts.append(QStringLiteral("%1 episodios").arg(episodes));
+    }
+    return texts;
+}
+
+bool AnimeView::binWatched() const {
+    return services_.keepAhead && services_.keepAhead->rule(slug_).binWatched;
+}
+
+QString AnimeView::binWatchedLabel() {
+    return QStringLiteral("Mover los vistos a la Papelera automáticamente");
+}
+
+QString AnimeView::binWatchedDetail() {
+    return QStringLiteral("El último visto se queda.");
+}
+
+void AnimeView::setKeepAhead(int episodes) {
+    if (!services_.keepAhead || slug_.isEmpty()) {
+        return;
+    }
+    if (episodes > 0) {
+        joinLibrary();
+    }
+    auto rule = services_.keepAhead->rule(slug_);
+    rule.episodes = episodes;
+    report(services_.keepAhead->setRule(slug_, rule));
+}
+
+void AnimeView::setBinWatched(bool value) {
+    if (!services_.keepAhead) {
+        return;
+    }
+    auto rule = services_.keepAhead->rule(slug_);
+    rule.binWatched = value;
+    report(services_.keepAhead->setRule(slug_, rule));
 }
 
 } // namespace animehub::app

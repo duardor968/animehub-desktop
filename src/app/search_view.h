@@ -60,9 +60,9 @@ public:
         QString words;
     };
 
-    // `queue_running` words "Pausar cola" or "Reanudar cola".
+    // `queue_action`: what "queue.toggle" does now, as the queue's button says it.
     SearchView(api::ApiClient& api, const LibraryModel& library,
-               std::function<bool()> queue_running, QObject* parent = nullptr);
+               std::function<QString()> queue_action, QObject* parent = nullptr);
 
     [[nodiscard]] QString query() const {
         return query_;
@@ -161,7 +161,7 @@ private:
 
     api::ApiClient& api_;
     const LibraryModel& library_;
-    std::function<bool()> queue_running_;
+    std::function<QString()> queue_action_;
     QString query_;
     QList<Row> rows_;
     int current_ = -1;

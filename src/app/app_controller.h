@@ -272,7 +272,6 @@ private:
     // False when none is ready.
     bool applyUpdate();
     void hideToTray();
-    void toggleQueue();
     void updateActivity();
     void publishRemoteProfiles();
     void setupIntegrations(const QByteArray& user_agent);
@@ -293,6 +292,7 @@ private:
     std::unique_ptr<ProxyView> proxy_view_;
     std::unique_ptr<JDownloaderView> jdownloader_view_;
     std::unique_ptr<downloads::DownloadManager> downloads_;
+    std::unique_ptr<downloads::KeepAhead> keep_ahead_;
     std::unique_ptr<remote::RemoteService> remote_service_;
     std::unique_ptr<RemoteView> remote_view_;
     std::unique_ptr<playback::Player> player_;

@@ -49,6 +49,7 @@ struct Palette {
     std::unique_ptr<LibraryFixture> fixture;
     std::unique_ptr<app::LibraryModel> model;
     std::unique_ptr<SearchView> search;
+    QString queueAction = QStringLiteral("Pausar cola");
 
     Palette() {
         if (!server.listen()) {
@@ -73,7 +74,8 @@ struct Palette {
     void show() {
         model = std::make_unique<app::LibraryModel>(*fixture->service, *fixture->manager,
                                                     *fixture->api);
-        search = std::make_unique<SearchView>(*fixture->api, *model, [] { return true; });
+        search =
+            std::make_unique<SearchView>(*fixture->api, *model, [this] { return queueAction; });
         new QAbstractItemModelTester(
             search.get(), QAbstractItemModelTester::FailureReportingMode::Fatal, search.get());
         search->open();
@@ -184,6 +186,19 @@ private slots:
                          kActions + QStringLiteral(": Descargas"),
                          kActions + QStringLiteral(": Buscar «cola» en el catálogo")}));
         QCOMPARE(palette.search->current(), 0);
+    }
+
+    // The queue's row says what its button says now, and is found by any of its names.
+    void namesTheQueueAsItsButton() {
+        Palette palette;
+        palette.show();
+        for (const auto& name : {"Pausar cola", "Reanudar cola", "Iniciar ahora"}) {
+            palette.queueAction = QString::fromLatin1(name);
+            for (const auto& asked : {"pausar", "reanudar", "iniciar", "cola"}) {
+                palette.search->setQuery(QString::fromLatin1(asked));
+                QVERIFY2(palette.titles(kActions).contains(palette.queueAction), asked);
+            }
+        }
     }
 
     // One request once typing stops, none for a text already answered, and the one that is no
