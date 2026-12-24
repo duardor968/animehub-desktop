@@ -149,6 +149,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/storage_view.h
   src/app/tray_notifier.cpp
   src/app/tray_notifier.h
+  src/app/tool_tip.cpp
+  src/app/tool_tip.h
   src/app/update_view.cpp
   src/app/update_view.h
 )
@@ -272,6 +274,8 @@ endif()
 target_link_libraries(animehub-desktop
   PRIVATE
     animehub-core
+    animehub-controls
+    animehub-controlsplugin
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick

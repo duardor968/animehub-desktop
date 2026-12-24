@@ -1,0 +1,168 @@
+import QtQuick
+import QtQuick.Controls as Fluent
+import QtTest
+import AnimeHub.Controls
+
+// AnimeHub's own controls, beside FluentWinUI3's as in the app while its pages move over.
+Item {
+    id: root
+    width: 640
+    height: 480
+
+    Column {
+        spacing: 12
+        Button { id: button; text: "Guardar" }
+        ToolButton { id: tool; text: "Cerrar"; display: ToolButton.IconOnly; icon.source: "image://glyph/e711" }
+        Switch { id: bare; Accessible.name: "Avisos" }
+        CheckBox { id: box; text: "Solo en disco" }
+        ComboBox { id: combo; model: ["Uno", "Aplicación predeterminada de Windows"]; implicitContentWidthPolicy: ComboBox.WidestText }
+        TextField { id: field; placeholderText: "Correo" }
+        SpinBox { id: spin; from: 1; to: 6; value: 2 }
+    }
+    ComboBox { id: low; y: 440; model: ["Uno", "Dos", "Tres", "Cuatro"] }
+    Fluent.Button { id: foreign; y: 400; x: 300; text: "Fluent" }
+
+    // Built while hidden, as the pages of a dialog are.
+    Item {
+        id: later
+        visible: false
+        Switch { id: named; text: "MEGA" }
+    }
+
+    Dialog {
+        id: dialog
+        title: "¿Quitar?"
+        width: 400
+        footer: DialogButtonBox {
+            defaultButton: accept
+            Button { id: accept; text: "Quitar"; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+            Button { id: cancel; text: "Cancelar"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+        }
+        Label { text: "Sale de la biblioteca." }
+    }
+    Menu {
+        id: menu
+        MenuItem { id: shortEntry; text: "Abrir" }
+        MenuItem { id: longEntry; text: "Quitar de la biblioteca y mandar a la papelera" }
+    }
+
+    TestCase {
+        name: "Controls"
+        when: windowShown
+
+        SignalSpy { id: clicks; signalName: "clicked" }
+
+        function ring(control) {
+            const pending = [control.background]
+            while (pending.length > 0) {
+                const item = pending.shift()
+                if (item.radiusInside !== undefined)
+                    return item
+                for (let i = 0; i < item.children.length; ++i)
+                    pending.push(item.children[i])
+            }
+            return null
+        }
+
+        function cleanup() {
+            Tokens.scheme = Qt.ColorScheme.Dark
+            Tokens.keyboardInUse = false
+        }
+
+        function test_enterWorksAButtonAsSpaceDoes_data() {
+            return [{ tag: "Space", key: Qt.Key_Space }, { tag: "Return", key: Qt.Key_Return },
+                    { tag: "Enter", key: Qt.Key_Enter }]
+        }
+        function test_enterWorksAButtonAsSpaceDoes(data) {
+            for (const item of [button, tool]) {
+                clicks.target = item
+                clicks.clear()
+                item.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(data.key)
+                compare(clicks.count, 1)
+            }
+        }
+
+        function test_onlyTheKeyboardShowsTheRing() {
+            button.forceActiveFocus(Qt.TabFocusReason)
+            verify(ring(button).visible)
+            field.forceActiveFocus(Qt.MouseFocusReason)
+            mouseClick(button)
+            verify(button.activeFocus)
+            verify(!ring(button).visible)
+            // A focus moved by the app while the keyboard is in use.
+            Tokens.keyboardInUse = true
+            verify(ring(button).visible)
+        }
+
+        function test_themeChangesWhileOpen() {
+            Tokens.scheme = Qt.ColorScheme.Dark
+            verify(Tokens.dark)
+            const before = String(field.color)
+            const height = button.height
+            Tokens.scheme = Qt.ColorScheme.Light
+            verify(!Tokens.dark)
+            verify(String(field.color) !== before)
+            verify(field.color.hslLightness < 0.3)
+            compare(button.height, height)
+        }
+
+        // Qt builds the shared tooltip from the application's style: here it must be ours, for
+        // both styles, or the pages of each show a different one.
+        function test_oneTooltipForBothStyles() {
+            const ours = button.ToolTip.toolTip
+            verify(ours)
+            compare(foreign.Fluent.ToolTip.toolTip, ours)
+            compare(ours.background.radius, 6)
+            verify(Qt.colorEqual(ours.contentItem.color, Tokens.ink))
+        }
+
+        function test_widths() {
+            compare(bare.width, 40)
+            later.visible = true
+            compare(named.contentItem.truncated, false)
+            verify(named.contentItem.contentWidth > 20)
+            verify(combo.implicitWidth > low.implicitWidth)
+            verify(longEntry.implicitWidth > 232)
+            compare(menu.width, longEntry.implicitWidth + 12)
+        }
+
+        function test_comboChoosesAndFits() {
+            for (const item of [combo, low]) {
+                mouseClick(item)
+                tryVerify(() => item.popup.opened)
+                compare(item.popup.contentItem.height, item.count * 40)
+                const top = item.popup.contentItem.mapToItem(root, 0, 0).y
+                verify(top >= 0 && top + item.popup.contentItem.height <= root.height)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !item.popup.visible)
+                compare(item.currentIndex, 1)
+            }
+        }
+
+        function test_spinBoxLessIsOnTheLeft() {
+            mouseClick(spin, 10, 18)
+            compare(spin.value, 1)
+            mouseClick(spin, spin.width - 10, 18)
+            mouseClick(spin, spin.width - 10, 18)
+            compare(spin.value, 3)
+        }
+
+        function test_dialogButtons() {
+            dialog.open()
+            tryVerify(() => dialog.opened)
+            compare(accept.height, Tokens.primaryHeight)
+            compare(cancel.height, Tokens.primaryHeight)
+            // The action, then Cancelar, against the right edge.
+            const first = accept.mapToItem(root, 0, 0).x
+            const second = cancel.mapToItem(root, 0, 0).x
+            verify(first < second)
+            verify(accept.highlighted && !cancel.highlighted)
+            compare(Math.round(second + cancel.width), dialog.x + dialog.width - 24)
+            mouseClick(accept)
+            tryVerify(() => !dialog.visible)
+            compare(dialog.result, Dialog.Accepted)
+        }
+    }
+}

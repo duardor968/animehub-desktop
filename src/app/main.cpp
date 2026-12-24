@@ -11,6 +11,7 @@
 #include "smoke_clock.h"
 #include "smoke_driver.h"
 #include "smoke_flow.h"
+#include "tool_tip.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -26,6 +27,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QQmlApplicationEngine>
+#include <QQmlExtensionPlugin>
 #include <QQmlNetworkAccessManagerFactory>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -51,6 +53,8 @@
 #include <Windows.h>
 #include <crtdbg.h>
 #endif
+
+Q_IMPORT_QML_PLUGIN(AnimeHub_ControlsPlugin)
 
 namespace animehub::app::detail {
 
@@ -369,6 +373,11 @@ int main(int argc, char* argv[]) {
         QStringLiteral("url"));
     parser.addOptions({smoke_driver, smoke_clock, smoke_servers});
 #endif
+    // Only what wears AnimeHub's own style has a light theme so far.
+    const QCommandLineOption smoke_theme(
+        QStringLiteral("smoke-theme"), QStringLiteral("Tema de la captura: dark, light o system."),
+        QStringLiteral("tema"), QStringLiteral("dark"));
+    parser.addOption(smoke_theme);
     parser.addOptions({api_base, smoke_image, smoke_size, smoke_page, smoke_settings,
                        profile_transfers, smoke_hidden_native, smoke_view, smoke_archive,
                        smoke_franchise, smoke_anime});
@@ -466,6 +475,10 @@ int main(int argc, char* argv[]) {
                                         QStringLiteral("confirm-restart")};
     if (parser.isSet(smoke_update_state) &&
         (!smoke || !smokeUpdateStates.contains(parser.value(smoke_update_state))))
+        return 2;
+    const QStringList smokeThemes{QStringLiteral("dark"), QStringLiteral("light"),
+                                  QStringLiteral("system")};
+    if (parser.isSet(smoke_theme) && (!smoke || !smokeThemes.contains(parser.value(smoke_theme))))
         return 2;
     if (parser.isSet(quit_opt) && smoke)
         return 2;
@@ -593,7 +606,11 @@ int main(int argc, char* argv[]) {
     }
 
     QQuickStyle::setStyle(QStringLiteral("FluentWinUI3"));
-    QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+    const auto themeName = parser.value(smoke_theme);
+    const auto theme = themeName == u"light"    ? Qt::ColorScheme::Light
+                       : themeName == u"system" ? Qt::ColorScheme::Unknown
+                                                : Qt::ColorScheme::Dark;
+    QGuiApplication::styleHints()->setColorScheme(theme);
 
     if (!smoke)
         paths.restore = animehub::backup::applyPendingRestore(paths.data);
@@ -646,6 +663,10 @@ int main(int argc, char* argv[]) {
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
         [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
+    auto* tokens = engine.singletonInstance<QObject*>("AnimeHub.Controls", "Tokens");
+    if (!tokens || !animehub::app::shareToolTip(engine))
+        return 1;
+    tokens->setProperty("scheme", QVariant::fromValue(theme));
     engine.loadFromModule("AnimeHub", "Main");
     if (engine.rootObjects().isEmpty()) {
         return 1;

@@ -205,6 +205,18 @@ add_test(NAME qml-components-test COMMAND qml-components-test -o -,tap)
 set_tests_properties(qml-components-test PROPERTIES ENVIRONMENT
   "${ANIMEHUB_TEST_ENVIRONMENT};QT_QUICK_CONTROLS_STYLE=FluentWinUI3"
 )
+qt_add_executable(controls-test controls_test.cpp ../src/app/tool_tip.cpp ../src/app/tool_tip.h support/noninteractive_guard.cpp)
+target_include_directories(controls-test PRIVATE ../src)
+target_link_libraries(controls-test PRIVATE Qt6::Qml Qt6::QuickTest animehub-controls animehub-controlsplugin)
+target_compile_definitions(controls-test PRIVATE
+  QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/controls"
+)
+animehub_configure_target(controls-test)
+set_target_properties(controls-test PROPERTIES WIN32_EXECUTABLE FALSE)
+add_test(NAME controls-test COMMAND controls-test -o -,tap)
+set_tests_properties(controls-test PROPERTIES ENVIRONMENT
+  "${ANIMEHUB_TEST_ENVIRONMENT};QT_QUICK_CONTROLS_STYLE=FluentWinUI3"
+)
 # The real engines: the bundled ones on Windows, the system's on Linux.
 if(WIN32 AND ANIMEHUB_BUNDLE_ENGINES)
   set(ANIMEHUB_TEST_ARIA2 "${PROJECT_BINARY_DIR}/engines/aria2/aria2c.exe")
