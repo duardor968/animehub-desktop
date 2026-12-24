@@ -606,8 +606,8 @@ def works(app):
     app.click("Portadas")
     expect(first() == "Akatsuki Signal", "the titles again")
 
-    def chosen():
-        return app.js("app.library.selection(['fuyu-no-denwa', 'garasu-no-mori']).favorite")
+    # The model hears of a change a moment after it is made.
+    starred = "app.library.selection(['fuyu-no-denwa', 'garasu-no-mori']).favorite"
 
     app.click(like="Fuyu no Denwa", in_=WORKS, right=True)
     app.choose("Seleccionar")
@@ -615,18 +615,18 @@ def works(app):
     expect(app.sees("2 seleccionados"), "two chosen")
     app.click("Más opciones", in_=CHOSEN)
     app.choose("Añadir a favoritos")
-    expect(chosen(), "both starred")
+    app.wait(starred)
     app.click("Deshacer")
-    expect(not chosen(), "undone")
+    app.wait(f"!{starred}")
 
     total = app.js("app.library.total")
     app.click("Más opciones", in_=CHOSEN)
     app.choose("Quitar de la biblioteca…")
     app.click("Archivar")
-    expect(app.js("app.library.total") == total - 2, "two fewer")
+    app.wait(f"app.library.total === {total - 2}")
     expect(not app.sees(in_=CHOSEN), "nothing chosen of what left")
     app.click("Deshacer")
-    expect(app.js("app.library.total") == total, "both back")
+    app.wait(f"app.library.total === {total}")
 
     app.scroll(WORKS, 0.5)
     place = at(app, WORKS)
