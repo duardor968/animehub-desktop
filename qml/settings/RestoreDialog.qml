@@ -228,7 +228,7 @@ ModalDialog {
         }
         Button {
             visible: dialog.summed && !dialog.restoring
-            text: "Volver"
+            text: "Elegir otra copia"
             onClicked: dialog.back()
         }
         Button {

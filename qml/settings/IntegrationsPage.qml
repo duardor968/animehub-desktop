@@ -134,7 +134,7 @@ SettingsPage {
         }
         Button {
             id: paste
-            text: "Continuar"
+            text: "Iniciar sesión"
             enabled: address.text.trim() !== ""
             onClicked: {
                 page.anilist.finishSignIn(address.text)

@@ -293,7 +293,7 @@ ModalDialog {
         }
         Button {
             visible: dialog.work !== null
-            text: "Volver"
+            text: "Todos los animes"
             onClicked: dialog.back()
         }
         Button {

@@ -1645,7 +1645,7 @@ def backup(app):
     app.js(f"restoreFrom('{saved.as_uri()}')", **section)
     app.until("what it holds", lambda: app.sees("¿Restaurar esta copia?"))
     expect(app.sees("Ahora"), "what it replaces")
-    app.click("Volver")
+    app.click("Elegir otra copia")
     expect(app.sees("Elegir un archivo…"), "back to choosing")
     app.js(f"restoreFrom('{saved.as_uri()}')", **section)
     app.until("what it holds", lambda: app.sees("¿Restaurar esta copia?"))
@@ -1674,10 +1674,11 @@ def integrations(app):
         return app.js("app.anilist.state") == names.index(name)
 
     def sign_in():
+        address = "Dirección en la que se quedó el navegador"
         app.click("Iniciar sesión")
         app.js("patience = 0", name="integrationsPage")
-        app.until("the way without the browser", lambda: app.sees("Continuar"))
-        app.click("Dirección en la que se quedó el navegador")
+        app.until("the way without the browser", lambda: app.sees(address))
+        app.click(address)
         app.type(RETURN)
         app.key("Return")
 

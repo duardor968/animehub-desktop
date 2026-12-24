@@ -823,16 +823,17 @@ def backup(app, shot):
 
 
 SERVICES = {"name": "integrationsPage"}
+ADDRESS = "Dirección en la que se quedó el navegador"
 
 
 def sign_in(app):
     app.js("openAt('integrations')", name="settingsDialog", hidden=True)
     app.click("Iniciar sesión")
     app.js("patience = 0", **SERVICES)
-    app.until("the way without the browser", lambda: app.sees("Continuar"))
-    app.click("Dirección en la que se quedó el navegador")
+    app.until("the way without the browser", lambda: app.sees(ADDRESS))
+    app.click(ADDRESS)
     app.type(RETURN)
-    app.click("Continuar")
+    app.click("Iniciar sesión")
 
 
 @group("integrations", prepare=connect_services)
@@ -844,15 +845,15 @@ def integrations(app, shot):
     app.click("Iniciar sesión")
     shot(app, "signing-in")
     app.js("patience = 0", **SERVICES)
-    app.until("the way without the browser", lambda: app.sees("Continuar"))
-    app.click("Dirección en la que se quedó el navegador")
+    app.until("the way without the browser", lambda: app.sees(ADDRESS))
+    app.click(ADDRESS)
     app.type("no es")
-    app.click("Continuar")
+    app.click("Iniciar sesión")
     app.settle()
     shot(app, "signing-in-lost")
-    app.click("Dirección en la que se quedó el navegador")
+    app.click(ADDRESS)
     app.type(RETURN)
-    app.click("Continuar")
+    app.click("Iniciar sesión")
     app.wait("app.anilist.state === 5", seconds=60)  # Review
     app.settle()
     shot(app, "review")
@@ -887,6 +888,21 @@ def integrations(app, shot):
     app.wait("app.anilist.state === 2")  # Expired
     app.settle()
     shot(app, "expired")
+
+
+def lose_session(run, profile):
+    """As a damaged library leaves it: there was one, and nobody knows whose."""
+    connect_services(run, profile)
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute("INSERT INTO anilist_account (id, user_id, name, expired) VALUES (1, 0, '', 1)")
+    db.close()
+
+
+@group("integrations-lost", prepare=lose_session)
+def integrations_lost(app, shot):
+    app.js("openAt('integrations')", name="settingsDialog", hidden=True)
+    app.settle()
+    shot(app, "page")
 
 
 @group("settings-jdownloader", settings=JDOWNLOADER | {"jdownloader/mode": "local"})

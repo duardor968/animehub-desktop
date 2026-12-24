@@ -457,7 +457,7 @@ Item {
                     anchors.right: action.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    width: page.narrow ? 124 : 190
+                    width: page.narrow ? 160 : 190
                     height: 40
 
                     Label {
@@ -470,7 +470,7 @@ Item {
                         anchors.baseline: parent.top
                         anchors.baselineOffset: 15
                         visible: text !== ""
-                        text: row.recoverableText !== "" ? row.recoverableText + (page.narrow ? "" : " vistos") : ""
+                        text: row.recoverableText !== "" ? row.recoverableText + " vistos" : ""
                         color: Tokens.accentText
                         font.pixelSize: Tokens.metaSize
                     }
