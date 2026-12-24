@@ -18,6 +18,12 @@ CLIP = HERE.parent / "fixtures" / "media" / "clip.mp4"
 JDOWNLOADER = {"jdownloader/executable": CLIP.as_posix()}
 MB = 1024 * 1024
 DAY = timedelta(days=1)
+# The states the catalog is asked for, as the API takes them.
+STATUSES = {
+    "emision": ("AIRING",),
+    "finalizado": ("FINISHED",),
+    "proximamente": ("UPCOMING", "PAUSED"),
+}
 
 
 def slugify(text):
@@ -350,7 +356,7 @@ class Answers:
             if slugify(first("search")) in work["slug"]
             and (not query.get("category") or slugify(work["kind"]) in query["category"])
             and set(query.get("genre", [])) <= {slugify(genre) for genre in work["genres"]}
-            and first("status", work["status"].lower()).lower() == work["status"].lower()
+            and (not query.get("status") or work["status"] in STATUSES[first("status")])
             and int(first("minYear", "0")) <= work["year"] <= int(first("maxYear", "9999"))
             and work["slug"].startswith(first("letter").lower())
         ]

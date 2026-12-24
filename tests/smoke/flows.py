@@ -797,6 +797,15 @@ def browse(app):
     app.click("Quitar filtros", role="Button", nth=0)
     app.until("the whole catalogue", lambda: app.sees("Episodios recientes"))
 
+    for state, one, other in (("Finalizado", "Hoshikuzu Ferry", "Fuyu no Denwa"),
+                              ("Próximamente o en pausa", "Fuyu no Denwa", "Hoshikuzu Ferry")):  # fmt: skip
+        app.click("Estado", role="ComboBox")
+        app.click(state, role="ListItem")
+        app.until(f"only what is {state}", lambda: app.js("!app.catalog.loading")
+                  and app.sees(one, role="Button") and not app.sees(other, role="Button"))  # fmt: skip
+    app.click("Quitar filtros", role="Button", nth=0)
+    app.until("the whole catalogue", lambda: app.sees("Episodios recientes"))
+
     had = app.js("count", **grid)
     app.run.broken = True
     app.scroll(grid)
