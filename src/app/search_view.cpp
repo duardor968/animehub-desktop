@@ -59,6 +59,15 @@ int distance(QStringView a, QStringView b, int limit) {
     return previous[columns - 1];
 }
 
+// Written without spaces between its words (Japanese, Chinese): one may start anywhere.
+bool unspaced(const QString& word) {
+    return std::ranges::any_of(word, [](QChar c) {
+        const auto script = c.script();
+        return c.isSurrogate() || script == QChar::Script_Han || script == QChar::Script_Hiragana ||
+               script == QChar::Script_Katakana;
+    });
+}
+
 int typosAllowed(qsizetype letters) {
     return letters >= 8 ? 2 : letters >= 4 ? 1 : 0;
 }
@@ -138,12 +147,14 @@ int SearchView::score(const Name& asked, const Name& name, bool loose) {
     }
     const auto begins = [&name](const QString& word) {
         return std::ranges::any_of(
-            name.tokens, [&word](const QString& token) { return token.startsWith(word); });
+                   name.tokens, [&word](const QString& token) { return token.startsWith(word); }) ||
+               (unspaced(word) && name.compact.contains(word));
     };
     if (std::ranges::all_of(asked.tokens, begins)) {
         return 600 - length;
     }
-    if (asked.compact.size() >= 3 && name.compact.contains(asked.compact)) {
+    if ((asked.compact.size() >= 3 || unspaced(asked.compact)) &&
+        name.compact.contains(asked.compact)) {
         return 500 - length;
     }
     if (!loose) {
@@ -258,7 +269,7 @@ QList<SearchView::Row> SearchView::recentRows() const {
                               &library::LibraryEntry::lastActivityAt);
     QList<Row> rows;
     for (const auto* entry : recent.first(shown)) {
-        rows.append(rowOf(*entry, Section::Library));
+        rows.append(rowOf(*entry, Section::Recent));
     }
     return rows;
 }
@@ -351,6 +362,7 @@ void SearchView::open() {
     shown_works_.clear();
     known_.clear();
     touched_ = false;
+    pointed_ = -1;
     readTitles(); // now, not on the first letter
     searching_ = false;
     problem_.clear();
@@ -370,6 +382,7 @@ void SearchView::setQuery(const QString& query) {
         return; // a space while typing asks for the same
     }
     touched_ = false;
+    pointed_ = -1;
     debounce_.stop();
     request_.reset();
     searching_ = false;
@@ -482,35 +495,34 @@ QList<SearchView::Row> SearchView::compose(const QList<api::AnimeSummary>& works
 
 void SearchView::merge(const QList<api::AnimeSummary>& works) {
     auto rows = compose(works);
+    const auto pointed = std::min<int>(pointed_, static_cast<int>(rows_.size()) - 1);
     // On nothing, or on "search the catalog", which this answers: the first one.
-    if (rows_.isEmpty() || (!touched_ && rows_[current_].id == kSearchCatalog)) {
+    if (rows_.isEmpty() || (!touched_ && pointed < 0 && rows_[current_].id == kSearchCatalog)) {
         setRows(rows, 0);
         return;
     }
-    const auto held = rows_[current_];
-    const auto now = std::ranges::find(rows, held.id, &Row::id) - rows.begin();
+    const auto now = std::ranges::find(rows, rows_[current_].id, &Row::id) - rows.begin();
     // Untouched, the first row may get above it the one called just so.
-    if (!touched_ && now < rows.size() &&
+    if (!touched_ && pointed < 0 && now < rows.size() &&
         std::ranges::all_of(
             rows.first(now), [](const Row& row) { return row.section == Section::Best; })) {
         setRows(rows, static_cast<int>(now));
         return;
     }
-    // Everything down to the current row stays as it was: first what is left of its section, then
-    // the sections not begun yet.
-    auto fixed = rows_.first(current_ + 1);
+    // Everything down to the current row and to the pointer stays as it was: first what is left of
+    // the section they end in, then the sections not begun yet.
+    auto fixed = rows_.first(std::max(current_, pointed) + 1);
+    const auto held = fixed.last().section;
     for (auto& row : rows) {
-        if (row.section == Section::Best && held.section != Section::Best) {
+        if (row.section == Section::Best && held != Section::Best) {
             row.section = row.owned ? Section::Library : Section::Catalog;
         }
     }
     rows.removeIf([&](const Row& row) {
         return std::ranges::contains(fixed, row.id, &Row::id) ||
-               (row.section != held.section &&
-                std::ranges::contains(fixed, row.section, &Row::section));
+               (row.section != held && std::ranges::contains(fixed, row.section, &Row::section));
     });
-    std::ranges::stable_partition(rows,
-                                  [&held](const Row& row) { return row.section == held.section; });
+    std::ranges::stable_partition(rows, [held](const Row& row) { return row.section == held; });
     setRows(fixed + rows, current_);
 }
 
@@ -600,12 +612,11 @@ QVariant SearchView::data(const QModelIndex& index, int role) const {
     const auto& row = rows_[index.row()];
     switch (role) {
     case SectionRole:
-        if (query_.simplified().isEmpty() && row.section == Section::Library) {
-            return QStringLiteral("Recientes");
-        }
         switch (row.section) {
         case Section::Best:
             return QStringLiteral("Mejor resultado");
+        case Section::Recent:
+            return QStringLiteral("Recientes");
         case Section::Library:
             return QStringLiteral("Biblioteca");
         case Section::Catalog:

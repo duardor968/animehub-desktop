@@ -24,7 +24,7 @@ namespace animehub::app {
 // arrives late never changes which row is current, nor moves one the user is on.
 //
 // The shell calls open() as it shows the list, binds the text to `query`, the current row to
-// `current` (moveCurrent() for the arrows, touch() when the pointer moves over the list) and
+// `current` (moveCurrent() for the arrows, touch() as the pointer moves over the rows) and
 // activate() to Intro or a click.
 class SearchView final : public QAbstractListModel {
     Q_OBJECT
@@ -86,9 +86,9 @@ public:
     Q_INVOKABLE void open();
     // Up or down, around the ends.
     Q_INVOKABLE void moveCurrent(int by);
-    // The user points at a row: from here on none above or under the pointer moves.
-    Q_INVOKABLE void touch() {
-        touched_ = true;
+    // The pointer moved to `row`, or left the list (-1): what comes from the catalog goes below it.
+    Q_INVOKABLE void touch(int row) {
+        pointed_ = row;
     }
     Q_INVOKABLE void activate(int row);
 
@@ -113,7 +113,7 @@ signals:
 private:
     friend struct RowReconcile;
 
-    enum class Section { Best, Library, Catalog, Actions };
+    enum class Section { Best, Recent, Library, Catalog, Actions };
     struct Row {
         Section section = Section::Actions;
         QString id;
@@ -152,7 +152,8 @@ private:
     [[nodiscard]] Row rowOf(const api::AnimeSummary& anime) const;
     // Every row for the query, with these works of the catalog.
     [[nodiscard]] QList<Row> compose(const QList<api::AnimeSummary>& works);
-    // The catalog answered: its works go in without touching the row the user is on.
+    // The catalog answered: its works go in without moving the row the user is on, nor the one
+    // under the pointer.
     void merge(const QList<api::AnimeSummary>& works);
     void setRows(const QList<Row>& rows, int current);
     void askCatalog();
@@ -165,6 +166,7 @@ private:
     QList<Row> rows_;
     int current_ = -1;
     bool touched_ = false; // the user moved to a row
+    int pointed_ = -1;     // the row under the pointer, once it moved
     bool searching_ = false;
     QString problem_;
     QList<Work> works_;

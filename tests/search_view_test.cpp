@@ -129,6 +129,8 @@ private slots:
         QTest::newRow("letters swapped") << QStringLiteral("freiren") << frieren;
         QTest::newRow("a letter missing") << QStringLiteral("shingki") << titan;
         QTest::newRow("a letter more") << QStringLiteral("kyojjin") << titan;
+        QTest::newRow("the end of a name without spaces") << QStringLiteral("巨人") << titan;
+        QTest::newRow("parts of it") << QStringLiteral("進撃 巨人") << titan;
         QTest::newRow("two typos in a long word") << QStringLiteral("shokugegy") << souma;
     }
     void findsByAnyOfItsNames() {
@@ -142,7 +144,8 @@ private slots:
         QVERIFY(fixture.add(QStringLiteral("zero"),
                             QStringLiteral("Re:Zero kara Hajimeru Isekai Seikatsu")));
         QVERIFY(fixture.add(QStringLiteral("soma"), QStringLiteral("Shokugeki no Sōma")));
-        QVERIFY(fixture.add(QStringLiteral("titan"), QStringLiteral("Shingeki no Kyojin")));
+        QVERIFY(fixture.add(QStringLiteral("titan"), QStringLiteral("Shingeki no Kyojin"), 1, 0,
+                            done, QStringLiteral("進撃の巨人")));
         QVERIFY(fixture.add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop")));
         palette.show();
         palette.search->setQuery(text);
@@ -243,6 +246,52 @@ private slots:
         QCOMPARE(search.current(), 0);
     }
 
+    // Under the pointer too, wherever the current row is: a click opens what was seen there.
+    void nothingMovesUnderThePointer() {
+        Palette palette;
+        for (const auto& title : {"Naruto Shippuuden", "Naruto Movie", "Naruto Special"}) {
+            const auto name = QString::fromLatin1(title);
+            QVERIFY(palette.fixture->add(name.toLower().replace(u' ', u'-'), name));
+        }
+        palette.answers.insert(QStringLiteral("naruto"),
+                               {QStringLiteral("Naruto"), QStringLiteral("Naruto SD")});
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("naruto"));
+        search.touch(3); // "search the catalog", the last one
+        const auto before = palette.rows();
+        QCOMPARE(before.size(), 4);
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.rows().first(4), before);
+        QCOMPARE(search.current(), 0);
+        QCOMPARE(palette.titles(kCatalog),
+                 (QStringList{QStringLiteral("Naruto"), QStringLiteral("Naruto SD")}));
+        // Out of the list, the one called just so goes first again.
+        search.open();
+        search.setQuery(QStringLiteral("naruto s"));
+        search.touch(1);
+        search.touch(-1);
+        palette.answers.insert(QStringLiteral("naruto s"), {QStringLiteral("Naruto S")});
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.at(0), QStringLiteral("Naruto S"));
+    }
+
+    // A row that stays as the text begins says it is in another section now.
+    void aRowSaysItsNewSection() {
+        Palette palette;
+        QVERIFY(
+            palette.fixture->add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop"), 2, 1));
+        palette.show();
+        auto& search = *palette.search;
+        QCOMPARE(palette.at(0, SearchView::SectionRole), QStringLiteral("Recientes"));
+        QSignalSpy changed(&search, &SearchView::dataChanged);
+        search.setQuery(QStringLiteral("c"));
+        QCOMPARE(palette.at(0), QStringLiteral("Cowboy Bebop"));
+        QCOMPARE(palette.at(0, SearchView::SectionRole), kLibrary);
+        QVERIFY(!changed.isEmpty());
+        QVERIFY(changed.first().at(2).value<QList<int>>().contains(SearchView::SectionRole));
+    }
+
     void anExactTitleFoundLateGoesFirst() {
         Palette palette;
         QVERIFY(palette.fixture->add(QStringLiteral("shippuuden"),
@@ -308,8 +357,8 @@ private slots:
         palette.status = 429;
         palette.show();
         palette.search->setQuery(QStringLiteral("dan"));
-        QTRY_COMPARE(palette.asked.size(), 1);
-        QTest::qWait(50);
+        QSignalSpy answered(&palette.fixture->network, &QNetworkAccessManager::finished);
+        QTRY_COMPARE(answered.size(), 1);
         palette.status = 200;
         QElapsedTimer clock;
         clock.start();
