@@ -1,7 +1,9 @@
 import QtQuick
+// By its name alone qmllint takes the template that the module brings along.
+import "." as Own
 
 // One choice of a SegmentedControl. The page says which is `selected`: a click only asks for it.
-Button {
+Own.Button {
     property bool selected: false
 
     flat: true
