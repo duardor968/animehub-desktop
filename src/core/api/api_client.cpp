@@ -240,6 +240,11 @@ void ApiClient::send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, 
                      RawCallback done) {
     // A reply whose context died still has to be released.
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    // Nobody waits for it any more: it stops taking the connection.
+    connect(context, &QObject::destroyed, reply, [reply](QObject* gone) {
+        disconnect(reply, nullptr, gone, nullptr);
+        reply->abort();
+    });
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
         if (received > kMaxBodyBytes) {
             reply->abort();

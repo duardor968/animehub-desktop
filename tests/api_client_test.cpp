@@ -206,6 +206,22 @@ private slots:
         QCOMPARE(calls, 0);
     }
 
+    // A search nobody waits for any more frees its connection at once, not when it is answered.
+    void cancelsTheRequestOfADeadContext() {
+        server_->route("GET", "/api/v1/catalog/suggestions", [](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.body = fixture("suggestions.json"), .delayMs = 4000};
+        });
+        QSignalSpy finished(network_.get(), &QNetworkAccessManager::finished);
+        auto context = std::make_unique<QObject>();
+        Collected<QList<AnimeSummary>> collected;
+        client_->suggestions(QStringLiteral("frieren"), context.get(), collected.callback());
+        QTRY_COMPARE(server_->count("/api/v1/catalog/suggestions"), 1);
+        QCOMPARE(finished.size(), 0);
+        context.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 1000);
+        QVERIFY(collected.results.isEmpty());
+    }
+
     void buildsCatalogQueries() {
         const auto url =
             ApiClient::catalogUrl(QUrl(QStringLiteral("https://api.test/api/v1/")),
