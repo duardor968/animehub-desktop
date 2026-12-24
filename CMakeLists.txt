@@ -153,6 +153,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/title_search.h
   src/app/tray_notifier.cpp
   src/app/tray_notifier.h
+  src/app/up_next_view.cpp
+  src/app/up_next_view.h
   src/app/update_view.cpp
   src/app/update_view.h
 )
