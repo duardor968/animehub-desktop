@@ -1,0 +1,207 @@
+"""AnimeHub with its hidden window, driven from here: src/app/smoke_driver.h answers."""
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from fixture import slugify
+
+WINDOWS = sys.platform == "win32"
+
+
+class Failure(Exception):
+    pass
+
+
+def environment(exe, scale):
+    """A run's own environment: nothing of this machine's language, zone or scale leaks in."""
+    env = {
+        **os.environ,
+        "TZ": "UTC0",
+        "LC_ALL": "C.UTF-8",
+        "QT_ENABLE_HIGHDPI_SCALING": "0",
+        "QT_SCALE_FACTOR": f"{scale:g}",
+        "QT_QPA_PLATFORM": "windows" if WINDOWS else "xcb",
+        "QT_COMMAND_LINE_PARSER_NO_GUI_MESSAGE_BOXES": "1",
+        # Qt's caches of shaders and QML go to the installed app's folder: neither is written.
+        "QSG_RHI_DISABLE_DISK_CACHE": "1",
+        "QML_DISK_CACHE": "aot",
+    }
+    env.pop("ANIMEHUB_API_URL", None)
+    if WINDOWS:
+        cache = (exe.parent / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+        found = re.search(r"^Qt6_DIR:PATH=(.+)/lib/cmake/Qt6$", cache, re.M)
+        if not found:
+            raise SystemExit(f"No Qt in {exe.parent / 'CMakeCache.txt'}")
+        env["PATH"] = f"{Path(found[1]) / 'bin'};{env['PATH']}"
+    else:
+        env["LP_NUM_THREADS"] = "2"  # Mesa draws in software, one app per job
+        # mpv reads the user's configuration on Linux: this one shows nothing and is silent.
+        silent = exe.parent / "smoke-bin"
+        silent.mkdir(exist_ok=True)
+        wrapper = silent / "mpv"
+        if not wrapper.exists() and (mpv := shutil.which("mpv")):
+            draft = silent / f"mpv.{os.getpid()}.{id(env)}"
+            draft.write_text(f'#!/bin/sh\nexec {mpv} --vo=null --ao=null "$@"\n')
+            draft.chmod(0o755)
+            draft.replace(wrapper)
+        env["PATH"] = f"{silent}:{env['PATH']}"
+    return env
+
+
+def start(exe, profile, size, scale, api, now, *options):
+    """The app with its window hidden and its clock still; what it says goes to app.log."""
+    command = [
+        str(exe), "--data-dir", str(profile), "--api-base-url", api, "--smoke-hidden-native",
+        "--smoke-clock", now, "--smoke-size", size, *options,
+    ]  # fmt: skip
+    log = open(profile / "app.log", "w+", encoding="utf-8", errors="replace")
+    process = subprocess.Popen(
+        command,
+        env=environment(exe, scale),
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS else 0,
+    )
+    return process, log
+
+
+class App:
+    def __init__(self, exe, profile, size, scale, api, now, servers=None, transfers=False):
+        self.socket = None
+        listener = socket.create_server(("127.0.0.1", 0))
+        options = ["--smoke-driver", str(listener.getsockname()[1])]
+        if servers:
+            options += ["--smoke-servers", servers]
+        if transfers:
+            options.append("--enable-profile-transfers")
+        self.process, self.log = start(exe, profile, size, scale, api, now, *options)
+        try:
+            self.socket = self._accept(listener)
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            listener.close()
+        self.answers = self.socket.makefile("r", encoding="utf-8")
+        self.settle()
+
+    def _accept(self, listener):
+        listener.settimeout(0.5)
+        for _ in range(240):
+            try:
+                connection, _ = listener.accept()
+                connection.settimeout(120)
+                return connection
+            except TimeoutError:
+                if self.process.poll() is not None:
+                    raise Failure(f"the app left with {self.process.returncode}: {self.output()}")
+        raise Failure("the app never started")
+
+    def output(self):
+        self.log.flush()
+        self.log.seek(0)
+        return self.log.read()
+
+    def close(self):
+        if self.socket:
+            with contextlib.suppress(OSError):
+                self.socket.shutdown(socket.SHUT_RDWR)
+            self.socket.close()
+        try:
+            self.process.wait(15)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.log.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def send(self, command, **fields):
+        request = {"do": command, **{k: v for k, v in fields.items() if v is not None}}
+        try:
+            self.socket.sendall(json.dumps(request).encode() + b"\n")
+            line = self.answers.readline()
+        except OSError as error:
+            raise Failure(f"no answer to {request}: {error}\n{self.output()[-2000:]}") from None
+        if not line:
+            raise Failure(f"the app left at {request}\n{self.output()[-2000:]}")
+        answer = json.loads(line)
+        if "error" in answer:
+            raise Failure(f"{answer['error']}  <- {json.dumps(request, ensure_ascii=False)}")
+        return answer["ok"]
+
+    # What a person does. The selector's fields are those of Driver::find().
+    def click(self, label=None, right=False, **on):
+        self.send("click", on=selector(label, on), button="right" if right else None)
+
+    def hover(self, label=None, **on):
+        self.send("hover", on=selector(label, on))
+
+    def page(self, name):
+        """One of the tabs above: Biblioteca, Catálogo, Horario or Descargas."""
+        self.click(name, type="PageTab")
+
+    def choose(self, entry):
+        """An entry of the menu that is open."""
+        self.click(entry, type="MenuEntry")
+
+    def anime(self, title):
+        """The page of a work of the library, as a notification opens it."""
+        self.js(f"window.openAnime('{slugify(title)}')")
+        self.settle()
+
+    def key(self, *keys):
+        for key in keys:
+            self.send("key", text=key)
+
+    def type(self, text):
+        self.send("type", text=text)
+
+    # What a person sees.
+    def find(self, label=None, **on):
+        return self.send("find", on=selector(label, on))
+
+    def sees(self, label=None, **on):
+        return bool(self.find(label, **on))
+
+    def focus(self):
+        return self.send("focus")
+
+    # JavaScript in the scope of the window, or of the object `on` finds.
+    def js(self, code, **on):
+        return self.send("eval", js=code, on=on or None)
+
+    def wait(self, code, seconds=10, **on):
+        return self.send("wait", js=code, on=on or None, ms=int(seconds * 1000))
+
+    def until(self, what, test, seconds=30):
+        """Waits for what does not come at once: a file, a transfer, the player, an answer."""
+        deadline = time.monotonic() + seconds
+        self.settle()
+        while not test():
+            if time.monotonic() > deadline:
+                raise Failure(f"it never happened in {seconds} s: {what}")
+            time.sleep(0.1)
+            self.settle()
+
+    def settle(self):
+        self.send("settle")
+
+
+def selector(label, on):
+    if "in_" in on:
+        on["in"] = on.pop("in_")
+    return {"label": label, **on} if label else on
