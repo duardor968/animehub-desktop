@@ -322,6 +322,7 @@ struct FakeDownloadFixture {
     std::chrono::milliseconds engineRestartDelay{20};
     std::chrono::milliseconds saveRetryInterval{20};
     std::chrono::milliseconds undoTime{20};
+    std::function<qint64(const QString&)> freeSpace; // the disk's when empty
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -370,6 +371,7 @@ struct FakeDownloadFixture {
         engineRestartDelay = std::chrono::milliseconds(20);
         saveRetryInterval = std::chrono::milliseconds(20);
         undoTime = std::chrono::milliseconds(20);
+        freeSpace = {};
         if (start_manager) {
             makeManager();
         }
@@ -411,7 +413,7 @@ struct FakeDownloadFixture {
                     return launchJd && launchJd();
                 },
                 jdLaunchWait, pollInterval, jdPollInterval, nowLocal, nowUtc, jdStartPoll,
-                engineRestartDelay, saveRetryInterval, undoTime},
+                engineRestartDelay, saveRetryInterval, undoTime, freeSpace},
             [this] {
                 return downloads::DownloadSettings{.directory = downloadsDir,
                                                    .providers = providers,

@@ -15,6 +15,7 @@ class DownloadManagerQueueTest final : public QObject {
     Q_OBJECT
 
     FakeDownloadFixture f_;
+    std::function<qint64()> room_;
 
 private slots:
     void init() {
@@ -1852,6 +1853,121 @@ private slots:
         QVERIFY(f_.repository->abandoned()->isEmpty());
     }
 
+    // Red zone: a full disk with bytes that only wait for an undo. The oldest go, as many as the
+    // download needs, and the rest keep theirs.
+    void roomComesFromWhatOnlyWaitsForItsUndo() {
+        const auto half = megaEncrypted().size() / 2;
+        const auto [removed, partials] = removeHalfDone({2, 1, 3});
+        roomLeft(2 * megaEncrypted().size() - half);
+        const auto id = downloadBebop();
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->active(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Completed);
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath),
+                 megaVectors().value(u"plainSha256").toString());
+        QVERIFY(!QFileInfo::exists(partials[2]));
+        QCOMPARE(QFileInfo(partials[1]).size(), half);
+        QCOMPARE(QFileInfo(partials[3]).size(), half);
+        QCOMPARE(f_.repository->abandoned()->size(), 2);
+
+        // Undone, the ones with bytes go on from them and the other one from the start.
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(f_.manager->putBack(removed), 3);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->bytesDone, half);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->bytesDone, 0);
+        QCOMPARE(f_.taskFor(kFrieren, 3)->bytesDone, half);
+    }
+
+    // Red zone: bytes that would not make enough room are not given up for nothing.
+    void noUndoIsLostForRoomThatWouldNotBeEnough() {
+        const auto half = megaEncrypted().size() / 2;
+        const auto [removed, partials] = removeHalfDone({1, 2});
+        roomLeft(2 * megaEncrypted().size() - 2 * half - 100);
+        const auto id = downloadBebop();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::NoSpace);
+        QCOMPARE(QFileInfo(partials[1]).size(), half);
+        QCOMPARE(QFileInfo(partials[2]).size(), half);
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(f_.manager->putBack(removed), 2);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->bytesDone, half);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->bytesDone, half);
+    }
+
+    // The same when the disk fills up during the transfer.
+    void aTransferThatFillsTheDiskGetsThatRoomToo() {
+        const auto [removed, partials] = removeHalfDone({1});
+        int transfers = 0;
+        f_.engine->setAddHandler([&](FakeTransferEngine::Entry& entry) {
+            if (++transfers == 1) {
+                roomLeft(2 * megaEncrypted().size() - 1);
+                entry.status = decltype(entry.status)::Error;
+                entry.errorCode = 9;
+            } else {
+                FakeTransferEngine::writeBytes(entry.partialPath, megaEncrypted());
+                entry.status = decltype(entry.status)::Complete;
+                entry.completedBytes = entry.totalBytes = megaEncrypted().size();
+            }
+            return std::optional<QString>();
+        });
+        const auto id = downloadBebop(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->active(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Completed);
+        QCOMPARE(transfers, 2);
+        QVERIFY(!QFileInfo::exists(partials[1]));
+    }
+
+    // aria2 ended while it wrote its control file for the first time: which bytes are good is
+    // not known, not even when the file has its whole length.
+    void bytesWithoutTheirControlFileAreNotTrusted_data() {
+        QTest::addColumn<bool>("whole");
+        QTest::newRow("half") << false;
+        QTest::newRow("whole length") << true;
+    }
+    void bytesWithoutTheirControlFileAreNotTrusted() {
+        QFETCH(bool, whole);
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(whole ? megaEncrypted().size() : 64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone > 0, kDownloadTestTimeout);
+        const auto partial = f_.taskOf(id)->targetPath + u".mega"_s;
+        f_.manager->pauseAll();
+        QVERIFY(QFile::rename(partial + u".aria2"_s, partial + u".aria2__temp"_s));
+        std::optional<bool> found;
+        f_.restart(true, [&found](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            found = QFileInfo::exists(entry.partialPath) ||
+                    QFileInfo::exists(entry.partialPath + u".aria2__temp"_s);
+            FakeTransferEngine::writeBytes(entry.partialPath, megaEncrypted());
+            entry.status = decltype(entry.status)::Complete;
+            entry.completedBytes = entry.totalBytes = megaEncrypted().size();
+            return std::nullopt;
+        });
+        f_.manager->resumeAll();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(found, false);
+        QCOMPARE(sha256File(f_.taskOf(id)->targetPath),
+                 megaVectors().value(u"plainSha256").toString());
+        QCOMPARE(videos(), QStringList{QFileInfo(f_.taskOf(id)->targetPath).fileName()});
+    }
+
+    // What aria2 was saving goes with the rest: left behind, it would keep the folder.
+    void aRemovedSeriesLeavesNothingAria2WasSaving() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone > 0, kDownloadTestTimeout);
+        const auto target = f_.taskOf(id)->targetPath;
+        const auto folder = QFileInfo(target).absolutePath();
+        FakeTransferEngine::writeBytes(target + u".mega.aria2__temp"_s, "ctrl");
+        QCOMPARE(f_.manager->removeAll({id}).size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(folder), kDownloadTestTimeout);
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        QCOMPARE(QFileInfo(f_.taskFor(kFrieren, 2)->targetPath).absolutePath(), folder);
+    }
+
     // Its folder is the series' while its partial files are there, and goes with the last one:
     // left behind, the series would download to another.
     void aSeriesRemovedWholeKeepsItsFolder() {
@@ -1926,6 +2042,61 @@ private slots:
     }
 
 private:
+    // Episodes of Frieren half done, out of the queue one by one with ten minutes to undo it, and
+    // their partial files by number.
+    std::pair<QList<Task>, QHash<double, QString>> removeHalfDone(const QList<double>& numbers) {
+        f_.undoTime = std::chrono::minutes(10);
+        f_.maxConcurrent = static_cast<int>(numbers.size());
+        f_.freeSpace = [this](const QString&) { return room_ ? room_() : qint64(1) << 40; };
+        room_ = {};
+        f_.restart();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
+        f_.serveMegaApi();
+        const auto half = megaEncrypted().size() / 2;
+        f_.engine->setAutoHold(half, megaEncrypted().size());
+        QList<Task> removed;
+        QHash<double, QString> partials;
+        if (!f_.enqueueMany(kFrieren, numbers) ||
+            !QTest::qWaitFor(
+                [&] {
+                    return std::ranges::all_of(numbers, [&](double number) {
+                        return f_.taskFor(kFrieren, number)->bytesDone == half;
+                    });
+                },
+                kDownloadTestTimeout)) {
+            qFatal("downloads did not start");
+        }
+        for (const auto number : numbers) {
+            partials.insert(number, f_.taskFor(kFrieren, number)->targetPath + u".mega"_s);
+            removed.append(f_.manager->removeAll({f_.taskFor(kFrieren, number)->id}));
+        }
+        return {removed, partials};
+    }
+
+    // From now on the disk has `bytes` left over the margin, and what is deleted from it.
+    void roomLeft(qint64 bytes) {
+        const auto used = [this] {
+            qint64 sum = 0;
+            QDirIterator it(f_.downloadsDir, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                sum += it.nextFileInfo().size();
+            }
+            return sum;
+        };
+        room_ = [used, capacity = 256LL * 1024 * 1024 + bytes + used()] {
+            return capacity - used();
+        };
+    }
+
+    qint64 downloadBebop(bool completes = true) {
+        if (completes) {
+            f_.engine->setAutoComplete(megaEncrypted());
+        }
+        const auto id = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
+        return id.value_or(0);
+    }
+
     // Two MEGA episodes of Frieren transferring, with bytes on disk and the engine holding them.
     std::pair<qint64, qint64> startTwoMegaDownloads() {
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}));

@@ -94,6 +94,8 @@ public:
         std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
         // How long the partial files of what removeAll() took out wait for putBack().
         std::chrono::milliseconds undoTime = std::chrono::seconds(60);
+        // The free bytes of the disk a folder is on; the disk's own answer when not given.
+        std::function<qint64(const QString& folder)> freeSpace;
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -156,9 +158,9 @@ public:
     void retry(qint64 id);
     void retryAll(const QList<qint64>& ids);
     // Out of the list in one transaction, whatever their state: the unfinished ones are cancelled
-    // and their partial files go after `Services::undoTime`, or at the next start; the finished
-    // ones keep their video. Returns them as they were, for putBack(); what JDownloader already
-    // has leaves once JDownloader lets it go.
+    // and their partial files go after `Services::undoTime`, at the next start, or before if a
+    // download has no other room; the finished ones keep their video. Returns them as they were,
+    // for putBack(); what JDownloader already has leaves once JDownloader lets it go.
     QList<Task> removeAll(const QList<qint64>& ids);
     // Undoes removeAll(): each task is back in its place and goes on from the bytes it had, or
     // from the start once its partial files are gone and for what JDownloader had. An episode
@@ -203,6 +205,7 @@ public:
     [[nodiscard]] int forcedActiveCount() const;
     // Completed, but the library could not record its video yet: that is tried again.
     [[nodiscard]] bool recordPending(qint64 id) const;
+    [[nodiscard]] bool recordPending(const QString& slug, double number) const;
 
 signals:
     void loaded(); // the queue saved by the previous session is ready
@@ -352,6 +355,14 @@ private:
     // them have any is asked off the interface's thread.
     void discardPartials(const QList<AbandonedPartials>& left, std::chrono::milliseconds wait = {});
     void searchPartials(quint64 search, const QList<AbandonedPartials>& left);
+    // The partial files of these go now, and with them their undo.
+    void releaseDiscarded(const QList<AbandonedPartials>& gone);
+    // Whether the disk of `folder` is getting the `missing` bytes from partial files that only
+    // wait for an undo: the oldest go first, and none when all of them would not be enough.
+    bool makeRoom(const QString& folder, qint64 missing);
+    // The free bytes the task's transfer into `partial` needs, with room to decrypt what MEGA
+    // sends.
+    [[nodiscard]] static qint64 neededSpace(const QString& partial, qint64 size);
     // Their partial files are gone, or a task's again: nothing left to do at the next start.
     void settlePartials(const QList<AbandonedPartials>& left);
     // The folder under `directory` for the series' new episodes.
@@ -438,6 +449,8 @@ private:
     // starts from nothing.
     QHash<QString, Discarded> discarded_;
     quint64 discard_search_ = 0;
+    // Files deleted to make room that aria2 has not let go of yet.
+    QSet<QString> releasing_;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;
