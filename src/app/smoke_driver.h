@@ -232,9 +232,14 @@ private:
             return true;
         }
         if (name == u"speed") {
-            for (int i = 0; i < 60; ++i) {
-                const int native = 1'250'000 + (i % 8) * 90'000;
-                downloads_->recordSpeedSample(native + 900'000 + (i % 5) * 80'000, native);
+            // Each one: how many seconds ago, the total and AnimeHub's own, in bytes per second.
+            const auto readings = request.value(QStringLiteral("readings")).toArray();
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            for (const auto& each : readings) {
+                const auto reading = each.toArray();
+                downloads_->recordSpeed({.at = now - std::llround(reading.at(0).toDouble() * 1000),
+                                         .total = reading.at(1).toInteger(),
+                                         .native = reading.at(2).toInteger()});
             }
             return true;
         }

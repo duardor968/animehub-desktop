@@ -143,8 +143,10 @@ qt_add_executable(animehub-desktop WIN32
   src/app/search_view.h
   src/app/shell.cpp
   src/app/shell.h
-  src/app/speed_graph_item.cpp
-  src/app/speed_graph_item.h
+  src/app/speed_curve.cpp
+  src/app/speed_curve.h
+  src/app/speed_history.cpp
+  src/app/speed_history.h
   src/app/stats_view.cpp
   src/app/stats_view.h
   src/app/storage_view.cpp
@@ -248,8 +250,8 @@ qt_add_qml_module(animehub-desktop
     qml/downloads/SeriesMenu.qml
     qml/downloads/SeriesRow.qml
     qml/downloads/SeriesSection.qml
-    qml/downloads/SpeedGraph.qml
-    qml/downloads/SpeedPanel.qml
+    qml/downloads/SpeedFigures.qml
+    qml/downloads/SpeedHorizon.qml
     qml/downloads/StateLine.qml
     qml/downloads/TaskMenu.qml
     qml/downloads/TransportButton.qml
@@ -325,6 +327,8 @@ qt_add_qml_module(animehub-desktop
     assets/animehub.png
     qml/components/shaders/backdrop.frag.qsb
     qml/components/shaders/picture.frag.qsb
+    qml/downloads/shaders/speed.frag.qsb
+    qml/downloads/shaders/speed.vert.qsb
 )
 
 # Offline-first release notes, from docs/novedades and the `v*` git tags, into `:/AnimeHub/releases.json`.

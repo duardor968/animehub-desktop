@@ -12,7 +12,8 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
-from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes, versions, write_playlist
+from fixture import (CLIP, JDOWNLOADER, connect_services, move_videos, slugify, speeds, true_sizes, versions,
+                     write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -127,8 +128,12 @@ def episodes_as(app, look):
 def downloads(app):
     queue_three(app)
 
+    horizon = {"like": "Gráfica de velocidad:"}
+    expect(app.sees(**horizon), "the history of the speed while it downloads")
     app.click("Pausar cola")
     app.until("the whole queue stops", lambda: "downloading" not in states(app, FIRST).values())
+    app.until("with nothing downloading the history goes", lambda: not app.sees(**horizon))
+    expect(not app.sees(like="Velocidad actual:"), "its figures to go with it")
     app.click("Reanudar cola")
     app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
 
@@ -399,6 +404,49 @@ def downloads_hours(app):
     app.click("20", type="ItemDelegate")
     app.click("Aplicar horario de descargas")
     expect(minutes("scheduleEndMinute") % 60 == 20, "the one chosen in the list")
+
+
+@flow("downloads-speed")
+def downloads_speed(app):
+    """The history of the speed: the figures are those of its last reading, the keyboard goes
+    through the others, and a press limits it."""
+    def said(value):
+        return f"{value / 1e6:.1f} MB/s".replace(".", ",") if value >= 1e6 else f"{value // 1000} KB/s"
+
+    def large():
+        """What the large figure reads; its name is always the speed of now."""
+        return app.js("text", like="Velocidad actual:")
+
+    readings = speeds()
+    at = {ago: (total, own) for ago, total, own in readings}
+    now, own = at[0]
+    app.page("Descargas")
+    app.send("speed", readings=readings)
+    expect(app.sees(f"Velocidad actual: {said(now)}") and large() == said(now), "the last reading in large")
+    expect(app.sees(f"AnimeHub: {said(own)}") and app.sees(f"JDownloader: {said(now - own)}"),
+           "whose speed is whose")  # fmt: skip
+    told = app.find(like="Gráfica de velocidad:")[0]["labels"]
+    peak = said(max(total for total, _ in at.values()))
+    expect(any(said(now) in label and f"máximo {peak}" in label for label in told),
+           f"the speed and the highest for who hears it, not {told}")  # fmt: skip
+
+    app.js("forceActiveFocus(Qt.TabFocusReason)", like="Gráfica de velocidad:")
+    # The newest on view is the one that has been read past already.
+    for key, ago in (("Left", 4), ("Left", 6), ("PgUp", 16), ("Right", 14)):
+        app.key(key)
+        expect(app.sees(f"hace {ago} s"), f"{key} to look {ago} s back")
+        expect(large() == said(at[ago][0]), f"what was read {ago} s ago, not {large()}")
+    app.key("End")
+    expect(large() == said(now) and not app.sees("hace 14 s"), "End to be back at now")
+    app.key("Left", "Esc")
+    expect(large() == said(now) and not app.sees("hace 4 s"), "Esc too")
+
+    app.key("Return")
+    expect(app.js("opened", name="nativeLimitPopup"), "Return to open the limit")
+    app.key("Esc")
+    expect(not app.js("opened", name="nativeLimitPopup", hidden=True), "Esc to close it")
+    expect(any("Gráfica de velocidad" in label for label in app.focus()["labels"]),
+           f"the keyboard back on the history, not {app.focus()}")  # fmt: skip
 
 
 @flow("downloads-still", transfers=True, prepare=slow_downloads,

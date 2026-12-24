@@ -28,6 +28,7 @@
 #include <numeric>
 
 using namespace animehub;
+using animehub::app::SpeedHistory;
 using animehub::testing::HttpTestServer;
 
 namespace {
@@ -797,15 +798,14 @@ private slots:
         };
         QCOMPARE(notify_name("totalText"), QByteArray("totalChanged"));
         QCOMPARE(notify_name("speedText"), QByteArray("speedChanged"));
-        QCOMPARE(notify_name("nativeSpeedSamples"), QByteArray("speedChanged"));
+        QCOMPARE(notify_name("speedHistory"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("nativeSpeedText"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("jdSpeedText"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("jdActive"), QByteArray("jdActiveChanged"));
         QCOMPARE(notify_name("barProgress"), QByteArray("barChanged"));
         QCOMPARE(notify_name("canPauseAll"), QByteArray("controlsChanged"));
 
-        QCOMPARE(view.speedSamples().size(), 60);
-        QCOMPARE(view.nativeSpeedSamples().size(), 60);
+        QVERIFY(view.speedHistory().readings().isEmpty());
         QVERIFY(!view.jdActive());
 
         QSignalSpy speed_spy(&view, &app::DownloadsView::speedChanged);
@@ -814,20 +814,20 @@ private slots:
         QSignalSpy bar_spy(&view, &app::DownloadsView::barChanged);
         QSignalSpy header_spy(&view, &app::DownloadsView::headerChanged);
 
-        view.recordSpeedSample(3'500'000, 1'500'000);
+        view.recordSpeed({.at = 1000, .total = 3'500'000, .native = 1'500'000});
         QCOMPARE(speed_spy.size(), 1);
         QCOMPARE(total_spy.size(), 0);
         QCOMPARE(summary_spy.size(), 1);
         QVERIFY(view.jdActive());
-        QCOMPARE(view.speedSamples().last(), 3'500'000.0);
-        QCOMPARE(view.nativeSpeedSamples().last(), 1'500'000.0);
+        QCOMPARE(view.speedHistory().readings().last(),
+                 (app::SpeedReading{.at = 1000, .total = 3'500'000, .native = 1'500'000}));
         QCOMPARE(view.speedText(), QStringLiteral("3,5 MB/s"));
         QCOMPARE(view.nativeSpeedText(), QStringLiteral("1,5 MB/s"));
         QCOMPARE(view.jdSpeedText(), QStringLiteral("2,0 MB/s"));
 
         // Even if native exceeds total on an out-of-sync sample, JD speed clamps at 0 KB/s
         // and jdActive clears immediately.
-        view.recordSpeedSample(1'000'000, 2'500'000);
+        view.recordSpeed({.at = 3000, .total = 1'000'000, .native = 2'500'000});
         QCOMPARE(speed_spy.size(), 2);
         QCOMPARE(total_spy.size(), 0);
         QCOMPARE(summary_spy.size(), 2);
@@ -836,6 +836,60 @@ private slots:
         // The speed says nothing to the bar's other parts nor the header.
         QCOMPARE(bar_spy.size(), 0);
         QCOMPARE(header_spy.size(), 0);
+    }
+
+    // The history rises from nothing with a transfer, says what the page says, and is not looked at
+    // any more once nothing downloads.
+    void theSpeedIsReadOnlyWhileSomethingDownloads() {
+        using animehub::testing::FakeTransferEngine;
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto slug = animehub::testing::kFrieren;
+        f.server->json("/api/file/ep1/info", R"({"name":"ep1.mp4","size":65536})");
+        f.server->route(
+            "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .body = animehub::testing::resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ep1")}})};
+            });
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 65536;
+            entry.completedBytes = 1024;
+            entry.bytesPerSecond = 3'000'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            QVERIFY(view.speedHistory().readings().isEmpty());
+            const auto id = f.manager->enqueue(slug, 1, animehub::testing::titleOf(slug),
+                                               downloads::TaskOrigin::Manual);
+            QVERIFY(id);
+            QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), QStringLiteral("3,0 MB/s"), 20'000);
+            const auto rising = view.speedHistory().readings();
+            QCOMPARE(rising.size(), 2);
+            QCOMPARE(rising.first().total, 0);
+            QVERIFY(rising.last().at - rising.first().at >= SpeedHistory::kInterval.count());
+            QCOMPARE(rising.last().native, 3'000'000);
+            QCOMPARE(view.barSpeedText(), view.totalSpeedText());
+            QVERIFY(view.headerActiveSummary().contains(view.totalSpeedText()));
+
+            f.manager->pause(*id);
+            const auto still = [&view] {
+                const auto& all = view.speedHistory().readings();
+                return all.size() > 3 && all.last().total == 0 && all.at(all.size() - 2).total == 0;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(still(), 20'000);
+            const auto stopped = view.speedHistory();
+            QTest::qWait(SpeedHistory::kInterval + std::chrono::milliseconds(500));
+            QCOMPARE(view.speedHistory(), stopped);
+        }
+        f.cleanup();
     }
 
     // Files and folders are looked at again for what changed: not for an anime without
@@ -960,7 +1014,7 @@ private slots:
         QCOMPARE(view.headerTaskCount(), 2);
         QCOMPARE(view.headerActiveSummary(), QStringLiteral("64 % · 288 MB de 450 MB"));
 
-        view.recordSpeedSample(6'800'000, 6'800'000);
+        view.recordSpeed({.at = 1000, .total = 6'800'000, .native = 6'800'000});
         QCOMPARE(view.barSpeedText(), QStringLiteral("6,8 MB/s"));
         QCOMPARE(view.totalSpeedText(), QStringLiteral("6,8 MB/s"));
 
@@ -1216,7 +1270,7 @@ private slots:
         QCOMPARE(paused_one_view.activeSeriesCount(), 0);
         QCOMPARE(paused_one_view.barProgress(), 0.0);
         QCOMPARE(paused_one_view.barPercentText(), QString());
-        paused_one_view.recordSpeedSample(5'000'000, 5'000'000);
+        paused_one_view.recordSpeed({.at = 1000, .total = 5'000'000, .native = 5'000'000});
         QCOMPARE(paused_one_view.barSpeedText(), QString());
         QCOMPARE(paused_one_view.totalSpeedText(), QStringLiteral("5,0 MB/s"));
 

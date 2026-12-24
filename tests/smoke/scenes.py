@@ -7,7 +7,8 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, versions, write_playlist
+from fixture import (JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, slugify, speeds,
+                     versions, write_playlist)  # fmt: skip
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -587,7 +588,7 @@ def schedule(app, shot):
 @group("downloads")
 def downloads(app, shot):
     app.page("Descargas")
-    app.send("speed")
+    app.send("speed", readings=speeds())
     shot(app, "page")
     for part, name in ((0.4, "middle"), (0.7, "low"), (1, "end")):
         app.scroll(DOWNLOADS, part)
@@ -666,6 +667,59 @@ HELD = ("UPDATE download SET state = 'paused', forced = 0, error_code = NULL, er
 def downloads_together(app, shot):
     """The series on top downloads two episodes at once."""
     app.page("Descargas")
+    shot(app, "page")
+
+
+HORIZON = {"like": "Gráfica de velocidad:"}
+LIMITED = {"downloads/nativeLimitEnabled": "true", "downloads/nativeLimitKBps": 6000}
+FIVE = ("UPDATE download SET state = 'downloading' WHERE slug = 'kaze-no-kokai' AND number <= 195",
+        f"UPDATE download SET slug = '{slugify(LONG)}', anime_title = '{LONG}' WHERE slug = 'kaze-no-kokai'")  # fmt: skip
+
+
+@group("downloads-speed")
+def downloads_speed(app, shot):
+    """The history of the speed from its first reading on, and one instant of it."""
+    app.page("Descargas")
+    app.send("speed", readings=[[2, 0, 0], [0, 640_000, 640_000]])
+    shot(app, "start")
+    app.send("speed", readings=[[26, 0, 0], *speeds(last=24, jd=False)])
+    shot(app, "young")
+    app.send("speed", readings=speeds(times=0.04, jd=False))
+    shot(app, "slow")
+    app.send("speed", readings=speeds(jd=False))
+    shot(app, "native")
+    app.send("speed", readings=speeds())
+    app.hover(**HORIZON)
+    shot(app, "pointer", hover=True)
+    app.send("away")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **HORIZON)
+    shot(app, "focus")
+    app.key(*["Left"] * 9)
+    shot(app, "keyboard")
+    app.key("Esc")
+    app.js("focus = false", **HORIZON)
+    # Back from an hour in the tray, or from a suspended computer: what was not read is not drawn.
+    app.send("speed", readings=[each for each in speeds() if not 40 < each[0] < 96])
+    shot(app, "hole")
+    app.send("speed", readings=speeds(times=50, native=False))
+    shot(app, "jdownloader")
+    app.send("speed", readings=speeds(times=90))
+    shot(app, "fast")
+
+
+@group("downloads-limited", settings=LIMITED)
+def downloads_limited(app, shot):
+    app.page("Descargas")
+    app.send("speed", readings=[[ago, min(total, 6_000_000), min(own, 6_000_000)]
+                                for ago, total, own in speeds(jd=False)])  # fmt: skip
+    shot(app, "page")
+
+
+@group("downloads-five", prepare=queue(WITHOUT_FIRST, *FIVE), settings={"downloads/concurrent": "5"})
+def downloads_five(app, shot):
+    """Five at once, and the longest of the titles on top."""
+    app.page("Descargas")
+    app.send("speed", readings=speeds())
     shot(app, "page")
 
 

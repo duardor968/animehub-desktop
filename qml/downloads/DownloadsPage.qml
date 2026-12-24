@@ -245,7 +245,7 @@ Item {
         readonly property real remaining: Math.max(0, 1 - scroll.contentY / 150)
 
         width: parent.width
-        height: Math.min(470, header.height + lead.height + 120)
+        height: Math.min(470, header.height + lead.height - lead.overhang + 120)
         y: -scroll.contentY
         // Quieter than on an anime's page: here it goes under controls and figures.
         strength: remaining * (Tokens.dark ? 0.52 : 0.46)
@@ -289,6 +289,7 @@ Item {
                 id: lead
                 visible: page.led
                 width: parent.width
+                beyond: scroll.width - sections.x - width
                 downloads: page.downloads
                 settings: page.app.settings
                 expanded: page.expanded[page.downloads.headerSlug] === true

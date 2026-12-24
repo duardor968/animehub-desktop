@@ -60,6 +60,18 @@ QString speed(qint64 bytes_per_second) {
            QStringLiteral(" MB/s");
 }
 
+QString secondsAgo(qint64 seconds) {
+    if (seconds <= 0) {
+        return QStringLiteral("ahora");
+    }
+    if (seconds < 60) {
+        return QStringLiteral("hace %1 s").arg(seconds);
+    }
+    const qint64 rest = seconds % 60;
+    const auto minutes = QStringLiteral("hace %1 min").arg(seconds / 60);
+    return rest == 0 ? minutes : minutes + QStringLiteral(" %1 s").arg(rest);
+}
+
 QString clock(qint64 ms) {
     const qint64 total = std::max<qint64>(ms, 0) / 1000;
     const qint64 hours = total / 3600;

@@ -139,7 +139,7 @@ target_link_libraries(proxy-view-test PRIVATE Qt6::Qml)
 animehub_add_test(integrations-view-test integrations_view_test.cpp ../src/app/integrations_view.cpp ../src/app/app_settings.cpp ../src/app/display.cpp)
 target_include_directories(integrations-view-test PRIVATE ../src)
 target_link_libraries(integrations-view-test PRIVATE Qt6::Qml)
-animehub_add_test(downloads-view-test downloads_view_test.cpp ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/display.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+animehub_add_test(downloads-view-test downloads_view_test.cpp ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/display.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
 target_include_directories(downloads-view-test PRIVATE ../src)
 target_link_libraries(downloads-view-test PRIVATE Qt6::Qml Qt6::Gui)
 if(WIN32)
@@ -147,6 +147,9 @@ if(WIN32)
 elseif(LINUX)
   target_link_libraries(downloads-view-test PRIVATE Qt6::DBus)
 endif()
+animehub_add_test(speed-curve-test speed_curve_test.cpp ../src/app/speed_curve.cpp ../src/app/speed_history.cpp ../src/app/display.cpp)
+target_include_directories(speed-curve-test PRIVATE ../src)
+target_link_libraries(speed-curve-test PRIVATE Qt6::Qml Qt6::Quick)
 animehub_add_test(history-test history_test.cpp)
 animehub_add_test(record-view-test record_view_test.cpp ../src/app/history_view.cpp ../src/app/stats_view.cpp ../src/app/display.cpp)
 target_include_directories(record-view-test PRIVATE ../src)
@@ -193,7 +196,7 @@ endif()
 # Not a test: run by hand on a copy of a library to measure a background refresh (see its header).
 qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
-  ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
+  ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
   ../src/app/app_settings.cpp)
 target_include_directories(library-refresh-probe PRIVATE ../src)
 target_link_libraries(library-refresh-probe PRIVATE animehub-core animehub-test-support Qt6::Test
@@ -280,7 +283,7 @@ endif()
 # Not a test: run by hand to measure a queue of 1,000 episodes (see its header).
 qt_add_executable(download-queue-probe download_queue_probe.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
-  ../src/app/downloads_view.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
+  ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
   ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/episode_model.cpp
   ../src/app/app_settings.cpp)
 target_include_directories(download-queue-probe PRIVATE ../src)

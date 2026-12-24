@@ -8,6 +8,7 @@
 #include "library/library_service.h"
 #include "notify_snapshot.h"
 #include "playback/player.h"
+#include "speed_history.h"
 
 #include <QTimer>
 #include <QtQmlIntegration>
@@ -94,9 +95,8 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(int activeTaskCount READ activeTaskCount NOTIFY barChanged)
     Q_PROPERTY(int pendingTaskCount READ pendingTaskCount NOTIFY barChanged)
 
-    // Total speed of the last minutes (bytes per second, oldest first) and the session's figures.
-    Q_PROPERTY(QList<qreal> speedSamples READ speedSamples NOTIFY speedChanged)
-    Q_PROPERTY(QList<qreal> nativeSpeedSamples READ nativeSpeedSamples NOTIFY speedChanged)
+    // The speed of the last minutes, for SpeedCurve, and the session's figures.
+    Q_PROPERTY(animehub::app::SpeedHistory speedHistory READ speedHistory NOTIFY speedChanged)
     Q_PROPERTY(QString nativeSpeedText READ nativeSpeedText NOTIFY speedChanged)
     Q_PROPERTY(QString jdSpeedText READ jdSpeedText NOTIFY speedChanged)
     Q_PROPERTY(QString speedText READ speedText NOTIFY speedChanged)
@@ -284,17 +284,14 @@ public:
         return bar_.pendingTaskCount;
     }
 
-    [[nodiscard]] QList<qreal> speedSamples() const {
-        return samples_;
-    }
-    [[nodiscard]] QList<qreal> nativeSpeedSamples() const {
-        return native_samples_;
+    [[nodiscard]] const SpeedHistory& speedHistory() const {
+        return speed_history_;
     }
     [[nodiscard]] QString speedText() const;
     [[nodiscard]] QString totalSpeedText() const;
     [[nodiscard]] QString nativeSpeedText() const;
     [[nodiscard]] QString jdSpeedText() const;
-    void recordSpeedSample(qint64 total, qint64 native);
+    void recordSpeed(const SpeedReading& reading);
     [[nodiscard]] QString peakText() const;
     [[nodiscard]] QString totalText() const;
 
@@ -543,11 +540,10 @@ private:
     Bar bar_;
 
     QTimer sample_timer_;
-    QList<qreal> samples_;
-    QList<qreal> native_samples_;
-    qint64 speed_ = 0;        // total now, read at each rebuild
-    qint64 native_speed_ = 0; // native now, read at each rebuild
-    qint64 shown_speed_ = 0;  // the last sample's: what "Actual" says
+    SpeedHistory speed_history_;
+    qint64 speed_ = 0;         // total now, read at each rebuild
+    qint64 native_speed_ = 0;  // native now, read at each rebuild
+    SpeedReading shown_speed_; // the last sample: what the figures say
     qint64 peak_ = 0;
     qint64 session_bytes_ = 0;
     QHash<qint64, Seen> seen_;
