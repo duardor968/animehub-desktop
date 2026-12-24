@@ -173,9 +173,7 @@ qt_add_qml_module(animehub-desktop
     qml/SettingsDialog.qml
     qml/UpdateRestartDialog.qml
     qml/anime/AboutPanel.qml
-    qml/anime/ActionBar.qml
     qml/anime/AnimeActions.qml
-    qml/anime/AnimeHeader.qml
     qml/anime/AnimeHero.qml
     qml/anime/AnimePage.qml
     qml/anime/EpisodeMenu.qml
