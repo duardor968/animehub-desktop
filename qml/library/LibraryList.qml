@@ -181,7 +181,7 @@ Item {
                     width: Math.max(implicitWidth, filterButton.width)
                     entries: [
                         filterAll, filterToWatch, filterWatching, filterAiring,
-                        filterNotStarted, filterWatched, filterFavorites,
+                        filterNotStarted, filterWatched, filterFavorites, filterLater,
                         filterArchived, filterSeparator, filterOnDisk, filterGrouped
                     ]
 
@@ -246,6 +246,15 @@ Item {
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
                         onTriggered: root.selectFilter(LibraryModel.Favorites)
+                    }
+
+                    MenuEntry {
+                        id: filterLater
+                        text: root.filterNames[LibraryModel.WatchLater]
+                        detail: root.model.filterCounts[LibraryModel.WatchLater]
+                        ticks: true
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.WatchLater
+                        onTriggered: root.selectFilter(LibraryModel.WatchLater)
                     }
 
                     MenuEntry {

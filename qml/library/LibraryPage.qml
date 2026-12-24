@@ -166,7 +166,10 @@ Item {
             id: list
             // Over the page beside it.
             z: 1
-            SplitView.preferredWidth: page.app.settings.value("library/listWidth", 288)
+            // As it was dragged; until then, narrower in a narrow window. Versions up to 0.7 saved
+            // their own 300 without being asked.
+            readonly property int chosen: page.app.settings.value("library/listWidth", 300)
+            SplitView.preferredWidth: chosen !== 300 ? chosen : page.width >= 1100 ? 288 : 248
             SplitView.minimumWidth: 240
             SplitView.maximumWidth: 480
             model: page.app.library
@@ -197,7 +200,7 @@ Item {
             onRemoveRequested: (slug, title) => removal.show([slug], title, page.app.library.archivedOnly)
             onCreateFranchiseRequested: (slug, title) => createGroup.askFor([slug], title)
             onSearchCatalog: text => page.searchCatalog(text)
-            onWidthChanged: if (width > 0) page.app.settings.setValue("library/listWidth", Math.round(width))
+            onWidthChanged: if (split.resizing) page.app.settings.setValue("library/listWidth", Math.round(width))
         }
 
         Item {

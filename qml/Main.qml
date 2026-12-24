@@ -421,8 +421,9 @@ ApplicationWindow {
     Toast {
         id: toast
         readonly property bool selectionBarVisible:
-            (tabs.currentIndex === 0 && (libraryPage?.selected ?? "") !== ""
-             && window.app.libraryAnime.episodes.selectedCount > 0)
+            (tabs.currentIndex === 0 && (libraryPage?.selectionBarVisible === true
+                                         || (libraryPage?.selected ?? "") !== ""
+                                            && window.app.libraryAnime.episodes.selectedCount > 0))
             || (tabs.currentIndex === 1 && catalogPage?.selectionBarVisible === true)
         bottomInset: (downloadBar.visible ? downloadBar.height : 0)
                      + (selectionBarVisible ? 68 : 0) + 24
