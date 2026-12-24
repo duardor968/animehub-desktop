@@ -19,6 +19,8 @@ Popup {
     property int days: 0 // bits, Monday first
     // Chosen as "+1 h": counted from when it is applied.
     property int later: 0
+    // What is being written, not taken yet.
+    property Digits written: null
     readonly property bool empty: mode === 1 && from === to
 
     function pad(number) { return String(number).padStart(2, "0") }
@@ -29,6 +31,9 @@ Popup {
     }
 
     function apply() {
+        written?.take()
+        if (empty)
+            return
         if (mode === 0)
             settings.setScheduleAlways()
         else if (mode === 1)
@@ -62,14 +67,81 @@ Popup {
         verticalAlignment: Text.AlignVCenter
         color: Tokens.secondary
     }
-    // An hour and its minutes, by fives and whatever they were before.
+    // Two figures to write, or to take from a list; ↑ and ↓ go along it.
+    component Digits: ComboBox {
+        id: digits
+
+        required property int number
+        required property list<int> numbers
+        required property var pattern
+        signal chosen(int number)
+
+        // What is written, once it is done; half a number is left as it was.
+        function take() {
+            const next = field.acceptableInput ? Number(field.text) : number
+            field.text = Qt.binding(() => root.pad(number))
+            if (next !== number)
+                chosen(next)
+        }
+
+        width: 74
+        leftPadding: 0
+        model: numbers.map(root.pad)
+        onActivated: index => chosen(numbers[index])
+        Binding on currentIndex { value: digits.numbers.indexOf(digits.number) }
+
+        contentItem: TextInput {
+            id: field
+            focus: true
+            clip: true
+            leftPadding: 14
+            text: root.pad(digits.number)
+            font: digits.font
+            color: Tokens.ink
+            selectionColor: Tokens.accentFill
+            selectedTextColor: Tokens.accentInk
+            verticalAlignment: Text.AlignVCenter
+            selectByMouse: true
+            maximumLength: 2
+            inputMethodHints: Qt.ImhDigitsOnly
+            validator: RegularExpressionValidator { regularExpression: digits.pattern }
+            Accessible.name: digits.Accessible.name
+
+            onActiveFocusChanged: {
+                if (activeFocus) {
+                    root.written = digits
+                    Qt.callLater(selectAll)
+                } else {
+                    if (root.written === digits)
+                        root.written = null
+                    digits.take()
+                }
+            }
+            onAccepted: {
+                digits.take()
+                selectAll()
+            }
+            Keys.onSpacePressed: {
+                digits.take()
+                digits.popup.open()
+            }
+            Keys.onUpPressed: event => step(event)
+            Keys.onDownPressed: event => step(event)
+            function step(event) {
+                digits.take()
+                Qt.callLater(selectAll)
+                event.accepted = false
+            }
+        }
+    }
+    // An hour and its minutes: any of them written, by fives in the list.
     component Clock: Row {
         id: clock
 
         property string name
         property int value: 0
         readonly property int minute: value % 60
-        readonly property var minutes: {
+        readonly property list<int> fives: {
             const list = Array.from({ length: 12 }, (_, i) => i * 5)
             if (!list.includes(minute))
                 list.push(minute)
@@ -79,21 +151,20 @@ Popup {
 
         spacing: 6
 
-        ComboBox {
-            id: hours
-            width: 74
-            model: Array.from({ length: 24 }, (_, i) => root.pad(i))
+        Digits {
+            number: Math.floor(clock.value / 60)
+            numbers: Array.from({ length: 24 }, (_, i) => i)
+            pattern: /[01]?[0-9]|2[0-3]/
             Accessible.name: clock.name + ", hora"
-            onActivated: index => clock.chosen(index * 60 + clock.minute)
-            Binding on currentIndex { value: Math.floor(clock.value / 60) }
+            onChosen: hour => clock.chosen(hour * 60 + clock.minute)
         }
         Word { text: ":" }
-        ComboBox {
-            width: 74
-            model: clock.minutes.map(root.pad)
+        Digits {
+            number: clock.minute
+            numbers: clock.fives
+            pattern: /[0-5]?[0-9]/
             Accessible.name: clock.name + ", minutos"
-            onActivated: index => clock.chosen(Math.floor(clock.value / 60) * 60 + clock.minutes[index])
-            Binding on currentIndex { value: clock.minutes.indexOf(clock.minute) }
+            onChosen: minute => clock.chosen(clock.value - clock.minute + minute)
         }
     }
 
