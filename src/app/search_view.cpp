@@ -2,6 +2,7 @@
 
 #include "catalog_view.h"
 #include "row_reconcile.h"
+#include "title_search.h"
 
 #include <QVarLengthArray>
 
@@ -106,19 +107,7 @@ SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
 }
 
 SearchView::Name SearchView::nameOf(const QString& text) {
-    Name name;
-    const auto decomposed = text.normalized(QString::NormalizationForm_KD).toCaseFolded();
-    name.text.reserve(decomposed.size());
-    for (const auto c : decomposed) {
-        if (c.isLetterOrNumber() || c.isSurrogate()) {
-            name.text.append(c);
-        } else if (!c.isMark() && !name.text.isEmpty() && !name.text.endsWith(u' ')) {
-            name.text.append(u' ');
-        }
-    }
-    if (name.text.endsWith(u' ')) {
-        name.text.chop(1);
-    }
+    Name name{.text = foldedTitle(text)};
     name.tokens = name.text.split(u' ', Qt::SkipEmptyParts);
     name.compact = name.tokens.join(QString());
     return name;

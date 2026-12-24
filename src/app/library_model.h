@@ -6,6 +6,7 @@
 #include "downloads/download_manager.h"
 #include "library/library_service.h"
 #include "schedule.h"
+#include "title_search.h"
 
 #include <QAbstractListModel>
 #include <QElapsedTimer>
@@ -282,6 +283,10 @@ signals:
     void groupsChanged();
     void searchChanged();
     void countChanged();
+    // Around everything a change does to the rows. A view is only whole after the second: until
+    // then it may not have heard yet of the last ones that came or went.
+    void rowsAboutToChange();
+    void rowsChanged();
     void featuredChanged();
     void upcomingChanged();
     void scheduleChanged();
@@ -393,6 +398,7 @@ private:
     bool grouped_ = true;
     Order order_ = Order::Title;
     QString search_;
+    TitleSearch title_search_;
     QString featured_slug_;
     QVariantMap featured_;
     CardModel ready_shelf_;

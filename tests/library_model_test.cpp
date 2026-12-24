@@ -1,5 +1,6 @@
 #include "app/library_model.h"
 #include "app/schedule.h"
+#include "app/title_search.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 
@@ -198,7 +199,17 @@ private slots:
         QCOMPARE(model.overview().first().toMap().value(QStringLiteral("caption")).toString(),
                  QStringLiteral("2 ep."));
         // A search looks through the whole library, whatever the filter.
-        model.setSearch(QStringLiteral("rea"));
+        // Its rows come and go one run at a time; whoever shows them hears when they are all done.
+        QByteArray heard;
+        const auto hears = [&heard](const char* what) {
+            return [&heard, what] { heard.append(what); };
+        };
+        connect(&model, &LibraryModel::rowsAboutToChange, &model, hears("before"));
+        connect(&model, &QAbstractItemModel::rowsRemoved, &model, hears(" rows"));
+        connect(&model, &QAbstractItemModel::rowsInserted, &model, hears(" rows"));
+        connect(&model, &LibraryModel::rowsChanged, &model, hears(" after"));
+        model.setSearch(QStringLiteral("REÁ"));
+        QCOMPARE(heard, QByteArray("before rows rows after"));
         QCOMPARE(model.rowCount(), 1);
         QCOMPARE(model.slugAt(0), QStringLiteral("ready"));
         model.setSearch(QString());
@@ -208,6 +219,37 @@ private slots:
         QCOMPARE(model.rowCount(), 1);
         QCOMPARE(model.slugAt(0), QStringLiteral("ready"));
         QCOMPARE(model.filterCounts().at(static_cast<int>(LibraryModel::Filter::All)), 1);
+    }
+
+    // What a person types without its accents, its case or its signs finds the title that has them.
+    void aSearchReadsLettersNotAccents_data() {
+        QTest::addColumn<QString>("asked");
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<bool>("found");
+        const auto add = [](const char* asked, const char* title, bool found) {
+            QTest::addRow("%s in %s", asked, title)
+                << QString::fromUtf8(asked) << QString::fromUtf8(title) << found;
+        };
+        add("ryu", "Ryū wa Kayōbi ni Tobanai", true);
+        add("Ryū", "Ryu ga Gotoku", true);
+        add("KAYOBI ni", "Ryū wa Kayōbi ni Tobanai", true);
+        add("travesia", "Segunda travesía", true);
+        add("no sh", "Kagami no Naka no Shōnen", true); // letters as typed, inside words too
+        add("re zero", "Re:Zero kara Hajimeru", true);
+        add("rezero", "Re:Zero kara Hajimeru", true);
+        add("ｒｅ", "Re:Zero kara Hajimeru", true); // typed in full width
+        add("進撃", "進撃の巨人", true);
+        add("!!", "K-On!!", true);
+        add("!!", "K-On", false);
+        add("noa", "Kumo no Akari", false); // two words are not one, but at the start
+        add("yuki", "Tatami to Uchūsen", false);
+        add("", "Ō", false);
+        add("o", "Ō", true);
+    }
+    void aSearchReadsLettersNotAccents() {
+        QFETCH(QString, asked);
+        QFETCH(QString, title);
+        QTEST(app::TitleSearch(asked).finds(title), "found");
     }
 
     // Cancelled from the anime's page, whose row stays in the queue: the episode is missing again.

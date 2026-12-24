@@ -147,6 +147,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/stats_view.h
   src/app/storage_view.cpp
   src/app/storage_view.h
+  src/app/title_search.cpp
+  src/app/title_search.h
   src/app/tray_notifier.cpp
   src/app/tray_notifier.h
   src/app/update_view.cpp

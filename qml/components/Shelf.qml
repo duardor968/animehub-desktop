@@ -50,6 +50,7 @@ Item {
             list.positionViewAtIndex(first, ListView.Beginning)
         paging = false
     }
+    function stay() { show(first, false) }
     function page(step) { show(first + step * columns, true) }
     // The keyboard on the row.
     function focusRow() {
@@ -57,7 +58,7 @@ Item {
             (tiled ? tiles : list).forceActiveFocus(InputModality.reason)
     }
 
-    onCardWidthChanged: show(first, false)
+    onCardWidthChanged: stay()
 
     implicitHeight: heading.height + 14 + (tiled ? tiles.height : list.height)
     visible: list.count > 0
@@ -231,13 +232,14 @@ Item {
             }
 
             // Keep the current page across card updates, clamping if the row shrinks (it resets to
-            // 0 when emptied for a different anime or query).
+            // 0 when emptied for a different anime or query). Once the list has heard of the change
+            // too: moved before that, it would make cards from places that are no longer theirs.
             Connections {
                 target: list.model
                 ignoreUnknownSignals: true
-                function onModelReset() { root.show(root.first, false) }
-                function onRowsRemoved() { root.show(root.first, false) }
-                function onRowsInserted() { if (root.first > 0) root.show(root.first, false) }
+                function onModelReset() { Qt.callLater(root.stay) }
+                function onRowsRemoved() { Qt.callLater(root.stay) }
+                function onRowsInserted() { if (root.first > 0) Qt.callLater(root.stay) }
             }
 
             WheelHandler {

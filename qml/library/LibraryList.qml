@@ -70,43 +70,29 @@ Item {
     onSelectedGroupChanged: syncCurrent(true)
     Connections {
         target: root.model
-        function onModelAboutToBeReset() {
-            root.mutatingModel = true
-            root.savedContentY = list.contentY
-        }
-        function onModelReset() {
+        // Once all of them are done: asked for a row in the middle, the list would make it from
+        // what that place held before.
+        function onRowsAboutToChange() { root.mutatingModel = true }
+        function onRowsChanged() {
             root.syncCurrent(false)
             root.mutatingModel = false
+        }
+        function onModelAboutToBeReset() { root.savedContentY = list.contentY }
+        function onModelReset() {
             const targetY = root.savedContentY
             Qt.callLater(() => {
                 const maxY = Math.max(0, list.contentHeight - list.height)
                 list.contentY = Math.max(0, Math.min(targetY, maxY))
             })
         }
-        function onLayoutAboutToBeChanged() { root.mutatingModel = true }
-        function onLayoutChanged() {
-            root.syncCurrent(false)
-            root.mutatingModel = false
-        }
-        function onRowsAboutToBeInserted() { root.mutatingModel = true }
-        function onRowsInserted() {
-            root.syncCurrent(false)
-            root.mutatingModel = false
-        }
-        function onRowsAboutToBeRemoved() { root.mutatingModel = true }
-        function onRowsRemoved() {
-            root.syncCurrent(false)
-            root.mutatingModel = false
-        }
-        function onRowsAboutToBeMoved() { root.mutatingModel = true }
-        function onRowsMoved() {
-            root.syncCurrent(false)
-            root.mutatingModel = false
-        }
     }
 
+    // Nothing to search or to filter yet.
+    readonly property bool bare: model.total === 0 && model.archivedCount === 0
+
     function focusSearch() {
-        search.forceActiveFocus(InputModality.reason)
+        if (!bare)
+            search.forceActiveFocus(InputModality.reason)
     }
 
     ColumnLayout {
@@ -143,6 +129,7 @@ Item {
 
         SearchField {
             id: search
+            visible: !root.bare
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8
@@ -154,6 +141,7 @@ Item {
 
         // What the list shows and how, in one place: the filter, then the smart expand/collapse all toggle.
         RowLayout {
+            visible: !root.bare
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8
@@ -349,6 +337,15 @@ Item {
                     event.accepted = true
                     root.model.toggleGroup(group)
                 }
+            }
+            // With nothing open there is no current row: the first on view takes the keyboard, and
+            // shows it, without opening.
+            onActiveFocusChanged: {
+                if (!activeFocus || currentIndex >= 0 || count === 0)
+                    return
+                root.syncing = true
+                currentIndex = Math.max(0, indexAt(width / 2, contentY + 20))
+                root.syncing = false
             }
             // The row with the keyboard comes into view; the arrows open what they reach, as a
             // native list selects it. Programmatic syncs and model mutations (expand/collapse,

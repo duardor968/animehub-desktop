@@ -359,7 +359,7 @@ bool LibraryModel::passes(const LibraryEntry& entry) const {
 }
 
 bool LibraryModel::named(const QString& title) const {
-    return !search_.isEmpty() && title.contains(search_, Qt::CaseInsensitive);
+    return !search_.isEmpty() && title_search_.finds(title);
 }
 
 bool LibraryModel::shown(const LibraryEntry& entry, bool franchise_named) const {
@@ -498,6 +498,7 @@ void LibraryModel::setSearch(const QString& search) {
         return;
     }
     search_ = normalized;
+    title_search_ = TitleSearch(normalized);
     collapsed_filtered_.clear();
     emit searchChanged();
     rebuildRows();
@@ -1312,6 +1313,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         return true;
     };
 
+    emit rowsAboutToChange();
     // Reconcile incrementally by stable row identity so expanding/collapsing franchises and
     // refreshes keep ListView delegates, currentIndex, and scroll position intact. Another order
     // moves nearly every row: one reset costs less than a thousand moves.
@@ -1394,6 +1396,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         rows_ = std::move(rows);
         endResetModel();
     }
+    emit rowsChanged();
     emit countChanged();
     if (groups_changed || force_groups_emit) {
         emit groupsChanged();
