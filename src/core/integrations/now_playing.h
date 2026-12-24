@@ -44,8 +44,9 @@ public:
     void setActive(bool active);
     // The player stored where this episode is.
     void heard(const QString& slug, double number);
-    // The person paused this episode, or went on with it. A player that never says it is told
-    // apart by its silence; one that does is believed until it says the opposite.
+    // The person paused this episode, or went on with it; none (an empty slug) once it stopped. A
+    // player that never says it is told apart by its silence; one that does is believed until it
+    // says the opposite.
     void playbackChanged(const QString& slug, double number, bool paused);
 
     // None while nothing plays or it is paused.

@@ -647,8 +647,8 @@ void AppController::setupIntegrations(const QByteArray& user_agent) {
             integrations::DiscordPresence::Options{.applicationId = id});
         connect(player_.get(), &playback::Player::progressChanged, discord_.get(),
                 &integrations::DiscordPresence::heard);
-        // Player::playbackChanged(slug, number, paused), once the player says it, goes to
-        // DiscordPresence::playbackChanged: until then a pause is the player's silence.
+        connect(player_.get(), &playback::Player::playbackChanged, discord_.get(),
+                &integrations::DiscordPresence::playbackChanged);
     }
     discord_view_ = std::make_unique<DiscordView>(*settings_, discord_.get());
 

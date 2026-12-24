@@ -343,6 +343,21 @@ private slots:
         }
     }
 
+    // Stopped with the player still open: at once, also in the minutes after counting as watched.
+    void stoppedByItsWord() {
+        presence_->setEnabled(true);
+        for (const auto state : {WatchState::Watching, WatchState::Watched}) {
+            played(u"frieren"_s, 5, 60'000);
+            QTRY_COMPARE(presence_->state(), DiscordPresence::State::Shown);
+            if (state == WatchState::Watched) {
+                played(u"frieren"_s, 5, 0, 1'440'000, state);
+            }
+            presence_->playbackChanged({}, 0, false);
+            QCOMPARE(presence_->state(), DiscordPresence::State::Idle);
+            QTRY_VERIFY(!discord_->activities.isEmpty() && discord_->activities.last().isNull());
+        }
+    }
+
     void closedPlayer() {
         presence_->setEnabled(true);
         played(u"frieren"_s, 5, 60'000);

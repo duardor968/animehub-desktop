@@ -75,7 +75,14 @@ void NowPlaying::heard(const QString& slug, double number) {
 }
 
 void NowPlaying::playbackChanged(const QString& slug, double number, bool paused) {
-    if (!active_ || slug != slug_ || number != number_) {
+    if (!active_) {
+        return;
+    }
+    if (slug.isEmpty()) {
+        forget();
+        return;
+    }
+    if (slug != slug_ || number != number_) {
         return; // its first position says the rest
     }
     const auto now = QDateTime::currentMSecsSinceEpoch();

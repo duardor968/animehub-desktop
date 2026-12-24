@@ -54,7 +54,7 @@ public:
         playing_.heard(slug, number);
     }
 
-    // The player says at once whether it goes on, without waiting for its silence.
+    // The player says at once whether it goes on or stopped, without waiting for its silence.
     void playbackChanged(const QString& slug, double number, bool paused) {
         playing_.playbackChanged(slug, number, paused);
     }
