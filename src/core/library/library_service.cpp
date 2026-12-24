@@ -332,13 +332,19 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
     if (!out) {
         return std::unexpected(out.error());
     }
+    const auto goes_out = [this](const QString& work) {
+        left(work);
+        if (const auto ended = repository_.changeLog().endJoin(work); !ended) {
+            qWarning("library: %s", qPrintable(ended.error().message));
+        }
+    };
     for (const auto& brought : *out) {
-        left(brought);
+        goes_out(brought);
         emit animeChanged(brought);
     }
     const auto now = repository_.anime(slug);
     if (now && *now && !(*now)->inLibrary) {
-        left(slug);
+        goes_out(slug);
     }
     // One it did not follow may have joined, or gone out of "Ver más tarde".
     auto undone = changed({}, slug, change.around || change.moved());
