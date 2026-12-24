@@ -11,12 +11,22 @@ namespace animehub::downloads {
 
 using storage::Stored;
 
+// An episode that left the queue with its partial files still on disk, by its target.
+struct AbandonedPartials {
+    QString slug;
+    QString target;
+};
+
 // Rows that change, rows that go and rows that come back with the id they had, together.
 struct QueueWrite {
     QList<Task> changed;
     QList<Task> moved; // only their place in the queue
     QList<qint64> removed;
     QList<Task> restored;
+    // Of removed rows, what is still to be deleted, and what no longer is: a row of `maintenance`
+    // each, `download.partial/<slug>/<target>`.
+    QList<AbandonedPartials> abandoned;
+    QList<AbandonedPartials> settled;
 };
 
 // The persistent download queue. It never stores URLs or link keys: a resumed task resolves its
@@ -39,9 +49,8 @@ public:
         int timeout_ms_ = 0;
     };
 
-    // Fails when the episode already has an active task. A new task joins its series, after the
-    // episodes someone put in an order of their own, when the series is still in line; otherwise
-    // it goes last.
+    // Fails when the episode already has an active task. A new task takes the last place of its
+    // series when the series is still in line; otherwise it goes last.
     Stored<Task> create(const QString& slug, double number, const QString& anime_title,
                         api::Audio audio, TaskOrigin origin, const QString& target_path,
                         DownloadEngine engine = DownloadEngine::Native,
@@ -61,6 +70,7 @@ public:
     Stored<void> write(const QueueWrite& changes); // in one transaction
     // Whether the database takes writes at this moment, without waiting for a lock.
     [[nodiscard]] bool canWrite();
+    [[nodiscard]] Stored<QList<AbandonedPartials>> abandoned() const; // see QueueWrite
     // Active first in queue order, then finished ones, newest first.
     [[nodiscard]] Stored<QList<Task>> all() const;
     [[nodiscard]] Stored<std::optional<Task>> task(qint64 id) const;

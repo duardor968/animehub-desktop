@@ -1704,7 +1704,7 @@ private slots:
         QCOMPARE(f_.listed().first(), order.first());
     }
 
-    void aRemovalThatIsUndoneAtOnceKeepsNothingOfTheOldTransfer() {
+    void aRemovalUndoneAtOnceTransfersAgain() {
         f_.maxConcurrent = 1;
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
         f_.serveMegaApi();
@@ -1719,9 +1719,8 @@ private slots:
         QVERIFY(!leftovers(f_.downloadsDir).isEmpty());
     }
 
-    // Its files are looked for in another thread: the transfer that starts first must not take
-    // them.
-    void aRemovalUndoneBeforeItsFilesAreGoneDownloadsFromNothing() {
+    // Paused, no transfer holds its files; those of the other one, which stays out, do go.
+    void aPausedOneBroughtBackKeepsItsFiles() {
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
         f_.serveMegaApi();
         f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
@@ -1754,8 +1753,161 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(back)->state, TaskState::Completed,
                                   kDownloadTestTimeout);
         QCOMPARE(f_.engine->addCount(), added + 1);
-        QCOMPARE(found, 0);
+        QCOMPARE(found, 1);
         QTRY_VERIFY_WITH_TIMEOUT(leftovers(f_.downloadsDir).isEmpty(), kDownloadTestTimeout);
+    }
+
+    // Red zone: half done, removed and brought back, it goes on from its bytes.
+    void aRemovalUndoneGoesOnFromWhatItHad() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        const auto half = megaEncrypted().size() / 2;
+        f_.engine->setAutoHold(half, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        const auto other = f_.taskFor(kFrieren, 2)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone == half &&
+                                     f_.taskOf(other)->bytesDone == half,
+                                 kDownloadTestTimeout);
+        const auto before = *f_.taskOf(id);
+        const auto partial = before.targetPath + QStringLiteral(".mega");
+        const auto others = f_.taskOf(other)->targetPath + QStringLiteral(".mega");
+        f_.manager->setQueueRunning(false);
+        const auto removed = f_.manager->removeAll({id, other});
+        QCOMPARE(removed.size(), 2);
+        QVERIFY(f_.manager->tasks().isEmpty());
+
+        QCOMPARE(f_.manager->putBack({*std::ranges::find(removed, id, &Task::id)}), 1);
+        QCOMPARE(f_.taskOf(id)->bytesDone, half);
+        QCOMPARE(f_.taskOf(id)->sourceId, before.sourceId);
+        // The one nobody brings back loses its files; by then, so would this one.
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(others), kDownloadTestTimeout);
+        QCOMPARE(QFileInfo(partial).size(), half);
+        qint64 found = 0;
+        f_.engine->setAddHandler([&found](FakeTransferEngine::Entry& entry) {
+            found = QFileInfo(entry.partialPath).size();
+            FakeTransferEngine::writeBytes(entry.partialPath, megaEncrypted());
+            entry.status = decltype(entry.status)::Complete;
+            entry.completedBytes = entry.totalBytes = megaEncrypted().size();
+            return std::optional<QString>();
+        });
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Completed, kDownloadTestTimeout);
+        QCOMPARE(found, half);
+        QTRY_VERIFY_WITH_TIMEOUT(leftovers(f_.downloadsDir).isEmpty(), kDownloadTestTimeout);
+    }
+
+    // The wait for the undo outlives AnimeHub: what was left out goes at the next start, a MEGA
+    // file without its control file included; what came back goes on.
+    void aRemovalRightBeforeClosingEndsAtTheNextStart() {
+        f_.undoTime = std::chrono::minutes(10);
+        f_.restart();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        const auto half = megaEncrypted().size() / 2;
+        f_.engine->setAutoHold(half, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        const auto other = f_.taskFor(kFrieren, 2)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone == half &&
+                                     f_.taskOf(other)->bytesDone == half,
+                                 kDownloadTestTimeout);
+        const auto partial = f_.taskOf(id)->targetPath + QStringLiteral(".mega");
+        const auto gone = f_.taskOf(other)->targetPath + QStringLiteral(".mega");
+        f_.manager->setQueueRunning(false);
+        const auto removed = f_.manager->removeAll({id, other});
+        QCOMPARE(f_.manager->putBack({*std::ranges::find(removed, id, &Task::id)}), 1);
+        QVERIFY(QFile::remove(gone + QStringLiteral(".aria2")));
+        QCOMPARE(f_.repository->abandoned()->size(), 1);
+        f_.restart();
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(gone), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.repository->abandoned()->isEmpty(), kDownloadTestTimeout);
+        QCOMPARE(QFileInfo(partial).size(), half);
+        QCOMPARE(f_.taskOf(id)->bytesDone, half);
+    }
+
+    // Asked for again instead of brought back, it is another download: from nothing.
+    void anEpisodeAskedForAgainStartsFromNothing() {
+        f_.undoTime = std::chrono::minutes(10);
+        f_.restart();
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone > 0, kDownloadTestTimeout);
+        const auto partial = f_.taskOf(id)->targetPath + QStringLiteral(".mega");
+        const auto removed = f_.manager->removeAll({id});
+        QVERIFY(QFileInfo::exists(partial));
+        std::optional<bool> found;
+        f_.engine->setAddHandler([&found](FakeTransferEngine::Entry& entry) {
+            found = QFileInfo::exists(entry.partialPath);
+            return std::optional<QString>();
+        });
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(found.has_value(), kDownloadTestTimeout);
+        QVERIFY(!*found);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->targetPath + QStringLiteral(".mega"), partial);
+        QCOMPARE(f_.manager->putBack(removed), 0);
+        QVERIFY(f_.repository->abandoned()->isEmpty());
+    }
+
+    // Its folder is the series' while its partial files are there, and goes with the last one:
+    // left behind, the series would download to another.
+    void aSeriesRemovedWholeKeepsItsFolder() {
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        f_.engine->setAutoHold(64 * 1024, megaEncrypted().size());
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto id = f_.taskFor(kFrieren, 1)->id;
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->bytesDone > 0, kDownloadTestTimeout);
+        const auto folder = QFileInfo(f_.taskOf(id)->targetPath).absolutePath();
+        QCOMPARE(f_.manager->removeAll({id}).size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(folder), kDownloadTestTimeout);
+        QVERIFY(QFileInfo::exists(f_.downloadsDir));
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        QCOMPARE(QFileInfo(f_.taskFor(kFrieren, 2)->targetPath).absolutePath(), folder);
+
+        // At the next start, too, before they are gone.
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->bytesDone > 0, kDownloadTestTimeout);
+        f_.undoTime = std::chrono::minutes(10);
+        f_.restart();
+        QCOMPARE(f_.manager->removeAll({f_.taskFor(kFrieren, 2)->id}).size(), 1);
+        f_.restart();
+        QVERIFY(f_.enqueueMany(kFrieren, {3}));
+        QCOMPARE(QFileInfo(f_.taskFor(kFrieren, 3)->targetPath).absolutePath(), folder);
+    }
+
+    // JDownloader 2's: what is added goes behind an order the person made; in the order of the
+    // numbers, it finds its place.
+    void aNewEpisodeGoesBehindAnOrderOfTheirOwn() {
+        f_.manager->setQueueRunning(false);
+        QVERIFY(f_.enqueueMany(kFrieren, {2, 5}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        f_.manager->reorderEpisodes(kFrieren,
+                                    {f_.taskFor(kFrieren, 5)->id, f_.taskFor(kFrieren, 2)->id});
+        QVERIFY(f_.manager->enqueue(kFrieren, 1, QStringLiteral("Sousou no Frieren"),
+                                    TaskOrigin::Automatic));
+        QVERIFY(f_.enqueueMany(kFrieren, {4, 3}));
+        const QList<Episode> behind{{kFrieren, 5}, {kFrieren, 2}, {kFrieren, 1},
+                                    {kFrieren, 3}, {kFrieren, 4}, {kBebop, 1}};
+        QCOMPARE(f_.listed(), behind);
+        f_.restart();
+        QCOMPARE(f_.listed(), behind);
+
+        QList<qint64> by_number;
+        for (const auto number : {1, 2, 3, 4, 5}) {
+            by_number.append(f_.taskFor(kFrieren, number)->id);
+        }
+        f_.manager->reorderEpisodes(kFrieren, by_number);
+        QVERIFY(f_.enqueueMany(kFrieren, {2.5}));
+        QCOMPARE(f_.listed(), (QList<Episode>{{kFrieren, 1},
+                                              {kFrieren, 2},
+                                              {kFrieren, 2.5},
+                                              {kFrieren, 3},
+                                              {kFrieren, 4},
+                                              {kFrieren, 5},
+                                              {kBebop, 1}}));
     }
 
     void putBackChangesNothingWhenItCannotBeSaved() {

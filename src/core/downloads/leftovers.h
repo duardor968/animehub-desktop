@@ -30,16 +30,24 @@ struct Leftover {
     bool decryption = false; // a decrypted copy: never resumed
 };
 
-// The leftovers in the folders AnimeHub makes under `directory` and in those of `downloads`, not
-// in the folders inside them (JDownloader's). Only files with the exact name AnimeHub gives an
-// episode of that folder's work count, and a temporary copy only if nothing but the decryption
-// could have named or written it. Whether an episode is still in the queue is for the caller.
+// The leftovers in the folders AnimeHub makes under `directory`, by the names of `works` and by
+// `downloads`; not in the folders inside them (JDownloader's), nor behind a link, which the person
+// made. Only files with the exact name AnimeHub gives an episode of that folder's work count, and
+// only with a trace of being its own: the bytes of a server, when `downloads` has the episode or
+// aria2's control file is beside them; a temporary copy, when nothing but the decryption could
+// have named or written it. Whether an episode is still in the queue is for the caller.
 // Reads the disk: call it off the interface's thread.
 [[nodiscard]] QList<Leftover> findLeftovers(const QString& directory, const QList<KnownWork>& works,
                                             const QList<KnownDownload>& downloads);
 
 // The file an episode's leftovers are named after: `path` without its video extension.
 [[nodiscard]] QString episodeOf(const QString& path);
+
+// A symbolic link or a junction: what is behind it, and the link itself, are the person's.
+[[nodiscard]] bool isLink(const QString& folder);
+
+// Removes `folder` if it is a plain folder with nothing in it, hidden files included.
+void removeEmptyFolder(const QString& folder);
 
 } // namespace animehub::downloads
 

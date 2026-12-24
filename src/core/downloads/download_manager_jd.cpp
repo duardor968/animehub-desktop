@@ -24,6 +24,9 @@ constexpr int kJdLaunches = 3;
 // The folder JDownloader downloaded into goes once its videos have left it, but only if nothing
 // else is in it: whatever stays (an archive, a file AnimeHub does not know) keeps it, untouched.
 void removeStaging(const QString& path) {
+    if (isLink(path)) {
+        return; // the person's
+    }
     QStringList folders;
     QStringList left;
     QDirIterator it(path, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,

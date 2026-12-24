@@ -1,9 +1,12 @@
 #include "download_test_support.h"
 #include "downloads/leftovers.h"
+#include "folder_link.h"
 
 #include <QSaveFile>
 #include <QSignalSpy>
 #include <QTest>
+
+#include <utility>
 
 using namespace animehub;
 using namespace animehub::downloads;
@@ -34,6 +37,7 @@ private slots:
             file(u"Sousou no Frieren/Sousou no Frieren - 02.mkv.part"_s),
             file(u"Sousou no Frieren/Sousou no Frieren - 02.mkv.part.aria2"_s),
             file(u"Sousou no Frieren/Sousou no Frieren - 12.5.mp4.part"_s),
+            file(u"Sousou no Frieren/Sousou no Frieren - 12.5.mp4.part.aria2"_s),
             file(u"Sousou no Frieren/Sousou no Frieren - 03 (2).mp4.KLmnoP"_s),
             file(u"Sousou no Frieren/Sousou no Frieren - 04.mp4.bcdfgh"_s),
             file(u"cowboy-bebop/Cowboy Bebop - 01.mp4.QwErTy"_s)}; // a folder of 0.6
@@ -92,6 +96,59 @@ private slots:
         QVERIFY(QFile::exists(path));
     }
 
+    // Red zone: a series moved to another disk behind a link. What it leads to, and the link, are
+    // the person's; both ways to a folder, the work's name and the queue's record.
+    void aFolderBehindALinkStaysWhole() {
+        const auto real = f_.root->filePath(u"Other disk/Frieren"_s);
+        QVERIFY(QDir().mkpath(real));
+        QVERIFY(QDir().mkpath(f_.downloadsDir));
+        const auto link = f_.downloadsDir + u"/Sousou no Frieren"_s;
+        QVERIFY(linkFolder(real, link));
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        f_.manager->cancelSeries(kFrieren); // its record
+        const auto partial = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s);
+        file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part.aria2"_s);
+        QCOMPARE(sweep(), 0);
+        QVERIFY(QFile::exists(partial));
+        QVERIFY(QFileInfo::exists(real + u"/Sousou no Frieren - 01.mp4.part"_s));
+
+        // The link stays with nothing behind it, too.
+        QVERIFY(QFile::remove(partial));
+        QVERIFY(QFile::remove(partial + u".aria2"_s));
+        QCOMPARE(sweep(), 0);
+        QVERIFY(QFileInfo(link).isDir());
+    }
+
+    // Of a download to a folder that is no longer the one of downloads, nobody asks to tidy up.
+    void anotherFolderStays() {
+        const auto other = f_.root->filePath(u"Before"_s);
+        const auto now = std::exchange(f_.downloadsDir, other);
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        f_.manager->cancelSeries(kFrieren);
+        const auto partial = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s);
+        file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part.aria2"_s);
+        f_.downloadsDir = now;
+        QCOMPARE(sweep(), 0);
+        QVERIFY(QFile::exists(partial));
+    }
+
+    // Red zone: a name is not enough. Another program's partial with the name of an episode stays;
+    // with its record or aria2's control file, it is a transfer of ours.
+    void aPartialWithoutATraceOfOursStays() {
+        QVERIFY(f_.enqueueMany(kFrieren, {3}));
+        f_.manager->cancelSeries(kFrieren);
+        const auto foreign = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s);
+        const auto other = file(u"Sousou no Frieren/Sousou no Frieren - 02.mp4.mega"_s);
+        const auto recorded = file(u"Sousou no Frieren/Sousou no Frieren - 03.mp4.mega"_s);
+        QCOMPARE(sweep(), 1);
+        QVERIFY(!QFile::exists(recorded));
+        QVERIFY(QFile::exists(foreign) && QFile::exists(other));
+        file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part.aria2"_s);
+        QCOMPARE(sweep(), 2);
+        QVERIFY(!QFile::exists(foreign));
+        QVERIFY(QFile::exists(other));
+    }
+
     void aFileInUseStays() {
         const auto path = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.aXbQzR"_s);
         QFile open(path);
@@ -116,7 +173,8 @@ private slots:
         }
         const auto copy = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.aXbQzR"_s);
         const auto other = file(u"Sousou no Frieren/Sousou no Frieren - 04.mp4.mega"_s);
-        QCOMPARE(sweep(), 2); // a decryption always starts again
+        file(u"Sousou no Frieren/Sousou no Frieren - 04.mp4.mega.aria2"_s);
+        QCOMPARE(sweep(), 3); // a decryption always starts again
         QVERIFY(!QFile::exists(copy));
         QVERIFY(!QFile::exists(other));
         for (const auto& path : kept) {

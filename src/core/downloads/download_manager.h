@@ -92,6 +92,8 @@ public:
         std::chrono::milliseconds engineRestartDelay = std::chrono::seconds(5);
         // How often a queue change that could not be saved is saved again.
         std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
+        // How long the partial files of what removeAll() took out wait for putBack().
+        std::chrono::milliseconds undoTime = std::chrono::seconds(60);
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -154,12 +156,14 @@ public:
     void retry(qint64 id);
     void retryAll(const QList<qint64>& ids);
     // Out of the list in one transaction, whatever their state: the unfinished ones are cancelled
-    // and their partial files go, the finished ones keep their video. Returns them as they were,
-    // for putBack(); what JDownloader already has leaves once JDownloader lets it go.
+    // and their partial files go after `Services::undoTime`, or at the next start; the finished
+    // ones keep their video. Returns them as they were, for putBack(); what JDownloader already
+    // has leaves once JDownloader lets it go.
     QList<Task> removeAll(const QList<qint64>& ids);
-    // Undoes removeAll(): each task is back in its place, from the start if it was not finished.
-    // An episode asked for again meanwhile, or that JDownloader is still cancelling, stays as it
-    // is. Returns how many came back.
+    // Undoes removeAll(): each task is back in its place and goes on from the bytes it had, or
+    // from the start once its partial files are gone and for what JDownloader had. An episode
+    // asked for again meanwhile, or that JDownloader is still cancelling, stays as it is. Returns
+    // how many came back.
     int putBack(const QList<Task>& tasks);
     void pauseAll();
     void resumeAll();
@@ -344,9 +348,15 @@ private:
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
     void removeFiles(const QStringList& paths, int attempts_left);
-    // The same for the episodes that leave the queue, maybe a thousand: which of them have any is
-    // asked off the interface's thread.
-    void discardPartials(const QStringList& final_paths);
+    // The same for the episodes that leave the queue, maybe a thousand, after `wait`: which of
+    // them have any is asked off the interface's thread.
+    void discardPartials(const QList<AbandonedPartials>& left, std::chrono::milliseconds wait = {});
+    void searchPartials(quint64 search, const QList<AbandonedPartials>& left);
+    // Their partial files are gone, or a task's again: nothing left to do at the next start.
+    void settlePartials(const QList<AbandonedPartials>& left);
+    // The folder under `directory` for the series' new episodes.
+    [[nodiscard]] std::expected<QString, QString>
+    folderFor(const QString& slug, const QString& title, const QString& directory) const;
     void removeLeftovers(const QList<Leftover>& found);
     [[nodiscard]] bool isCurrent(qint64 id, quint64 generation, TaskState state) const;
     // Tasks holding one of the `maxConcurrent` slots of their kind: native ones looking for
@@ -381,6 +391,9 @@ private:
     void planOrder(
         Plan& plan, const QStringList& order,
         const std::function<void(const QString& slug, QList<Task>& episodes)>& arrange = {}) const;
+    // Once queued, `added` go behind the episodes of their series that someone put in an order of
+    // their own.
+    void placeNew(const QString& slug, const QList<Task>& added);
     // The series' queued tasks take slots from the series last in line.
     void planRoom(Plan& plan, const QString& slug) const;
 
@@ -416,10 +429,14 @@ private:
     QHash<qint64, Task> undeleted_;
     QHash<qint64, FinishedFile> unrecorded_;
     bool save_failure_reported_ = false;
-    // Episodes that left the queue with their partial files maybe still on disk, by the search
-    // that looks for them. One asked for again deletes them before its transfer starts, and
+    struct Discarded {
+        QString slug;
+        quint64 search = 0; // the one that looks for its files
+    };
+    // Targets of episodes that left the queue with their partial files maybe still on disk. One
+    // brought back keeps them; one asked for again deletes them before its transfer starts, and
     // starts from nothing.
-    QHash<QString, quint64> discarded_;
+    QHash<QString, Discarded> discarded_;
     quint64 discard_search_ = 0;
     QNetworkAccessManager jd_network_;
     bool started_ = false;

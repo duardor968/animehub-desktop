@@ -13,24 +13,45 @@
 #include <algorithm>
 
 namespace animehub::downloads {
+using namespace Qt::StringLiterals;
+
 namespace {
 
 // The names of the works each folder is for, by folder.
 using Folders = QHash<QString, QSet<QString>>;
 
+// Inside `directory` by its path, with no link on the way there.
+bool isPlainlyInside(const QString& folder, const QString& directory) {
+    if (!util::isInside(folder, directory)) {
+        return false;
+    }
+    const auto top = QDir::cleanPath(directory);
+    for (auto at = folder; at.size() > top.size(); at = QFileInfo(at).absolutePath()) {
+        if (isLink(at)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Folders ownFolders(const QString& directory, const QList<KnownWork>& works,
                    const QList<KnownDownload>& downloads) {
     Folders folders;
-    for (const auto& download : downloads) {
-        folders[QDir::cleanPath(QFileInfo(download.path).absolutePath())].insert(download.title);
-    }
     if (directory.isEmpty()) {
         return folders;
     }
+    for (const auto& download : downloads) {
+        folders[QDir::cleanPath(QFileInfo(download.path).absolutePath())].insert(download.title);
+    }
+    folders.removeIf([&directory](const Folders::iterator& folder) {
+        return !isPlainlyInside(folder.key(), directory);
+    });
     QHash<QString, QString> present; // by their name in lower case, as Windows compares them
     for (const auto& folder :
          QDir(directory).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
-        present.insert(folder.fileName().toLower(), QDir::cleanPath(folder.absoluteFilePath()));
+        if (!folder.isJunction()) { // a plain folder for Qt
+            present.insert(folder.fileName().toLower(), QDir::cleanPath(folder.absoluteFilePath()));
+        }
     }
     if (present.isEmpty()) {
         return folders;
@@ -99,6 +120,18 @@ bool isCutCopy(const QString& copy, const QString& video) {
 
 } // namespace
 
+bool isLink(const QString& folder) {
+    const QFileInfo info(folder);
+    return info.isSymLink() || info.isJunction();
+}
+
+void removeEmptyFolder(const QString& folder) {
+    if (!isLink(folder) && QDir(folder).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System |
+                                                QDir::NoDotAndDotDot)) {
+        QDir().rmdir(folder);
+    }
+}
+
 QString episodeOf(const QString& path) {
     static const QRegularExpression kExtension(
         QStringLiteral("\\.(?:mp4|mkv|avi|webm|mov|m4v|ts)$"),
@@ -114,6 +147,10 @@ QList<Leftover> findLeftovers(const QString& directory, const QList<KnownWork>& 
     static const QRegularExpression kLeft(
         QStringLiteral("^(.+ - \\d{2,}(?:\\.\\d+)?)( \\(\\d+\\))?\\.(?:mp4|mkv|avi|webm|mov|m4v|ts)"
                        "\\.(?:((?:part|mega)(?:\\.aria2)?)|([A-Za-z]{6}))$"));
+    QSet<QString> recorded;
+    for (const auto& download : downloads) {
+        recorded.insert(episodeOf(download.path).toLower());
+    }
     QList<Leftover> found;
     const auto folders = ownFolders(directory, works, downloads);
     for (auto folder = folders.cbegin(); folder != folders.cend(); ++folder) {
@@ -125,9 +162,16 @@ QList<Leftover> findLeftovers(const QString& directory, const QList<KnownWork>& 
                 continue;
             }
             const auto letters = match.captured(4);
+            const auto episode = QDir::cleanPath(files.absoluteFilePath(match.captured(1)));
             if (letters.isEmpty()) {
                 // A transfer writes under the episode's own name, never a "(2)".
                 if (match.hasCaptured(2) && !match.captured(2).isEmpty()) {
+                    continue;
+                }
+                const auto path = file.absoluteFilePath();
+                const auto control = u".aria2"_s;
+                if (!recorded.contains(episode.toLower()) && !path.endsWith(control) &&
+                    !QFileInfo::exists(path + control)) {
                     continue;
                 }
             } else {
@@ -143,7 +187,7 @@ QList<Leftover> findLeftovers(const QString& directory, const QList<KnownWork>& 
                 continue;
             }
             found.append({.path = file.absoluteFilePath(),
-                          .episode = QDir::cleanPath(files.absoluteFilePath(match.captured(1))),
+                          .episode = episode,
                           .decryption = !letters.isEmpty()});
         }
     }

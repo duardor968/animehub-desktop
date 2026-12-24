@@ -259,6 +259,26 @@ void DownloadManager::start(bool transfers) {
     }
     syncForcedActiveCount(false);
     emit loaded();
+    if (transfers_enabled_) {
+        // Taken out of the queue right before closing: their partial files go now.
+        if (auto abandoned = services_.repository.abandoned()) {
+            QSet<QString> in_line; // asked for again since: they are its files
+            for (const auto& task : std::as_const(tasks_)) {
+                if (inLine(task)) {
+                    in_line.insert(task.targetPath);
+                }
+            }
+            const auto again = std::ranges::stable_partition(
+                *abandoned, [&in_line](const AbandonedPartials& left) {
+                    return !in_line.contains(left.target);
+                });
+            settlePartials({again.begin(), again.end()});
+            abandoned->erase(again.begin(), again.end());
+            discardPartials(*abandoned);
+        } else {
+            qWarning("download queue: %s", qPrintable(abandoned.error().message));
+        }
+    }
     // Finished, but closed before the queue could say so.
     for (const auto& [id, path] : std::as_const(complete_files)) {
         finish(id, path);
@@ -720,7 +740,7 @@ QStringList DownloadManager::seriesOrder() const {
 
 // Numbers the series 1, 2, 3... as in `order`. The episodes of a series share its number while
 // they go by number: a new one takes it and finds its place. In another order each has its own,
-// and a new one takes the last. A new series takes a higher one: it goes last.
+// and placeNew() puts a new one last. A new series takes a higher one: it goes last.
 void DownloadManager::planOrder(
     Plan& plan, const QStringList& order,
     const std::function<void(const QString&, QList<Task>&)>& arrange) const {
@@ -748,6 +768,29 @@ void DownloadManager::planOrder(
             }
         }
     }
+}
+
+void DownloadManager::placeNew(const QString& slug, const QList<Task>& added) {
+    QSet<qint64> fresh;
+    for (const auto& task : added) {
+        fresh.insert(task.id);
+    }
+    auto before = line();
+    before.removeIf([&](const Task& task) { return task.slug != slug || fresh.contains(task.id); });
+    // By number, they are where they go already.
+    if (fresh.isEmpty() || std::ranges::is_sorted(before, {}, &Task::number)) {
+        return;
+    }
+    act([&](bool) {
+        Plan plan;
+        planOrder(plan, seriesOrder(), [&](const QString& series, QList<Task>& episodes) {
+            if (series == slug) {
+                std::ranges::stable_partition(
+                    episodes, [&fresh](const Task& task) { return !fresh.contains(task.id); });
+            }
+        });
+        return plan;
+    });
 }
 
 QList<qint64> DownloadManager::idsOf(const QString& slug) const {
@@ -929,9 +972,9 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     if (settings.directory.isEmpty() || !QDir().mkpath(settings.directory)) {
         return std::unexpected(QStringLiteral("La carpeta de descargas no está disponible."));
     }
-    const auto folder = services_.library.workFolder(settings.directory, slug, anime_title);
+    const auto folder = folderFor(slug, anime_title, settings.directory);
     if (!folder)
-        return std::unexpected(folder.error().message);
+        return std::unexpected(folder.error());
     const bool forced = (policy == EnqueuePolicy::Force);
     const auto replaced = completedOf(slug, {number});
     auto created = services_.repository.create(
@@ -945,6 +988,7 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     tasks_.insert(created->id, *created);
     syncEpisodeIndex(*created);
     emit taskAdded(created->id);
+    placeNew(slug, {*created});
     if (forced) {
         pump();
     } else if (hold_without_start && normalRunning() == 0) {
@@ -985,9 +1029,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         if (settings.directory.isEmpty())
             return std::unexpected(
                 QStringLiteral("La solicitud no tiene un destino local fijado."));
-        const auto folder = services_.library.workFolder(settings.directory, slug, anime_title);
+        const auto folder = folderFor(slug, anime_title, settings.directory);
         if (!folder)
-            return std::unexpected(folder.error().message);
+            return std::unexpected(folder.error());
         QList<std::pair<double, QString>> episodes;
         for (const auto number : wanted)
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
@@ -1024,6 +1068,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
                 emit taskAdded(id);
             }
         }
+        placeNew(slug, *created);
         if (forced) {
             forceBatch(known);
         }
@@ -1074,9 +1119,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         if (settings.directory.isEmpty() || !QDir().mkpath(settings.directory)) {
             return std::unexpected(QStringLiteral("La carpeta de descargas no está disponible."));
         }
-        const auto folder = services_.library.workFolder(settings.directory, slug, anime_title);
+        const auto folder = folderFor(slug, anime_title, settings.directory);
         if (!folder)
-            return std::unexpected(folder.error().message);
+            return std::unexpected(folder.error());
         QList<std::pair<double, QString>> episodes;
         for (const auto number : fresh) {
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
@@ -1101,6 +1146,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         result.added = static_cast<int>(created->size());
         apply(plan);
+        placeNew(slug, *created);
     }
     for (const auto id : std::as_const(stopped)) {
         if (const auto state = tasks_.value(id).state;
@@ -1618,6 +1664,7 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
     }
     if (discarded_.remove(task.targetPath)) {
         deletePartials(task.targetPath);
+        settlePartials({{.slug = task.slug, .target = task.targetPath}});
     }
     // Finished already, when the queue could not be saved: nothing is downloaded twice.
     if (const auto path = finishedFile(task, size)) {
@@ -2265,6 +2312,11 @@ void DownloadManager::flush(bool wait) {
     }
     // Their state now, which may have moved on since the save that failed.
     QueueWrite pending{.removed = undeleted_.keys()};
+    if (!undeleted_.isEmpty()) {
+        for (const auto& [target, left] : discarded_.asKeyValueRange()) {
+            pending.abandoned.append({.slug = left.slug, .target = target});
+        }
+    }
     for (const auto id : std::as_const(unsaved_)) {
         if (const auto it = tasks_.constFind(id);
             it != tasks_.cend() && !unrecorded_.contains(id)) {
@@ -2334,27 +2386,39 @@ void DownloadManager::deletePartials(const QString& final_path) {
     removeFiles(partialsOf(final_path), 10);
 }
 
-void DownloadManager::discardPartials(const QStringList& final_paths) {
-    if (final_paths.isEmpty()) {
+void DownloadManager::discardPartials(const QList<AbandonedPartials>& left,
+                                      std::chrono::milliseconds wait) {
+    if (left.isEmpty()) {
         return;
     }
     const auto search = ++discard_search_;
-    for (const auto& path : final_paths) {
-        discarded_.insert(path, search);
+    for (const auto& [slug, target] : left) {
+        discarded_.insert(target, {.slug = slug, .search = search});
+    }
+    if (wait > 0ms) {
+        QTimer::singleShot(wait, this, [this, search, left] { searchPartials(search, left); });
+    } else {
+        searchPartials(search, left);
+    }
+}
+
+void DownloadManager::searchPartials(quint64 search, const QList<AbandonedPartials>& left) {
+    if (stopping_) {
+        return; // the next start removes them
     }
     QPointer<DownloadManager> self(this);
-    QThreadPool::globalInstance()->start([self, search, final_paths] {
-        QStringList found;
-        for (const auto& path : final_paths) {
-            if (std::ranges::any_of(partialsOf(path), [](const QString& partial) {
+    QThreadPool::globalInstance()->start([self, search, left] {
+        QSet<QString> found;
+        for (const auto& [slug, target] : left) {
+            if (std::ranges::any_of(partialsOf(target), [](const QString& partial) {
                     return QFileInfo::exists(partial);
                 })) {
-                found.append(path);
+                found.insert(target);
             }
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, search, final_paths, found] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, search, left, found] {
             if (!self || self->stopping_) {
-                return; // the next start sweeps them
+                return; // the next start removes them
             }
             // Of an episode asked for again, its own start decides.
             QSet<QString> in_line;
@@ -2363,18 +2427,56 @@ void DownloadManager::discardPartials(const QStringList& final_paths) {
                     in_line.insert(task.targetPath);
                 }
             }
-            for (const auto& path : found) {
-                if (!in_line.contains(path)) {
-                    self->deletePartials(path);
+            const auto directory = QDir(self->settings_().directory);
+            QList<AbandonedPartials> settled;
+            QSet<QString> folders;
+            QSet<QString> in_use;
+            for (const auto& target : std::as_const(in_line)) {
+                in_use.insert(QFileInfo(target).absolutePath());
+            }
+            for (const auto& gone : left) {
+                // Brought back, or out of the queue once more, since.
+                if (in_line.contains(gone.target) ||
+                    self->discarded_.value(gone.target).search != search) {
+                    continue;
+                }
+                self->discarded_.remove(gone.target);
+                if (found.contains(gone.target)) {
+                    self->deletePartials(gone.target);
+                    folders.insert(QFileInfo(gone.target).absolutePath());
+                }
+                settled.append(gone);
+            }
+            // Left empty and no work's, it would send the series' next downloads to another one.
+            for (const auto& folder : std::as_const(folders)) {
+                if (QDir(folder) != directory && !in_use.contains(folder)) {
+                    removeEmptyFolder(folder);
                 }
             }
-            for (const auto& path : final_paths) {
-                if (!in_line.contains(path) && self->discarded_.value(path) == search) {
-                    self->discarded_.remove(path);
-                }
-            }
+            self->settlePartials(settled);
         });
     });
+}
+
+std::expected<QString, QString> DownloadManager::folderFor(const QString& slug,
+                                                           const QString& title,
+                                                           const QString& directory) const {
+    // Out of the queue, its partial files still say which folder is the series'.
+    for (const auto& [target, left] : discarded_.asKeyValueRange()) {
+        const QDir folder(QFileInfo(target).absolutePath());
+        if (left.slug == slug &&
+            QDir(QFileInfo(folder.absolutePath()).absolutePath()) == QDir(directory)) {
+            return folder.absolutePath();
+        }
+    }
+    return services_.library.workFolder(directory, slug, title)
+        .transform_error([](const storage::StorageError& error) { return error.message; });
+}
+
+void DownloadManager::settlePartials(const QList<AbandonedPartials>& left) {
+    if (const auto saved = write({.settled = left}); !saved) {
+        qWarning("download queue: %s", qPrintable(saved.error().message));
+    }
 }
 
 void DownloadManager::removeFiles(const QStringList& paths, int attempts_left) {
@@ -2428,6 +2530,9 @@ void DownloadManager::removeLeftovers(const QList<Leftover>& found) {
             verifying[episodeOf(task.targetPath).toLower()] |= task.state == TaskState::Verifying;
         }
     }
+    for (const auto& path : discarded_.keys()) {
+        verifying[episodeOf(path).toLower()] |= false; // it may come back: discardPartials()
+    }
     int removed = 0;
     for (const auto& leftover : found) {
         const auto episode = verifying.constFind(leftover.episode.toLower());
@@ -2441,7 +2546,7 @@ void DownloadManager::removeLeftovers(const QList<Leftover>& found) {
         qInfo("download queue: removed %s", qPrintable(leftover.path));
         ++removed;
         // A folder with nothing else in it goes too; any other stays.
-        QDir().rmdir(QFileInfo(leftover.path).absolutePath());
+        removeEmptyFolder(QFileInfo(leftover.path).absolutePath());
     }
     emit leftoversSwept(removed);
 }
@@ -2579,6 +2684,12 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
     };
     QList<PlannedCancel> planned;
     QueueWrite changes{.removed = also};
+    for (const auto id : also) {
+        if (const auto task = tasks_.value(id);
+            task.state == TaskState::Failed && hasVideoExtension(task.targetPath)) {
+            changes.abandoned.append({.slug = task.slug, .target = task.targetPath});
+        }
+    }
     QList<Task> given_up;
     const auto now = currentUtcTime();
     for (const auto id : ids) {
@@ -2604,6 +2715,9 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
             planned.append({next, CancelKind::Native, has_staging});
             if (forget) {
                 changes.removed.append(id);
+                if (hasVideoExtension(next.targetPath)) {
+                    changes.abandoned.append({.slug = next.slug, .target = next.targetPath});
+                }
                 continue;
             }
         }
@@ -2616,7 +2730,7 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         tasks_[item.task.id] = item.task;
         syncEpisodeIndex(tasks_[item.task.id]);
     }
-    QStringList discarded;
+    QList<AbandonedPartials> discarded;
     for (const auto& item : planned) {
         const auto id = item.task.id;
         switch (item.kind) {
@@ -2631,9 +2745,11 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
             if (item.hasStaging) {
                 dropStaging(id);
             }
-            if (live_.value(id).gid.isEmpty()) {
+            if (forget || live_.value(id).gid.isEmpty()) {
                 dropTransfer(id);
-                discarded.append(item.task.targetPath);
+                if (!forget) {
+                    discarded.append({.slug = item.task.slug, .target = item.task.targetPath});
+                }
                 live_.remove(id);
                 break;
             }
@@ -2652,6 +2768,8 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         }
     }
     discardPartials(discarded);
+    // Out of the list, they may come back (putBack()): their files wait for it.
+    discardPartials(changes.abandoned, services_.undoTime);
     for (const auto& task : std::as_const(changes.changed)) {
         emit taskChanged(task.id);
     }
@@ -2679,7 +2797,6 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
     QList<Task> given_up;
     QList<qint64> unfinished;
     QList<qint64> done;
-    QStringList discarded;
     for (const auto id : QSet<qint64>(ids.cbegin(), ids.cend())) {
         const auto it = tasks_.constFind(id);
         if (it == tasks_.cend()) {
@@ -2692,7 +2809,6 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
         }
         done.append(id);
         if (it->state == TaskState::Failed) {
-            discarded.append(it->targetPath);
             given_up.append(*it);
         }
     }
@@ -2700,7 +2816,6 @@ QList<Task> DownloadManager::removeAll(const QList<qint64>& ids) {
         return {};
     }
     cancelBatch(unfinished, true, done);
-    discardPartials(discarded);
     announceDismissed(given_up);
     pump();
     return before;
@@ -2730,10 +2845,18 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
             continue;
         }
         if (task.state != TaskState::Completed) {
-            // Its partial files are gone, and JDownloader no longer has it.
-            task.bytesDone = 0;
             task.bytesPerSecond = 0;
-            task.sourceId.clear();
+            if (discarded_.contains(task.targetPath)) {
+                changes.settled.append({.slug = task.slug, .target = task.targetPath});
+                // A check counts its own bytes: the file it reads is whole.
+                if (task.state == TaskState::Verifying) {
+                    task.bytesDone = task.bytesTotal;
+                }
+            } else {
+                // Its partial files are gone, or JDownloader had it and no longer does.
+                task.bytesDone = 0;
+                task.sourceId.clear();
+            }
             task.engineSubmission.clear();
             task.engineJobId = 0;
             task.engineLinkIds.clear();
@@ -2751,6 +2874,9 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
         qWarning("download queue: %s", qPrintable(saved.error().message));
         emit actionNotSaved();
         return 0;
+    }
+    for (const auto& back : std::as_const(changes.settled)) {
+        discarded_.remove(back.target);
     }
     for (const auto& task : changes.changed + changes.restored) {
         tasks_.insert(task.id, task);

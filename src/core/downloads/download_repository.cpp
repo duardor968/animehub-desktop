@@ -83,6 +83,12 @@ constexpr auto kRestore =
     "audio, origin, created_at, remote_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
     "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+constexpr auto kPartial = "download.partial/"_L1;
+
+QString nameOf(const AbandonedPartials& left) {
+    return kPartial + left.slug + u'/' + left.target;
+}
+
 QVariantList updateBindings(const Task& task) {
     QJsonArray links;
     for (const auto id : task.engineLinkIds) {
@@ -382,7 +388,7 @@ Stored<QList<qint64>> DownloadRepository::remoteTaskIds(const QString& sourceReq
 
 Stored<void> DownloadRepository::write(const QueueWrite& changes) {
     if (changes.changed.isEmpty() && changes.moved.isEmpty() && changes.removed.isEmpty() &&
-        changes.restored.isEmpty()) {
+        changes.restored.isEmpty() && changes.abandoned.isEmpty() && changes.settled.isEmpty()) {
         return {};
     }
     return database_.transaction([&] { return writeRows(changes); });
@@ -420,6 +426,19 @@ Stored<void> DownloadRepository::writeRows(const QueueWrite& changes) {
         !removed) {
         return removed;
     }
+    if (auto noted =
+            each(QStringLiteral("INSERT OR REPLACE INTO maintenance(name, done_at) VALUES (?, ?)"),
+                 changes.abandoned,
+                 [](const AbandonedPartials& left) { return QVariantList{nameOf(left), nowMs()}; });
+        !noted) {
+        return noted;
+    }
+    if (auto settled =
+            each(QStringLiteral("DELETE FROM maintenance WHERE name = ?"), changes.settled,
+                 [](const AbandonedPartials& left) { return QVariantList{nameOf(left)}; });
+        !settled) {
+        return settled;
+    }
     return each(QLatin1StringView(kRestore), changes.restored, [](const Task& task) {
         return updateBindings(task) + QVariantList{task.slug,
                                                    task.number,
@@ -446,6 +465,22 @@ Stored<void> DownloadRepository::save(const Task& task) {
         return std::unexpected(result.error());
     }
     return {};
+}
+
+Stored<QList<AbandonedPartials>> DownloadRepository::abandoned() const {
+    auto rows = database_.run(
+        QStringLiteral("SELECT substr(name, ?) FROM maintenance WHERE substr(name, 1, ?) = ?"),
+        {kPartial.size() + 1, kPartial.size(), QString(kPartial)});
+    if (!rows) {
+        return std::unexpected(rows.error());
+    }
+    QList<AbandonedPartials> left;
+    while (rows->next()) {
+        const auto name = rows->value(0).toString();
+        const auto slash = name.indexOf(u'/');
+        left.append({.slug = name.left(slash), .target = name.sliced(slash + 1)});
+    }
+    return left;
 }
 
 Stored<QList<Task>> DownloadRepository::all() const {
