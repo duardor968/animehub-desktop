@@ -77,6 +77,7 @@ QVariantMap candidateRow(const anilist::Candidate& parts) {
     return {{QStringLiteral("ids"), ids},
             {QStringLiteral("title"), titleOf(parts)},
             {QStringLiteral("detail"), detailOf(parts)},
+            {QStringLiteral("poster"), parts.isEmpty() ? QUrl() : parts.first().poster},
             {QStringLiteral("page"), parts.isEmpty() ? QUrl() : parts.first().page}};
 }
 

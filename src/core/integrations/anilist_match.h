@@ -21,6 +21,7 @@ struct Media {
     int episodes = 0;  // 0: not known
     bool released = true;
     QUrl page;
+    QUrl poster; // small
 };
 
 // The fields readMedia() needs, for a query.

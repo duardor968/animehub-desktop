@@ -257,6 +257,7 @@ private slots:
         const auto candidates = view_->candidates(u"stone"_s);
         QCOMPARE(candidates.size(), 1);
         QCOMPARE(text(candidates.first(), u"detail"_s), u"TV · 2019 · 24 episodios"_s);
+        QVERIFY(text(candidates.first(), u"poster"_s).startsWith(u"https://s4.anilist.co/small/"));
         view_->link(u"stone"_s, candidates.first().toMap().value(u"ids"_s).toList());
         QCOMPARE(view_->doubtfulCount(), 0);
         QCOMPARE(view_->statusText(), u"Al día"_s);
@@ -265,6 +266,8 @@ private slots:
         QVERIFY(view_->searching());
         QTRY_VERIFY(!view_->searching());
         QCOMPARE(text(view_->searchResults().first(), u"title"_s), u"Frieren"_s);
+        QVERIFY(text(view_->searchResults().first(), u"poster"_s)
+                    .startsWith(u"https://s4.anilist.co/small/"));
         QVERIFY(view_->searchText().isEmpty());
         view_->search(u"zzz"_s);
         QTRY_COMPARE(view_->searchText(), u"Sin resultados"_s);

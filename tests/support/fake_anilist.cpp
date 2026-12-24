@@ -40,7 +40,9 @@ QJsonObject FakeAniList::json(const Work& work) {
             {u"status"_s, work.status},
             {u"episodes"_s, work.episodes > 0 ? QJsonValue(work.episodes) : QJsonValue()},
             {u"startDate"_s, QJsonObject{{u"year"_s, work.year}}},
-            {u"siteUrl"_s, u"https://anilist.co/anime/%1"_s.arg(work.id)}};
+            {u"siteUrl"_s, u"https://anilist.co/anime/%1"_s.arg(work.id)},
+            {u"coverImage"_s,
+             QJsonObject{{u"medium"_s, u"https://s4.anilist.co/small/%1.jpg"_s.arg(work.id)}}}};
 }
 
 QJsonObject FakeAniList::json(const Entry& entry) {

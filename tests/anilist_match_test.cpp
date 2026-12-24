@@ -239,7 +239,13 @@ private slots:
         QVERIFY(!readMedia({}).has_value());
         QVERIFY(!readMedia({{u"id"_s, u"12"_s}}).has_value());
         const auto bare = readMedia({{u"id"_s, 12}});
-        QVERIFY(bare && bare->title.isEmpty() && bare->episodes == 0);
+        QVERIFY(bare && bare->title.isEmpty() && bare->episodes == 0 && bare->poster.isEmpty());
+        const auto poster = [](const QString& url) {
+            return readMedia({{u"id"_s, 12}, {u"coverImage"_s, QJsonObject{{u"medium"_s, url}}}})
+                ->poster;
+        };
+        QCOMPARE(poster(u"https://s4.anilist.co/a.jpg"_s), QUrl(u"https://s4.anilist.co/a.jpg"_s));
+        QVERIFY(poster(u"file:///C:/a.jpg"_s).isEmpty());
     }
 };
 

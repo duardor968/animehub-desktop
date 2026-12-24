@@ -95,7 +95,7 @@ class Run:
         self.gate.set()
         self.mega_wait = 7560  # seconds MEGA asks to wait: its quota is spent
         self.linked = True  # devices linked to this PC
-        self.anilist = AniList(library)
+        self.anilist = AniList(library, self.answers.art)
         self.environment = {}  # what this run's app gets besides
 
 

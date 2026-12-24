@@ -194,8 +194,8 @@ ModalDialog {
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.leftMargin: -12
-            Layout.rightMargin: -12
+            Layout.leftMargin: -8
+            Layout.rightMargin: -8
             visible: !dialog.anilist.searching || !dialog.searched
             clip: true
             model: dialog.answers.length
@@ -215,8 +215,9 @@ ModalDialog {
                 readonly property bool current: dialog.work?.state === "linked"
                                                 && (row.page ?? "").toString() === dialog.work.page.toString()
 
-                width: list.width
-                height: 54
+                width: options.width - (options.contentHeight > options.height ? 10 : 0)
+                height: 62
+                horizontalPadding: 8
                 focus: ListView.isCurrentItem
                 focusPolicy: Qt.ClickFocus
                 Accessible.name: [row.title, row.detail].filter(part => part).join(", ")
@@ -226,28 +227,14 @@ ModalDialog {
                     dialog.back()
                 }
 
-                contentItem: RowLayout {
-                    spacing: 12
+                contentItem: WorkLine {
+                    poster: answer.row.poster ?? ""
+                    title: answer.row.title ?? ""
+                    detail: answer.row.detail ?? ""
+                    Accessible.ignored: true
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: answer.row.title ?? ""
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            visible: text !== ""
-                            text: answer.row.detail ?? ""
-                            color: Tokens.muted
-                            font.pixelSize: Tokens.metaSize
-                            elide: Text.ElideRight
-                        }
-                    }
                     Glyph {
+                        anchors.verticalCenter: parent.verticalCenter
                         visible: answer.current
                         glyph: Theme.icon.check
                         size: 14

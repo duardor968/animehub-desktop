@@ -295,7 +295,7 @@ QStringList titlesOf(const Title& work) {
 
 QString mediaFields() {
     return QStringLiteral("id title{romaji english native} synonyms format status episodes "
-                          "startDate{year} siteUrl");
+                          "startDate{year} siteUrl coverImage{medium}");
 }
 
 std::optional<Media> readMedia(const QJsonObject& object) {
@@ -321,6 +321,10 @@ std::optional<Media> readMedia(const QJsonObject& object) {
     const QUrl page(object.value(u"siteUrl").toString());
     if (page.scheme() == u"https") {
         media.page = page;
+    }
+    const QUrl poster(object.value(u"coverImage").toObject().value(u"medium").toString());
+    if (poster.scheme() == u"https" || poster.scheme() == u"http") {
+        media.poster = poster;
     }
     return media;
 }

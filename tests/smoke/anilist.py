@@ -14,7 +14,8 @@ LEVEL = ("Garasu no Mori", "Shiroi Kiro", "Yama no Pianist")  # as here already
 
 
 class AniList:
-    def __init__(self, library):
+    def __init__(self, library, art=""):
+        self.art = art  # where the posters are served
         self.media, self.entries = {}, {}
         self.saved = []  # (title, progress, status), as they were asked for
         self.refuse = set()  # titles it does not take
@@ -48,6 +49,7 @@ class AniList:
             "episodes": work["total"],
             "startDate": {"year": work["year"]},
             "siteUrl": f"https://anilist.co/anime/{number}",
+            "coverImage": {"medium": work["art"] and f"{self.art}poster/{work['art']}.png"},
         }
 
     def answer(self, headers, body):

@@ -44,7 +44,8 @@ QJsonObject write(const Media& media) {
             {QStringLiteral("format"), media.format},
             {QStringLiteral("year"), media.year},
             {QStringLiteral("episodes"), media.episodes},
-            {QStringLiteral("page"), media.page.toString()}};
+            {QStringLiteral("page"), media.page.toString()},
+            {QStringLiteral("poster"), media.poster.toString()}};
 }
 
 QString write(const QList<Candidate>& candidates) {
@@ -70,7 +71,8 @@ QList<Candidate> readCandidates(const QString& text) {
                           .format = object.value(u"format").toString(),
                           .year = object.value(u"year").toInt(),
                           .episodes = object.value(u"episodes").toInt(),
-                          .page = QUrl(object.value(u"page").toString())});
+                          .page = QUrl(object.value(u"page").toString()),
+                          .poster = QUrl(object.value(u"poster").toString())});
         }
         if (!parts.isEmpty()) {
             candidates.append(parts);
