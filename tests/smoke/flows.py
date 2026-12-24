@@ -656,6 +656,8 @@ def schedule(app):
 
 @flow("search")
 def search(app):
+    """The library's own search, and the one over everything (Ctrl+K), as a person types."""
+
     def listed():
         """The works in the library's list, as the list shows them: not those it makes ahead."""
         rows = app.find(role="ListItem", in_=rows_of("Biblioteca"))
@@ -691,6 +693,47 @@ def search(app):
     app.until("it is added", lambda: not app.sees("Añadir a la biblioteca"))
     app.page("Biblioteca")
     app.until("it is in the library's list", lambda: "Mizu no Kioku" in listed())
+
+    # Over everything, letter by letter: faster than the catalogue, slower than it, with its
+    # answers in the middle of a word and without it. The row that is lit opens.
+    for how, lag, pause, words in (
+        ("fast", 0, 0.03, ("zutto", "mi", "yane")),
+        ("slowly", 0, 0.45, ("tonari", "ho", "astronomer")),
+        ("with late answers", 0.35, 0.3, ("ichigo", "tempor", "zutto tonari no")),
+        ("without the catalogue", 0, 0.3, ("hibari", "lemon", "ryusei")),
+    ):
+        app.run.lag, app.run.broken = lag, how == "without the catalogue"
+        for word in words:
+            app.key("Ctrl+K")
+            for end in range(1, len(word) + 1):
+                app.type(word[end - 1])
+                in_hand(app, f"«{word[:end]}», typed {how}")
+                time.sleep(pause)
+            title = answered(app, f"«{word}», typed {how}")
+            app.key("Return")
+            opened = app.find(name="pageTitle")
+            expect(opened and opened[0]["labels"][0] == title,
+                   f"{title}, lit for «{word}» typed {how}, not {opened}")  # fmt: skip
+    app.run.lag = 0
+
+    # The catalogue down, and nothing by that name here: asked again, it answers.
+    app.key("Ctrl+K")
+    app.type("rakugo")
+    app.wait("!search.searching", **PANEL)
+    expect(app.sees("No hay resultados de «rakugo»"), "nothing without the catalogue")
+    expect(not app.sees("Buscar en el catálogo", in_=PANEL), "nowhere to go that is down")
+    app.click("Reintentar", in_=PANEL)
+    app.wait("!search.searching", **PANEL)
+    expect(app.focus()["name"] == "searchField", "the keyboard still where it writes")
+    app.run.broken = False
+    app.key("Return")
+    expect(answered(app, "«rakugo», asked again") == "Asagao no Rakugo", "what it found")
+    app.run.broken = True
+    app.key("Ctrl+A")
+    app.type("...")
+    app.wait("!search.searching", **PANEL)
+    expect(app.js("count", **RESULTS) == 0, "no page nor action for three dots")
+    app.key("Esc")
 
 
 @flow("browse")
@@ -1137,6 +1180,8 @@ def leave(app):
 # ---- What was watched
 
 HISTORY = rows_of("Historial")
+# The last line in hand, and whole on view.
+LAST = "currentIndex === count - 1 && currentItem?.y + currentItem?.height <= contentY + height"
 
 
 def pane(app, tab):
@@ -1148,8 +1193,9 @@ def pane(app, tab):
 def history(app):
     def lines():
         """What each line on view is about, from above."""
-        rows = [row for row in app.find(role="ListItem", in_=HISTORY) if row["shown"]]
-        return [" ".join(row["labels"]) for row in sorted(rows, key=lambda row: row["box"][1])]
+        return app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row))"
+                      ".filter(row => row?.y + row?.height > contentY && row.y < contentY + height)"
+                      ".map(row => row.title + ' ' + row.what).join('\\n')", **HISTORY).split("\n")  # fmt: skip
 
     def top():
         return app.js("itemAt(width / 2, contentY + 60)?.slug + ' ' + contentY", **HISTORY)
@@ -1158,6 +1204,10 @@ def history(app):
         row = app.js("indexAt(width / 2, contentY + 60)", **HISTORY)
         return app.js(f"itemAtIndex({row}).title + itemAtIndex({row}).text"
                       f" + Math.round(itemAtIndex({row}).y - contentY)", **HISTORY)  # fmt: skip
+
+    def in_list(row, what):
+        app.until(f"the keyboard at {what}",
+                  lambda: app.js("activeFocus && currentIndex", **HISTORY) == row)  # fmt: skip
 
     app.anime(SERIES)
     app.click("Historial", role="ListItem")
@@ -1191,6 +1241,14 @@ def history(app):
     held = app.js("currentItem.title + currentItem.text", **HISTORY)
     expect(held == line, f"{line} still in hand, not {held}")
 
+    # The last one of all, and the first.
+    oldest = app.run.library.viewings()[0]
+    app.key("End")
+    app.until("End to go to the oldest", lambda: app.js(f"{LAST} && currentItem.slug", **HISTORY)
+              == oldest[0])  # fmt: skip
+    app.key("Home")
+    expect(app.js("currentIndex", **HISTORY) == 0, "Home to go to the newest")
+
     # The newest first.
     app.js("positionViewAtBeginning()", **HISTORY)
     expect("7" in lines()[0] and SERIES in lines()[0], f"it at the top, not {lines()[0]}")
@@ -1199,8 +1257,21 @@ def history(app):
     app.click(like=SERIES, role="ListItem", in_=HISTORY, right=True)
     app.choose("Quitar del historial")
     app.until("the line goes", lambda: SERIES not in lines()[0])
+    in_list(0, "the line removed from its menu")
     app.click("Deshacer")
     app.until("Deshacer brings it back, in sight", lambda: SERIES in lines()[0])
+    in_list(0, "the one that came back")
+    app.key("Down", "Down")
+    app.key("Delete")
+    in_list(2, "the one removed with Supr")
+    app.click("Deshacer")
+    in_list(2, "the one that came back")
+    app.hover(like=SERIES, role="ListItem", in_=HISTORY)
+    app.click("Quitar del historial", role="Button", in_=HISTORY, nth=0)
+    app.until("the line goes with its ✕", lambda: SERIES not in lines()[0])
+    in_list(0, "the one of the ✕")
+    app.click("Deshacer")
+    app.until("back again", lambda: SERIES in lines()[0])
     whole = app.js("app.history.count")
     app.click("Borrar historial")
     app.click("Cancelar")
@@ -1212,6 +1283,21 @@ def history(app):
     app.click("Deshacer")
     app.until("and all of it back", lambda: app.js("app.history.count") >= 50)
     expect(SERIES in lines()[0], "from its beginning")
+
+
+@flow("history-long", variant="many")
+def history_long(app):
+    """End, on twenty thousand lines of which it has read a few, goes to the last one of all."""
+    slug, number, *_ = app.run.library.viewings()[0]
+    app.click("Historial", role="ListItem")
+    while not app.js("activeFocus", **HISTORY):
+        app.key("Tab")
+    app.key("End")
+    app.until("the oldest line of all", lambda: app.js(
+        f"{LAST} && currentItem.slug + ' ' + currentItem.episode", **HISTORY) == f"{slug} {number}")
+    expect(app.js("count", **HISTORY) > 10_000, "all of them to be there")
+    app.key("PgUp", "Home")
+    expect(app.js("atYBeginning && currentIndex", **HISTORY) == 0, "Home to go back to the first")
 
 
 @flow("statistics")
@@ -1270,6 +1356,14 @@ def year(app):
     app.click("Claro")
     app.until("the light one is drawn", lambda: app.js("view.imageReady", **dialog)
               and app.js("String(view.imageUrl)", **dialog) != dark)  # fmt: skip
+    # What is said of it covers none of what the dialog has.
+    app.js("app.message('Imagen copiada', false)")
+    app.settle()
+    told = app.find(type="Toast")[0]["box"]
+    for name in ("Copiar imagen", "Guardar imagen", "Claro", "Oscuro"):
+        x, y, w, h = app.find(name, in_=dialog)[0]["box"]
+        apart = told[0] + told[2] <= x or x + w <= told[0] or told[1] + told[3] <= y or y + h <= told[1]
+        expect(apart, f"the notice, {told}, off {name}, {[x, y, w, h]}")
     app.key("Esc")
     expect(not app.sees(**dialog), "Esc to close the image")
     expect(app.focus()["name"] == "shareYear", "the keyboard back in Compartir")
@@ -1277,10 +1371,164 @@ def year(app):
 
 # ---- Everything, with Ctrl+K
 
+PANEL = {"name": "searchPanel"}
+RESULTS = {"name": "searchResults"}
+
+
+def in_hand(app, when):
+    """The title of the row that is lit, which is the one Return opens, and is on view."""
+    lit = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row))"
+                 ".filter(row => row?.highlighted).map(row => row.title).join(' | ')", **RESULTS)  # fmt: skip
+    opens = app.js("count ? itemAtIndex(root.search.current)?.title ?? 'one not in sight' : ''",
+                   **RESULTS)  # fmt: skip
+    expect(lit == opens, f"the row that opens lit, {opens}, not «{lit}», at {when}")
+    return lit
+
+
+def answered(app, when):
+    app.wait("!search.searching", **PANEL)
+    app.settle()
+    return in_hand(app, when)
+
+
+def where(app):
+    """The place on view, by what the window would say of it."""
+    if app.sees(name="settingsDialog"):
+        chosen = app.js("currentIndex", **rows_of("Categorías"))
+        return "Ajustes, " + app.js(f"window.settings().categories[{chosen}].key")
+    tab = app.js("tabs.currentIndex")
+    if tab == 1:
+        return "an anime of the catalogue" if app.js("catalogPage.depth") > 1 else "Catálogo"
+    if tab:
+        return ("Horario", "Descargas")[tab - 2]
+    place = app.js("JSON.stringify(libraryPage.location())")
+    kept = app.js("[app.library.archivedOnly, app.library.filter, app.library.search,"
+                  " app.library.onDiskOnly].join()")  # fmt: skip
+    return f"{place} {kept}"
+
+
+@flow("everywhere-places")
+def everywhere_places(app):
+    """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
+
+    def library(grid=False, history="", archive=False, chosen=0):
+        place = f'{{"slug":"","group":0,"grid":{str(grid).lower()},"from":"library","history":"{history}"}}'
+        return f"{place} {str(archive).lower()},{chosen},,false"
+
+    # What is typed for each, and where it ends.
+    ends = {
+        "biblioteca": library(),
+        "catalogo": "Catálogo",
+        "horario": "Horario",
+        "descargas": "Descargas",
+        "historial": library(history="history"),
+        "estadisticas": library(history="statistics"),
+        "resumen del": library(history="year"),
+        "para ver": library(grid=True, chosen=6),
+        "ver mas tarde": library(grid=True, chosen=7),
+        "archivo": library(archive=True),
+    }
+
+    def narrowed():
+        app.js("app.library.filter = 5; app.library.onDiskOnly = true; app.library.search = 'yo'")
+
+    places = {
+        "home": lambda: None,
+        "the posters": lambda: app.click("Animes", role="ListItem"),
+        "the list, narrowed": narrowed,
+        "the Archivo": lambda: app.js("app.library.archivedOnly = true"),
+        "an anime": lambda: app.anime(SERIES),
+        "a franchise": lambda: app.click("Hoshikuzu Ferry", role="ListItem"),
+        "the history": lambda: app.js("libraryPage.openHistory('history')"),
+        "the statistics": lambda: app.js("libraryPage.openHistory('statistics')"),
+        "the year": lambda: app.js("libraryPage.openHistory('year')"),
+        "the catalogue": lambda: app.page("Catálogo"),
+        "an anime of the catalogue": lambda: app.js("window.openAnime('asagao-no-rakugo')"),
+        "the schedule": lambda: app.page("Horario"),
+        "the downloads": lambda: app.page("Descargas"),
+    }
+
+    def go(text):
+        app.key("Ctrl+K")
+        app.type(text)
+        name = in_hand(app, f"«{text}»")
+        app.key("Return")
+        return name
+
+    wrong = []
+    for place, enter in places.items():
+        for text, end in ends.items():
+            app.js("catalogPage?.home(); tabs.currentIndex = 0; libraryPage.select('');"
+                   " app.library.archivedOnly = false; app.library.search = '';"
+                   " app.library.onDiskOnly = false; app.library.filter = 0")  # fmt: skip
+            enter()
+            name = go(text)
+            found = where(app)
+            # A page leaves the list beside it as it was; only Biblioteca takes it out of the Archivo.
+            record = text in ("historial", "estadisticas", "resumen del")
+            if place == "the list, narrowed" and (record or text == "biblioteca") or (
+                place == "the Archivo" and record
+            ):
+                found, end = found.split(" ")[0], end.split(" ")[0]
+            if found != end:
+                wrong.append(f"{name} from {place}: {found}, not {end}")
+    expect(not wrong, "each to end in its place:\n" + "\n".join(wrong))
+    app.js("app.library.archivedOnly = false; app.library.filter = 7")
+    app.js("app.library.archivedOnly = true")  # as its own entry of the menu does
+    app.settle()
+    expect(app.sees("Densetsu no Bentō", role="ListItem"), "the Archivo whole after a filter")
+
+    for text, section in {
+        "almacenamiento": "storage", "ajustes": "general", "ajustes de reproduccion": "playback",
+        "ajustes de la biblioteca": "library", "apariencia": "appearance",
+        "ajustes de descargas": "downloads", "ajustes de red": "network",
+        "dispositivos": "linked-devices", "acerca": "about",
+    }.items():  # fmt: skip
+        if not app.js(f"window.settings().categories.some(category => category.key === '{section}')"):
+            continue  # Almacenamiento comes apart
+        for enter in (places["an anime of the catalogue"], places["the Archivo"]):
+            enter()
+            name = go(text)
+            expect(where(app) == f"Ajustes, {section}", f"{name} to open {section}, not {where(app)}")
+            app.key("Esc")
+
+
+@flow("everywhere-queue", transfers=True, prepare=slow_downloads)
+def everywhere_queue(app):
+    """The queue paused and resumed with Ctrl+K: the row says what it does and the notice, that."""
+
+    def told(notice):
+        # At once: the notice leaves by itself, and with a queue at work nothing settles for long.
+        app.js("toast.hide()")
+        app.wait("!toast.visible")
+        app.send("key", text="Return", quick=True)
+        app.wait("toast.visible")
+        expect(app.sees(notice, type="Toast"), f"«{notice}» and not {app.find(type='Toast')}")
+
+    queue_three(app)
+    for asked, name, notice, running in (
+        ("cola", "Pausar cola", "Cola en pausa", False),
+        ("cola", "Reanudar cola", "Cola reanudada", True),
+        ("pausar", "Pausar cola", "Cola en pausa", False),
+    ):
+        app.key("Ctrl+K")
+        app.type(asked)
+        expect(in_hand(app, asked) == name, f"{name}, not {in_hand(app, asked)}")
+        told(notice)
+        expect(app.js("app.downloads.queueRunning") == running, "the queue to do it")
+
+    # It changes with the list open: the row says it.
+    app.key("Ctrl+K")
+    app.type("cola")
+    app.js("app.downloads.toggleQueueRunning()")
+    expect(in_hand(app, "resumed meanwhile") == "Pausar cola", "the row to follow the queue")
+    told("Cola en pausa")
+    expect(not app.js("app.downloads.queueRunning"), "it paused")
+
 
 @flow("everywhere")
 def everywhere(app):
-    panel = {"name": "searchPanel"}
+    panel = PANEL
 
     def found(text):
         app.key("Ctrl+A")

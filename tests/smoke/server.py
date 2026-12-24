@@ -88,6 +88,7 @@ class Run:
         self.answers = Answers(library, f"{server.url}art/")
         self.library = library
         self.broken = False  # every answer of the API is an error
+        self.lag = 0  # seconds the search's suggestions take to come
         self.links = {}  # (slug, number) -> [(provider, id)]; missing: a file that arrives
         self.files = {}  # Pixeldrain id -> "gone"; missing: a file that arrives
         self.gate = threading.Event()  # closed, a file stops half way until it opens
@@ -230,6 +231,8 @@ class _Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path == "catalog/suggestions":
+            time.sleep(run.lag)
         answer = run.answers.get(path, query)
         if answer is None:
             self.problem(404, "Not Found", "Anime not found.")

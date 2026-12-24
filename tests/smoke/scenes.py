@@ -157,6 +157,9 @@ def history(app, shot):
     shot(app, "keyboard")
     app.key("Delete")
     shot(app, "removed")
+    app.click("Deshacer")
+    app.until("the line is back", lambda: app.js("activeFocus", **HISTORY))
+    shot(app, "restored")
     app.click("Borrar historial")
     shot(app, "clear")
 
@@ -199,6 +202,8 @@ def year(app, shot):
     app.click("Claro")
     app.wait("view.imageReady", name="yearImageDialog")
     shot(app, "image-light")
+    app.js("app.message('Imagen copiada', false)")
+    shot(app, "image-notice")
 
 
 @group("everywhere")
@@ -218,6 +223,10 @@ def everywhere(app, shot):
     app.type("qwxyz")
     app.wait("!search.searching", name="searchPanel")
     shot(app, "nothing")
+    app.run.broken = True
+    app.type("z")
+    app.wait("!search.searching", name="searchPanel")
+    shot(app, "nothing-offline")
 
 
 @group("list")
@@ -589,6 +598,8 @@ def settings(app, shot):
     app.click("SOCKS5")
     app.click("Requiere autenticación", type="Switch")
     shot(app, "network-manual")
+    app.js("app.message('No se pudo abrir la carpeta de descargas.', true)")
+    shot(app, "notice")
 
 
 STORAGE = {"name": "storageList"}
@@ -913,6 +924,11 @@ def empty(app, shot):
 @group("one", variant="one")
 def one(app, shot):
     pages(app, shot)
+    app.js("tabs.currentIndex = 0; libraryPage.openHistory('year')")
+    app.wait("!app.yearInReview.loading")
+    app.click(name="shareYear")
+    app.wait("view.imageReady", name="yearImageDialog")
+    shot(app, "year-image")
 
 
 @group("many", variant="many")
