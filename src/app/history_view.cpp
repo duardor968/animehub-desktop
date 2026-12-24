@@ -127,12 +127,14 @@ void HistoryView::reload() {
     // even comparing it takes a while.
     const int least = whole_ ? std::numeric_limits<int>::max()
                              : std::max(kPageLines, static_cast<int>(lines_.size()));
+    // And the line that comes back: the last one may be a day of its own, past all those.
+    const auto until = restored_ && removed_ > 0 ? std::optional(removed_at_) : std::nullopt;
     reading_ = true;
     history.ask<Change>(
         this,
-        [slug = slug_, least, now = lines_](const library::History& all) mutable {
+        [slug = slug_, least, until, now = lines_](const library::History& all) mutable {
             const auto lines = std::exchange(now, {});
-            return all.page(slug, {}, least).transform([&lines](library::HistoryPage page) {
+            return all.page(slug, {}, least, until).transform([&lines](library::HistoryPage page) {
                 return changeOf(lines, std::move(page));
             });
         },
@@ -396,9 +398,11 @@ void HistoryView::remove(int row) {
         return;
     }
     const auto oldest = lines_.at(row).ids.last();
+    const auto started = lines_.at(row).startedAt;
     const auto removal = library_.removeHistory(lines_.at(row).ids);
     if (removal) {
         removed_ = oldest;
+        removed_at_ = started;
         stale_ = stale_ || reading_;
         beginRemoveRows({}, row, row);
         lines_.removeAt(row);

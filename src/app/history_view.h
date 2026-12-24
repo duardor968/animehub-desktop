@@ -137,8 +137,9 @@ private:
     std::optional<qint64> next_;
     QString summary_;
     QDate today_;
-    int removal_ = 0;    // what undo() brings back
-    qint64 removed_ = 0; // its line, by its oldest viewing; 0 when it was all of them
+    int removal_ = 0;       // what undo() brings back
+    qint64 removed_ = 0;    // its line, by its oldest viewing; 0 when it was all of them
+    qint64 removed_at_ = 0; // when that line started
     // What the next reading is for: all that is left, and what undo() brought back.
     bool whole_ = false;
     bool restored_ = false;

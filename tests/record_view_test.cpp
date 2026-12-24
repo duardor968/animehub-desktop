@@ -258,6 +258,46 @@ private slots:
         QCOMPARE(restored.size(), 1);
     }
 
+    // The oldest line, alone in its day, comes back past the end of what was left on view: with
+    // everything read, and again with years of it and another line removed before.
+    void theLastLineComesBackToItsPlace_data() {
+        QTest::addColumn<int>("days");
+        QTest::addColumn<int>("removals");
+        QTest::newRow("a year") << 329 << 1;
+        QTest::newRow("twenty thousand") << 20'000 << 2;
+    }
+    void theLastLineComesBackToItsPlace() {
+        QFETCH(const int, days);
+        QFETCH(const int, removals);
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 1);
+        constexpr qint64 kDay = 24LL * 3600 * 1000;
+        const auto now = at(QDate::currentDate(), 0, 1);
+        QVERIFY(f.database->run(QStringLiteral(R"sql(
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, finished)
+    SELECT 'frieren', 1, 'player', ? - i * ? - 1440000, ? - i * ?, 1440000, 1 FROM n)sql"),
+                                {days, now, kDay, now, kDay}));
+        HistoryView view(*f.service);
+        view.setActive(true);
+        QSignalSpy whole(&view, &HistoryView::wholeRead);
+        view.readWhole();
+        QTRY_COMPARE_WITH_TIMEOUT(whole.size(), 1, 60'000);
+        QCOMPARE(view.rowCount(), days);
+
+        QSignalSpy restored(&view, &HistoryView::lineRestored);
+        for (int removal = 0; removal < removals; ++removal) {
+            view.remove(view.rowCount() - 1);
+        }
+        QCOMPARE(view.rowCount(), days - removals);
+        view.undo();
+        QTRY_COMPARE_WITH_TIMEOUT(restored.size(), 1, 60'000);
+        QCOMPARE(view.rowCount(), days - removals + 1);
+        QCOMPARE(restored.first().first().toInt(), view.rowCount() - 1);
+        QVERIFY(!view.canFetchMore({}));
+    }
+
     // A list asks for more as soon as rows leave or come, while they still do.
     void aListThatAsksMeanwhile() {
         Fixture f;

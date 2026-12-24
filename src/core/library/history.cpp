@@ -312,8 +312,8 @@ Stored<void> History::unmark(const QString& slug, double first, double last) {
     return {};
 }
 
-Stored<HistoryPage> History::page(const QString& slug, std::optional<qint64> before,
-                                  int lines) const {
+Stored<HistoryPage> History::page(const QString& slug, std::optional<qint64> before, int lines,
+                                  std::optional<qint64> until) const {
     // CROSS JOIN: the viewings first, by their index on the date, so a page reads only its own.
     auto query = database_.run(
         QStringLiteral(R"sql(
@@ -340,7 +340,7 @@ ORDER BY v.ended_at DESC, v.id DESC
     while (query->next()) {
         const auto ended = query->value(5).toLongLong();
         if (const auto its_day = days.of(ended); its_day != day) {
-            if (page.lines.size() >= lines) {
+            if (page.lines.size() >= lines && (!until || ended < *until)) {
                 page.next = startOf(day);
                 break;
             }

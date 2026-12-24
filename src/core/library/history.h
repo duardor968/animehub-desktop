@@ -161,9 +161,9 @@ public:
     Stored<void> unmark(const QString& slug, double first, double last);
 
     // The history of a work, or of all (empty `slug`), from `before` back, by whole days and at
-    // least `lines` lines of it while there are.
+    // least `lines` lines of it while there are; with `until`, all there is since that moment too.
     [[nodiscard]] Stored<HistoryPage> page(const QString& slug, std::optional<qint64> before,
-                                           int lines) const;
+                                           int lines, std::optional<qint64> until = {}) const;
     // The viewings with these ids leave, or all of them. The answer names what undo() brings
     // back until AnimeHub closes: it is kept in memory and nowhere else. All of them, and any
     // undo, can be years of history: they are written off this thread, as ask() reads.
