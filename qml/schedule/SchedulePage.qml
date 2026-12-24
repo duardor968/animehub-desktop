@@ -1,745 +1,498 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Top-level Horario tab:
-// - Strict Monday..Sunday (0..6) order in BOTH Por día and Toda la semana (never reordering Today first)
-// - Unified day + "Toda la semana" underline pivot for one-click navigation
-// - Clean header with live local time, count, and checkable "Solo los que sigo" bookmark toggle button
+// Horario: what airs each day, from Monday to Sunday, or the whole week. A day shows its airings as
+// posters; the week, as rows by day, in two columns where they fit. Both mark where the clock is.
 Item {
     id: root
 
     required property AppController app
     property bool active: false
+    readonly property bool underTabs: true
 
     signal openAnime(string slug)
 
     readonly property LibraryModel library: app.library
-    readonly property string scope: app.settings.scheduleViewMode === "week" ? "week" : "day"
     readonly property bool followingOnly: app.settings.scheduleFollowingOnly
+    // The day chosen, or -1 to go with today's: it moves on at midnight.
+    property int picked: -1
+    // 0 = Monday … 6 = Sunday, 7 the whole week.
+    readonly property int day: app.settings.scheduleViewMode === "week" ? 7
+                               : picked < 0 ? library.todayWeekday : picked
+    readonly property bool compact: width < 980
 
-    property int activeWeekday: library ? library.todayWeekday : 0
-    property bool userPickedDay: false
-
-    // Fixed chronological Monday..Sunday metadata; Today is highlighted in place, never moved to 0.
-    readonly property var weekDays: {
-        const today = library ? library.todayWeekday : 0
-        const names = [
-            { full: "Lunes", short: "Lun" },
-            { full: "Martes", short: "Mar" },
-            { full: "Miércoles", short: "Mié" },
-            { full: "Jueves", short: "Jue" },
-            { full: "Viernes", short: "Vie" },
-            { full: "Sábado", short: "Sáb" },
-            { full: "Domingo", short: "Dom" }
-        ]
-        return names.map((d, i) => ({
-            weekday: i,
-            fullName: d.full,
-            shortName: d.short,
-            isToday: i === today,
-            todayLabel: i === today ? ("Hoy · " + d.full) : d.full
-        }))
-    }
-
-    // Reactive day buckets (0..6) filtered by followingOnly.
-    readonly property var groupedByDay: {
-        const buckets = [[], [], [], [], [], [], []]
-        const all = library ? (library.weeklySchedule ?? []) : []
-        const only = root.followingOnly
-        for (let i = 0; i < all.length; ++i) {
-            const item = all[i]
-            if (only && !item.followed)
-                continue
-            const wd = item.weekday
-            if (wd >= 0 && wd <= 6)
-                buckets[wd].push(item)
-        }
-        return buckets
-    }
-
-    readonly property var countsByDay: groupedByDay.map(b => b.length)
-    readonly property int totalFilteredCount: {
-        let n = 0
-        for (let i = 0; i < countsByDay.length; ++i)
-            n += countsByDay[i]
-        return n
-    }
-    readonly property int totalUnfilteredCount: library ? (library.weeklySchedule ?? []).length : 0
-    readonly property var activeDayItems: (activeWeekday >= 0 && activeWeekday <= 6)
-                                          ? groupedByDay[activeWeekday] : []
-    readonly property int activeDayUnfilteredCount: {
-        const all = library ? (library.weeklySchedule ?? []) : []
-        let n = 0
-        for (let i = 0; i < all.length; ++i) {
-            if (all[i].weekday === activeWeekday)
-                ++n
-        }
-        return n
-    }
-    readonly property bool loaded: !library || library.scheduleLoaded || totalUnfilteredCount > 0
+    readonly property var airings: library.weeklySchedule
+    readonly property bool loaded: library.scheduleLoaded || airings.length > 0
     // The first load failed with no saved copy to show.
     readonly property bool failed: !loaded && library.scheduleFailed
-    readonly property bool loadingInitial: !loaded && !failed
 
-    Component.onCompleted: {
-        if (library)
-            activeWeekday = library.todayWeekday
-        if (active && library)
-            library.refreshSchedule()
+    // The airings of each day, all or those followed.
+    readonly property var byDay: {
+        const days = [[], [], [], [], [], [], []]
+        for (const item of airings) {
+            if (!followingOnly || item.followed)
+                days[item.weekday].push(item)
+        }
+        return days
+    }
+    readonly property int total: byDay.reduce((sum, items) => sum + items.length, 0)
+    readonly property var dayItems: day < 7 ? byDay[day] : []
+    // The filter, and not the day, leaves nothing.
+    readonly property bool filtered: followingOnly
+                                     && airings.some(item => day === 7 || item.weekday === day)
+
+    // The whole week: the days that have something, and where they part in two columns, so that
+    // both come out nearest in length.
+    readonly property var weekDays: day === 7 ? [0, 1, 2, 3, 4, 5, 6].filter(day => byDay[day].length > 0) : []
+    readonly property bool twoColumns: page.span >= 940 && weekDays.length > 1
+    readonly property int split: {
+        const sizes = weekDays.map(day => 1 + byDay[day].length)
+        const all = sizes.reduce((sum, size) => sum + size, 0)
+        let best = weekDays.length
+        let least = all
+        for (let i = 1, before = 0; i < weekDays.length; ++i) {
+            before += sizes[i - 1]
+            if (Math.abs(all - 2 * before) < least) {
+                least = Math.abs(all - 2 * before)
+                best = i
+            }
+        }
+        return best
     }
 
-    onActiveChanged: {
-        if (active && library)
-            library.refreshSchedule()
+    // How many of today's airings are behind the clock; -1 on another day.
+    function passed(day) {
+        return day === library.todayWeekday
+               ? byDay[day].filter(item => item.slotMinutes <= library.nowMinutes).length : -1
     }
+
+    function choose(day) {
+        if (day < 7)
+            picked = day === library.todayWeekday ? -1 : day
+        app.settings.scheduleViewMode = day === 7 ? "week" : "day"
+    }
+
+    function openMenu(item, anchor) {
+        const out = item.state === "aired" || item.state === "finale"
+        menu.openFor({ slug: item.slug, title: item.title, posterUrl: item.posterUrl,
+                       episode: out ? item.episodeNumber : -1 }, anchor)
+    }
+
+    onActiveChanged: if (active) library.refreshSchedule()
+    Component.onCompleted: if (active) library.refreshSchedule()
 
     Connections {
         target: root.library
+        property int today: root.library.todayWeekday
+        // A day chosen yesterday says nothing today, unless it is being looked at.
         function onScheduleChanged() {
-            if (!root.userPickedDay && root.library)
-                root.activeWeekday = root.library.todayWeekday
-        }
-    }
-
-    function selectDay(weekday) {
-        userPickedDay = true
-        activeWeekday = weekday
-    }
-
-    function ensureVisible(item) {
-        if (!item || !root.active || !InputModality.keyboard)
-            return
-        let inside = false
-        for (let p = item; p && !inside; p = p.parent)
-            inside = p === col
-        if (!inside)
-            return
-        const top = item.mapToItem(col, 0, 0).y + col.y
-        if (top - 16 < flick.contentY)
-            flick.contentY = Math.max(0, top - 16)
-        else if (top + item.height + 16 > flick.contentY + flick.height)
-            flick.contentY = Math.min(top + item.height + 16 - flick.height,
-                                      Math.max(0, flick.contentHeight - flick.height))
-    }
-
-    Connections {
-        target: root.Window.window
-        function onActiveFocusItemChanged() {
-            root.ensureVisible(root.Window.activeFocusItem)
+            if (today !== root.library.todayWeekday && (!root.active || !root.library.windowShown))
+                root.picked = -1
+            today = root.library.todayWeekday
         }
     }
 
     Flickable {
-        id: flick
+        id: page
+
+        readonly property real span: width - 2 * Theme.section
+
         anchors.fill: parent
         contentWidth: width
-        contentHeight: col.implicitHeight + col.y + Theme.section
+        contentHeight: column.height
+        topMargin: Tokens.topBarHeight + 24
+        bottomMargin: 32
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
+        flickableDirection: Flickable.VerticalFlick
+        acceptedButtons: Qt.NoButton
+        ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
 
-        ColumnLayout {
-            id: col
+        Column {
+            id: column
+            x: Theme.section
+            width: page.span
+            spacing: 22
 
-            readonly property int padX: flick.width < 900 ? 20 : Theme.section
-            readonly property bool compactV: flick.height < 500
-            readonly property bool wrapHeader: headerTitleGroup.implicitWidth
-                                               + headerControlsGroup.implicitWidth + 24 > width
-
-            x: padX
-            y: compactV ? 12 : 20
-            width: Math.min(Math.max(0, flick.width - 2 * padX), 1220)
-            spacing: compactV ? 12 : Theme.pad
-
-            // Header row: Horario -> Hora local · N en emisión -> 22 px -> Solo los que sigo -> fillWidth
-            GridLayout {
-                Layout.fillWidth: true
-                columns: col.wrapHeader ? 1 : 3
-                columnSpacing: 22
-                rowSpacing: 10
-
-                RowLayout {
-                    id: headerTitleGroup
-                    Layout.alignment: Qt.AlignVCenter
-                    spacing: 14
-
-                    Label {
-                        text: "Horario"
-                        color: Theme.ink
-                        font.pixelSize: col.width < 860 ? Theme.heading : Theme.title
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                    }
-
-                    Row {
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: 6
-
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            glyph: Theme.icon.clock
-                            size: 12
-                            color: Theme.muted
-                        }
-
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "Hora local: " + (root.library ? root.library.localTimeText : "")
-                            color: Theme.muted
-                            font.pixelSize: Theme.small
-                        }
-
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "·"
-                            color: Theme.muted
-                            font.pixelSize: Theme.small
-                        }
-
-                        Label {
-                            id: countLabel
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.max(implicitWidth, Math.ceil(countWidthRef.advanceWidth))
-                            text: root.followingOnly
-                                  ? (root.totalFilteredCount
-                                     + (root.totalFilteredCount === 1 ? " seguido" : " seguidos"))
-                                  : (root.totalFilteredCount + " en emisión")
-                            color: Theme.muted
-                            font.pixelSize: Theme.small
-
-                            TextMetrics {
-                                id: countWidthRef
-                                font: countLabel.font
-                                text: root.totalUnfilteredCount + " en emisión"
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    id: headerControlsGroup
-                    Layout.alignment: Qt.AlignVCenter
-                    spacing: Theme.pad
-
-                    AbstractButton {
-                        id: followFilterBtn
-
-                        readonly property bool active: root.followingOnly
-
-                        implicitHeight: 32
-                        padding: 0
-                        leftPadding: 11
-                        rightPadding: 12
-                        hoverEnabled: true
-                        focusPolicy: Qt.StrongFocus
-                        text: "Solo los que sigo"
-                        Accessible.role: Accessible.Button
-                        Accessible.name: text
-                        Accessible.checkable: true
-                        Accessible.checked: active
-                        Accessible.onPressAction: followFilterBtn.clicked()
-                        onClicked: root.app.settings.scheduleFollowingOnly = !root.followingOnly
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            followFilterBtn.clicked()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            followFilterBtn.clicked()
-                        }
-                        Keys.onSpacePressed: event => {
-                            event.accepted = true
-                            followFilterBtn.clicked()
-                        }
-
-                        background: Rectangle {
-                            radius: Theme.radius
-                            color: followFilterBtn.active
-                                   ? (followFilterBtn.down ? Tokens.accentFillPressed
-                                      : followFilterBtn.hovered ? Tokens.accentFillHover : Tokens.accentFill)
-                                   : (followFilterBtn.down ? Theme.pressSubtle
-                                      : followFilterBtn.hovered ? Theme.hover : Theme.surface)
-                            border.width: 1
-                            border.color: followFilterBtn.active ? "transparent"
-                                          : followFilterBtn.hovered ? Tokens.edge(0.22) : Theme.stroke
-                            Behavior on color { ColorAnimation { duration: 110 } }
-                        }
-
-                        contentItem: Item {
-                            implicitWidth: followRow.implicitWidth
-                            implicitHeight: followRow.implicitHeight
-
-                            Row {
-                                id: followRow
-                                anchors.centerIn: parent
-                                spacing: 7
-
-                                Image {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 11
-                                    height: 14
-                                    sourceSize.width: Math.max(11, Math.ceil(11 * Screen.devicePixelRatio))
-                                    sourceSize.height: Math.max(14, Math.ceil(14 * Screen.devicePixelRatio))
-                                    smooth: true
-                                    source: Theme.source(Theme.icon.bookmarkRibbon + "?color="
-                                                         + (followFilterBtn.active ? "ffffff"
-                                                            : (followFilterBtn.hovered ? "e9ebee" : "9aa1ab")))
-                                    Accessible.ignored: true
-                                }
-
-                                Label {
-                                    id: followLabel
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.max(implicitWidth, Math.ceil(followLabelRef.advanceWidth))
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: followFilterBtn.text
-                                    color: followFilterBtn.active ? Theme.accentInk
-                                           : (followFilterBtn.hovered ? Theme.ink : Theme.muted)
-                                    font.pixelSize: Theme.small
-                                    font.weight: followFilterBtn.active ? Font.DemiBold : Font.Normal
-                                    Accessible.ignored: true
-                                }
-                            }
-                        }
-
-                        TextMetrics {
-                            id: followLabelRef
-                            font.family: followLabel.font.family
-                            font.pixelSize: Theme.small
-                            font.weight: Font.DemiBold
-                            text: followFilterBtn.text
-                        }
-
-                        FocusRing { target: followFilterBtn; radiusInside: Theme.radius }
-                    }
-                }
-
-                Item {
-                    visible: !col.wrapHeader
-                    Layout.fillWidth: true
-                }
-            }
-
-            // Stale warning strip — shown ONLY when scheduleStale is true.
-            Rectangle {
-                visible: root.library ? root.library.scheduleStale : false
-                Layout.fillWidth: true
-                implicitHeight: staleRow.implicitHeight + 16
-                radius: Theme.radius
-                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.30)
-
-                RowLayout {
-                    id: staleRow
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    anchors.topMargin: 8
-                    anchors.bottomMargin: 8
-                    spacing: 10
-
-                    Glyph {
-                        glyph: Theme.icon.warning
-                        size: 14
-                        color: Theme.warning
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: "No se ha podido actualizar el horario; se muestra la última información disponible."
-                        color: Theme.ink
-                        font.pixelSize: Theme.small
-                        wrapMode: Text.Wrap
-                    }
-                }
-            }
-
-            // Unified flush underline pivot: Mon..Sun days + "Toda la semana".
-            DayUnderlinePivot {
-                Layout.fillWidth: true
-                daysModel: root.weekDays
-                countsByDay: root.countsByDay
-                activeWeekday: root.activeWeekday
-                weekActive: root.scope === "week"
-                totalCount: root.totalFilteredCount
-                onDaySelected: wd => {
-                    root.selectDay(wd)
-                    root.app.settings.scheduleViewMode = "day"
-                }
-                onWeekSelected: root.app.settings.scheduleViewMode = "week"
-            }
-
-            // Why there is nothing, and the way out, as in the catalog.
-            Rectangle {
-                visible: root.failed
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                implicitHeight: failedRow.implicitHeight + 20
-                radius: Theme.radius
-                color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.30)
-
-                RowLayout {
-                    id: failedRow
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-
-                    Glyph {
-                        glyph: Theme.icon.warning
-                        size: 14
-                        color: Theme.danger
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: "No se pudo cargar el horario. Revisa la conexión."
-                        color: Theme.ink
-                        font.pixelSize: Theme.body
-                        wrapMode: Text.Wrap
-                    }
-
-                    Button {
-                        id: retryButton
-                        text: "Reintentar"
-                        onClicked: root.library.refreshSchedule()
-                    }
-                }
-            }
-
-            // Initial loading indicator before first schedule response arrives.
-            RowLayout {
-                visible: root.loadingInitial
-                Layout.fillWidth: true
-                Layout.topMargin: 24
-                spacing: 10
-
-                BusyIndicator {
-                    running: parent.visible
-                    implicitWidth: 20
-                    implicitHeight: 20
-                }
-
-                Label {
-                    text: "Cargando el horario…"
-                    color: Theme.muted
-                    font.pixelSize: Theme.body
-                }
-            }
-
-            // Por día: cohesive elevated poster grid (left-aligned for any count 1..N).
-            Grid {
-                id: dayGrid
-                visible: root.scope === "day" && root.loaded && root.activeDayItems.length > 0
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-
-                readonly property int gap: Theme.posterGap
-                readonly property int maxCols: 5
-                readonly property int minCardWidth: 168
-                readonly property int maxCardWidth: 236
-                readonly property int cols: Math.max(2, Math.min(maxCols,
-                                                                 Math.floor((Math.max(0, col.width) + gap) / (minCardWidth + gap))))
-                readonly property int cardWidth: Math.max(120, Math.min(maxCardWidth,
-                                                                        Math.floor((Math.max(0, col.width) - (cols - 1) * gap) / cols)))
-
-                columns: cols
-                columnSpacing: gap
-                rowSpacing: 18
-
-                Repeater {
-                    model: root.scope === "day" ? root.activeDayItems : []
-
-                    delegate: SchedulePosterCard {
-                        required property var modelData
-                        width: dayGrid.cardWidth
-                        title: modelData.title ?? ""
-                        epNumber: modelData.episode ?? ""
-                        timeText: modelData.time ?? ""
-                        status: modelData.state ?? ""
-                        stateLabel: modelData.stateLabel ?? ""
-                        followed: Boolean(modelData.followed)
-                        poster: modelData.posterUrl ?? ""
-                        onActivated: root.openAnime(modelData.slug)
-                    }
-                }
-            }
-
-            // Por día empty state.
-            ColumnLayout {
-                visible: root.scope === "day" && root.loaded && root.activeDayItems.length === 0
-                Layout.fillWidth: true
-                Layout.topMargin: 20
-                spacing: 12
-
-                Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: (root.followingOnly && root.activeDayUnfilteredCount > 0)
-                          ? "No sigues ningún anime en emisión este día"
-                          : "Sin emisiones este día"
-                    color: Theme.muted
-                    font.pixelSize: Theme.body
-                    wrapMode: Text.Wrap
-                }
+            PageHeading {
+                width: parent.width
+                title: "Horario"
+                detail: "Hora local: " + root.library.localTimeText
+                        + (root.loaded ? " · " + root.total + (root.total === 1 ? " emisión" : " emisiones")
+                                         + " esta semana" : "")
 
                 Button {
-                    id: showAllDayButton
-                    visible: root.followingOnly && root.activeDayUnfilteredCount > 0
-                    text: "Mostrar todos"
-                    onClicked: root.app.settings.scheduleFollowingOnly = false
+                    id: followButton
+                    text: "Solo los que sigo"
+                    icon.source: Theme.source(Theme.icon.bookmarkRibbon)
+                    icon.width: 14
+                    icon.height: 14
+                    checked: root.followingOnly
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    onClicked: root.app.settings.scheduleFollowingOnly = !root.followingOnly
                 }
             }
 
-            // Semana: clean continuous vertical agenda in strict Mon..Sun order (zero nested boxes).
-            ColumnLayout {
-                id: weekAgendaCol
-                visible: root.scope === "week" && root.loaded && root.totalFilteredCount > 0
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                spacing: 22
+            DayTabs {
+                id: tabs
+                // The names line up with the page, not the tabs' hover room.
+                x: -12
+                width: parent.width + 12
+                day: root.day
+                today: root.library.todayWeekday
+                counts: root.loaded ? root.byDay.map(items => items.length).concat(root.total) : []
+                compact: root.compact
+                onChosen: day => root.choose(day)
+            }
+
+            OfflineNotice {
+                visible: root.loaded && since !== ""
+                width: parent.width
+                since: root.library.scheduleSince
+                busy: root.library.scheduleRefreshing
+                onActed: root.library.retrySchedule()
+            }
+            // There is connection, but AnimeHub itself could not bring it up to date.
+            Notice {
+                visible: root.loaded && root.library.scheduleStale && root.library.scheduleSince === ""
+                width: parent.width
+                text: "El horario no está al día: puede faltar lo más reciente."
+                action: "Reintentar"
+                busy: root.library.scheduleRefreshing
+                onActed: root.library.retrySchedule()
+            }
+
+            EmptyState {
+                visible: root.failed
+                width: parent.width
+                topPadding: 64
+                glyph: Theme.icon.warning
+                title: "No se pudo cargar el horario"
+                detail: root.library.scheduleProblem
+                action: "Reintentar"
+                onActed: root.library.retrySchedule()
+            }
+
+            // On its way, in its shape.
+            CardBones {
+                visible: !root.loaded && !root.failed && root.day < 7
+                topPadding: 8
+                columnSpacing: dayGrid.spacing
+                perRow: dayGrid.columns
+                cardWidth: dayGrid.cardWidth
+            }
+            Grid {
+                visible: !root.loaded && !root.failed && root.day === 7
+                columns: page.span >= 940 ? 2 : 1
+                columnSpacing: 48
+                Accessible.role: Accessible.StaticText
+                Accessible.name: "Cargando"
 
                 Repeater {
-                    id: weekAgendaRepeater
-                    model: root.scope === "week" ? root.weekDays : []
+                    model: 6 * parent.columns
 
-                    delegate: ColumnLayout {
-                        id: daySec
+                    Item {
+                        width: Math.floor((page.span - (page.span >= 940 ? 48 : 0)) / (page.span >= 940 ? 2 : 1))
+                        height: 72
 
-                        required property var modelData
-                        readonly property var dayItems: root.groupedByDay[modelData.weekday] ?? []
+                        Bone { y: 30; width: 40; height: 12 }
+                        Bone { x: 56; y: 8; width: 40; height: 56 }
+                        Bone { x: 110; y: 20; width: Math.min(260, parent.width - 110); height: 12 }
+                        Bone { x: 110; y: 42; width: 120; height: 10 }
+                    }
+                }
+            }
 
-                        visible: dayItems.length > 0
-                        Layout.fillWidth: true
-                        spacing: 0
+            // Nothing for this day, or for this filter.
+            EmptyState {
+                readonly property string when: root.day === 7 ? "esta semana"
+                                               : root.day === root.library.todayWeekday ? "hoy" : "este día"
 
-                        // Day section header with 3 px #2f81f7 left accent bar + emerald dot on Today.
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.bottomMargin: 8
-                            spacing: 9
+                visible: root.loaded && (root.day === 7 ? root.total : root.dayItems.length) === 0
+                width: parent.width
+                topPadding: 64
+                glyph: Theme.icon.schedule
+                title: root.filtered ? "No sigues ningún anime en emisión " + when : "Sin emisiones " + when
+                action: root.filtered ? "Mostrar todos" : ""
+                primary: false
+                onActed: root.app.settings.scheduleFollowingOnly = false
+            }
 
-                            Rectangle {
-                                Layout.preferredWidth: 3
-                                Layout.preferredHeight: 17
-                                Layout.alignment: Qt.AlignVCenter
-                                radius: 2
-                                color: daySec.modelData.isToday ? Theme.accent : Theme.stroke
-                            }
+            // A day. One Tab stop, walked with the arrows.
+            FocusScope {
+                id: dayScope
 
-                            Rectangle {
-                                visible: daySec.modelData.isToday
-                                Layout.preferredWidth: 6
-                                Layout.preferredHeight: 6
-                                Layout.alignment: Qt.AlignVCenter
-                                radius: 3
-                                color: Theme.success
-                            }
+                property int current: 0
 
-                            Label {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: daySec.modelData.todayLabel
-                                color: Theme.ink
-                                font.pixelSize: Theme.subtitle
-                                font.weight: Font.DemiBold
-                                Accessible.role: Accessible.Heading
-                            }
+                function go(event, index) {
+                    event.accepted = index >= 0 && index < cards.count
+                    if (event.accepted)
+                        cards.itemAt(index).forceActiveFocus(Qt.TabFocusReason)
+                }
 
-                            Label {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: daySec.dayItems.length
-                                      + (daySec.dayItems.length === 1 ? " emisión" : " emisiones")
-                                color: Theme.muted
-                                font.pixelSize: Theme.caption
-                            }
+                visible: root.dayItems.length > 0
+                width: parent.width
+                height: dayGrid.height
+                Keys.onLeftPressed: event => go(event, current - 1)
+                Keys.onRightPressed: event => go(event, current + 1)
+                Keys.onUpPressed: event => go(event, current - dayGrid.columns)
+                Keys.onDownPressed: event => go(event, current + dayGrid.columns)
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 6
-                                Layout.preferredHeight: 1
-                                Layout.alignment: Qt.AlignVCenter
-                                color: Theme.stroke
-                                opacity: 0.6
-                            }
+                Flow {
+                    id: dayGrid
+
+                    readonly property int columns: Math.max(2, Math.floor((page.span + spacing) / (170 + spacing)))
+                    readonly property int cardWidth: Math.floor((page.span - (columns - 1) * spacing) / columns)
+                    readonly property int now: root.day < 7 ? root.passed(root.day) : -1
+
+                    width: parent.width
+                    topPadding: 8
+                    spacing: 22
+
+                    // By their number and not by the list: a card changes in place.
+                    Repeater {
+                        id: cards
+                        model: root.dayItems.length
+                        // The one that had the keyboard is gone: another in its place takes it.
+                        onCountChanged: {
+                            dayScope.current = Math.max(0, Math.min(dayScope.current, count - 1))
+                            if (dayScope.activeFocus && count > 0)
+                                Qt.callLater(() => cards.itemAt(dayScope.current)
+                                                        ?.forceActiveFocus(InputModality.reason))
                         }
 
-                        // Crisp scannable horizontal rows separated by subtle 1 px hairlines.
-                        Repeater {
-                            model: daySec.dayItems
+                        SchedulePosterCard {
+                            id: card
+                            required property int index
 
-                            delegate: AbstractButton {
-                                id: rowBtn
+                            width: dayGrid.cardWidth
+                            item: root.dayItems[index] ?? ({})
+                            focusPolicy: index === dayScope.current ? Qt.StrongFocus : Qt.ClickFocus
+                            onActiveFocusChanged: if (activeFocus) dayScope.current = index
+                            onClicked: root.openAnime(item.slug)
+                            Keys.onMenuPressed: root.openMenu(item, card)
 
-                                required property var modelData
-                                required property int index
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: root.openMenu(card.item, null)
+                            }
+                            // Before the first one still to come, or after the last when all are out.
+                            NowMark {
+                                readonly property bool last: dayGrid.now === cards.count
 
-                                Layout.fillWidth: true
-                                implicitHeight: 68
-                                padding: 0
-                                hoverEnabled: true
-                                focusPolicy: Qt.StrongFocus
-                                text: modelData.title ?? ""
-                                Accessible.name: (modelData.title ?? "")
-                                                 + (modelData.episode ? ", episodio " + modelData.episode : "")
-                                                 + (modelData.time ? ", " + modelData.time : "")
-                                                 + (modelData.stateLabel ? ", " + modelData.stateLabel : "")
-                                                 + (modelData.inLibrary ? ", en tu biblioteca" : "")
-                                Accessible.onPressAction: rowBtn.clicked()
-                                onClicked: root.openAnime(modelData.slug)
-                                Keys.onReturnPressed: event => {
-                                    event.accepted = true
-                                    rowBtn.clicked()
-                                }
-                                Keys.onEnterPressed: event => {
-                                    event.accepted = true
-                                    rowBtn.clicked()
-                                }
-                                Keys.onSpacePressed: event => {
-                                    event.accepted = true
-                                    rowBtn.clicked()
-                                }
-                                ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard))
-                                                 && rowTitle.truncated
-                                ToolTip.delay: Theme.tooltipDelay
-                                ToolTip.timeout: Theme.tooltipTimeout
-                                ToolTip.text: modelData.title ?? ""
+                                visible: last ? card.index === dayGrid.now - 1 : card.index === dayGrid.now
+                                x: last ? card.width + 10 : -12
+                                height: card.posterHeight
+                                time: root.library.localTimeText
+                                before: card.index % dayGrid.columns === 0 && !last ? 16 : 100
+                                after: last && card.index % dayGrid.columns === dayGrid.columns - 1 ? 18 : 100
+                            }
+                        }
+                    }
+                }
+            }
 
-                                background: Item {
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: -10
-                                        anchors.rightMargin: -10
-                                        radius: Theme.radius
-                                        color: rowBtn.down ? Theme.pressSubtle
-                                               : rowBtn.hovered ? Theme.hoverSubtle : "transparent"
-                                        Behavior on color { ColorAnimation { duration: 100 } }
-                                    }
+            // The whole week. One Tab stop too: ↑ and ↓ along it, ← and → to the other column.
+            FocusScope {
+                id: weekScope
 
-                                    Rectangle {
-                                        visible: rowBtn.index < daySec.dayItems.length - 1
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.bottom: parent.bottom
-                                        height: 1
-                                        color: Theme.stroke
-                                        opacity: 0.48
-                                    }
-                                }
+                property int current: 0
+                readonly property int count: root.day === 7 ? root.total : 0
 
-                                contentItem: RowLayout {
-                                    spacing: Theme.pad
+                function rows() {
+                    const all = []
+                    for (let c = 0; c < halves.count; ++c) {
+                        const blocks = halves.itemAt(c).blocks
+                        for (let b = 0; b < blocks.count; ++b) {
+                            const rows = blocks.itemAt(b).rows
+                            for (let r = 0; r < rows.count; ++r)
+                                all.push(rows.itemAt(r).row)
+                        }
+                    }
+                    return all
+                }
+                function go(event, index) {
+                    const row = index >= 0 && index < count ? rows()[index] : null
+                    event.accepted = row !== null
+                    if (row)
+                        row.forceActiveFocus(Qt.TabFocusReason)
+                }
+                // The row of the other column at the same height.
+                function cross(event, column) {
+                    const all = rows()
+                    const from = all[current]
+                    const top = from.mapToItem(weekScope, 0, 0).y
+                    let best = -1
+                    let least = Infinity
+                    all.forEach((row, index) => {
+                        const away = Math.abs(row.mapToItem(weekScope, 0, 0).y - top)
+                        if (row.column === column && from.column !== column && away < least) {
+                            least = away
+                            best = index
+                        }
+                    })
+                    go(event, best)
+                }
+
+                visible: count > 0
+                width: parent.width
+                height: weekGrid.height
+                Keys.onUpPressed: event => go(event, current - 1)
+                Keys.onDownPressed: event => go(event, current + 1)
+                Keys.onLeftPressed: event => cross(event, 0)
+                Keys.onRightPressed: event => cross(event, 1)
+                onCountChanged: {
+                    current = Math.max(0, Math.min(current, count - 1))
+                    if (activeFocus && count > 0)
+                        Qt.callLater(() => rows()[current]?.forceActiveFocus(InputModality.reason))
+                }
+
+                Row {
+                    id: weekGrid
+                    spacing: 48
+
+                    Repeater {
+                        id: halves
+                        model: root.twoColumns ? 2 : root.weekDays.length > 0 ? 1 : 0
+
+                        Column {
+                            id: half
+                            required property int index
+                            property alias blocks: blockList
+                            // The place of its first day in the week's.
+                            readonly property int from: index === 0 ? 0 : root.split
+                            readonly property int days: !root.twoColumns ? root.weekDays.length
+                                                        : index === 0 ? root.split : root.weekDays.length - root.split
+
+                            width: root.twoColumns ? Math.floor((page.span - weekGrid.spacing) / 2) : page.span
+                            spacing: 18
+
+                            Repeater {
+                                id: blockList
+                                model: half.days
+
+                                Column {
+                                    id: block
+                                    required property int index
+                                    property alias rows: rowList
+                                    readonly property int place: half.from + index
+                                    readonly property int day: root.weekDays[place] ?? 0
+                                    readonly property var items: root.byDay[day]
+                                    readonly property int now: root.passed(day)
+                                    // The rows before this day's.
+                                    readonly property int first: root.weekDays.slice(0, place)
+                                                                 .reduce((sum, day) => sum + root.byDay[day].length, 0)
+
+                                    width: half.width
 
                                     Label {
-                                        Layout.preferredWidth: 50
-                                        text: rowBtn.modelData.time ?? ""
-                                        color: daySec.modelData.isToday ? Theme.accentText : Theme.muted
-                                        font.pixelSize: Theme.body
+                                        bottomPadding: 6
+                                        text: tabs.names[block.day]
+                                              + (block.day === root.library.todayWeekday ? " · Hoy" : "")
+                                        font.family: Tokens.display
+                                        font.pixelSize: Tokens.sectionSize
                                         font.weight: Font.DemiBold
-                                        Accessible.ignored: true
+                                        Accessible.role: Accessible.Heading
                                     }
+                                    Repeater {
+                                        id: rowList
+                                        model: block.items.length
 
-                                    // Crisp 40×56 poster with subtle bookmark ribbon when followed.
-                                    Item {
-                                        Layout.preferredWidth: 40
-                                        Layout.preferredHeight: 56
+                                        Column {
+                                            id: line
+                                            required property int index
+                                            property alias row: airing
 
-                                        Picture {
-                                            anchors.fill: parent
-                                            source: rowBtn.modelData.posterUrl ?? ""
-                                        }
+                                            // Its hover reaches a little out; its text stays in line.
+                                            x: -12
+                                            width: block.width + 24
 
-                                        Image {
-                                            visible: Boolean(rowBtn.modelData.inLibrary)
-                                            anchors.top: parent.top
-                                            anchors.right: parent.right
-                                            anchors.topMargin: -2
-                                            anchors.rightMargin: 3
-                                            width: 12
-                                            height: 15
-                                            sourceSize.width: Math.max(12, Math.ceil(12 * Screen.devicePixelRatio))
-                                            sourceSize.height: Math.max(15, Math.ceil(15 * Screen.devicePixelRatio))
-                                            smooth: true
-                                            source: rowBtn.modelData.inLibrary
-                                                    ? Theme.source(Theme.icon.bookmarkRibbon + "?color=2f81f7") : ""
-                                            Accessible.ignored: true
-                                        }
-                                    }
+                                            NowLine {
+                                                visible: line.index === block.now
+                                                width: parent.width
+                                            }
+                                            ScheduleRow {
+                                                id: airing
+                                                readonly property int rank: block.first + line.index
+                                                readonly property int column: half.index
 
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 3
+                                                width: parent.width
+                                                item: block.items[line.index] ?? ({})
+                                                focusPolicy: rank === weekScope.current ? Qt.StrongFocus : Qt.ClickFocus
+                                                onActiveFocusChanged: if (activeFocus) weekScope.current = rank
+                                                onClicked: root.openAnime(item.slug)
+                                                Keys.onMenuPressed: root.openMenu(item, airing)
 
-                                        Label {
-                                            id: rowTitle
-                                            Layout.fillWidth: true
-                                            text: rowBtn.modelData.title ?? ""
-                                            color: Theme.ink
-                                            font.pixelSize: Theme.body
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
-                                            Accessible.ignored: true
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: (rowBtn.modelData.episode ? ("Ep. " + rowBtn.modelData.episode + " · ") : "")
-                                                  + (rowBtn.modelData.inLibrary ? "En tu biblioteca" : "Catálogo")
-                                            color: Theme.muted
-                                            font.pixelSize: Theme.caption
-                                            elide: Text.ElideRight
-                                            Accessible.ignored: true
+                                                TapHandler {
+                                                    acceptedButtons: Qt.RightButton
+                                                    onTapped: root.openMenu(airing.item, null)
+                                                }
+                                            }
                                         }
                                     }
-
-                                    ScheduleStateChip {
-                                        id: rowChip
-                                        status: rowBtn.modelData.state ?? ""
-                                        label: rowBtn.modelData.stateLabel ?? ""
+                                    NowLine {
+                                        x: -12
+                                        visible: block.now === block.items.length
+                                        width: block.width + 24
                                     }
                                 }
-
-                                FocusRing { target: rowBtn; radiusInside: Theme.radius }
                             }
                         }
                     }
                 }
             }
+        }
+    }
 
-            // Semana empty state.
-            ColumnLayout {
-                visible: root.scope === "week" && root.loaded && root.totalFilteredCount === 0
-                Layout.fillWidth: true
-                Layout.topMargin: 20
-                spacing: 12
+    TabsScrim {
+        width: parent.width
+        veil: Math.max(0, Math.min(1, (page.contentY + page.topMargin) / 60))
+    }
 
-                Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: (root.followingOnly && root.totalUnfilteredCount > 0)
-                          ? "No sigues ningún anime en emisión esta semana"
-                          : "Sin emisiones esta semana"
-                    color: Theme.muted
-                    font.pixelSize: Theme.body
-                    wrapMode: Text.Wrap
-                }
+    WorkMenu {
+        id: menu
+        app: root.app
+        onOpened: slug => root.openAnime(slug)
+    }
 
-                Button {
-                    id: showAllWeekButton
-                    visible: root.followingOnly && root.totalUnfilteredCount > 0
-                    text: "Mostrar todos"
-                    onClicked: root.app.settings.scheduleFollowingOnly = false
-                }
-            }
+    // Where the clock is among the rows of today.
+    component NowLine: Item {
+        height: 28
+        Accessible.role: Accessible.StaticText
+        Accessible.name: nowText.text
+
+        Label {
+            id: nowText
+            x: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Ahora · " + root.library.localTimeText
+            font.pixelSize: Tokens.metaSize
+            font.weight: Font.DemiBold
+            font.features: ({ "tnum": 1 })
+            Accessible.ignored: true
+        }
+        Rectangle {
+            anchors.left: nowText.right
+            anchors.leftMargin: 10
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            height: 2
+            radius: 1
+            color: Tokens.accent
+        }
+        Rectangle {
+            anchors.left: nowText.right
+            anchors.leftMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: 8
+            height: 8
+            radius: 4
+            color: Tokens.accent
         }
     }
 }

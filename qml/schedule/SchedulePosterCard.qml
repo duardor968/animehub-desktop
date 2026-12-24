@@ -1,288 +1,102 @@
 import QtQuick
-import QtQuick.Effects
 import AnimeHub
 import AnimeHub.Controls
 
-// Cohesive elevated poster card for the Horario day grid:
-// - Rounded 8 px card on Theme.surface (#151922) with subtle 1 px hairline border & hover lift
-// - Top-left integrated corner time tag on dark translucent backing (bottom-right 7 px radius)
-// - Top-right flush #2f81f7 vertical bookmark-ribbon ONLY when followed === true
-// - Bottom-left corner EP tag seamlessly sharing cardSurface (1 px overlap eliminates HiDPI seams)
-// - Fixed-height 2-line title + ScheduleStateChip (Final 100% identical soft green to Emitido)
-AbstractButton {
+// A day's airing as a poster: the hour set large on the picture's own shade, how it went once
+// something happened, the library's ribbon; under it, the anime and the episode.
+Card {
     id: root
 
-    required property string title
-    required property string epNumber
-    required property string timeText
-    required property string status
-    property string stateLabel: ""
-    required property bool followed
-    required property url poster
+    // One of LibraryModel.weeklySchedule.
+    required property var item
 
-    signal activated()
+    readonly property bool lit: hovered || focusShown
+    readonly property real posterHeight: Math.round(width * 1.42)
+    readonly property string happened: item.state === "upcoming" ? "" : item.stateLabel ?? ""
+    readonly property bool followed: item.inLibrary === true
 
-    readonly property int posterHeight: Math.round(width * 1.36)
-    readonly property int bodyHeight: 88
-    readonly property bool cardHovered: root.hovered || ribbonHover.hovered
-    readonly property color cardSurface: cardHovered ? Theme.raised : Theme.surface
-
-    implicitWidth: 180
-    implicitHeight: posterHeight + bodyHeight
-    padding: 0
-    hoverEnabled: true
-    focusPolicy: Qt.StrongFocus
-    text: title
-    Accessible.name: title
-                     + (epNumber !== "" ? ", episodio " + epNumber : "")
-                     + (timeText !== "" ? ", " + timeText : "")
-                     + (stateLabel !== "" ? ", " + stateLabel : "")
-                     + (followed ? ", en tu biblioteca" : "")
-    Accessible.onPressAction: root.clicked()
-    onClicked: root.activated()
-    Keys.onReturnPressed: event => {
-        event.accepted = true
-        root.clicked()
-    }
-    Keys.onEnterPressed: event => {
-        event.accepted = true
-        root.clicked()
-    }
-    Keys.onSpacePressed: event => {
-        event.accepted = true
-        root.clicked()
-    }
-    ToolTip.visible: (root.hovered || (root.activeFocus && InputModality.keyboard))
-                     && !ribbonHover.hovered && titleLbl.truncated
-    ToolTip.delay: Theme.tooltipDelay
-    ToolTip.timeout: Theme.tooltipTimeout
-    ToolTip.text: title
-
-    background: null
+    text: item.title ?? ""
+    caption: "Ep. " + (item.episode ?? "") + (item.until ? " · " + item.until : item.category ? " · " + item.category : "")
+    implicitWidth: 190
+    implicitHeight: posterHeight + Theme.posterTextHeight
+    Accessible.name: [text, "episodio " + (item.episode ?? ""), item.time ?? "", item.until || happened,
+                      followed ? "en tu biblioteca" : ""]
+                     .filter(part => part !== "").join(", ")
+    ToolTip.visible: (hovered || focusShown) && title.truncated
+    ToolTip.delay: Tokens.tooltipDelay
+    ToolTip.timeout: Tokens.tooltipTimeout
+    ToolTip.text: text
 
     contentItem: Item {
-        // Unified card background surface directly in the scene graph (ZERO offscreen layer over text).
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusLg
-            color: root.cardSurface
-            Behavior on color { ColorAnimation { duration: 120 } }
-        }
-
-        // Top Poster Area: only the poster image & micro-scrim use an offscreen top-rounded mask,
-        // sized to native physical pixels so every text overlay and ribbon renders crisp in-scene.
-        Item {
-            id: posterArea
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
+        PictureFrame {
+            id: frame
+            width: parent.width
             height: root.posterHeight
-            clip: true
+            lit: root.lit
+            source: root.item.posterUrl ?? ""
 
-            readonly property size physicalSize: Qt.size(
-                Math.max(1, Math.round(width * Screen.devicePixelRatio)),
-                Math.max(1, Math.round(height * Screen.devicePixelRatio)))
-
+            // The shade the hour sits on.
             Rectangle {
-                id: posterMask
                 anchors.fill: parent
-                topLeftRadius: Theme.radiusLg
-                topRightRadius: Theme.radiusLg
-                bottomLeftRadius: 0
-                bottomRightRadius: 0
-                visible: false
-                layer.enabled: posterArea.width > 0 && posterArea.height > 0
-                layer.textureSize: posterArea.physicalSize
-            }
-
-            Item {
-                id: posterArt
-                anchors.fill: parent
-                clip: true
-                layer.enabled: posterArea.width > 0 && posterArea.height > 0
-                layer.smooth: true
-                layer.textureSize: posterArea.physicalSize
-                layer.effect: MultiEffect {
-                    maskEnabled: true
-                    maskSource: posterMask
-                    maskThresholdMin: 0.5
-                    maskSpreadAtMin: 1.0
-                    autoPaddingEnabled: false
-                }
-
-                Picture {
-                    anchors.fill: parent
-                    source: root.poster
-                    scale: root.cardHovered ? 1.035 : 1.0
-                    Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                }
-
-                // Subtle bottom micro-scrim so poster meets the card body with depth.
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    height: 34
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: "transparent" }
-                        GradientStop { position: 1.0; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.34) }
-                    }
+                radius: frame.radius
+                gradient: Gradient {
+                    GradientStop { position: 0.56; color: "transparent" }
+                    GradientStop { position: 1; color: Qt.alpha(Tokens.artScrim, 0.90) }
                 }
             }
-
-            // Top-left corner time tag (native scene-graph text; hugs card's top-left radius directly).
-            Rectangle {
-                visible: root.timeText !== ""
-                anchors.top: parent.top
-                anchors.left: parent.left
-                height: 26
-                width: Math.ceil(timeLbl.implicitWidth) + 20
-                topLeftRadius: Theme.radiusLg
-                topRightRadius: 0
-                bottomLeftRadius: 0
-                bottomRightRadius: 7
-                color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.88)
-
-                Label {
-                    id: timeLbl
-                    x: 10
-                    y: Math.round((parent.height - height) / 2)
-                    text: root.timeText
-                    color: Theme.ink
-                    font.pixelSize: Theme.caption
-                    font.weight: Font.Bold
-                    Accessible.ignored: true
-                }
-            }
-
-            // Top-right flush #2f81f7 vertical bookmark-ribbon ONLY when followed.
-            Item {
+            LibraryRibbon {
                 visible: root.followed
-                anchors.top: parent.top
                 anchors.right: parent.right
-                anchors.topMargin: -2
-                anchors.rightMargin: 10
-                width: 24
-                height: 30
-                ToolTip.visible: ribbonHover.hovered
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: "En tu biblioteca"
-
-                HoverHandler { id: ribbonHover }
-
-                Image {
-                    x: 0
-                    y: 1
-                    width: 24
-                    height: 30
-                    sourceSize.width: Math.max(24, Math.ceil(24 * Screen.devicePixelRatio))
-                    sourceSize.height: Math.max(30, Math.ceil(30 * Screen.devicePixelRatio))
-                    smooth: true
-                    opacity: 0.72
-                    source: root.followed ? Theme.source(Theme.icon.bookmarkRibbon + "?color=080b10") : ""
-                    Accessible.ignored: true
-                }
-
-                Image {
-                    x: 1
-                    y: 0
-                    width: 22
-                    height: 28
-                    sourceSize.width: Math.max(22, Math.ceil(22 * Screen.devicePixelRatio))
-                    sourceSize.height: Math.max(28, Math.ceil(28 * Screen.devicePixelRatio))
-                    smooth: true
-                    source: root.followed ? Theme.source(Theme.icon.bookmarkRibbon + "?color=2f81f7") : ""
-                    Accessible.ignored: true
-                }
+                anchors.rightMargin: 14
+                y: -2
             }
-        }
-
-        // Bottom-left corner EP tag seamlessly sharing cardSurface (1 px overlap kills HiDPI seams).
-        Rectangle {
-            visible: root.epNumber !== ""
-            anchors.left: posterArea.left
-            anchors.bottom: posterArea.bottom
-            anchors.bottomMargin: -1
-            height: 27
-            width: Math.ceil(epRow.implicitWidth) + 22
-            topLeftRadius: 0
-            topRightRadius: Theme.radiusLg
-            bottomLeftRadius: 0
-            bottomRightRadius: 0
-            color: root.cardSurface
-            Behavior on color { ColorAnimation { duration: 120 } }
-
-            Row {
-                id: epRow
-                x: 12
-                y: Math.round((parent.height - 1 - height) / 2)
-                spacing: 4
-
-                Label {
-                    anchors.baseline: epVal.baseline
-                    text: "EP"
-                    color: Theme.accentText
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    font.letterSpacing: 0.7
-                    Accessible.ignored: true
-                }
-
-                Label {
-                    id: epVal
-                    text: root.epNumber
-                    color: Theme.ink
-                    font.pixelSize: Theme.caption
-                    font.weight: Font.Bold
-                    Accessible.ignored: true
-                }
-            }
-        }
-
-        // Integrated Card Body (same surface, fixed title height for crisp grid alignment).
-        Item {
-            anchors.top: posterArea.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-
             Label {
-                id: titleLbl
-                x: 12
-                y: 9
-                width: parent.width - 24
-                text: root.title
-                color: Theme.ink
-                font.pixelSize: Theme.body
-                font.weight: Font.DemiBold
-                lineHeight: 1.18
-                wrapMode: Text.WordWrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                Accessible.ignored: true
-            }
-
-            ScheduleStateChip {
-                id: stateChip
+                id: hour
                 x: 12
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 10
-                status: root.status
-                label: root.stateLabel
+                anchors.bottomMargin: 8
+                text: root.item.time ?? ""
+                color: Tokens.artInk
+                font.family: Tokens.display
+                font.pixelSize: 22
+                font.weight: Font.DemiBold
+                font.features: ({ "tnum": 1 })
+                Accessible.ignored: true
             }
+            StateChip {
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: hour.verticalCenter
+                anchors.verticalCenterOffset: 1
+                onArt: true
+                text: root.happened
+                Accessible.ignored: true
+            }
+            FocusRing { target: root; radiusInside: frame.radius }
         }
 
-        // Crisp outer 1 px hairline border framing the entire rounded card.
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusLg
-            color: "transparent"
-            border.width: 1
-            border.color: root.cardHovered ? Tokens.edge(0.20) : Theme.pressSubtle
-            Behavior on border.color { ColorAnimation { duration: 120 } }
+        Label {
+            id: title
+            anchors.top: frame.bottom
+            anchors.topMargin: 10
+            width: parent.width
+            text: root.text
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            lineHeight: 0.95
+            font.weight: Font.DemiBold
+            Accessible.ignored: true
         }
-
-        FocusRing { target: root; radiusInside: Theme.radiusLg }
+        Label {
+            anchors.top: title.bottom
+            anchors.topMargin: 3
+            width: parent.width
+            text: root.caption
+            elide: Text.ElideRight
+            color: Tokens.muted
+            font.pixelSize: Tokens.metaSize
+            Accessible.ignored: true
+        }
     }
 }

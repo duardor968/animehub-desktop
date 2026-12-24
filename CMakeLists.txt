@@ -236,9 +236,11 @@ qt_add_qml_module(animehub-desktop
     qml/library/LibraryList.qml
     qml/library/LibraryPage.qml
     qml/library/UpcomingAgenda.qml
-    qml/schedule/DayUnderlinePivot.qml
+    qml/schedule/DayTabs.qml
+    qml/schedule/NowMark.qml
     qml/schedule/SchedulePage.qml
     qml/schedule/SchedulePosterCard.qml
+    qml/schedule/ScheduleRow.qml
     qml/schedule/ScheduleStateChip.qml
     qml/settings/ChangelogDialog.qml
     qml/settings/LinkedDevicesPage.qml
