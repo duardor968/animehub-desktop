@@ -632,6 +632,9 @@ void DownloadManager::forceBatch(const QList<qint64>& ids) {
         }
         return plan;
     });
+    for (const auto id : ids) {
+        emit askedFor(id);
+    }
 }
 
 void DownloadManager::planForce(Plan& plan, qint64 id, bool resume) const {
@@ -961,6 +964,9 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
             forceTask(existing->id);
             return existing->id;
         }
+        if (origin == TaskOrigin::Manual) {
+            emit askedFor(existing->id);
+        }
         if (hold_without_start && normalRunning() == 0 && queue_running_) {
             queue_running_ = false;
             emit queueStateChanged();
@@ -1076,6 +1082,11 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         if (forced) {
             forceBatch(known);
         }
+        if (origin == TaskOrigin::Manual) {
+            for (const auto id : std::as_const(known)) {
+                emit askedFor(id);
+            }
+        }
         Enqueued remote_result{.added = static_cast<int>(created->size()), .taskIds = *ids};
         if (forced) {
             pump();
@@ -1151,6 +1162,11 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         result.added = static_cast<int>(created->size());
         apply(plan);
         placeNew(slug, *created);
+    }
+    if (origin == TaskOrigin::Manual) {
+        for (const auto id : std::as_const(known)) {
+            emit askedFor(id);
+        }
     }
     for (const auto id : std::as_const(stopped)) {
         if (const auto state = tasks_.value(id).state;
@@ -2252,6 +2268,7 @@ bool DownloadManager::reachable(const QString& directory) {
 void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     auto& task = tasks_[id];
     ++live_[id].generation;
+    withdrawn_.remove(id); // JDownloader may still have it: the person is told
     if (issue == TaskIssue::Storage) {
         disks().lookAgain();
         if (diskAway(task)) {
@@ -3115,6 +3132,45 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
     }
     pump();
     return static_cast<int>(changes.changed.size() + changes.restored.size());
+}
+
+void DownloadManager::withdraw(const QList<qint64>& ids, const QList<Task>& replaced) {
+    auto back = replaced;
+    const auto before = removeAll(ids);
+    for (const auto& task : before) {
+        if (!tasks_.contains(task.id)) {
+            continue;
+        }
+        QList<Task> later;
+        back.removeIf([&](const Task& row) {
+            const bool its = row.slug == task.slug && row.number == task.number;
+            if (its) {
+                later.append(row);
+            }
+            return its;
+        });
+        withdrawn_.insert(task.id, later);
+    }
+    putBack(back);
+}
+
+void DownloadManager::cancelled(qint64 id) {
+    auto& task = tasks_[id];
+    task.state = TaskState::Cancelled;
+    task.forced = false;
+    task.bytesPerSecond = 0;
+    task.finishedAt = currentUtcTime();
+    if (const auto withdrawn = withdrawn_.constFind(id); withdrawn != withdrawn_.cend()) {
+        const auto back = *withdrawn;
+        withdrawn_.erase(withdrawn);
+        keep({.removed = {id}});
+        dropRows({id});
+        putBack(back);
+    } else {
+        store(task);
+        live_.remove(id);
+    }
+    pump();
 }
 
 void DownloadManager::retry(qint64 id) {

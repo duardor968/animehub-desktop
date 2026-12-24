@@ -174,17 +174,11 @@ void DownloadManager::releaseJd(qint64 id) {
 
 void DownloadManager::unreachedJd(qint64 id, myjd::Failure failure) {
     auto& task = tasks_[id];
-    const bool cancelled = task.enginePhase == u"cancel_requested";
+    const bool given_up = task.enginePhase == u"cancel_requested";
     dropStaging(id); // nothing reached JDownloader
     releaseJd(id);
-    if (cancelled) {
-        task.state = TaskState::Cancelled;
-        task.forced = false;
-        task.bytesPerSecond = 0;
-        task.finishedAt = currentUtcTime();
-        store(task);
-        live_.remove(id);
-        pump();
+    if (given_up) {
+        cancelled(id);
         return;
     }
     // MEGA's quota sent it there: without JDownloader it goes on with AnimeHub's own servers,
@@ -356,15 +350,8 @@ void DownloadManager::cancelJd(qint64 id, bool collector) {
                     return;
                 }
                 dropStaging(id);
-                auto& task = tasks_[id];
-                task.state = TaskState::Cancelled;
-                task.forced = false;
-                task.enginePhase = u"cancelled"_s;
-                task.bytesPerSecond = 0;
-                task.finishedAt = currentUtcTime();
-                store(task);
-                live_.remove(id);
-                pump();
+                tasks_[id].enginePhase = u"cancelled"_s;
+                cancelled(id);
             };
             if (owned.isEmpty()) {
                 finish(QJsonValue());

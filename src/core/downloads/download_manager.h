@@ -171,6 +171,9 @@ public:
     // asked for again meanwhile, or that JDownloader is still cancelling, stays as it is. Returns
     // how many came back.
     int putBack(const QList<Task>& tasks);
+    // Takes `ids` out of the queue as if they had never been in it: the finished rows they
+    // replaced are back, and none of them is left as cancelled.
+    void withdraw(const QList<qint64>& ids, const QList<Task>& replaced);
     void pauseAll();
     void resumeAll();
 
@@ -220,6 +223,8 @@ signals:
     void taskFailed(qint64 id);
     // The person cancelled these episodes, or took them out of the queue without their video.
     void dismissed(const QString& slug, const QList<double>& numbers);
+    // The person asked for an episode that was already in the queue, or forced it.
+    void askedFor(qint64 id);
     void megaQuotaChanged();
     void queueStateChanged();
     void scheduleStateChanged();
@@ -308,6 +313,7 @@ private:
                    myjd::Client::Callback<QJsonValue> done);
     void observeJd(qint64 id, const QJsonArray& links);
     void cancelJd(qint64 id, bool collector = false);
+    void cancelled(qint64 id); // JDownloader has nothing of it
     void finishTransfer(qint64 id);
     void verifyMega(qint64 id);
     // The video this task already left under its final name, if the disk proves it.
@@ -452,6 +458,8 @@ private:
     QHash<qint64, Task> undeleted_;
     QHash<qint64, FinishedFile> unrecorded_;
     bool save_failure_reported_ = false;
+    // withdraw() waits for JDownloader to let go of these.
+    QHash<qint64, QList<Task>> withdrawn_;
     struct Discarded {
         QString slug;
         quint64 search = 0; // the one that looks for its files
