@@ -8,7 +8,7 @@ Aplicación nativa de Windows y Linux para seguir anime: una biblioteca personal
 - **Catálogo**: episodios recientes, añadidos recientemente y todo el catálogo con búsqueda, estado, género y orden.
 - **Horario**: parrilla completa de emisión de lunes a domingo, vista *Por día* o *Semana*, filtro *Solo los que sigo* y estados sincronizados con la web (*Emitido*, *Final*, *Próximo*, *Retrasado*).
 - **Descargas nativas** de MEGA, transfer.it y Pixeldrain: la serie entera, lo que falta, los no vistos, un tramo o los episodios que elijas. La página Descargas las agrupa por serie, como Steam, con varias descargas en paralelo, gráfica y límite de velocidad del motor nativo, vista con miniaturas o tabla compacta y cola reordenable. Cola persistente, pausa y reanudación (también tras cerrar la app), reintentos y espera automática cuando se agota la cuota de MEGA. Los archivos de MEGA y transfer.it se descifran y se verifica su integridad antes de aparecer en la carpeta.
-- **Reproducción**: con mpv (incluido en Windows; en Linux, el del sistema) AnimeHub sabe en qué minuto te quedaste y marca el episodio como visto al terminarlo; con la aplicación predeterminada del sistema, abrirlo lo marca como visto. Cualquier episodio se puede marcar a mano como visto, no visto o en curso desde un minuto concreto.
+- **Reproducción** en mpv (incluido en Windows; en Linux, el del sistema) o en el reproductor que ya usas: PotPlayer, VLC, MPC-HC y MPC-BE en Windows; VLC, Celluloid, Haruna, SMPlayer, Clapper y Showtime en Linux, también los de Flatpak. AnimeHub le pasa los siguientes episodios descargados, sabe en qué minuto te quedaste y marca cada uno como visto al terminarlo, sin cambiar los ajustes del reproductor. Con otra aplicación predeterminada, abrir un episodio lo marca como visto. Cualquier episodio se puede marcar a mano como visto, no visto o en curso desde un minuto concreto. [Cómo sigue a cada reproductor](#reproductores).
 - **Episodios nuevos**: AnimeHub comprueba la biblioteca mientras está abierto (también en la bandeja), avisa y, si lo activas en un anime, los descarga solo.
 - **JDownloader** (opcional): descarga lo que solo está en MP4Upload o 1Fichier, o todo si lo eliges como motor, en la carpeta de AnimeHub y con su progreso en Descargas. El de este equipo por su API local o cualquiera de tus equipos por MyJDownloader. De la cuenta solo se guardan las claves derivadas, en el almacén del sistema: el Administrador de credenciales en Windows, el llavero (Secret Service) en Linux.
 - **Dispositivos vinculados y actualizaciones internas**: vincula navegadores desde la web para enviar descargas directas a tu equipo y recibe actualizaciones delta verificadas con Ed25519 (`.ahpack` en Windows y `.zsync` en Linux AppImage) con respaldo previo de la biblioteca y reversión automática.
@@ -59,9 +59,23 @@ Compilada aquí, la carpeta `out/build/windows-release` es la aplicación y `.\s
 .\out\build\windows-release\AnimeHub.exe --data-dir "$env:TEMP\animehub-prueba"
 ```
 
+## Reproductores
+
+| Reproductor | Cómo lo sigue | Límites |
+| :-- | :-- | :-- |
+| mpv | Su IPC | |
+| Celluloid | El IPC de mpv; con una ventana suya ya abierta, MPRIS2 | |
+| VLC | Su interfaz HTTP, solo en `127.0.0.1`, con un puerto libre y una contraseña de un solo uso | El minuto se guarda en segundos enteros. Si no responde: en Linux, MPRIS2; en Windows, AnimeHub avisa y no lo sigue |
+| PotPlayer | Lo que muestra su ventana | |
+| MPC-HC, MPC-BE | La API que ofrecen a quien los abre con `/slave` | |
+| Haruna, SMPlayer, Clapper | MPRIS2 | Salta al minuto guardado al abrirse: el principio puede verse un instante. SMPlayer y Clapper usan la ventana que ya tuvieran abierta; Haruna no se sigue si había otra suya |
+| Showtime | MPRIS2 | Un solo episodio cada vez, sin lista |
+
+Al reproducir otro episodio se cierra el reproductor que abrió AnimeHub, con su minuto guardado (Clapper no se deja cerrar: queda en pausa y el siguiente se abre ahí). Al cerrar AnimeHub, el vídeo sigue, y al volver a abrirlo ya no lo sigue.
+
 ## Pruebas
 
-`build.ps1` en Debug ejecuta `ctest`: lectura estricta del contrato de la API, caché sin conexión, base de datos, cifrado de MEGA contra vectores calculados con OpenSSL, protocolo de MyJDownloader contra la librería de la web, la cola completa con aria2 real contra un servidor local (pausa, cancelación, cuota, reanudación tras reiniciar, archivos dañados) y el reproductor con mpv real sin ventana.
+`build.ps1` en Debug ejecuta `ctest`: lectura estricta del contrato de la API, caché sin conexión, base de datos, cifrado de MEGA contra vectores calculados con OpenSSL, protocolo de MyJDownloader contra la librería de la web, la cola completa con aria2 real contra un servidor local (pausa, cancelación, cuota, reanudación tras reiniciar, archivos dañados) y el reproductor con mpv real sin ventana. Los demás se prueban contra imitaciones de su protocolo; `real-players-test` usa los de verdad cuando `ANIMEHUB_TEST_PLAYERS` los nombra (`vlc=/usr/bin/vlc;haruna=flatpak:org.kde.haruna`), en una pantalla que nadie mire, porque abren ventanas.
 
 ## Estructura
 
