@@ -5,8 +5,10 @@ import AnimeHub
 import AnimeHub.Controls
 
 // Every shared piece with its states on one sheet, over the art of the library's featured anime:
+//   python scripts/smoke.py --theme light capture --only pieces
+// or, its beginning on a profile of one's own:
 //   AnimeHub --data-dir <profile> --smoke-hidden-native --smoke-screenshot pieces.png \
-//     --smoke-size 1500x1900 --smoke-theme light --smoke-sheet tests/qml/Pieces.qml
+//     --smoke-size 1500x1000 --smoke-theme light --smoke-sheet tests/qml/Pieces.qml
 // The app never loads it by itself.
 Rectangle {
     id: sheet
