@@ -50,6 +50,7 @@ struct Palette {
     std::unique_ptr<app::LibraryModel> model;
     std::unique_ptr<SearchView> search;
     QString queueAction = QStringLiteral("Pausar cola");
+    bool integrations = true;
 
     Palette() {
         if (!server.listen()) {
@@ -74,8 +75,8 @@ struct Palette {
     void show() {
         model = std::make_unique<app::LibraryModel>(*fixture->service, *fixture->manager,
                                                     *fixture->api);
-        search =
-            std::make_unique<SearchView>(*fixture->api, *model, [this] { return queueAction; });
+        search = std::make_unique<SearchView>(
+            *fixture->api, *model, [this] { return queueAction; }, [this] { return integrations; });
         new QAbstractItemModelTester(
             search.get(), QAbstractItemModelTester::FailureReportingMode::Fatal, search.get());
         search->open();
@@ -546,10 +547,17 @@ private slots:
              {std::pair{QStringLiteral("historial"), QStringLiteral("page.history")},
               std::pair{QStringLiteral("estadisticas"), QStringLiteral("page.statistics")},
               std::pair{QStringLiteral("resumen"), QStringLiteral("page.year")},
-              std::pair{QStringLiteral("tema"), QStringLiteral("settings.appearance")}}) {
+              std::pair{QStringLiteral("tema"), QStringLiteral("settings.appearance")},
+              std::pair{QStringLiteral("integraciones"), QStringLiteral("settings.integrations")},
+              std::pair{QStringLiteral("anilist"), QStringLiteral("settings.integrations")}}) {
             search.setQuery(text);
             search.activate(0);
             QCOMPARE(action.takeFirst().first().toString(), id);
+        }
+        palette.integrations = false; // Ajustes has no such section
+        for (const auto& text : {QStringLiteral("integracion"), QStringLiteral("discord")}) {
+            search.setQuery(text);
+            QVERIFY(!palette.titles(kActions).contains(QStringLiteral("Integraciones")));
         }
     }
 

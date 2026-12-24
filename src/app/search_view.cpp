@@ -99,9 +99,10 @@ std::optional<int> typos(const QString& asked, const QStringList& words) {
 } // namespace
 
 SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
-                       std::function<QString()> queue_action, QObject* parent)
+                       std::function<QString()> queue_action, std::function<bool()> integrations,
+                       QObject* parent)
     : QAbstractListModel(parent), api_(api), library_(library),
-      queue_action_(std::move(queue_action)) {
+      queue_action_(std::move(queue_action)), integrations_(std::move(integrations)) {
     debounce_.setSingleShot(true);
     connect(&debounce_, &QTimer::timeout, this, &SearchView::askCatalog);
     connect(&library_, &LibraryModel::entriesChanged, this, [this] { index_stale_ = true; });
@@ -266,7 +267,7 @@ QList<SearchView::Row> SearchView::recentRows() const {
 
 QList<SearchView::Action> SearchView::actions() const {
     // The names the app gives them; the words, others they are looked for by.
-    return {
+    QList<Action> actions{
         {.id = QStringLiteral("page.library"),
          .title = QStringLiteral("Biblioteca"),
          .words = QStringLiteral("inicio mis anime")},
@@ -324,6 +325,9 @@ QList<SearchView::Action> SearchView::actions() const {
         {.id = QStringLiteral("settings.network"),
          .title = QStringLiteral("Ajustes de red"),
          .words = QStringLiteral("proxy conexión")},
+        {.id = QStringLiteral("settings.integrations"),
+         .title = QStringLiteral("Integraciones"),
+         .words = QStringLiteral("ajustes discord anilist sincronizar cuenta perfil")},
         {.id = QStringLiteral("settings.linked-devices"),
          .title = QStringLiteral("Dispositivos vinculados"),
          .words = QStringLiteral("ajustes navegador web vincular")},
@@ -331,6 +335,11 @@ QList<SearchView::Action> SearchView::actions() const {
          .title = QStringLiteral("Acerca de"),
          .words = QStringLiteral("ajustes versión actualizar novedades")},
     };
+    if (!integrations_()) {
+        actions.removeIf(
+            [](const Action& action) { return action.id == u"settings.integrations"; });
+    }
+    return actions;
 }
 
 QList<SearchView::Row> SearchView::actionRows(const Name& asked) const {

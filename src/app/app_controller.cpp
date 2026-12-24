@@ -489,7 +489,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
         *library_, QDir(paths_.data).filePath(QStringLiteral("cache/images")),
         [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
     search_view_ = std::make_unique<SearchView>(
-        *api_, *library_model_, [this] { return downloads_view_->queueActionText(); });
+        *api_, *library_model_, [this] { return downloads_view_->queueActionText(); },
+        [this] { return discord_view_->available() || anilist_view_->available(); });
     // The pages are the window's; these are done here.
     connect(search_view_.get(), &SearchView::actionRequested, this, [this](const QString& id) {
         if (id == u"queue.toggle") {

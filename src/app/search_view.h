@@ -61,9 +61,11 @@ public:
         QString words;
     };
 
-    // `queue_action`: what "queue.toggle" does now, as the queue's button says it.
+    // `queue_action`: what "queue.toggle" does now, as the queue's button says it. `integrations`:
+    // whether Ajustes has Integraciones, which is not there without the identifiers of any service.
     SearchView(api::ApiClient& api, const LibraryModel& library,
-               std::function<QString()> queue_action, QObject* parent = nullptr);
+               std::function<QString()> queue_action, std::function<bool()> integrations,
+               QObject* parent = nullptr);
 
     [[nodiscard]] QString query() const {
         return query_;
@@ -174,6 +176,7 @@ private:
     api::ApiClient& api_;
     const LibraryModel& library_;
     std::function<QString()> queue_action_;
+    std::function<bool()> integrations_;
     QString query_;
     QList<Row> rows_;
     int current_ = -1;

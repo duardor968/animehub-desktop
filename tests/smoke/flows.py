@@ -1211,6 +1211,9 @@ def integrations(app):
 def integrations_none(app):
     app.key("Ctrl+,")
     expect(not app.sees("Integraciones"), "no page without any service")
+    app.key("Esc", "Ctrl+K")
+    app.type("integraciones")
+    expect(not app.sees("Integraciones", in_=RESULTS), "nor an action that opens it")
 
 
 @flow("quit", transfers=True, prepare=slow_downloads)
@@ -1469,7 +1472,7 @@ def where(app):
     return f"{place} {kept}"
 
 
-@flow("everywhere-places")
+@flow("everywhere-places", prepare=connect_services)
 def everywhere_places(app):
     """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
 
@@ -1544,6 +1547,7 @@ def everywhere_places(app):
         "almacenamiento": "storage", "ajustes": "general", "ajustes de reproduccion": "playback",
         "ajustes de la biblioteca": "library", "apariencia": "appearance",
         "ajustes de descargas": "downloads", "ajustes de red": "network",
+        "integraciones": "integrations",
         "dispositivos": "linked-devices", "acerca": "about",
     }.items():  # fmt: skip
         if not app.js(f"window.settings().categories.some(category => category.key === '{section}')"):
