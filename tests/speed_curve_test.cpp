@@ -317,6 +317,21 @@ private slots:
         QCOMPARE(lit(0, 200), 0);
         QVERIFY(lit(500, 900) > 4000);
         QVERIFY(curve->shared());
+
+        // The body rests on the foot: from the line down, nothing is left dark.
+        curve->setProperty("limit", 0);
+        const auto still = window.grabWindow();
+        for (int x = 420; x < 900; ++x) {
+            int y = 0;
+            while (y < still.height() && still.pixelColor(x, y).lightness() <= 8) {
+                ++y;
+            }
+            QVERIFY2(y < still.height(), qPrintable(QString::number(x)));
+            for (; y < still.height(); ++y) {
+                QVERIFY2(still.pixelColor(x, y).lightness() > 8,
+                         qPrintable(QStringLiteral("%1, %2").arg(x).arg(y)));
+            }
+        }
     }
 };
 
