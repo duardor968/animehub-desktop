@@ -223,6 +223,7 @@ def works_list(app, shot):
     app.click("Animes", role="ListItem")
     app.click("Lista")
     shot(app, "all")
+    app.scroll(GRID, 0.1)  # its row is made ahead, and placed once it is near
     app.click(like="Hoshikuzu Ferry,", in_=GRID)
     shot(app, "unfolded")
     app.scroll(GRID, 0.5)
@@ -259,6 +260,7 @@ def franchise(app, shot):
     app.click("Hoshikuzu Ferry", role="Button", right=True)
     shot(app, "work-menu")
     app.key("Esc")
+    app.scroll(rows_of("Biblioteca"), 0.4)
     app.click("Minatogawa Rowing", role="ListItem")
     shot(app, "three")
 

@@ -454,8 +454,9 @@ def schedule(app):
 @flow("search")
 def search(app):
     def listed():
-        """The works in the library's list, as the list shows them."""
+        """The works in the library's list, as the list shows them: not those it makes ahead."""
         rows = app.find(role="ListItem", in_=rows_of("Biblioteca"))
+        rows = [row for row in rows if row["box"][1] < int(SIZE.split("x")[1])]
         return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][1])]
 
     whole = listed()
@@ -669,7 +670,7 @@ def work_menu(app):
     def ask():
         app.click(like="Asagao no Rakugo, episodio", role="Button", in_=schedule, right=True)
 
-    new = ["Ver ficha", "Descargar ep. 10", "Añadir a la biblioteca", "Copiar título"]
+    new = ["Ver ficha", "Descargar ep. 10", "Añadir a la biblioteca", "Ver más tarde", "Copiar título", "Copiar enlace"]
     app.page("Catálogo")
     app.click("Asagao no Rakugo", role="Button", nth=0, right=True)
     expect(entries() == new, f"what can be done with a new work, not {entries()}")
@@ -1068,7 +1069,9 @@ def menus(app):
     app.until("the row's menu opens", lambda: app.sees("Crear franquicia…", role="MenuItem"))
     app.key("Esc")
     expect(on() == title, "Esc to give the keyboard back to the row")
-    app.key("Menu", "Down", "Down", "Return")
+    app.key("Menu")
+    steps("Down", lambda: on() == "Crear franquicia…", "the entry to group it")
+    app.key("Return")
     expect(app.sees(name="createFranchiseTitle"), "the dialog the menu opens")
     app.type("Una saga")
     app.key("Return")
