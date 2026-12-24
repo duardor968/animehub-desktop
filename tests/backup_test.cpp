@@ -1575,6 +1575,9 @@ private slots:
             const auto database = Database::open(libraryPath(data_));
             QVERIFY(
                 (*database)->run(u"UPDATE anime SET refreshed_at = 5, episodes_synced_at = 6"_s));
+            QVERIFY((*database)->run(u"INSERT INTO maintenance (name, done_at) VALUES "
+                                     "('changes.until/2026-12-24T14:30:00.000Z', 7), "
+                                     "('changes.work/obra', 8)"_s));
         }
         QVERIFY(turn());
         QCOMPARE(copiesIn(data_).size(), 2);

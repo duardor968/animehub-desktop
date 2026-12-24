@@ -1,5 +1,7 @@
 #include "library_copy.h"
 
+#include "library/change_log.h"
+
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QFile>
@@ -15,7 +17,8 @@ namespace {
 
 using storage::Database;
 
-// When each work was last looked up at the API: it changes on its own every day.
+// When each work was last looked up at the API: it changes on its own. So does what is known of
+// its changes, in rows of `maintenance` a copy carries and its digest leaves out.
 const QStringList& refreshColumns() {
     static const QStringList kColumns{QStringLiteral("refreshed_at"),
                                       QStringLiteral("episodes_synced_at")};
@@ -31,7 +34,13 @@ storage::Stored<QByteArray> digestOf(const Database& library) {
     while (tables->next()) {
         const auto table = tables->value(0).toString();
         hash.addData(table.toUtf8());
-        auto rows = library.run(QStringLiteral("SELECT * FROM \"%1\"").arg(table));
+        auto sql = QStringLiteral("SELECT * FROM \"%1\"").arg(table);
+        QVariantList values;
+        if (table == u"maintenance") {
+            sql += QStringLiteral(" WHERE substr(name, 1, ?) <> ?");
+            values = {library::kChangeRows.size(), QString(library::kChangeRows)};
+        }
+        auto rows = library.run(sql, values);
         if (!rows)
             return std::unexpected(rows.error());
         QList<int> columns;
