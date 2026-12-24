@@ -1853,8 +1853,7 @@ QHash<int, QByteArray> LibraryModel::roleNames() const {
         {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
         {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
         {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"},
-        {ProblemRole, "problem"},
-        {ScoreRole, "score"},
+        {ProblemRole, "problem"},   {ScoreRole, "score"},
     };
     return kRoles;
 }

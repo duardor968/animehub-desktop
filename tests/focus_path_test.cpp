@@ -23,7 +23,8 @@ class FocusPathTest final : public QObject {
 
 private slots:
     void init() {
-        engine_.rootContext()->setContextProperty(QStringLiteral("index"), 1); // as a page made by a Repeater has
+        // As a page made by a Repeater has.
+        engine_.rootContext()->setContextProperty(QStringLiteral("index"), 1);
         QQmlComponent component(&engine_);
         component.setData(R"(
             import QtQuick
