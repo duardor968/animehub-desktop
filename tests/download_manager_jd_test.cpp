@@ -1,4 +1,5 @@
 #include "download_test_support.h"
+#include "folder_link.h"
 
 #include <QSignalSpy>
 #include <QTest>
@@ -171,6 +172,45 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
         QCOMPARE(jd.submissions, 2);
         QCOMPARE(f_.taskOf(*id)->state, TaskState::Downloading);
+    }
+
+    // Its folder turned into a way to another one: what is in that one is not its to take. The way
+    // to the downloads folder can be a link, though: the person made it.
+    void jdTakesNothingFromWhereItsFolderLeads_data() {
+        QTest::addColumn<bool>("own");
+        QTest::newRow("its folder is a link") << false;
+        QTest::newRow("the downloads folder is one") << true;
+    }
+    void jdTakesNothingFromWhereItsFolderLeads() {
+        QFETCH(bool, own);
+        const auto outside = f_.root->filePath(QStringLiteral("Videos"));
+        QVERIFY(QDir().mkpath(outside));
+        if (own) {
+            f_.downloadsDir = f_.root->filePath(QStringLiteral("Linked"));
+            QVERIFY(linkFolder(outside, f_.downloadsDir));
+        }
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        const auto stage = f_.taskOf(*id)->engineDestination;
+        if (!own) {
+            QDir(stage).removeRecursively();
+            QVERIFY(QDir().mkpath(QFileInfo(stage).absolutePath()));
+            QVERIFY(linkFolder(outside, stage));
+        }
+        QFile media(QDir(stage).filePath(QStringLiteral("a.mp4")));
+        QVERIFY(media.open(QIODevice::WriteOnly) && media.write("video") == 5);
+        media.close();
+        jd.finished = true;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state,
+                                  own ? TaskState::Completed : TaskState::Failed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(QFile::exists(media.fileName()), !own);
     }
 
     void jdOrganizationFailurePreservesSourceAndRetriesSameJob() {

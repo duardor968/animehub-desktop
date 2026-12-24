@@ -34,8 +34,23 @@ namespace animehub::util {
 // `path` itself when free, else `name (2).ext`, `name (3).ext`…
 [[nodiscard]] QString uniquePath(const QString& path);
 
-// True when `path` is `directory` or inside it, after resolving `.`/`..`.
+// How the system's paths compare.
+#ifdef Q_OS_WIN
+inline constexpr auto kPathCase = Qt::CaseInsensitive;
+#else
+inline constexpr auto kPathCase = Qt::CaseSensitive;
+#endif
+
+// True when `path` is `directory` or inside it, after resolving `.`/`..`. By name alone: see
+// realPath() for what a link leads to.
 [[nodiscard]] bool isInside(const QString& path, const QString& directory);
+
+// Where an existing `path` really is, through every link on its way, junctions included (Qt's
+// canonicalFilePath() takes those for plain folders). Empty when it cannot be told.
+[[nodiscard]] QString realPath(const QString& path);
+
+// `directory` ending in one slash, for something to be put behind it ("E:/", "D:/Anime/").
+[[nodiscard]] QString withSlash(const QString& directory);
 
 } // namespace animehub::util
 

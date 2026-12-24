@@ -555,8 +555,10 @@ void DownloadManager::observeJd(qint64 id, const QJsonArray& links) {
     // Move only verified media after JD has closed the transfer and extractor. The
     // receipt and staging bytes survive failures; retry must reconcile the same job.
     const QFileInfo staging(task.engineDestination);
-    if (QDir::cleanPath(staging.absoluteFilePath())
-            .compare(staging.canonicalFilePath(), Qt::CaseInsensitive) != 0) {
+    const auto real = util::realPath(task.engineDestination);
+    if (real.isEmpty() ||
+        real.compare(util::withSlash(util::realPath(staging.absolutePath())) + staging.fileName(),
+                     util::kPathCase) != 0) {
         fail(id, TaskIssue::Storage,
              u"La carpeta de JDownloader lleva fuera de la carpeta de descargas."_s);
         return;

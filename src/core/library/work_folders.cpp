@@ -58,10 +58,10 @@ QString normalized(const QString& path) {
 // The folder directly under `root` that holds `path`; empty when `path` is not below one.
 QString folderUnder(const QString& root, const QString& path) {
     const auto clean = normalized(path);
-    if (clean.size() <= root.size() + 1 ||
-        !clean.startsWith(root + u'/', Qt::CaseInsensitive)) // as util::isInside
+    const auto inside = util::withSlash(root); // as util::isInside
+    if (clean.size() <= inside.size() || !clean.startsWith(inside, util::kPathCase))
         return {};
-    const auto end = clean.indexOf(u'/', root.size() + 1);
+    const auto end = clean.indexOf(u'/', inside.size());
     return end < 0 ? QString() : clean.left(end);
 }
 
@@ -84,7 +84,7 @@ QString freeFolder(const QString& root, const QString& slug, const QString& titl
                    std::optional<int> year, const QSet<QString>& others, bool on_disk) {
     QString folder;
     for (int attempt = 0; attempt < 3; ++attempt) {
-        folder = root + u'/' + util::workFolderName(title, year, slug, attempt);
+        folder = util::withSlash(root) + util::workFolderName(title, year, slug, attempt);
         if (!others.contains(keyOf(folder)) && !(on_disk && QFileInfo::exists(folder)))
             break;
     }
@@ -236,7 +236,8 @@ Stored<FolderMigration> migrateWorkFolders(storage::Database& database, const QS
         const auto target = freeFolder(root, candidate.slug, work.title, work.year, others, false);
         if (target == source.path)
             continue;
-        const bool same_folder = keyOf(target) == candidate.key; // only the case changes
+        // Only the case changes; elsewhere than on Windows that is another folder.
+        const bool same_folder = target.compare(source.path, util::kPathCase) == 0;
         if (!same_folder && QFileInfo::exists(target)) {
             skip(QStringLiteral("the new name exists"));
             continue;

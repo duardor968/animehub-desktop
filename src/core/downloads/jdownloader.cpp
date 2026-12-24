@@ -1,4 +1,6 @@
 #include "jdownloader.h"
+
+#include "util/file_names.h"
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -74,7 +76,8 @@ void request(QNetworkAccessManager& network, myjd::Client* cloud, const Task& ta
 
 QStringList verifiedMedia(const QString& directory) {
     const auto root = QFileInfo(directory).canonicalFilePath();
-    if (root.isEmpty())
+    const auto real_root = util::realPath(directory);
+    if (root.isEmpty() || real_root.isEmpty())
         return {};
     QStringList result;
     QDirIterator it(root, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
@@ -83,7 +86,7 @@ QStringList verifiedMedia(const QString& directory) {
         const auto info = it.fileInfo();
         const auto canonical = info.canonicalFilePath();
         if (info.size() <= 0 || !info.isReadable() ||
-            !canonical.startsWith(root + u'/', Qt::CaseInsensitive))
+            !util::isInside(util::realPath(it.filePath()), real_root)) // a link out of it
             continue;
         const auto suffix = info.suffix().toLower();
         if (suffix == u"mkv" || suffix == u"mp4" || suffix == u"avi" || suffix == u"webm" ||

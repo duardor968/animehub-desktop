@@ -1,4 +1,5 @@
 #include "downloads/jdownloader.h"
+#include "folder_link.h"
 #include "http_test_server.h"
 #include <QFile>
 #include <QJsonDocument>
@@ -81,6 +82,14 @@ private slots:
         QCOMPARE(files.size(), 1);
         QCOMPARE(QFileInfo(files.first()).fileName(), QStringLiteral("episode.mkv"));
         QVERIFY(jd::verifiedMedia(root.filePath(QStringLiteral("missing"))).isEmpty());
+        // A video a linked folder leads to is somebody else's.
+        const QTemporaryDir outside;
+        QFile theirs(outside.filePath(QStringLiteral("theirs.mkv")));
+        QVERIFY(theirs.open(QIODevice::WriteOnly) && theirs.write("video") == 5);
+        theirs.close();
+        QVERIFY(
+            animehub::testing::linkFolder(outside.path(), root.filePath(QStringLiteral("linked"))));
+        QCOMPARE(jd::verifiedMedia(root.path()), files);
     }
 };
 QTEST_GUILESS_MAIN(JDownloaderTest)

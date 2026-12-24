@@ -85,6 +85,18 @@ private slots:
         temp_.reset();
     }
 
+    // With a whole disk as downloads folder ("E:\\"), a work keeps the folder it has.
+    void theRootOfADiskHasWorkFoldersToo() {
+        addWork(u"frieren"_s, u"Frieren"_s);
+        const auto path = addFile(u"frieren"_s, u"Frieren"_s, 1);
+        const auto root = QDir::rootPath();
+        const auto first = root + path.mid(root.size()).section(u'/', 0, 0);
+        QCOMPARE(*library_->workFolder(root, u"frieren"_s, u"Frieren"_s), first);
+        QVERIFY(util::isInside(path, root));
+        QCOMPARE(*library_->workFolder(root, u"new"_s, u"No such folder here"_s),
+                 root + u"No such folder here"_s);
+    }
+
     void newWorkFolderIsItsCleanTitle() {
         addWork(u"tokyo-revengers-santen-sensou-hen"_s, u"Tokyo Revengers: Santen Sensou-hen"_s);
         QCOMPARE(folderOf(u"tokyo-revengers-santen-sensou-hen"_s,

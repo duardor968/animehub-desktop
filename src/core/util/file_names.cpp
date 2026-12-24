@@ -7,6 +7,9 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 
+#include <filesystem>
+#include <system_error>
+
 namespace animehub::util {
 
 namespace {
@@ -119,11 +122,23 @@ QString uniquePath(const QString& path) {
 }
 
 bool isInside(const QString& path, const QString& directory) {
+    if (path.isEmpty() || directory.isEmpty()) {
+        return false; // not the folder AnimeHub runs in
+    }
     const auto clean_dir = QDir::cleanPath(QDir(directory).absolutePath());
     const auto clean_path = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    const auto sensitivity = Qt::CaseInsensitive; // Windows and macOS default file systems
-    return clean_path.compare(clean_dir, sensitivity) == 0 ||
-           clean_path.startsWith(clean_dir + QLatin1Char('/'), sensitivity);
+    return clean_path.compare(clean_dir, kPathCase) == 0 ||
+           clean_path.startsWith(withSlash(clean_dir), kPathCase);
+}
+
+QString realPath(const QString& path) {
+    std::error_code error;
+    const auto real = std::filesystem::canonical(QFileInfo(path).filesystemFilePath(), error);
+    return error ? QString() : QFileInfo(real).filePath();
+}
+
+QString withSlash(const QString& directory) {
+    return directory.endsWith(u'/') ? directory : directory + u'/';
 }
 
 } // namespace animehub::util
