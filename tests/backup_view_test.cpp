@@ -85,7 +85,7 @@ private slots:
         app.view.openCopy(QUrl::fromLocalFile(path(u"mi copia.ahbackup"_s)));
         QTRY_VERIFY(!app.view.restoring().isEmpty());
         QCOMPARE(app.view.restoring().value(u"content"_s).toString(),
-                 u"1 obra · 1 episodio visto"_s);
+                 u"1 anime · 1 episodio visto"_s);
         QCOMPARE(app.view.restoring().value(u"version"_s).toString(),
                  u"AnimeHub "_s + QStringLiteral(ANIMEHUB_VERSION));
         app.view.dismissRestore();
@@ -119,7 +119,7 @@ private slots:
         QCOMPARE(BackupView::describe({backup::BackupIssue::NewerVersion, {}, u"1.4.0"_s}),
                  u"Esta copia es de AnimeHub 1.4.0, una versión más reciente. Actualiza AnimeHub "
                  "para restaurarla."_s);
-        for (int issue = 0; issue <= int(backup::BackupIssue::FolderMissing); ++issue)
+        for (int issue = 0; issue <= int(backup::BackupIssue::LibraryUnavailable); ++issue)
             QVERIFY(BackupView::describe({static_cast<backup::BackupIssue>(issue), {}, {}})
                         .endsWith(u'.'));
     }
@@ -135,8 +135,20 @@ private slots:
         QTRY_COMPARE(app.view.copies().size(), 1);
         const auto copy = app.view.copies().first().toMap();
         QCOMPARE(copy.value(u"kind"_s).toString(), u"Automática"_s);
-        QCOMPARE(copy.value(u"content"_s).toString(), u"2 obras · 1200 episodios vistos"_s);
+        QCOMPARE(copy.value(u"content"_s).toString(), u"2 animes · 1200 episodios vistos"_s);
         QVERIFY(copy.value(u"size"_s).toString().endsWith(u"KB"));
+        // A damaged library that a restore put aside is there too.
+        write(backup::copiesFolder(data_) +
+                  u"/library-before-restore-20260102-030405-006.sqlite3"_s,
+              "x");
+        app.view.refreshCopies();
+        QTRY_COMPARE(app.view.copies().size(), 2);
+        const auto damaged = app.view.copies().last().toMap();
+        QCOMPARE(damaged.value(u"kind"_s).toString(), u"Dañada"_s);
+        QVERIFY(damaged.value(u"date"_s).toString().endsWith(u"3:04"));
+        QCOMPARE(damaged.value(u"content"_s).toString(), u"Se recupera lo que se pueda leer"_s);
+        app.view.openCopyAt(damaged.value(u"path"_s).toString());
+        QTRY_COMPARE(app.view.problem(), u"No se pudo leer la biblioteca: está dañada."_s);
         emit app.service.automaticFailed({backup::BackupIssue::CannotWrite, {}, {}});
         QCOMPARE(app.view.automaticProblem(),
                  u"No se pudo hacer la copia automática. No se pudo guardar. Comprueba que queda "
@@ -151,7 +163,7 @@ private slots:
         for (const int number : {1, 2, 3, 5})
             QVERIFY(app.repository.setEpisodeFile(u"uno"_s, number,
                                                   path(u"viejo/Uno - 0%1.mp4"_s.arg(number)), 5));
-        app.view.rememberMissing();
+        app.view.refreshFiles();
         app.library.verifyFiles();
         QTRY_COMPARE(app.view.missingEpisodes(), 4);
         QCOMPARE(app.view.missingText(), u"4 episodios descargados ya no están en su carpeta"_s);
@@ -186,8 +198,31 @@ private slots:
         QTRY_COMPARE(app.view.missingEpisodes(), 1);
         QCOMPARE(app.view.missingText(), u"1 episodio descargado ya no está en su carpeta"_s);
 
+        // Taken back, with the download folder, and done again.
+        QCOMPARE(app.view.linkedText(),
+                 u"3 episodios enlazados desde "_s + QDir::toNativeSeparators(folder));
+        app.view.undoLink();
+        QCOMPARE(app.view.activityText(), u"Deshaciendo…"_s);
+        QTRY_COMPARE(app.view.linkedText(), QString());
+        QCOMPARE(app.view.missingEpisodes(), 4);
+        QCOMPARE(app.settings.downloadDirectory(), data_ + u"/downloads"_s);
+        QVERIFY((*app.repository.episode(u"uno"_s, 1))->filePath.isEmpty());
         app.view.searchIn(QUrl::fromLocalFile(folder));
         QTRY_VERIFY(!app.view.search().isEmpty());
+        app.view.linkFound(false);
+        QTRY_COMPARE(linked.size(), 2);
+        QTRY_VERIFY(!app.view.linkedText().isEmpty());
+        QCOMPARE(app.settings.downloadDirectory(), data_ + u"/downloads"_s);
+        app.view.keepLink();
+        QCOMPARE(app.view.linkedText(), QString());
+        QCOMPARE(app.view.missingEpisodes(), 1);
+        app.view.dismissMissing();
+        QCOMPARE(app.view.missingText(), QString());
+        app.view.refreshFiles();
+
+        app.view.searchIn(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(!app.view.search().isEmpty());
+        QCOMPARE(app.view.missingText(), QString());
         QCOMPARE(app.view.search().value(u"summary"_s).toString(),
                  u"Ningún episodio por enlazar en esta carpeta · 1 no está · 1 vídeo no reconocido "
                  "· 3 vídeos ya enlazados"_s);
@@ -208,7 +243,7 @@ private slots:
         outcome.restored.episodesSeen = 2310;
         app.view.announce(outcome);
         QCOMPARE(messages.last().first().toString(),
-                 u"Biblioteca restaurada: 185 obras · 2310 episodios vistos"_s);
+                 u"Biblioteca restaurada: 185 animes · 2310 episodios vistos"_s);
         QCOMPARE(messages.last().last().toBool(), false);
         outcome.damagedLibrary = u"x"_s;
         app.view.announce(outcome);

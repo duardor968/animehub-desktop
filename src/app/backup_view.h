@@ -29,6 +29,7 @@ class BackupView final : public QObject {
     Q_PROPERTY(QString problem READ problem NOTIFY problemChanged FINAL)
 
     // The copies in the data folder, newest first: [{path, kind, date, size, content}].
+    // Among them, damaged libraries a restore put aside: what can be read of them is restored.
     Q_PROPERTY(QVariantList copies READ copies NOTIFY copiesChanged FINAL)
     // Why today's automatic copy could not be made; empty when there is nothing wrong.
     Q_PROPERTY(QString automaticProblem READ automaticProblem NOTIFY copiesChanged FINAL)
@@ -41,6 +42,9 @@ class BackupView final : public QObject {
     // Episodes that had a file and no longer do, and that count worded; empty when none is.
     Q_PROPERTY(int missingEpisodes READ missingEpisodes NOTIFY missingChanged FINAL)
     Q_PROPERTY(QString missingText READ missingText NOTIFY missingChanged FINAL)
+    // What the last search linked, to undo it: "3 episodios enlazados desde D:/Anime"; empty when
+    // there is nothing to undo.
+    Q_PROPERTY(QString linkedText READ linkedText NOTIFY missingChanged FINAL)
     // What a search found, before linking anything: {folder, found, missing, unknown, summary}
     // with the counts of episodes found and missing and of videos not recognised. Empty when none.
     Q_PROPERTY(QVariantMap search READ search NOTIFY searchChanged FINAL)
@@ -53,7 +57,7 @@ class BackupView final : public QObject {
     Q_PROPERTY(QString portableText READ portableText CONSTANT FINAL)
 
 public:
-    enum class Activity { None, Creating, Checking, Restoring, Searching, Linking };
+    enum class Activity { None, Creating, Checking, Restoring, Searching, Linking, Undoing };
     Q_ENUM(Activity)
 
     // `portable_folder` is empty in a normal install.
@@ -77,6 +81,7 @@ public:
         return missing_;
     }
     [[nodiscard]] QString missingText() const;
+    [[nodiscard]] QString linkedText() const;
     [[nodiscard]] QVariantMap search() const;
     [[nodiscard]] QVariantList foundWorks() const;
     [[nodiscard]] QVariantList missingWorks() const;
@@ -100,17 +105,22 @@ public:
     // Links what `search` found. With `download_there`, new episodes are saved in that folder too.
     Q_INVOKABLE void linkFound(bool download_there);
     Q_INVOKABLE void dismissSearch();
-    // Stops what is under way.
+    // Takes back what the last search linked, and the download folder if it changed with it.
+    Q_INVOKABLE void undoLink();
+    Q_INVOKABLE void keepLink();
+    // Those missing now are not counted any more.
+    Q_INVOKABLE void dismissMissing();
+    // Looks again whether the files are there; a page asks for it when it shows.
+    Q_INVOKABLE void refreshFiles();
+    // Stops what is under way; episodes linked half way are left as they were.
     Q_INVOKABLE void cancel();
 
-    // At the start, before the library forgets the files that are not where they were.
-    void rememberMissing();
     // What a restore done at this start says, once the window can show it.
     void announce(const backup::RestoreOutcome& outcome);
 
     // "23 dic, 18:40"
     [[nodiscard]] static QString momentText(const backup::BackupManifest& copy);
-    // "185 obras · 2310 episodios vistos"
+    // "185 animes · 2310 episodios vistos"
     [[nodiscard]] static QString contentText(const backup::BackupManifest& copy);
     // Why something failed, in a full sentence.
     [[nodiscard]] static QString describe(const backup::BackupError& error);
@@ -133,6 +143,8 @@ private:
     bool begin(Activity activity);
     void finish(const backup::BackupError* error = nullptr);
     void advance(int progress);
+    // Tells the pages of the works whose files changed.
+    void changed(const QStringList& works);
 
     backup::BackupService& service_;
     library::LibraryService& library_;
@@ -147,6 +159,7 @@ private:
     std::optional<backup::BackupManifest> restoring_;
     std::optional<backup::SearchResult> search_;
     int missing_ = 0;
+    backup::LastLink last_link_;
 };
 
 } // namespace animehub::app

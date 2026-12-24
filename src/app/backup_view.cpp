@@ -39,6 +39,8 @@ QString kindText(BackupKind kind) {
         return QStringLiteral("Automática");
     case BackupKind::BeforeRestore:
         return QStringLiteral("Antes de restaurar");
+    case BackupKind::Damaged:
+        return QStringLiteral("Dañada");
     }
     return {};
 }
@@ -146,6 +148,8 @@ QString BackupView::activityText() const {
                    ? QStringLiteral("Enlazando episodios…")
                    : QStringLiteral("Enlazando episodios… %1 de %2")
                          .arg(number(progress_), number(search_->found.size()));
+    case Activity::Undoing:
+        return QStringLiteral("Deshaciendo…");
     }
     return {};
 }
@@ -156,7 +160,7 @@ QString BackupView::momentText(const BackupManifest& copy) {
 }
 
 QString BackupView::contentText(const BackupManifest& copy) {
-    return counted(copy.works, QStringLiteral("obra"), QStringLiteral("obras")) +
+    return counted(copy.works, QStringLiteral("anime"), QStringLiteral("animes")) +
            QStringLiteral(" · ") +
            counted(copy.episodesSeen, QStringLiteral("episodio visto"),
                    QStringLiteral("episodios vistos"));
@@ -186,19 +190,23 @@ QString BackupView::describe(const BackupError& error) {
     case BackupIssue::LibraryDamaged:
         return QStringLiteral("No se pudo leer la biblioteca: está dañada.");
     case BackupIssue::LibraryBusy:
-        return QStringLiteral("Otra ventana de AnimeHub está usando la biblioteca. Ciérrala y "
-                              "vuelve a intentarlo.");
+        return QStringLiteral("Otra ventana de AnimeHub u otro programa está usando la "
+                              "biblioteca. Ciérralo y vuelve a intentarlo.");
     case BackupIssue::FolderMissing:
         return QStringLiteral("La carpeta no existe o su disco no está conectado.");
+    case BackupIssue::LibraryUnavailable:
+        return QStringLiteral("No se pudo abrir la biblioteca. Comprueba que queda espacio en el "
+                              "disco y que ningún otro programa la está usando.");
     }
     return {};
 }
 
 QString BackupView::leftOutText() {
     return QStringLiteral(
-        "La copia guarda la biblioteca, los episodios vistos y los ajustes. No incluye los vídeos, "
-        "las cuentas y contraseñas, los dispositivos vinculados, la cola de descargas ni las "
-        "carpetas, el proxy y la conexión con JDownloader de este equipo.");
+        "La copia guarda la biblioteca, los episodios vistos, los ajustes y la ruta de cada vídeo "
+        "descargado. No incluye los vídeos, las cuentas y contraseñas, los dispositivos "
+        "vinculados, la cola ni la carpeta de descargas, el proxy ni la conexión con "
+        "JDownloader.");
 }
 
 QString BackupView::portableText() const {
@@ -213,11 +221,14 @@ QString BackupView::portableText() const {
 QVariantList BackupView::copies() const {
     QVariantList list;
     for (const auto& copy : copies_) {
-        list.append(QVariantMap{{QStringLiteral("path"), copy.path},
-                                {QStringLiteral("kind"), kindText(copy.manifest.kind)},
-                                {QStringLiteral("date"), momentText(copy.manifest)},
-                                {QStringLiteral("size"), display::bytes(copy.size)},
-                                {QStringLiteral("content"), contentText(copy.manifest)}});
+        list.append(QVariantMap{
+            {QStringLiteral("path"), copy.path},
+            {QStringLiteral("kind"), kindText(copy.manifest.kind)},
+            {QStringLiteral("date"), momentText(copy.manifest)},
+            {QStringLiteral("size"), display::bytes(copy.size)},
+            {QStringLiteral("content"), copy.manifest.kind == BackupKind::Damaged
+                                            ? QStringLiteral("Se recupera lo que se pueda leer")
+                                            : contentText(copy.manifest)}});
     }
     return list;
 }
@@ -268,7 +279,10 @@ QVariantMap BackupView::restoring() const {
         return {};
     return {{QStringLiteral("date"), momentText(*restoring_)},
             {QStringLiteral("content"), contentText(*restoring_)},
-            {QStringLiteral("version"), QStringLiteral("AnimeHub ") + restoring_->appVersion},
+            {QStringLiteral("version"),
+             restoring_->kind == BackupKind::Damaged
+                 ? QStringLiteral("Lo que se puede leer de una biblioteca dañada")
+                 : QStringLiteral("AnimeHub ") + restoring_->appVersion},
             {QStringLiteral("note"),
              QStringLiteral("Sustituye tu biblioteca y tus ajustes. Antes se guarda una copia de "
                             "lo que tienes ahora, y la cola de descargas de este equipo se queda "
@@ -364,7 +378,7 @@ QVariantList BackupView::unknownVideos() const {
             video.reason == backup::NotRecognised::OtherSize
                 ? QStringLiteral("No coincide el tamaño: puede estar incompleto")
             : video.reason == backup::NotRecognised::SeveralWorks
-                ? QStringLiteral("Varias obras de tu biblioteca se llaman así")
+                ? QStringLiteral("Varios animes de tu biblioteca se llaman así")
                 : QStringLiteral("Su nombre no es el de ningún episodio de tu biblioteca");
         videos.append(QVariantMap{{QStringLiteral("title"), QFileInfo(video.path).fileName()},
                                   {QStringLiteral("detail"), reason}});
@@ -378,19 +392,67 @@ void BackupView::linkFound(bool download_there) {
     service_.link(
         search_->found, [this](int episodes) { advance(episodes); },
         [this, download_there, folder = search_->folder](const backup::Backed<QStringList>& works) {
-            if (works && download_there)
-                settings_.setDownloadDirectory(folder);
-            // Also after a failure: the episodes before it are linked.
-            for (const auto& slug : works.value_or(QStringList()))
-                emit library_.animeChanged(slug);
-            emit library_.listChanged();
-            search_.reset();
+            if (works) {
+                if (download_there)
+                    settings_.setDownloadDirectory(folder);
+                changed(*works);
+                search_.reset();
+            }
+            // Stopped or failed, nothing changed and what was found is still there to link.
             finish(works ? nullptr : &works.error());
             emit searchChanged();
-            rememberMissing();
+            refreshFiles();
             if (works)
                 emit linked();
-        });
+        },
+        {.folder = search_->folder,
+         .downloads = download_there ? settings_.downloadDirectory() : QString()});
+}
+
+void BackupView::changed(const QStringList& works) {
+    for (const auto& slug : works)
+        emit library_.animeChanged(slug);
+    if (!works.isEmpty())
+        emit library_.listChanged();
+}
+
+QString BackupView::linkedText() const {
+    return last_link_.episodes == 0
+               ? QString()
+               : counted(last_link_.episodes, QStringLiteral("episodio enlazado"),
+                         QStringLiteral("episodios enlazados")) +
+                     QStringLiteral(" desde ") + QDir::toNativeSeparators(last_link_.folder);
+}
+
+void BackupView::undoLink() {
+    if (last_link_.episodes == 0 || !begin(Activity::Undoing))
+        return;
+    service_.undoLink([this](const backup::Backed<backup::UndoneLink>& undone) {
+        if (undone) {
+            changed(undone->works);
+            const auto& [folder, downloads] = undone->origin;
+            if (!downloads.isEmpty() && settings_.downloadDirectory() == folder)
+                settings_.setDownloadDirectory(downloads);
+        }
+        finish(undone ? nullptr : &undone.error());
+        refreshFiles();
+    });
+}
+
+void BackupView::keepLink() {
+    if (last_link_.episodes == 0 || activity_ != Activity::None)
+        return;
+    service_.keepLink();
+    last_link_ = {};
+    emit missingChanged();
+}
+
+void BackupView::dismissMissing() {
+    if (missing_ == 0)
+        return;
+    service_.dismissMissing();
+    missing_ = 0;
+    emit missingChanged();
 }
 
 void BackupView::dismissSearch() {
@@ -404,12 +466,17 @@ void BackupView::cancel() {
     service_.cancel();
 }
 
-void BackupView::rememberMissing() {
-    service_.rememberMissing([this](const backup::Backed<int>& missing) {
-        if (!missing) {
-            qWarning("missing files: %s", qPrintable(missing.error().detail));
-        } else if (*missing != missing_) {
-            missing_ = *missing;
+void BackupView::refreshFiles() {
+    service_.watchFiles([this](const backup::Backed<backup::FilesNow>& now) {
+        if (!now) {
+            qWarning("missing files: %s", qPrintable(now.error().detail));
+            return;
+        }
+        changed(now->returned);
+        if (now->missing != missing_ || now->lastLink.episodes != last_link_.episodes ||
+            now->lastLink.folder != last_link_.folder) {
+            missing_ = now->missing;
+            last_link_ = now->lastLink;
             emit missingChanged();
         }
     });

@@ -206,7 +206,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
     if (!paths_.apiBase.isEmpty())
         api_options.baseUrl = paths_.apiBase;
     proxy_view_ =
-        std::make_unique<ProxyView>(*settings_, paths_.data, paths_.isolated, api_options.baseUrl);
+        std::make_unique<ProxyView>(*settings_, paths_.data, paths_.isolated, api_options.baseUrl,
+                                    ProxyView::Dependencies{}, nullptr, paths_.account);
     network::applyProxy(network_, proxy_view_->currentConfig(), proxy_view_->currentPassword());
     api_ = std::make_unique<api::ApiClient>(network_, api_options);
     // By value: the storage cleanup calls them on a worker.
@@ -279,7 +280,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
 #endif
     myjd_ = std::make_unique<downloads::myjd::Client>(network_);
     // One saved account per data folder, so test profiles never touch the real one.
-    const auto credential = QStringLiteral("AnimeHub/MyJDownloader/") + instanceName(paths_.data);
+    const auto credential = QStringLiteral("AnimeHub/MyJDownloader/") +
+                            (paths_.account.isEmpty() ? instanceName(paths_.data) : paths_.account);
     jdownloader_view_ = std::make_unique<JDownloaderView>(
         *settings_, *myjd_, credential,
         JDownloaderView::System{
@@ -364,6 +366,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
         });
     if (paths_.isolated)
         remote_service_->keepCredentialsInProfile();
+    else if (!paths_.account.isEmpty())
+        remote_service_->keepCredentialsAs(paths_.account);
     remote_view_ = std::make_unique<RemoteView>(*remote_service_);
     publishRemoteProfiles();
     // What the remote profile is made of: the engine, its connection, the folder and the audio.
@@ -597,8 +601,10 @@ void AppController::start() {
                     qWarning("work folder %s kept: %s", qPrintable(skip.folder),
                              qPrintable(skip.reason));
         }
-        backup_view_->rememberMissing();
-        library_->verifyFilesAsync();
+        if (!paths_.staleFiles) {
+            backup_view_->refreshFiles();
+            library_->verifyFilesAsync();
+        }
         library_->startWatching(std::chrono::milliseconds(2000));
     }
     downloads_->setQueueRunning(settings_->queueRunning());
@@ -643,6 +649,7 @@ void AppController::start() {
         if (anilist_) {
             anilist_->setEnabled(settings_->aniListSync());
         }
+        settings_->followStartEntry();
         backup_service_->startAutomatic();
         QMetaObject::invokeMethod(
             this, [this] { backup_view_->announce(paths_.restore); }, Qt::QueuedConnection);
@@ -933,7 +940,8 @@ void AppController::setupNotices() {
 void AppController::useNotifier() {
     // A file, as the system reads it: its settings and lists show it beside the name.
     const auto icon = QDir(paths_.data).filePath(QStringLiteral("notification-icon.png"));
-    const platform::NotifierSetup setup{.icon = icon, .isolated = paths_.isolated};
+    const platform::NotifierSetup setup{
+        .icon = icon, .isolated = paths_.isolated, .portable = paths_.portable};
     if (!settings_->notifications()) {
         notifier_.reset();
         platform::forgetSystemNotifier(setup);

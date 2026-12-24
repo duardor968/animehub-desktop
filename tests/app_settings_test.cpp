@@ -799,11 +799,25 @@ private slots:
         AppSettings settings(root.filePath(QStringLiteral("settings.ini")), root.path());
         settings.setStartWithWindows(true);
         QVERIFY(platform::autostartCommand().contains(QStringLiteral("--data-dir")));
+        const auto installed = platform::autostartCommand();
         settings.setPortable(true);
         QVERIFY(!settings.startWithWindows());
         settings.setStartWithWindows(true);
         QVERIFY(settings.startWithWindows());
-        QVERIFY(platform::autostartCommand().endsWith(QStringLiteral("\" --tray")));
+        const auto own = platform::autostartLocation(true);
+        QVERIFY(platform::autostartCommand(own, true).endsWith(QStringLiteral("\" --tray")));
+        // Its folder was somewhere else at the last start.
+        platform::setAutostartCommand(QStringLiteral("\"/media/E/AnimeHub\" --tray"), own, true);
+        QVERIFY(!settings.startWithWindows());
+        settings.followStartEntry();
+        QVERIFY(settings.startWithWindows());
+        // The installed one's entry is not its to change, nor to take away.
+        QCOMPARE(platform::autostartCommand(), installed);
+        settings.setStartWithWindows(false);
+        QVERIFY(platform::autostartCommand(own, true).isEmpty());
+        settings.followStartEntry(); // turned off, it stays off
+        QVERIFY(!settings.startWithWindows());
+        QCOMPARE(platform::autostartCommand(), installed);
     }
 #endif
 };

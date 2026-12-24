@@ -46,6 +46,9 @@ struct AppPaths {
     bool isolated = false;
     // Portable mode: `data` is beside the executable. In all else, a normal install.
     bool portable = false;
+    QString account; // portable mode: names its accounts in the system's store, wherever it is
+    // The library still names the folder a portable copy was in before: no file is given up.
+    bool staleFiles = false;
     backup::RestoreOutcome restore; // what this start restored
     bool transfers = true;
     bool smoke = false;

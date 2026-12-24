@@ -129,6 +129,8 @@ public:
     void setPortable(bool value) {
         portable_ = value;
     }
+    // A portable copy whose folder moved starts at sign-in from where it is now, if it did.
+    void followStartEntry();
     bool preferredJDownloader() const;
     void setPreferredJDownloader(bool value);
     QString jdEndpoint() const;

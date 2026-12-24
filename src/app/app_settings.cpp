@@ -463,7 +463,16 @@ QString AppSettings::startCommand() const {
 bool AppSettings::startWithWindows() const {
     if (isolated_)
         return false;
-    return platform::autostartCommand().compare(startCommand(), Qt::CaseInsensitive) == 0;
+    return platform::autostartCommand(platform::autostartLocation(portable_), portable_)
+               .compare(startCommand(), Qt::CaseInsensitive) == 0;
+}
+
+void AppSettings::followStartEntry() {
+    if (isolated_ || !portable_)
+        return;
+    const auto location = platform::autostartLocation(portable_);
+    if (!platform::autostartCommand(location, portable_).isEmpty() && !startWithWindows())
+        platform::setAutostartCommand(startCommand(), location, portable_);
 }
 
 void AppSettings::setStartWithWindows(bool enabled) {
@@ -472,7 +481,8 @@ void AppSettings::setStartWithWindows(bool enabled) {
     if (enabled == startWithWindows()) {
         return;
     }
-    platform::setAutostartCommand(enabled ? startCommand() : QString());
+    platform::setAutostartCommand(enabled ? startCommand() : QString(),
+                                  platform::autostartLocation(portable_), portable_);
     emit startWithWindowsChanged();
 }
 
