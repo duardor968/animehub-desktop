@@ -1373,6 +1373,14 @@ void LibraryModel::updateFeatured(const std::optional<NextOffer>& next) {
     }
 }
 
+void LibraryModel::inOrder(QList<int>& members) const {
+    std::ranges::stable_sort(members, [this](int a, int b) {
+        const auto ay = entries_[a].startYear.value_or(9999);
+        const auto by = entries_[b].startYear.value_or(9999);
+        return ay == by ? compareTitles(entries_[a].title, entries_[b].title) < 0 : ay < by;
+    });
+}
+
 void LibraryModel::rebuildRows(bool force_groups_emit) {
     struct DraftRow {
         int entry = -1;
@@ -1450,11 +1458,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                     members.append(*idx);
                 }
             }
-            std::ranges::stable_sort(members, [this](int a, int b) {
-                const auto ay = entries_[a].startYear.value_or(9999);
-                const auto by = entries_[b].startYear.value_or(9999);
-                return ay == by ? compareTitles(entries_[a].title, entries_[b].title) < 0 : ay < by;
-            });
+            inOrder(members);
             for (int member : members) {
                 draft.insert(++row, {member, id, 1});
             }
@@ -1511,12 +1515,24 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             }
         }
         std::ranges::sort(matched);
-        QUrl poster;
-        for (const int idx : matched) {
-            if (!entries_[idx].posterUrl.isEmpty()) {
-                poster = entries_[idx].posterUrl;
-                break;
+        // Its poster is the one of its page: the first that has one.
+        auto ordered = matched;
+        inOrder(ordered);
+        qsizetype front = 0;
+        while (front < ordered.size() && entries_[ordered[front]].posterUrl.isEmpty()) {
+            ++front;
+        }
+        front %= ordered.size();
+        constexpr qsizetype kInside = 6; // what FranchiseStack shows at most
+        for (qsizetype place = 0; place < ordered.size() && row.inside.size() < kInside; ++place) {
+            if (place == front) {
+                continue;
             }
+            const auto& entry = entries_[ordered[place]];
+            row.inside.append(QVariantMap{{QStringLiteral("slug"), entry.slug},
+                                          {QStringLiteral("title"), entry.title},
+                                          {QStringLiteral("posterUrl"), entry.posterUrl},
+                                          {QStringLiteral("place"), place + 1}});
         }
         // In numbers it is the sum of the works that pass, as the filter counts them.
         const std::array kAiring{api::AnimeStatus::Airing, api::AnimeStatus::Paused,
@@ -1535,7 +1551,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         const bool open = unfolded(group->id);
         const auto problem = problemOf(group_failures);
         row.title = group->title;
-        row.posterUrl = poster;
+        row.posterUrl = entries_[ordered[front]].posterUrl;
         row.caption = animes(matched.size());
         row.line = problem.isEmpty() ? row.caption : problem;
         row.bad = !problem.isEmpty();
@@ -1643,6 +1659,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         }
         if (a.works != b.works) {
             roles.append(WorksRole);
+        }
+        if (a.inside != b.inside) {
+            roles.append(InsideRole);
         }
         return roles;
     };
@@ -1869,6 +1888,8 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return row.actionText;
     case WorksRole:
         return row.works;
+    case InsideRole:
+        return row.inside;
     default:
         return {};
     }
@@ -2269,6 +2290,38 @@ QStringList LibraryModel::allWorks() const {
     return works;
 }
 
+QVariantList LibraryModel::sampleWorks() const {
+    const auto covered = [this](int idx) {
+        return !entries_[idx].archived && !entries_[idx].posterUrl.isEmpty();
+    };
+    QList<int> best;
+    for (const auto& group : franchises_) {
+        QList<int> members;
+        for (const auto& slug : group.members) {
+            if (const auto idx = entry_index_.value(slug, -1); idx >= 0 && covered(idx)) {
+                members.append(idx);
+            }
+        }
+        if (members.size() > std::max<qsizetype>(best.size(), 1)) {
+            best = std::move(members);
+        }
+    }
+    constexpr qsizetype kSample = 7;
+    inOrder(best);
+    for (int idx = 0; best.size() < 4 && idx < entries_.size(); ++idx) {
+        if (covered(idx) && !best.contains(idx)) {
+            best.append(idx);
+        }
+    }
+    QVariantList works;
+    for (const int idx : std::as_const(best).first(std::min(best.size(), kSample))) {
+        works.append(QVariantMap{{QStringLiteral("title"), entries_[idx].title},
+                                 {QStringLiteral("posterUrl"), entries_[idx].posterUrl},
+                                 {QStringLiteral("place"), works.size() + 1}});
+    }
+    return works;
+}
+
 QVariantMap LibraryModel::selection(const QStringList& slugs) const {
     int missing = 0;
     int whole = 0;
@@ -2515,7 +2568,7 @@ QHash<int, QByteArray> LibraryModel::roleNames() const {
         {SeenRole, "seen"},         {DiskCountRole, "disk"},
         {DiskTextRole, "diskText"}, {StatusRole, "status"},
         {ActionRole, "quick"},      {ActionTextRole, "quickText"},
-        {WorksRole, "works"},
+        {WorksRole, "works"},       {InsideRole, "inside"},
     };
     return kRoles;
 }

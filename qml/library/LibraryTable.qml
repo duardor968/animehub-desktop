@@ -238,14 +238,15 @@ ListView {
                 height: 44
                 radius: 4
                 source: row.posterUrl
+                corner: mark
 
                 SelectionMark {
-                    anchors.top: parent.top
-                    anchors.right: parent.right
-                    size: 26
-                    radius: 4
+                    id: mark
+                    size: 22
+                    reach: 24
                     checked: row.picked
-                    rowHovered: row.hovered
+                    pointed: row.hovered || hovered
+                    focused: row.activeFocus && InputModality.keyboard
                     selecting: root.selecting
                     Accessible.name: "Seleccionar " + row.title
                     onChosen: extend => root.chosen(row.key, row.works, extend)

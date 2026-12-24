@@ -164,6 +164,9 @@ public:
         ActionTextRole,
         // The works of the row: itself, or those of the franchise that pass.
         WorksRole,
+        // Of a franchise, the ones behind its poster: [{slug, title, posterUrl, place}], those that
+        // follow the one on the poster in its order, as many as a poster can show; `place`, from 1.
+        InsideRole,
     };
 
     LibraryModel(library::LibraryService& library, downloads::DownloadManager& downloads,
@@ -250,6 +253,9 @@ public:
     // Several works at once. The rows between two, both in, by their `key`; every one shown.
     Q_INVOKABLE QStringList worksBetween(const QString& from, const QString& to) const;
     Q_INVOKABLE QStringList allWorks() const;
+    // {title, posterUrl, place} of its longest franchise, to show how one looks; a short one, or
+    // none, is filled up with other works that have a cover.
+    Q_INVOKABLE QVariantList sampleWorks() const;
     // What they are, as the page shows them (`chosen`, and `animes` alone where that is long), and
     // what can be done with them: `missing`, the unwatched episodes to download, by its name
     // (`downloadText`) and `begun` when they are the rest of something; `whole`, with the watched
@@ -481,6 +487,8 @@ private:
     [[nodiscard]] library::AnimeRecord recordOf(const QString& slug, const QString& title,
                                                 const QUrl& poster) const;
     [[nodiscard]] bool unfolded(qint64 id) const;
+    // The works of a franchise, by the year each began.
+    void inOrder(QList<int>& members) const;
     [[nodiscard]] static QString sortKey(const QString& title);
     [[nodiscard]] static QString distinctTitle(const QString& title, const QString& franchise);
 
@@ -519,6 +527,7 @@ private:
         QString action;
         QString actionText;
         QStringList works;
+        QVariantList inside;
 
         [[nodiscard]] QString key() const {
             return isGroup ? QStringLiteral("g:") + QString::number(group)

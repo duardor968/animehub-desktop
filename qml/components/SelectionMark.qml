@@ -1,128 +1,80 @@
 import QtQuick
-import QtQuick.Shapes
-import AnimeHub
 import AnimeHub.Controls
 
-// The selection corner of AnimeHub Web's episode cards: completely invisible at rest, a soft
-// translucent corner triangle with a faint diagonal edge and check silhouette on hover (no square
-// checkbox), and a solid accent corner triangle with a crisp white checkmark once selected.
+// The corner of a picture that chooses it. It is the picture's own: the picture is told of it by its
+// `corner` and draws itself with it turned down, in one sheet. It lies flat until the pointer comes
+// near it, and turns down as much as it is near; chosen, it stays down and shows its blue back with
+// the check. It goes inside the picture, at its top right, as large as what a hand needs to press.
 Item {
     id: root
-    objectName: "selectionMark"
 
     property bool checked: false
-    // Set by the parent row while hovering or keyboard-focused so the hover corner previews cleanly.
-    property bool rowHovered: false
-    // Set by the parent row while batch selection mode is active.
+    // Some of what the picture stands for is chosen, not all.
+    property bool partly: false
+    // The card is under the pointer, has the keyboard's focus, or others are chosen.
+    property bool pointed: false
+    property bool focused: false
     property bool selecting: false
-    // The triangle's sides; sits flush in the top-right corner of the thumbnail.
-    property real size: 42
-    // The picture's rounded corner, which the triangle follows.
-    property real radius: 0
+    // The sides of the corner once chosen, and how far from what is pressed it feels the pointer.
+    property real size: 46
+    property real reach: 48
+
     readonly property bool hovered: area.containsMouse
-    readonly property bool activeHover: hovered || rowHovered
+    // 0..1, all of it where a press chooses.
+    readonly property real near: {
+        if (!pointed || !sense.hovered)
+            return 0
+        const at = sense.point.position
+        const x = Math.max(reach - at.x, 0, at.x - reach - width)
+        const y = Math.max(reach - at.y, 0, at.y - reach - height)
+        const left = Math.max(0, 1 - Math.hypot(x, y) / reach)
+        return left * left * (3 - 2 * left)
+    }
+
+    // What the picture draws of it.
+    property real fold: size * (checked ? 1 + 0.05 * near
+                                        : Math.max(0.80 * near, focused ? 0.72 : 0, selecting || partly ? 0.36 : 0))
+                        + (area.pressed ? 0.06 * size : 0)
+    readonly property real bend: 0.25 + 0.04 * fold
+    readonly property real mark: Math.max(0, Math.min(1, (fold / size - 0.5) / 0.18))
+    property color back: checked || partly
+                         ? (area.pressed ? Tokens.accentFillPressed : hovered ? Tokens.accentFillHover : Tokens.accentFill)
+                         : Tokens.contrast ? Tokens.contrastBase : area.pressed ? "#d5d8e0" : "#eceef2"
+    readonly property color ink: checked ? Tokens.accentInk : Tokens.contrast ? Tokens.contrastInk : "#30343d"
+    readonly property color rim: Tokens.contrast ? Tokens.contrastInk : Qt.rgba(0, 0, 0, 0.10)
 
     // Shift was held: the click extends the selection over a span.
     signal chosen(bool extend)
 
-    implicitWidth: size
-    implicitHeight: size
+    // It ends slowly and never begins so: it goes with the pointer, however it moves.
+    Behavior on fold { NumberAnimation { duration: root.pointed ? Tokens.fast : Tokens.fast * 1.5; easing.type: Easing.OutCubic } }
+    Behavior on back { ColorAnimation { duration: Tokens.fast } }
+
+    width: Math.max(44, size)
+    height: width
+    // Around the corner that is turned down, beyond the picture when that is small.
+    x: (parent?.width ?? 0) - (size + width) / 2
+    y: (size - height) / 2
     Accessible.role: Accessible.CheckBox
     Accessible.checkable: true
     Accessible.checked: checked
     Accessible.onPressAction: chosen(false)
     Accessible.onToggleAction: chosen(false)
 
-    // The upper-right triangle, with the picture's round corner. The layer smooths its edges;
-    // Shape.CurveRenderer, which would do it alone, paints nothing on Direct3D 11. A layer already
-    // drawn does not follow its shape's colour: each state is a corner of its own.
-    component Corner: Shape {
-        id: corner
-
-        property color tone
-
-        anchors.fill: parent
-        layer.enabled: true
-        layer.samples: 4
-
-        ShapePath {
-            fillColor: corner.tone
-            strokeWidth: -1
-            PathLine { x: root.size - root.radius; y: 0 }
-            PathArc {
-                x: root.size
-                y: root.radius
-                radiusX: root.radius
-                radiusY: root.radius
-            }
-            PathLine { x: root.size; y: root.size }
-            PathLine { x: 0; y: 0 }
-        }
-    }
-
-    // Visual corner kept inside a child container so `MouseArea` stays hittable while opacity is 0.
     Item {
-        id: visual
         anchors.fill: parent
-        opacity: root.checked ? 1.0
-                 : root.activeHover ? 0.95
-                 : root.selecting ? 0.38 : 0.0
-        visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+        anchors.margins: -root.reach
 
-        Corner {
-            visible: root.checked
-            tone: Tokens.accent
-        }
-        Corner {
-            visible: !root.checked
-            opacity: root.hovered ? 0.86 : root.rowHovered ? 0.76 : 0.45
-            tone: Tokens.artScrim
-        }
-        Shape {
+        HoverHandler { id: sense }
+
+        // Inside: what is hovered is so for what holds it, not for what is beside it.
+        MouseArea {
+            id: area
             anchors.fill: parent
-            visible: !root.checked
-            opacity: root.hovered ? 0.34 : root.rowHovered ? 0.26 : 0.16
-            layer.enabled: true
-            layer.samples: 4
-
-            ShapePath {
-                fillColor: "transparent"
-                strokeWidth: 1
-                strokeColor: Tokens.artInk
-                PathLine { x: root.size; y: root.size }
-            }
+            anchors.margins: root.reach
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mouse => root.chosen(mouse.modifiers & Qt.ShiftModifier)
         }
-
-        // Crisp white check when selected, subtle check silhouette on hover (no square box).
-        Glyph {
-            readonly property real inset: Math.max(5, Math.round(root.size * 0.14))
-            visible: root.checked || root.activeHover
-            x: root.size - 12 - inset
-            y: inset
-            glyph: Theme.icon.check
-            size: 12
-            color: root.checked
-                   ? Tokens.accentInk
-                   : (root.hovered ? Qt.alpha(Tokens.artInk, 0.84) : Qt.alpha(Tokens.artInk, 0.60))
-        }
-    }
-
-    // Only the upper-right triangle answers the pointer; the rest falls through to the picture.
-    // Must be a QtObject with typed `contains(point: point): bool` (Qt 6.11 ignores an untyped JS
-    // method and binds an Item mask to QQuickItem::contains on a 0x0 item).
-    MouseArea {
-        id: area
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        containmentMask: QtObject {
-            function contains(point: point): bool {
-                return point.x >= 0 && point.y >= 0
-                       && point.x <= root.size && point.y <= root.size
-                       && point.x >= point.y
-            }
-        }
-        onClicked: mouse => root.chosen(mouse.modifiers & Qt.ShiftModifier)
     }
 }

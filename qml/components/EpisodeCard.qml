@@ -19,11 +19,12 @@ Card {
 
     property bool selectable: false
     property bool selected: false
-    // Others are chosen: the whole card chooses, and its corner shows at half strength.
+    // Others are chosen: the whole card chooses, and its corner is a little down.
     property bool selecting: false
     signal chosen(bool extend)
 
-    readonly property bool lit: hovered || disc.hovered || focusShown
+    readonly property bool pointed: hovered || disc.hovered || mark.hovered
+    readonly property bool lit: pointed || focusShown
 
     implicitWidth: 240
     implicitHeight: Math.round(width * 9 / 16) + 54 + (titleLines - 1) * 19
@@ -43,23 +44,16 @@ Card {
             lit: root.lit
             source: root.stillUrl
             marked: !disc.visible
+            corner: root.selectable ? mark : null
 
-            Rectangle {
-                anchors.fill: parent
-                visible: root.selected
-                radius: Tokens.pictureRadius
-                color: "transparent"
-                border.width: 2
-                border.color: Tokens.accent
-            }
             SelectionMark {
-                anchors.top: parent.top
-                anchors.right: parent.right
+                id: mark
                 visible: root.selectable
-                size: 34
-                radius: Tokens.pictureRadius
+                size: 42
+                reach: 40
                 checked: root.selected
-                rowHovered: root.lit
+                pointed: root.pointed
+                focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.text
                 onChosen: extend => root.chosen(extend)

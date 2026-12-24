@@ -210,6 +210,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/EmptyState.qml
     qml/components/EpisodeCard.qml
     qml/components/FileDrag.qml
+    qml/components/FranchiseStack.qml
     qml/components/Glide.qml
     qml/components/Glyph.qml
     qml/components/LazyPage.qml
@@ -303,6 +304,7 @@ qt_add_qml_module(animehub-desktop
     qml/settings/DiskBar.qml
     qml/settings/DownloadsSettingsPage.qml
     qml/settings/EpisodeSearchDialog.qml
+    qml/settings/FranchisePosterChoice.qml
     qml/settings/GeneralSettingsPage.qml
     qml/settings/LibrarySettingsPage.qml
     qml/settings/LinkedDevicesPage.qml
@@ -311,6 +313,7 @@ qt_add_qml_module(animehub-desktop
     qml/settings/NetworkSettingsPage.qml
     qml/settings/PlaybackSettingsPage.qml
     qml/settings/RestoreDialog.qml
+    qml/settings/SampleChoice.qml
     qml/settings/SettingChoice.qml
     qml/settings/SettingField.qml
     qml/settings/SettingRow.qml
@@ -328,6 +331,7 @@ qt_add_qml_module(animehub-desktop
     assets/animehub.png
     qml/components/shaders/backdrop.frag.qsb
     qml/components/shaders/picture.frag.qsb
+    qml/components/shaders/shadow.frag.qsb
     qml/downloads/shaders/speed.frag.qsb
     qml/downloads/shaders/speed.vert.qsb
 )

@@ -160,9 +160,29 @@ private:
             return point(selector, name == u"click",
                          request.value(QStringLiteral("button")).toString() == u"right"
                              ? Qt::RightButton
-                             : Qt::LeftButton);
+                             : Qt::LeftButton,
+                         modifiers(request));
         if (name == u"drag")
             return drag(selector, request.value(QStringLiteral("by")).toDouble());
+        if (name == u"step") { // the pointer at a place of the window, and a frame so much later
+            const auto place = request.value(QStringLiteral("at")).toArray();
+            const auto button = request.value(QStringLiteral("button")).toString();
+            const auto held = [this] { return pressed_ ? Qt::LeftButton : Qt::NoButton; };
+            if (!place.isEmpty())
+                pointer(QEvent::MouseMove, pointed_ = {place[0].toDouble(), place[1].toDouble()},
+                        Qt::NoButton, held());
+            if (!button.isEmpty()) {
+                pressed_ = button == u"down";
+                pointer(pressed_ ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, pointed_,
+                        Qt::LeftButton, held(), modifiers(request));
+            }
+            stage_.step(request.value(QStringLiteral("ms")).toInt());
+            const auto file = request.value(QStringLiteral("file")).toString();
+            const auto picture = stage_.window()->grabWindow();
+            if (!file.isEmpty() && !picture.save(file))
+                return fail(QStringLiteral("unsaved frame: ") + file);
+            return true;
+        }
         if (name == u"key")
             return press(text, request.value(QStringLiteral("quick")).toBool());
         if (name == u"type") {
@@ -463,7 +483,8 @@ private:
             .contains(item->mapToScene(item->boundingRect().center()));
     }
 
-    QJsonValue point(const QJsonObject& selector, bool click, Qt::MouseButton button) {
+    QJsonValue point(const QJsonObject& selector, bool click, Qt::MouseButton button,
+                     Qt::KeyboardModifiers held = Qt::NoModifier) {
         const auto first = [&]() -> QQuickItem* {
             const auto found = find(selector);
             for (auto* object : found)
@@ -515,8 +536,8 @@ private:
                             labels(hit).join(u' '));
         pointer(QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton);
         if (click) {
-            pointer(QEvent::MouseButtonPress, at, button, button);
-            pointer(QEvent::MouseButtonRelease, at, button, Qt::NoButton);
+            pointer(QEvent::MouseButtonPress, at, button, button, held);
+            pointer(QEvent::MouseButtonRelease, at, button, Qt::NoButton, held);
         }
         // A right click's menu opens at the desktop's pointer, which is somewhere else.
         if (click && button == Qt::RightButton)
@@ -590,11 +611,18 @@ private:
         return settle();
     }
 
-    void pointer(QEvent::Type type, QPointF at, Qt::MouseButton one, Qt::MouseButtons all) {
+    static Qt::KeyboardModifiers modifiers(const QJsonObject& request) {
+        const auto held = request.value(QStringLiteral("with")).toString();
+        return held == u"Ctrl"    ? Qt::ControlModifier
+               : held == u"Shift" ? Qt::ShiftModifier
+                                  : Qt::NoModifier;
+    }
+
+    void pointer(QEvent::Type type, QPointF at, Qt::MouseButton one, Qt::MouseButtons all,
+                 Qt::KeyboardModifiers held = Qt::NoModifier) {
         auto* window = stage_.window();
         clock_ += 1000; // never a double click
-        qt_handleMouseEvent(window, at, window->mapToGlobal(at), all, one, type, Qt::NoModifier,
-                            clock_);
+        qt_handleMouseEvent(window, at, window->mapToGlobal(at), all, one, type, held, clock_);
     }
 
     void key(int code, Qt::KeyboardModifiers modifiers, const QString& text) {
@@ -723,6 +751,8 @@ private:
     QTcpSocket socket_;
     QString error_;
     QMap<QString, bool> popups_;
+    QPointF pointed_; // where a walk frame by frame has the pointer, and whether it is down
+    bool pressed_ = false;
     int clock_ = 0;
 };
 } // namespace animehub::app::smoke

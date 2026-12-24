@@ -119,90 +119,31 @@ FocusScope {
             // By AppSettings.Theme.
             model: ["Oscuro", "Claro", "Usar configuración del sistema"]
 
-            delegate: AbstractButton {
+            delegate: SampleChoice {
                 id: choice
 
                 required property int index
                 required property string modelData
-                readonly property bool on: root.settings.theme === index
 
                 width: Math.floor((root.width - 2 * root.gap) / 3)
-                height: frame.height + name.height + 10
-                focusPolicy: Qt.StrongFocus
-                // Where the keyboard comes in.
-                focus: on
+                on: root.settings.theme === index
                 text: modelData
-                Accessible.role: Accessible.RadioButton
-                Accessible.name: text
-                Accessible.checkable: true
-                Accessible.checked: on
-                Accessible.onPressAction: click()
                 onClicked: root.settings.theme = index
-                Keys.onReturnPressed: click()
-                Keys.onEnterPressed: click()
                 Keys.onLeftPressed: if (index > 0) root.choose(index - 1)
                 Keys.onRightPressed: if (index < 2) root.choose(index + 1)
 
-                contentItem: Item {
-                    Rectangle {
-                        id: frame
-                        width: parent.width
-                        height: Math.round(width * 0.62)
-                        radius: Tokens.pictureRadius
-                        color: "transparent"
-                        border.width: 2
-                        border.color: choice.on ? Tokens.accent : Tokens.edge(choice.hovered ? 0.35 : 0.12)
-
-                        // Held inside the frame: a square cut under its round corners would show.
-                        Item {
-                            anchors.fill: parent
-                            anchors.margins: 5
-
-                            Preview {
-                                anchors.fill: parent
-                                dark: choice.index !== AppSettings.Light
-                            }
-                            // The system's: whichever it has.
-                            Preview {
-                                visible: choice.index === AppSettings.System
-                                x: parent.width / 2
-                                width: parent.width / 2
-                                height: parent.height
-                                whole: parent.width
-                                dark: false
-                            }
-                        }
-                        Rectangle {
-                            visible: choice.on
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.margins: 11
-                            width: 20
-                            height: 20
-                            radius: 10
-                            color: Tokens.accentFill
-
-                            Glyph {
-                                anchors.centerIn: parent
-                                glyph: Theme.icon.check
-                                size: 11
-                                color: Tokens.accentInk
-                            }
-                        }
-                        FocusRing { target: choice; radiusInside: Tokens.pictureRadius }
-                    }
-                    Label {
-                        id: name
-                        anchors.top: frame.bottom
-                        anchors.topMargin: 10
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        text: choice.text
-                        color: choice.on ? Tokens.ink : Tokens.secondary
-                        font.weight: choice.on ? Font.DemiBold : Font.Normal
-                        Accessible.ignored: true
-                    }
+                Preview {
+                    anchors.fill: parent
+                    dark: choice.index !== AppSettings.Light
+                }
+                // The system's: whichever it has.
+                Preview {
+                    visible: choice.index === AppSettings.System
+                    x: parent.width / 2
+                    width: parent.width / 2
+                    height: parent.height
+                    whole: parent.width
+                    dark: false
                 }
             }
         }

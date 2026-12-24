@@ -3,8 +3,8 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// The library as posters, a franchise as one with its works peeking from behind. Only those on
-// view are built, and the grid is one stop for the keyboard, walked with the arrows.
+// The library as posters, a franchise as one with its works behind it, each a press away. Only those
+// on view are built, and the grid is one stop for the keyboard, walked with the arrows.
 GridView {
     id: root
 
@@ -14,6 +14,8 @@ GridView {
     // The chosen works, by slug; none, and a click opens.
     property var picked: ({})
     property bool selecting: false
+    // How a franchise shows its works: AppSettings.franchisePosters.
+    property string stacking: "side"
 
     readonly property real span: width - 2 * Theme.section
     readonly property int columns: Theme.posterColumns(span)
@@ -83,6 +85,7 @@ GridView {
         required property bool isGroup
         required property var groupId
         required property var works
+        required inside
         required property string quick
         required property string quickText
         required property real seen
@@ -94,12 +97,17 @@ GridView {
         mood: bad ? "bad" : ""
         progress: isGroup ? -1 : seen
         fresh: news
-        stacked: isGroup
+        workCount: works.length
+        stacking: root.stacking
+        // At the end of a row there is no room to open to the right.
+        opensLeft: index % root.columns === root.columns - 1
+        onView: y + height > root.contentY && y < root.contentY + root.height
         quickAction: quick
         quickName: quickText
         selectable: true
         selecting: root.selecting
         selected: root.selecting && works.length > 0 && works.every(slug => root.picked[slug] === true)
+        partly: root.selecting && !selected && works.some(slug => root.picked[slug] === true)
 
         onClicked: {
             root.currentIndex = index
@@ -109,6 +117,14 @@ GridView {
                 root.opened(slug, groupId)
         }
         onActed: root.acted(slug, quick)
+        onWorkOpened: at => {
+            root.currentIndex = index
+            root.opened(inside[at].slug, 0)
+        }
+        onWorkMenuRequested: (at, anchor) => {
+            const work = inside[at]
+            root.menuRequested(work ? Object.assign({ key: "a:" + work.slug }, work) : card, anchor)
+        }
         onChosen: extend => {
             root.currentIndex = index
             root.chosen(key, works, extend)

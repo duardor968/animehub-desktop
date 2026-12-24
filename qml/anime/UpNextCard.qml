@@ -30,7 +30,8 @@ Card {
 
     readonly property bool watched: watchState === 2
     readonly property bool failed: downloadState === "failed"
-    readonly property bool lit: hovered || disc.hovered || more.hovered || focusShown
+    readonly property bool pointed: hovered || disc.hovered || mark.hovered || more.hovered
+    readonly property bool lit: pointed || focusShown
     readonly property EpisodeStep step: EpisodeStep {
         view: root.view
         number: root.number
@@ -75,22 +76,15 @@ Card {
             lit: root.lit
             source: root.imageUrl
             marked: !disc.visible
+            corner: mark
 
-            Rectangle {
-                anchors.fill: parent
-                visible: root.selected
-                radius: Tokens.pictureRadius
-                color: "transparent"
-                border.width: 2
-                border.color: Tokens.accent
-            }
             SelectionMark {
-                anchors.top: parent.top
-                anchors.right: parent.right
-                size: 34
-                radius: Tokens.pictureRadius
+                id: mark
+                size: 42
+                reach: 40
                 checked: root.selected
-                rowHovered: root.lit
+                pointed: root.pointed
+                focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.label.toLowerCase()
                 onChosen: extend => {

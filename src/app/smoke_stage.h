@@ -152,6 +152,13 @@ public:
         draw();
     }
 
+    // So much of the animations, without waiting for anything.
+    void step(int ms) {
+        pump(0);
+        animations_.step(ms);
+        pump(0);
+    }
+
     void draw() {
         pump(0);
         (void)window_->grabWindow();

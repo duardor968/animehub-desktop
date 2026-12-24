@@ -177,8 +177,9 @@ class App:
         return answer["ok"]
 
     # What a person does. The selector's fields are those of Driver::find().
-    def click(self, label=None, right=False, **on):
-        self.send("click", on=selector(label, on), button="right" if right else None)
+    def click(self, label=None, right=False, held=None, **on):
+        """`held`: with Ctrl or Shift."""
+        self.send("click", on=selector(label, on), button="right" if right else None, **{"with": held})
 
     def press_again(self, label=None, **on):
         """Another press before what the last one moved has come to rest."""
@@ -194,6 +195,11 @@ class App:
 
     def hover(self, label=None, **on):
         self.send("hover", on=selector(label, on))
+
+    def step(self, at=None, button=None, ms=10, file=None, held=None):
+        """The pointer to a place of the window, down or up there, and a frame `ms` later: to see
+        what moves while it moves."""
+        self.send("step", at=at, button=button, ms=ms, file=file and str(file), **{"with": held})
 
     def drag(self, label=None, by=0, **on):
         """Takes a thing and lets it go `by` pixels further down, or up."""

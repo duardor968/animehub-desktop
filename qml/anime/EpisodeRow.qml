@@ -120,7 +120,8 @@ FocusScope {
                 radius: 8
                 source: row.imageUrl
                 shade: row.lit || !Tokens.dark ? 0 : Tokens.restShade
-                opacity: row.watched ? 0.55 : 1
+                strength: row.watched ? 0.55 : 1
+                corner: mark
             }
             EdgeProgress {
                 anchors.fill: parent
@@ -129,22 +130,14 @@ FocusScope {
                 value: row.progress
                 Accessible.name: row.standing
             }
-            Rectangle {
-                anchors.fill: parent
-                visible: row.selected
-                radius: 8
-                color: "transparent"
-                border.width: 2
-                border.color: Tokens.accent
-            }
             SelectionMark {
-                anchors.top: parent.top
-                anchors.right: parent.right
-                size: 30
-                radius: 8
+                id: mark
+                size: 34
+                reach: 32
                 checked: row.selected
                 selecting: row.selecting
-                rowHovered: row.lit
+                pointed: hover.hovered
+                focused: rowButton.activeFocus && InputModality.keyboard
                 Accessible.name: "Seleccionar " + row.label.toLowerCase()
                 // The row takes the focus, so that Esc and the space bar reach the page from here.
                 onChosen: extend => {

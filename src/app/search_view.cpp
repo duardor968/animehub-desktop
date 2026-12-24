@@ -318,7 +318,7 @@ QList<SearchView::Action> SearchView::actions() const {
          .words = QStringLiteral("franquicias spin-offs versiones alternativas")},
         {.id = QStringLiteral("settings.appearance"),
          .title = QStringLiteral("Ajustes de apariencia"),
-         .words = QStringLiteral("tema oscuro claro")},
+         .words = QStringLiteral("tema oscuro claro portadas franquicias")},
         {.id = QStringLiteral("settings.downloads"),
          .title = QStringLiteral("Ajustes de descargas"),
          .words = QStringLiteral("audio doblado subtitulado servidores jdownloader límite "

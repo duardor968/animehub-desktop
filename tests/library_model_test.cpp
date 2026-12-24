@@ -2875,6 +2875,95 @@ private slots:
         QCOMPARE(model.franchiseTitle(999, false), QString());
     }
 
+    // The poster of a franchise is the first of its works in its order that has a cover, and behind
+    // it come the others in that order, each with its place, as many as a poster shows.
+    void aFranchiseHasItsWorksBehindIt() {
+        LibraryFixture world;
+        const auto saga = world.repo->createFranchise(QStringLiteral("Saga"));
+        QVERIFY(saga);
+        const auto add = [&](const QString& slug, int year, const QString& poster) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = slug.toUpper();
+            record.startYear = year;
+            record.posterUrl = QUrl(poster);
+            return world.repo->saveSnapshot(record) && world.repo->setInLibrary(slug, true) &&
+                   world.repo->setFranchiseMember(*saga, slug, true);
+        };
+        // By title, the last one came first.
+        QVERIFY(add(QStringLiteral("c"), 2001, QString()));
+        QVERIFY(add(QStringLiteral("a"), 2009, QStringLiteral("http://x/a")));
+        QVERIFY(add(QStringLiteral("b"), 2005, QStringLiteral("http://x/b")));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        const auto row = [&] { return model.index(model.indexOfGroup(*saga)); };
+        const auto behind = [&] {
+            QStringList said;
+            for (const auto& work : row().data(LibraryModel::InsideRole).toList()) {
+                const auto map = work.toMap();
+                said.append(map.value(QStringLiteral("slug")).toString() +
+                            map.value(QStringLiteral("place")).toString() +
+                            map.value(QStringLiteral("posterUrl")).toUrl().path());
+            }
+            return said;
+        };
+        QCOMPARE(row().data(LibraryModel::PosterRole).toUrl(), QUrl(QStringLiteral("http://x/b")));
+        QCOMPARE(behind(), (QStringList{QStringLiteral("c1"), QStringLiteral("a3/a")}));
+
+        QSignalSpy changed(&model, &LibraryModel::dataChanged);
+        QVERIFY(model.setFranchiseMember(*saga, QStringLiteral("c"), false));
+        QCOMPARE(behind(), QStringList{QStringLiteral("a2/a")});
+        QVERIFY(std::ranges::any_of(changed, [](const QList<QVariant>& change) {
+            return change.at(2).value<QList<int>>().contains(LibraryModel::InsideRole);
+        }));
+
+        for (int i = 0; i < 20; ++i) {
+            QVERIFY(
+                add(QStringLiteral("z%1").arg(i, 2, 10, QLatin1Char('0')), 2010 + i, QString()));
+        }
+        LibraryModel longer(*world.service, *world.manager, *world.api);
+        const auto whole = longer.index(longer.indexOfGroup(*saga));
+        QCOMPARE(whole.data(LibraryModel::InsideRole).toList().size(), 6);
+        QCOMPARE(whole.data(LibraryModel::WorksRole).toStringList().size(), 22);
+        // A work alone has none.
+        QVERIFY(longer.index(longer.indexOf(QStringLiteral("c")))
+                    .data(LibraryModel::InsideRole)
+                    .toList()
+                    .isEmpty());
+    }
+
+    // The sample in Ajustes: the longest franchise, filled up when it is short.
+    void aSampleOfAFranchise() {
+        LibraryFixture world;
+        LibraryModel empty(*world.service, *world.manager, *world.api);
+        QVERIFY(empty.sampleWorks().isEmpty());
+        const auto saga = world.repo->createFranchise(QStringLiteral("Saga"));
+        QVERIFY(saga);
+        for (int i = 0; i < 9; ++i) {
+            library::AnimeRecord record;
+            record.slug = QStringLiteral("w%1").arg(i);
+            record.title = record.slug;
+            record.startYear = 2020 - i;
+            record.posterUrl = QUrl(i == 8 ? QString() : QStringLiteral("http://x/") + record.slug);
+            QVERIFY(world.repo->saveSnapshot(record) &&
+                    world.repo->setInLibrary(record.slug, true));
+            QVERIFY(i < 5 || i > 6 || world.repo->setFranchiseMember(*saga, record.slug, true));
+        }
+        const auto titles = [](const LibraryModel& model) {
+            QStringList list;
+            for (const auto& work : model.sampleWorks()) {
+                list.append(work.toMap().value(QStringLiteral("title")).toString());
+            }
+            return list.join(u' ');
+        };
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QCOMPARE(titles(model), QStringLiteral("w6 w5 w0 w1"));
+        for (int i = 0; i < 8; ++i) {
+            QVERIFY(world.repo->setFranchiseMember(*saga, QStringLiteral("w%1").arg(i), true));
+        }
+        LibraryModel longer(*world.service, *world.manager, *world.api);
+        QCOMPARE(titles(longer), QStringLiteral("w7 w6 w5 w4 w3 w2 w1"));
+    }
+
     // An episode between two of them counts, on the card as in the list.
     void aSpecialEpisodeCountsEverywhere() {
         LibraryFixture world;

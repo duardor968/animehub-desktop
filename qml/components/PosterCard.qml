@@ -4,7 +4,8 @@ import AnimeHub.Controls
 
 // An anime as its poster, with its title on up to two lines and one caption under it; a cut title
 // shows whole in a tooltip. Its disc shows under the pointer or the keyboard, or always with
-// `quickAtRest`. Where several can be chosen (`selectable`) it is by its corner, or with Ctrl or
+// `quickAtRest`. A franchise is the first of its works, with the next ones behind it (FranchiseStack):
+// each is one press away. Where several can be chosen (`selectable`) it is by its corner, or with Ctrl or
 // Mayús held.
 Card {
     id: root
@@ -18,8 +19,16 @@ Card {
     property real progress: -1
     property bool owned: false
     property bool quickAtRest: false
-    // A franchise: its other works peek from behind the poster.
-    property bool stacked: false
+    // A franchise: its other works, {title, posterUrl, place}, how many it has with the first, and how
+    // they show.
+    property var inside: []
+    property int workCount: inside.length + 1
+    property string stacking: "side"
+    property bool opensLeft: false
+    // Theirs come after the poster, and only on view.
+    property bool onView: true
+    signal workOpened(int index)
+    signal workMenuRequested(int index, Item anchor)
     // Of the caption: "bad" for a download that failed.
     property string mood: ""
     // What the disc does, when there is more to say than its kind: «Continuar ep. 5».
@@ -27,61 +36,89 @@ Card {
 
     property bool selectable: false
     property bool selected: false
-    // Others are chosen: the whole card chooses, and its corner shows at half strength.
+    // Some of the works of a franchise are chosen, not all.
+    property bool partly: false
+    // Others are chosen: the whole card chooses, and its corner is a little down.
     property bool selecting: false
     signal chosen(bool extend)
 
-    readonly property bool lit: hovered || disc.hovered || ribbonHover.hovered || focusShown
+    readonly property bool several: inside.length > 0
+    readonly property FranchiseStack stack: behind.item as FranchiseStack
+    readonly property var workAhead: stack?.pointedWork ?? null
+    readonly property bool pointed: hovered || disc.hovered || mark.hovered || ribbonHover.hovered || (stack?.hovered ?? false)
+    readonly property bool lit: pointed || focusShown || (stack?.focused ?? -1) >= 0
 
+    // Open, over the cards beside it.
+    z: (stack?.spread ?? 0) > 0 ? 2 : 0
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+            stack?.walk(event)
+    }
     implicitWidth: Theme.posterWidth
     implicitHeight: Theme.posterCardHeight(width) + (detail !== "" ? 18 : 0)
     Accessible.name: [text, caption, detail, fresh ? "nuevo" : "", owned ? "en tu biblioteca" : ""]
                      .filter(part => part !== "").join(", ")
-    Accessible.description: quickAction !== "" ? disc.text + " (Mayús+Intro)" : ""
+    Accessible.description: quickAction !== "" ? disc.text + " (Mayús+Intro)"
+                            : several && !selecting ? "Ver sus animes (Ctrl+Flecha " + (opensLeft && stacking !== "books" ? "izquierda)" : "derecha)")
+                            : ""
     Accessible.checkable: selectable && selecting
     Accessible.checked: selected
-    ToolTip.visible: (hovered || focusShown) && !disc.hovered && !ribbonHover.hovered && title.truncated
+    ToolTip.visible: (hovered || focusShown || workAhead !== null) && !disc.hovered && !ribbonHover.hovered && title.truncated
     ToolTip.delay: Tokens.tooltipDelay
     ToolTip.timeout: Tokens.tooltipTimeout
-    ToolTip.text: text
+    ToolTip.text: title.text
 
     contentItem: Item {
-        Rectangle {
-            visible: root.stacked
-            anchors.horizontalCenter: frame.horizontalCenter
-            y: -5
-            width: frame.width - 16
-            height: 40
-            radius: 8
-            color: Tokens.pile
-            border.width: Tokens.outline
-            border.color: Tokens.contrastInk
+        id: art
+        readonly property real tall: Math.round(width * 1.42)
+
+        Loader {
+            id: behind
+            active: root.several
+            width: parent.width
+            height: art.tall
+            sourceComponent: FranchiseStack {
+                above: over
+                works: root.inside
+                total: root.workCount
+                way: root.stacking
+                opensLeft: root.opensLeft
+                wanted: root.lit
+                held: mark.near > 0
+                selecting: root.selecting
+                loads: root.onView && frame.settled
+                onPressed: modifiers => {
+                    if (modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                        root.chosen(modifiers & Qt.ShiftModifier)
+                    else
+                        root.click()
+                }
+                onOpened: index => root.workOpened(index)
+                onMenuRequested: (index, anchor) => root.workMenuRequested(index, anchor)
+                onLeave: root.forceActiveFocus(Qt.TabFocusReason)
+            }
         }
         PictureFrame {
             id: frame
-            width: parent.width
-            height: Math.round(width * 1.42)
+            width: root.stack?.frontWidth ?? parent.width
+            height: art.tall
             radius: 8
+            radii: root.several && root.stacking === "books" ? Qt.vector4d(8, 2, 2, 8) : Qt.vector4d(8, 8, 8, 8)
+            decoded: Qt.size(art.width, art.tall)
+            piled: root.several
+            back: root.workAhead !== null && root.stacking !== "books"
             lit: root.lit
             source: root.posterUrl
             marked: !disc.visible
+            corner: root.selectable ? mark : null
 
-            Rectangle {
-                anchors.fill: parent
-                visible: root.selected
-                radius: frame.radius
-                color: "transparent"
-                border.width: 2
-                border.color: Tokens.accent
-            }
             SelectionMark {
-                anchors.top: parent.top
-                anchors.right: parent.right
+                id: mark
                 visible: root.selectable
-                size: 38
-                radius: frame.radius
                 checked: root.selected
-                rowHovered: root.lit
+                partly: root.partly
+                pointed: root.pointed && !(root.stack?.hovered ?? false)
+                focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.text
                 onChosen: extend => root.chosen(extend)
@@ -123,7 +160,7 @@ Card {
             anchors.top: frame.bottom
             anchors.topMargin: 8
             width: parent.width
-            text: root.text
+            text: root.workAhead?.title ?? root.text
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
@@ -137,12 +174,13 @@ Card {
             anchors.topMargin: 3
             width: parent.width
             // Between the two it shows the first that fits.
-            text: root.brief !== "" ? root.caption + "\u009c" + root.brief : root.caption
+            text: root.workAhead ? root.workAhead.place + " de " + root.workCount
+                  : root.brief !== "" ? root.caption + "\u009c" + root.brief : root.caption
             // What failed is said whole, in the room a short title leaves.
             wrapMode: Text.Wrap
             maximumLineCount: root.mood === "bad" && title.lineCount < 2 ? 2 : 1
             elide: Text.ElideRight
-            color: root.mood === "bad" ? Tokens.danger : Tokens.muted
+            color: root.mood === "bad" && !root.workAhead ? Tokens.danger : Tokens.muted
             font.pixelSize: Tokens.metaSize
             Accessible.ignored: true
         }
@@ -157,6 +195,16 @@ Card {
             font.pixelSize: Tokens.metaSize
             Accessible.ignored: true
         }
+    }
+
+    // What of a franchise goes over its poster.
+    Item {
+        id: over
+        readonly property real outset: root.stack?.outset ?? 0
+        x: -outset
+        z: 1
+        width: root.width + 2 * outset
+        height: art.tall
     }
 
     // A click that chooses, as in any list; the rest goes on to the card.
