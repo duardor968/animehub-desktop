@@ -39,7 +39,8 @@ class SearchView final : public QAbstractListModel {
     Q_PROPERTY(bool searching READ searching NOTIFY stateChanged)
     // Why the catalog is not in the list: "Sin conexión: solo se busca en tu biblioteca.".
     Q_PROPERTY(QString problem READ problem NOTIFY stateChanged)
-    // Nothing has this name, and nothing is on its way: "No hay resultados de «…»".
+    // Nothing has this name, and nothing is on its way, or what is on its way failed before: "No
+    // hay resultados de «…»".
     Q_PROPERTY(QString emptyText READ emptyText NOTIFY stateChanged)
 
 public:
@@ -91,6 +92,10 @@ public:
         pointed_ = row;
     }
     Q_INVOKABLE void activate(int row);
+    // Asks the catalog again, after a `problem`.
+    Q_INVOKABLE void retry();
+    // The queue changed: its row says what it does now.
+    Q_INVOKABLE void nameQueue();
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
     [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override;
@@ -99,6 +104,11 @@ public:
 signals:
     void queryChanged();
     void countChanged();
+    // Around everything a change does to the rows. As they come and go a view moves its own current
+    // row, which may be another than `current` by the end, and is only whole after the second:
+    // there it takes `current` again. `anew`: they are for another text, and start from the top.
+    void rowsAboutToChange();
+    void rowsChanged(bool anew);
     void currentChanged();
     void stateChanged();
     // An anime was chosen: its page opens in the library or in the catalog.
@@ -106,8 +116,8 @@ signals:
     // An action was chosen, by id: "page.library", "page.catalog", "page.schedule",
     // "page.downloads", "page.storage", "page.history", "page.statistics", "page.year",
     // "filter.towatch", "filter.watchlater", "filter.archive", "settings." with the category of
-    // Ajustes, "queue.toggle", "downloads.folder", and "catalog.search", which carries the text to
-    // search the Catálogo for.
+    // Ajustes, "queue.toggle", which carries the title it was chosen by, "downloads.folder", and
+    // "catalog.search", which carries the text to search the Catálogo for.
     void actionRequested(const QString& id, const QString& text);
 
 private:
@@ -155,7 +165,9 @@ private:
     // The catalog answered: its works go in without moving the row the user is on, nor the one
     // under the pointer.
     void merge(const QList<api::AnimeSummary>& works);
-    void setRows(const QList<Row>& rows, int current);
+    // The rows for another text, from the first.
+    void startWith(const QList<Row>& rows);
+    void setRows(const QList<Row>& rows, int current, bool anew = false);
     void askCatalog();
     void receive(const QString& asked, const api::Result<QList<api::AnimeSummary>>& result);
 

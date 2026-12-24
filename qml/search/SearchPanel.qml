@@ -37,20 +37,27 @@ ModalDialog {
         close()
         shell.searchCatalog(text)
     }
-    // The library as posters, by one of its filters.
-    function showFilter(filter) {
+    // The library as posters, by one of its filters or its Archivo: all of it, whatever its list
+    // was narrowed to.
+    function showWhole(filter, archive) {
         shell.showPage(0)
-        app.library.archivedOnly = false
+        app.library.search = ""
+        app.library.onDiskOnly = false
+        app.library.archivedOnly = archive
         app.library.filter = filter
         shell.libraryPage.select("")
-        shell.libraryPage.showGrid = true
+        shell.libraryPage.showGrid = !archive
     }
     function run(id, text) {
         const page = ({ "page.catalog": 1, "page.schedule": 2, "page.downloads": 3 })[id]
         if (page !== undefined) {
             shell.showPage(page)
+            // A tab goes back to where it was left; its name, to its start.
+            if (page === 1)
+                shell.catalogPage.home()
         } else if (id === "page.library") {
             shell.showPage(0)
+            app.library.archivedOnly = false
             shell.libraryPage.select("")
         } else if (id === "page.history" || id === "page.statistics" || id === "page.year") {
             shell.showPage(0)
@@ -58,25 +65,33 @@ ModalDialog {
         } else if (id === "page.storage") {
             shell.settings().openAt("storage")
         } else if (id === "filter.towatch") {
-            showFilter(LibraryModel.ToWatch)
+            showWhole(LibraryModel.ToWatch, false)
         } else if (id === "filter.watchlater") {
-            showFilter(LibraryModel.WatchLater)
+            showWhole(LibraryModel.WatchLater, false)
         } else if (id === "filter.archive") {
-            shell.showPage(0)
-            app.library.archivedOnly = true
-            shell.libraryPage.select("")
+            showWhole(LibraryModel.All, true)
         } else if (id.startsWith("settings.")) {
             shell.settings().openAt(id.slice(9))
         } else if (id === "catalog.search") {
             shell.searchCatalog(text)
         } else if (id === "queue.toggle") {
-            // Done already, by the app: this says it.
-            app.message(app.downloads.queueRunning ? "Cola reanudada" : "Cola en pausa", false)
+            // The app does it once this has been heard; then it is said, if the queue did it (it
+            // says itself why not).
+            const running = text !== "Pausar cola"
+            const told = !running ? "Cola en pausa" : text === "Iniciar ahora" ? "Cola iniciada" : "Cola reanudada"
+            Qt.callLater(() => {
+                if (app.settings.queueRunning === running)
+                    app.message(told, false)
+            })
         }
     }
     // Closed first: the place that opens is reached from the one under the panel, and goes back to it.
     Connections {
         target: root.search
+
+        property bool changing: false
+        property bool atTop: false
+
         function onWorkRequested(slug) {
             root.close()
             root.shell.openAnime(slug)
@@ -85,8 +100,26 @@ ModalDialog {
             root.close()
             root.run(id, text)
         }
-        function onCurrentChanged() { list.show(root.search.current) }
-        function onQueryChanged() { list.positionViewAtBeginning() }
+        function onCurrentChanged() {
+            if (!changing)
+                list.show(root.search.current)
+        }
+        function onRowsAboutToChange() {
+            changing = true
+            atTop = list.atYBeginning
+        }
+        // The list has moved its own current row by those that came above it. What comes late
+        // scrolls nothing: at the top, the first row is still seen.
+        function onRowsChanged(anew) {
+            changing = false
+            list.currentIndex = root.search.current
+            if (anew || atTop)
+                list.positionViewAtBeginning()
+        }
+    }
+    Connections {
+        target: root.app.downloads
+        function onControlsChanged() { root.search.nameQueue() }
     }
 
     objectName: "searchPanel"
@@ -112,7 +145,6 @@ ModalDialog {
     onClosed: ready()
     onAboutToShow: {
         ready()
-        list.positionViewAtBeginning()
         field.forceActiveFocus(Qt.PopupFocusReason)
     }
 
@@ -124,6 +156,14 @@ ModalDialog {
                 if (row >= 0)
                     root.search.activate(row)
                 else if (root.search.emptyText !== "")
+                    goOn()
+            }
+            // With nothing found: the catalog, asked again if it did not answer.
+            function goOn() {
+                forceActiveFocus(Qt.OtherFocusReason)
+                if (root.search.problem !== "")
+                    root.search.retry()
+                else
                     root.searchCatalog()
             }
 
@@ -240,6 +280,12 @@ ModalDialog {
                         root.search.touch(list.indexAt(now.x, now.y + list.contentY))
                     at = hovered ? Qt.point(now.x, now.y) : Qt.point(-1, -1)
                 }
+                // Or the wheel, that takes another row under it.
+                readonly property bool scrolling: list.moving
+                onScrollingChanged: {
+                    if (!scrolling && hovered)
+                        root.search.touch(list.indexAt(point.position.x, point.position.y + list.contentY))
+                }
                 onHoveredChanged: {
                     if (!hovered) {
                         at = Qt.point(-1, -1)
@@ -282,8 +328,9 @@ ModalDialog {
             visible: root.search.emptyText !== ""
             title: root.search.emptyText
             detail: root.search.problem
-            action: "Buscar en el catálogo"
-            onActed: root.searchCatalog()
+            action: root.search.problem !== "" ? "Reintentar" : "Buscar en el catálogo"
+            busy: root.search.searching
+            onActed: field.goOn()
         }
 
         // Why the catalog is not among the results.

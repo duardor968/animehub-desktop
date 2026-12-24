@@ -25,6 +25,7 @@ constexpr int kExact = 1000;
 constexpr int kLooseTop = 300;
 
 const auto kSearchCatalog = QStringLiteral("catalog.search");
+const auto kToggleQueue = QStringLiteral("queue.toggle");
 
 // Edits between two words, a swap of neighbours being one; stops counting past `limit`.
 int distance(QStringView a, QStringView b, int limit) {
@@ -299,7 +300,7 @@ QList<SearchView::Action> SearchView::actions() const {
         {.id = QStringLiteral("filter.archive"),
          .title = QStringLiteral("Archivo"),
          .words = QStringLiteral("archivados")},
-        {.id = QStringLiteral("queue.toggle"),
+        {.id = kToggleQueue,
          .title = queue_action_(),
          .words = QStringLiteral("cola descargas pausar reanudar iniciar detener continuar")},
         {.id = QStringLiteral("downloads.folder"),
@@ -372,7 +373,7 @@ void SearchView::open() {
     readTitles(); // now, not on the first letter
     searching_ = false;
     problem_.clear();
-    setRows(recentRows() + actionRows({}), 0);
+    startWith(recentRows() + actionRows({}));
     emit stateChanged();
 }
 
@@ -396,14 +397,14 @@ void SearchView::setQuery(const QString& query) {
     if (text.isEmpty()) {
         problem_.clear();
         shown_works_.clear();
-        setRows(recentRows() + actionRows({}), 0);
+        startWith(recentRows() + actionRows({}));
     } else if (text.size() < kAskFrom) {
         problem_.clear();
-        setRows(compose({}), 0);
+        startWith(compose({}));
     } else if (known != answers_.cend() &&
                known->at.msecsTo(QDateTime::currentDateTimeUtc()) < kAnswerLifeMs) {
         problem_.clear();
-        setRows(compose(known->works), 0);
+        startWith(compose(known->works));
     } else {
         // Until its own answer, those of the text before it that also have this name.
         const auto asked = nameOf(text);
@@ -412,12 +413,33 @@ void SearchView::setQuery(const QString& query) {
             return score(asked, nameOf(anime.title), true) == 0;
         });
         searching_ = true;
-        setRows(compose(still), 0);
+        startWith(compose(still));
         const auto pause =
             paused_until_.isValid() ? QDateTime::currentDateTimeUtc().msecsTo(paused_until_) : 0;
         debounce_.start(std::max(kTypingPause, std::chrono::milliseconds(pause)));
     }
     emit stateChanged();
+}
+
+void SearchView::retry() {
+    if (problem_.isEmpty() || searching_) {
+        return;
+    }
+    searching_ = true;
+    emit stateChanged();
+    askCatalog();
+}
+
+void SearchView::nameQueue() {
+    const auto row = std::ranges::find(rows_, kToggleQueue, &Row::id);
+    if (row == rows_.end()) {
+        return;
+    }
+    if (const auto title = queue_action_(); title != row->title) {
+        row->title = title;
+        const auto changed = index(static_cast<int>(row - rows_.begin()));
+        emit dataChanged(changed, changed, {TitleRole, Qt::DisplayRole});
+    }
 }
 
 void SearchView::askCatalog() {
@@ -488,7 +510,9 @@ QList<SearchView::Row> SearchView::compose(const QList<api::AnimeSummary>& works
     const auto best = [](const Row& row) { return row.section == Section::Best; };
     auto rows = library + catalog;
     std::ranges::stable_partition(rows, best);
-    rows += actionRows(asked);
+    if (!asked.text.isEmpty()) { // only signs are the name of nothing
+        rows += actionRows(asked);
+    }
     const bool nothing = !searching_ && works.isEmpty();
     if (query_.simplified().size() >= kAskFrom && problem_.isEmpty() && !nothing) {
         rows.append({.section = Section::Actions,
@@ -532,7 +556,12 @@ void SearchView::merge(const QList<api::AnimeSummary>& works) {
     setRows(fixed + rows, current_);
 }
 
-void SearchView::setRows(const QList<Row>& rows, int current) {
+void SearchView::startWith(const QList<Row>& rows) {
+    setRows(rows, 0, true);
+}
+
+void SearchView::setRows(const QList<Row>& rows, int current, bool anew) {
+    emit rowsAboutToChange();
     const auto count = rows_.size();
     RowReconcile::apply(
         *this, rows_, rows, [](const Row& row) { return row.id; },
@@ -562,6 +591,7 @@ void SearchView::setRows(const QList<Row>& rows, int current) {
         current_ = next;
         emit currentChanged();
     }
+    emit rowsChanged(anew);
 }
 
 void SearchView::setCurrent(int row) {
@@ -588,8 +618,9 @@ void SearchView::activate(int row) {
     }
     const auto chosen = rows_[row];
     if (chosen.action) {
-        emit actionRequested(chosen.id,
-                             chosen.id == kSearchCatalog ? query_.simplified() : QString());
+        emit actionRequested(chosen.id, chosen.id == kSearchCatalog ? query_.simplified()
+                                        : chosen.id == kToggleQueue ? chosen.title
+                                                                    : QString());
     } else {
         emit workRequested(chosen.id, library_.contains(chosen.id));
     }
@@ -597,7 +628,8 @@ void SearchView::activate(int row) {
 
 QString SearchView::emptyText() const {
     const auto text = query_.simplified();
-    return text.isEmpty() || searching_ || !rows_.isEmpty()
+    // Asked again after a failure, what was said stays until the answer.
+    return text.isEmpty() || (searching_ && problem_.isEmpty()) || !rows_.isEmpty()
                ? QString()
                : QStringLiteral("No hay resultados de «%1»").arg(text);
 }

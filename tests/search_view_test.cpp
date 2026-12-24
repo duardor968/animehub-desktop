@@ -201,6 +201,49 @@ private slots:
         }
     }
 
+    // The queue may start or stop while the list is open: the row says it, and what is chosen
+    // carries the name it had.
+    void theQueueRowFollowsTheQueue() {
+        Palette palette;
+        palette.show();
+        auto& search = *palette.search;
+        search.nameQueue(); // no row of it
+        search.setQuery(QStringLiteral("cola"));
+        QCOMPARE(palette.at(0), QStringLiteral("Pausar cola"));
+        palette.queueAction = QStringLiteral("Reanudar cola");
+        QSignalSpy changed(&search, &SearchView::dataChanged);
+        search.nameQueue();
+        search.nameQueue();
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(palette.at(0), QStringLiteral("Reanudar cola"));
+        QSignalSpy action(&search, &SearchView::actionRequested);
+        // What hears it changes the queue, and with it the row.
+        connect(&search, &SearchView::actionRequested, this, [&] {
+            palette.queueAction = QStringLiteral("Pausar cola");
+            search.nameQueue();
+        });
+        search.activate(0);
+        QCOMPARE(action.takeFirst(),
+                 (QVariantList{QStringLiteral("queue.toggle"), QStringLiteral("Reanudar cola")}));
+    }
+
+    // Signs are not the name of any page or action.
+    void signsAskForNothing() {
+        Palette palette;
+        QVERIFY(palette.fixture->add(QStringLiteral("k-on"), QStringLiteral("K-On!")));
+        palette.show();
+        auto& search = *palette.search;
+        for (const auto& signs : {"!", "¿", "·"}) {
+            search.setQuery(QString::fromUtf8(signs));
+            QCOMPARE(search.rowCount(), 0);
+        }
+        palette.status = 503;
+        search.setQuery(QStringLiteral("!!! ..."));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.rows(), QStringList{});
+        QCOMPARE(search.emptyText(), QStringLiteral("No hay resultados de «!!! ...»"));
+    }
+
     // One request once typing stops, none for a text already answered, and the one that is no
     // longer wanted is cancelled.
     void asksTheCatalogOnce() {
@@ -259,6 +302,66 @@ private slots:
         search.setQuery(QStringLiteral("naruto"));
         QCOMPARE(palette.at(0), QStringLiteral("Naruto")); // answered: there from the start
         QCOMPARE(search.current(), 0);
+    }
+
+    // As a list does: it moves its own current row by what comes above it, and is told the one of
+    // the search only when that changes. After each change, letter by letter, both are the same.
+    void whatIsHighlightedIsWhatOpens() {
+        Palette palette;
+        for (const auto& title : {"Zutto Machi", "Hoshi no Zukan", "Azure Zut", "Hibari Station"}) {
+            const auto name = QString::fromLatin1(title);
+            QVERIFY(palette.fixture->add(name.toLower().replace(u' ', u'-'), name, 2, 1));
+        }
+        const auto asked = QStringLiteral("zutto tonari");
+        for (qsizetype letters = 2; letters <= asked.size(); ++letters) {
+            palette.answers.insert(asked.first(letters).trimmed(),
+                                   {QStringLiteral("Zutto Tonari"), QStringLiteral("Zut"),
+                                    QStringLiteral("Zutto %1").arg(letters)});
+        }
+        palette.show();
+        auto& search = *palette.search;
+        int seen = search.current();
+        int changes = 0;
+        bool whole = true;
+        const auto shift = [&](int first, int count) {
+            if (seen >= first) {
+                seen += count;
+            }
+        };
+        connect(&search, &SearchView::rowsAboutToChange, this, [&] { whole = false; });
+        connect(&search, &SearchView::rowsInserted, this,
+                [&](const QModelIndex&, int first, int last) { shift(first, last - first + 1); });
+        connect(&search, &SearchView::rowsRemoved, this,
+                [&](const QModelIndex&, int first, int last) { shift(first, first - last - 1); });
+        connect(&search, &SearchView::currentChanged, this, [&] {
+            if (whole) {
+                seen = search.current();
+            }
+        });
+        bool fresh = false; // the last change was for another text
+        connect(&search, &SearchView::rowsChanged, this, [&](bool anew) {
+            whole = true;
+            fresh = anew;
+            ++changes;
+            seen = search.current();
+        });
+        for (const int wait : {0, 350}) { // faster than the catalog, and slower
+            search.open();
+            for (qsizetype letters = 1; letters <= asked.size(); ++letters) {
+                changes = 0;
+                search.setQuery(asked.first(letters));
+                QVERIFY(whole);
+                QCOMPARE(changes, asked[letters - 1] == u' ' ? 0 : 1);
+                QVERIFY(changes == 0 || fresh);
+                QCOMPARE(seen, search.current());
+                QTest::qWait(wait);
+                QCOMPARE(seen, search.current());
+            }
+            QTRY_VERIFY(!search.searching());
+            QCOMPARE(fresh, wait > 0); // the second time it was answered before
+            QCOMPARE(seen, search.current());
+            QCOMPARE(palette.at(seen), QStringLiteral("Zutto Tonari"));
+        }
     }
 
     // Under the pointer too, wherever the current row is: a click opens what was seen there.
@@ -363,6 +466,29 @@ private slots:
         QCOMPARE(search.current(), -1);
         QCOMPARE(search.emptyText(), QStringLiteral("No hay resultados de «qwxyz»"));
         search.activate(search.current());
+
+        // Asked again from there, it says the same until the answer, and then what it brings.
+        search.retry();
+        QVERIFY(!search.searching()); // nothing went wrong
+        palette.status = 503;
+        search.setQuery(QStringLiteral("dandadan"));
+        QTRY_VERIFY(!search.problem().isEmpty());
+        QCOMPARE(search.emptyText(), QStringLiteral("No hay resultados de «dandadan»"));
+        const auto asked = palette.asked.size();
+        search.retry();
+        search.retry();
+        QVERIFY(search.searching() && !search.problem().isEmpty() && !search.emptyText().isEmpty());
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.asked.size(), asked + 1);
+        QVERIFY(!search.problem().isEmpty()); // still down
+        palette.status = 200;
+        palette.answers.insert(QStringLiteral("dandadan"), {QStringLiteral("Dandadan")});
+        search.retry();
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(search.problem(), QString());
+        QCOMPARE(search.emptyText(), QString());
+        QCOMPARE(palette.at(search.current()), QStringLiteral("Dandadan"));
+        QCOMPARE(palette.at(search.current(), SearchView::SectionRole), kBest);
     }
 
     // The API asks to wait: it is asked once more after that, and not on every letter.
