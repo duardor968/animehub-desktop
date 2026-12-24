@@ -1279,7 +1279,7 @@ void DownloadsView::rebuild() {
                .poster = subject ? info(subject->slug).poster : QUrl()};
     } else if (paused > 0 || queued > 0) {
         bar = {.mode = (queued > 0 || waiting > 0) ? Mode::Waiting : Mode::Paused,
-               .text = QStringLiteral("En pausa · ") +
+               .text = (paused > 0 ? QStringLiteral("En pausa · ") : QStringLiteral("En cola · ")) +
                        count(pending_count, QStringLiteral("1 episodio pendiente"),
                              QStringLiteral("%1 episodios pendientes")),
                .poster = subject ? info(subject->slug).poster : QUrl()};

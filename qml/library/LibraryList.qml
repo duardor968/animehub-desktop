@@ -3,11 +3,12 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// The library as a list, as Steam's: the way home and to the grid, a search, one filter, and a
-// line per anime, bright with something unwatched on disk and dim with nothing to watch.
+// The library as a list, as Steam's, straight on the canvas where the art of the page beside it
+// glows: its two views, a search, one filter, and a line per anime, bright with something unwatched
+// on disk and dim with nothing to watch, saying under it only what is happening.
 // Franchises fold their anime under them. For the keyboard the list is one stop: the arrows
 // open what they reach, franchise or anime, without taking the keyboard from the list.
-Rectangle {
+Item {
     id: root
 
     required property LibraryModel model
@@ -108,118 +109,43 @@ Rectangle {
         search.forceActiveFocus(InputModality.reason)
     }
 
-    component ViewButton: AbstractButton {
-        id: viewBtn
-
-        property string glyphCode: ""
-        property bool active: false
-
-        Layout.fillWidth: true
-        Layout.preferredWidth: 1
-        Layout.minimumWidth: 0
-        Layout.preferredHeight: 36
-        leftPadding: 6
-        rightPadding: 6
-        topPadding: 0
-        bottomPadding: 0
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        Accessible.role: Accessible.Button
-        Accessible.onPressAction: clicked()
-        Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-        Keys.onEnterPressed: event => { event.accepted = true; clicked() }
-
-        background: Rectangle {
-            radius: Theme.radius
-            color: viewBtn.active ? Tokens.layer(0.12)
-                   : viewBtn.down ? Theme.pressSubtle
-                   : viewBtn.hovered ? Theme.hoverSubtle : "transparent"
-            border.width: viewBtn.active ? 1 : 0
-            border.color: Tokens.hairline
-            Behavior on color { ColorAnimation { duration: 110 } }
-
-            Rectangle {
-                visible: viewBtn.active
-                anchors.left: parent.left
-                anchors.leftMargin: 3
-                anchors.verticalCenter: parent.verticalCenter
-                width: 3
-                height: 16
-                radius: 1.5
-                color: Theme.accent
-            }
-        }
-
-        contentItem: Item {
-            RowLayout {
-                anchors.centerIn: parent
-                width: Math.min(implicitWidth, parent.width)
-                spacing: 6
-
-                Glyph {
-                    Layout.alignment: Qt.AlignVCenter
-                    glyph: viewBtn.glyphCode
-                    size: 14
-                    color: viewBtn.active ? Theme.ink : Theme.muted
-                }
-
-                Label {
-                    Layout.alignment: Qt.AlignVCenter
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: viewBtn.text
-                    color: viewBtn.active ? Theme.ink
-                           : viewBtn.hovered ? Theme.ink : Theme.muted
-                    font.pixelSize: Theme.small
-                    font.weight: viewBtn.active ? Font.DemiBold : Font.Normal
-                    elide: Text.ElideRight
-                    Accessible.ignored: true
-                }
-            }
-        }
-
-        FocusRing { target: viewBtn; radiusInside: Theme.radius }
-    }
-
-    color: Theme.pane
-
     ColumnLayout {
         anchors.fill: parent
-        anchors.topMargin: 8
+        anchors.topMargin: Tokens.topBarHeight + 4
         spacing: 8
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            spacing: 6
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.bottomMargin: 2
+            spacing: 4
 
-            ViewButton {
-                text: "Inicio"
-                glyphCode: Theme.icon.home
-                active: root.homeShown
-                onClicked: root.homeRequested()
-                Accessible.name: "Inicio de la biblioteca"
+            component View: ItemDelegate {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: 36
+                focusPolicy: Qt.StrongFocus
             }
-
-            ViewButton {
-                text: "Cuadrícula"
-                glyphCode: Theme.icon.grid
-                active: root.gridShown
+            View {
+                text: "Inicio"
+                icon.source: Theme.source(Theme.icon.home)
+                highlighted: root.homeShown
+                onClicked: root.homeRequested()
+            }
+            View {
+                text: "Animes"
+                icon.source: Theme.source(Theme.icon.grid)
+                highlighted: root.gridShown
                 onClicked: root.gridRequested()
-                Accessible.name: "Ver la biblioteca como cuadrícula"
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: "Ver la biblioteca como cuadrícula"
             }
         }
 
         SearchField {
             id: search
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
             placeholderText: "Buscar en la biblioteca"
             text: root.model.search
             onTextChanged: root.model.search = text
@@ -229,42 +155,24 @@ Rectangle {
         // What the list shows and how, in one place: the filter, then the smart expand/collapse all toggle.
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
             spacing: 6
 
-            Button {
+            MenuField {
                 id: filterButton
                 Layout.fillWidth: true
-                readonly property string label: root.model.archivedOnly
-                    ? "Archivo (" + root.model.archivedCount + ")"
-                    : root.filterNames[root.model.filter] + " (" + root.model.filterCounts[root.model.filter] + ")"
-                      + (root.model.onDiskOnly ? " · en disco" : "")
-                text: label
-                onClicked: filterMenu.show(filterButton)
-                Accessible.name: "Mostrar: " + label
-
-                contentItem: RowLayout {
-                    spacing: 8
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: filterButton.label
-                        elide: Text.ElideRight
-                        color: Theme.ink
-                        font: filterButton.font
-                    }
-
-                    Glyph {
-                        glyph: Theme.icon.chevronDown
-                        size: 12
-                        color: Theme.muted
-                    }
-                }
+                Layout.minimumWidth: 0
+                text: root.model.archivedOnly ? "Archivo"
+                      : root.filterNames[root.model.filter] + (root.model.onDiskOnly ? " · En disco" : "")
+                count: root.model.archivedOnly ? root.model.archivedCount
+                                               : root.model.filterCounts[root.model.filter]
+                menu: filterMenu
+                Accessible.name: "Filtrar la biblioteca: " + text + ", " + count
 
                 ActionMenu {
                     id: filterMenu
-                    implicitWidth: filterButton.width
+                    width: Math.max(implicitWidth, filterButton.width)
                     entries: [
                         filterAll, filterToWatch, filterWatching, filterAiring,
                         filterNotStarted, filterWatched, filterFavorites,
@@ -273,74 +181,74 @@ Rectangle {
 
                     MenuEntry {
                         id: filterAll
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.All
-                        text: root.filterNames[LibraryModel.All] + " (" + root.model.filterCounts[LibraryModel.All] + ")"
+                        text: root.filterNames[LibraryModel.All]
+                        detail: root.model.filterCounts[LibraryModel.All]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.All
                         onTriggered: root.selectFilter(LibraryModel.All)
                     }
 
                     MenuEntry {
                         id: filterToWatch
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.ToWatch
-                        text: root.filterNames[LibraryModel.ToWatch] + " (" + root.model.filterCounts[LibraryModel.ToWatch] + ")"
+                        text: root.filterNames[LibraryModel.ToWatch]
+                        detail: root.model.filterCounts[LibraryModel.ToWatch]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.ToWatch
                         onTriggered: root.selectFilter(LibraryModel.ToWatch)
                     }
 
                     MenuEntry {
                         id: filterWatching
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Watching
-                        text: root.filterNames[LibraryModel.Watching] + " (" + root.model.filterCounts[LibraryModel.Watching] + ")"
+                        text: root.filterNames[LibraryModel.Watching]
+                        detail: root.model.filterCounts[LibraryModel.Watching]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.Watching
                         onTriggered: root.selectFilter(LibraryModel.Watching)
                     }
 
                     MenuEntry {
                         id: filterAiring
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Airing
-                        text: root.filterNames[LibraryModel.Airing] + " (" + root.model.filterCounts[LibraryModel.Airing] + ")"
+                        text: root.filterNames[LibraryModel.Airing]
+                        detail: root.model.filterCounts[LibraryModel.Airing]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.Airing
                         onTriggered: root.selectFilter(LibraryModel.Airing)
                     }
 
                     MenuEntry {
                         id: filterNotStarted
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.NotStarted
-                        text: root.filterNames[LibraryModel.NotStarted] + " (" + root.model.filterCounts[LibraryModel.NotStarted] + ")"
+                        text: root.filterNames[LibraryModel.NotStarted]
+                        detail: root.model.filterCounts[LibraryModel.NotStarted]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.NotStarted
                         onTriggered: root.selectFilter(LibraryModel.NotStarted)
                     }
 
                     MenuEntry {
                         id: filterWatched
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Watched
-                        text: root.filterNames[LibraryModel.Watched] + " (" + root.model.filterCounts[LibraryModel.Watched] + ")"
+                        text: root.filterNames[LibraryModel.Watched]
+                        detail: root.model.filterCounts[LibraryModel.Watched]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.Watched
                         onTriggered: root.selectFilter(LibraryModel.Watched)
                     }
 
                     MenuEntry {
                         id: filterFavorites
-                        readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
-                        text: root.filterNames[LibraryModel.Favorites] + " (" + root.model.filterCounts[LibraryModel.Favorites] + ")"
+                        text: root.filterNames[LibraryModel.Favorites]
+                        detail: root.model.filterCounts[LibraryModel.Favorites]
                         ticks: true
-                        on: active
+                        on: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
                         onTriggered: root.selectFilter(LibraryModel.Favorites)
                     }
 
                     MenuEntry {
                         id: filterArchived
                         wanted: root.model.archivedCount > 0
-                        readonly property bool active: root.model.archivedOnly
-                        text: "Archivo (" + root.model.archivedCount + ")"
+                        text: "Archivo"
+                        detail: root.model.archivedCount
                         ticks: true
-                        on: active
+                        on: root.model.archivedOnly
                         onTriggered: root.archiveRequested()
                     }
 
@@ -351,58 +259,44 @@ Rectangle {
 
                     MenuEntry {
                         id: filterOnDisk
-                        readonly property bool active: root.model.onDiskOnly
                         text: "Solo en disco"
                         ticks: true
-                        on: active
+                        on: root.model.onDiskOnly
                         onTriggered: root.model.onDiskOnly = !root.model.onDiskOnly
                     }
 
                     MenuEntry {
                         id: filterGrouped
-                        readonly property bool active: root.model.grouped
                         text: "Agrupar por franquicia"
                         ticks: true
-                        on: active
+                        on: root.model.grouped
                         onTriggered: root.model.grouped = !root.model.grouped
                     }
                 }
             }
 
-            // Unambiguous double-chevron collapse/expand-all button so it never collides
-            // visually with the filter dropdown's single chevron right beside it.
+            // The double chevron, so that it is not taken for the filter's.
             ToolButton {
                 id: toggleGroupsButton
                 objectName: "toggleGroupsButton"
                 visible: root.model.grouped && root.model.hasGroups
-                implicitWidth: 34
-                implicitHeight: 32
-                padding: 0
+                display: AbstractButton.IconOnly
                 text: root.model.allExpanded ? "Contraer todas las franquicias"
                                              : "Expandir todas las franquicias"
-                Accessible.name: text
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: text
                 onClicked: root.model.allExpanded ? root.model.collapseAll() : root.model.expandAll()
 
                 contentItem: Item {
                     Column {
                         anchors.centerIn: parent
-                        spacing: -3
+                        spacing: -4
 
-                        Glyph {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            glyph: root.model.allExpanded ? Theme.icon.collapseAll : Theme.icon.expandAll
-                            size: 9
-                            color: toggleGroupsButton.hovered ? Theme.ink : Theme.muted
-                        }
-                        Glyph {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            glyph: root.model.allExpanded ? Theme.icon.collapseAll : Theme.icon.expandAll
-                            size: 9
-                            color: toggleGroupsButton.hovered ? Theme.ink : Theme.muted
+                        Repeater {
+                            model: 2
+                            Glyph {
+                                glyph: root.model.allExpanded ? Theme.icon.collapseAll : Theme.icon.expandAll
+                                size: 11
+                                color: toggleGroupsButton.hovered ? Tokens.ink : Tokens.secondary
+                            }
                         }
                     }
                 }
@@ -417,10 +311,10 @@ Rectangle {
             model: root.model
             // The rows keep the margins of the fields above; the keyboard's frame, around a row,
             // stays inside the pane.
-            leftMargin: 12
-            rightMargin: 12
-            topMargin: 4
-            bottomMargin: 4
+            leftMargin: 8
+            rightMargin: 8
+            topMargin: 2
+            bottomMargin: 8
             keyNavigationEnabled: true
             activeFocusOnTab: true
             highlightFollowsCurrentItem: false
@@ -482,25 +376,14 @@ Rectangle {
                 required property string caption
                 required property bool fresh
                 required property bool ready
+                required property string problem
                 required property bool isGroup
                 required property var groupId
                 required property int depth
                 required property bool expanded
 
-                width: ListView.view.width - 24
-                height: 36
-                leftInset: 0
-                rightInset: 0
-                topInset: 0
-                bottomInset: 0
-                // Override FluentWinUI3's inherited topPadding/bottomPadding: 8 so the 28 px poster
-                // stays centered inside the 36 px hover pill without protruding below it.
-                topPadding: 0
-                bottomPadding: 0
-                // Keep >= 8 px left offset so Fluent's active left bar (x=4..7 px) stays clear;
-                // top-level grouped rows reserve a 28×36 px chevron column so all posters align at x=38.
-                leftPadding: root.model.grouped ? (depth === 0 ? 8 : 38 + depth * 20) : 14
-                rightPadding: 8
+                width: ListView.view.width - 16
+                height: 38
                 // A folded franchise stands for the anime of its own that is open.
                 highlighted: isGroup ? groupId === root.selectedGroup
                                        || (!expanded && !root.selectedGroup && root.selectedSlug !== ""
@@ -512,15 +395,15 @@ Rectangle {
                     list.forceActiveFocus(Qt.MouseFocusReason)
                     root.activateRow(index, false)
                 }
-                Accessible.name: title + ", " + caption + (isGroup && fresh ? ", con episodios nuevos" : "")
+                // Under the title, only what is happening.
+                readonly property string notice: problem !== "" ? problem
+                                                 : !fresh ? "" : isGroup ? "Episodios nuevos" : caption
+                Accessible.name: [title, caption, notice !== caption ? notice : ""]
+                                 .filter(part => part !== "").join(", ")
                 ToolTip.visible: hovered && !chevronBtn.hovered && titleLabel.truncated
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: title + "\n" + caption
-
-                // Fluent frames the row reached with Tab; the arrows move the keyboard without
-                // that, so the same frame is drawn here.
-                FocusRing { target: row }
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
@@ -528,76 +411,62 @@ Rectangle {
                 }
                 Keys.onMenuPressed: rowMenu.openFor(row.index, row.slug, row.title, row.isGroup, row)
 
-                contentItem: RowLayout {
-                    spacing: 8
+                contentItem: Item {
+                    // Which way the franchise is, at the start of its line, and the way to turn it
+                    // without opening it: the posters stay aligned.
+                    AbstractButton {
+                        id: chevronBtn
+                        visible: row.isGroup
+                        x: -row.leftPadding
+                        width: 28
+                        height: parent.height
+                        focusPolicy: Qt.NoFocus
+                        text: row.expanded ? "Contraer " + row.title : "Expandir " + row.title
+                        Accessible.onPressAction: click()
+                        onClicked: root.model.toggleGroup(row.groupId)
 
-                    // Unfolds the franchise in place; 28×36 px click-isolated button never opens
-                    // FranchisePage. Non-group top-level rows keep the column so posters align.
-                    Item {
-                        visible: root.model.grouped && row.depth === 0
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 36
-                        Layout.rightMargin: -6
-
-                        AbstractButton {
-                            id: chevronBtn
-                            visible: row.isGroup
-                            anchors.fill: parent
-                            padding: 0
-                            hoverEnabled: true
-                            focusPolicy: Qt.NoFocus
-                            text: row.expanded ? "Contraer " + row.title : "Expandir " + row.title
-                            Accessible.name: text
-                            Accessible.onPressAction: click()
-                            onClicked: root.model.toggleGroup(row.groupId)
-
-                            background: Rectangle {
-                                anchors.fill: parent
-                                anchors.leftMargin: 3
-                                anchors.rightMargin: 3
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
-                                radius: Theme.radiusSm
-                                color: chevronBtn.down ? Theme.pressSubtle
-                                       : chevronBtn.hovered ? Theme.hoverSubtle : "transparent"
-                            }
-
-                            contentItem: Item {
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    glyph: row.expanded ? Theme.icon.chevronDown : Theme.icon.chevronRight
-                                    size: 10
-                                    color: chevronBtn.hovered ? Theme.ink : Theme.muted
-                                }
+                        contentItem: Item {
+                            Glyph {
+                                anchors.centerIn: parent
+                                glyph: row.expanded ? Theme.icon.chevronDown : Theme.icon.chevronRight
+                                size: 10
+                                color: chevronBtn.hovered ? Tokens.ink : Tokens.muted
                             }
                         }
                     }
-
                     Picture {
-                        Layout.preferredWidth: 20
-                        Layout.preferredHeight: 28
-                        Layout.alignment: Qt.AlignVCenter
+                        id: poster
+                        x: 28 - row.leftPadding + row.depth * 18
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 23
+                        height: 32
                         source: row.posterUrl
                     }
+                    Column {
+                        anchors.left: poster.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: -1
 
-                    Label {
-                        id: titleLabel
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        text: row.title
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.body
-                        font.weight: row.highlighted ? Font.DemiBold : Font.Normal
-                        color: row.highlighted ? Theme.ink : (row.ready ? Theme.ink : Theme.muted)
-                    }
-
-                    Rectangle {
-                        visible: row.fresh
-                        Layout.preferredWidth: 6
-                        Layout.preferredHeight: 6
-                        Layout.alignment: Qt.AlignVCenter
-                        radius: 3
-                        color: Theme.accent
+                        Label {
+                            id: titleLabel
+                            width: parent.width
+                            text: row.title
+                            elide: Text.ElideRight
+                            color: row.ready || row.highlighted ? Tokens.ink : Tokens.secondary
+                            Accessible.ignored: true
+                        }
+                        Label {
+                            width: parent.width
+                            visible: text !== ""
+                            text: row.notice
+                            elide: Text.ElideRight
+                            color: row.problem !== "" ? Tokens.danger : Tokens.ink
+                            font.pixelSize: Tokens.metaSize
+                            font.weight: Font.DemiBold
+                            Accessible.ignored: true
+                        }
                     }
                 }
             }
@@ -616,7 +485,7 @@ Rectangle {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    color: Theme.muted
+                    color: Tokens.muted
                     // A search looks through the whole library, whatever the filter.
                     text: parent.searching ? "Nada en la biblioteca coincide con «" + root.model.search + "»"
                                            : root.emptyText
@@ -673,7 +542,7 @@ Rectangle {
 
         MenuEntry {
             id: openRow
-            text: rowMenu.rowIsGroup ? "Abrir franquicia" : "Abrir anime"
+            text: rowMenu.rowIsGroup ? "Ver franquicia" : "Ver ficha"
             onTriggered: root.activateRow(rowMenu.rowIndex, false)
         }
 

@@ -53,6 +53,7 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     rebuild_timer_.setSingleShot(true);
     rebuild_timer_.setInterval(40);
     connect(&rebuild_timer_, &QTimer::timeout, this, [this] {
+        readFailures();
         rebuildRows();
         rebuildShelves();
         rebuildFranchise();
@@ -70,8 +71,10 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     connect(&franchise_timer_, &QTimer::timeout, this, &LibraryModel::rebuildFranchise);
     connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this](qint64 id) {
         const auto task = downloads_.task(id);
-        // A cancelled episode is missing again, though its row may stay.
-        if (task && task->state == downloads::TaskState::Cancelled) {
+        // A cancelled episode is missing again, though its row may stay; a failure shows in the
+        // list for as long as it lasts.
+        if (task && (task->state == downloads::TaskState::Cancelled ||
+                     (task->state == downloads::TaskState::Failed) != failed_tasks_.contains(id))) {
             rebuild_timer_.start();
         }
         const auto* group = franchiseFor(selected_franchise_);
@@ -86,7 +89,28 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     clock_timer_.setInterval(std::chrono::seconds(30));
     connect(&clock_timer_, &QTimer::timeout, this, &LibraryModel::tickClock);
     updateClock(QDateTime::currentDateTimeUtc(), false);
+    readFailures();
     reload();
+}
+
+void LibraryModel::readFailures() {
+    failures_.clear();
+    failed_tasks_.clear();
+    for (const auto& task : downloads_.tasks()) {
+        if (task.state == downloads::TaskState::Failed) {
+            failures_[task.slug].append(task.number);
+            failed_tasks_.insert(task.id);
+        }
+    }
+}
+
+QString LibraryModel::problemOf(const QList<double>& episodes) {
+    if (episodes.isEmpty()) {
+        return {};
+    }
+    return episodes.size() == 1
+               ? QStringLiteral("No se pudo descargar · ") + display::shortEpisode(episodes.first())
+               : QStringLiteral("No se pudieron descargar %1 episodios").arg(episodes.size());
 }
 
 void LibraryModel::start() {
@@ -1141,6 +1165,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                          .depth = item.depth,
                          .expanded = item.group != 0 && unfolded(item.group),
                          .ready = entry.unwatchedOnDisk > 0,
+                         .problem = problemOf(failures_.value(entry.slug)),
                          .score = entry.score.value_or(0)});
             if (item.depth == 0) {
                 auto card = workMap(entry);
@@ -1158,6 +1183,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         const bool group_named = named(group->title);
         bool group_ready = false;
         bool group_fresh = false;
+        QList<double> group_failures;
         for (const auto& slug : group->members) {
             const auto idx = entry_index_.constFind(slug);
             if (idx == entry_index_.cend())
@@ -1168,6 +1194,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             if (shown(entries_[*idx], group_named)) {
                 matched.append(*idx);
                 group_fresh = group_fresh || entries_[*idx].newEpisodes > 0;
+                group_failures.append(failures_.value(slug));
             }
         }
         std::ranges::sort(matched);
@@ -1193,7 +1220,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                      .isGroup = true,
                      .depth = 0,
                      .expanded = unfolded(group->id),
-                     .ready = group_ready});
+                     .ready = group_ready,
+                     .problem = unfolded(group->id) ? QString() : problemOf(group_failures)});
         overview_.append(QVariantMap{{QStringLiteral("groupId"), group->id},
                                      {QStringLiteral("slug"), QString()},
                                      {QStringLiteral("title"), group->title},
@@ -1244,6 +1272,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         }
         if (a.fresh != b.fresh) {
             roles.append(FreshRole);
+        }
+        if (a.problem != b.problem) {
+            roles.append(ProblemRole);
         }
         if (a.favorite != b.favorite) {
             roles.append(FavoriteRole);
@@ -1452,6 +1483,8 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return row.expanded;
     case ReadyRole:
         return row.ready;
+    case ProblemRole:
+        return row.problem;
     case ScoreRole:
         return row.score;
     default:
@@ -1817,6 +1850,7 @@ QHash<int, QByteArray> LibraryModel::roleNames() const {
         {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
         {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
         {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"},
+        {ProblemRole, "problem"},
         {ScoreRole, "score"},
     };
     return kRoles;

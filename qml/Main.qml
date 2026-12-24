@@ -12,6 +12,11 @@ ApplicationWindow {
     function showPage(index) {
         tabs.currentIndex = index
     }
+    // Once it is known which page it opens on.
+    property bool placed: false
+    // The pages, each there from the first time it is on view and kept as it was left.
+    readonly property LibraryPage libraryPage: libraryPlace.item as LibraryPage
+    readonly property CatalogPage catalogPage: catalogPlace.item as CatalogPage
 
     // Where the user has been, for ← and → as in Steam: the tab and what it showed. A new place
     // drops the places ahead of the current one, as a browser does.
@@ -24,9 +29,10 @@ ApplicationWindow {
     // What had it when something opened a new place, until that place is recorded.
     property var leaving: null
     function here() {
-        return { page: tabs.currentIndex, library: libraryPage.location(),
-                 catalog: catalogPage.depth > 1 ? app.catalogAnime.slug : "",
-                 catalogFrom: catalogPage.from }
+        return { page: tabs.currentIndex,
+                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, from: "library" },
+                 catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "",
+                 catalogFrom: catalogPage?.from ?? "catalog" }
     }
     function remember() {
         if (travelling)
@@ -49,11 +55,11 @@ ApplicationWindow {
         travelling = true
         const place = history[index]
         tabs.currentIndex = place.page
-        libraryPage.restore(place.library)
+        libraryPage?.restore(place.library)
         if (place.catalog)
-            catalogPage.openAnime(place.catalog, place.catalogFrom, true)
+            catalogPage?.openAnime(place.catalog, place.catalogFrom, true)
         else
-            catalogPage.home()
+            catalogPage?.home()
         historyIndex = index
         travelling = false
         arrive(index, reason)
@@ -113,13 +119,7 @@ ApplicationWindow {
 
     function openCatalogGenre(slug) {
         showPage(1)
-        if (typeof catalogPage.filterByGenre === "function") {
-            catalogPage.filterByGenre(slug)
-        } else {
-            catalogPage.home()
-            app.catalog.clearFilters()
-            app.catalog.genre = slug
-        }
+        catalogPage.filterByGenre(slug)
     }
 
     function searchCatalog(text) {
@@ -193,6 +193,7 @@ ApplicationWindow {
         // It opens on the page it was left on.
         const page = Number(app.settings.value("window/page", 0))
         tabs.currentIndex = page >= 0 && page <= 3 ? page : 0
+        placed = true
         rememberLater.restart()
         tintTitleBar()
         // Started in the tray, it stays hidden until asked for.
@@ -242,149 +243,91 @@ ApplicationWindow {
         onClicked: if (wasChecked) reselected()
     }
 
-    header: Rectangle {
-        implicitHeight: 48
-        color: Theme.pane
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 8
-            spacing: 8
-
-            TabBar {
-                id: tabs
-                Layout.alignment: Qt.AlignBottom
-                background: null
-                onCurrentIndexChanged: {
-                    window.app.settings.setValue("window/page", currentIndex)
-                    rememberLater.restart()
-                }
-                PageTab {
-                    text: "Biblioteca"
-                    onReselected: libraryPage.select("")
-                }
-                PageTab {
-                    text: "Catálogo"
-                    onReselected: catalogPage.home()
-                }
-                PageTab { text: "Horario" }
-                PageTab { text: "Descargas" }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            AbstractButton {
-                id: updateHeaderPill
-                objectName: "updateHeaderPill"
-                visible: window.app.updater.pillVisible
-                Layout.alignment: Qt.AlignVCenter
-                implicitHeight: 28
-                implicitWidth: pillRow.implicitWidth + leftPadding + rightPadding
-                padding: 0
-                leftPadding: 11
-                rightPadding: 12
-                hoverEnabled: true
-                focusPolicy: Qt.StrongFocus
-                activeFocusOnTab: true
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    updateHeaderPill.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    updateHeaderPill.click()
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: window.app.updater.pillLabel
-                Accessible.onPressAction: click()
-                ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard))
-                                 && window.app.updater.pillTooltip !== ""
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: window.app.updater.pillTooltip
-                onClicked: window.app.updater.handlePillClick()
-
-                background: Rectangle {
-                    radius: 14
-                    color: updateHeaderPill.down
-                           ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.28)
-                           : updateHeaderPill.hovered
-                             ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
-                             : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.13)
-                    border.width: 1
-                    border.color: updateHeaderPill.hovered
-                                  ? Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.55)
-                                  : Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.30)
-                    Behavior on color { ColorAnimation { duration: 110 } }
-                }
-
-                contentItem: RowLayout {
-                    id: pillRow
-                    spacing: 6
-
-                    Glyph {
-                        Layout.alignment: Qt.AlignVCenter
-                        glyph: window.app.updater.pillIcon
-                        size: 12
-                        color: Theme.accentText
-                    }
-
-                    Label {
-                        Layout.alignment: Qt.AlignVCenter
-                        text: window.app.updater.pillLabel
-                        color: Theme.accentText
-                        font.pixelSize: Theme.caption
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-                }
-
-                FocusRing { target: updateHeaderPill; radiusInside: 14 }
-            }
-
-            ToolButton {
-                id: settingsButton
-                icon.source: Theme.source(Theme.icon.settings)
-                display: AbstractButton.IconOnly
-                text: "Ajustes"
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: window.app.updater.hasUnreadReleaseNotes
-                              ? "Ajustes (hay novedades sin leer)" : "Ajustes (Ctrl+,)"
-
-                Rectangle {
-                    visible: window.app.updater.hasUnreadReleaseNotes
-                    anchors.top: parent.top
-                    anchors.right: parent.right
-                    anchors.topMargin: 6
-                    anchors.rightMargin: 6
-                    width: 7
-                    height: 7
-                    radius: 3.5
-                    color: Theme.accent
-                }
-                onClicked: settingsDialog.open()
-            }
+    // The tabs lie over the page, which begins under them, or at the window's top when it says so
+    // (`underTabs`, with TabsScrim over what scrolls there).
+    TabBar {
+        id: tabs
+        z: 2
+        x: 16
+        y: 2
+        width: Math.min(implicitWidth, parent.width - corner.width - x - 16)
+        onCurrentIndexChanged: {
+            window.app.settings.setValue("window/page", currentIndex)
+            rememberLater.restart()
         }
+        PageTab {
+            text: "Biblioteca"
+            onReselected: window.libraryPage.select("")
+        }
+        PageTab {
+            text: "Catálogo"
+            onReselected: window.catalogPage.home()
+        }
+        PageTab { text: "Horario" }
+        PageTab { text: "Descargas" }
+    }
 
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.stroke
+    Row {
+        id: corner
+        z: 2
+        anchors.right: parent.right
+        anchors.rightMargin: 10
+        y: (Tokens.topBarHeight - height) / 2
+        spacing: 6
+
+        Button {
+            id: updateHeaderPill
+            objectName: "updateHeaderPill"
+            visible: window.app.updater.pillVisible
+            anchors.verticalCenter: parent.verticalCenter
+            implicitHeight: 30
+            leftPadding: 12
+            rightPadding: 14
+            onArt: true
+            font.pixelSize: Tokens.metaSize
+            icon.width: 14
+            icon.height: 14
+            icon.source: Theme.source(window.app.updater.pillIcon)
+            text: window.app.updater.pillLabel
+            ToolTip.visible: (hovered || visualFocus) && window.app.updater.pillTooltip !== ""
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
+            ToolTip.text: window.app.updater.pillTooltip
+            onClicked: window.app.updater.handlePillClick()
+        }
+        ToolButton {
+            id: settingsButton
+            readonly property bool news: window.app.updater.hasUnreadReleaseNotes
+
+            anchors.verticalCenter: parent.verticalCenter
+            icon.source: Theme.source(Theme.icon.settings)
+            icon.color: Tokens.ink
+            display: AbstractButton.IconOnly
+            text: news ? "Ajustes (hay novedades sin leer)" : "Ajustes (Ctrl+,)"
+            Accessible.name: news ? text : "Ajustes"
+            onClicked: settingsDialog.open()
+
+            Rectangle {
+                visible: settingsButton.news
+                x: parent.width - 13
+                y: 5
+                width: 8
+                height: 8
+                radius: 4
+                color: Tokens.accent
+            }
         }
     }
 
-    StackLayout {
-        anchors.fill: parent
-        currentIndex: tabs.currentIndex
+    component Place: LazyPage {
+        required property int index
+        shown: window.placed && tabs.currentIndex === index
+    }
 
-        LibraryPage {
-            id: libraryPage
+    Place {
+        id: libraryPlace
+        index: 0
+        sourceComponent: LibraryPage {
             objectName: "libraryPage"
             app: window.app
             onActionFailed: text => toast.show(text, true)
@@ -396,45 +339,40 @@ ApplicationWindow {
             onSelectedChanged: rememberLater.restart()
             onSelectedGroupChanged: rememberLater.restart()
             onShowGridChanged: rememberLater.restart()
+            onOpenGenre: slug => window.openCatalogGenre(slug)
         }
-
-        CatalogPage {
-            id: catalogPage
+    }
+    Place {
+        id: catalogPlace
+        index: 1
+        sourceComponent: CatalogPage {
             objectName: "catalogPage"
             app: window.app
-            active: StackLayout.isCurrentItem
+            active: catalogPlace.shown
             onDepthChanged: rememberLater.restart()
             onBack: window.goBack()
             onShowDownloads: window.showPage(3)
+            onShowSchedule: window.showPage(2)
         }
-
-        SchedulePage {
-            id: schedulePage
+    }
+    Place {
+        id: schedulePlace
+        index: 2
+        sourceComponent: SchedulePage {
             objectName: "schedulePage"
             app: window.app
-            active: StackLayout.isCurrentItem
+            active: schedulePlace.shown
             onOpenAnime: slug => window.openAnime(slug, "schedule")
         }
-
-        DownloadsPage {
+    }
+    Place {
+        index: 3
+        sourceComponent: DownloadsPage {
             objectName: "downloadsPage"
             app: window.app
             onBrowseCatalog: window.showPage(1)
             onOpenAnime: slug => window.openAnime(slug, "downloads")
         }
-    }
-
-    Connections {
-        target: libraryPage
-        ignoreUnknownSignals: true
-        function onOpenGenre(slug) { window.openCatalogGenre(slug) }
-    }
-    Connections {
-        target: catalogPage
-        ignoreUnknownSignals: true
-        function onOpenGenre(slug) { window.openCatalogGenre(slug) }
-        function onOpenSchedule() { window.showPage(2) }
-        function onShowSchedule() { window.showPage(2) }
     }
 
     // The mouse's side buttons go back and forward, as in Explorer; other buttons pass through.
@@ -456,9 +394,9 @@ ApplicationWindow {
     Toast {
         id: toast
         readonly property bool selectionBarVisible:
-            (tabs.currentIndex === 0 && libraryPage.selected !== ""
+            (tabs.currentIndex === 0 && (libraryPage?.selected ?? "") !== ""
              && window.app.libraryAnime.episodes.selectedCount > 0)
-            || (tabs.currentIndex === 1 && catalogPage.selectionBarVisible)
+            || (tabs.currentIndex === 1 && catalogPage?.selectionBarVisible === true)
         bottomInset: (downloadBar.visible ? downloadBar.height : 0)
                      + (selectionBarVisible ? 68 : 0) + 24
     }
@@ -567,9 +505,9 @@ ApplicationWindow {
         value: {
             if (tabs.currentIndex === 3)
                 return "downloads"
-            if (tabs.currentIndex === 1 && catalogPage.depth > 1)
+            if (tabs.currentIndex === 1 && catalogPage && catalogPage.depth > 1)
                 return "anime/" + window.app.catalogAnime.slug
-            if (tabs.currentIndex !== 0 || libraryPage.selectedGroup || libraryPage.showGrid)
+            if (tabs.currentIndex !== 0 || !libraryPage || libraryPage.selectedGroup || libraryPage.showGrid)
                 return ""
             return libraryPage.selected ? "anime/" + libraryPage.selected : "library"
         }

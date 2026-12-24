@@ -1184,6 +1184,15 @@ private slots:
         QCOMPARE(paused_many_view.barText(), QStringLiteral("En pausa · 3 episodios pendientes"));
         QCOMPARE(paused_many_view.pendingTaskCount(), 3);
 
+        // Queued and nothing paused: it waits its turn, "En pausa" would be false.
+        Fixture queued_one;
+        QVERIFY(queued_one.open());
+        QVERIFY(queued_one.add(1, downloads::TaskState::Queued));
+        queued_one.manager->start(false);
+        app::DownloadsView queued_one_view(*queued_one.manager, *queued_one.library,
+                                           *queued_one.player, *queued_one.settings);
+        QCOMPARE(queued_one_view.barText(), QStringLiteral("En cola · 1 episodio pendiente"));
+
         // Error singular (1 completed + 1 failed).
         Fixture err_one;
         QVERIFY(err_one.open());

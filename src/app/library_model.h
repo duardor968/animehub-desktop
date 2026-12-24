@@ -116,6 +116,8 @@ public:
         ExpandedRole,
         // Something unwatched is on disk: the row reads bright, as Steam's installed games.
         ReadyRole,
+        // The download that went wrong, for its line: "No se pudo descargar · Ep. 5".
+        ProblemRole,
         // The person's score, 1 to 10; 0 without one, and for a franchise.
         ScoreRole,
     };
@@ -300,6 +302,9 @@ private:
     // or the whole list when its shape changed.
     void applyChanges();
     void recount();
+    // The failed downloads again, for the rows that say them.
+    void readFailures();
+    [[nodiscard]] static QString problemOf(const QList<double>& episodes);
     void rebuildRows(bool force_groups_emit = false);
     void rebuildShelves();
     void tickClock();
@@ -347,6 +352,8 @@ private:
     QList<library::LibraryEntry> entries_;
     QHash<QString, int> entry_index_;
     library::SequelLinks sequels_;
+    QHash<QString, QList<double>> failures_; // the episodes whose download failed, by anime
+    QSet<qint64> failed_tasks_;
     struct Row {
         QString slug;
         QString title;
@@ -360,6 +367,7 @@ private:
         int depth = 0;
         bool expanded = false;
         bool ready = false;
+        QString problem;
         int score = 0;
         bool operator==(const Row&) const = default;
     };

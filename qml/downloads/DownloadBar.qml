@@ -1,11 +1,11 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Ultra-slim 36 px bottom download status bar (Steam / VS Code style) shown on every page
-// except Descargas while any download is unfinished, paused, or failed. A full-bleed 2 px
-// progress hairline runs across its top edge; clicking or pressing Enter/Space opens Descargas.
+// The bar at the foot of the window while something is unfinished, on every page but Descargas,
+// which says all of it: what is downloading, how far (a line along its edge) and what went wrong.
+// The bar opens Descargas; its button does the one thing that applies to the queue.
 Item {
     id: root
 
@@ -13,253 +13,144 @@ Item {
 
     signal clicked()
 
-    readonly property string barState: downloads.barState
-    readonly property bool active: barState === "active"
-    readonly property bool paused: barState === "paused"
-    readonly property bool failed: barState === "error"
-    readonly property bool waitingSchedule: downloads.barWaitingSchedule
-    readonly property bool queuePaused: downloads.barQueuePaused
-    readonly property bool warningState: waitingSchedule || queuePaused
-    readonly property string displayText: downloads.barBannerText !== ""
-                                          ? downloads.barBannerText
-                                          : downloads.barText
-    readonly property bool indeterminate: active && downloads.barProgress <= 0
-    readonly property color barAccent: failed ? Theme.danger
-                                     : (paused || warningState) ? Theme.warning
-                                     : Theme.accent
-    readonly property color warningRestFill: Qt.tint(Theme.pane,
-                                                     Qt.rgba(Theme.warning.r, Theme.warning.g,
-                                                             Theme.warning.b, 0.09))
-    readonly property color warningHoverFill: Qt.tint(Theme.hover,
-                                                      Qt.rgba(Theme.warning.r, Theme.warning.g,
-                                                              Theme.warning.b, 0.12))
-    readonly property string statsText: {
-        const speed = downloads.barSpeedText
-        const pct = downloads.barPercentText
-        if (speed !== "" && pct !== "")
-            return speed + " · " + pct
-        if (speed !== "")
-            return speed
-        if (pct !== "")
-            return pct
-        if (failed && downloads.canRetryFailed)
-            return "Reintentar disponible"
-        return ""
+    readonly property bool active: downloads.barState === "active"
+    readonly property bool failed: downloads.barState === "error"
+    readonly property string headline: downloads.barBannerText !== "" ? downloads.barBannerText : downloads.barText
+    readonly property string figures: active
+        ? [downloads.activeSlotsText, downloads.barSpeedText, downloads.barPercentText]
+          .filter(part => part !== "").join(" · ") : ""
+
+    implicitHeight: Tokens.downloadBarHeight
+
+    Rectangle {
+        anchors.fill: parent
+        color: Tokens.base
+
+        Rectangle {
+            visible: !Tokens.dark || Tokens.contrast
+            width: parent.width
+            height: 1
+            color: Tokens.hairline
+        }
     }
 
-    implicitHeight: 36
-
-    HoverHandler { id: barHover }
-
-    // Background click target kept as a sibling of the inline transport ToolButton (zero nested buttons).
     AbstractButton {
-        id: barButton
+        id: bar
         anchors.fill: parent
-        padding: 0
-        hoverEnabled: true
         focusPolicy: Qt.StrongFocus
-        activeFocusOnTab: true
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            barButton.click()
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            barButton.click()
-        }
-        Accessible.role: Accessible.Button
-        Accessible.name: "Descargas: " + root.displayText
-                         + (root.statsText !== "" ? ", " + root.statsText : "")
-                         + (root.downloads.barProblem !== "" ? ", " + root.downloads.barProblem : "")
-                         + (root.downloads.barNotice !== "" ? ", " + root.downloads.barNotice : "")
-        Accessible.onPressAction: barButton.click()
+        Keys.onReturnPressed: click()
+        Keys.onEnterPressed: click()
+        Accessible.name: ["Descargas: " + root.headline, root.figures, root.downloads.barProblem, root.downloads.barNotice]
+                         .filter(part => part !== "").join(", ")
+        Accessible.onPressAction: click()
         onClicked: root.clicked()
 
         background: Rectangle {
-            color: barButton.down ? Theme.raised
-                   : (barButton.hovered || barHover.hovered)
-                     ? (root.warningState ? root.warningHoverFill : Theme.hover)
-                     : (root.warningState ? root.warningRestFill : Theme.pane)
-            Behavior on color { ColorAnimation { duration: 110 } }
+            color: Tokens.layer(bar.down ? 0.02 : bar.hovered ? 0.04 : 0)
+            Behavior on color { ColorAnimation { duration: Tokens.fast } }
+            FocusRing { target: bar; radiusInside: 0; inset: true }
+        }
+        contentItem: Item {
+            Glyph {
+                id: mark
+                x: 18
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: root.failed ? Theme.icon.warning
+                       : root.downloads.barWaitingSchedule ? Theme.icon.clock
+                       : !root.active && root.downloads.canResumeAll ? Theme.icon.pause
+                       : Theme.icon.download
+                color: root.failed ? Tokens.danger : Tokens.secondary
+            }
+            Label {
+                id: words
+                anchors.left: mark.right
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(Math.ceil(implicitWidth), Math.max(0, side.x - x - 20))
+                text: root.headline
+                elide: Text.ElideRight
+                Accessible.ignored: true
+                ToolTip.visible: bar.hovered && truncated
+                ToolTip.delay: Tokens.tooltipDelay
+                ToolTip.timeout: Tokens.tooltipTimeout
+                ToolTip.text: text
+            }
+            Row {
+                id: side
+                x: parent.width - width - (action.visible ? 62 : 18)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 14
 
-            // Full-bleed 2 px top progress hairline.
-            Rectangle {
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: 2
-                color: Theme.stroke
-
-                Rectangle {
-                    id: progressFill
-                    property real pulseOpacity: 0.85
-
-                    height: parent.height
-                    width: root.active
-                           ? (root.indeterminate ? parent.width
-                                                 : parent.width * Math.min(1, Math.max(0, root.downloads.barProgress)))
-                           : (root.downloads.barProgress > 0
-                              ? parent.width * Math.min(1, root.downloads.barProgress)
-                              : parent.width)
-                    color: root.barAccent
-                    opacity: root.indeterminate ? pulseOpacity : (root.active ? 1.0 : 0.85)
-
-                    SequentialAnimation on pulseOpacity {
-                        running: root.visible && root.indeterminate
-                        loops: Animation.Infinite
-                        NumberAnimation { from: 0.35; to: 0.95; duration: 900; easing.type: Easing.InOutSine }
-                        NumberAnimation { from: 0.95; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
-                    }
-
-                    Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-                    Behavior on color { ColorAnimation { duration: 150 } }
+                // MEGA's or transfer.it's quota, while it holds something back.
+                Label {
+                    id: notice
+                    visible: text !== ""
+                    width: Math.min(Math.ceil(implicitWidth), Math.round(root.width * 0.32))
+                    text: root.downloads.barNotice
+                    elide: Text.ElideRight
+                    color: Tokens.warning
+                    font.pixelSize: Tokens.metaSize
+                    Accessible.ignored: true
+                    ToolTip.visible: bar.hovered && truncated && !words.truncated
+                    ToolTip.delay: Tokens.tooltipDelay
+                    ToolTip.timeout: Tokens.tooltipTimeout
+                    ToolTip.text: text
+                }
+                Label {
+                    visible: text !== ""
+                    text: root.downloads.barProblem
+                    color: Tokens.danger
+                    font.pixelSize: Tokens.metaSize
+                    font.weight: Font.DemiBold
+                    Accessible.ignored: true
+                }
+                Label {
+                    visible: text !== ""
+                    text: root.figures
+                    color: Tokens.muted
+                    font.pixelSize: Tokens.metaSize
+                    font.features: ({ "tnum": 1 })
+                    Accessible.ignored: true
                 }
             }
-
-            // Inset target keeps all four edges of the focus ring visible inside the window border.
-            Item {
-                id: focusTarget
-                anchors.fill: parent
-                anchors.margins: 3
-            }
-
-            FocusRing { target: barButton; anchors.fill: focusTarget; radiusInside: 0 }
         }
-
-        contentItem: Item {}
     }
 
-    RowLayout {
-        anchors.fill: parent
-        anchors.topMargin: 2
-        anchors.leftMargin: 16
-        anchors.rightMargin: 12
-        spacing: 10
+    // How far, along the bar's own top edge.
+    ProgressBar {
+        width: parent.width
+        visible: root.active || root.downloads.barProgress > 0
+        indeterminate: root.active && root.downloads.barProgress <= 0
+        value: root.downloads.barProgress
+        tone: root.active ? Tokens.accent : Tokens.muted
+        Accessible.name: "Progreso de la descarga"
+    }
 
-        Glyph {
-            glyph: root.failed ? Theme.icon.warning
-                   : root.waitingSchedule ? Theme.icon.clock
-                   : (root.queuePaused || root.paused) ? Theme.icon.pause
-                   : Theme.icon.download
-            size: 13
-            color: root.barAccent
-        }
+    ToolButton {
+        id: action
+        // The same words as in Descargas, where a closed schedule leaves «Pausar cola» beside
+        // «Iniciar ahora».
+        readonly property string step: root.failed ? (root.downloads.canRetryFailed ? "retry" : "")
+            : !root.downloads.queueRunning ? "resume"
+            : root.downloads.scheduleBlocked ? "now"
+            : !root.active && root.downloads.canResumeAll ? "all" : "pause"
 
-        Label {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            text: root.displayText
-            color: Theme.ink
-            font.pixelSize: Theme.caption
-            font.weight: Font.DemiBold
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            Accessible.ignored: true
-            HoverHandler { id: textHover }
-            ToolTip.visible: textHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-        }
-
-        Label {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            Layout.maximumWidth: Math.min(Math.ceil(implicitWidth),
-                                          Math.max(120, Math.round(root.width * 0.30)))
-            visible: text !== ""
-            text: root.downloads.barProblem
-            color: Theme.danger
-            font.pixelSize: Theme.caption
-            elide: Text.ElideRight
-            Accessible.ignored: true
-            HoverHandler { id: problemHover }
-            ToolTip.visible: problemHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-        }
-
-        // MEGA quota notice when held back.
-        Label {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            Layout.maximumWidth: Math.min(320, Math.ceil(implicitWidth),
-                                          Math.max(120, Math.round(root.width * 0.32)))
-            visible: text !== ""
-            text: root.downloads.barNotice
-            color: Theme.warning
-            font.pixelSize: Theme.caption
-            elide: Text.ElideRight
-            Accessible.ignored: true
-            HoverHandler { id: noticeHover }
-            ToolTip.visible: noticeHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-        }
-
-        Label {
-            visible: text !== ""
-            text: root.statsText
-            color: root.failed ? Theme.danger : Theme.muted
-            font.pixelSize: Theme.caption
-            font.features: ({ "tnum": 1 })
-            Accessible.ignored: true
-        }
-
-        // Global queue Start/Pause toggle (or Retry when failed, or Resume when individually paused).
-        ToolButton {
-            id: transportButton
-            readonly property bool isRetry: root.failed && root.downloads.canRetryFailed
-            readonly property bool isQueueToggle: root.warningState
-                                                  || (root.active
-                                                      && (root.downloads.canPauseAll
-                                                          || !root.downloads.queueRunning
-                                                          || root.downloads.scheduleBlocked))
-            readonly property bool isResumeOnly: !isQueueToggle && root.paused
-                                                 && root.downloads.canResumeAll
-            readonly property bool queueWillStart: !root.downloads.queueRunning
-                                                   || root.downloads.scheduleBlocked
-            visible: isRetry || isQueueToggle || isResumeOnly
-            Layout.preferredWidth: 30
-            Layout.preferredHeight: 30
-            padding: 0
-            leftPadding: 0
-            rightPadding: 0
-            topPadding: 0
-            bottomPadding: 0
-            display: AbstractButton.IconOnly
-            text: isRetry ? "Reintentar fallidos"
-                  : isQueueToggle ? (queueWillStart ? "Reanudar cola" : "Pausar cola")
-                  : "Reanudar todo"
-            icon.source: Theme.source(isRetry ? Theme.icon.retry
-                                      : isQueueToggle ? (queueWillStart ? Theme.icon.play
-                                                                        : Theme.icon.pause)
-                                      : Theme.icon.download)
-            icon.width: 14
-            icon.height: 14
-            icon.color: isRetry ? Theme.danger
-                        : (isQueueToggle && queueWillStart) ? Theme.warning : Theme.ink
-            ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-            Accessible.name: text
-            onClicked: {
-                if (isRetry)
-                    root.downloads.retryAllFailed()
-                else if (isQueueToggle)
-                    root.downloads.toggleQueueRunning()
-                else
-                    root.downloads.resumeAll()
-            }
-        }
-
-        Glyph {
-            glyph: Theme.icon.chevronRight
-            size: 11
-            color: barButton.hovered || barHover.hovered ? Theme.ink : Theme.muted
+        anchors.right: parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        visible: step !== ""
+        display: AbstractButton.IconOnly
+        text: ({ retry: "Reintentar fallidos", now: "Iniciar ahora", resume: "Reanudar cola",
+                 pause: "Pausar cola", all: "Reanudar todo" })[step] ?? ""
+        icon.source: Theme.source(({ retry: Theme.icon.retry, now: Theme.icon.play, resume: Theme.icon.play,
+                                     pause: Theme.icon.pause, all: Theme.icon.play })[step] ?? "")
+        onClicked: {
+            if (step === "retry")
+                root.downloads.retryAllFailed()
+            else if (step === "all")
+                root.downloads.resumeAll()
+            else
+                root.downloads.toggleQueueRunning()
         }
     }
 }

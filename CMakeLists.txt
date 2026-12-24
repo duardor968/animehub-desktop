@@ -192,9 +192,11 @@ qt_add_qml_module(animehub-desktop
     qml/components/EmptyState.qml
     qml/components/EpisodeCard.qml
     qml/components/Glyph.qml
+    qml/components/LazyPage.qml
     qml/components/LibraryRibbon.qml
     qml/components/LinkText.qml
     qml/components/MenuEntry.qml
+    qml/components/MenuField.qml
     qml/components/ModalDialog.qml
     qml/components/NewBadge.qml
     qml/components/Notice.qml
@@ -207,6 +209,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/SelectionMark.qml
     qml/components/Shelf.qml
     qml/components/StateChip.qml
+    qml/components/TabsScrim.qml
     qml/components/Toast.qml
     qml/components/ViewSwitch.qml
     qml/components/WideTile.qml

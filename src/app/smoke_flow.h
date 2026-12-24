@@ -363,11 +363,12 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         model->setGrouped(false);
         model->setArchivedOnly(false);
         settle();
+        // The page is there once opened.
+        QMetaObject::invokeMethod(window, "showPage", Q_ARG(QVariant, 1));
         auto* catalog = qobject_cast<QQuickItem*>(named("catalogPage"));
         const auto slug = model->slugAt(0);
         if (!check(catalog && !slug.isEmpty(), "catalog fixture, page and an anime"))
             return false;
-        QMetaObject::invokeMethod(window, "showPage", Q_ARG(QVariant, 1));
         const auto open = [&] {
             QMetaObject::invokeMethod(catalog, "openAnime", Q_ARG(QVariant, slug),
                                       Q_ARG(QVariant, QStringLiteral("catalog")),

@@ -251,6 +251,70 @@ private slots:
         downloads.shutdown([] {});
     }
 
+    // A failed download shows in the list, for as long as it lasts and in the folded franchise too.
+    void failedDownloadShowsInTheList() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        library::AnimeRecord record;
+        record.slug = QStringLiteral("a");
+        record.title = QStringLiteral("A");
+        QVERIFY(repo.saveSnapshot(record));
+        QVERIFY(repo.setInLibrary(record.slug, true));
+        QVERIFY(repo.syncEpisodes(
+            record.slug,
+            {{.id = QStringLiteral("a1"), .number = 1}, {.id = QStringLiteral("a2"), .number = 2}},
+            false));
+        QList<qint64> ids;
+        for (const double number : {1.0, 2.0}) {
+            auto task = queue.create(record.slug, number, record.title, api::Audio::Sub,
+                                     downloads::TaskOrigin::Manual,
+                                     cache.filePath(QStringLiteral("a%1").arg(number)));
+            QVERIFY(task);
+            task->state = downloads::TaskState::Failed;
+            QVERIFY(queue.save(*task));
+            ids.append(task->id);
+        }
+        LibraryModel model(service, downloads, api);
+        model.setGrouped(false);
+        const auto problem = [&model](int row) {
+            return model.data(model.index(row, 0), LibraryModel::ProblemRole).toString();
+        };
+        downloads.start(true);
+        QTRY_COMPARE(problem(0), QStringLiteral("No se pudieron descargar 2 episodios"));
+
+        downloads.forget(ids.first());
+        QTRY_COMPARE(problem(0), QStringLiteral("No se pudo descargar · Ep. 2"));
+
+        QVERIFY(model.createFranchise(QStringLiteral("Franquicia"), record.slug));
+        model.setGrouped(true);
+        model.collapseAll();
+        QTRY_COMPARE(model.groupAt(0), model.franchise().value(QStringLiteral("id")).toLongLong());
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(problem(0), QStringLiteral("No se pudo descargar · Ep. 2"));
+        model.expandAll();
+        QTRY_COMPARE(model.rowCount(), 2);
+        QCOMPARE(problem(0), QString());
+        QCOMPARE(problem(1), QStringLiteral("No se pudo descargar · Ep. 2"));
+
+        downloads.setQueueRunning(false);
+        downloads.retry(ids.last()); // queued again, with the queue held
+        QTRY_COMPARE(problem(1), QString());
+        downloads.shutdown([] {});
+    }
+
     // A franchise's page: its works by what sets them apart, where the user is with each, and
     // the main button going on with the one under way.
     void franchiseGoesOnWithTheWorkUnderWay() {

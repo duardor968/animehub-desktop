@@ -13,6 +13,8 @@ Item {
     property var selectedGroup: 0
     // The right pane shows the list as posters.
     property bool showGrid: false
+    // The list goes down from the tabs and the art of the page beside it may reach under both.
+    readonly property bool underTabs: true
     // Where the anime on view was opened from: "library", "schedule", or "downloads".
     property string from: "library"
 
@@ -68,22 +70,19 @@ Item {
         }
     }
 
-    Connections {
-        target: animePage
-        ignoreUnknownSignals: true
-        function onGenreSelected(slug) { page.openGenre(slug) }
-        function onOpenGenre(slug) { page.openGenre(slug) }
-    }
+    readonly property AnimePage animePage: animePane.item as AnimePage
+    readonly property FranchisePage franchisePage: franchisePane.item as FranchisePage
 
     // An anime's page, opened from `origin` ("library" unless said). Unless `quiet` (the list's
     // arrows, ← and →), the keyboard goes to its title, framed when the keyboard opened it.
     function select(slug, origin, quiet) {
         const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
                                                 : InputModality.reason
-        selectedGroup = 0
-        showGrid = false
+        // In this order the pane goes straight to it.
         from = origin || "library"
         selected = slug
+        showGrid = false
+        selectedGroup = 0
         if (!slug)
             return
         app.openLibraryAnime(slug)
@@ -94,9 +93,9 @@ Item {
     function openFranchise(id, quiet) {
         const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
                                                 : InputModality.reason
-        selected = ""
-        showGrid = false
         selectedGroup = id
+        showGrid = false
+        selected = ""
         app.library.openFranchise(id)
         if (!quiet)
             franchisePage.focusTitle(reason)
@@ -129,21 +128,11 @@ Item {
         anchors.fill: parent
         orientation: Qt.Horizontal
 
-        // A hairline between the panes, with no gap beside it; the pointer grabs it 4 px away.
-        handle: Rectangle {
-            id: hairline
-            implicitWidth: 1
-            color: SplitHandle.hovered || SplitHandle.pressed ? Theme.accent : Theme.stroke
-            containmentMask: Item {
-                x: (hairline.width - width) / 2
-                width: 9
-                height: split.height
-            }
-        }
-
         LibraryList {
             id: list
-            SplitView.preferredWidth: page.app.settings.value("library/listWidth", 300)
+            // Over the page beside it.
+            z: 1
+            SplitView.preferredWidth: page.app.settings.value("library/listWidth", 288)
             SplitView.minimumWidth: 240
             SplitView.maximumWidth: 480
             model: page.app.library
@@ -163,9 +152,8 @@ Item {
                 page.select("")
             }
             onGridRequested: {
-                const open = !page.showGrid
                 page.select("")
-                page.showGrid = open
+                page.showGrid = true
             }
             onActivated: (slug, quiet) => page.select(slug, "library", quiet)
             onFranchiseActivated: (id, quiet) => page.openFranchise(id, quiet)
@@ -180,50 +168,59 @@ Item {
             onWidthChanged: if (width > 0) page.app.settings.setValue("library/listWidth", Math.round(width))
         }
 
-        StackLayout {
+        Item {
+            id: beside
             SplitView.fillWidth: true
             SplitView.minimumWidth: 480
-            // Not the widest child's implicit width (an unwrapped synopsis): the split decides.
-            implicitWidth: 480
             // The archive shows itself beside the list: the home and its agenda are the library's.
-            currentIndex: page.selectedGroup ? 2 : page.selected ? 1
-                          : page.showGrid || page.app.library.archivedOnly ? 3 : 0
+            readonly property int pane: page.selectedGroup ? 2 : page.selected ? 1
+                                        : page.showGrid || page.app.library.archivedOnly ? 3 : 0
 
-            LibraryHome {
-                app: page.app
-                onActivated: slug => page.select(slug)
-                onBrowseCatalog: page.browseCatalog()
-                onOpenSchedule: page.openSchedule()
+            LazyPage {
+                shown: beside.pane === 0
+                sourceComponent: LibraryHome {
+                    app: page.app
+                    onActivated: slug => page.select(slug)
+                    onBrowseCatalog: page.browseCatalog()
+                    onOpenSchedule: page.openSchedule()
+                }
             }
-
-            AnimePage {
-                id: animePage
-                view: page.app.libraryAnime
-                steps: page.animeSteps
-                onBack: page.back()
+            LazyPage {
+                id: animePane
+                shown: beside.pane === 1
+                sourceComponent: AnimePage {
+                    view: page.app.libraryAnime
+                    steps: page.animeSteps
+                    onBack: page.back()
+                    onGenreSelected: slug => page.openGenre(slug)
+                }
             }
-
-            FranchisePage {
-                id: franchisePage
-                model: page.app.library
-                steps: [{ text: "Biblioteca", go: () => page.select("") }]
-                onActionFailed: text => page.actionFailed(text)
-                onActivated: slug => page.select(slug)
-                onBack: page.back()
-                onRemoveRequested: (slugs, title) => removal.show(slugs, title, page.app.library.archivedOnly)
+            LazyPage {
+                id: franchisePane
+                shown: beside.pane === 2
+                sourceComponent: FranchisePage {
+                    model: page.app.library
+                    steps: [{ text: "Biblioteca", go: () => page.select("") }]
+                    onActionFailed: text => page.actionFailed(text)
+                    onActivated: slug => page.select(slug)
+                    onBack: page.back()
+                    onRemoveRequested: (slugs, title) => removal.show(slugs, title, page.app.library.archivedOnly)
+                }
             }
-
-            LibraryGrid {
-                library: page.app.library
-                emptyText: page.emptyText
-                emptyDetail: page.app.library.archivedOnly
-                             ? "Al quitar un anime de la biblioteca puedes archivarlo: se guarda aquí "
-                               + "tal como está, avisos incluidos."
-                             : ""
-                emptyAction: page.app.library.archivedOnly ? "Volver a la biblioteca" : ""
-                onEmptyActed: page.app.library.archivedOnly = false
-                onActivated: slug => page.select(slug)
-                onFranchiseActivated: id => page.openFranchise(id)
+            LazyPage {
+                shown: beside.pane === 3
+                sourceComponent: LibraryGrid {
+                    library: page.app.library
+                    emptyText: page.emptyText
+                    emptyDetail: page.app.library.archivedOnly
+                                 ? "Al quitar un anime de la biblioteca puedes archivarlo: se guarda aquí "
+                                   + "tal como está, avisos incluidos."
+                                 : ""
+                    emptyAction: page.app.library.archivedOnly ? "Volver a la biblioteca" : ""
+                    onEmptyActed: page.app.library.archivedOnly = false
+                    onActivated: slug => page.select(slug)
+                    onFranchiseActivated: id => page.openFranchise(id)
+                }
             }
         }
     }
