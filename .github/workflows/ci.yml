@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    # lot/**: work in progress, to build it on Windows without anyone's computer; the branch goes
+    # once it is in dev.
+    branches: [main, dev, "lot/**"]
   pull_request:
 
 permissions:
