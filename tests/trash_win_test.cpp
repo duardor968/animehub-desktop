@@ -169,7 +169,9 @@ private slots:
     // Not even without knowing how much it takes: Windows deletes it and it comes back.
     void bringsBackOneWindowsDeleted() {
         const QTemporaryDir root;
-        const qint64 megas = 60;
+        // Larger than what Windows gives the bin by itself, which is what it does with a limit
+        // that is not a number.
+        const qint64 megas = capacity_.toInt() + 1000;
         const auto path = made(root.filePath(QStringLiteral("a.mp4")), megas);
         bin_->setValue(QStringLiteral("MaxCapacity"), QStringLiteral("none"));
         bin_->sync();
