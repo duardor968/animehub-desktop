@@ -130,6 +130,7 @@ qt_add_executable(animehub-desktop WIN32
   src/app/notices.cpp
   src/app/notices.h
   src/app/notify_snapshot.h
+  src/app/row_reconcile.h
   src/app/schedule.cpp
   src/app/schedule.h
   src/app/shell.cpp
@@ -138,6 +139,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/speed_graph_item.h
   src/app/stats_view.cpp
   src/app/stats_view.h
+  src/app/storage_view.cpp
+  src/app/storage_view.h
   src/app/tray_notifier.cpp
   src/app/tray_notifier.h
   src/app/update_view.cpp

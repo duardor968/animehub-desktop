@@ -444,6 +444,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
     year_view_ = std::make_unique<YearView>(
         *library_, QDir(paths_.data).filePath(QStringLiteral("cache/images")),
         [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
+    storage_view_ = std::make_unique<StorageView>(
+        *library_, *library_model_, *downloads_, [this] { return settings_->downloadDirectory(); });
 
     update::InstallContext update_ctx;
     update_ctx.installDir = QCoreApplication::applicationDirPath();

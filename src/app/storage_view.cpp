@@ -1,0 +1,581 @@
+#include "storage_view.h"
+
+#include "display.h"
+#include "row_reconcile.h"
+
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QPointer>
+#include <QStorageInfo>
+#include <QThreadPool>
+
+#include <algorithm>
+#include <utility>
+
+namespace animehub::app {
+namespace {
+
+using library::Kept;
+
+StorageView::Disk systemDisk(const QString& directory) {
+    // The folder may not exist yet: the disk is that of the first one above it that does.
+    QFileInfo info(directory);
+    while (!info.exists() && info.absolutePath() != info.absoluteFilePath()) {
+        info.setFile(info.absolutePath());
+    }
+    const QStorageInfo storage(info.absoluteFilePath());
+    return storage.isValid()
+               ? StorageView::Disk{.free = storage.bytesAvailable(), .total = storage.bytesTotal()}
+               : StorageView::Disk{};
+}
+
+QString episodes(int count) {
+    return count == 1 ? QStringLiteral("1 episodio") : QStringLiteral("%1 episodios").arg(count);
+}
+
+// Why watched files stay: "2 en la cola de descargas, 1 fuera de la carpeta de descargas".
+QString keptText(const std::map<Kept, int>& kept) {
+    QStringList parts;
+    for (const auto& [reason, count] : kept) {
+        const auto why = [reason] {
+            switch (reason) {
+            case Kept::Unwatched:
+                return QStringLiteral("sin ver");
+            case Kept::Shared:
+                return QStringLiteral("con varios episodios en un archivo");
+            case Kept::Queued:
+                return QStringLiteral("en la cola de descargas");
+            case Kept::Outside:
+                return QStringLiteral("fuera de la carpeta de descargas");
+            case Kept::InUse:
+                return QStringLiteral("en uso");
+            case Kept::Missing:
+                break; // nothing to keep
+            }
+            return QString();
+        }();
+        if (!why.isEmpty()) {
+            parts.append(QStringLiteral("%1 %2").arg(QString::number(count), why));
+        }
+    }
+    return parts.join(QStringLiteral(", "));
+}
+
+} // namespace
+
+StorageView::StorageView(library::LibraryService& library, const LibraryModel& model,
+                         downloads::DownloadManager& downloads, std::function<QString()> directory,
+                         QObject* parent, ReadDisk read_disk)
+    : QAbstractListModel(parent), library_(library), model_(model), downloads_(downloads),
+      directory_(std::move(directory)),
+      read_disk_(read_disk ? std::move(read_disk) : ReadDisk(systemDisk)), cleaner_(library) {
+    refresh_timer_.setSingleShot(true);
+    refresh_timer_.setInterval(100);
+    connect(&refresh_timer_, &QTimer::timeout, this, &StorageView::refresh);
+    const auto soon = [this] {
+        if (active_) {
+            refresh_timer_.start();
+        }
+    };
+    // After the model: it has the titles.
+    connect(&model_, &LibraryModel::entriesChanged, this, soon);
+    connect(&downloads_, &downloads::DownloadManager::taskAdded, this, soon);
+    connect(&downloads_, &downloads::DownloadManager::taskRemoved, this, soon);
+    connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this, soon](qint64 id) {
+        if (const auto task = downloads_.task(id);
+            task && task->state == downloads::TaskState::Cancelled) {
+            soon();
+        }
+    });
+    connect(&cleaner_, &library::StorageCleaner::progress, this, [this](int done, int total) {
+        done_ = done;
+        moving_ = total;
+        emit busyChanged();
+    });
+    connect(&cleaner_, &library::StorageCleaner::cleaned, this, &StorageView::finished);
+    connect(&cleaner_, &library::StorageCleaner::restored, this, &StorageView::restored);
+}
+
+void StorageView::setActive(bool active) {
+    if (active_ == active) {
+        return;
+    }
+    active_ = active;
+    emit activeChanged();
+    if (active_) {
+        refresh();
+    } else {
+        refresh_timer_.stop();
+        selectAll(false);
+        dismiss();
+    }
+}
+
+library::CleanupRules StorageView::rules() const {
+    return {.downloadDirectory = directory_(),
+            .queued = [&downloads = downloads_](const QString& slug, double number) {
+                return downloads.activeTaskFor(slug, number).has_value();
+            }};
+}
+
+void StorageView::refresh() {
+    auto files = library_.repository().storedFiles();
+    if (!files) {
+        emit message(display::storageError(files.error().message), true);
+        return;
+    }
+    files_ = std::move(*files);
+    const auto rules = this->rules();
+    QHash<QString, Row> works;
+    total_ = 0;
+    episodes_ = 0;
+    recoverable_ = 0;
+    recoverable_count_ = 0;
+    for (const auto& file : std::as_const(files_)) {
+        total_ += file.size;
+        const bool goes = !library::keptBecause(file, rules);
+        recoverable_ += goes ? file.size : 0;
+        recoverable_count_ += goes ? 1 : 0;
+        QSet<QString> counted;
+        for (const auto& episode : file.episodes) {
+            auto& row = works[episode.slug];
+            ++episodes_;
+            ++row.episodes;
+            row.watched += episode.watched ? 1 : 0;
+            if (counted.contains(episode.slug)) {
+                continue; // a file of several of its episodes, once
+            }
+            counted.insert(episode.slug);
+            row.bytes += file.size;
+            row.recoverable += goes ? file.size : 0;
+            row.recoverableCount += goes ? 1 : 0;
+        }
+    }
+    qint64 largest = 0;
+    for (const auto& row : std::as_const(works)) {
+        largest = std::max(largest, row.bytes);
+    }
+    QHash<QString, const library::LibraryEntry*> entries;
+    for (const auto& entry : model_.entries()) {
+        entries.insert(entry.slug, &entry);
+    }
+    selected_.removeIf([&works](const QString& slug) { return !works.contains(slug); });
+    QList<Row> rows;
+    rows.reserve(works.size());
+    for (auto it = works.begin(); it != works.end(); ++it) {
+        auto row = it.value();
+        row.slug = it.key();
+        if (const auto* entry = entries.value(row.slug)) {
+            row.title = entry->title;
+            row.posterUrl = entry->posterUrl;
+            row.lastWatched = entry->lastActivityAt;
+        } else if (const auto anime = library_.repository().anime(row.slug); anime && *anime) {
+            row.title = (*anime)->title; // files of one no longer in the library
+            row.posterUrl = (*anime)->posterUrl;
+        }
+        row.selected = selected_.contains(row.slug);
+        row.share = largest > 0 ? static_cast<double>(row.bytes) / static_cast<double>(largest) : 0;
+        rows.append(row);
+    }
+    show(std::move(rows));
+    loaded_ = true;
+    emit changed();
+    readDisk();
+}
+
+void StorageView::readDisk() {
+    QThreadPool::globalInstance()->start(
+        [receiver = QPointer(this), read = read_disk_, directory = directory_()] {
+            const auto disk = read(directory);
+            auto* app = QCoreApplication::instance();
+            if (!app) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                app,
+                [receiver, disk] {
+                    if (receiver) {
+                        receiver->disk_ = disk;
+                        if (receiver->active_) {
+                            emit receiver->changed(); // else, with the reading on its return
+                        }
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void StorageView::show(QList<Row> rows) {
+    std::ranges::sort(rows, [this](const Row& a, const Row& b) {
+        switch (sort_) {
+        case Sort::Size:
+            break;
+        case Sort::Recoverable:
+            if (a.recoverable != b.recoverable) {
+                return a.recoverable > b.recoverable;
+            }
+            break;
+        case Sort::LastWatched:
+            // The longest unseen first: what is least missed.
+            if (a.lastWatched != b.lastWatched) {
+                return a.lastWatched < b.lastWatched;
+            }
+            break;
+        case Sort::Title:
+            if (const int order = QString::localeAwareCompare(a.title, b.title); order != 0) {
+                return order < 0;
+            }
+            return a.slug < b.slug;
+        }
+        return a.bytes != b.bytes ? a.bytes > b.bytes : a.slug < b.slug;
+    });
+    RowReconcile::apply(
+        *this, rows_, rows, [](const Row& row) { return row.slug; },
+        [](const Row& a, const Row& b) {
+            QList<int> roles;
+            if (a.title != b.title) {
+                roles.append({TitleRole, Qt::DisplayRole});
+            }
+            if (a.posterUrl != b.posterUrl) {
+                roles.append(PosterRole);
+            }
+            if (a.bytes != b.bytes) {
+                roles.append(SizeTextRole);
+            }
+            if (a.share != b.share) {
+                roles.append(ShareRole);
+            }
+            if (a.episodes != b.episodes || a.watched != b.watched) {
+                roles.append(EpisodesTextRole);
+            }
+            if (a.recoverable != b.recoverable || a.recoverableCount != b.recoverableCount) {
+                roles.append({RecoverableTextRole, RecoverableCountRole});
+            }
+            if (a.selected != b.selected) {
+                roles.append(SelectedRole);
+            }
+            return roles;
+        });
+}
+
+void StorageView::setSort(Sort sort) {
+    if (sort_ == sort) {
+        return;
+    }
+    sort_ = sort;
+    emit sortChanged();
+    show(rows_);
+}
+
+void StorageView::repaintSelection() {
+    auto rows = rows_;
+    for (auto& row : rows) {
+        row.selected = selected_.contains(row.slug);
+    }
+    show(std::move(rows));
+    emit changed();
+}
+
+void StorageView::select(const QString& slug, bool selected) {
+    if (selected == selected_.contains(slug) || !std::ranges::contains(rows_, slug, &Row::slug)) {
+        return;
+    }
+    if (selected) {
+        selected_.insert(slug);
+    } else {
+        selected_.remove(slug);
+    }
+    repaintSelection();
+}
+
+void StorageView::selectAll(bool selected) {
+    selected_.clear();
+    if (selected) {
+        for (const auto& row : std::as_const(rows_)) {
+            selected_.insert(row.slug);
+        }
+    }
+    repaintSelection();
+}
+
+void StorageView::clean(const QStringList& slugs) {
+    prepare([&slugs](const QString& slug) { return slugs.contains(slug); });
+}
+
+void StorageView::cleanSelected() {
+    prepare([this](const QString& slug) { return selected_.contains(slug); });
+}
+
+void StorageView::cleanAll() {
+    prepare([](const QString&) { return true; });
+}
+
+void StorageView::prepare(const std::function<bool(const QString& slug)>& chosen) {
+    if (busy()) {
+        return;
+    }
+    refresh_timer_.stop();
+    refresh(); // by the library and the queue as they are now
+    const auto rules = this->rules();
+    struct Item {
+        int count = 0;
+        qint64 bytes = 0;
+    };
+    QHash<QString, Item> items;
+    std::map<Kept, int> kept;
+    pending_paths_.clear();
+    int count = 0;
+    qint64 bytes = 0;
+    for (const auto& file : std::as_const(files_)) {
+        const bool any_watched =
+            std::ranges::any_of(file.episodes, &library::StoredFile::Episode::watched);
+        if (!any_watched ||
+            !std::ranges::any_of(file.episodes, chosen, &library::StoredFile::Episode::slug)) {
+            continue;
+        }
+        if (const auto reason = library::keptBecause(file, rules)) {
+            // Watched in part, it stays for the part that is not: it holds several.
+            ++kept[*reason == Kept::Unwatched ? Kept::Shared : *reason];
+            continue;
+        }
+        pending_paths_.append(file.path);
+        auto& item = items[file.episodes.first().slug];
+        ++item.count;
+        item.bytes += file.size;
+        ++count;
+        bytes += file.size;
+    }
+    const auto stays = keptText(kept);
+    if (count == 0) {
+        pending_.clear();
+        emit pendingChanged();
+        emit message(stays.isEmpty() ? QStringLiteral("No hay episodios vistos en disco.")
+                                     : QStringLiteral("Los episodios vistos se quedan en disco: ") +
+                                           stays + QLatin1Char('.'),
+                     false);
+        return;
+    }
+    QVariantList list;
+    QString only;
+    for (const auto& row : std::as_const(rows_)) { // as the page sorts them
+        if (const auto it = items.constFind(row.slug); it != items.cend()) {
+            only = row.title;
+            list.append(
+                QVariantMap{{QStringLiteral("title"), row.title},
+                            {QStringLiteral("text"), episodes(it->count) + QStringLiteral(" · ") +
+                                                         display::bytes(it->bytes)}});
+        }
+    }
+    const auto what = count == 1 ? QStringLiteral("el episodio visto")
+                                 : QStringLiteral("los %1 episodios vistos").arg(count);
+    const auto whose = items.size() == 1 ? only : QStringLiteral("%1 animes").arg(items.size());
+    pending_ = {{QStringLiteral("question"),
+                 QStringLiteral("¿Mover a la Papelera %1 de %2?").arg(what, whose)},
+                {QStringLiteral("detail"),
+                 (count == 1 ? QStringLiteral("Ocupa %1.") : QStringLiteral("Ocupan %1."))
+                         .arg(display::bytes(bytes)) +
+                     QStringLiteral(" El espacio se libera al vaciar la Papelera.")},
+                {QStringLiteral("kept"), stays.isEmpty() ? QString()
+                                                         : QStringLiteral("Se quedan en disco: ") +
+                                                               stays + QLatin1Char('.')},
+                {QStringLiteral("items"), list}};
+    emit pendingChanged();
+}
+
+void StorageView::confirm() {
+    if (pending_.isEmpty() || busy()) {
+        return;
+    }
+    const auto paths = std::exchange(pending_paths_, {});
+    pending_.clear();
+    emit pendingChanged();
+    done_ = 0;
+    moving_ = static_cast<int>(paths.size());
+    cleaner_.clean(paths, rules());
+    emit busyChanged();
+}
+
+void StorageView::dismiss() {
+    pending_paths_.clear();
+    if (!pending_.isEmpty()) {
+        pending_.clear();
+        emit pendingChanged();
+    }
+}
+
+void StorageView::finished(const library::Cleanup& result) {
+    emit busyChanged();
+    selectAll(false);
+    if (active_) {
+        refresh();
+    }
+    const auto kept = keptText(result.kept);
+    if (!result.error.isEmpty()) {
+        emit message(QStringLiteral("No se pudo guardar el cambio: ") +
+                         display::storageError(result.error),
+                     true);
+    }
+    if (result.count == 0) {
+        if (!kept.isEmpty()) {
+            emit message(
+                QStringLiteral("No se movió nada a la Papelera: ") + kept + QLatin1Char('.'), true);
+        }
+        return;
+    }
+    const auto text =
+        episodes(result.count) + QStringLiteral(" en la Papelera · ") +
+        display::bytes(result.bytes) +
+        (kept.isEmpty() ? QString()
+                        : QStringLiteral(". Se quedan en disco: ") + kept + QLatin1Char('.'));
+    cleaned_ = result.files;
+    if (std::ranges::any_of(cleaned_, [](const library::CleanedFile& cleaned) {
+            return !cleaned.file.trashPath.isEmpty();
+        })) {
+        emit undoable(text);
+    } else {
+        cleaned_.clear(); // the bin did not say where it keeps them
+        emit message(text, false);
+    }
+}
+
+void StorageView::undo() {
+    if (cleaned_.isEmpty() || busy()) {
+        return;
+    }
+    done_ = 0;
+    moving_ = static_cast<int>(cleaned_.size());
+    cleaner_.restore(std::exchange(cleaned_, {}));
+    emit busyChanged();
+}
+
+void StorageView::restored(int count, int missing, const QString& error) {
+    emit busyChanged();
+    if (active_) {
+        refresh();
+    }
+    if (!error.isEmpty()) {
+        emit message(
+            QStringLiteral("No se pudo guardar el cambio: ") + display::storageError(error), true);
+    } else if (missing > 0) {
+        emit message(missing == 1
+                         ? QStringLiteral("Un archivo ya no está en la Papelera.")
+                         : QStringLiteral("%1 archivos ya no están en la Papelera.").arg(missing),
+                     true);
+    } else if (count > 0) {
+        emit message(count == 1 ? QStringLiteral("1 episodio recuperado")
+                                : QStringLiteral("%1 episodios recuperados").arg(count),
+                     false);
+    }
+}
+
+QString StorageView::busyText() const {
+    return busy() ? QStringLiteral("%1 de %2").arg(done_).arg(moving_) : QString();
+}
+
+QString StorageView::totalText() const {
+    return display::bytes(total_);
+}
+
+QString StorageView::episodesText() const {
+    return episodes(episodes_) + QStringLiteral(" en disco");
+}
+
+QString StorageView::recoverableText() const {
+    return recoverable_count_ > 0 ? display::bytes(recoverable_) : QString();
+}
+
+QString StorageView::diskText() const {
+    return disk_ && disk_->total > 0
+               ? QStringLiteral("%1 libres de %2")
+                     .arg(display::bytes(disk_->free), display::bytes(disk_->total))
+               : QString();
+}
+
+double StorageView::diskShare() const {
+    return disk_ && disk_->total > 0
+               ? std::clamp(static_cast<double>(total_) / static_cast<double>(disk_->total), 0.0,
+                            1.0)
+               : 0;
+}
+
+double StorageView::diskOtherShare() const {
+    return disk_ && disk_->total > 0
+               ? std::clamp(
+                     1.0 - static_cast<double>(disk_->free) / static_cast<double>(disk_->total) -
+                         diskShare(),
+                     0.0, 1.0)
+               : 0;
+}
+
+QString StorageView::selectedText() const {
+    qint64 bytes = 0;
+    for (const auto& row : rows_) {
+        bytes += row.selected ? row.recoverable : 0;
+    }
+    return bytes > 0 ? display::bytes(bytes) : QString();
+}
+
+int StorageView::selectedRecoverable() const {
+    int count = 0;
+    for (const auto& row : rows_) {
+        count += row.selected ? row.recoverableCount : 0;
+    }
+    return count;
+}
+
+QString StorageView::episodesOf(const Row& row) const {
+    const auto watched =
+        row.watched == 1 ? QStringLiteral("1 visto") : QStringLiteral("%1 vistos").arg(row.watched);
+    return episodes(row.episodes) + (row.watched > 0 ? QStringLiteral(" · ") + watched : QString());
+}
+
+int StorageView::rowCount(const QModelIndex& parent) const {
+    return parent.isValid() ? 0 : static_cast<int>(rows_.size());
+}
+
+QVariant StorageView::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() >= rows_.size()) {
+        return {};
+    }
+    const auto& row = rows_[index.row()];
+    switch (role) {
+    case SlugRole:
+        return row.slug;
+    case TitleRole:
+    case Qt::DisplayRole:
+        return row.title;
+    case PosterRole:
+        return row.posterUrl;
+    case SizeTextRole:
+        return display::bytes(row.bytes);
+    case ShareRole:
+        return row.share;
+    case EpisodesTextRole:
+        return episodesOf(row);
+    case RecoverableTextRole:
+        return row.recoverableCount > 0 ? display::bytes(row.recoverable) : QString();
+    case RecoverableCountRole:
+        return row.recoverableCount;
+    case SelectedRole:
+        return row.selected;
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> StorageView::roleNames() const {
+    static const QHash<int, QByteArray> kRoles{
+        {SlugRole, "slug"},
+        {TitleRole, "title"},
+        {PosterRole, "posterUrl"},
+        {SizeTextRole, "sizeText"},
+        {ShareRole, "share"},
+        {EpisodesTextRole, "episodesText"},
+        {RecoverableTextRole, "recoverableText"},
+        {RecoverableCountRole, "recoverableCount"},
+        {SelectedRole, "selected"},
+    };
+    return kRoles;
+}
+
+} // namespace animehub::app

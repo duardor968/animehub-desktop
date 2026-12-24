@@ -16,6 +16,7 @@
 #include "proxy_view.h"
 #include "remote_view.h"
 #include "stats_view.h"
+#include "storage_view.h"
 #include "tray_notifier.h"
 #include "update/update_service.h"
 #include "update_view.h"
@@ -77,6 +78,7 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::HistoryView* history READ history CONSTANT FINAL)
     Q_PROPERTY(animehub::app::StatsView* stats READ stats CONSTANT FINAL)
     Q_PROPERTY(animehub::app::YearView* yearInReview READ yearInReview CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::StorageView* storage READ storage CONSTANT FINAL)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
@@ -166,6 +168,9 @@ public:
     }
     [[nodiscard]] YearView* yearInReview() {
         return year_view_.get();
+    }
+    [[nodiscard]] StorageView* storage() {
+        return storage_view_.get();
     }
     [[nodiscard]] static QString version();
     [[nodiscard]] static QString qtVersion();
@@ -269,6 +274,7 @@ private:
     std::unique_ptr<HistoryView> history_view_;
     std::unique_ptr<StatsView> stats_view_;
     std::unique_ptr<YearView> year_view_;
+    std::unique_ptr<StorageView> storage_view_;
     std::unique_ptr<update::UpdateService> update_service_;
     std::unique_ptr<UpdateView> update_view_;
     std::unique_ptr<QMenu> tray_menu_;
