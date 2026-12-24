@@ -1,5 +1,5 @@
--- What AnimeHub adds to mpv: the on-screen controls this mpv can run, the place each episode was
--- left at while the player is open, and the next-episode notice.
+-- What AnimeHub adds to mpv: the on-screen controls this mpv can run, Anime4K, the place each
+-- episode was left at while the player is open, and the next-episode notice.
 
 -- ModernZ and thumbfast need mpv 0.40; an older one (0.37 on Ubuntu 24.04), or one that does not
 -- say its version, keeps mpv's own controls.
@@ -11,6 +11,8 @@ if major and (tonumber(major) > 0 or tonumber(minor) >= 40) then
 else
     mp.set_property("osc", "yes")
 end
+
+dofile(directory .. "/anime4k.lua")
 
 -- Going back to an episode (Re Pág) goes on where it was left, not at the minute AnimeHub opened
 -- the player with; a finished one starts over. Finished is what AnimeHub marks as watched (its

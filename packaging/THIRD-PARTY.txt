@@ -43,6 +43,13 @@ thumbfast (engines/mpv-profile/scripts/animehub/thumbfast.lua)
   Licencia: Mozilla Public License 2.0 (engines/mpv-profile/licenses/thumbfast/LICENSE.txt).
   Código fuente: https://github.com/po5/thumbfast, commit 330d25f, sin cambios.
 
+Anime4K 4.0.1 (engines/mpv-profile/scripts/animehub/anime4k)
+  bloc97 y otros colaboradores.
+  Licencia: MIT (engines/mpv-profile/licenses/Anime4K/LICENSE.txt); Anime4K_AutoDownscalePre_x2
+  y Anime4K_AutoDownscalePre_x4 son de dominio público (Unlicense, en cada archivo).
+  Código fuente: https://github.com/bloc97/Anime4K/releases/tag/v4.0.1, sin cambios. Solo los
+  sombreadores que usa AnimeHub.
+
 Biblioteca de ejecución de Microsoft Visual C++
   Microsoft Corporation. Se redistribuye según los términos de redistribución de
   Visual Studio.
@@ -61,8 +68,8 @@ Zstandard (zstd) 1.6.0
   paquetes de actualización .ahpack.
 
 Los paquetes de Linux (AppImage y .deb) no incluyen aria2, mpv ni la biblioteca de
-Visual C++: usan el aria2 y el mpv del sistema, este con ModernZ y thumbfast si es mpv 0.40
-o posterior y usa el perfil de AnimeHub. Incluyen en cambio:
+Visual C++: usan el aria2 y el mpv del sistema, este con Anime4K si usa el perfil de AnimeHub, y
+además con ModernZ y thumbfast si es mpv 0.40 o posterior. Incluyen en cambio:
 
 Uno Fluent Icons (la fuente de los iconos, en lugar de Segoe Fluent Icons)
   nventive y los colaboradores de Uno Platform.

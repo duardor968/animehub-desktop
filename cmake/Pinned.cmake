@@ -32,7 +32,8 @@ endfunction()
 # AnimeHub's mpv profile (mpv/ in the sources) with what it runs from others: the ModernZ
 # on-screen controller, its translations and icon font, and thumbfast's seek-bar thumbnails, as
 # released for mpv 0.40 and later (scripts/animehub loads them only there), and their licenses
-# (the font's icons are Microsoft's Fluent System Icons and Google's Material Symbols).
+# (the font's icons are Microsoft's Fluent System Icons and Google's Material Symbols). Of
+# Anime4K's release, only the shaders scripts/animehub/anime4k.lua loads.
 set(ANIMEHUB_MODERNZ_VERSION "0.3.3")
 set(ANIMEHUB_MODERNZ_COMMIT "1e405f02459328d9f51c24945892010f14d9c825") # tag v0.3.3
 set(ANIMEHUB_MODERNZ_RELEASE
@@ -40,6 +41,14 @@ set(ANIMEHUB_MODERNZ_RELEASE
 set(ANIMEHUB_THUMBFAST_COMMIT "330d25ff55c749046051370a2afe5cd045e8f9fe") # 2026-12-13
 set(ANIMEHUB_FLUENT_ICONS_COMMIT "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331")
 set(ANIMEHUB_MATERIAL_ICONS_COMMIT "10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7")
+set(ANIMEHUB_ANIME4K_VERSION "4.0.1")
+set(ANIMEHUB_ANIME4K_COMMIT "4029bf701ecaa15f163cdc49cffe5501c1acf410") # tag v4.0.1
+set(ANIMEHUB_ANIME4K_URL
+  "https://github.com/bloc97/Anime4K/releases/download/v${ANIMEHUB_ANIME4K_VERSION}/Anime4K_v4.0.zip")
+set(ANIMEHUB_ANIME4K_SHA256 "139cd282086457c5adc79caf7b75b8b825091d71c9b54958c18745fea62d7ed7")
+set(ANIMEHUB_ANIME4K_SHADERS
+  Clamp_Highlights Restore_CNN_M Restore_CNN_VL Upscale_CNN_x2_S Upscale_CNN_x2_M
+  Upscale_CNN_x2_VL AutoDownscalePre_x2 AutoDownscalePre_x4)
 set(ANIMEHUB_RAW "https://raw.githubusercontent.com")
 # <cached name>|<url>|<sha256>|<path in the profile>
 set(ANIMEHUB_MPV_PROFILE_PINS
@@ -51,6 +60,7 @@ set(ANIMEHUB_MPV_PROFILE_PINS
   "thumbfast-${ANIMEHUB_THUMBFAST_COMMIT}-LICENSE|${ANIMEHUB_RAW}/po5/thumbfast/${ANIMEHUB_THUMBFAST_COMMIT}/LICENSE|3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04|licenses/thumbfast/LICENSE.txt"
   "fluentui-system-icons-${ANIMEHUB_FLUENT_ICONS_COMMIT}-LICENSE|${ANIMEHUB_RAW}/microsoft/fluentui-system-icons/${ANIMEHUB_FLUENT_ICONS_COMMIT}/LICENSE|69bc45dc42b9acb96a69823adbc6ae538374e3c0bde169b855b32c48eaaef52f|licenses/FluentSystemIcons/LICENSE.txt"
   "material-design-icons-${ANIMEHUB_MATERIAL_ICONS_COMMIT}-LICENSE|${ANIMEHUB_RAW}/google/material-design-icons/${ANIMEHUB_MATERIAL_ICONS_COMMIT}/LICENSE|58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd|licenses/MaterialSymbols/LICENSE.txt"
+  "anime4k-${ANIMEHUB_ANIME4K_COMMIT}-LICENSE|${ANIMEHUB_RAW}/bloc97/Anime4K/${ANIMEHUB_ANIME4K_COMMIT}/LICENSE|5bad448b737378e3d0c977ad0d0521fa37ad279a7e76ea9a31d9257eeb6953f5|licenses/Anime4K/LICENSE.txt"
 )
 
 # Stages the profile in `destination` (<build>/engines/mpv-profile: next to the executable,
@@ -69,7 +79,21 @@ function(animehub_stage_mpv_profile destination)
     list(APPEND sources "${fetched}")
     list(APPEND outputs "${destination}/${path}")
   endforeach()
-  foreach(path IN ITEMS mpv.conf input.conf scripts/animehub/main.lua
+  animehub_fetch_pinned("anime4k-${ANIMEHUB_ANIME4K_VERSION}.zip" "${ANIMEHUB_ANIME4K_URL}"
+    "${ANIMEHUB_ANIME4K_SHA256}" anime4k_zip)
+  # The version in the folder's name makes a new pin stage again: the files keep the zip's dates.
+  set(anime4k "${CMAKE_CURRENT_BINARY_DIR}/anime4k-${ANIMEHUB_ANIME4K_VERSION}")
+  list(TRANSFORM ANIMEHUB_ANIME4K_SHADERS PREPEND "Anime4K_" OUTPUT_VARIABLE shaders)
+  list(TRANSFORM shaders APPEND ".glsl")
+  file(ARCHIVE_EXTRACT INPUT "${anime4k_zip}" DESTINATION "${anime4k}" PATTERNS ${shaders})
+  foreach(shader IN LISTS shaders)
+    if(NOT EXISTS "${anime4k}/${shader}")
+      message(FATAL_ERROR "Unexpected layout in ${ANIMEHUB_ANIME4K_URL}: ${shader} missing")
+    endif()
+    list(APPEND sources "${anime4k}/${shader}")
+    list(APPEND outputs "${destination}/scripts/animehub/anime4k/${shader}")
+  endforeach()
+  foreach(path IN ITEMS mpv.conf input.conf scripts/animehub/main.lua scripts/animehub/anime4k.lua
       scripts/animehub/modernz/main.lua)
     list(APPEND sources "${PROJECT_SOURCE_DIR}/mpv/${path}")
     list(APPEND outputs "${destination}/${path}")
