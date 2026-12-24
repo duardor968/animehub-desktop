@@ -603,9 +603,21 @@ void UpdateView::rebuildReleaseNotes() {
               [](const RankedEntry& a, const RankedEntry& b) { return a.semver > b.semver; });
 
     QVariantList history;
-    history.reserve(ranked.size());
+    history.reserve(ranked.size() + 1);
     int unread_count = 0;
+    const auto notes_html = [](const QString& text) {
+        return update::formatReleaseNotesRichText(update::withoutVersionLead(text));
+    };
 
+    if (const auto next = update::SemVer::parse(targetVersion());
+        offersVersion() && !notes().isEmpty() && next && has_valid_current &&
+        *next > *current_ver) {
+        history.append(QVariantMap{{QStringLiteral("version"), next->toString()},
+                                   {QStringLiteral("dateLabel"), QString()},
+                                   {QStringLiteral("notesHtml"), notes_html(notes())},
+                                   {QStringLiteral("isCurrent"), false},
+                                   {QStringLiteral("isNew"), true}});
+    }
     for (const RankedEntry& item : std::as_const(ranked)) {
         const update::ReleaseNoteEntry& entry = *item.entry;
         const QString canonical = item.semver.toString();
@@ -622,8 +634,7 @@ void UpdateView::rebuildReleaseNotes() {
         row.insert(QStringLiteral("tag"), tag);
         row.insert(QStringLiteral("date"), entry.date);
         row.insert(QStringLiteral("dateLabel"), formatReleaseDateLabel(entry.date));
-        row.insert(QStringLiteral("notesHtml"),
-                   update::formatReleaseNotesRichText(update::withoutVersionLead(entry.notes)));
+        row.insert(QStringLiteral("notesHtml"), notes_html(entry.notes));
         row.insert(QStringLiteral("isCurrent"), is_current);
         row.insert(QStringLiteral("isNew"), is_new);
         history.append(std::move(row));
@@ -708,6 +719,17 @@ void UpdateView::notifyActiveDownloadsChanged() {
 
 void UpdateView::notifyChanges() {
     notifier_.emitChanges(*this);
+    if (const auto offered =
+            offersVersion() ? targetVersion() + QLatin1Char('\n') + notes() : QString();
+        offered != offered_) {
+        offered_ = offered;
+        rebuildReleaseNotes();
+        emit releaseNotesChanged();
+    }
+}
+
+bool UpdateView::offersVersion() const {
+    return available() || downloading() || ready();
 }
 
 void UpdateView::previewState(const QString& state_name, const QString& mode_name) {
@@ -717,13 +739,17 @@ void UpdateView::previewState(const QString& state_name, const QString& mode_nam
         return;
     }
     Preview p;
-    p.targetVersion = QStringLiteral("0.6.0");
-    p.notes = QStringLiteral(
-        "• Consistencia integral de iconos Fluent, menús contextuales, diálogos y barra lateral.\n"
-        "• Actualización de toolchain a Qt 6.12.1 LTS y mpv 0.42.0 MSVC.\n"
-        "• Mejoras de accesibilidad por teclado, plurales en español y vista a 820×600.");
+    p.targetVersion = QStringLiteral("1.1.0");
+    p.notes = QStringLiteral("La biblioteca y las descargas, más a mano.\n\n"
+                             "## Novedades\n"
+                             "- **Biblioteca**: los episodios se arrastran al Explorador, uno o "
+                             "varios a la vez.\n\n"
+                             "## Mejoras\n"
+                             "- **Descargas**: la cola se ordena también con el teclado.\n\n"
+                             "## Correcciones\n"
+                             "- La cola no se reanudaba al volver la conexión.");
     p.releaseUrl = QUrl(QStringLiteral("https://github.com/duardor968/animehub-desktop/releases/"
-                                       "tag/v0.6.0"));
+                                       "tag/v1.1.0"));
     p.manualDownloadUrl = p.releaseUrl;
     p.lastCheckedAtMs = QDateTime(QDate::currentDate(), QTime(12, 30)).toMSecsSinceEpoch();
 

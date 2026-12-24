@@ -51,6 +51,7 @@ class UpdateView final : public QObject {
     Q_PROPERTY(QString pillTooltip READ pillTooltip NOTIFY pillChanged)
     Q_PROPERTY(
         int activeDownloadsCount READ activeDownloadsCount NOTIFY activeDownloadsCountChanged)
+    // Newest first: the version that waits, if any, and those up to the installed one.
     Q_PROPERTY(
         QVariantList releaseNotesHistory READ releaseNotesHistory NOTIFY releaseNotesChanged FINAL)
     Q_PROPERTY(int unreadReleaseCount READ unreadReleaseCount NOTIFY releaseNotesChanged FINAL)
@@ -154,6 +155,8 @@ private:
     [[nodiscard]] qint64 effectiveSpeedBytesPerSec() const;
     [[nodiscard]] qint64 effectiveLastCheckedAtMs() const;
     [[nodiscard]] QString effectiveErrorMessage() const;
+    // A version waits for the person: found, on its way or ready.
+    [[nodiscard]] bool offersVersion() const;
     void rebuildReleaseNotes();
     void onReleaseNotesStateChanged();
     // Announces the groups of properties that changed since the last time.
@@ -168,6 +171,7 @@ private:
     NotifySnapshot notifier_;
     bool has_custom_release_notes_ = false;
     QVariantList release_notes_history_;
+    QString offered_; // the version that waits and its notes, as the history has them
     int unread_release_count_ = 0;
 };
 

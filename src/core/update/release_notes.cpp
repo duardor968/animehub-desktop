@@ -408,7 +408,7 @@ QString formatReleaseNotesRichText(const QString& markdown) {
             flushParagraph();
             closeLists();
             html.append(has_block
-                            ? QLatin1StringView("<p style=\"margin-top:8px;margin-bottom:0;\"><b>")
+                            ? QLatin1StringView("<p style=\"margin-top:14px;margin-bottom:0;\"><b>")
                             : QLatin1StringView("<p style=\"margin-top:0;margin-bottom:0;\"><b>"));
             html.append(formatInlineMarkdown(*heading));
             html.append(QLatin1StringView("</b></p>"));
@@ -418,17 +418,21 @@ QString formatReleaseNotesRichText(const QString& markdown) {
 
         if (const auto bullet = parseBulletLine(raw_line); bullet) {
             flushParagraph();
+            // Qt insets each list 40 px and has no way to say less but a margin that gives it back.
             if (!in_list) {
                 html.append(
-                    has_block ? QLatin1StringView("<ul style=\"margin-top:4px;margin-bottom:0;\">")
-                              : QLatin1StringView("<ul style=\"margin-top:0;margin-bottom:0;\">"));
+                    has_block
+                        ? QLatin1StringView(
+                              "<ul style=\"margin-left:-20px;margin-top:4px;margin-bottom:0;\">")
+                        : QLatin1StringView(
+                              "<ul style=\"margin-left:-20px;margin-top:0;margin-bottom:0;\">"));
                 in_list = true;
                 has_block = true;
             }
             if (bullet->level > 0 && open_outer_li) {
                 if (!in_nested_list) {
-                    html.append(
-                        QLatin1StringView("<ul style=\"margin-top:2px;margin-bottom:2px;\">"));
+                    html.append(QLatin1StringView(
+                        "<ul style=\"margin-left:-20px;margin-top:2px;margin-bottom:2px;\">"));
                     in_nested_list = true;
                 }
                 html.append(QLatin1StringView("<li>"));

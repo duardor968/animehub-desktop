@@ -167,7 +167,7 @@ private slots:
         QVERIFY(view.ready());
         QVERIFY(view.pillVisible());
         QCOMPARE(view.pillIcon(), QStringLiteral("e777"));
-        QCOMPARE(view.pillLabel(), QStringLiteral("Actualizar a 0.6.0"));
+        QCOMPARE(view.pillLabel(), QStringLiteral("Actualizar a 1.1.0"));
         QCOMPARE(view.readySubtitleText(), QStringLiteral("Se instalará al reiniciar o al salir"));
 
         // Preview ready in Manual mode: NEVER shows pill.
@@ -180,7 +180,7 @@ private slots:
         QVERIFY(view.available());
         QVERIFY(view.pillVisible());
         QCOMPARE(view.pillIcon(), QStringLiteral("e896"));
-        QCOMPARE(view.pillLabel(), QStringLiteral("Nueva versión 0.6.0"));
+        QCOMPARE(view.pillLabel(), QStringLiteral("Nueva versión 1.1.0"));
         QCOMPARE(view.sizeText(), QStringLiteral("1,4 MB"));
 
         // Preview notify-downloading: pill shown with progress %, click opens Acerca de.
@@ -188,7 +188,7 @@ private slots:
         QVERIFY(view.downloading());
         QVERIFY(view.pillVisible());
         QCOMPARE(view.pillIcon(), QStringLiteral("e896"));
-        QCOMPARE(view.pillLabel(), QStringLiteral("Descargando 0.6.0 · 79 %"));
+        QCOMPARE(view.pillLabel(), QStringLiteral("Descargando 1.1.0 · 79 %"));
         QSignalSpy about_spy(&view, &UpdateView::openAboutRequested);
         view.handlePillClick();
         QCOMPARE(about_spy.size(), 1);
@@ -210,7 +210,7 @@ private slots:
         // Manual download uses injectable openUrl callback.
         view.openManualDownload();
         QVERIFY(opened.isValid());
-        QVERIFY(opened.toString().contains(QStringLiteral("0.6.0")));
+        QVERIFY(opened.toString().contains(QStringLiteral("1.1.0")));
     }
 
     void notifyOnlyInlineDownloadAndActiveDownloadsRestartGate() {
@@ -710,6 +710,60 @@ private slots:
         QCOMPARE(view.unreadReleaseCount(), 0);
         QVERIFY(!view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QString());
+    }
+
+    // The version that waits opens Novedades, marked as new, without counting as unread; it goes
+    // with the offer.
+    void theVersionThatWaitsComesFirst() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QNetworkAccessManager network;
+        InstallContext ctx;
+        ctx.installDir = temp.filePath(QStringLiteral("install"));
+        ctx.dataDir = temp.filePath(QStringLiteral("data"));
+        ctx.currentVersion = SemVer{1, 0, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+        UpdateService svc(network, ctx);
+        AppSettings settings(temp.filePath(QStringLiteral("settings.ini")), temp.path());
+        UpdateView view(svc, settings, [](const QUrl&) {});
+        view.setReleaseNotesEntries({ReleaseNoteEntry{
+            .version = QStringLiteral("1.0.0"),
+            .tag = QStringLiteral("v1.0.0"),
+            .date = QStringLiteral("2026-12-24"),
+            .notes = QStringLiteral("La primera."),
+        }});
+        const auto versions = [&view] {
+            QStringList found;
+            for (const auto& row : view.releaseNotesHistory()) {
+                const auto map = row.toMap();
+                found.append(map.value(QStringLiteral("version")).toString() +
+                             (map.value(QStringLiteral("isCurrent")).toBool()
+                                  ? QStringLiteral(" actual")
+                                  : QString()) +
+                             (map.value(QStringLiteral("isNew")).toBool() ? QStringLiteral(" nueva")
+                                                                          : QString()));
+            }
+            return found;
+        };
+        const QStringList alone{QStringLiteral("1.0.0 actual")};
+        QCOMPARE(versions(), alone);
+
+        QSignalSpy notes_spy(&view, &UpdateView::releaseNotesChanged);
+        for (const auto& state : {"available", "downloading", "ready"}) {
+            view.previewState(QString::fromLatin1(state));
+            QCOMPARE(versions(), (QStringList{QStringLiteral("1.1.0 nueva")} + alone));
+        }
+        QCOMPARE(notes_spy.size(), 1); // the same version all along
+        QVERIFY(view.releaseNotesHistory()
+                    .first()
+                    .toMap()
+                    .value(QStringLiteral("notesHtml"))
+                    .toString()
+                    .contains(QStringLiteral("<b>Novedades</b>")));
+        QCOMPARE(view.unreadReleaseCount(), 0);
+        view.previewState(QStringLiteral("error"));
+        QCOMPARE(versions(), alone);
+        QCOMPARE(notes_spy.size(), 2);
     }
 
     // The downloads bar changes several times a second: the updater announces only what moved.
