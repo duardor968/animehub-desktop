@@ -1,0 +1,363 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import AnimeHub
+import AnimeHub.Controls
+
+// The library as a list: of each anime what is going on with it, what is watched and on disk,
+// whether it airs, and its one action by its name. A franchise adds its works up and folds them
+// under it, as in the list beside the page. The heads of the columns stay on view.
+ListView {
+    id: root
+
+    required property LibraryModel library
+    property Component heading
+    property var picked: ({})
+    property bool selecting: false
+
+    readonly property real span: width - 2 * Theme.section
+    readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
+    readonly property bool roomy: span >= 860
+    readonly property bool narrow: span < 640
+    readonly property int seenWidth: 84
+    readonly property int diskWidth: roomy ? 130 : 84
+    readonly property int airWidth: roomy ? 104 : 0
+    readonly property int actionWidth: 164
+    // What the figures and the action take at the end of a line.
+    readonly property int tail: narrow ? actionWidth : seenWidth + diskWidth + airWidth + actionWidth
+    readonly property int headsHeight: narrow ? 0 : 34
+    // Covered over the lines, for the keyboard's focus to come into view under it.
+    readonly property real pinnedTop: Tokens.topBarHeight + headsHeight
+
+    signal opened(string slug, var group)
+    signal acted(string slug, string action)
+    signal chosen(string key, var works, bool extend)
+    signal menuRequested(var row, Item anchor)
+
+    function toStart() {
+        cancelFlick()
+        forceLayout()
+        contentY = originY
+        currentIndex = 0
+    }
+
+    model: library
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    flickableDirection: Flickable.VerticalFlick
+    acceptedButtons: Qt.NoButton
+    bottomMargin: 24
+    reuseItems: true
+    keyNavigationEnabled: true
+    highlightFollowsCurrentItem: false
+    activeFocusOnTab: true
+    Accessible.name: "Animes"
+    ScrollBar.vertical: ScrollBar { topPadding: root.pinnedTop + 3 }
+
+    component Figure: Label {
+        anchors.verticalCenter: parent?.verticalCenter
+        color: Tokens.secondary
+        elide: Text.ElideRight
+        font.features: ({ "tnum": 1 })
+        Accessible.ignored: true
+    }
+    component Head: Label {
+        color: Tokens.muted
+        font.pixelSize: Tokens.metaSize
+        font.weight: Font.DemiBold
+        Accessible.ignored: true
+    }
+
+    header: Column {
+        width: root.width
+
+        Loader {
+            x: Theme.section
+            width: root.span
+            sourceComponent: root.heading
+        }
+        // Where the heads are until they reach the tabs.
+        Item { width: 1; height: root.headsHeight }
+    }
+
+    // The heads, over the lines.
+    Item {
+        parent: root
+        z: 2
+        visible: !root.narrow && root.count > 0
+        y: Math.max(Tokens.topBarHeight, (root.headerItem?.height ?? 0) - height - (root.contentY - root.originY))
+        width: root.width
+        height: root.headsHeight
+        readonly property bool stuck: y === Tokens.topBarHeight
+
+        Rectangle {
+            visible: parent.stuck
+            y: -parent.y
+            width: parent.width
+            height: parent.y + parent.height
+            color: Tokens.canvas
+
+            // What scrolls by under them is not there for the pointer.
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.AllButtons
+                onWheel: wheel => wheel.accepted = false
+            }
+        }
+        Item {
+            id: heads
+            x: Theme.section
+            y: 8
+            width: root.span
+            height: 26
+            readonly property real figures: width - root.tail
+
+            Head { text: "Título" }
+            Head { x: heads.figures; text: "Vistos" }
+            Head { x: heads.figures + root.seenWidth; text: "En disco" }
+            Head { visible: root.roomy; x: heads.figures + root.seenWidth + root.diskWidth; text: "Emisión" }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Tokens.hairline
+            }
+        }
+    }
+
+    delegate: ItemDelegate {
+        id: row
+
+        required property int index
+        required property string slug
+        required property string title
+        required property url posterUrl
+        required property string key
+        required property string caption
+        required property string line
+        required property bool bad
+        required property string facts
+        required property bool plain
+        required property bool fresh
+        required property bool favorite
+        required property bool isGroup
+        required property var groupId
+        required property int depth
+        required property bool expanded
+        required property string seenText
+        required property real seen
+        required property int disk
+        required property string diskText
+        required property string status
+        required property string quick
+        required property string quickText
+        required property var works
+
+        readonly property bool picked: root.selecting && works.length > 0
+                                       && works.every(slug => root.picked[slug] === true)
+        readonly property bool current: ListView.isCurrentItem
+        // Unfolded, its works say what fails; and what the figures say is not said again.
+        readonly property string said: isGroup && expanded ? caption : plain && !root.narrow ? facts : line
+
+        width: root.width
+        height: 60
+        leftInset: Theme.section - 10
+        rightInset: Theme.section - 10
+        horizontalPadding: 0
+        highlighted: picked
+        focusPolicy: Qt.ClickFocus
+        text: title
+        Accessible.name: [title, fresh ? "nuevo" : "", favorite ? "favorito" : "", said,
+                          seenText !== "" ? seenText.replace("/", " de ") + " vistos" : "",
+                          disk > 0 ? disk + " en disco" : "", status].filter(part => part !== "").join(", ")
+        Accessible.description: quickText !== "" ? quickText + " (Mayús+Intro)" : ""
+        ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard)) && !doer.hovered && name.truncated
+        ToolTip.delay: Tokens.tooltipDelay
+        ToolTip.timeout: Tokens.tooltipTimeout
+        ToolTip.text: title
+
+        function fold() { root.library.toggleGroup(groupId) }
+        function open(event) {
+            event.accepted = true
+            if ((event.modifiers & Qt.ShiftModifier) && quick !== "")
+                root.acted(slug, quick)
+            else
+                root.opened(slug, groupId)
+        }
+
+        // A franchise shows its works under it; its page is one press away, on «Abrir».
+        onClicked: {
+            root.currentIndex = index
+            if (root.selecting)
+                root.chosen(key, works, false)
+            else if (isGroup)
+                fold()
+            else
+                root.opened(slug, groupId)
+        }
+        Keys.onReturnPressed: event => open(event)
+        Keys.onEnterPressed: event => open(event)
+        Keys.onSpacePressed: event => root.chosen(key, works, event.modifiers & Qt.ShiftModifier)
+        Keys.onLeftPressed: event => {
+            event.accepted = isGroup && expanded
+            if (event.accepted)
+                fold()
+        }
+        Keys.onRightPressed: event => {
+            event.accepted = isGroup && !expanded
+            if (event.accepted)
+                fold()
+        }
+        Keys.onMenuPressed: root.menuRequested(row, row)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: root.menuRequested(row, null)
+        }
+
+        contentItem: Item {
+            Picture {
+                id: poster
+                x: Theme.section + row.depth * 28
+                anchors.verticalCenter: parent.verticalCenter
+                width: 31
+                height: 44
+                radius: 4
+                source: row.posterUrl
+
+                SelectionMark {
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    size: 26
+                    radius: 4
+                    checked: row.picked
+                    rowHovered: row.hovered
+                    selecting: root.selecting
+                    Accessible.name: "Seleccionar " + row.title
+                    onChosen: extend => root.chosen(row.key, row.works, extend)
+                }
+            }
+            Column {
+                anchors.left: poster.right
+                anchors.leftMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - Theme.section - root.tail - x - 12
+                spacing: 2
+
+                Row {
+                    id: heading
+                    width: parent.width
+                    spacing: 8
+                    readonly property real marks: (chevron.visible ? 18 : 0) + (star.visible ? 20 : 0)
+                                                  + (badge.visible ? badge.width + 8 : 0)
+
+                    Label {
+                        id: name
+                        width: Math.min(Math.ceil(implicitWidth), heading.width - heading.marks)
+                        text: row.title
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.weight: Font.DemiBold
+                        Accessible.ignored: true
+                    }
+                    Glyph {
+                        id: chevron
+                        visible: row.isGroup
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyph: row.expanded ? Theme.icon.chevronUp : Theme.icon.chevronDown
+                        size: 10
+                        color: Tokens.secondary
+                    }
+                    Glyph {
+                        id: star
+                        visible: row.favorite
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyph: Theme.icon.starFilled
+                        size: 12
+                        color: Tokens.secondary
+                    }
+                    NewBadge {
+                        id: badge
+                        visible: row.fresh
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Label {
+                    width: parent.width
+                    text: row.said
+                    elide: Text.ElideRight
+                    color: row.bad && !(row.isGroup && row.expanded) ? Tokens.danger : Tokens.muted
+                    font.pixelSize: Tokens.metaSize
+                    Accessible.ignored: true
+                }
+            }
+            Item {
+                id: figures
+                visible: !root.narrow
+                x: parent.width - Theme.section - root.tail
+                width: root.tail - root.actionWidth
+                height: parent.height
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 5
+
+                    Label {
+                        text: row.seenText
+                        color: Tokens.secondary
+                        font.features: ({ "tnum": 1 })
+                        Accessible.ignored: true
+                    }
+                    ProgressBar {
+                        visible: row.seenText !== ""
+                        width: 56
+                        value: row.seen
+                        Accessible.ignored: true
+                    }
+                }
+                Figure {
+                    x: root.seenWidth
+                    width: root.diskWidth - 12
+                    text: root.roomy ? row.diskText : row.disk > 0 ? row.disk : ""
+                }
+                Figure {
+                    visible: root.roomy
+                    x: root.seenWidth + root.diskWidth
+                    width: root.airWidth - 8
+                    text: row.status
+                }
+            }
+            Button {
+                id: doer
+                visible: !root.selecting && (row.quick !== "" || row.isGroup)
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.section - 14
+                anchors.verticalCenter: parent.verticalCenter
+                flat: true
+                // One stop with its line: Tab goes from the line to it, and then out of the list.
+                focusPolicy: row.current ? Qt.TabFocus : Qt.NoFocus
+                text: row.isGroup ? "Abrir" : row.quickText
+                icon.source: row.isGroup ? "" : Theme.source(row.quick === "play" ? Theme.icon.play
+                                                             : row.quick === "retry" ? Theme.icon.retry
+                                                             : Theme.icon.download)
+                icon.width: 14
+                icon.height: 14
+                Accessible.name: row.isGroup ? "Abrir la franquicia " + row.title : text + ", " + row.title
+                onClicked: {
+                    if (row.isGroup)
+                        root.opened("", row.groupId)
+                    else
+                        root.acted(row.slug, row.quick)
+                }
+            }
+        }
+        // With Ctrl or Mayús a click chooses, as in any list.
+        MouseArea {
+            anchors.fill: parent
+            onPressed: mouse => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+            onClicked: mouse => {
+                root.currentIndex = row.index
+                root.chosen(row.key, row.works, mouse.modifiers & Qt.ShiftModifier)
+            }
+        }
+    }
+}

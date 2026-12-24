@@ -1,316 +1,199 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Today's airing episodes among followed library anime ("Hoy · <Día>"), with a direct
-// "Ver horario" jump to the top-level Horario tab. Stays visible with a compact dignified
-// empty block when 0 followed anime air today so the full schedule is always one click away.
+// What is left of the week for the anime of the library: today, then each later day with something,
+// and the way to the schedule. It lies over the colours of the page's art, so nothing in it is
+// fainter than `secondary`. What has happened is said; that the rest is to come goes without.
 Column {
     id: root
 
-    // LibraryModel.todayHeading (e.g. "Hoy · Jueves") and LibraryModel.upcoming:
-    // [{slug, title, posterUrl, episode, episodeText, time, timeText, state, stateLabel, badgeText, caption}]
-    property string heading: "Hoy"
-    property var items: []
-    property bool rail: false
-    property bool stale: false
+    required property LibraryModel library
 
     signal activated(string slug)
     signal openSchedule()
+    signal menuRequested(var work, Item anchor)
 
-    readonly property var safeItems: items ?? []
-    readonly property int itemCount: safeItems.length
-    // Stacked mode: responsive 1..2 columns so time, episode and state chip breathe cleanly.
-    readonly property int perRow: Math.max(1, Math.min(Math.max(1, itemCount),
-                                                       Math.floor((width + Theme.posterGap) / (280 + Theme.posterGap))))
-    readonly property real columnWidth: perRow === 1
-                                        ? width
-                                        : (width - (perRow - 1) * Theme.posterGap) / perRow
-
-    spacing: 12
-
-    RowLayout {
-        width: root.width
-        spacing: root.rail ? 5 : 8
-
-        Rectangle {
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: 6
-            Layout.preferredHeight: 6
-            radius: 3
-            color: Theme.success
-        }
-
-        TextMetrics {
-            id: headingMetrics
-            font: headingLabel.font
-            text: headingLabel.text
-        }
-
-        Label {
-            id: headingLabel
-            Layout.alignment: Qt.AlignVCenter
-            Layout.fillWidth: root.rail
-            Layout.preferredWidth: Math.ceil(headingMetrics.advanceWidth) + 2
-            Layout.maximumWidth: root.rail ? (Math.ceil(headingMetrics.advanceWidth) + 2) : 10000
-            Layout.minimumWidth: 0
-            text: root.heading !== "" ? root.heading : "Hoy"
-            color: Theme.ink
-            font.pixelSize: root.rail ? Theme.subheading : Theme.subtitle
-            font.weight: Font.DemiBold
-            elide: Text.ElideRight
-            Accessible.role: Accessible.Heading
-            ToolTip.visible: headingHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-
-            HoverHandler { id: headingHover }
-        }
-
-        Label {
-            visible: root.itemCount > 0
-            Layout.alignment: Qt.AlignVCenter
-            text: "(" + root.itemCount + ")"
-            color: Theme.muted
-            font.pixelSize: root.rail ? Theme.subheading : Theme.subtitle
-        }
-
-        Control {
-            id: staleInfo
-            visible: root.stale
-            padding: 2
-            focusPolicy: Qt.TabFocus
-            Accessible.role: Accessible.StaticText
-            Accessible.name: "Horario en caché; los retrasos se ocultan hasta reconectar"
-            ToolTip.visible: staleHover.hovered || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: Accessible.name
-
-            HoverHandler { id: staleHover }
-
-            contentItem: Glyph {
-                glyph: Theme.icon.info
-                size: 14
-                color: staleHover.hovered ? Theme.ink : Theme.muted
-            }
-
-            FocusRing { target: staleInfo; anchors.fill: staleInfo; radiusInside: 3 }
-        }
-
-        // Stacked mode extends a hairline across the section, matching Shelf headers.
-        Rectangle {
-            visible: !root.rail
-            Layout.fillWidth: true
-            Layout.leftMargin: 4
-            Layout.preferredHeight: 1
-            color: Theme.stroke
-        }
-
-        // Rail mode pushes the schedule link cleanly to the right edge.
-        Item {
-            visible: root.rail
-            Layout.fillWidth: true
-            Layout.preferredWidth: 0
-            Layout.minimumWidth: 2
-        }
-
-        AbstractButton {
-            id: scheduleLink
-            objectName: "openScheduleLink"
-            Layout.alignment: Qt.AlignVCenter
-            hoverEnabled: true
-            focusPolicy: Qt.StrongFocus
-            leftPadding: 2
-            rightPadding: 2
-            topPadding: 3
-            bottomPadding: 3
-            text: "Ver horario"
-            Accessible.name: "Ver horario completo"
-            Accessible.onPressAction: clicked()
-            onClicked: root.openSchedule()
-            Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-            Keys.onEnterPressed: event => { event.accepted = true; clicked() }
-
-            background: Rectangle {
-                radius: Theme.radiusSm
-                color: scheduleLink.down ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
-                       : scheduleLink.hovered ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
-                       : "transparent"
-                Behavior on color { ColorAnimation { duration: 100 } }
-            }
-
-            contentItem: RowLayout {
-                spacing: 2
-
-                Label {
-                    text: scheduleLink.text
-                    color: scheduleLink.hovered ? Theme.ink : Theme.accentText
-                    font.pixelSize: Theme.caption
-                    font.weight: Font.DemiBold
-                    Accessible.ignored: true
-                }
-
-                Glyph {
-                    Layout.alignment: Qt.AlignVCenter
-                    glyph: Theme.icon.chevronRight
-                    size: 9
-                    color: scheduleLink.hovered ? Theme.ink : Theme.accentText
-                }
-            }
-
-            FocusRing { target: scheduleLink; radiusInside: Theme.radiusSm }
-        }
-    }
-
-    Rectangle {
-        visible: root.rail
-        width: root.width
-        height: 1
-        color: Theme.stroke
-        opacity: 0.7
-    }
-
-    // Dignified empty block when 0 followed anime air today.
-    Label {
-        visible: root.itemCount === 0
-        width: root.width
-        topPadding: root.rail ? 4 : 0
-        bottomPadding: root.rail ? 4 : 0
-        text: "Sin emisiones hoy"
-        color: Theme.muted
-        font.pixelSize: Theme.small
-    }
-
-    // Clean AbstractButton row.
-    component AgendaEntryRow: AbstractButton {
+    component Entry: ItemDelegate {
         id: entry
 
         required property var modelData
+        property bool today: false
+        // «en 2 h», once that is near; later days say it with their hour.
+        readonly property string soon: today && modelData.state === "upcoming"
+                                       ? root.library.nearText(modelData.slotMinutes, root.library.nowMinutes) : ""
+        readonly property string after: modelData.since || soon
 
-        readonly property string metaText: {
-            const t = modelData.timeText ?? modelData.time ?? ""
-            const ep = modelData.episodeText ?? (modelData.episode ? ("Ep. " + modelData.episode) : "")
-            if (t !== "" && ep !== "")
-                return t + " · " + ep
-            if (t !== "")
-                return t
-            if (ep !== "")
-                return ep
-            return modelData.caption ?? ""
-        }
-
-        implicitHeight: 60
-        leftPadding: 6
-        rightPadding: 6
-        topPadding: 6
-        bottomPadding: 6
-        hoverEnabled: true
+        x: -8
+        width: root.width + 16
+        height: 64
+        horizontalPadding: 0
         focusPolicy: Qt.StrongFocus
-        text: modelData.title ?? ""
-        onClicked: root.activated(modelData.slug)
-        Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-        Keys.onEnterPressed: event => { event.accepted = true; clicked() }
-        Accessible.name: (modelData.title ?? "") + ", " + root.heading + ", "
-                         + (modelData.caption ?? metaText)
-        Accessible.onPressAction: clicked()
+        text: modelData.title
+        Accessible.name: [modelData.time, modelData.title, modelData.episodeText, modelData.stateLabel, after]
+                         .filter(part => part !== "").join(", ")
         ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard)) && name.truncated
-        ToolTip.delay: Theme.tooltipDelay
-        ToolTip.timeout: Theme.tooltipTimeout
-        ToolTip.text: modelData.title ?? ""
-
-        background: Rectangle {
-            radius: Theme.radius
-            color: entry.down ? Theme.pressSubtle
-                   : entry.hovered ? Theme.hoverSubtle : "transparent"
-            Behavior on color { ColorAnimation { duration: 100 } }
+        ToolTip.delay: Tokens.tooltipDelay
+        ToolTip.timeout: Tokens.tooltipTimeout
+        ToolTip.text: text
+        onClicked: root.activated(modelData.slug)
+        Keys.onMenuPressed: root.menuRequested(modelData, entry)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: root.menuRequested(entry.modelData, null)
         }
 
-        contentItem: RowLayout {
-            id: rowLayout
-            spacing: 10
-
-            Picture {
-                Layout.preferredWidth: 36
-                Layout.preferredHeight: 51
-                Layout.alignment: Qt.AlignVCenter
-                source: entry.modelData.posterUrl ?? ""
+        contentItem: Item {
+            Label {
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: entry.modelData.time
+                color: entry.modelData.stateLabel !== "" ? Tokens.secondary : Tokens.ink
+                font.weight: Font.DemiBold
+                font.features: ({ "tnum": 1 })
+                Accessible.ignored: true
             }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.alignment: Qt.AlignVCenter
+            Picture {
+                id: poster
+                x: 58
+                anchors.verticalCenter: parent.verticalCenter
+                width: 34
+                height: 48
+                radius: 4
+                source: entry.modelData.posterUrl
+            }
+            Column {
+                anchors.left: poster.right
+                anchors.leftMargin: 12
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
 
                 Label {
                     id: name
-                    Layout.fillWidth: true
-                    text: entry.modelData.title ?? ""
-                    color: Theme.ink
-                    font.pixelSize: root.rail ? Theme.small : Theme.body
-                    font.weight: Font.Medium
-                    wrapMode: Text.NoWrap
-                    maximumLineCount: 1
+                    width: parent.width
+                    text: entry.text
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     Accessible.ignored: true
                 }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
+                Row {
+                    spacing: 8
 
                     Label {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: entry.metaText
-                        color: Theme.muted
-                        font.pixelSize: Theme.caption
-                        elide: Text.ElideRight
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: entry.modelData.episodeText + (entry.after !== "" ? " · " + entry.after : "")
+                        color: Tokens.secondary
+                        font.pixelSize: Tokens.metaSize
                         Accessible.ignored: true
                     }
-
-                    ScheduleStateChip {
-                        Layout.alignment: Qt.AlignVCenter
-                        status: entry.modelData.state ?? ""
-                        label: entry.modelData.stateLabel ?? entry.modelData.badgeText ?? ""
-                        compact: true
+                    StateChip {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: entry.modelData.stateLabel
+                        Accessible.ignored: true
                     }
                 }
             }
         }
-
-        FocusRing { target: entry; radiusInside: Theme.radius }
     }
 
-    // Rail mode: single-column vertical list.
+    RowLayout {
+        width: parent.width
+        height: Tokens.controlHeight
+
+        Label {
+            Layout.fillWidth: true
+            text: "Hoy"
+            font.family: Tokens.display
+            font.pixelSize: Tokens.sectionSize
+            font.weight: Font.DemiBold
+            Accessible.role: Accessible.Heading
+        }
+        Button {
+            objectName: "openScheduleLink"
+            Layout.rightMargin: -6
+            flat: true
+            text: "Ver horario"
+            onClicked: root.openSchedule()
+        }
+    }
+
+    // On its way, in its place.
     Column {
-        visible: root.rail && root.itemCount > 0
-        width: root.width
-        spacing: 4
+        visible: !root.library.scheduleLoaded && !root.library.scheduleFailed
+        width: parent.width
+        topPadding: 8
+        spacing: 16
 
         Repeater {
-            model: root.rail ? root.safeItems : []
+            model: 4
 
-            delegate: AgendaEntryRow {
+            Item {
                 width: root.width
+                height: 48
+                Bone { x: 2; y: 17; width: 34; height: 12 }
+                Bone { x: 50; width: 34; height: 48; radius: 4 }
+                Bone { x: 96; y: 9; width: Math.min(150, parent.width - x); height: 12 }
+                Bone { x: 96; y: 30; width: 60; height: 10 }
             }
         }
     }
 
-    // Stacked mode: responsive 1..2 column flow when the window is narrow.
-    Flow {
-        visible: !root.rail && root.itemCount > 0
-        width: root.width
-        spacing: Theme.posterGap
+    Column {
+        visible: root.library.scheduleFailed
+        width: parent.width
+        topPadding: 6
+        spacing: 12
 
-        Repeater {
-            model: !root.rail ? root.safeItems : []
+        Label {
+            width: parent.width
+            text: "No se pudo cargar el horario. " + root.library.scheduleProblem
+            color: Tokens.secondary
+            wrapMode: Text.Wrap
+            lineHeight: 1.2
+        }
+        Button {
+            enabled: !root.library.scheduleRefreshing
+            text: "Reintentar"
+            Accessible.name: "Reintentar cargar el horario"
+            onClicked: root.library.retrySchedule()
+        }
+    }
 
-            delegate: AgendaEntryRow {
-                width: root.columnWidth
+    Repeater {
+        model: root.library.scheduleLoaded ? root.library.agenda : []
+
+        Column {
+            id: day
+
+            required property var modelData
+
+            width: root.width
+            bottomPadding: 14
+            spacing: 2
+
+            Label {
+                visible: !day.modelData.isToday
+                bottomPadding: 4
+                text: day.modelData.name
+                font.family: Tokens.display
+                font.pixelSize: Tokens.subSize
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
+            Repeater {
+                model: day.modelData.items
+                Entry { today: day.modelData.isToday }
+            }
+            Label {
+                visible: day.modelData.items.length === 0
+                topPadding: 6
+                bottomPadding: 6
+                text: "Sin emisiones hoy"
+                color: Tokens.secondary
             }
         }
     }

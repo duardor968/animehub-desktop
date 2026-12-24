@@ -262,13 +262,19 @@ qt_add_qml_module(animehub-desktop
     qml/history/YearFact.qml
     qml/history/YearImageDialog.qml
     qml/history/YearPane.qml
-    qml/library/FranchisePage.qml
-    qml/library/LibraryRemovalDialog.qml
     qml/library/FeaturedCard.qml
+    qml/library/FirstSteps.qml
+    qml/library/FranchisePage.qml
+    qml/library/GridPlace.qml
+    qml/library/HomeDiscovery.qml
     qml/library/LibraryGrid.qml
     qml/library/LibraryHome.qml
     qml/library/LibraryList.qml
     qml/library/LibraryPage.qml
+    qml/library/LibraryPosters.qml
+    qml/library/LibraryRemovalDialog.qml
+    qml/library/LibraryTable.qml
+    qml/library/SelectionActions.qml
     qml/library/UpcomingAgenda.qml
     qml/schedule/DayTabs.qml
     qml/schedule/NowMark.qml

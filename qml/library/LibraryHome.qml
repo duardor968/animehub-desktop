@@ -1,46 +1,46 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// The library's home, by task: an atmospheric hero for what to continue watching, "Para ver"
-// posters below it, adaptive "Para descargar" tiles or shelf, and "Hoy" pinned in a fixed right
-// rail on wide windows (>= 1100 px) or stacked cleanly on narrow ones, always linking to Horario.
+// The library's home in two zones: on the left what it goes on with, over its art, then what is to
+// watch, to download and what follows what was seen; on the right the week's agenda, under all that
+// where the window is narrow. With nothing of its own yet, where to begin.
 Item {
     id: root
 
     required property AppController app
 
     readonly property LibraryModel library: app.library
-    readonly property bool idle: library.readyCount === 0 && library.downloadCount === 0
-                                 && library.upcomingCount === 0 && !library.featured.slug
-    // Keep the Hoy right rail visible even when upcomingCount === 0 so Horario is always reachable.
-    readonly property bool twoZone: (root.Window.window ? root.Window.window.width : width + 300) >= 1100
-                                    && width >= 760
-    readonly property int railWidth: width >= 980 ? 312 : 280
-    readonly property bool compactDownloads: library.downloadCount > 0 && library.downloadCount <= 3
+    // It starts under the window's tabs, for the art to reach the top.
+    readonly property bool underTabs: true
+    readonly property bool empty: library.total === 0
+    readonly property bool led: Boolean(library.featured.slug)
+    readonly property bool idle: !empty && !led && library.readyCount === 0 && library.downloadCount === 0
+                                 && library.nextShelf.count === 0
+    readonly property bool twoZone: width >= 840 && !empty
+    readonly property int railWidth: width >= 1000 ? 320 : 288
+    // Cinematic, with «Para ver» whole under it in a 768 px window.
+    readonly property int leadHeight: Math.round(Math.max(280, Math.min(height * 0.43, 460)))
+    // The list beside the page: the art's colours reach under it.
+    readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
 
     signal activated(string slug)
     signal browseCatalog()
     signal openSchedule()
 
-    // A poster's or tile's own button: plays the next episode or queues what the anime is missing.
-    function act(slug, action) {
-        if (action === "play") {
-            app.continueWatching(slug)
-            return
-        }
-        const failure = library.downloadPendingOf(slug)
-        if (failure)
-            app.message(failure, true)
-    }
-
-    // The sequel of what was just finished may not be in the library: its page is the catalog's.
+    // One out of the library (a sequel, what airs today) has its page in the catalog.
     function openWork(slug) {
         if (library.contains(slug))
             activated(slug)
         else if (ApplicationWindow.window)
-            ApplicationWindow.window.openAnime(slug)
+            ApplicationWindow.window.openAnime(slug) // qmllint disable missing-property
+    }
+
+    function downloadOf(slug) {
+        const failure = library.downloadPendingOf(slug)
+        if (failure)
+            app.message(failure, true)
     }
 
     // Large batches are confirmed first, as on the web; smaller ones go straight to the queue.
@@ -64,354 +64,315 @@ Item {
                     "Descargar", "Cancelar", start)
     }
 
-    // Whatever the keyboard reaches inside either scroll pane comes cleanly into view.
-    function ensureVisible(flick, container, item) {
-        if (!item || !flick.visible || !InputModality.keyboard)
-            return
-        let inside = false
-        for (let p = item; p && !inside; p = p.parent)
-            inside = p === container
-        if (!inside)
-            return
-        const top = item.mapToItem(container, 0, 0).y
-        if (top - 12 < flick.contentY)
-            flick.contentY = Math.max(0, top - 12)
-        else if (top + item.height + 12 > flick.contentY + flick.height)
-            flick.contentY = Math.min(top + item.height + 12 - flick.height,
-                                      Math.max(0, flick.contentHeight - flick.height))
-    }
-
-    Connections {
-        target: root.Window.window
-        function onActiveFocusItemChanged() {
-            const item = root.Window.activeFocusItem
-            root.ensureVisible(page, content, item)
-            if (root.twoZone)
-                root.ensureVisible(railFlick, railContent, item)
-        }
-    }
-
     ConfirmDialog { id: confirm }
+    WorkMenu {
+        id: menu
+        app: root.app
+        onOpened: slug => root.openWork(slug)
+    }
 
-    Flickable {
+    component Pane: Flickable {
+        // How solid the shade under the tabs is, as content slides there.
+        readonly property real veil: Math.max(0, Math.min(1, contentY / 60))
+
+        contentWidth: width
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        acceptedButtons: Qt.NoButton
+        clip: true
+        ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+    }
+
+    // It goes with the page, fading: the rows come up over the plain canvas.
+    Backdrop {
+        x: -root.leftZone
+        y: -page.contentY
+        width: parent.width + root.leftZone
+        height: root.leadHeight + 40
+        source: root.library.featured.backdropUrl ?? ""
+        fallback: root.library.featured.posterUrl ?? ""
+        leftZone: root.leftZone
+        rightZone: root.twoZone ? root.railWidth : 0
+        strength: Math.max(0, 1 - page.contentY / 150)
+        visible: root.led && strength > 0 && !Tokens.contrast
+    }
+
+    Pane {
         id: page
+        objectName: "homePane"
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.right: root.twoZone ? railSep.left : parent.right
-        visible: !root.idle
-        contentWidth: width
+        anchors.right: root.twoZone ? rail.left : parent.right
         contentHeight: content.height
-        boundsBehavior: Flickable.StopAtBounds
-        clip: true
-        ScrollBar.vertical: ScrollBar {}
-
-        readonly property int sidePad: width >= 680 ? Theme.section : 20
 
         Column {
             id: content
-            x: page.sidePad
-            width: Math.min(960, Math.max(0, page.width - 2 * page.sidePad))
-            topPadding: 24
+            x: Theme.section
+            width: Math.min(1280, page.width - 2 * Theme.section)
+            topPadding: root.led ? 0 : Tokens.topBarHeight + 24
             bottomPadding: Theme.section
-            spacing: 28
+            spacing: 30
 
-            FeaturedCard {
-                id: hero
+            Item {
+                visible: root.led
                 width: parent.width
-                visible: Boolean(root.library.featured.slug)
-                featured: root.library.featured
-                onOpen: slug => root.openWork(slug)
-                onAct: slug => {
-                    if (root.library.featured.action === "open")
-                        root.openWork(slug)
-                    else
-                        root.app.continueWatching(slug)
+                height: root.leadHeight
+
+                FeaturedCard {
+                    id: lead
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    featured: root.library.featured
+                    onOpened: slug => root.openWork(slug)
+                    onActed: {
+                        if (featured.action === "play")
+                            root.app.continueWatching(featured.slug)
+                        else
+                            root.openWork(featured.slug)
+                    }
+                    onNext: ready.focusRow()
+                    onMenuRequested: anchor => menu.openFor(featured, anchor)
                 }
-                onNext: ready.focusRow()
+            }
+
+            EmptyState {
+                visible: root.library.unreadable || root.empty || root.idle
+                width: parent.width
+                topPadding: root.empty && !root.library.unreadable ? 24 : 72
+                bottomPadding: 24
+                glyph: root.library.unreadable ? Theme.icon.warning : ""
+                title: root.library.unreadable ? "No se pudo abrir la biblioteca"
+                       : root.empty ? "Tu biblioteca está vacía" : "Estás al día"
+                action: root.library.unreadable ? "Reintentar" : "Explorar el catálogo"
+                onActed: {
+                    if (root.library.unreadable)
+                        root.library.readAgain()
+                    else
+                        root.browseCatalog()
+                }
+            }
+
+            OfflineNotice {
+                visible: root.library.scheduleSince !== ""
+                width: parent.width
+                since: root.library.scheduleSince
+                busy: root.library.scheduleRefreshing
+                onActed: root.library.retrySchedule()
             }
 
             Shelf {
                 id: ready
                 width: parent.width
-                visible: root.library.readyShelf.count > 0
                 title: "Para ver"
-                count: root.library.readyShelf.count
+                // As the list's filter counts them, the one that leads the page included.
+                count: root.library.readyCount
                 model: root.library.readyShelf
-                onActivated: slug => root.activated(slug)
-                onActed: (slug, episode, action) => root.act(slug, action)
-                onReachedStart: if (hero.visible) hero.forceFocus(Qt.BacktabFocusReason)
-            }
+                itemTarget: 230
+                ratio: 9 / 16
+                textHeight: 73
+                tileBelow: 3
+                onReachedStart: if (root.led) lead.forceFocus(Qt.BacktabFocusReason)
 
-            // Compact horizontal action tiles for 1..3 pending anime (eliminates empty shelf void).
-            Column {
-                id: compactDownloadSection
-                width: parent.width
-                visible: root.compactDownloads
-                spacing: 12
+                card: EpisodeCard {
+                    id: episode
 
-                RowLayout {
-                    width: parent.width
-                    spacing: 8
+                    required property var model
+                    required property int index
 
-                    Label {
-                        text: "Para descargar"
-                        color: Theme.ink
-                        font.pixelSize: Theme.subtitle
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                    }
-
-                    Label {
-                        text: "(" + root.library.downloadCount + ")"
-                        color: Theme.muted
-                        font.pixelSize: Theme.subtitle
-                    }
-
-                    Button {
-                        visible: root.library.pendingCount > 1
-                        Layout.leftMargin: 12
-                        text: "Descargar " + root.library.pendingCount + " episodios"
-                        icon.source: Theme.source(Theme.icon.download)
-                        onClicked: root.downloadAll()
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 4
-                        Layout.preferredHeight: 1
-                        color: Theme.stroke
+                    width: ListView.view ? ListView.view.cardWidth : implicitWidth // qmllint disable missing-property
+                    focusPolicy: Qt.ClickFocus
+                    text: model.title
+                    caption: model.caption
+                    stillUrl: model.stillUrl
+                    progress: model.progress
+                    fresh: model.fresh
+                    titleLines: 2
+                    quickAction: "play"
+                    onClicked: root.activated(model.slug)
+                    onActed: root.app.continueWatching(model.slug)
+                    Keys.onMenuPressed: menu.openFor(root.workOf(model), episode)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: menu.openFor(root.workOf(episode.model), null)
                     }
                 }
+                tile: WideTile {
+                    id: wide
 
-                Flow {
-                    id: dlFlow
-                    width: parent.width
-                    spacing: 12
+                    required property var model
+                    required property int index
 
-                    readonly property int maxCols: Math.max(1, Math.floor((width + spacing) / (340 + spacing)))
-                    readonly property int cols: Math.max(1, Math.min(root.library.downloadCount, maxCols))
-                    readonly property real tileWidth: cols === 1
-                                                      ? Math.min(width, 460)
-                                                      : (width - (cols - 1) * spacing) / cols
-
-                    Repeater {
-                        model: root.compactDownloads ? root.library.downloadShelf : null
-
-                        delegate: Item {
-                            id: tile
-
-                            required property var model
-
-                            width: dlFlow.tileWidth
-                            height: 84
-
-                            // Card surface opens the anime; sibling Download button acts directly.
-                            AbstractButton {
-                                id: tileCard
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                focusPolicy: Qt.StrongFocus
-                                leftPadding: 10
-                                topPadding: 10
-                                bottomPadding: 10
-                                rightPadding: tileAction.width + 22
-                                text: tile.model.title
-                                Accessible.name: tile.model.title + ", " + tile.model.caption
-                                Accessible.onPressAction: clicked()
-                                onClicked: root.activated(tile.model.slug)
-                                Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-                                Keys.onEnterPressed: event => { event.accepted = true; clicked() }
-                                ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard))
-                                                 && tileTitle.truncated
-                                ToolTip.delay: Theme.tooltipDelay
-                                ToolTip.timeout: Theme.tooltipTimeout
-                                ToolTip.text: tile.model.title
-
-                                background: Rectangle {
-                                    radius: Theme.radius
-                                    color: tileCard.hovered || tileAction.hovered ? Theme.hover : Theme.raised
-                                    border.width: 1
-                                    border.color: tileCard.hovered || tileAction.hovered ? Tokens.edge(0.18) : Theme.stroke
-                                    Behavior on color { ColorAnimation { duration: 120 } }
-                                }
-
-                                contentItem: RowLayout {
-                                    spacing: 12
-
-                                    Picture {
-                                        Layout.preferredWidth: 46
-                                        Layout.preferredHeight: 64
-                                        Layout.alignment: Qt.AlignVCenter
-                                        source: tile.model.posterUrl
-                                    }
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        Layout.alignment: Qt.AlignVCenter
-                                        spacing: 3
-
-                                        Label {
-                                            id: tileTitle
-                                            Layout.fillWidth: true
-                                            text: tile.model.title
-                                            color: Theme.ink
-                                            font.pixelSize: Theme.body
-                                            font.weight: Font.DemiBold
-                                            wrapMode: Text.Wrap
-                                            maximumLineCount: 2
-                                            elide: Text.ElideRight
-                                            Accessible.ignored: true
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: tile.model.caption
-                                            color: Theme.muted
-                                            font.pixelSize: Theme.caption
-                                            elide: Text.ElideRight
-                                            Accessible.ignored: true
-                                        }
-                                    }
-                                }
-
-                                FocusRing { target: tileCard; anchors.fill: tileCard; radiusInside: Theme.radius }
-                            }
-
-                            Button {
-                                id: tileAction
-                                anchors.right: parent.right
-                                anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "Descargar"
-                                icon.source: Theme.source(Theme.icon.download)
-                                onClicked: root.act(tile.model.slug, "download")
-                                Accessible.name: "Descargar " + tile.model.title
-                            }
-                        }
+                    text: model.title
+                    caption: model.caption
+                    pictureUrl: model.stillUrl
+                    progress: model.progress
+                    fresh: model.fresh
+                    quickAction: "play"
+                    onClicked: root.activated(model.slug)
+                    onActed: root.app.continueWatching(model.slug)
+                    Keys.onMenuPressed: menu.openFor(root.workOf(model), wide)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: menu.openFor(root.workOf(wide.model), null)
                     }
                 }
             }
 
-            // Standard poster shelf when 4 or more anime have pending downloads.
             Shelf {
-                id: downloadShelf
                 width: parent.width
-                visible: root.library.downloadCount > 3
                 title: "Para descargar"
                 count: root.library.downloadCount
-                model: root.library.downloadCount > 3 ? root.library.downloadShelf : null
-                onActivated: slug => root.activated(slug)
-                onActed: (slug, episode, action) => root.act(slug, action)
-                onReachedStart: if (!ready.visible && hero.visible) hero.forceFocus(Qt.BacktabFocusReason)
+                model: root.library.downloadShelf
+                tileBelow: 4
+
+                card: PosterCard {
+                    id: pending
+
+                    required property var model
+                    required property int index
+
+                    width: ListView.view ? ListView.view.cardWidth : implicitWidth // qmllint disable missing-property
+                    focusPolicy: Qt.ClickFocus
+                    text: model.title
+                    caption: model.caption
+                    posterUrl: model.posterUrl
+                    fresh: model.fresh
+                    quickAction: "download"
+                    quickAtRest: true
+                    onClicked: root.activated(model.slug)
+                    onActed: root.downloadOf(model.slug)
+                    Keys.onMenuPressed: menu.openFor(root.workOf(model), pending)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: menu.openFor(root.workOf(pending.model), null)
+                    }
+                }
+                tile: WideTile {
+                    id: few
+
+                    required property var model
+                    required property int index
+
+                    poster: true
+                    text: model.title
+                    caption: model.caption
+                    pictureUrl: model.posterUrl
+                    fresh: model.fresh
+                    quickAction: "download"
+                    onClicked: root.activated(model.slug)
+                    onActed: root.downloadOf(model.slug)
+                    Keys.onMenuPressed: menu.openFor(root.workOf(model), few)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: menu.openFor(root.workOf(few.model), null)
+                    }
+                }
 
                 Button {
-                    visible: root.library.pendingCount > 1
+                    visible: root.library.downloadCount > 1
                     text: "Descargar " + root.library.pendingCount + " episodios"
                     icon.source: Theme.source(Theme.icon.download)
                     onClicked: root.downloadAll()
                 }
             }
 
-            // Narrow-window stacked Hoy section (hidden when the fixed right rail is active).
-            UpcomingAgenda {
-                id: stackedAgenda
+            Shelf {
                 width: parent.width
-                visible: !root.twoZone
-                rail: false
-                heading: root.library.todayHeading
-                items: !root.twoZone ? root.library.upcoming : []
-                stale: root.library.scheduleStale
-                onActivated: slug => root.activated(slug)
-                onOpenSchedule: root.openSchedule()
+                title: "Secuelas por ver"
+                count: root.library.nextShelf.count
+                model: root.library.nextShelf
+
+                card: PosterCard {
+                    id: sequel
+
+                    required property var model
+                    required property int index
+
+                    width: ListView.view ? ListView.view.cardWidth : implicitWidth // qmllint disable missing-property
+                    focusPolicy: Qt.ClickFocus
+                    text: model.title
+                    caption: model.caption
+                    posterUrl: model.posterUrl
+                    onClicked: root.openWork(model.slug)
+                    Keys.onMenuPressed: menu.openFor(root.workOf(model), sequel)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: menu.openFor(root.workOf(sequel.model), null)
+                    }
+                }
+            }
+
+            Loader {
+                width: parent.width
+                active: (root.empty || root.idle) && !root.library.unreadable
+                visible: active
+                sourceComponent: Column {
+                    spacing: 30
+
+                    HomeDiscovery {
+                        width: parent.width
+                        app: root.app
+                        airingToo: root.empty
+                        onOpened: slug => root.openWork(slug)
+                        onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
+                    }
+                    FirstSteps {
+                        width: Math.min(parent.width, 640)
+                        visible: root.empty && !hidden
+                        app: root.app
+                    }
+                }
+            }
+
+            Loader {
+                width: parent.width
+                active: !root.twoZone && !root.empty
+                visible: active
+                sourceComponent: agenda
             }
         }
     }
 
-    Rectangle {
-        id: railSep
-        visible: !root.idle && root.twoZone
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.right: railPane.left
-        width: 1
-        color: Theme.stroke
-    }
-
-    // Fixed right "Hoy" rail on wide windows (>= 1100 px), always offering "Ver horario".
-    Rectangle {
-        id: railPane
-        visible: !root.idle && root.twoZone
+    Pane {
+        id: rail
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         width: root.railWidth
-        color: Theme.pane
+        visible: root.twoZone
+        contentHeight: railAgenda.y + railAgenda.height + 10
 
-        Flickable {
-            id: railFlick
-            anchors.fill: parent
-            contentWidth: width
-            contentHeight: railContent.height
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
-            ScrollBar.vertical: ScrollBar {}
-
-            Item {
-                id: railContent
-                readonly property int railPad: root.railWidth >= 300 ? 20 : 16
-                width: railFlick.width
-                height: railAgenda.implicitHeight + 2 * railPad
-
-                UpcomingAgenda {
-                    id: railAgenda
-                    x: railContent.railPad
-                    y: railContent.railPad
-                    width: parent.width - 2 * railContent.railPad
-                    rail: true
-                    heading: root.library.todayHeading
-                    items: root.twoZone ? root.library.upcoming : []
-                    stale: root.library.scheduleStale
-                    onActivated: slug => root.activated(slug)
-                    onOpenSchedule: root.openSchedule()
-                }
-            }
+        Loader {
+            id: railAgenda
+            x: 20
+            y: Tokens.topBarHeight + 24
+            width: rail.width - 40
+            active: root.twoZone
+            sourceComponent: agenda
         }
     }
 
-    // Nothing to do: an empty library, or one seen up to date with nothing announced today.
-    ColumnLayout {
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 2 * Theme.section, 420)
-        visible: root.idle
-        spacing: Theme.pad
+    Component {
+        id: agenda
 
-        Label {
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: root.library.total === 0 ? "Tu biblioteca está vacía" : "Estás al día"
-            color: Theme.ink
-            font.pixelSize: Theme.subtitle
-            font.weight: Font.DemiBold
+        UpcomingAgenda {
+            library: root.library
+            onActivated: slug => root.activated(slug)
+            onOpenSchedule: root.openSchedule()
+            onMenuRequested: (work, anchor) => menu.openFor(root.workOf(work), anchor)
         }
+    }
 
-        RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 10
+    TabsScrim {
+        x: -root.leftZone
+        width: parent.width + root.leftZone
+        veil: Math.max(page.veil, rail.visible ? rail.veil : 0)
+    }
 
-            Button {
-                highlighted: true
-                text: "Explorar el catálogo"
-                onClicked: root.browseCatalog()
-            }
-
-            Button {
-                visible: root.library.total > 0
-                text: "Ver horario"
-                onClicked: root.openSchedule()
-            }
-        }
+    // What WorkMenu takes, from a card's model. Only one still to download is about its episode.
+    function workOf(item) {
+        return { slug: item.slug, title: item.title, posterUrl: item.posterUrl,
+                 episode: item.action === "download" ? item.episode : -1 }
     }
 }

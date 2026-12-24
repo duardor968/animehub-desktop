@@ -1,0 +1,112 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import AnimeHub
+import AnimeHub.Controls
+
+// The library as posters, a franchise as one with its works peeking from behind. Only those on
+// view are built, and the grid is one stop for the keyboard, walked with the arrows.
+GridView {
+    id: root
+
+    required property LibraryModel library
+    // Over the posters, scrolling with them.
+    property Component heading
+    // The chosen works, by slug; none, and a click opens.
+    property var picked: ({})
+    property bool selecting: false
+
+    readonly property real span: width - 2 * Theme.section
+    readonly property int columns: Theme.posterColumns(span)
+    readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
+    readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
+
+    signal opened(string slug, var group)
+    signal acted(string slug, string action)
+    signal chosen(string key, var works, bool extend)
+    signal menuRequested(var row, Item anchor)
+
+    function toStart() {
+        cancelFlick()
+        forceLayout()
+        contentY = originY
+        currentIndex = 0
+    }
+
+    model: library.posters
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    flickableDirection: Flickable.VerticalFlick
+    acceptedButtons: Qt.NoButton
+    leftMargin: Theme.section
+    bottomMargin: 8
+    cellWidth: cardWidth + Theme.posterGap
+    cellHeight: Theme.posterCardHeight(cardWidth) + Theme.posterGap
+    reuseItems: true
+    keyNavigationEnabled: true
+    highlightFollowsCurrentItem: false
+    activeFocusOnTab: true
+    Accessible.name: "Animes"
+    ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+
+    readonly property GridPlace place: GridPlace {
+        view: root
+        columns: root.columns
+    }
+
+    header: Loader {
+        width: root.span
+        sourceComponent: root.heading
+    }
+
+    delegate: PosterCard {
+        id: card
+
+        required property int index
+        required property string slug
+        required property string title
+        required posterUrl
+        required property string key
+        required property string line
+        required property bool bad
+        required property bool news
+        required property bool isGroup
+        required property var groupId
+        required property var works
+        required property string quick
+        required property string quickText
+        required property real seen
+
+        width: root.cardWidth
+        focusPolicy: Qt.ClickFocus
+        text: title
+        caption: line
+        mood: bad ? "bad" : ""
+        progress: isGroup ? -1 : seen
+        fresh: news
+        stacked: isGroup
+        quickAction: quick
+        quickName: quickText
+        selectable: true
+        selecting: root.selecting
+        selected: root.selecting && works.length > 0 && works.every(slug => root.picked[slug] === true)
+
+        onClicked: {
+            root.currentIndex = index
+            if (root.selecting)
+                root.chosen(key, works, false)
+            else
+                root.opened(slug, groupId)
+        }
+        onActed: root.acted(slug, quick)
+        onChosen: extend => {
+            root.currentIndex = index
+            root.chosen(key, works, extend)
+        }
+        Keys.onSpacePressed: event => root.chosen(key, works, event.modifiers & Qt.ShiftModifier)
+        Keys.onMenuPressed: root.menuRequested(card, card)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: root.menuRequested(card, null)
+        }
+    }
+}

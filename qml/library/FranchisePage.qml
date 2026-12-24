@@ -1,387 +1,344 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// A franchise laid out as an anime's page: the same header and bar, the main button going on
-// with the work under way, then its works as posters, one stop for the keyboard.
+// A franchise: whose it is over its art, the work it goes on with and the one thing to do about it,
+// then its works in order. The keyboard goes through what to do, and then the works as one stop.
 Item {
     id: root
-    required property LibraryModel model
-    // The places above the page, for the breadcrumb over the title: [{text, go}].
+
+    required property AppController app
+    // The place it was opened from, {text, go}.
     property var steps: []
-    readonly property Item actionBar: bar
+
+    readonly property LibraryModel model: app.library
+    readonly property bool underTabs: true
+    readonly property var franchise: model.franchise
+    readonly property var workList: franchise.works ?? []
+    readonly property var slugs: franchise.slugs ?? []
+    readonly property bool archive: model.archivedOnly
+    readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
+
     signal activated(string slug)
     // Esc goes back as the window's ← does.
     signal back()
     signal removeRequested(var slugs, string title)
-    signal actionFailed(string text)
-    readonly property var franchise: model.franchise
-    readonly property var workList: franchise.works || []
-    readonly property int slugCount: franchise.slugs ? franchise.slugs.length : 0
-    property var lastFranchiseId: 0
-    property bool positioningOnOpen: false
-    function openAddDialog() {
-        choices.model = root.model.memberChoices(root.franchise.id)
+
+    function focusTitle(reason) { (works.headerItem as Head)?.focusTitle(reason ?? InputModality.reason) }
+    function addAnime() {
+        choices.model = model.memberChoices(franchise.id)
         addDialog.open()
     }
-    function positionBeginningWhenReady() {
-        if (!positioningOnOpen || width <= 0 || height <= 0)
-            return
-        // StackLayout can expose the page before assigning its size. Lay out the
-        // header at that size before GridView computes its scroll extents.
-        if (works.headerItem)
-            works.headerItem.forceLayout()
+    function act(slug, action) {
+        if (action === "retry")
+            model.retryDownloads(slug)
+        else
+            app.continueWatching(slug) // plays its next episode, or brings it to disk
+    }
+
+    // Another franchise, or this one opened again, from its beginning.
+    property var shownId: 0
+    function toStart() {
+        works.cancelFlick()
         works.forceLayout()
-        works.positionViewAtBeginning()
-        positioningOnOpen = false
+        works.contentY = works.originY
+        works.currentIndex = 0
     }
-    function showBeginning() {
-        positioningOnOpen = true
-        Qt.callLater(positionBeginningWhenReady)
-    }
-    function focusTitle(reason) {
-        if (works.headerItem)
-            works.headerItem.focusTitle(reason !== undefined ? reason : InputModality.reason)
-    }
-    Keys.onEscapePressed: root.back()
-    // Plays the episode a work goes on with, or downloads it when it is not on disk.
-    function continueWith(slug) {
-        const win = ApplicationWindow.window
-        if (win && win.app)
-            win.app.continueWatching(slug)
-    }
-    onWidthChanged: if (positioningOnOpen) Qt.callLater(positionBeginningWhenReady)
-    onHeightChanged: if (positioningOnOpen) Qt.callLater(positionBeginningWhenReady)
-    onVisibleChanged: if (visible) showBeginning()
     onFranchiseChanged: {
-        if (franchise.id !== lastFranchiseId) {
-            lastFranchiseId = franchise.id
-            showBeginning()
+        if (franchise.id !== shownId) {
+            shownId = franchise.id
+            Qt.callLater(toStart)
         }
     }
-    clip: true
+    onVisibleChanged: if (visible) Qt.callLater(toStart)
+    Keys.onEscapePressed: root.back()
+
+    Backdrop {
+        x: -root.leftZone
+        y: works.originY - works.contentY
+        width: parent.width + root.leftZone
+        height: (works.headerItem as Head)?.artHeight ?? 0
+        source: root.franchise.backdropUrl ?? ""
+        fallback: root.franchise.posterUrl ?? ""
+        leftZone: root.leftZone
+        strength: Math.max(0, 1 - (works.contentY - works.originY) / 150)
+        visible: strength > 0 && !Tokens.contrast
+    }
+
+    component Head: Item {
+        id: head
+
+        readonly property bool roomy: width >= 640
+        readonly property real artHeight: height + 10
+        readonly property bool pictured: String(root.franchise.backdropUrl ?? "") !== ""
+
+        function focusTitle(reason) { title.forceActiveFocus(reason) }
+
+        height: Math.max(300, Tokens.topBarHeight + 60 + Math.max(poster.height, words.height)) + 30
+
+        BackLink {
+            onArt: head.pictured && !Tokens.contrast
+            x: onArt ? 0 : -leftPadding
+            y: Tokens.topBarHeight + 8
+            text: root.steps[0]?.text ?? ""
+            onClicked: root.steps[0].go()
+        }
+        Picture {
+            id: poster
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 30
+            width: head.roomy ? 132 : 100
+            height: Math.round(width * 1.42)
+            radius: Tokens.pictureRadius
+            source: root.franchise.posterUrl ?? ""
+        }
+        Column {
+            id: words
+            anchors.left: poster.right
+            anchors.leftMargin: 24
+            anchors.right: parent.right
+            anchors.bottom: poster.bottom
+            spacing: 6
+
+            Control {
+                id: title
+                objectName: "pageTitle"
+                width: Math.min(parent.width, Math.ceil(name.implicitWidth))
+                focusPolicy: Qt.TabFocus
+                Accessible.role: Accessible.Heading
+                Accessible.name: name.text
+
+                contentItem: Label {
+                    id: name
+                    text: root.franchise.title ?? ""
+                    textFormat: Text.PlainText
+                    font.family: Tokens.display
+                    font.pixelSize: head.roomy ? Tokens.displaySize : Tokens.titleSize
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    lineHeight: 0.92
+                    Accessible.ignored: true
+                }
+                HoverHandler { id: titleHover }
+                ToolTip.visible: name.truncated && (titleHover.hovered || activeFocus && InputModality.keyboard)
+                ToolTip.delay: Tokens.tooltipDelay
+                ToolTip.timeout: Tokens.tooltipTimeout
+                ToolTip.text: name.text
+                FocusRing { target: title; radiusInside: 4 }
+            }
+            Label {
+                width: parent.width
+                text: [root.franchise.facts, root.franchise.figures].filter(part => part).join(" · ")
+                color: Tokens.contrast ? Tokens.ink : Qt.alpha(Tokens.ink, 0.86)
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            Label {
+                width: parent.width
+                visible: text !== ""
+                topPadding: 6
+                text: root.franchise.nextLine ?? ""
+                textFormat: Text.PlainText
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+            Row {
+                topPadding: 8
+                spacing: 10
+
+                // Goes on with the work under way; with everything seen, there is none.
+                Button {
+                    readonly property string step: root.franchise.nextAction ?? ""
+
+                    visible: Boolean(root.franchise.nextSlug)
+                    enabled: step !== "busy"
+                    highlighted: true
+                    text: root.franchise.nextText ?? ""
+                    icon.source: Theme.source(step === "play" ? Theme.icon.play
+                                              : step === "retry" ? Theme.icon.retry : Theme.icon.download)
+                    Accessible.name: text + ", " + (root.franchise.nextLine ?? "")
+                    onClicked: root.act(root.franchise.nextSlug, step)
+                }
+                ToolButton {
+                    id: more
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: parent.topPadding / 2
+                    onArt: head.pictured && !Tokens.contrast
+                    icon.source: Theme.source(Theme.icon.more)
+                    display: AbstractButton.IconOnly
+                    text: "Más opciones"
+                    Accessible.role: Accessible.ButtonMenu
+                    onClicked: groupMenu.show(more, false)
+                }
+            }
+        }
+    }
+
     GridView {
         id: works
         objectName: "franchiseWorks"
+
+        readonly property real span: width - 2 * Theme.section
+        readonly property int columns: Theme.posterColumns(span)
+        readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
+        readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
+
         anchors.fill: parent
-        anchors.leftMargin: Theme.section
-        anchors.rightMargin: Theme.pad
-        bottomMargin: 8
         model: root.workList
-        activeFocusOnTab: true
-        // A card reached by keyboard brings itself into view; the header stays on opening.
-        highlightFollowsCurrentItem: false
-        readonly property real span: width - Theme.pad
-        cellWidth: (span + Theme.posterGap) / Theme.posterColumns(span)
-        // The card and its second line, with the work's state.
-        cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap) + 40
-        ScrollBar.vertical: ScrollBar {}
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        acceptedButtons: Qt.NoButton
+        leftMargin: Theme.section
+        bottomMargin: 8
+        cellWidth: cardWidth + Theme.posterGap
+        cellHeight: Theme.posterCardHeight(cardWidth) + Theme.posterGap
+        activeFocusOnTab: count > 0
         keyNavigationEnabled: true
+        highlightFollowsCurrentItem: false
         Accessible.name: "Animes de la franquicia"
-        header: Column {
-            readonly property real barY: barSlot.y
-            function focusTitle(reason) { franchiseHeader.focusTitle(reason) }
-            readonly property Item titleItem: franchiseHeader.titleItem
-            width: works.span
-            AnimeHeader {
-                id: franchiseHeader
-                steps: root.steps
-                bar: root.actionBar
-                x: -Theme.section
-                width: root.width
-                title: root.franchise.title || "Franquicia"
-                facts: root.franchise.facts || ""
-                posterUrl: root.franchise.posterUrl || ""
-                backdropUrl: root.franchise.backdropUrl || ""
-            }
-            // Where the bar sits until it reaches the top.
-            Item {
-                id: barSlot
-                width: parent.width
-                height: bar.unpinnedHeight
-            }
-            RowLayout {
-                width: parent.width
-                height: 72
-                spacing: 8
-                Label {
-                    text: root.model.archivedOnly ? "Entregas en Archivo" : "Entregas"
-                    color: Theme.ink
-                    font.pixelSize: Theme.subtitle
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.Heading
-                }
-                Label {
-                    text: "(" + root.workList.length + ")"
-                    color: Theme.muted
-                    font.pixelSize: Theme.subtitle
-                }
-                Item { Layout.fillWidth: true }
-            }
-        }
+        ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+
+        header: Head { width: works.span }
+
         footer: Item {
-            visible: root.workList.length === 0
             width: works.span
-            height: visible ? emptyFranchise.implicitHeight + 48 : 0
+            height: visible ? empty.height + 40 : 0
+            visible: root.workList.length === 0
 
-            ColumnLayout {
-                id: emptyFranchise
-                anchors.horizontalCenter: parent.horizontalCenter
+            EmptyState {
+                id: empty
                 y: 24
-                width: Math.min(parent.width, 420)
-                spacing: Theme.pad
-
-                Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    text: root.model.archivedOnly
-                          ? "No hay entregas de esta franquicia en Archivo"
-                          : "Esta franquicia no tiene animes todavía"
-                    color: Theme.ink
-                    font.pixelSize: Theme.subtitle
-                    font.weight: Font.DemiBold
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    visible: !root.model.archivedOnly
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    text: "Añade animes de tu biblioteca para agruparlos aquí."
-                    color: Theme.muted
-                    font.pixelSize: Theme.body
-                }
-
-                Button {
-                    highlighted: true
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: !root.model.archivedOnly
-                    text: "Añadir anime…"
-                    icon.source: Theme.source(Theme.icon.add)
-                    onClicked: root.openAddDialog()
-                }
+                width: parent.width
+                title: root.archive ? "No hay animes de esta franquicia en Archivo"
+                                    : "Esta franquicia no tiene animes todavía"
+                action: root.archive ? "" : "Añadir anime…"
+                onActed: root.addAnime()
             }
         }
-        // A scope, so the card inside takes the keyboard when the grid makes it current.
-        delegate: FocusScope {
-            id: work
+
+        delegate: PosterCard {
+            id: card
+
             required property var modelData
             required property int index
-            // "24 episodios en disco · 5,8 GB": the size is only in the tooltip.
-            readonly property string disk: modelData.bytesText !== ""
-                                           ? modelData.diskText + " · " + modelData.bytesText : ""
-            width: works.cellWidth
-            height: works.cellHeight
-            PosterCard {
-                id: card
-                focus: true
-                // The grid is the keyboard's stop, not each card.
-                focusPolicy: Qt.ClickFocus
-                width: parent.width - Theme.posterGap
-                text: work.modelData.shortTitle
-                posterUrl: work.modelData.posterUrl
-                caption: work.modelData.facts
-                // Where the user is with the work.
-                detail: work.modelData.state
-                progress: work.modelData.progress
-                fresh: work.modelData.fresh
-                quickAction: work.modelData.action
-                readonly property bool overActionDisc: {
-                    if (card.quickAction === "" || !cardPointer.hovered)
-                        return false
-                    const dx = cardPointer.point.position.x - card.width / 2
-                    const dy = cardPointer.point.position.y - Math.round(card.width * 1.42) / 2
-                    return dx * dx + dy * dy <= 23 * 23
-                }
-                // The whole title and what it takes on disk, yielding to the centered action disc.
-                ToolTip.visible: (hovered && !overActionDisc)
-                                 || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: work.modelData.title + (work.disk !== "" ? "\n" + work.disk : "")
-                onClicked: {
-                    works.currentIndex = work.index
-                    root.activated(work.modelData.slug)
-                }
-                onActed: root.continueWith(work.modelData.slug)
-                Accessible.name: work.modelData.title + ", " + work.modelData.facts + ", "
-                                 + work.modelData.state + (work.disk !== "" ? ", " + work.disk : "")
-                Keys.onMenuPressed: workMenu.openFor(work.modelData, card)
-                HoverHandler { id: cardPointer }
-                TapHandler { acceptedButtons: Qt.RightButton; onTapped: workMenu.openFor(work.modelData, null) }
+
+            width: works.cardWidth
+            focusPolicy: Qt.ClickFocus
+            text: modelData.shortTitle
+            posterUrl: modelData.posterUrl
+            caption: modelData.caption
+            mood: modelData.bad ? "bad" : ""
+            progress: modelData.progress
+            fresh: modelData.fresh
+            quickAction: modelData.action
+            quickName: modelData.actionText
+            Accessible.name: [modelData.title, caption, fresh ? "nuevo" : "", modelData.diskText].filter(part => part !== "").join(", ")
+            // Its whole name, and what it takes up.
+            ToolTip.visible: hovered || focusShown
+            ToolTip.text: modelData.title + "\n" + modelData.diskText
+            onClicked: {
+                works.currentIndex = index
+                root.activated(modelData.slug)
+            }
+            onActed: root.act(modelData.slug, modelData.action)
+            Keys.onMenuPressed: workMenu.openFor(work(), card)
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: workMenu.openFor(card.work(), null)
+            }
+            function work() {
+                return { slug: modelData.slug, title: modelData.title, posterUrl: modelData.posterUrl, episode: -1 }
             }
         }
     }
-    ActionMenu {
+
+    TabsScrim {
+        x: -root.leftZone
+        width: parent.width + root.leftZone
+        veil: works.veil
+    }
+
+    WorkMenu {
         id: workMenu
-        property var workData: ({})
-        entries: [open, detach, workMenuSeparator, restore, remove]
-        function openFor(data, anchor) {
-            workData = data || ({})
-            if (anchor)
-                show(anchor)
-            else
-                showAtPointer()
-        }
-        MenuEntry {
-            id: open
-            text: "Abrir anime"
-            onTriggered: root.activated(workMenu.workData.slug)
-        }
-        MenuEntry {
-            id: detach
-            text: "Quitar de esta franquicia"
-            onTriggered: {
-                if (!root.model.setFranchiseMember(root.franchise.id, workMenu.workData.slug, false))
-                    root.actionFailed(root.model.error)
-            }
-        }
-        MenuSeparator {
-            id: workMenuSeparator
-            property bool separator: true
-        }
-        MenuEntry {
-            id: restore
-            wanted: root.model.archivedOnly
-            text: "Restaurar a la biblioteca"
-            onTriggered: {
-                if (!root.model.archive([workMenu.workData.slug], false))
-                    root.actionFailed(root.model.error)
-            }
-        }
-        MenuEntry {
-            id: remove
-            text: root.model.archivedOnly ? "Eliminar registro personal…" : "Quitar de la biblioteca…"
-            onTriggered: root.removeRequested([workMenu.workData.slug], workMenu.workData.title)
-        }
-    }
-    ActionBar {
-        id: bar
-        // Where the header leaves it, until it reaches the top.
-        readonly property real slotY: {
-            const header = works.headerItem
-            return header ? header.y + header.barY - works.contentY : 0
-        }
-        anchors.left: parent.left
-        anchors.right: parent.right
-        y: Math.max(0, slotY)
-        pinned: slotY < 0
-        visible: works.headerItem !== null
-        title: root.franchise.title || ""
-        titleItem: works.headerItem ? works.headerItem.titleItem : null
-        posterUrl: root.franchise.posterUrl || ""
-        figures: root.franchise.figures || []
-        // Goes on with the work under way ("Ver ep. 6", "Descargar ep. 6"), named beside it; with
-        // everything seen, there is none.
-        Button {
-            readonly property string step: root.franchise.nextAction || ""
-            visible: (root.franchise.nextSlug || "") !== ""
-            enabled: step !== "busy"
-            highlighted: true
-            height: 36
-            text: root.franchise.nextText || ""
-            icon.source: Theme.source(step === "play" ? Theme.icon.play
-                       : step === "retry" ? Theme.icon.retry
-                       : Theme.icon.download)
-            onClicked: root.continueWith(root.franchise.nextSlug)
-        }
-        trailing: [
-            ToolButton {
-                id: more
-                text: "Más opciones"
-                icon.source: Theme.source(Theme.icon.more)
-                display: AbstractButton.IconOnly
-                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                ToolTip.delay: Theme.tooltipDelay
-                ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: text
-                onClicked: groupMenu.show(more, true)
-            }
-        ]
+        app: root.app
+        organises: true
+        onOpened: slug => root.activated(slug)
     }
     ActionMenu {
         id: groupMenu
-        entries: [addWork, groupMenuSeparator, restoreGroup, removeGroup]
+        entries: [addEntry, groupLine, restoreEntry, removeEntry]
+
         MenuEntry {
-            id: addWork
+            id: addEntry
             text: "Añadir anime…"
-            onTriggered: root.openAddDialog()
+            onTriggered: root.addAnime()
         }
         MenuSeparator {
-            id: groupMenuSeparator
+            id: groupLine
             property bool separator: true
         }
         MenuEntry {
-            id: restoreGroup
-            wanted: root.model.archivedOnly && root.slugCount > 0
+            id: restoreEntry
+            wanted: root.archive && root.slugs.length > 0
             text: "Restaurar a la biblioteca"
             onTriggered: {
-                if (!root.model.archive(root.franchise.slugs, false))
-                    root.actionFailed(root.model.error)
+                if (!root.model.archive(root.slugs, false))
+                    root.app.message(root.model.error, true)
             }
         }
         MenuEntry {
-            id: removeGroup
-            wanted: root.slugCount > 0
-            text: root.model.archivedOnly
-                  ? (root.slugCount === 1 ? "Eliminar registro personal…" : "Eliminar registros personales…")
-                  : "Quitar de la biblioteca…"
-            onTriggered: root.removeRequested(root.franchise.slugs, root.franchise.title)
+            id: removeEntry
+            wanted: root.slugs.length > 0
+            text: root.archive ? "Eliminar…" : "Quitar de la biblioteca…"
+            onTriggered: root.removeRequested(root.slugs, root.franchise.title)
         }
     }
+
     ModalDialog {
         id: addDialog
         property string failure: ""
+
         width: 480
-        title: "Añadir anime a la franquicia"
+        title: "Añadir a la franquicia"
         onAboutToShow: failure = ""
-        onOpened: (choices.count > 0 ? choices : addCancelButton).forceActiveFocus(InputModality.reason)
-        ColumnLayout {
-            width: 432
+        onOpened: (choices.count > 0 ? choices : cancelButton).forceActiveFocus(InputModality.reason)
+
+        Column {
+            width: addDialog.availableWidth
             spacing: 12
+
             ComboBox {
                 id: choices
-                Layout.fillWidth: true
+                visible: count > 0
+                width: parent.width
                 textRole: "title"
                 valueRole: "slug"
                 Accessible.name: "Anime de la biblioteca"
             }
             Label {
-                Layout.fillWidth: true
+                width: parent.width
                 visible: choices.count === 0
                 text: "Todos los animes de la biblioteca están en esta franquicia."
-                color: Theme.muted
+                color: Tokens.secondary
                 wrapMode: Text.Wrap
             }
-            RowLayout {
-                Layout.fillWidth: true
-                visible: addDialog.failure !== ""
-                spacing: 6
-
-                Glyph {
-                    Layout.alignment: Qt.AlignTop
-                    Layout.topMargin: 2
-                    glyph: Theme.icon.warning
-                    size: 13
-                    color: Theme.danger
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    text: addDialog.failure
-                    wrapMode: Text.Wrap
-                    color: Theme.danger
-                    font.pixelSize: Theme.caption
-                }
+            Notice {
+                width: parent.width
+                visible: text !== ""
+                tone: Tokens.danger
+                text: addDialog.failure
             }
         }
         footer: DialogButtonBox {
             defaultButton: addButton
             Button {
                 id: addButton
-                text: "Añadir anime"
+                text: "Añadir"
                 enabled: choices.currentIndex >= 0
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: {
@@ -392,7 +349,7 @@ Item {
                 }
             }
             Button {
-                id: addCancelButton
+                id: cancelButton
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
             }
