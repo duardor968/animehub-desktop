@@ -62,6 +62,11 @@ QString instanceName(const QString& data_directory) {
                QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(16));
 }
 
+// What names the accounts of this library in the system's store.
+QString accountOf(const AppPaths& paths) {
+    return paths.account.isEmpty() ? instanceName(paths.data) : paths.account;
+}
+
 const QIcon& appIcon() {
     static const QIcon kIcon(QStringLiteral(":/qt/qml/AnimeHub/assets/animehub.png"));
     return kIcon;
@@ -280,8 +285,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
 #endif
     myjd_ = std::make_unique<downloads::myjd::Client>(network_);
     // One saved account per data folder, so test profiles never touch the real one.
-    const auto credential = QStringLiteral("AnimeHub/MyJDownloader/") +
-                            (paths_.account.isEmpty() ? instanceName(paths_.data) : paths_.account);
+    const auto credential = QStringLiteral("AnimeHub/MyJDownloader/") + accountOf(paths_);
     jdownloader_view_ = std::make_unique<JDownloaderView>(
         *settings_, *myjd_, credential,
         JDownloaderView::System{
@@ -717,8 +721,8 @@ void AppController::setupIntegrations(const QByteArray& user_agent) {
             options.client.endpoint = QUrl(stand_in);
             options.signIn.authorize = QUrl(stand_in).resolved(QUrl(QStringLiteral("/authorize")));
         }
-        // One session per data folder, as with MyJDownloader.
-        const auto target = QStringLiteral("AnimeHub/AniList/") + instanceName(paths_.data);
+        // One session per library, as with MyJDownloader.
+        const auto target = QStringLiteral("AnimeHub/AniList/") + accountOf(paths_);
         anilist_ = std::make_unique<anilist::Service>(
             *library_, *database_, network_,
             anilist::Service::Store{.read =
