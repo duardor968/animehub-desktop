@@ -1622,7 +1622,8 @@ private slots:
         QVERIFY(view.headerActiveSummary().endsWith(QStringLiteral("300 MB")));
         QStringList said{row.amountText, row.summary, view.headerActiveSummary(), view.barText()};
         for (const auto& episode : row.episodes) {
-            QVERIFY2(!episode.detail.contains(QStringLiteral("0 KB de")), qPrintable(episode.detail));
+            QVERIFY2(!episode.detail.contains(QStringLiteral("0 KB de")),
+                     qPrintable(episode.detail));
             QCOMPARE(episode.sizeText, QStringLiteral("300 MB"));
             said.append(episode.percentText);
         }
@@ -2102,7 +2103,7 @@ private slots:
         QCOMPARE(line(), QStringLiteral("a|dbc"));
     }
 
-    // As the page calls them: a selection of rows in JavaScript.
+    // As the page calls them, in JavaScript.
     void severalLeaveFromThePageWithOneNoticeAndItsUndo() {
         Fixture f;
         QVERIFY(f.open());
@@ -2127,21 +2128,18 @@ private slots:
         };
         QSignalSpy undoable(&view, &app::DownloadsView::undoable);
         QSignalSpy messages(&view, &app::DownloadsView::message);
-        run(QStringLiteral("downloads.removeDownloads([%1, %2, %3])")
-                .arg(ids[0])
-                .arg(ids[2])
-                .arg(failed->id));
+        run(QStringLiteral("downloads.cancelSeries('a')"));
         QCOMPARE(undoable.size(), 1);
-        QCOMPARE(undoable.last().first().toString(), QStringLiteral("3 descargas quitadas"));
-        QCOMPARE(f.manager->tasks().size(), 2);
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("4 descargas quitadas"));
+        QCOMPARE(f.manager->tasks().size(), 1);
         run(QStringLiteral("downloads.undo()"));
         QCOMPARE(f.manager->tasks().size(), 5);
         QCOMPARE(f.manager->task(failed->id)->state, downloads::TaskState::Failed);
 
-        run(QStringLiteral("downloads.removeSeries(['a', 'b'])"));
+        run(QStringLiteral("downloads.forgetSeries('a')"));
         QCOMPARE(undoable.size(), 2);
-        QCOMPARE(undoable.last().first().toString(), QStringLiteral("5 descargas quitadas"));
-        QVERIFY(f.manager->tasks().isEmpty());
+        QCOMPARE(undoable.last().first().toString(), QStringLiteral("2 descargas quitadas"));
+        QCOMPARE(f.manager->tasks().size(), 3);
         QVERIFY(QFile::exists(kept->targetPath)); // the video stays
         run(QStringLiteral("downloads.undo()"));
         QCOMPARE(f.manager->tasks().size(), 5);
@@ -2153,8 +2151,8 @@ private slots:
         QCOMPARE(f.manager->tasks().size(), 1); // the finished one is not in line
         view.undo();
         QCOMPARE(f.manager->tasks().size(), 4);
-        view.removeDownloads({});
-        view.removeSeries({QStringLiteral("nobody")});
+        view.cancelSeries(QStringLiteral("nobody"));
+        view.forgetSeries(QStringLiteral("nobody"));
         QCOMPARE(undoable.size(), 4);
         QCOMPARE(messages.size(), 0);
     }
@@ -2365,7 +2363,7 @@ private slots:
                 QVERIFY(f.repo->clearEpisodeFile(f.anime.slug, 5));
                 f.library->announce(slug("a"));
             },
-            [&] { view.removeSeries({slug("b")}); },
+            [&] { view.cancelSeries(slug("b")); },
             [&] { view.undo(); },
             [&] { view.resumeSeries(slug("b")); },
             [&] { view.pauseSeries(slug("a")); },

@@ -530,10 +530,6 @@ QVariantList UpdateView::releaseNotesHistory() const {
     return release_notes_history_;
 }
 
-int UpdateView::unreadReleaseCount() const {
-    return unread_release_count_;
-}
-
 bool UpdateView::hasUnreadReleaseNotes() const {
     return unread_release_count_ > 0;
 }

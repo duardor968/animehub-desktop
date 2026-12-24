@@ -134,7 +134,6 @@ public:
     // takes effect even when the queue cannot be saved: the save is retried, also on shutdown(),
     // and saveFailed() reports it once.
     void setQueueRunning(bool running, bool override_schedule = false);
-    void overrideScheduleUntilNextBoundary();
     void clearScheduleOverride();
 
     // JDownloader 2-style Force Download: bypasses queue order, global queue pause, schedule

@@ -595,7 +595,6 @@ private slots:
 
         const QVariantList history = view.releaseNotesHistory();
         QCOMPARE(history.size(), 5);
-        QCOMPARE(view.unreadReleaseCount(), 3);
         QVERIFY(view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("3 sin leer"));
 
@@ -641,7 +640,6 @@ private slots:
         QSignalSpy notes_spy(&view, &UpdateView::releaseNotesChanged);
         view.markReleaseNotesSeen();
         QCOMPARE(notes_spy.size(), 1);
-        QCOMPARE(view.unreadReleaseCount(), 0);
         QVERIFY(!view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QString());
 
@@ -689,7 +687,6 @@ private slots:
             },
         });
 
-        QCOMPARE(view.unreadReleaseCount(), 1);
         QVERIFY(view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QStringLiteral("Sin leer"));
 
@@ -698,7 +695,6 @@ private slots:
         QSignalSpy notes_spy(&view, &UpdateView::releaseNotesChanged);
         svc.markReleaseNotesSeen();
         QCOMPARE(notes_spy.size(), 1);
-        QCOMPARE(view.unreadReleaseCount(), 0);
         QVERIFY(!view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QString());
         QVERIFY(
@@ -707,7 +703,6 @@ private slots:
         // Empty release notes fallback exposes zero entries and zero unread.
         view.setReleaseNotesEntries({});
         QVERIFY(view.releaseNotesHistory().isEmpty());
-        QCOMPARE(view.unreadReleaseCount(), 0);
         QVERIFY(!view.hasUnreadReleaseNotes());
         QCOMPARE(view.unreadReleaseBadge(), QString());
     }
@@ -760,7 +755,7 @@ private slots:
                     .value(QStringLiteral("notesHtml"))
                     .toString()
                     .contains(QStringLiteral("<b>Novedades</b>")));
-        QCOMPARE(view.unreadReleaseCount(), 0);
+        QVERIFY(!view.hasUnreadReleaseNotes());
         view.previewState(QStringLiteral("error"));
         QCOMPARE(versions(), alone);
         QCOMPARE(notes_spy.size(), 2);

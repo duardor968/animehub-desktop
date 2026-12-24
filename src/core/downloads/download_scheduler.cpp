@@ -58,16 +58,6 @@ constexpr int kMinutesPerDay = 24 * 60;
 
 } // namespace
 
-bool DownloadSchedule::shouldAutoClearOneShot(const QDateTime& now) const {
-    if (mode != ScheduleMode::StartAt) {
-        return false;
-    }
-    if (!startAtUtc.isValid()) {
-        return true;
-    }
-    return now.isValid() && now.toUTC() >= startAtUtc.toUTC();
-}
-
 ScheduleEvaluation evaluate(const DownloadSchedule& schedule, const QDateTime& now_local) {
     const QDateTime now = now_local.isValid() ? now_local : QDateTime::currentDateTime();
 

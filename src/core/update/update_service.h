@@ -210,7 +210,6 @@ signals:
     void progressChanged(qint64 downloaded_bytes, qint64 total_bytes, qint64 speed_bytes_per_sec);
     void readyToApply(const QString& version);
     void errorOccurred(const QString& message);
-    void rollbackDetected(const QString& failed_version, const QString& reason);
     void releaseNotesStateChanged();
     void changed();
 

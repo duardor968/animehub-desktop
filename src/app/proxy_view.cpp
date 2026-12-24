@@ -21,7 +21,7 @@ const auto kDefaultApiBase = QStringLiteral("https://animehub-api.duardo.dev/api
 constexpr int kDefaultPort = 8080;
 constexpr int kMinPort = 1;
 constexpr int kMaxPort = 65535;
-constexpr int kMinTimeoutMs = 100;
+constexpr int kTestTimeoutMs = 8'000;
 
 network::ProxyMode toCoreMode(ProxyView::Mode mode) {
     switch (mode) {
@@ -206,17 +206,6 @@ QString ProxyView::systemProxySummary() const {
 bool ProxyView::systemProxyActive() const {
     return system_proxy_ && system_proxy_->active &&
            !system_proxy_->displaySummary.trimmed().isEmpty();
-}
-
-void ProxyView::setProbeUrl(const QUrl& url) {
-    if (!url.isValid() || url.host().isEmpty()) {
-        return;
-    }
-    probe_url_ = url;
-}
-
-void ProxyView::setTestTimeoutMs(int timeout_ms) {
-    test_timeout_ms_ = std::max(kMinTimeoutMs, timeout_ms);
 }
 
 void ProxyView::setMode(Mode mode) {
@@ -460,7 +449,7 @@ void ProxyView::startProbe(const network::ProxyConfig& config, const QString& pa
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
                          QNetworkRequest::AlwaysNetwork);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AnimeHub-Desktop"));
-    request.setTransferTimeout(test_timeout_ms_);
+    request.setTransferTimeout(kTestTimeoutMs);
 
     testing_ = true;
     test_state_ = QStringLiteral("idle");

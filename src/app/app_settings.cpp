@@ -841,16 +841,6 @@ void AppSettings::setScheduleStartAtLocalTime(int hour, int minute) {
     }
 }
 
-void AppSettings::toggleScheduleDay(int dayIndex) {
-    if (dayIndex < 0 || dayIndex > 6) {
-        return;
-    }
-    const int next = scheduleDaysMask() ^ (1 << dayIndex);
-    if (next != 0) {
-        setScheduleDaysMask(next);
-    }
-}
-
 QStringList AppSettings::disabledProviders() const {
     // 1Fichier limits free downloads hard: off until the user turns it on, as on the web.
     return settings_

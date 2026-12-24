@@ -159,15 +159,6 @@ void run(Application& application, int series, int episodes) {
     auto& view = *page.view;
     QTest::qWait(300);
     using Move = app::DownloadsView::Move;
-    const auto ids = [&manager](qsizetype count) {
-        QList<qint64> ids;
-        for (const auto& task : manager.tasks()) {
-            if (ids.size() < count) {
-                ids.append(task.id);
-            }
-        }
-        return ids;
-    };
     const auto first = [&manager] { return manager.tasks().first(); };
     measure(application, "nothing, 150 ms", [] {});
     const auto pause_first = [&] { view.pause(first().id); };
@@ -201,15 +192,11 @@ void run(Application& application, int series, int episodes) {
     measure(application, "resume a series", resume_series, pause_series);
     view.resumeSeries(first().slug);
     const auto undo = [&] { view.undo(); };
-    const auto everything = ids(episodes);
-    for (const auto& [name, count] :
-         {std::pair{"remove 1", 1}, std::pair{"remove 10", 10},
-          std::pair{"remove half", episodes / 2}, std::pair{"remove all", episodes}}) {
-        const auto some = everything.first(count);
-        measure(application, name, [&] { view.removeDownloads(some); }, undo);
-    }
-    view.removeDownloads(everything);
-    measure(application, "undo all", undo, [&] { view.removeDownloads(everything); });
+    const auto cancel_series = [&] { view.cancelSeries(first().slug); };
+    measure(application, "cancel an episode", [&] { view.cancel(first().id); }, undo);
+    measure(application, "cancel a series", cancel_series, undo);
+    cancel_series();
+    measure(application, "undo it", undo, cancel_series);
     view.undo();
     // Two transfers, polled as the app does, with a new figure each time.
     view.toggleQueueRunning();

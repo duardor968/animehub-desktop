@@ -3,16 +3,12 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Compact speed limit control shared by Settings (inline row, applies immediately) and the
-// Downloads header popover (header + switch over value, unit and "Aplicar").
+// The speed limit in one line, in Ajustes and in the popup of Descargas: its switch, how much and in
+// which unit. Every edit applies at once.
 Item {
     id: editor
 
     required property AppSettings settings
-    // True inside the Downloads popover; false in Settings where every edit applies at once.
-    property bool showApply: false
-
-    signal applied()
 
     property bool syncing: false
     property bool inMB: true
@@ -58,8 +54,7 @@ Item {
     // The number stays as written and counts in the other unit.
     function choose(mega) {
         inMB = mega
-        if (!showApply)
-            commit()
+        commit()
     }
 
     function commit() {
@@ -74,8 +69,8 @@ Item {
         syncFromSettings(true)
     }
 
-    implicitWidth: showApply ? Math.max(272, grid.implicitWidth) : grid.implicitWidth
-    implicitHeight: grid.implicitHeight
+    implicitWidth: line.implicitWidth
+    implicitHeight: line.implicitHeight
 
     Component.onCompleted: resetFromSettings()
 
@@ -87,42 +82,20 @@ Item {
         }
     }
 
-    GridLayout {
-        id: grid
+    RowLayout {
+        id: line
         anchors.fill: parent
-        columns: 3
-        columnSpacing: 8
-        rowSpacing: editor.showApply ? 12 : 0
-
-        Label {
-            id: headerLabel
-            visible: editor.showApply
-            Layout.row: editor.showApply ? 0 : 1
-            Layout.column: 0
-            Layout.columnSpan: 2
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignVCenter
-            text: "Límite de velocidad"
-            font.weight: Font.DemiBold
-        }
+        spacing: 8
 
         Switch {
             id: toggle
-            Layout.row: 0
-            Layout.column: editor.showApply ? 2 : 0
-            Layout.alignment: (editor.showApply ? Qt.AlignRight : Qt.AlignLeft) | Qt.AlignVCenter
             Accessible.name: "Límite de velocidad"
             onToggled: editor.settings.nativeLimitEnabled = checked
         }
 
         TextField {
             id: valueField
-            Layout.row: editor.showApply ? 1 : 0
-            Layout.column: editor.showApply ? 0 : 1
-            Layout.fillWidth: editor.showApply
-            Layout.minimumWidth: editor.showApply ? 72 : 88
             Layout.preferredWidth: 88
-            Layout.alignment: Qt.AlignVCenter
             enabled: toggle.checked
             horizontalAlignment: Text.AlignRight
             selectByMouse: true
@@ -131,21 +104,11 @@ Item {
                 regularExpression: /[0-9]*([.,][0-9]{0,2})?/
             }
             Accessible.name: "Velocidad máxima"
-            onEditingFinished: {
-                if (!editor.showApply)
-                    editor.commit()
-            }
-            onAccepted: {
-                editor.commit()
-                if (editor.showApply)
-                    editor.applied()
-            }
+            onEditingFinished: editor.commit()
+            onAccepted: editor.commit()
         }
 
         SegmentedControl {
-            Layout.row: editor.showApply ? 1 : 0
-            Layout.column: editor.showApply ? 1 : 2
-            Layout.alignment: Qt.AlignVCenter
             enabled: toggle.checked
             Accessible.name: "Unidad"
 
@@ -158,22 +121,6 @@ Item {
                 text: "KB/s"
                 selected: !editor.inMB
                 onClicked: editor.choose(false)
-            }
-        }
-
-        Button {
-            id: applyButton
-            visible: editor.showApply
-            Layout.row: 1
-            Layout.column: 2
-            Layout.alignment: Qt.AlignVCenter
-            text: "Aplicar"
-            highlighted: toggle.checked
-            enabled: toggle.checked
-            Accessible.name: "Aplicar límite de velocidad"
-            onClicked: {
-                editor.commit()
-                editor.applied()
             }
         }
     }

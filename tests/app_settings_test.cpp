@@ -490,17 +490,8 @@ private slots:
             QCOMPARE(reloaded.downloadSchedule(), window_sched);
         }
 
-        // toggleScheduleDay toggles bits 0..6 and refuses to empty the last active day.
-        settings.setScheduleDaysMask(0x7F);
-        settings.toggleScheduleDay(0);
-        QCOMPARE(settings.scheduleDaysMask(), 0x7E);
-        settings.toggleScheduleDay(0);
-        QCOMPARE(settings.scheduleDaysMask(), 0x7F);
-        settings.toggleScheduleDay(-1);
-        settings.toggleScheduleDay(7);
-        QCOMPARE(settings.scheduleDaysMask(), 0x7F);
+        // The last active day stays.
         settings.setScheduleDaysMask(0x01);
-        settings.toggleScheduleDay(0);
         QCOMPARE(settings.scheduleDaysMask(), 0x01);
         settings.setScheduleDaysMask(0);
         QCOMPARE(settings.scheduleDaysMask(), 0x01);

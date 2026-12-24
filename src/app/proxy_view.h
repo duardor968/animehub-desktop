@@ -38,7 +38,6 @@ class ProxyView final : public QObject {
     Q_PROPERTY(bool hasStoredPassword READ hasStoredPassword NOTIFY configChanged FINAL)
     Q_PROPERTY(bool hasSavedManualConfig READ hasSavedManualConfig NOTIFY configChanged FINAL)
     Q_PROPERTY(QString systemProxySummary READ systemProxySummary NOTIFY systemProxyChanged FINAL)
-    Q_PROPERTY(bool systemProxyActive READ systemProxyActive NOTIFY systemProxyChanged FINAL)
     Q_PROPERTY(
         bool aria2Socks5Warning READ aria2Socks5Warning NOTIFY aria2Socks5WarningChanged FINAL)
     Q_PROPERTY(QString validationError READ validationError NOTIFY validationErrorChanged FINAL)
@@ -110,11 +109,6 @@ public:
     [[nodiscard]] QString currentPassword() const {
         return config_.authEnabled ? password_ : QString();
     }
-    [[nodiscard]] QUrl probeUrl() const {
-        return probe_url_;
-    }
-    void setProbeUrl(const QUrl& url);
-    void setTestTimeoutMs(int timeout_ms);
 
     Q_INVOKABLE void setMode(Mode mode);
     Q_INVOKABLE bool saveManual(Protocol protocol, const QString& host, int port, bool authEnabled,
@@ -150,7 +144,6 @@ private:
 
     QString credential_target_;
     QUrl probe_url_;
-    int test_timeout_ms_ = 8'000;
     Dependencies deps_;
     AppSettings& settings_;
 

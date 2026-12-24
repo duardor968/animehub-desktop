@@ -99,7 +99,6 @@ SettingsPage {
 
         NativeSpeedLimit {
             settings: page.settings
-            showApply: false
         }
     }
 

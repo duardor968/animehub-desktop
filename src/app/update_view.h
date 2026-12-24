@@ -31,14 +31,10 @@ class UpdateView final : public QObject {
     Q_PROPERTY(bool downloading READ downloading NOTIFY stateChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
     Q_PROPERTY(bool error READ error NOTIFY stateChanged)
-    Q_PROPERTY(bool majorUpdate READ majorUpdate NOTIFY stateChanged)
     Q_PROPERTY(bool manualOnly READ manualOnly NOTIFY stateChanged)
     Q_PROPERTY(QString targetVersion READ targetVersion NOTIFY stateChanged)
     Q_PROPERTY(QString notes READ notes NOTIFY stateChanged)
-    Q_PROPERTY(QUrl releaseUrl READ releaseUrl NOTIFY stateChanged)
-    Q_PROPERTY(QUrl manualDownloadUrl READ manualDownloadUrl NOTIFY stateChanged)
     Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
-    Q_PROPERTY(int progressPercent READ progressPercent NOTIFY progressChanged)
     Q_PROPERTY(QString sizeText READ sizeText NOTIFY progressChanged)
     Q_PROPERTY(QString progressDetailText READ progressDetailText NOTIFY progressChanged)
     Q_PROPERTY(bool everChecked READ everChecked NOTIFY stateChanged)
@@ -54,7 +50,6 @@ class UpdateView final : public QObject {
     // Newest first: the version that waits, if any, and those up to the installed one.
     Q_PROPERTY(
         QVariantList releaseNotesHistory READ releaseNotesHistory NOTIFY releaseNotesChanged FINAL)
-    Q_PROPERTY(int unreadReleaseCount READ unreadReleaseCount NOTIFY releaseNotesChanged FINAL)
     Q_PROPERTY(
         bool hasUnreadReleaseNotes READ hasUnreadReleaseNotes NOTIFY releaseNotesChanged FINAL)
     Q_PROPERTY(QString unreadReleaseBadge READ unreadReleaseBadge NOTIFY releaseNotesChanged FINAL)
@@ -91,7 +86,6 @@ public:
     [[nodiscard]] QString pillTooltip() const;
     [[nodiscard]] int activeDownloadsCount() const;
     [[nodiscard]] QVariantList releaseNotesHistory() const;
-    [[nodiscard]] int unreadReleaseCount() const;
     [[nodiscard]] bool hasUnreadReleaseNotes() const;
     [[nodiscard]] QString unreadReleaseBadge() const;
 

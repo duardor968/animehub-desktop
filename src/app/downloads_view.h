@@ -347,14 +347,10 @@ public:
     Q_INVOKABLE void moveEpisode(qint64 id, animehub::app::DownloadsView::Move where);
     // Drag and drop in "A continuación": the series at `from` goes to `to`.
     Q_INVOKABLE void moveSeries(int from, int to);
-    // Out of the list at once with one notice and its undo, whatever their state: what was not
-    // finished stops, its partial files go once the undo is no longer offered, and the videos
-    // stay. The rest of the removals below are the same for part of a series.
-    Q_INVOKABLE void removeDownloads(const QList<qint64>& ids);
-    Q_INVOKABLE void removeSeries(const QStringList& slugs);
-    // The series' unfinished episodes.
+    // The series' unfinished episodes leave the list at once, with one notice and its undo: their
+    // partial files go once the undo is no longer offered. The removals below are the same.
     Q_INVOKABLE void cancelSeries(const QString& slug);
-    // The series' finished and failed episodes.
+    // The series' finished and failed episodes; the videos stay.
     Q_INVOKABLE void forgetSeries(const QString& slug);
     // Moves the series' downloaded files to the Recycle Bin, then it leaves the list.
     Q_INVOKABLE void trashSeries(const QString& slug);

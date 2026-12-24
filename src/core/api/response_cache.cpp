@@ -66,10 +66,6 @@ void ResponseCache::write(const QUrl& url, const QByteArray& body) const {
     }
 }
 
-int ResponseCache::prune(std::chrono::hours age) const {
-    return pruneDirectory(directory_, age);
-}
-
 void ResponseCache::pruneAsync(const QString& directory, std::chrono::hours max_age) {
     if (directory.isEmpty()) {
         return;

@@ -246,7 +246,6 @@ public:
     Q_INVOKABLE void setScheduleWindow(int startMinute, int endMinute, int daysMask);
     Q_INVOKABLE void setScheduleStartInMinutes(int minutes);
     Q_INVOKABLE void setScheduleStartAtLocalTime(int hour, int minute);
-    Q_INVOKABLE void toggleScheduleDay(int dayIndex);
 
     // Whether Windows already said, once, that the window went on running in the tray.
     [[nodiscard]] bool trayNoticeShown() const;

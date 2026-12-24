@@ -2227,21 +2227,6 @@ void DownloadsView::putBack(const QList<Task>& tasks) {
     }
 }
 
-void DownloadsView::removeDownloads(const QList<qint64>& ids) {
-    remove(ids);
-}
-
-void DownloadsView::removeSeries(const QStringList& slugs) {
-    const QSet<QString> leaving(slugs.cbegin(), slugs.cend());
-    QList<qint64> ids;
-    for (const auto& task : manager_.tasks()) {
-        if (leaving.contains(task.slug)) {
-            ids.append(task.id);
-        }
-    }
-    remove(ids);
-}
-
 // Cancelled episodes are not history worth keeping: they leave the list with the rest.
 void DownloadsView::cancelSeries(const QString& slug) {
     QList<qint64> ids;

@@ -580,33 +580,6 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
     }
 }
 
-void DownloadManager::overrideScheduleUntilNextBoundary() {
-    if (stopping_ || (started_ && !transfers_enabled_)) {
-        return;
-    }
-    const auto now_local = currentLocalTime();
-    const auto schedule = settings_().schedule;
-    last_schedule_ = schedule;
-    has_last_schedule_ = true;
-    const auto eval = evaluate(schedule, now_local);
-    if (eval.allowed) {
-        return;
-    }
-    const bool changed = !schedule_overridden_ || schedule_blocked_ ||
-                         schedule_override_until_ != eval.nextAllowedLocal;
-    schedule_overridden_ = true;
-    schedule_override_until_ = eval.nextAllowedLocal;
-    schedule_blocked_ = false;
-    next_schedule_start_ = eval.nextAllowedLocal;
-    next_schedule_change_ = eval.nextChangeLocal;
-    if (changed) {
-        emit scheduleStateChanged();
-    }
-    if (started_ && transfers_enabled_) {
-        pump();
-    }
-}
-
 void DownloadManager::clearScheduleOverride() {
     if (stopping_ || (started_ && !transfers_enabled_)) {
         return;

@@ -33,7 +33,6 @@ private slots:
         QVERIFY(!result.oneShotExpired);
         QVERIFY(!result.nextChangeLocal.isValid());
         QVERIFY(!result.nextAllowedLocal.isValid());
-        QVERIFY(!schedule.shouldAutoClearOneShot(now));
     }
 
     void daytimeWindowBoundariesAndWeekdayMask() {
@@ -188,7 +187,6 @@ private slots:
         const auto before = evaluate(schedule, before_now);
         QVERIFY(!before.allowed);
         QVERIFY(!before.oneShotExpired);
-        QVERIFY(!schedule.shouldAutoClearOneShot(before_now));
         QCOMPARE(before.nextAllowedLocal, atOffset(2026, 5, 1, 23, 0, 0, 2));
         QCOMPARE(before.nextChangeLocal, atOffset(2026, 5, 1, 23, 0, 0, 2));
         QCOMPARE(before.nextAllowedLocal.offsetFromUtc(), 2 * 3600);
@@ -197,7 +195,6 @@ private slots:
         const auto exact = evaluate(schedule, exact_now);
         QVERIFY(exact.allowed);
         QVERIFY(exact.oneShotExpired);
-        QVERIFY(schedule.shouldAutoClearOneShot(exact_now));
         QVERIFY(!exact.nextAllowedLocal.isValid());
         QVERIFY(!exact.nextChangeLocal.isValid());
 
@@ -206,14 +203,12 @@ private slots:
         const auto woke = evaluate(schedule, woke_now);
         QVERIFY(woke.allowed);
         QVERIFY(woke.oneShotExpired);
-        QVERIFY(schedule.shouldAutoClearOneShot(woke_now));
 
         // Invalid StartAt timestamp fails open so the queue never deadlocks.
         schedule.startAtUtc = {};
         const auto invalid = evaluate(schedule, before_now);
         QVERIFY(invalid.allowed);
         QVERIFY(invalid.oneShotExpired);
-        QVERIFY(schedule.shouldAutoClearOneShot(before_now));
     }
 
     void sleepWakeJumpsAcrossBoundaries() {

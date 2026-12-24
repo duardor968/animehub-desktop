@@ -31,8 +31,6 @@ struct DownloadSchedule {
     quint8 daysMask = kAllDaysMask;
     QDateTime startAtUtc;
 
-    [[nodiscard]] bool shouldAutoClearOneShot(const QDateTime& now) const;
-
     bool operator==(const DownloadSchedule&) const = default;
 };
 

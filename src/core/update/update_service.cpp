@@ -583,7 +583,6 @@ void UpdateService::ingestRollbackMarkerIfPresent() {
         pending_release_seq_ = 0;
         pending_release_version_.clear();
         savePersistentState();
-        emit rollbackDetected(failed_ver, reason);
         emit changed();
     }
 }
