@@ -21,6 +21,8 @@ struct PlaylistItem {
     qint64 startMs = 0;
     // As mpv's notice names it after an episode of another work: "Show · Ep. 3".
     QString notice;
+    // The others of the list that its file holds: watched with it.
+    QList<library::EpisodeKey> sharing;
 };
 
 struct PlayRequest {
@@ -43,6 +45,10 @@ using EpisodeLabel = std::function<QString(double number)>;
 [[nodiscard]] QList<PlaylistItem> playlistFor(library::LibraryRepository& library,
                                               const PlayRequest& request,
                                               const EpisodeLabel& label = {});
+
+// Watched without a player that says how long, as the last of a playback.
+[[nodiscard]] storage::Stored<void> markPlayed(library::LibraryRepository& library,
+                                               const library::EpisodeKey& episode);
 
 // The same for two ways of writing one path or one name.
 [[nodiscard]] QString fileKey(const QString& file);

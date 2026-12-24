@@ -2,7 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
-#include <QSet>
+#include <QHash>
 
 #include <algorithm>
 #include <utility>
@@ -45,12 +45,14 @@ QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayR
                                .title = request.title,
                                .startMs = request.startMs}};
     if (request.then) {
-        QSet<QString> files{fileKey(items.first().filePath)};
+        QHash<QString, qsizetype> files{{fileKey(items.first().filePath), 0}};
         for (auto item : *request.then) {
             item.filePath = nativeFile(item.filePath);
-            if (const auto file = fileKey(item.filePath);
-                !files.contains(file) && QFileInfo(item.filePath).isFile()) {
-                files.insert(file);
+            const auto file = fileKey(item.filePath);
+            if (const auto same = files.constFind(file); same != files.cend()) {
+                items[*same].sharing.append({.slug = item.slug, .number = item.number});
+            } else if (QFileInfo(item.filePath).isFile()) {
+                files.insert(file, items.size());
                 items.append(std::move(item));
             }
         }
@@ -78,6 +80,16 @@ QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayR
         }
     }
     return items;
+}
+
+storage::Stored<void> markPlayed(library::LibraryRepository& library,
+                                 const library::EpisodeKey& episode) {
+    if (auto recorded = library.recordPlayback(
+            {.slug = episode.slug, .number = episode.number, .finished = true, .closed = true});
+        !recorded) {
+        qWarning("playback: %s", qPrintable(recorded.error().message));
+    }
+    return library.setWatchState(episode.slug, episode.number, library::WatchState::Watched);
 }
 
 CommandLine::CommandLine(const QString& program, QStringList arguments)

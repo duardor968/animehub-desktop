@@ -5,6 +5,7 @@
 #include "util/in_pool.h"
 
 #include <QFileInfo>
+#include <QSet>
 #include <QStringList>
 
 #include <algorithm>
@@ -514,6 +515,7 @@ void UpNextView::playRows(int first, bool skipping) {
     applyChanges(); // the minute each one was left at, as it is now
     std::optional<playback::PlayRequest> request;
     QList<playback::PlaylistItem> then;
+    QSet<QString> playing; // files
     for (auto row = first; row < rows_.size(); ++row) {
         const auto& episode = rows_.at(row).episode;
         // The disk says it, not what was seen of it.
@@ -525,6 +527,7 @@ void UpNextView::playRows(int first, bool skipping) {
             }
             continue;
         }
+        playing.insert(playback::fileKey(*file));
         const auto start = episode.state == WatchState::Watched ? 0 : episode.positionMs;
         if (request) {
             then.append({.slug = episode.key.slug,
@@ -539,6 +542,17 @@ void UpNextView::playRows(int first, bool skipping) {
                        .filePath = *file,
                        .title = playerTitle(episode),
                        .startMs = start};
+        }
+    }
+    // One before it in a file that plays is watched with it.
+    for (auto row = 0; row < first; ++row) {
+        const auto& episode = rows_.at(row).episode;
+        if (const auto file = std::ranges::find_if(
+                episode.files,
+                [&](const QString& path) { return playing.contains(playback::fileKey(path)); });
+            file != episode.files.end()) {
+            then.append(
+                {.slug = episode.key.slug, .number = episode.key.number, .filePath = *file});
         }
     }
     lookAtFiles(true);

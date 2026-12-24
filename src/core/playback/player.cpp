@@ -260,18 +260,15 @@ Player::Started Player::playWithSystem(const PlayRequest& request) {
             QStringLiteral("El sistema no tiene una aplicación asociada a este tipo de archivo."));
 #endif
     }
-    // Without a way to follow the system player, opening the episode counts as watching it.
-    if (auto recorded = library_.recordPlayback(
-            {.slug = request.slug, .number = request.number, .finished = true, .closed = true});
-        !recorded) {
-        qWarning("playback: %s", qPrintable(recorded.error().message));
+    // Without a way to follow the system player, opening the file counts as watching it.
+    QList<library::EpisodeKey> watched{{.slug = request.slug, .number = request.number}};
+    watched += playlistFor(library_, request).first().sharing;
+    for (const auto& episode : std::as_const(watched)) {
+        if (auto stored = markPlayed(library_, episode); !stored) {
+            return std::unexpected(stored.error().message);
+        }
+        emit progressChanged(episode.slug, episode.number);
     }
-    if (auto stored =
-            library_.setWatchState(request.slug, request.number, library::WatchState::Watched);
-        !stored) {
-        return std::unexpected(stored.error().message);
-    }
-    emit progressChanged(request.slug, request.number);
     return {};
 }
 

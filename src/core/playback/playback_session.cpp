@@ -238,6 +238,10 @@ void PlaybackSession::save(bool final_save) {
     if (!marked) {
         qWarning("playback: %s", qPrintable(marked.error().message));
     }
+    // The others of the list in its file, whatever is known of the one it plays for.
+    if (seen) {
+        watchSharing();
+    }
     // 3. Seen already, by this playback or because the person said so meanwhile: it stays so.
     const QString key = episodeKey(slug, number);
     if (watched_.contains(key) || marked.value_or(false)) {
@@ -269,6 +273,26 @@ void PlaybackSession::save(bool final_save) {
         watched_.insert(key);
     }
     emit progressChanged(slug, number);
+}
+
+void PlaybackSession::watchSharing() {
+    const auto* item = itemOf(*episode_);
+    if (!item) {
+        return;
+    }
+    const auto sharing = item->sharing;
+    for (const auto& other : sharing) {
+        const auto key = episodeKey(other.slug, other.number);
+        if (watched_.contains(key)) {
+            continue;
+        }
+        if (const auto stored = markPlayed(library_, other); !stored) {
+            qWarning("playback: %s", qPrintable(stored.error().message));
+            continue; // the next position tries again
+        }
+        watched_.insert(key);
+        emit progressChanged(other.slug, other.number);
+    }
 }
 
 qsizetype PlaybackSession::itemOf(const QString& file) const {

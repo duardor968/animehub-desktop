@@ -409,6 +409,26 @@ private slots:
         QCOMPARE(said_, QStringList());
     }
 
+    // Two in one file, played from the second: the first is watched with it, the rest is not.
+    void whatItsFileHoldsIsWatchedWithIt() {
+        const auto file = f_->keep(kFrieren, 1);
+        QVERIFY(f_->repo->importEpisodeFile(kDandadan, 2, file, 5, false));
+        QVERIFY(!f_->keep(kFilm, 1).isEmpty());
+        view_->append(kFilm, 1);
+        view_->append(kFrieren, 1);
+        view_->append(kDandadan, 2);
+        playback::Player system(
+            *f_->repo,
+            [] { return playback::PlayerSettings{.kind = playback::PlayerKind::System}; },
+            [](const QString&) { return true; });
+        UpNextView view(*f_->service, *f_->manager, system);
+        view.playFrom(2);
+        QTRY_COMPARE((**f_->repo->episode(kDandadan, 2)).state, library::WatchState::Watched);
+        QCOMPARE((**f_->repo->episode(kFrieren, 1)).state, library::WatchState::Watched);
+        QCOMPARE((**f_->repo->episode(kFilm, 1)).state, library::WatchState::Unwatched);
+        QCOMPARE(savedOrder(), QStringLiteral("film1"));
+    }
+
     // 500 episodes: read at once, and a move changes one row and nothing else.
     void takesFiveHundredEpisodes() {
         QVERIFY(f_->add(QStringLiteral("long"), QStringLiteral("Una serie larga"), 500));

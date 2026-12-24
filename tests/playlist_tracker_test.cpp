@@ -312,7 +312,7 @@ private slots:
         QVERIFY(write(QDir(theirs).filePath(QStringLiteral("Tráiler - 04.mkv"))));
         QVERIFY(library_->setEpisodeFile(other, 4, four, 5));
         QVERIFY(library_->setEpisodeFile(other, 5, five, 5));
-        // One file with an episode of each: it plays for the one that is in the list.
+        // One file with an episode of each, both in the list.
         QVERIFY(library_->importEpisodeFile(kSlug, 20, five, 5, false));
         QVERIFY(
             library_->setWatchState(other, 4, library::WatchState::Watching, 700'000, 1'430'000));
@@ -359,9 +359,139 @@ private slots:
         QCOMPARE(left.state, library::WatchState::Watching);
         QCOMPARE(left.positionMs, 850'000);
         QCOMPARE((**library_->episode(other, 5)).state, library::WatchState::Watched);
-        for (const double number : {2.0, 3.0, 20.0}) {
+        QCOMPARE(episode(20).state, library::WatchState::Watched);
+        for (const double number : {2.0, 3.0}) {
             QCOMPARE(episode(number).state, library::WatchState::Unwatched);
         }
+    }
+
+    // Three of the list in one file, of two works, and a fourth in it that is not in the list: none
+    // while it is halfway; at its end the three are watched, once each, and leave the list. The
+    // time it played is of the one it plays for.
+    void aFileOfSeveralEpisodesOfTheListWatchesThemAll() {
+        const auto other = QStringLiteral("dandadan");
+        library::AnimeRecord anime;
+        anime.slug = other;
+        anime.title = QStringLiteral("Dandadan");
+        QVERIFY(library_->saveSnapshot(anime));
+        const auto path = QDir(folder_).filePath(QStringLiteral("Doble.mkv"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("video") == 5);
+        file.close();
+        for (const double number : {20.0, 21.0, 22.0}) {
+            QVERIFY(library_->importEpisodeFile(kSlug, number, path, 5, false));
+        }
+        QVERIFY(library_->importEpisodeFile(other, 7, path, 5, false));
+        const QList<library::EpisodeKey> listed{{kSlug, 20}, {other, 7}, {kSlug, 21}, {kSlug, 3}};
+        for (const auto& key : listed) {
+            QVERIFY(library_->upNext().put(key, library::UpNext::Place::Last));
+        }
+        const playback::PlayRequest request{
+            .slug = kSlug,
+            .number = 20,
+            .filePath = path,
+            .then = QList<playback::PlaylistItem>{
+                {.slug = other, .number = 7, .filePath = path},
+                {.slug = kSlug, .number = 21, .filePath = path},
+                {.slug = kSlug, .number = 3, .filePath = episode(3).filePath}}};
+        const auto launch = playback::potPlayerLaunch(*library_, request);
+        QCOMPARE(launch.items.size(), 2);
+
+        const auto window = std::make_shared<FakeWindow>();
+        const auto shows = [&window](qint64 position) {
+            window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("Doble.mkv"),
+                                                      .positionMs = position,
+                                                      .durationMs = 1'430'000});
+            const bool seen = QTest::qWaitFor([&] { return window->drained(); }, 5000);
+            const int looks = window->looks();
+            return seen && QTest::qWaitFor([&] { return window->looks() > looks + 1; }, 5000);
+        };
+        QStringList changed;
+        playback::PlaylistTracker tracker(*library_, launch.folders, launch.items,
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
+        connect(&tracker, &playback::PlaybackSession::progressChanged, this,
+                [&](const QString& slug, double number) {
+                    changed.append(slug + u' ' + QString::number(number));
+                });
+        const auto state = [&](const library::EpisodeKey& key) {
+            return (**library_->episode(key.slug, key.number)).state;
+        };
+        QVERIFY(shows(700'000));
+        QCOMPARE(state(listed.at(1)), library::WatchState::Unwatched);
+        QCOMPARE(state(listed.at(2)), library::WatchState::Unwatched);
+        changed.clear();
+        QVERIFY(shows(1'429'900));
+        QVERIFY(shows(1'429'950));
+        tracker.finish();
+        for (const auto& key : listed.first(3)) {
+            QCOMPARE(state(key), library::WatchState::Watched);
+            QCOMPARE(changed.count(key.slug + u' ' + QString::number(key.number)), 1);
+        }
+        QCOMPARE(episode(22).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(3).state, library::WatchState::Unwatched);
+        const auto left = library_->upNext().episodes();
+        QVERIFY(left);
+        QCOMPARE(left->size(), 1);
+        QCOMPARE(left->first().key, listed.last());
+        auto played = viewings();
+        played.sort();
+        QCOMPARE(played, (QStringList{QStringLiteral("20 finished"), QStringLiteral("21 finished"),
+                                      QStringLiteral("7 finished")}));
+    }
+
+    // One the person marked watched while it played is no reason to leave the others out.
+    void theOthersOfAFileAreWatchedThoughItsOwnWasMarked() {
+        const auto path = QDir(folder_).filePath(QStringLiteral("Doble.mkv"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("video") == 5);
+        file.close();
+        QVERIFY(library_->importEpisodeFile(kSlug, 20, path, 5, false));
+        QVERIFY(library_->importEpisodeFile(kSlug, 21, path, 5, false));
+        const auto items = playback::playlistFor(
+            *library_, {.slug = kSlug,
+                        .number = 20,
+                        .filePath = path,
+                        .then = QList<playback::PlaylistItem>{
+                            {.slug = kSlug, .number = 21, .filePath = path}}});
+        const auto window = std::make_shared<FakeWindow>();
+        const auto shows = [&window](qint64 position) {
+            window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("Doble.mkv"),
+                                                      .positionMs = position,
+                                                      .durationMs = 1'430'000});
+        };
+        shows(700'000);
+        playback::PlaylistTracker tracker(*library_, {folder_}, items,
+                                          {.sample = [window] { return window->next(); }},
+                                          std::chrono::milliseconds(10));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(20).state, library::WatchState::Watching, 5000);
+        QVERIFY(library_->markEpisodes(kSlug, {20}, true));
+        shows(1'429'900);
+        QTRY_COMPARE_WITH_TIMEOUT(episode(21).state, library::WatchState::Watched, 5000);
+    }
+
+    // The system's player says nothing: what opens there counts as watched, and all its file holds
+    // of the list with it.
+    void theSystemPlayerWatchesAllOfTheListInItsFile() {
+        const auto path = QDir(folder_).filePath(QStringLiteral("Doble.mkv"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("video") == 5);
+        file.close();
+        QVERIFY(library_->importEpisodeFile(kSlug, 20, path, 5, false));
+        QVERIFY(library_->importEpisodeFile(kSlug, 21, path, 5, false));
+        playback::Player player(
+            *library_,
+            [] { return playback::PlayerSettings{.kind = playback::PlayerKind::System}; },
+            [](const QString&) { return true; });
+        QVERIFY(player.play({.slug = kSlug,
+                             .number = 20,
+                             .filePath = path,
+                             .then = QList<playback::PlaylistItem>{
+                                 {.slug = kSlug, .number = 21, .filePath = path},
+                                 {.slug = kSlug, .number = 3, .filePath = episode(3).filePath}}}));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(20).state, library::WatchState::Watched, 5000);
+        QCOMPARE(episode(21).state, library::WatchState::Watched);
+        QCOMPARE(episode(3).state, library::WatchState::Unwatched);
     }
 
     // Gone past before it gets to its minute, or left halfway: gone back to, it goes on there, and

@@ -112,6 +112,7 @@ private:
     [[nodiscard]] std::optional<Episode> episodeNamed(const QString& name) const;
     [[nodiscard]] PlaylistItem* itemOf(const Episode& episode); // or null
     void save(bool final_save);
+    void watchSharing();
     void announce();
 
     library::LibraryRepository& library_;
