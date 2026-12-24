@@ -255,6 +255,26 @@ private slots:
         QVERIFY(messages.last().first().toString().startsWith(
             u"No se pudo restaurar la copia y tu biblioteca sigue como estaba. Otra ventana"));
         QCOMPARE(messages.last().last().toBool(), true);
+        QVERIFY(messages.last().first().toString().endsWith(u"vuelve a intentarlo."));
+        outcome.again = true;
+        app.view.announce(outcome);
+        QVERIFY(messages.last().first().toString().endsWith(
+            u" Se volverá a intentar la próxima vez que se abra AnimeHub."));
+    }
+
+    void saysWhatADamagedLibraryCanBeReplacedWith() {
+        backup::Rescue rescue;
+        rescue.manifest.works = 12;
+        rescue.manifest.episodesSeen = 1;
+        rescue.manifest.createdAt = QDateTime(QDate(2026, 3, 4), QTime(5, 6));
+        using From = backup::Rescue::From;
+        for (const auto from : {From::Copy, From::BeforeUpdate, From::Damaged}) {
+            rescue.from = from;
+            const auto text = BackupView::rescueText(rescue);
+            QVERIFY(text.contains(u"12 animes · 1 episodio visto"));
+            QVERIFY(text.endsWith(u" El archivo dañado se guarda aparte."));
+            QCOMPARE(text.contains(BackupView::momentText(rescue.manifest)), from != From::Damaged);
+        }
     }
 
     void saysWhereAPortableLibraryIs() {
@@ -263,6 +283,7 @@ private slots:
         const App portable(data_, data_);
         QVERIFY(portable.view.portableText().contains(QDir::toNativeSeparators(data_)));
         QVERIFY(portable.view.portableText().contains(u"cuentas y contraseñas"));
+        QVERIFY(portable.view.portableText().contains(u"los mismos vídeos"));
     }
 };
 

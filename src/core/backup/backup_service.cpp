@@ -113,7 +113,7 @@ QList<BackupCopy> copiesIn(const QString& data) {
 }
 
 Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop) {
-    if (isAside(path)) {
+    if (isLibrary(path)) {
         const QTemporaryDir work(QFileInfo(path).dir().filePath(QStringLiteral("check-XXXXXX")));
         return recoverLibrary(path, work.filePath(QStringLiteral("library.sqlite3")), stop);
     }
@@ -122,6 +122,27 @@ Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop) {
         return failed(BackupIssue::NewerVersion, QStringLiteral("schema %1").arg(manifest->schema),
                       manifest->appVersion);
     return manifest;
+}
+
+std::optional<Rescue> findRescue(const QString& data) {
+    const auto copies = copiesIn(data);
+    for (const auto& copy : copies) {
+        // One a restore put aside is in pieces: that is for the person to choose, from Ajustes.
+        if (copy.manifest.kind == BackupKind::Damaged)
+            continue;
+        if (const auto whole = checkCopy(copy.path))
+            return Rescue{Rescue::From::Copy, copy.path, *whole};
+    }
+    std::optional<Rescue> best;
+    const auto consider = [&best](Rescue::From from, const QString& path) {
+        if (const auto readable = checkCopy(path);
+            readable && (!best || readable->works > best->manifest.works))
+            best = Rescue{from, path, *readable};
+    };
+    consider(Rescue::From::Damaged, libraryPath(data));
+    for (const auto& library : librariesBeforeUpdates(data))
+        consider(Rescue::From::BeforeUpdate, library);
+    return best;
 }
 
 void pruneCopies(const QString& data, const Retention& retention) {

@@ -97,7 +97,9 @@ Backed<bool> followPortable(const Portable& portable) {
         if (settings.contains(kDownloads) && util::isInside(downloads, from))
             settings.setValue(kDownloads, to + downloads.mid(from.size()));
     }
-    // Last: cut short before this, the next start does it again, with nothing left to move.
+    // Last: cut short before this, the next start does it again. What it already moved is no longer
+    // under the old folder, unless the new one is inside it: those paths would go one folder too
+    // far, and their videos would have to be looked for from Ajustes.
     settings.setValue(kFolder, portable.folder);
     settings.sync();
     if (settings.status() != QSettings::NoError)

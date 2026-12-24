@@ -953,6 +953,55 @@ private slots:
                  QStringList());
     }
 
+    // The library does not open and no copy is whole: what it can be replaced with.
+    void findsWhatToOfferWithoutCopies() {
+        const auto library = libraryPath(data_);
+        QVERIFY(!findRescue(data_));
+        write(library, QByteArray(20000, 'x'));
+        QVERIFY(!findRescue(data_));
+        QVERIFY(!QDir(data_).entryList().filter(u"check-"_s).size());
+
+        // The one kept when AnimeHub was updated, as an older version left it.
+        const auto older = library + u".schema-3.bak"_s;
+        const auto old = path(u"vieja"_s);
+        fill(old, u"Vieja"_s, 5, 3);
+        QVERIFY(QFile::copy(libraryPath(old), older));
+        const auto kept = read(older);
+        auto rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::BeforeUpdate);
+        QCOMPARE(rescue->manifest.works, 5);
+        QVERIFY(rescue->manifest.createdAt.isValid() && !rescue->manifest.hasSettings);
+        QVERIFY(stageRestore(data_, rescue->path));
+        auto outcome = applyPendingRestore(data_);
+        QCOMPARE(outcome.state, RestoreOutcome::State::Restored);
+        QCOMPARE(read(outcome.damagedLibrary), QByteArray(20000, 'x'));
+        QCOMPARE(titles(data_).size(), 5);
+        QCOMPARE(read(older), kept);
+
+        // More of the damaged one can be read than the older one had.
+        for (const auto* suffix : {"", "-wal", "-shm"})
+            QFile::remove(library + QLatin1StringView(suffix));
+        fill(data_, u"Actual"_s, 60, 20);
+        spoil(library);
+        rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::Damaged);
+        QVERIFY(rescue->manifest.works > 20);
+        QVERIFY(stageRestore(data_, rescue->path));
+        outcome = applyPendingRestore(data_);
+        QCOMPARE(outcome.state, RestoreOutcome::State::Restored);
+        QVERIFY(!outcome.damagedLibrary.isEmpty());
+        QCOMPARE(titles(data_).size(), rescue->manifest.works);
+
+        // A whole copy goes before all of it, and a damaged one is passed over.
+        QVERIFY(QFile::copy(copyOf(u"Copia"_s), copiesFolder(data_) + u"/auto-1.ahbackup"_s));
+        write(copiesFolder(data_) + u"/auto-2.ahbackup"_s, "x");
+        rescue = findRescue(data_);
+        QCOMPARE(rescue->from, Rescue::From::Copy);
+        QCOMPARE(rescue->manifest.works, 2);
+    }
+
     // A whole copy whose library is not one AnimeHub made.
     void foreignTablesAreRefused_data() {
         QTest::addColumn<QStringList>("sql");
@@ -1081,6 +1130,125 @@ private slots:
                      .value(u"downloads/concurrent"_s)
                      .toInt(),
                  7);
+    }
+
+    // Whatever kept the marker of a restore that failed lets go later: the person was told that it
+    // failed, so no other start does it by surprise. Asked for again, it is done.
+    void failedRestoreIsNotDoneLater() {
+        fill(data_, u"Actual"_s, 1, 1);
+        const auto copy = copyOf(u"Copia"_s);
+        const auto marker = data_ + u"/restore/restore.json"_s;
+        QVERIFY(stageRestore(data_, copy));
+        const auto bytes = read(marker);
+        // A folder in its place can be neither read nor removed, as a file in other hands.
+        QVERIFY(QFile::remove(marker) && QDir().mkpath(marker + u"/x"_s));
+        const auto failed = applyPendingRestore(data_);
+        QCOMPARE(failed.state, RestoreOutcome::State::Failed);
+        QVERIFY(!failed.again);
+        QVERIFY(QDir(marker).removeRecursively());
+        write(marker, bytes);
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::None);
+        QVERIFY(!QFileInfo::exists(marker));
+        QCOMPARE(titles(data_), QStringList{u"Actual 1"_s});
+#ifdef Q_OS_WIN
+        QVERIFY(stageRestore(data_, copy));
+        {
+            const Held held(marker);
+            QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Failed);
+        }
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::None);
+        QCOMPARE(titles(data_), QStringList{u"Actual 1"_s});
+#endif
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QCOMPARE(titles(data_), (QStringList{u"Copia 1"_s, u"Copia 2"_s}));
+
+        // Nowhere to note it: it says that it stays pending, and it does.
+        QVERIFY(stageRestore(data_, copyOf(u"Otra"_s)));
+        const auto next = read(marker);
+        QVERIFY(QFile::remove(marker) && QDir().mkpath(marker + u"/x"_s));
+        QFile::remove(settingsPath(data_));
+        QVERIFY(QDir().mkpath(settingsPath(data_)));
+        const auto outcome = applyPendingRestore(data_);
+        QCOMPARE(outcome.state, RestoreOutcome::State::Failed);
+        QVERIFY(outcome.again);
+        QVERIFY(QDir(marker).removeRecursively() && QDir(settingsPath(data_)).removeRecursively());
+        write(marker, next);
+        QCOMPARE(run({u"--apply"_s, data_, u""_s}), 0); // another start: nothing in its memory
+        QCOMPARE(titles(data_), (QStringList{u"Otra 1"_s, u"Otra 2"_s}));
+    }
+
+    // Restoring on the same PC: the AniList session goes on, with what was agreed and not sent yet.
+    void keepsTheAniListSession() {
+        fill(data_, u"Obra"_s, 5, 3);
+        const auto run = [this](const QString& sql) {
+            const auto database = Database::open(libraryPath(data_));
+            const auto done = (*database)->run(sql);
+            QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+        };
+        const auto link = [&run](int work, int media) {
+            run(u"INSERT OR REPLACE INTO anilist_match (slug, state, sent_progress, sent_score, "
+                u"checked_at) VALUES ('obra-%1', 'linked', 1, 0, 0)"_s.arg(work));
+            run(u"INSERT INTO anilist_part (slug, part, media_id) VALUES ('obra-%1', 1, %2)"_s
+                    .arg(work)
+                    .arg(media));
+        };
+        run(u"UPDATE anime SET in_library = 0 WHERE slug = 'obra-5'"_s);
+        link(1, 10);
+        link(2, 20);
+        const auto copy = path(u"antes.ahbackup"_s);
+        QVERIFY(createCopy(data_, copy, BackupKind::Manual));
+        run(u"UPDATE anime SET in_library = 1 WHERE slug = 'obra-5'"_s);
+        link(2, 21); // corrected since
+        link(3, 30);
+        link(5, 50);
+        run(u"INSERT INTO anilist_pending (slug, wanted, queued_at, refused) VALUES ('obra-1', "
+            u"'2/0', 1, 0), ('obra-2', '2/0', 2, 0), ('obra-3', '2/0', 3, 1), ('obra-5', '2/0', "
+            u"4, 0)"_s);
+        run(u"INSERT INTO anilist_account (id, user_id, name) VALUES (1, 7, 'Persona')"_s);
+
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QCOMPARE(ask(data_, u"SELECT user_id || name FROM anilist_account"_s).toString(),
+                 u"7Persona"_s);
+        // Not the one agreed for another work of AniList, nor the one this library does not have.
+        QCOMPARE(ask(data_, u"SELECT group_concat(slug || refused) FROM (SELECT * FROM "
+                            u"anilist_pending ORDER BY queued_at)"_s)
+                     .toString(),
+                 u"obra-10,obra-31"_s);
+        QCOMPARE(ask(data_, u"SELECT group_concat(media_id) FROM (SELECT * FROM anilist_part "
+                            u"ORDER BY slug)"_s)
+                     .toString(),
+                 u"10,20,30"_s);
+        // How far AniList was told is of the library that was there: the rest is looked at again.
+        QCOMPARE(ask(data_, u"SELECT COUNT(sent_progress) FROM anilist_match"_s).toInt(), 0);
+    }
+
+    // Its library is gone and its journal is not: SQLite would put it over the restored one.
+    void journalWithoutItsLibrary() {
+        fill(data_, u"Perdida"_s, 40, 10);
+        QByteArray journal;
+        {
+            const auto open = Database::open(libraryPath(data_));
+            QVERIFY((*open)->run(u"VACUUM"_s)); // every page of it
+            journal = read(libraryPath(data_) + u"-wal"_s);
+        }
+        QVERIFY(journal.size() > 4096);
+        QVERIFY(QFile::remove(libraryPath(data_)));
+        write(libraryPath(data_) + u"-wal"_s, journal);
+        const auto copy = copyOf(u"Copia"_s);
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QCOMPARE(titles(data_), (QStringList{u"Copia 1"_s, u"Copia 2"_s}));
+        QCOMPARE(ask(data_, u"PRAGMA integrity_check"_s).toString(), u"ok"_s);
+        // One that cannot be removed stops it.
+        QVERIFY(QFile::remove(libraryPath(data_)));
+        QVERIFY(QDir().mkpath(libraryPath(data_) + u"-wal/x"_s));
+        QVERIFY(stageRestore(data_, copy));
+        const auto outcome = applyPendingRestore(data_);
+        QCOMPARE(outcome.state, RestoreOutcome::State::Failed);
+        QCOMPARE(outcome.error.issue, BackupIssue::CannotWrite);
+        QVERIFY(!QFileInfo::exists(libraryPath(data_)));
     }
 
     // Someone has just asked to restore: the window opens, whatever this one was started for.

@@ -111,6 +111,16 @@ Backed<BackupManifest> createCopy(const QString& data, const QString& path, Back
 [[nodiscard]] Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop = {});
 void pruneCopies(const QString& data, const Retention& retention);
 
+// What a library that is damaged can be replaced with: the newest copy that is whole and, without
+// one, what has more works of what can still be read of it and of the ones kept before an update.
+struct Rescue {
+    enum class From { Copy, Damaged, BeforeUpdate };
+    From from = From::Copy;
+    QString path;
+    BackupManifest manifest;
+};
+[[nodiscard]] std::optional<Rescue> findRescue(const QString& data);
+
 } // namespace animehub::backup
 
 #endif // ANIMEHUB_CORE_BACKUP_SERVICE_H

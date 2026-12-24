@@ -43,7 +43,6 @@
 #include <QThread>
 #include <QTimer>
 
-#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -193,33 +192,28 @@ public:
     bool wanted = false;
 };
 
-// Says why AnimeHub cannot open and, when it is because the library is damaged, offers the newest
-// copy that is whole. Whether to start again, with that copy waiting to be restored.
-bool offerNewestCopy(const QString& data, const QString& problem) {
+// Says why AnimeHub cannot open and, when it is because the library is damaged, offers what there
+// is to replace it with. Whether to start again, with that waiting to be restored.
+bool offerRescue(const QString& data, const QString& problem) {
     namespace backup = animehub::backup;
     using animehub::app::BackupView;
     QMessageBox box(QMessageBox::Critical, QStringLiteral("AnimeHub"), problem);
-    const auto copies = backup::isDamaged(backup::libraryPath(data)) ? backup::copiesIn(data)
-                                                                     : QList<backup::BackupCopy>();
-    const auto whole = std::ranges::find_if(copies, [](const backup::BackupCopy& copy) {
-        // One a restore put aside is in pieces: that is for the person to choose, from Ajustes.
-        return copy.manifest.kind != backup::BackupKind::Damaged &&
-               backup::checkCopy(copy.path).has_value();
-    });
-    if (whole == copies.end()) {
+    const auto rescue =
+        backup::isDamaged(backup::libraryPath(data)) ? backup::findRescue(data) : std::nullopt;
+    if (!rescue) {
         box.exec();
         return false;
     }
-    box.setInformativeText(QStringLiteral("La copia más reciente es del %1: %2. Al restaurarla, el "
-                                          "archivo dañado se guarda aparte.")
-                               .arg(BackupView::momentText(whole->manifest),
-                                    BackupView::contentText(whole->manifest)));
-    const auto* restore = box.addButton(QStringLiteral("Restaurar copia"), QMessageBox::AcceptRole);
+    box.setInformativeText(BackupView::rescueText(*rescue));
+    const auto* restore = box.addButton(rescue->from == backup::Rescue::From::Damaged
+                                            ? QStringLiteral("Recuperar biblioteca")
+                                            : QStringLiteral("Restaurar copia"),
+                                        QMessageBox::AcceptRole);
     box.addButton(QStringLiteral("Cerrar"), QMessageBox::RejectRole);
     box.exec();
     if (box.clickedButton() != restore)
         return false;
-    if (const auto staged = backup::stageRestore(data, whole->path); !staged) {
+    if (const auto staged = backup::stageRestore(data, rescue->path); !staged) {
         QMessageBox::critical(nullptr, QStringLiteral("AnimeHub"),
                               BackupView::describe(staged.error()));
         return false;
@@ -632,7 +626,7 @@ int main(int argc, char* argv[]) {
             qCritical("%s", qPrintable(controller.problem()));
             return 1;
         }
-        restart.wanted = offerNewestCopy(paths.data, controller.problem());
+        restart.wanted = offerRescue(paths.data, controller.problem());
         return 1;
     }
     controller.listenForOtherInstances(paths.data);

@@ -17,8 +17,12 @@ using storage::Stored;
 
 const auto kPrefix = QStringLiteral("library-before-restore-");
 const auto kSuffix = QStringLiteral(".sqlite3");
+const auto kLibrary = QStringLiteral("library.sqlite3");
+const auto kBeforeUpdate = QStringLiteral(".bak");
 
 QDateTime putAsideAt(const QFileInfo& file) {
+    if (!isAside(file.filePath()))
+        return file.lastModified().toUTC();
     const auto at = QDateTime::fromString(file.completeBaseName().sliced(kPrefix.size()),
                                           QStringLiteral("yyyyMMdd-HHmmss-zzz"));
     return (at.isValid() ? at : file.lastModified()).toUTC();
@@ -142,6 +146,21 @@ bool isAside(const QString& path) {
     return name.startsWith(kPrefix) && name.endsWith(kSuffix);
 }
 
+bool isLibrary(const QString& path) {
+    const auto name = QFileInfo(path).fileName();
+    return isAside(path) || name == kLibrary ||
+           (name.startsWith(kLibrary + u'.') && name.endsWith(kBeforeUpdate));
+}
+
+QStringList librariesBeforeUpdates(const QString& data) {
+    QStringList libraries;
+    const auto files = QDir(data).entryInfoList({kLibrary + QStringLiteral(".*") + kBeforeUpdate},
+                                                QDir::Files, QDir::Time);
+    for (const auto& file : files)
+        libraries << file.absoluteFilePath();
+    return libraries;
+}
+
 QList<Aside> librariesAside(const QString& data) {
     QList<Aside> libraries;
     const auto files =
@@ -178,9 +197,10 @@ Backed<BackupManifest> recoverLibrary(const QString& damaged, const QString& tar
         return std::unexpected(closed.error());
     manifest->kind = BackupKind::Damaged;
     manifest->appVersion.clear();
+    // Only one put aside has its settings beside it.
     QFile settings(QFileInfo(damaged).dir().filePath(QFileInfo(damaged).completeBaseName() +
                                                      QStringLiteral(".json")));
-    manifest->hasSettings = settings.open(QIODevice::ReadOnly);
+    manifest->hasSettings = isAside(damaged) && settings.open(QIODevice::ReadOnly);
     if (manifest->hasSettings)
         manifest->settings = QJsonDocument::fromJson(settings.readAll()).object();
     manifest->createdAt = putAsideAt(QFileInfo(damaged));

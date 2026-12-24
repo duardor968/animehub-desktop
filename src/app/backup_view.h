@@ -124,6 +124,8 @@ public:
     [[nodiscard]] static QString contentText(const backup::BackupManifest& copy);
     // Why something failed, in a full sentence.
     [[nodiscard]] static QString describe(const backup::BackupError& error);
+    // What is offered when the library does not open.
+    [[nodiscard]] static QString rescueText(const backup::Rescue& rescue);
 
 signals:
     void activityChanged();

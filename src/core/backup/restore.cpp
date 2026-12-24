@@ -17,6 +17,7 @@
 #include <QTimeZone>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 
 namespace animehub::backup {
@@ -38,8 +39,13 @@ QString markerPath(const QString& data) {
     return QDir(stagingFolder(data)).filePath(QStringLiteral("restore.json"));
 }
 
-// The restore that was seen to its end last: were its marker to stay, it is not done again.
+// The restore that was seen to its end last: were its marker to stay, it is not done again. `kAny`
+// after one that failed, whose marker may be as impossible to read as to remove.
 const auto kDone = QStringLiteral("restore/done");
+const auto kAny = QStringLiteral("any");
+
+// What SQLite keeps beside a library, and would put over the one that takes its place.
+constexpr std::array kJournals{"-wal", "-shm", "-journal"};
 
 // Tries `attempt` for a moment: an antivirus or a sync program may hold a file just written.
 bool insist(const std::function<bool()>& attempt) {
@@ -53,6 +59,17 @@ bool insist(const std::function<bool()>& attempt) {
     return true;
 }
 
+// Whether what `restore/done` says stays written.
+bool noteDone(const QString& data, const QString& id) {
+    QSettings settings(settingsPath(data), QSettings::IniFormat);
+    if (id.isEmpty())
+        settings.remove(kDone);
+    else
+        settings.setValue(kDone, id);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
 // The marker first: without it the rest is rubbish that the next start removes.
 bool discard(const QString& data) {
     QFile marker(markerPath(data));
@@ -62,9 +79,11 @@ bool discard(const QString& data) {
     return true;
 }
 
-// The queue of the library in use passes to the staged one, with the works its tasks belong to:
-// they go on where they were. Both files were just opened, so both have this version's schema.
-Stored<void> keepQueue(Database& staged, const QString& current) {
+// What the library in use has of this PC passes to the staged one. The queue, with the works its
+// tasks belong to: they go on where they were. The AniList session, with the works whose changes
+// were agreed and not sent yet, as long as they are still told to the same ones there. Both files
+// were just opened, so both have this version's schema.
+Stored<void> keepWhatStays(Database& staged, const QString& current) {
     if (auto attached = staged.run(QStringLiteral("ATTACH DATABASE ? AS \"current\""), {current});
         !attached)
         return std::unexpected(attached.error());
@@ -88,7 +107,32 @@ Stored<void> keepQueue(Database& staged, const QString& current) {
             << QStringLiteral("UPDATE main.anime SET in_library = 0, archived = 0, favorite = 0, "
                               "auto_download = 0, watch_later = 0, keep_ahead = 0 WHERE slug IN "
                               "(SELECT slug FROM queued)")
-            << QStringLiteral("DROP TABLE queued");
+            << QStringLiteral("DROP TABLE queued")
+            << QStringLiteral("DELETE FROM main.anilist_account")
+            << QStringLiteral(
+                   "INSERT INTO main.anilist_account SELECT * FROM \"current\".anilist_account")
+            // One the copy knows nothing of goes with what AniList calls it.
+            << QStringLiteral(
+                   "CREATE TEMP TABLE agreed AS SELECT slug, slug NOT IN (SELECT slug FROM "
+                   "main.anilist_match) AS unknown FROM \"current\".anilist_pending WHERE slug IN "
+                   "(SELECT slug FROM main.anime WHERE in_library = 1)")
+            << QStringLiteral(
+                   "INSERT INTO main.anilist_match (slug, state, manual, candidates, checked_at) "
+                   "SELECT slug, state, manual, candidates, checked_at FROM "
+                   "\"current\".anilist_match WHERE slug IN (SELECT slug FROM agreed WHERE "
+                   "unknown)")
+            << QStringLiteral(
+                   "INSERT INTO main.anilist_part SELECT * FROM \"current\".anilist_part WHERE "
+                   "slug IN (SELECT slug FROM agreed WHERE unknown)")
+            << QStringLiteral("DELETE FROM main.anilist_pending")
+            << QStringLiteral(
+                   "INSERT INTO main.anilist_pending SELECT * FROM \"current\".anilist_pending AS "
+                   "p "
+                   "WHERE slug IN (SELECT slug FROM agreed) AND (SELECT group_concat(media_id) "
+                   "FROM (SELECT media_id FROM main.anilist_part WHERE slug = p.slug ORDER BY "
+                   "part)) = (SELECT group_concat(media_id) FROM (SELECT media_id FROM "
+                   "\"current\".anilist_part WHERE slug = p.slug ORDER BY part))")
+            << QStringLiteral("DROP TABLE agreed");
         for (const auto& statement : std::as_const(statements)) {
             if (auto done = staged.run(statement); !done)
                 return std::unexpected(done.error());
@@ -157,8 +201,14 @@ QString asideSettings(const QString& aside) {
 // Everything before the rename that puts the staged library in place.
 Backed<void> saveCurrent(const QString& data, const Pending& pending, const Checkpoint& reached) {
     const auto current = libraryPath(data);
-    if (!QFileInfo::exists(current))
+    if (!QFileInfo::exists(current)) {
+        for (const auto* suffix : kJournals) {
+            QFile journal(current + QLatin1StringView(suffix));
+            if (!insist([&journal] { return !journal.exists() || journal.remove(); }))
+                return failed(BackupIssue::CannotWrite, journal.fileName());
+        }
         return {};
+    }
     if (!QDir().mkpath(copiesFolder(data)))
         return failed(BackupIssue::CannotWrite, copiesFolder(data));
     const auto unpacked = QDir(stagingFolder(data)).filePath(QStringLiteral("previous.sqlite3"));
@@ -183,7 +233,7 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
         const auto staged = Database::open(stagedLibrary(data));
         if (!staged)
             return failed(BackupIssue::CannotWrite, staged.error().message);
-        if (auto kept = keepQueue(**staged, current); !kept)
+        if (auto kept = keepWhatStays(**staged, current); !kept)
             return failed(BackupIssue::CannotWrite, kept.error().message);
         if (const auto closed = closeJournal(**staged); !closed)
             return failed(BackupIssue::CannotWrite, closed.error().detail);
@@ -199,7 +249,7 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
         return failed(BackupIssue::CannotWrite, beside.errorString());
     // It cannot be copied nor its queue read: it is set aside as it is, its journal first, since
     // SQLite would replay one left behind over the restored library.
-    for (const auto* suffix : {"-wal", "-shm", ""}) {
+    for (const auto* suffix : {"-wal", "-shm", "-journal", ""}) {
         const auto file = current + QLatin1StringView(suffix);
         if (QFileInfo::exists(file) &&
             !replaceFile(file, pending.asideLibrary + QLatin1StringView(suffix)))
@@ -245,7 +295,7 @@ Backed<BackupManifest> stageRestore(const QString& data, const QString& copy, st
     };
     const auto library = stagedLibrary(data);
     auto manifest =
-        isAside(copy) ? recoverLibrary(copy, library, stop) : readArchive(copy, library, stop);
+        isLibrary(copy) ? recoverLibrary(copy, library, stop) : readArchive(copy, library, stop);
     if (!manifest)
         return give_up(manifest.error());
     step("unpacked");
@@ -299,6 +349,10 @@ Backed<BackupManifest> stageRestore(const QString& data, const QString& copy, st
                        {QStringLiteral("episodesSeen"), manifest->episodesSeen}};
     if (manifest->hasSettings)
         marker.insert(QStringLiteral("settings"), manifest->settings);
+    // A restore that failed is no reason not to do this one.
+    if (QSettings(settingsPath(data), QSettings::IniFormat).value(kDone).toString() == kAny &&
+        !noteDone(data, {}))
+        return give_up({BackupIssue::CannotWrite, settingsPath(data)});
     QSaveFile file(markerPath(data));
     if (!file.open(QIODevice::WriteOnly) ||
         file.write(QJsonDocument(marker).toJson(QJsonDocument::Compact)) < 0 || !file.commit())
@@ -316,7 +370,7 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
     };
     RestoreOutcome outcome;
     const auto fail = [&outcome, &data](BackupError error) {
-        discard(data);
+        outcome.again = !discard(data) && !noteDone(data, kAny);
         outcome.state = RestoreOutcome::State::Failed;
         outcome.error = std::move(error);
         return outcome;
@@ -336,6 +390,12 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
         discard(data);
         return outcome;
     }
+    const auto done = QSettings(settingsPath(data), QSettings::IniFormat).value(kDone).toString();
+    if (done == kAny) {
+        if (discard(data))
+            (void)noteDone(data, {});
+        return outcome;
+    }
     // The staged library is gone from its folder once it is in place.
     const auto staged = stagedLibrary(data);
     const auto pending = readMarker(data);
@@ -345,8 +405,7 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
                    ? outcome
                    : fail(pending.error());
     }
-    if (QSettings(settingsPath(data), QSettings::IniFormat).value(kDone).toString() ==
-        pending->id) {
+    if (done == pending->id) {
         discard(data);
         return outcome;
     }
@@ -358,7 +417,7 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
             saved = failed(BackupIssue::CannotWrite, current);
         if (!saved) {
             // One set aside, now or by a start that was cut short, goes back.
-            for (const auto* suffix : {"-wal", "-shm", ""}) {
+            for (const auto* suffix : {"-wal", "-shm", "-journal", ""}) {
                 const auto file = pending->asideLibrary + QLatin1StringView(suffix);
                 const auto place = current + QLatin1StringView(suffix);
                 if (QFileInfo::exists(file) && !QFileInfo::exists(place))
@@ -379,7 +438,7 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
     outcome.settingsRestored = !pending->manifest.hasSettings ||
                                writeSettings(settingsPath(data), pending->manifest.settings);
     step("settings");
-    QSettings(settingsPath(data), QSettings::IniFormat).setValue(kDone, pending->id);
+    (void)noteDone(data, pending->id);
     discard(data);
     outcome.state = RestoreOutcome::State::Restored;
     return outcome;

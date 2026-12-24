@@ -9,9 +9,10 @@
 //     brought to this version's schema. Its last step writes `restore.json`: without that file
 //     nothing happened, and what is in the folder is rubbish.
 //  2. applyPendingRestore(), at the next start and before the library is opened: the current
-//     library is saved as a copy, this PC's download queue passes to the staged one, and one
-//     rename puts it in place. Each step can be repeated, so a start that is cut short is taken
-//     up by the next one, and the library file is always the old one or the new one, whole.
+//     library is saved as a copy, this PC's download queue and AniList session pass to the
+//     staged one, and one rename puts it in place. Each step can be repeated, so a start that is
+//     cut short is taken up by the next one, and the library file is always the old one or the new
+//     one, whole.
 namespace animehub::backup {
 
 // Called between steps; tests end the process there.
@@ -29,7 +30,9 @@ struct RestoreOutcome {
     QString previousCopy;
     QString damagedLibrary;
     bool settingsRestored = true;
-    BackupError error; // Failed: the library is the one there was, and nothing stays pending
+    BackupError error; // Failed: the library is the one there was
+    // Failed, and it could be neither removed nor noted as given up: the next start tries it again.
+    bool again = false;
 };
 
 RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reached = {});

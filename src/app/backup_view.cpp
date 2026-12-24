@@ -166,6 +166,28 @@ QString BackupView::contentText(const BackupManifest& copy) {
                    QStringLiteral("episodios vistos"));
 }
 
+QString BackupView::rescueText(const backup::Rescue& rescue) {
+    using From = backup::Rescue::From;
+    const auto aside = QStringLiteral(" El archivo dañado se guarda aparte.");
+    switch (rescue.from) {
+    case From::Copy:
+        return QStringLiteral("La copia más reciente es del %1: %2.")
+                   .arg(momentText(rescue.manifest), contentText(rescue.manifest)) +
+               aside;
+    case From::BeforeUpdate:
+        return QStringLiteral("No hay copias de seguridad, pero sí la biblioteca que se guardó al "
+                              "actualizar AnimeHub, del %1: %2.")
+                   .arg(momentText(rescue.manifest), contentText(rescue.manifest)) +
+               aside;
+    case From::Damaged:
+        return QStringLiteral("No hay copias de seguridad, pero parte de la biblioteca se puede "
+                              "leer: %1.")
+                   .arg(contentText(rescue.manifest)) +
+               aside;
+    }
+    return {};
+}
+
 QString BackupView::describe(const BackupError& error) {
     switch (error.issue) {
     case BackupIssue::Cancelled:
@@ -214,7 +236,9 @@ QString BackupView::portableText() const {
                ? QString()
                : QStringLiteral("Modo portable: la biblioteca, los ajustes y las cachés están en "
                                 "%1. Las cuentas y contraseñas se guardan en este equipo: en otro "
-                                "tendrás que volver a iniciar sesión.")
+                                "tendrás que volver a iniciar sesión. Si también usas AnimeHub "
+                                "instalado con los mismos vídeos, los que muevas a la Papelera en "
+                                "uno desaparecen del otro, y cada uno hace sus descargas.")
                      .arg(QDir::toNativeSeparators(portable_folder_));
 }
 
@@ -487,7 +511,10 @@ void BackupView::announce(const backup::RestoreOutcome& outcome) {
     if (outcome.state == State::Failed) {
         emit message(QStringLiteral("No se pudo restaurar la copia y tu biblioteca sigue como "
                                     "estaba. ") +
-                         describe(outcome.error),
+                         describe(outcome.error) +
+                         (outcome.again ? QStringLiteral(" Se volverá a intentar la próxima vez "
+                                                         "que se abra AnimeHub.")
+                                        : QString()),
                      true);
     } else if (outcome.state == State::Restored) {
         auto text = QStringLiteral("Biblioteca restaurada: ") + contentText(outcome.restored);

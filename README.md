@@ -44,7 +44,7 @@ Cada versión está en [Releases](https://github.com/duardor968/animehub-desktop
 - `AnimeHub-<versión>-setup.exe`: instalador para tu usuario, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\AnimeHub`. Añade AnimeHub al menú Inicio y se desinstala desde Configuración → Aplicaciones; desinstalar pregunta antes de borrar la biblioteca y nunca toca los vídeos descargados.
 - `AnimeHub-<versión>-win64.zip`: la misma carpeta para usar desde cualquier sitio, sin instalar.
 
-Para llevarla en un USB, crea un archivo llamado `portable` junto a `AnimeHub.exe` (o junto al AppImage): la biblioteca, los ajustes, las cachés y las descargas por defecto quedan en `data`, en esa misma carpeta, y siguen funcionando si cambia de letra o de sitio. Las cuentas y contraseñas se quedan en el almacén de cada sistema, y ni sus avisos ni su inicio con el sistema cambian los de un AnimeHub instalado.
+Para llevarla en un USB, crea un archivo llamado `portable` junto a `AnimeHub.exe` (o junto al AppImage): la biblioteca, los ajustes, las cachés y las descargas por defecto quedan en `data`, en esa misma carpeta, y siguen funcionando si cambia de letra o de sitio. Las cuentas y contraseñas se quedan en el almacén de cada sistema, y ni sus avisos ni su inicio con el sistema cambian los de un AnimeHub instalado. Los vídeos, en cambio, son archivos del equipo: si las dos bibliotecas apuntan a los mismos, los que muevas a la Papelera desde una dejan de estar en la otra, y con las descargas activadas en las dos, cada una descarga por su cuenta.
 
 Al no estar firmadas, Windows avisa la primera vez que se abren.
 
@@ -55,7 +55,7 @@ Al no estar firmadas, Windows avisa la primera vez que se abren.
 
 Los datos (biblioteca, ajustes y cachés) van en `%LOCALAPPDATA%\AnimeHub` en Windows y en `~/.local/share/AnimeHub` en Linux; las descargas, por defecto, en `Descargas/AnimeHub`. Con *Ajustes → General → Abrir en la bandeja al iniciar Windows* (*sesión* en Linux), AnimeHub se abre al iniciar sesión, en la bandeja si el escritorio tiene una.
 
-AnimeHub guarda una copia de la biblioteca al día como mucho, cuando algo ha cambiado, en `backups` dentro de esa carpeta (las siete últimas y una por semana de las cuatro anteriores). Una copia (`.ahbackup`) lleva la biblioteca, los episodios vistos, los ajustes y la ruta de cada vídeo descargado, nunca los vídeos, credenciales ni la cola de descargas; al restaurarla se guarda antes la biblioteca que había. Si estaba dañada queda aparte, en la misma lista, y de ella se recupera lo que se pueda leer.
+AnimeHub guarda una copia de la biblioteca al día como mucho, cuando algo ha cambiado, en `backups` dentro de esa carpeta (las siete últimas y una por semana de las cuatro anteriores). Una copia (`.ahbackup`) lleva la biblioteca, los episodios vistos, los ajustes y la ruta de cada vídeo descargado, nunca los vídeos, credenciales ni la cola de descargas; al restaurarla se guarda antes la biblioteca que había. Si estaba dañada queda aparte, en la misma lista, y de ella se recupera lo que se pueda leer. Si un día la biblioteca no se abre, AnimeHub ofrece restaurar la copia más reciente o, sin copias, la que guardó al actualizarse o lo que aún se pueda leer.
 
 Compilada aquí, la carpeta `out/build/windows-release` es la aplicación y `.\scripts\package.ps1` la empaqueta como una release. Para probar sin tocar tu biblioteca:
 

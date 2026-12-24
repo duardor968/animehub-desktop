@@ -8,11 +8,18 @@
 // The damaged libraries that restores put aside, in the folder of the copies: each one as it was
 // (`library-before-restore-<id>.sqlite3` and its journal), with the settings of that moment in
 // `<same name>.json`. Nothing deletes them by itself: they are all there is of that library.
+// Beside the library in use, the ones kept before an update (`library.sqlite3.<why>.bak`) are read
+// the same way, and so is itself when it does not open.
 namespace animehub::backup {
 
 // Where the restore called `id` puts one.
 [[nodiscard]] QString asideLibrary(const QString& data, const QString& id);
 [[nodiscard]] bool isAside(const QString& path);
+// A library as SQLite keeps it, and not a copy of ours: one put aside, one kept before an update or
+// the one in use.
+[[nodiscard]] bool isLibrary(const QString& path);
+// The ones kept before an update, the newest first.
+[[nodiscard]] QStringList librariesBeforeUpdates(const QString& data);
 
 struct Aside {
     QString path;
