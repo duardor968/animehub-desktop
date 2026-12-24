@@ -110,16 +110,18 @@ void PlaylistTracker::save(bool final_save) {
         return;
     }
     const bool watched = countsAsWatched(c.positionMs, c.durationMs);
-    if (const auto recorded = library_.recordPlayback({.slug = c.episode->slug,
-                                                       .number = c.episode->number,
-                                                       .positionMs = c.positionMs,
-                                                       .finished = watched,
-                                                       .closed = final_save});
-        !recorded) {
-        qWarning("playback: %s", qPrintable(recorded.error().message));
+    const auto marked = library_.recordPlayback({.slug = c.episode->slug,
+                                                 .number = c.episode->number,
+                                                 .positionMs = c.positionMs,
+                                                 .durationMs = c.durationMs,
+                                                 .finished = watched,
+                                                 .closed = final_save});
+    if (!marked) {
+        qWarning("playback: %s", qPrintable(marked.error().message));
     }
     const QString key = episodeKey(c.episode->slug, c.episode->number);
-    if (watched_.contains(key)) {
+    // Watched already, by this playback or because the person said so meanwhile.
+    if (watched_.contains(key) || marked.value_or(false)) {
         if (final_save) {
             emit progressChanged(c.episode->slug, c.episode->number); // how long it was watched
         }

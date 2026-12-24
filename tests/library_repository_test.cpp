@@ -700,11 +700,16 @@ private slots:
         QVERIFY(repository_->setInLibrary(slug, true));
         QVERIFY(repository_->markEpisodes(slug, {1, 2}, true));
         QVERIFY(repository_->recordPlayback({.slug = slug, .number = 3, .positionMs = 0}));
-        const auto removal = repository_->history().clear();
-        QVERIFY(removal);
+        int removal = 0;
+        repository_->history().clear(
+            this, [&](const storage::Stored<int>& cleared) { removal = cleared.value_or(0); });
+        QVERIFY(removal > 0);
         QVERIFY(repository_->markEpisodes(slug, {4}, true));
         QVERIFY(repository_->removePersonalRecord(slug));
-        QVERIFY(repository_->history().undo(*removal));
+        bool undone = false;
+        repository_->history().undo(
+            removal, this, [&](const storage::Stored<void>& result) { undone = bool(result); });
+        QVERIFY(undone);
         auto left = database_->run(QStringLiteral("SELECT COUNT(*) FROM viewing"));
         QVERIFY(left && left->next());
         QCOMPARE(left->value(0).toInt(), 0);

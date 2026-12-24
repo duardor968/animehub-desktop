@@ -1,3 +1,4 @@
+#include "app/display.h"
 #include "app/history_view.h"
 #include "app/stats_view.h"
 
@@ -5,12 +6,16 @@
 
 #include <QBuffer>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
 #include <QSignalSpy>
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
+
+#include <utility>
 
 using namespace animehub;
 using app::HistoryView;
@@ -180,7 +185,7 @@ private slots:
         HistoryView page(*f.service); // the anime's own
         page.setSlug(QStringLiteral("frieren"));
         page.setActive(true);
-        QCOMPARE(page.summary(), QStringLiteral("2 h · última vez, ayer"));
+        QCOMPARE(page.summary(), QStringLiteral("2 h · última vez: ayer"));
         const auto before = linesOf(view);
         QSignalSpy undoable(&view, &HistoryView::undoable);
         QSignalSpy removed(&view, &HistoryView::rowsRemoved);
@@ -194,7 +199,7 @@ private slots:
         view.undo();
         QTRY_COMPARE(linesOf(view), before);
         view.clear();
-        QVERIFY(view.empty());
+        QTRY_VERIFY(view.empty());
         QTRY_VERIFY(page.empty());
         QCOMPARE(page.summary(), QString());
         view.undo();
@@ -206,6 +211,128 @@ private slots:
         view.remove(99);
         view.undo(); // nothing to undo
         QCOMPARE(view.rowCount(), 5);
+    }
+
+    // A list asks for more as soon as rows leave or come, while they still do.
+    void aListThatAsksMeanwhile() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 200);
+        const auto today = QDate::currentDate();
+        for (int number = 1; number <= 150; ++number) {
+            f.play(QStringLiteral("frieren"), number, at(today.addDays(-number)));
+        }
+        HistoryView view(*f.service);
+        const auto ask = [&view] {
+            if (view.canFetchMore({})) {
+                view.fetchMore({});
+            }
+        };
+        connect(&view, &HistoryView::rowsRemoved, &view, ask);
+        connect(&view, &HistoryView::rowsInserted, &view, [&, asked = false]() mutable {
+            if (!std::exchange(asked, true)) {
+                ask();
+                asked = false;
+            }
+        });
+        view.setActive(true);
+        const auto coherent = [&view, today] {
+            for (int row = 0; row < view.rowCount(); ++row) {
+                const auto number = view.data(view.index(row), HistoryView::EpisodeRole).toDouble();
+                const auto day = view.data(view.index(row), HistoryView::DayRole).toString();
+                if (number != row + 1 ||
+                    day != app::display::pastDay(today.addDays(-(row + 1)), today)) {
+                    return false;
+                }
+            }
+            return view.rowCount() >= 50;
+        };
+        QVERIFY(coherent());
+        // The newest leaves behind the view's back, and comes back with others.
+        QVERIFY(f.database->run(QStringLiteral("UPDATE viewing SET ended_at = ended_at - 1 WHERE "
+                                               "number > 5")));
+        QVERIFY(f.database->run(
+            QStringLiteral("CREATE TEMP TABLE kept AS SELECT * FROM viewing WHERE number <= 3")));
+        QVERIFY(f.database->run(QStringLiteral("DELETE FROM viewing WHERE number <= 3")));
+        f.service->announce(QStringLiteral("frieren"));
+        QTRY_COMPARE(view.data(view.index(0), HistoryView::EpisodeRole).toDouble(), 4.0);
+        QVERIFY(f.database->run(QStringLiteral("INSERT INTO viewing SELECT * FROM kept")));
+        f.service->announce(QStringLiteral("frieren"));
+        QTRY_COMPARE(view.data(view.index(0), HistoryView::EpisodeRole).toDouble(), 1.0);
+        QVERIFY(coherent());
+        while (view.canFetchMore({})) {
+            view.fetchMore({});
+        }
+        QCOMPARE(view.rowCount(), 150);
+        QVERIFY(coherent());
+    }
+
+    // Twenty thousand lines: what takes long does not stop the window. It says the longest it was
+    // stopped.
+    void yearsOfHistoryDoNotStopTheWindow() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 1);
+        QVERIFY(f.database->run(QStringLiteral(R"sql(
+WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, finished)
+    SELECT 'frieren', 1, 'player', ? - i * 4800000 - 1440000, ? - i * 4800000, 1440000, 1
+    FROM n)sql"),
+                                {storage::nowMs(), storage::nowMs()}));
+        HistoryView view(*f.service);
+        view.setActive(true);
+        while (view.canFetchMore({})) {
+            view.fetchMore({});
+        }
+        QCOMPARE(view.rowCount(), 20'000);
+        QElapsedTimer clock;
+        QTimer beat;
+        qint64 last = 0;
+        qint64 longest = 0;
+        connect(&beat, &QTimer::timeout, this, [&] {
+            const auto now = clock.nsecsElapsed();
+            longest = std::max(longest, now - std::exchange(last, now));
+        });
+        const auto stopped = [&](const char* what, const auto& act, const auto& done) {
+            const auto statements = f.database->statementCount();
+            clock.start();
+            last = longest = 0;
+            beat.start(0);
+            act();
+            QTRY_VERIFY2(done(), what);
+            QTest::qWait(150);
+            beat.stop();
+            qInfo("%s: %.1f ms", what, static_cast<double>(longest) / 1e6);
+            QVERIFY2(f.database->statementCount() - statements <= 2, what);
+        };
+        QSignalSpy changed(&view, &HistoryView::dataChanged);
+        QVERIFY(f.database->run(QStringLiteral("UPDATE viewing SET watched_ms = 60000 WHERE id "
+                                               "= 1")));
+        stopped(
+            "read again", [&] { f.service->announce(QStringLiteral("frieren")); },
+            [&] { return changed.size() == 1; });
+        stopped("clear", [&] { view.clear(); }, [&] { return view.empty(); });
+        stopped("undo", [&] { view.undo(); }, [&] { return view.rowCount() >= 50; });
+    }
+
+    // Opened for a few seconds, an episode is neither a line nor the last time.
+    void openedByMistakeIsNotHistory() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 28);
+        f.play(QStringLiteral("frieren"), 1, at(QDate::currentDate().addDays(-1)),
+               2 * 60 * kMinute);
+        HistoryView page(*f.service);
+        page.setSlug(QStringLiteral("frieren"));
+        page.setActive(true);
+        QVERIFY(f.repository->recordPlayback(
+            {.slug = QStringLiteral("frieren"), .number = 2, .positionMs = 0}));
+        QVERIFY(f.repository->recordPlayback(
+            {.slug = QStringLiteral("frieren"), .number = 2, .positionMs = 3000, .closed = true}));
+        f.service->announce(QStringLiteral("frieren"));
+        QTest::qWait(300);
+        QCOMPARE(page.rowCount(), 1);
+        QCOMPARE(page.summary(), QStringLiteral("2 h · última vez: ayer"));
     }
 
     void moreIsReadAsItScrolls() {

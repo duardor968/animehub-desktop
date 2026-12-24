@@ -597,15 +597,17 @@ void Player::save(bool final_save) {
     }
     const auto number = s.items.at(s.current).number;
     const bool watched = s.reachedEnd || countsAsWatched(s.positionMs, s.durationMs);
-    if (const auto recorded = library_.recordPlayback({.slug = s.request.slug,
-                                                       .number = number,
-                                                       .positionMs = s.positionMs,
-                                                       .finished = watched,
-                                                       .closed = final_save});
-        !recorded) {
-        qWarning("playback: %s", qPrintable(recorded.error().message));
+    const auto marked = library_.recordPlayback({.slug = s.request.slug,
+                                                 .number = number,
+                                                 .positionMs = s.positionMs,
+                                                 .durationMs = s.durationMs,
+                                                 .finished = watched,
+                                                 .closed = final_save});
+    if (!marked) {
+        qWarning("playback: %s", qPrintable(marked.error().message));
     }
-    if (s.watched.contains(s.current)) {
+    // Watched already, by this playback or because the person said so meanwhile.
+    if (s.watched.contains(s.current) || marked.value_or(false)) {
         if (final_save) {
             emit progressChanged(s.request.slug, number); // how long it was watched
         }

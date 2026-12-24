@@ -138,8 +138,9 @@ public:
                                                   const QList<double>& numbers) const;
     Stored<void> restoreWatch(const WatchBackup& backup);
 
-    // Every report of a player, for the history: how long the episode is really played.
-    Stored<void> recordPlayback(const PlaybackReport& report, Moment at = Moment::now()) {
+    // Every report of a player, for the history: how long the episode is really played. The
+    // answer: the person marked it as watched since it started, so it is not "Viendo" again.
+    Stored<bool> recordPlayback(const PlaybackReport& report, Moment at = Moment::now()) {
         return history_.record(report, at);
     }
     [[nodiscard]] History& history() {

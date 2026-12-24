@@ -28,6 +28,9 @@ constexpr qint64 kSaveIntervalMs = 5000;
 constexpr qint64 kSittingMs = 30LL * 60 * 1000;
 // Marks by hand this close, one after another, are one line.
 constexpr qint64 kMarksMs = 60LL * 1000;
+// What was played less than this, and less than a twentieth of the episode, was only opened.
+constexpr qint64 kViewingMs = 2LL * 60 * 1000;
+constexpr qint64 kViewingPart = 20;
 // Less than this played is not a day of watching.
 constexpr qint64 kPlayedDayMs = 60LL * 1000;
 
@@ -39,6 +42,46 @@ const QString& playedForReal() {
             .arg(kPlayedDayMs);
     return kCondition;
 }
+
+// Of a viewing `v`: it says when. Several episodes of a work marked at one same instant, and
+// that nobody timed, were seen some other day.
+const QString& dated() {
+    static const auto kCondition = QStringLiteral(
+        "(v.source = 'player' OR v.watched_ms > 0 OR NOT EXISTS (SELECT 1 FROM viewing o WHERE "
+        "o.ended_at = v.ended_at AND +o.slug = v.slug AND o.number <> v.number AND o.source <> "
+        "'player' AND o.watched_ms = 0))");
+    return kCondition;
+}
+
+// The usual length of an episode, for those nobody timed: that of the others of its work or, of
+// a film, that of the other films.
+class Lengths {
+public:
+    void add(const QString& slug, bool film, qint64 ms) {
+        works_[slug].append(ms);
+        if (film) {
+            films_.append(ms);
+        }
+    }
+    [[nodiscard]] qint64 of(const QString& slug, bool film) {
+        if (const auto known = works_.find(slug); known != works_.end()) {
+            return median(*known);
+        }
+        constexpr qint64 kEpisodeMs = 24LL * 60 * 1000;
+        constexpr qint64 kFilmMs = 90LL * 60 * 1000;
+        return !film ? kEpisodeMs : films_.isEmpty() ? kFilmMs : median(films_);
+    }
+
+private:
+    static qint64 median(QList<qint64>& lengths) {
+        const auto middle = lengths.begin() + lengths.size() / 2;
+        std::ranges::nth_element(lengths, middle);
+        return *middle;
+    }
+
+    QHash<QString, QList<qint64>> works_;
+    QList<qint64> films_;
+};
 
 QDate localDay(qint64 ms) {
     return QDateTime::fromMSecsSinceEpoch(ms).date();
@@ -137,38 +180,29 @@ qint64 PlayedTime::ms() const {
 
 History::History(storage::Database& database) : database_(database) {}
 
-Stored<History::Playing> History::open(const PlaybackReport& report, Moment at) {
+Stored<History::Playing> History::open(const PlaybackReport& report, Moment at) const {
     auto last = database_.run(
-        QStringLiteral("SELECT id, ended_at, watched_ms, finished FROM viewing WHERE slug = ? AND "
-                       "number = ? AND source = 'player' ORDER BY id DESC LIMIT 1"),
+        QStringLiteral("SELECT id, started_at, ended_at, watched_ms, finished FROM viewing WHERE "
+                       "slug = ? AND number = ? AND source = 'player' ORDER BY id DESC LIMIT 1"),
         {report.slug, report.number});
     if (!last) {
         return std::unexpected(last.error());
     }
+    Playing playing{.savedAt = at.steadyMs, .startedAt = at.wallMs, .playedAt = at.wallMs};
     // The same sitting: AnimeHub or the player closed and opened again halfway. Finished and back
     // at an earlier point, it is being watched again.
-    if (last->next() && qAbs(at.wallMs - last->value(1).toLongLong()) <= kSittingMs &&
-        (!last->value(3).toBool() || report.finished)) {
-        return Playing{.id = last->value(0).toLongLong(),
-                       .before = last->value(2).toLongLong(),
-                       .savedMs = last->value(2).toLongLong(),
-                       .savedAt = at.steadyMs,
-                       .playedAt = last->value(1).toLongLong(),
-                       .finished = last->value(3).toBool()};
+    if (last->next() && qAbs(at.wallMs - last->value(2).toLongLong()) <= kSittingMs &&
+        (!last->value(4).toBool() || report.finished)) {
+        playing.id = last->value(0).toLongLong();
+        playing.startedAt = last->value(1).toLongLong();
+        playing.playedAt = last->value(2).toLongLong();
+        playing.before = playing.savedMs = last->value(3).toLongLong();
+        playing.finished = last->value(4).toBool();
     }
-    last->finish();
-    auto added = database_.run(
-        QStringLiteral("INSERT INTO viewing (slug, number, source, started_at, ended_at, "
-                       "watched_ms, finished) VALUES (?, ?, 'player', ?, ?, 0, 0)"),
-        {report.slug, report.number, at.wallMs, at.wallMs});
-    if (!added) {
-        return std::unexpected(added.error());
-    }
-    return Playing{
-        .id = added->lastInsertId().toLongLong(), .savedAt = at.steadyMs, .playedAt = at.wallMs};
+    return playing;
 }
 
-Stored<void> History::record(const PlaybackReport& report, Moment at) {
+Stored<bool> History::record(const PlaybackReport& report, Moment at) {
     const std::pair key(report.slug, report.number);
     auto playing = playing_.find(key);
     if (playing == playing_.end()) {
@@ -188,16 +222,30 @@ Stored<void> History::record(const PlaybackReport& report, Moment at) {
     const bool ends = report.finished && !playing->finished;
     const auto watched = playing->before + playing->time.ms();
     const bool due = report.closed || at.steadyMs - playing->savedAt >= kSaveIntervalMs;
+    const bool counts =
+        playing->id > 0 || watched >= kViewingMs ||
+        (report.durationMs > 0 && watched > 0 && watched * kViewingPart >= report.durationMs);
+    qint64 id = playing->id;
     Stored<void> stored;
-    if (ends || (due && watched != playing->savedMs)) {
+    if (ends || (due && counts && watched != playing->savedMs)) {
         stored = database_.transaction([&]() -> Stored<void> {
+            const auto ended = std::max(playing->startedAt, playing->playedAt);
             // One the person removed meanwhile stays removed.
-            auto saved = database_.run(
-                QStringLiteral("UPDATE viewing SET ended_at = MAX(started_at, ?), watched_ms = ?, "
-                               "finished = MAX(finished, ?) WHERE id = ?"),
-                {playing->playedAt, watched, report.finished ? 1 : 0, playing->id});
+            auto saved =
+                id > 0 ? database_.run(QStringLiteral("UPDATE viewing SET ended_at = ?, watched_ms "
+                                                      "= ?, finished = MAX(finished, ?) WHERE id "
+                                                      "= ?"),
+                                       {ended, watched, report.finished ? 1 : 0, id})
+                       : database_.run(QStringLiteral("INSERT INTO viewing (slug, number, source, "
+                                                      "started_at, ended_at, watched_ms, finished) "
+                                                      "VALUES (?, ?, 'player', ?, ?, ?, ?)"),
+                                       {report.slug, report.number, playing->startedAt, ended,
+                                        watched, report.finished ? 1 : 0});
             if (!saved) {
                 return std::unexpected(saved.error());
+            }
+            if (id == 0) {
+                id = saved->lastInsertId().toLongLong();
             }
             if (!ends) {
                 return {};
@@ -205,15 +253,15 @@ Stored<void> History::record(const PlaybackReport& report, Moment at) {
             // Marked as watched while it played: this playback says it better.
             auto marked = database_.run(
                 QStringLiteral("DELETE FROM viewing WHERE slug = ? AND number = ? AND source = "
-                               "'marked' AND ended_at >= (SELECT started_at FROM viewing WHERE "
-                               "id = ?)"),
-                {report.slug, report.number, playing->id});
+                               "'marked' AND ended_at >= ?"),
+                {report.slug, report.number, playing->startedAt});
             if (!marked) {
                 return std::unexpected(marked.error());
             }
             return {};
         });
         if (stored) {
+            playing->id = id;
             playing->finished = playing->finished || report.finished;
             playing->savedMs = watched;
         }
@@ -221,10 +269,23 @@ Stored<void> History::record(const PlaybackReport& report, Moment at) {
     if (due) {
         playing->savedAt = at.steadyMs; // one that failed waits its turn too
     }
+    const bool said_watched = playing->saidWatched;
     if (report.closed) {
         playing_.erase(playing);
     }
-    return stored;
+    if (!stored) {
+        return std::unexpected(stored.error());
+    }
+    return said_watched;
+}
+
+void History::said(const QString& slug, double first, double last, bool watched) {
+    for (auto playing = playing_.begin(); playing != playing_.end(); ++playing) {
+        const auto& [work, number] = playing.key();
+        if (work == slug && first <= number && number <= last) {
+            playing->saidWatched = watched;
+        }
+    }
 }
 
 Stored<void> History::mark(const QString& slug, double first, double last, qint64 now) {
@@ -241,7 +302,8 @@ Stored<void> History::mark(const QString& slug, double first, double last, qint6
 
 Stored<void> History::unmark(const QString& slug, double first, double last) {
     auto result = database_.run(QStringLiteral("DELETE FROM viewing WHERE slug = ? AND number "
-                                               "BETWEEN ? AND ? AND source <> 'player'"),
+                                               "BETWEEN ? AND ? AND source <> 'player' AND "
+                                               "watched_ms = 0"),
                                 {slug, first, last});
     if (!result) {
         return std::unexpected(result.error());
@@ -252,7 +314,8 @@ Stored<void> History::unmark(const QString& slug, double first, double last) {
 Stored<QList<Viewing>> History::marks(const QString& slug, const QList<double>& numbers) const {
     auto query = database_.run(
         QStringLiteral("SELECT id, number, source, started_at, ended_at, watched_ms, finished "
-                       "FROM viewing WHERE slug = ? AND source <> 'player' ORDER BY id"),
+                       "FROM viewing WHERE slug = ? AND source <> 'player' AND watched_ms = 0 "
+                       "ORDER BY id"),
         {slug});
     if (!query) {
         return std::unexpected(query.error());
@@ -370,32 +433,56 @@ ORDER BY v.ended_at DESC, v.id DESC
     return page;
 }
 
-Stored<int> History::removeWhere(const QString& condition) {
-    // Kept in memory: what a person removes is not written anywhere else.
-    if (auto memory = database_.run(QStringLiteral("PRAGMA temp_store = MEMORY")); !memory) {
-        return std::unexpected(memory.error());
+Stored<QList<History::Removed>> History::take(const storage::Database& database,
+                                              const QString& condition) {
+    auto rows = database.run(QStringLiteral("DELETE FROM viewing%1 RETURNING slug, id, number, "
+                                            "source, started_at, ended_at, watched_ms, finished")
+                                 .arg(condition));
+    if (!rows) {
+        return std::unexpected(rows.error());
     }
-    const int removal = ++removals_;
-    const auto stored = database_.transaction([&]() -> Stored<void> {
-        for (const auto& sql :
-             {QStringLiteral("CREATE TEMP TABLE IF NOT EXISTS removed_viewing (removal INTEGER, "
-                             "id INTEGER, slug TEXT, number REAL, source TEXT, started_at INTEGER, "
-                             "ended_at INTEGER, watched_ms INTEGER, finished INTEGER)"),
-              QStringLiteral("INSERT INTO removed_viewing SELECT %1, id, slug, number, source, "
-                             "started_at, ended_at, watched_ms, finished FROM viewing%2")
-                  .arg(removal)
-                  .arg(condition),
-              QStringLiteral("DELETE FROM viewing%1").arg(condition)}) {
-            if (auto done = database_.run(sql); !done) {
-                return std::unexpected(done.error());
+    QList<Removed> removed;
+    while (rows->next()) {
+        removed.append({.slug = rows->value(0).toString(),
+                        .viewing = {.id = rows->value(1).toLongLong(),
+                                    .number = rows->value(2).toDouble(),
+                                    .source = rows->value(3).toString(),
+                                    .startedAt = rows->value(4).toLongLong(),
+                                    .endedAt = rows->value(5).toLongLong(),
+                                    .watchedMs = rows->value(6).toLongLong(),
+                                    .finished = rows->value(7).toBool()}});
+    }
+    return removed;
+}
+
+Stored<void> History::putBack(storage::Database& database, const QList<Removed>& removed) {
+    return database.transaction([&]() -> Stored<void> {
+        // A mark of an episode that is no longer watched does not come back.
+        auto insert = database.prepare(
+            QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, number, source, started_at, "
+                           "ended_at, watched_ms, finished) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ? "
+                           "OR EXISTS (SELECT 1 FROM episode WHERE slug = ? AND number = ? AND "
+                           "state <> 0)"));
+        if (!insert) {
+            return std::unexpected(insert.error());
+        }
+        for (const auto& [slug, viewing] : removed) {
+            const bool played = viewing.source == u"player" || viewing.watchedMs > 0;
+            if (auto added = database.execute(
+                    *insert, {viewing.id, slug, viewing.number, viewing.source, viewing.startedAt,
+                              viewing.endedAt, viewing.watchedMs, viewing.finished ? 1 : 0,
+                              played ? 1 : 0, slug, viewing.number});
+                !added) {
+                return added;
             }
         }
         return {};
     });
-    if (!stored) {
-        return std::unexpected(stored.error());
-    }
-    return removal;
+}
+
+int History::Removals::keep(QList<Removed> removed) {
+    kept.insert(++last, std::move(removed));
+    return last;
 }
 
 Stored<int> History::remove(const QList<qint64>& ids) {
@@ -404,49 +491,56 @@ Stored<int> History::remove(const QList<qint64>& ids) {
     for (const auto id : ids) {
         list.append(QString::number(id));
     }
-    return removeWhere(QStringLiteral(" WHERE id IN (%1)").arg(list.join(u',')));
-}
-
-Stored<int> History::clear() {
-    return removeWhere({});
-}
-
-Stored<void> History::undo(int removal) {
-    return database_.transaction([&]() -> Stored<void> {
-        // A mark of an episode that is no longer watched does not come back.
-        auto restored = database_.run(
-            QStringLiteral(
-                "INSERT OR IGNORE INTO viewing (id, slug, number, source, started_at, ended_at, "
-                "watched_ms, finished) SELECT id, slug, number, source, started_at, ended_at, "
-                "watched_ms, finished FROM removed_viewing r WHERE removal = ? AND (source = "
-                "'player' OR EXISTS (SELECT 1 FROM episode e WHERE e.slug = r.slug AND e.number = "
-                "r.number AND e.state <> 0))"),
-            {removal});
-        if (!restored) {
-            return std::unexpected(restored.error());
-        }
-        return forget(removal);
-    });
-}
-
-Stored<void> History::forget(int removal) {
-    auto gone =
-        database_.run(QStringLiteral("DELETE FROM removed_viewing WHERE removal = ?"), {removal});
-    if (!gone) {
-        return std::unexpected(gone.error());
+    auto removed = take(database_, QStringLiteral(" WHERE id IN (%1)").arg(list.join(u',')));
+    if (!removed) {
+        return std::unexpected(removed.error());
     }
-    return {};
+    return removals_->keep(std::move(*removed));
 }
 
-Stored<void> History::forget(const QString& slug) {
-    if (removals_ == 0) {
-        return {}; // there is no table yet
+void History::clear(QObject* context, std::function<void(Stored<int>)> done) {
+    auto removed =
+        std::make_shared<Stored<QList<Removed>>>(std::unexpected(storage::StorageError{}));
+    aside(
+        [removed](const Stored<storage::Database*>& database) {
+            *removed = database ? take(**database, {}) : std::unexpected(database.error());
+        },
+        [removed, removals = removals_, done = std::move(done),
+         context = QPointer<QObject>(context)] {
+            const auto removal = removed->transform(
+                [&](QList<Removed>& rows) { return removals->keep(std::move(rows)); });
+            if (context) {
+                done(removal);
+            }
+        });
+}
+
+void History::undo(int removal, QObject* context, std::function<void(Stored<void>)> done) {
+    auto undone = std::make_shared<Stored<void>>();
+    aside(
+        [undone,
+         removed = removals_->kept.value(removal)](const Stored<storage::Database*>& database) {
+            *undone = database ? putBack(**database, removed) : std::unexpected(database.error());
+        },
+        [undone, removal, removals = removals_, done = std::move(done),
+         context = QPointer<QObject>(context)] {
+            if (*undone) {
+                removals->kept.remove(removal);
+            }
+            if (context) {
+                done(*undone);
+            }
+        });
+}
+
+void History::forget(int removal) {
+    removals_->kept.remove(removal);
+}
+
+void History::forget(const QString& slug) {
+    for (auto& removed : removals_->kept) {
+        removed.removeIf([&](const Removed& row) { return row.slug == slug; });
     }
-    auto gone = database_.run(QStringLiteral("DELETE FROM removed_viewing WHERE slug = ?"), {slug});
-    if (!gone) {
-        return std::unexpected(gone.error());
-    }
-    return {};
 }
 
 Stored<Statistics> History::statistics(const QDate& from, const QDate& to) const {
@@ -456,9 +550,10 @@ Stored<Statistics> History::statistics(const QDate& from, const QDate& to) const
     Statistics statistics;
 
     // Day by day.
-    auto rows = database_.run(QStringLiteral("SELECT ended_at, watched_ms, %1 FROM viewing WHERE "
-                                             "ended_at >= ? AND ended_at < ? ORDER BY ended_at")
-                                  .arg(playedForReal()),
+    auto rows = database_.run(QStringLiteral("SELECT ended_at, watched_ms, %1 FROM viewing v "
+                                             "WHERE ended_at >= ? AND ended_at < ? AND %2 ORDER "
+                                             "BY ended_at")
+                                  .arg(playedForReal(), dated()),
                               {start, end});
     if (!rows) {
         return std::unexpected(rows.error());
@@ -480,9 +575,11 @@ Stored<Statistics> History::statistics(const QDate& from, const QDate& to) const
     // Work by work.
     struct Tally {
         LibraryEntry entry;
+        bool film = false;
         std::optional<int> score;
         std::optional<double> last; // the last episode watched
         qint64 watchedMs = 0;
+        qint64 estimatedMs = 0;
         int dated = 0;
         int inSpan = 0;
         bool lastDated = false;
@@ -490,7 +587,7 @@ Stored<Statistics> History::statistics(const QDate& from, const QDate& to) const
     };
     auto works = database_.run(QStringLiteral(R"sql(
 SELECT a.slug, a.title, a.poster_url, a.genres, a.status, a.episode_count, a.score, a.in_library,
-       e.known, e.watched, e.last
+       e.known, e.watched, e.last, a.category
 FROM anime a LEFT JOIN (
     SELECT slug, COUNT(*) AS known, SUM(state = 2) AS watched,
            MAX(CASE WHEN state = 2 THEN number END) AS last
@@ -524,6 +621,7 @@ WHERE a.in_library = 1 OR a.slug IN (SELECT slug FROM viewing)
         if (!works->value(10).isNull()) {
             tally.last = works->value(10).toDouble();
         }
+        tally.film = works->value(11).toString() == u"Película";
         by_slug.insert(entry.slug, tallies.size());
         tallies.append(std::move(tally));
     }
@@ -543,41 +641,65 @@ WHERE a.in_library = 1 OR a.slug IN (SELECT slug FROM viewing)
     }
     times->finish();
 
-    // When each watched episode was first finished: ever, and within the span.
+    Lengths lengths;
+    auto known = database_.run(QStringLiteral("SELECT slug, duration_ms FROM episode WHERE "
+                                              "duration_ms > 0"));
+    if (!known) {
+        return std::unexpected(known.error());
+    }
+    while (known->next()) {
+        const auto slug = known->value(0).toString();
+        const auto work = by_slug.constFind(slug);
+        lengths.add(slug, work != by_slug.cend() && tallies.at(*work).film,
+                    known->value(1).toLongLong());
+    }
+    known->finish();
+
+    // Every episode the library counts as watched: when it was first finished, ever and within
+    // the span, and how long of it was played, ever.
     auto episodes = database_.run(QStringLiteral(R"sql(
-SELECT v.slug, v.number, MIN(v.ended_at),
-       MIN(CASE WHEN v.ended_at >= ? AND v.ended_at < ? THEN v.ended_at END)
-FROM viewing v
-JOIN episode e ON e.slug = v.slug AND e.number = v.number
-WHERE v.finished = 1 AND e.state = 2
-GROUP BY v.slug, v.number
-)sql"),
+SELECT e.slug, e.number, e.duration_ms,
+       MIN(CASE WHEN v.finished = 1 AND %1 THEN v.ended_at END),
+       MIN(CASE WHEN v.finished = 1 AND v.ended_at >= ? AND v.ended_at < ? AND %1
+                THEN v.ended_at END),
+       SUM(v.watched_ms)
+FROM episode e
+JOIN anime a ON a.slug = e.slug AND a.in_library = 1
+LEFT JOIN viewing v ON v.slug = e.slug AND v.number = e.number
+WHERE e.state = 2
+GROUP BY e.slug, e.number
+)sql")
+                                      .arg(dated()),
                                   {start, end});
     if (!episodes) {
         return std::unexpected(episodes.error());
     }
-    QString slug;
-    Tally* tally = nullptr;
     while (episodes->next()) {
-        if (const auto next = episodes->value(0).toString(); next != slug) {
-            slug = next;
-            const auto work = by_slug.constFind(slug);
-            tally = work != by_slug.cend() && tallies[*work].entry.inLibrary ? &tallies[*work]
-                                                                             : nullptr;
-        }
-        if (!tally) {
+        const auto slug = episodes->value(0).toString();
+        const auto work = by_slug.constFind(slug);
+        if (work == by_slug.cend()) {
             continue;
         }
-        ++tally->dated;
-        tally->lastDated = tally->lastDated || tally->last == episodes->value(1).toDouble();
-        tally->done = std::max(tally->done, episodes->value(2).toLongLong());
+        auto& tally = tallies[*work];
         if (!episodes->value(3).isNull()) {
-            ++tally->inSpan;
+            ++tally.dated;
+            tally.lastDated = tally.lastDated || tally.last == episodes->value(1).toDouble();
+            tally.done = std::max(tally.done, episodes->value(3).toLongLong());
+        }
+        const bool in_span = !episodes->value(4).isNull();
+        if (in_span) {
+            ++tally.inSpan;
             // One of its viewings is among the days read above.
+            const auto date = days.of(episodes->value(4).toLongLong());
             const auto day =
-                std::ranges::lower_bound(statistics.days, days.of(episodes->value(3).toLongLong()),
-                                         {}, &Statistics::Day::date);
-            ++day->episodes;
+                std::ranges::lower_bound(statistics.days, date, {}, &Statistics::Day::date);
+            if (day != statistics.days.end() && day->date == date) {
+                ++day->episodes;
+            }
+        }
+        if ((everything || in_span) && episodes->value(5).toLongLong() == 0) {
+            const auto length = episodes->value(2).toLongLong();
+            tally.estimatedMs += length > 0 ? length : lengths.of(slug, tally.film);
         }
     }
     episodes->finish();
@@ -595,6 +717,7 @@ GROUP BY v.slug, v.number
         if (everything) {
             statistics.undatedEpisodes += watched - work.dated;
         }
+        statistics.estimatedMs += work.estimatedMs;
         if (watched > 0 || work.watchedMs > 0) {
             statistics.works.append({.slug = work.entry.slug,
                                      .title = work.entry.title,
@@ -602,12 +725,14 @@ GROUP BY v.slug, v.number
                                      .genres = genresOf(work.entry.genres),
                                      .score = work.score,
                                      .watchedMs = work.watchedMs,
+                                     .estimatedMs = work.estimatedMs,
                                      .episodes = watched});
         }
     }
     std::ranges::sort(statistics.works, [](const Statistics::Work& a, const Statistics::Work& b) {
-        if (a.watchedMs != b.watchedMs) {
-            return a.watchedMs > b.watchedMs;
+        if (const auto time = a.watchedMs + a.estimatedMs, other = b.watchedMs + b.estimatedMs;
+            time != other) {
+            return time > other;
         }
         return a.episodes != b.episodes ? a.episodes > b.episodes
                                         : QString::localeAwareCompare(a.title, b.title) < 0;
@@ -648,11 +773,13 @@ Stored<QList<QDate>> History::playedDays() const {
 }
 
 Stored<QDate> History::firstDay() const {
-    auto query = database_.run(QStringLiteral("SELECT MIN(ended_at) FROM viewing"));
+    auto query = database_.run(
+        QStringLiteral("SELECT ended_at FROM viewing v WHERE %1 ORDER BY ended_at LIMIT 1")
+            .arg(dated()));
     if (!query) {
         return std::unexpected(query.error());
     }
-    if (!query->next() || query->value(0).isNull()) {
+    if (!query->next()) {
         return QDate();
     }
     return localDay(query->value(0).toLongLong());
@@ -671,23 +798,27 @@ Stored<History::Played> History::played(const QString& slug) const {
                   .lastAt = query->value(1).toLongLong()};
 }
 
-void History::aside(std::function<void(const Stored<const History*>&)> read,
+Stored<void> History::moment(storage::Database& database,
+                             const std::function<void(const History&)>& read) {
+    return database.transaction([&]() -> Stored<void> {
+        const History history(database);
+        read(history);
+        return {};
+    });
+}
+
+void History::aside(std::function<void(const Stored<storage::Database*>&)> work,
                     std::function<void()> then) const {
     const auto path = database_.connection().databaseName();
     if (path == QStringLiteral(":memory:")) {
-        read(this);
+        work(&database_);
         then();
         return;
     }
-    QThreadPool::globalInstance()->start([path, read = std::move(read), then = std::move(then)] {
+    QThreadPool::globalInstance()->start([path, work = std::move(work), then = std::move(then)] {
         {
             const auto database = storage::Database::open(path);
-            if (database) {
-                const History history(**database);
-                read(&history);
-            } else {
-                read(std::unexpected(database.error()));
-            }
+            work(database.transform([](const auto& opened) { return opened.get(); }));
         }
         QMetaObject::invokeMethod(QCoreApplication::instance(), then);
     });

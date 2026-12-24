@@ -2,6 +2,8 @@
 
 #include "display.h"
 
+#include <QThreadPool>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -57,6 +59,7 @@ HistoryView::HistoryView(library::LibraryService& library, QObject* parent)
     connect(&library_, &library::LibraryService::historyChanged, this, [this] { changed(slug_); });
     connect(&day_, &DayWatch::changed, this, [this] {
         reload();
+        today_ = QDate::currentDate();
         if (!lines_.isEmpty()) { // the same lines read otherwise: "Hoy" is "Ayer"
             emit dataChanged(index(0), index(rowCount() - 1), {DayRole, TimeRole});
         }
@@ -82,9 +85,9 @@ void HistoryView::setSlug(const QString& slug) {
         return;
     }
     slug_ = slug;
+    stale_ = true; // what is being read is of the other
+    show({.gone = lines_.size()});
     read_ = false;
-    next_.reset();
-    show({});
     if (!summary_.isEmpty()) {
         summary_.clear();
         emit summaryChanged();
@@ -102,60 +105,124 @@ void HistoryView::changed(const QString& slug) {
 
 void HistoryView::reload() {
     reload_timer_.stop();
-    today_ = QDate::currentDate();
-    // As much as was on view, so that what the person looks at stays in place.
-    auto page = library_.repository().history().page(
-        slug_, {}, std::max(kPageLines, static_cast<int>(lines_.size())));
-    if (!page) {
-        report(page.error());
+    if (writing_) {
+        return; // read when it is written
+    }
+    const auto& history = library_.repository().history();
+    if (!read_) { // a page, at once
+        read(history.page(slug_, {}, kPageLines).transform([this](library::HistoryPage page) {
+            return changeOf(lines_, std::move(page));
+        }));
         return;
     }
+    if (reading_) {
+        stale_ = true;
+        return;
+    }
+    stale_ = false;
+    // As much as was on view, so that what the person looks at stays in place. It may be years:
+    // even comparing it takes a while.
+    reading_ = true;
+    history.ask<Change>(
+        this,
+        [slug = slug_, now = lines_](const library::History& all) mutable {
+            const auto lines = std::exchange(now, {});
+            return all.page(slug, {}, std::max(kPageLines, static_cast<int>(lines.size())))
+                .transform([&lines](library::HistoryPage page) {
+                    return changeOf(lines, std::move(page));
+                });
+        },
+        [this](storage::Stored<Change> change) {
+            reading_ = false;
+            if (!active_ || writing_) {
+                return; // read again when it is on view, or written
+            }
+            if (stale_) {
+                reload();
+                return;
+            }
+            read(std::move(change));
+        });
+}
+
+void HistoryView::read(storage::Stored<Change> change) {
+    if (!change) {
+        report(change.error());
+        return;
+    }
+    today_ = QDate::currentDate();
     const bool first = !std::exchange(read_, true);
-    next_ = page->next;
     const bool was_empty = lines_.isEmpty();
-    show(std::move(page->lines));
+    show(std::move(*change));
     if (first && was_empty && lines_.isEmpty()) {
         emit countChanged(); // read, and there is nothing
     }
     readSummary();
 }
 
-void HistoryView::show(QList<HistoryLine> lines) {
+HistoryView::Change HistoryView::changeOf(const QList<HistoryLine>& now,
+                                          library::HistoryPage page) {
     // A line is known by its oldest viewing: a new one of the same sitting joins it. What is
     // equal at both ends stays; what is between them is replaced.
     const auto same = [](const HistoryLine& a, const HistoryLine& b) {
         return a.ids.last() == b.ids.last();
     };
-    const auto size = lines_.size();
-    const auto common = std::min(size, lines.size());
+    const auto& lines = page.lines;
+    const auto common = std::min(now.size(), lines.size());
     qsizetype head = 0;
-    while (head < common && same(lines_[head], lines[head])) {
+    while (head < common && same(now[head], lines[head])) {
         ++head;
     }
     qsizetype tail = 0;
-    while (tail < common - head && same(lines_[size - 1 - tail], lines[lines.size() - 1 - tail])) {
+    while (tail < common - head &&
+           same(now[now.size() - 1 - tail], lines[lines.size() - 1 - tail])) {
         ++tail;
     }
-    if (const auto gone = size - head - tail; gone > 0) {
+    Change change{.head = head,
+                  .gone = now.size() - head - tail,
+                  .added = lines.sliced(head, lines.size() - head - tail),
+                  .next = page.next};
+    for (qsizetype row = 0; row < lines.size(); ++row) {
+        if (row == head) {
+            row = lines.size() - tail; // what is added is as it is
+            if (row == lines.size()) {
+                break;
+            }
+        }
+        if (now[row < head ? row : row - lines.size() + now.size()] != lines[row]) {
+            change.changed.append({static_cast<int>(row), lines[row]});
+        }
+    }
+    return change;
+}
+
+void HistoryView::show(Change change) {
+    // The view asks for more as soon as rows leave: not before they are all there.
+    next_.reset();
+    const auto [head, gone] = std::pair(change.head, change.gone);
+    if (gone > 0) {
         beginRemoveRows({}, static_cast<int>(head), static_cast<int>(head + gone - 1));
-        lines_.remove(head, gone);
+        if (gone == lines_.size()) {
+            // Letting go of years of lines takes a while too.
+            QThreadPool::globalInstance()->start([lines = std::exchange(lines_, {})] {});
+        } else {
+            lines_.remove(head, gone);
+        }
         endRemoveRows();
     }
-    if (const auto added = lines.size() - head - tail; added > 0) {
+    const auto added = change.added.size();
+    if (added > 0) {
         beginInsertRows({}, static_cast<int>(head), static_cast<int>(head + added - 1));
-        for (qsizetype i = 0; i < added; ++i) {
-            lines_.insert(head + i, lines[head + i]);
-        }
+        lines_.insert(head, added, {});
+        std::ranges::move(change.added, lines_.begin() + head);
         endInsertRows();
     }
-    for (qsizetype row = 0; row < lines_.size(); ++row) {
-        const auto at = index(static_cast<int>(row));
-        if (lines_[row] != lines[row]) {
-            lines_[row] = std::move(lines[row]);
-            emit dataChanged(at, at);
-        }
+    for (auto& [row, line] : change.changed) {
+        lines_[row] = std::move(line);
+        emit dataChanged(index(row), index(row));
     }
-    if (lines_.size() != size) {
+    next_ = change.next;
+    if (gone != added) {
         emit countChanged();
     }
 }
@@ -169,7 +236,7 @@ void HistoryView::readSummary() {
                 display::pastDay(QDateTime::fromMSecsSinceEpoch(played->lastAt).date(), today_);
             day[0] = day[0].toLower();
             summary =
-                display::duration(played->watchedMs) + QStringLiteral(" · última vez, ") + day;
+                display::duration(played->watchedMs) + QStringLiteral(" · última vez: ") + day;
         }
     }
     if (summary != summary_) {
@@ -187,8 +254,8 @@ QString HistoryView::clearQuestion() {
 }
 
 QString HistoryView::clearDetail() {
-    return QStringLiteral("Las estadísticas pierden el tiempo y las fechas. Los episodios vistos "
-                          "siguen marcados como vistos.");
+    return QStringLiteral("Las estadísticas pierden las fechas, y el tiempo pasa a ser una "
+                          "estimación. Los episodios vistos siguen marcados como vistos.");
 }
 
 int HistoryView::rowCount(const QModelIndex& parent) const {
@@ -287,6 +354,7 @@ void HistoryView::fetchMore(const QModelIndex& parent) {
         return;
     }
     next_ = page->next;
+    stale_ = stale_ || reading_; // what is being read is without these
     if (page->lines.isEmpty()) {
         return;
     }
@@ -298,14 +366,33 @@ void HistoryView::fetchMore(const QModelIndex& parent) {
 }
 
 void HistoryView::remove(int row) {
-    if (row < 0 || row >= lines_.size()) {
+    if (row < 0 || row >= lines_.size() || writing_) {
         return;
     }
-    removed(library_.removeHistory(lines_.at(row).ids), QStringLiteral("Quitado del historial"));
+    const auto removal = library_.removeHistory(lines_.at(row).ids);
+    if (removal) {
+        stale_ = stale_ || reading_;
+        beginRemoveRows({}, row, row);
+        lines_.removeAt(row);
+        endRemoveRows();
+        emit countChanged();
+        readSummary();
+    }
+    removed(removal, QStringLiteral("Quitado del historial"));
 }
 
 void HistoryView::clear() {
-    removed(library_.clearHistory(), QStringLiteral("Historial borrado"));
+    if (writing_) {
+        return;
+    }
+    writing_ = true;
+    library_.clearHistory(this, [this](const storage::Stored<int>& removal) {
+        writing_ = false;
+        if (active_) {
+            reload();
+        }
+        removed(removal, QStringLiteral("Historial borrado"));
+    });
 }
 
 void HistoryView::removed(const storage::Stored<int>& removal, const QString& text) {
@@ -315,20 +402,26 @@ void HistoryView::removed(const storage::Stored<int>& removal, const QString& te
     }
     // What was removed before it can no longer be brought back.
     if (const int before = std::exchange(removal_, *removal); before > 0) {
-        static_cast<void>(library_.repository().history().forget(before));
-    }
-    if (active_) {
-        reload();
+        library_.repository().history().forget(before);
     }
     emit undoable(text);
 }
 
 void HistoryView::undo() {
-    if (const int removal = std::exchange(removal_, 0); removal > 0) {
-        if (const auto undone = library_.undoHistory(removal); !undone) {
-            report(undone.error());
-        }
+    if (removal_ == 0 || writing_) {
+        return;
     }
+    writing_ = true;
+    library_.undoHistory(std::exchange(removal_, 0), this,
+                         [this](const storage::Stored<void>& undone) {
+                             writing_ = false;
+                             if (active_) {
+                                 reload();
+                             }
+                             if (!undone) {
+                                 report(undone.error());
+                             }
+                         });
 }
 
 void HistoryView::report(const storage::StorageError& error) {

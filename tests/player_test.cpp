@@ -337,6 +337,62 @@ private slots:
         QCOMPARE(timed().first, 0); // nothing was seen to play
     }
 
+    // Marked as watched while it plays, it stays so, at the next position and when mpv closes.
+    void aMarkWhileItPlaysStays() {
+        QLocalServer mpv;
+        QLocalSocket* peer = nullptr;
+        connect(&mpv, &QLocalServer::newConnection, &mpv, [&] {
+            peer = mpv.nextPendingConnection();
+            connect(peer, &QLocalSocket::readyRead, peer, [peer] { (void)peer->readAll(); });
+        });
+        const auto tell = [&](const char* name, double seconds) {
+            peer->write(QStringLiteral("{\"event\":\"property-change\",\"name\":\"%1\",\"data\":%2}"
+                                       "\n")
+                            .arg(QLatin1StringView(name))
+                            .arg(seconds)
+                            .toUtf8());
+            peer->flush();
+        };
+        const auto config = headlessConfig();
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{
+                              .kind = PlayerKind::Bundled,
+                              .mpvExecutable = QStringLiteral("fake-mpv"),
+                              .configDirectory = config,
+                              .startMpv = [&](const QString&, const QStringList& args) {
+                                  for (const auto& arg : args) {
+                                      const auto option = QStringLiteral("--input-ipc-server=");
+                                      if (arg.startsWith(option)) {
+                                          return mpv.listen(socketName(arg.mid(option.size())));
+                                      }
+                                  }
+                                  return false;
+                              }};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"), .number = 1, .filePath = clip_}));
+        QTRY_VERIFY_WITH_TIMEOUT(peer, 5000);
+        tell("duration", 1440);
+        tell("time-pos", 60);
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watching, 5000);
+        QVERIFY(library_->markEpisodes(QStringLiteral("clip"), {1}, true));
+        QTest::qWait(5200); // the next time it saves
+        QSignalSpy saved(&player, &Player::progressChanged);
+        tell("time-pos", 65);
+        QTest::qWait(200);
+        QCOMPARE(stateOf(1), library::WatchState::Watched);
+        QCOMPARE(saved.size(), 0);
+        // Taken back, it is being watched, as it was.
+        QVERIFY(library_->markEpisodes(QStringLiteral("clip"), {1}, false));
+        tell("time-pos", 66);
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watching, 5000);
+        QVERIFY(library_->markEpisodes(QStringLiteral("clip"), {1}, true));
+        peer->disconnectFromServer();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000);
+        QCOMPARE(stateOf(1), library::WatchState::Watched);
+    }
+
     // What counts is what was played: not a pause, nor what a jump skips, and at ×2 half of it.
     void aPlaybackLeavesOneViewingWithWhatWasPlayed_data() {
         QTest::addColumn<QJsonArray>("command");
@@ -416,6 +472,7 @@ private slots:
                              .title = QStringLiteral("Clip"),
                              .startMs = 1000}));
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watching, 20'000);
+        QTest::qWait(700);
         // Playing another episode closes the first one with its progress saved.
         QVERIFY(player.play({.slug = QStringLiteral("clip"),
                              .number = 2,
@@ -426,7 +483,7 @@ private slots:
         QVERIFY2((*first)->positionMs >= 1000, qPrintable(QString::number((*first)->positionMs)));
         QVERIFY((*first)->durationMs >= 3900);
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(2), library::WatchState::Watching, 20'000);
-        QCOMPARE(viewings(), (QStringList{QStringLiteral("1 left"), QStringLiteral("2 left")}));
+        QCOMPARE(viewings(), QStringList{QStringLiteral("1 left")}); // the other, only opened yet
     }
 
     void theSystemPlayerMarksTheEpisodeWatchedWhenItOpens() {

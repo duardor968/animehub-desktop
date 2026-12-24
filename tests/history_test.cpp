@@ -3,6 +3,8 @@
 
 #include <QElapsedTimer>
 #include <QScopeGuard>
+#include <QSemaphore>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
 
@@ -68,6 +70,7 @@ public:
     }
     // Whole seconds, as VLC says it.
     bool wholeSeconds = false;
+    bool durationKnown = true;
 
 private:
     void wait(qint64 ms) {
@@ -82,6 +85,7 @@ private:
         QVERIFY(library_.recordPlayback({.slug = kSlug,
                                          .number = number_,
                                          .positionMs = said,
+                                         .durationMs = durationKnown ? kEpisode : 0,
                                          .finished = position_ * 10 >= kEpisode * 9,
                                          .closed = closed},
                                         {.wallMs = wall_, .steadyMs = steady_}));
@@ -154,6 +158,19 @@ class HistoryTest final : public QObject {
             {slug, number, source, ended - watched, ended, watched, finished ? 1 : 0}));
     }
 
+    // A library in memory answers at once.
+    Stored<int> clear() {
+        Stored<int> removal;
+        library_->history().clear(this, [&](const Stored<int>& cleared) { removal = cleared; });
+        return removal;
+    }
+    Stored<void> undo(int removal) {
+        Stored<void> undone = std::unexpected(storage::StorageError{});
+        library_->history().undo(removal, this,
+                                 [&](const Stored<void>& result) { undone = result; });
+        return undone;
+    }
+
     // What the library itself says, to compare every figure with.
     [[nodiscard]] std::pair<int, int> libraryCounts() const {
         int episodes = 0;
@@ -213,7 +230,7 @@ private slots:
         QCOMPARE(only("finished"), 0);
 
         // The whole episode at ×2 is twelve minutes of a person's life.
-        QVERIFY(library_->history().clear());
+        QVERIFY(clear());
         FakePlayer fast(*library_, at(2026, 3, 2));
         fast.wholeSeconds = whole;
         fast.play(12 * kMinute, 2, every);
@@ -226,21 +243,21 @@ private slots:
 
     void jumpsWhilePausedAreNotTime() {
         FakePlayer player(*library_, at(2026, 3, 1));
-        player.play(kMinute);
+        player.play(3 * kMinute);
         player.pause(30 * kMinute);
         player.seek(10 * kMinute); // as far as the pause was long, or not
         player.pause(4 * kMinute);
         player.seek(14 * kMinute);
         player.pause(8 * kMinute);
         player.close();
-        QCOMPARE(only("watched_ms"), kMinute - 40); // from the first report on
+        QCOMPARE(only("watched_ms"), 3 * kMinute - 40); // from the first report on
         // It ended when it last played, not when the player closed.
-        QCOMPARE(only("ended_at"), at(2026, 3, 1) + kMinute);
+        QCOMPARE(only("ended_at"), at(2026, 3, 1) + 3 * kMinute);
     }
 
     void sleepIsNotTime() {
         for (const bool steady_goes_on : {true, false}) {
-            QVERIFY(library_->history().clear());
+            QVERIFY(clear());
             FakePlayer player(*library_, at(2026, 3, 1, 22, 0));
             player.play(10 * kMinute);
             player.sleep(8 * 60 * kMinute, steady_goes_on);
@@ -251,12 +268,35 @@ private slots:
         }
     }
 
-    // Closed at once, there is one all the same, and it says how little it was.
-    void closedAtOnceLeavesOne() {
-        FakePlayer player(*library_, at(2026, 3, 1));
+    // Opening an episode is not watching it: from two minutes, or a twentieth of it, on.
+    void openedForSecondsLeavesNone() {
+        const auto start = at(2026, 3, 1);
+        FakePlayer player(*library_, start);
         player.seek(0);
         player.close();
-        QCOMPARE(viewings(), QStringList{QStringLiteral("1 player 0")});
+        player.play(kMinute);
+        player.close();
+        QVERIFY(viewings().isEmpty());
+        player.play(80'000); // of 24 minutes
+        player.close();
+        QCOMPARE(viewings().size(), 1);
+        QCOMPARE(only("finished"), 0);
+
+        FakePlayer unknown(*library_, start + 10 * kMinute, 2); // for how long it lasts
+        unknown.durationKnown = false;
+        unknown.play(110'000);
+        QCOMPARE(viewings().size(), 1);
+        unknown.play(20'000);
+        QCOMPARE(viewings().size(), 2);
+        // It started when it started.
+        const auto line = library_->history().page({}, {}, 50)->lines.first();
+        QCOMPARE(line.numbers, QList<double>{2});
+        QCOMPARE(line.startedAt, start + 10 * kMinute + 40);
+
+        FakePlayer ending(*library_, start, 3); // the last seconds of it
+        ending.seek(kEpisode - 20'000);
+        ending.close();
+        QCOMPARE(viewings().last(), QStringLiteral("3 player 0 finished"));
     }
 
     // It is written while it plays: AnimeHub killed loses a few seconds, no more. Followed again,
@@ -331,17 +371,18 @@ private slots:
 
     void aRemovedOneDoesNotComeBackWhileItPlays() {
         FakePlayer player(*library_, at(2026, 3, 1));
-        player.play(kMinute);
-        const auto removal = library_->history().clear();
+        player.play(2 * kMinute);
+        QCOMPARE(viewings().size(), 1);
+        const auto removal = clear();
         QVERIFY(removal);
         player.play(kMinute);
         QCOMPARE(viewings().size(), 0);
         // Undone, it is there and goes on.
-        QVERIFY(library_->history().undo(*removal));
+        QVERIFY(undo(*removal));
         player.play(kMinute);
         player.close();
         QCOMPARE(viewings().size(), 1);
-        QVERIFY(only("watched_ms") > 2 * kMinute);
+        QVERIFY(only("watched_ms") > 3 * kMinute);
     }
 
     // Marks by hand and the player, on the same episodes.
@@ -349,14 +390,14 @@ private slots:
         // Marked while it plays: the player says it better.
         FakePlayer player(*library_, at(2026, 3, 1));
         QVERIFY(database_->run(QStringLiteral("UPDATE viewing SET started_at = 0")));
-        player.play(kMinute);
+        player.play(2 * kMinute);
         QVERIFY(library_->markEpisodes(kSlug, {1}, true));
         // The mark is of now; the playback of that day.
         QVERIFY(database_->run(QStringLiteral("UPDATE viewing SET ended_at = ? WHERE source = "
                                               "'marked'"),
                                {player.wall()}));
         QCOMPARE(viewings().size(), 2);
-        player.play(kEpisode - kMinute);
+        player.play(kEpisode - 2 * kMinute);
         player.close();
         QVERIFY(library_->setWatchState(kSlug, 1, WatchState::Watched));
         QCOMPARE(viewings().size(), 1);
@@ -375,6 +416,44 @@ private slots:
         QCOMPARE(viewings().size(), 1);
         QCOMPARE(library_->history().statistics()->episodes, 0);
         QVERIFY(library_->history().statistics()->watchedMs > 0);
+    }
+
+    // Marked as watched while it plays, the player is told not to say otherwise; taken back, or
+    // in another playback, it is.
+    void aMarkWhileItPlaysIsTheLastWord() {
+        const auto says = [this](bool closed = false) {
+            return library_->recordPlayback(
+                {.slug = kSlug, .number = 1, .positionMs = 60'000, .closed = closed});
+        };
+        QVERIFY(!says().value_or(true));
+        QVERIFY(library_->markEpisodes(kSlug, {2}, true)); // another one
+        QVERIFY(!says().value_or(true));
+        const auto backup = library_->backUpWatch(kSlug, {1});
+        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        QVERIFY(says().value_or(false));
+        QVERIFY(library_->restoreWatch(*backup));
+        QVERIFY(!says().value_or(true));
+        QVERIFY(library_->setWatchedThrough(kSlug, 3));
+        QVERIFY(says().value_or(false));
+        QVERIFY(library_->setAllUnwatched(kSlug));
+        QVERIFY(!says().value_or(true));
+        QVERIFY(library_->setWatchedThrough(kSlug, 3));
+        QVERIFY(says(true).value_or(false)); // its last word too
+        QVERIFY(!says().value_or(true));     // watched again
+    }
+
+    // How long an episode was played, or is known to last, outlives a mark by hand.
+    void whatIsTimedOutlivesAMark() {
+        view(kSlug, 1, QStringLiteral("imported"), at(2026, 1, 5), kEpisode, true);
+        QVERIFY(library_->setWatchState(kSlug, 1, WatchState::Watched));
+        QVERIFY(library_->markEpisodes(kSlug, {1}, false));
+        QCOMPARE(viewings(), QStringList{QStringLiteral("1 imported 1440000 finished")});
+        QCOMPARE(library_->history().statistics()->episodes, 0);
+        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        const auto all = library_->history().statistics();
+        QCOMPARE(all->episodes, 1);
+        QCOMPARE(all->undatedEpisodes, 0);
+        QCOMPARE(all->watchedMs, kEpisode);
     }
 
     void aMarkUndoneLeavesEverythingAsItWas() {
@@ -432,7 +511,7 @@ private slots:
         QVERIFY(!today->next);
 
         // What came with the update: marked long ago at once, or played.
-        QVERIFY(library_->history().clear());
+        QVERIFY(clear());
         view(kSlug, 1, QStringLiteral("imported"), at(2026, 1, 5, 10), 0, true);
         view(kSlug, 2, QStringLiteral("imported"), at(2026, 1, 5, 10) + 5, 0, true);
         view(kSlug, 3, QStringLiteral("imported"), at(2026, 1, 5, 11), 0, true);
@@ -482,7 +561,7 @@ private slots:
         const auto one = library_->history().remove(line.ids);
         QVERIFY(one);
         QCOMPARE(viewings().size(), before.size() - 1);
-        const auto all = library_->history().clear();
+        const auto all = clear();
         QVERIFY(all);
         QCOMPARE(viewings().size(), 0);
         QCOMPARE(libraryCounts(), counts);
@@ -494,27 +573,27 @@ private slots:
         QCOMPARE(statistics->undatedWorks, 1);
         QCOMPARE(statistics->watchedMs, 0);
 
-        QVERIFY(library_->history().undo(*all));
+        QVERIFY(undo(*all));
         QCOMPARE(viewings().size(), before.size() - 1);
-        QVERIFY(library_->history().undo(*one));
+        QVERIFY(undo(*one));
         QCOMPARE(viewings().size(), before.size());
-        QVERIFY(library_->history().undo(*one)); // twice brings nothing twice
+        QVERIFY(undo(*one)); // twice brings nothing twice
         QCOMPARE(viewings().size(), before.size());
 
         // An episode marked as not watched meanwhile does not get its mark back.
-        const auto again = library_->history().clear();
+        const auto again = clear();
         QVERIFY(library_->markEpisodes(kSlug, {2}, false));
-        QVERIFY(library_->history().undo(*again));
+        QVERIFY(undo(*again));
         QCOMPARE(viewings().size(), before.size() - 1);
 
         // Out of the library, there is nothing left of it, nor to bring back.
-        const auto last = library_->history().clear();
-        QVERIFY(library_->history().undo(*last));
+        const auto last = clear();
+        QVERIFY(undo(*last));
         const auto gone =
             library_->history().remove(library_->history().page({}, {}, 50)->lines.first().ids);
         QVERIFY(library_->removePersonalRecord(kSlug));
         QCOMPARE(viewings().size(), 0);
-        QVERIFY(library_->history().undo(*gone));
+        QVERIFY(undo(*gone));
         QCOMPARE(viewings().size(), 0);
     }
 
@@ -549,6 +628,7 @@ private slots:
         QCOMPARE(all->undatedEpisodes, 2);
         QCOMPARE(all->undatedWorks, 0);
         QCOMPARE(all->watchedMs, 13 * kEpisode + 115 * kMinute);
+        QCOMPARE(all->estimatedMs, 3 * kEpisode); // the three of the airing one
 
         const auto january = history.statistics(QDate(2026, 1, 1), QDate(2026, 1, 31));
         const auto february = history.statistics(QDate(2026, 2, 1), QDate(2026, 2, 28));
@@ -590,6 +670,132 @@ private slots:
         const auto days = history.playedDays();
         QCOMPARE(days->size(), 15);
         QVERIFY(!days->contains(QDate(2026, 2, 11)));
+    }
+
+    // Several episodes of a work marked at once were seen nobody knows when: they are in the whole
+    // and in the history, and in no week, month nor year.
+    void aBlockOfMarksHasNoDate() {
+        add(QStringLiteral("other"), 12);
+        add(QStringLiteral("film"), 1);
+        const auto old = at(2026, 2, 2);
+        for (int number = 1; number <= 5; ++number) { // before there was a history
+            view(QStringLiteral("other"), number, QStringLiteral("imported"), old, 0, true);
+            QVERIFY(library_->setWatchState(QStringLiteral("other"), number, WatchState::Watched));
+        }
+        const auto& history = library_->history();
+        QCOMPARE(*history.firstDay(), QDate());
+        view(QStringLiteral("film"), 1, QStringLiteral("imported"), old, 0, true); // same instant
+        QVERIFY(library_->setWatchState(QStringLiteral("film"), 1, WatchState::Watched));
+        QCOMPARE(*history.firstDay(), QDate(2026, 2, 2));
+        QVERIFY(library_->setWatchedThrough(kSlug, 12));
+        const auto today = QDate::currentDate();
+        const auto all = history.statistics();
+        QCOMPARE(all->episodes, 18);
+        QCOMPARE(all->undatedEpisodes, 17);
+        QCOMPARE(all->finishedWorks, 2);
+        QCOMPARE(all->undatedWorks, 1);
+        QCOMPARE(all->days.size(), 1);
+        QCOMPARE(history.statistics(today.addDays(-1), today)->episodes, 0);
+        const auto february = history.statistics(QDate(2026, 2, 1), QDate(2026, 2, 28));
+        QCOMPARE(february->episodes, 1); // the film
+        QCOMPARE(february->works.size(), 1);
+        QCOMPARE(history.page({}, {}, 50)->lines.size(), 3);
+
+        // One of the block played later: then it has a day.
+        view(QStringLiteral("other"), 3, QStringLiteral("player"), at(2026, 3, 1), kEpisode, true);
+        QCOMPARE(history.statistics(QDate(2026, 3, 1), QDate(2026, 3, 1))->episodes, 1);
+        QCOMPARE(history.statistics()->undatedEpisodes, 16);
+        // Marked one by one, each one has its own.
+        add(QStringLiteral("daily"), 12);
+        view(QStringLiteral("daily"), 1, QStringLiteral("marked"), at(2026, 4, 1), 0, true);
+        view(QStringLiteral("daily"), 2, QStringLiteral("marked"), at(2026, 4, 1) + 1, 0, true);
+        for (const int number : {1, 2}) {
+            QVERIFY(library_->setWatchState(QStringLiteral("daily"), number, WatchState::Watched));
+        }
+        QCOMPARE(history.statistics(QDate(2026, 4, 1), QDate(2026, 4, 1))->episodes, 2);
+    }
+
+    // The time nobody measured is told apart: the length of the episode, that of the others of
+    // its work, or the usual one.
+    void whatNobodyTimedIsEstimated() {
+        const auto film = [this](const QString& slug) {
+            AnimeRecord anime;
+            anime.slug = slug;
+            anime.title = slug;
+            anime.category = QStringLiteral("Película");
+            anime.episodeCount = 1;
+            QVERIFY(library_->saveSnapshot(anime));
+            QVERIFY(library_->setInLibrary(slug, true));
+        };
+        const auto lasts = [this](const QString& slug, double number, qint64 ms) {
+            QVERIFY(library_->setWatchState(slug, number, WatchState::Watching, 1000, ms));
+            QVERIFY(library_->setWatchState(slug, number, WatchState::Unwatched));
+        };
+        const auto& history = library_->history();
+        const auto estimated = [&] { return history.statistics()->estimatedMs; };
+        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        QCOMPARE(estimated(), 24 * kMinute);
+        QCOMPARE(history.statistics()->watchedMs, 0);
+        const auto today = QDate::currentDate();
+        const auto week = history.statistics(today.addDays(-1), today);
+        QCOMPARE(week->estimatedMs, 24 * kMinute);
+        QCOMPARE(week->works.first().estimatedMs, 24 * kMinute);
+        for (const auto& day : week->days) {
+            QCOMPARE(day.watchedMs, 0); // only what was played
+        }
+        lasts(kSlug, 5, 12 * kMinute);
+        lasts(kSlug, 6, 13 * kMinute);
+        lasts(kSlug, 7, 50 * kMinute);
+        QCOMPARE(estimated(), 13 * kMinute);
+        lasts(kSlug, 1, 11 * kMinute); // its own
+        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        QCOMPARE(estimated(), 11 * kMinute);
+        QVERIFY(library_->markEpisodes(kSlug, {1}, false));
+
+        film(QStringLiteral("one"));
+        QVERIFY(library_->markEpisodes(QStringLiteral("one"), {1}, true));
+        QCOMPARE(estimated(), 90 * kMinute);
+        film(QStringLiteral("two"));
+        lasts(QStringLiteral("two"), 1, 110 * kMinute);
+        QCOMPARE(estimated(), 110 * kMinute);
+        // Played, there is nothing to estimate.
+        view(QStringLiteral("one"), 1, QStringLiteral("player"), at(2026, 3, 1), 100 * kMinute,
+             true);
+        QCOMPARE(estimated(), 0);
+        QCOMPARE(history.statistics()->watchedMs, 100 * kMinute);
+    }
+
+    // The statistics ask several things: an episode marked between two of them is in all of the
+    // answers or in none.
+    void aReadIsOfOneMoment() {
+        QTemporaryDir folder;
+        auto opened = storage::Database::open(folder.filePath(QStringLiteral("library.sqlite3")));
+        QVERIFY(opened);
+        library_.reset();
+        database_ = std::move(*opened);
+        library_ = std::make_unique<LibraryRepository>(*database_);
+        add(kSlug, 12);
+        view(kSlug, 1, QStringLiteral("player"), at(2026, 3, 1), kEpisode, true);
+        QVERIFY(library_->setWatchState(kSlug, 1, WatchState::Watched));
+        QSemaphore asked;
+        QSemaphore written;
+        std::optional<Stored<std::pair<int, int>>> answer;
+        library_->history().ask<std::pair<int, int>>(
+            this,
+            [&](const History& history) -> Stored<std::pair<int, int>> {
+                const int before = history.statistics()->episodes;
+                asked.release();
+                written.acquire();
+                return std::pair(before, history.statistics()->episodes);
+            },
+            [&](const Stored<std::pair<int, int>>& pair) { answer = pair; });
+        asked.acquire();
+        const bool marked = library_->markEpisodes(kSlug, {2}, true).has_value();
+        written.release();
+        QTRY_VERIFY(answer.has_value());
+        QVERIFY(marked);
+        QCOMPARE(answer->value(), std::pair(1, 1));
+        QCOMPARE(library_->history().statistics()->episodes, 2);
     }
 
     // Days are the person's: the night the clocks change, and another time zone.
@@ -697,12 +903,12 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         for (int round = 0; round < 5; ++round) {
             QElapsedTimer timer;
             timer.start();
-            const auto removal = library_->history().clear();
+            const auto removal = clear();
             cleared = std::min(cleared, timer.nsecsElapsed());
             QVERIFY(removal);
             QVERIFY(history.page({}, {}, 50)->lines.isEmpty());
             timer.restart();
-            QVERIFY(library_->history().undo(*removal));
+            QVERIFY(undo(*removal));
             undone = std::min(undone, timer.nsecsElapsed());
         }
         QVERIFY(history.statistics()->episodes == 20'000);

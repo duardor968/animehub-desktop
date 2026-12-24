@@ -140,15 +140,37 @@ private slots:
         for (const auto& signal : changed) {
             QCOMPARE(signal.at(0).toString(), kSlug);
         }
-        // Episode 2, left for a moment, goes on in its viewing; episode 1 was over: back in it,
-        // it is watched again.
-        QCOMPARE(viewings(), (QStringList{QStringLiteral("1 finished"), QStringLiteral("2 left"),
-                                          QStringLiteral("1 left")}));
+        // Of these milliseconds, only the one that got to the end is history.
+        QCOMPARE(viewings(), QStringList{QStringLiteral("1 finished")});
 
         // Finished, it no longer looks at the window.
         const int after = window.looks();
         QTest::qWait(100);
         QVERIFY(window.looks() <= after + 1);
+    }
+
+    // Marked as watched while it plays, it stays so, at the next position and when the player
+    // closes; the position of an episode nobody marked is still kept.
+    void aMarkWhileItPlaysStays() {
+        FakeWindow window;
+        window.push(at(1, 60'000));
+        playback::PlaylistTracker tracker(
+            *library_, {folder_}, [&window] { return window.next(); },
+            std::chrono::milliseconds(10));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watching, 5000);
+        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        QTest::qWait(5200); // the next time it saves
+        window.push(at(1, 65'000));
+        QTRY_VERIFY_WITH_TIMEOUT(window.drained(), 5000);
+        const int looks = window.looks();
+        QTRY_VERIFY(window.looks() > looks);
+        QCOMPARE(episode(1).state, library::WatchState::Watched);
+        window.push(at(2, 60'000));
+        QTRY_COMPARE_WITH_TIMEOUT(episode(2).state, library::WatchState::Watching, 5000);
+        QCOMPARE(episode(1).state, library::WatchState::Watched);
+        tracker.finish();
+        QCOMPARE(episode(2).positionMs, 60'000);
+        QCOMPARE(episode(1).state, library::WatchState::Watched);
     }
 
     // A window that never shows a library file leaves the library as it was.

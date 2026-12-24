@@ -80,8 +80,8 @@ public:
 
     // Viewings that leave the history, and back; what is watched does not change. See History.
     Stored<int> removeHistory(const QList<qint64>& ids);
-    Stored<int> clearHistory();
-    Stored<void> undoHistory(int removal);
+    void clearHistory(QObject* context, std::function<void(Stored<int>)> done);
+    void undoHistory(int removal, QObject* context, std::function<void(Stored<void>)> done);
 
     // Moves the files of the watched episodes, or of `numbers`, to the Recycle Bin; their
     // episodes no longer have a file. Files already gone only lose their path.

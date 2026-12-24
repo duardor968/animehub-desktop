@@ -246,20 +246,30 @@ Stored<int> LibraryService::removeHistory(const QList<qint64>& ids) {
     return removal;
 }
 
-Stored<int> LibraryService::clearHistory() {
-    auto removal = repository_.history().clear();
-    if (removal) {
-        emit historyChanged();
-    }
-    return removal;
+void LibraryService::clearHistory(QObject* context, std::function<void(Stored<int>)> done) {
+    repository_.history().clear(this, [this, context = QPointer<QObject>(context),
+                                       done = std::move(done)](const Stored<int>& removal) {
+        if (removal) {
+            emit historyChanged();
+        }
+        if (context) {
+            done(removal);
+        }
+    });
 }
 
-Stored<void> LibraryService::undoHistory(int removal) {
-    auto undone = repository_.history().undo(removal);
-    if (undone) {
-        emit historyChanged();
-    }
-    return undone;
+void LibraryService::undoHistory(int removal, QObject* context,
+                                 std::function<void(Stored<void>)> done) {
+    repository_.history().undo(removal, this,
+                               [this, context = QPointer<QObject>(context),
+                                done = std::move(done)](const Stored<void>& undone) {
+                                   if (undone) {
+                                       emit historyChanged();
+                                   }
+                                   if (context) {
+                                       done(undone);
+                                   }
+                               });
 }
 
 Stored<Trashed> LibraryService::trashWatched(const QString& slug) {

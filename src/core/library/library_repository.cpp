@@ -954,7 +954,7 @@ Stored<void> LibraryRepository::writeWatchState(const QString& slug, double numb
 
 Stored<void> LibraryRepository::markEpisodes(const QString& slug, const QList<double>& numbers,
                                              bool watched) {
-    return database_.transaction([&]() -> Stored<void> {
+    auto stored = database_.transaction([&]() -> Stored<void> {
         const auto now = nowMs();
         for (const auto number : numbers) {
             if (auto ensured = ensureEpisode(slug, number); !ensured) {
@@ -973,6 +973,12 @@ Stored<void> LibraryRepository::markEpisodes(const QString& slug, const QList<do
         }
         return touch(slug);
     });
+    if (stored) {
+        for (const auto number : numbers) {
+            history_.said(slug, number, number, watched);
+        }
+    }
+    return stored;
 }
 
 Stored<WatchBackup> LibraryRepository::backUpWatch(const QString& slug,
@@ -1008,7 +1014,7 @@ Stored<WatchBackup> LibraryRepository::backUpWatch(const QString& slug,
 }
 
 Stored<void> LibraryRepository::restoreWatch(const WatchBackup& backup) {
-    return database_.transaction([&]() -> Stored<void> {
+    auto stored = database_.transaction([&]() -> Stored<void> {
         // Only one episode is in progress at a time: it goes last, after the others are back.
         auto episodes = backup.episodes;
         std::ranges::stable_partition(episodes, [](const WatchBackup::Episode& episode) {
@@ -1036,10 +1042,17 @@ Stored<void> LibraryRepository::restoreWatch(const WatchBackup& backup) {
         }
         return touch(backup.slug);
     });
+    if (stored) {
+        for (const auto& episode : backup.episodes) {
+            history_.said(backup.slug, episode.number, episode.number,
+                          episode.state == WatchState::Watched);
+        }
+    }
+    return stored;
 }
 
 Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double number) {
-    return database_.transaction([&]() -> Stored<void> {
+    auto stored = database_.transaction([&]() -> Stored<void> {
         if (auto ensured = ensureEpisode(slug, number); !ensured) {
             return ensured;
         }
@@ -1057,10 +1070,14 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
         }
         return touch(slug);
     });
+    if (stored) {
+        history_.said(slug, std::numeric_limits<double>::lowest(), number, true);
+    }
+    return stored;
 }
 
 Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
-    return database_.transaction([&]() -> Stored<void> {
+    auto stored = database_.transaction([&]() -> Stored<void> {
         if (auto unmarked = history_.unmark(slug, std::numeric_limits<double>::lowest(),
                                             std::numeric_limits<double>::max());
             !unmarked) {
@@ -1074,6 +1091,11 @@ Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
         }
         return touch(slug); // like any other change of what is watched
     });
+    if (stored) {
+        history_.said(slug, std::numeric_limits<double>::lowest(),
+                      std::numeric_limits<double>::max(), false);
+    }
+    return stored;
 }
 
 Stored<void> LibraryRepository::setEpisodeFile(const QString& slug, double number,
@@ -1144,7 +1166,7 @@ Stored<void> LibraryRepository::setArchived(const QString& slug, bool archived) 
 }
 
 Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
-    return database_.transaction([&]() -> Stored<void> {
+    auto stored = database_.transaction([&]() -> Stored<void> {
         auto excluded =
             database_.run(QStringLiteral("INSERT OR IGNORE INTO personal_exclusion(slug) SELECT "
                                          "slug FROM anime WHERE slug = ?"),
@@ -1178,8 +1200,12 @@ Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
                                          "episode_file WHERE file_id = media_file.id)"));
         if (!cleaned)
             return std::unexpected(cleaned.error());
-        return history_.forget(slug);
+        return {};
     });
+    if (stored) {
+        history_.forget(slug);
+    }
+    return stored;
 }
 
 Stored<qint64> LibraryRepository::createFranchise(const QString& title) {

@@ -8,6 +8,9 @@
 #include <QTimer>
 #include <QtQmlIntegration>
 
+#include <optional>
+#include <utility>
+
 namespace animehub::app {
 
 // Says when the local day changes under a page that is open: midnight, another time zone.
@@ -44,7 +47,7 @@ class HistoryView final : public QAbstractListModel {
     // Read, and there is nothing.
     Q_PROPERTY(bool empty READ empty NOTIFY countChanged FINAL)
     Q_PROPERTY(QString emptyText READ emptyText CONSTANT FINAL)
-    // "5 h 12 min · última vez, ayer"; empty for the whole history, or without playbacks.
+    // "5 h 12 min · última vez: ayer"; empty for the whole history, or without playbacks.
     Q_PROPERTY(QString summary READ summary NOTIFY summaryChanged FINAL)
     // What is asked before clear().
     Q_PROPERTY(QString clearQuestion READ clearQuestion CONSTANT FINAL)
@@ -75,7 +78,7 @@ public:
     // The anime it is about; empty, all of them.
     void setSlug(const QString& slug);
     [[nodiscard]] bool empty() const {
-        return read_ && lines_.isEmpty();
+        return read_ && lines_.isEmpty() && !next_;
     }
     [[nodiscard]] static QString emptyText();
     [[nodiscard]] QString summary() const {
@@ -106,7 +109,17 @@ signals:
 private:
     void changed(const QString& slug);
     void reload();
-    void show(QList<library::HistoryLine> lines);
+    // What a new reading changes: a stretch of lines, and others one by one.
+    struct Change {
+        qsizetype head = 0; // the lines before it stay
+        qsizetype gone = 0;
+        QList<library::HistoryLine> added;
+        QList<std::pair<int, library::HistoryLine>> changed; // by their row afterwards
+        std::optional<qint64> next;
+    };
+    static Change changeOf(const QList<library::HistoryLine>& now, library::HistoryPage page);
+    void read(storage::Stored<Change> change);
+    void show(Change change);
     void readSummary();
     void removed(const storage::Stored<int>& removal, const QString& text);
     void report(const storage::StorageError& error);
@@ -120,6 +133,10 @@ private:
     QString summary_;
     QDate today_;
     int removal_ = 0; // what undo() brings back
+    // One reading at a time; what it was asked of may not be what is on view when it answers.
+    bool reading_ = false;
+    bool stale_ = false;
+    bool writing_ = false; // clear() or undo(), and what is read meanwhile is from before
     bool active_ = false;
     bool read_ = false;
     QTimer reload_timer_;

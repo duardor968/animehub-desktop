@@ -32,6 +32,7 @@ struct PlaybackReport {
     QString slug;
     double number = 0;
     qint64 positionMs = -1; // < 0: not known
+    qint64 durationMs = 0;  // 0: not known
     bool finished = false;  // it counts as watched there
     bool closed = false;    // the player left the episode
 };
@@ -95,8 +96,10 @@ struct HistoryPage {
     std::optional<qint64> next;
 };
 
-// What was watched in a span of days. Time is what was played. Episodes and works are those the
-// library counts as watched, each one on the day it was first finished within the span.
+// What was watched in a span of days. Episodes and works are those the library counts as watched,
+// each one on the day it was first finished within the span. Several episodes of a work marked at
+// once say nothing of when they were seen: they have no date. Time is what was played and, apart,
+// an estimate of the episodes nobody timed: their length or, not known, the usual one of the work.
 struct Statistics {
     struct Day {
         QDate date;
@@ -113,6 +116,7 @@ struct Statistics {
         QStringList genres;
         std::optional<int> score;
         qint64 watchedMs = 0;
+        qint64 estimatedMs = 0;
         int episodes = 0;
     };
     struct First {
@@ -122,13 +126,14 @@ struct Statistics {
     };
 
     qint64 watchedMs = 0;
+    qint64 estimatedMs = 0;
     int episodes = 0;
     int finishedWorks = 0;
     // Only without a span: watched, and nobody knows when. In `episodes` and `finishedWorks`.
     int undatedEpisodes = 0;
     int undatedWorks = 0;
-    QList<Day> days;            // those with something, in order
-    QList<Work> works;          // those with something, the most watched first
+    QList<Day> days;   // those with something, in order; their time is only what was played
+    QList<Work> works; // those with something, the one with the most time first
     std::optional<First> first; // the first playback
 };
 
@@ -139,13 +144,18 @@ public:
     explicit History(storage::Database& database);
 
     // A player's report, each time it gives one. Every playback is one viewing, kept up to date
-    // every few seconds, so that AnimeHub closing at any moment loses no more than that. One
-    // left less than half an hour ago before its end goes on in the same viewing.
-    Stored<void> record(const PlaybackReport& report, Moment at);
+    // every few seconds, so that AnimeHub closing at any moment loses no more than that. It is
+    // there from two minutes, or a twentieth of the episode, on: opening one is not watching it.
+    // One left less than half an hour ago before its end goes on in the same viewing.
+    // The answer: the person marked it as watched since it started, and the player must not say
+    // otherwise.
+    Stored<bool> record(const PlaybackReport& report, Moment at);
+    // The person said that the episodes `first` to `last` are watched, or that they are not.
+    void said(const QString& slug, double first, double last, bool watched);
 
     // The history of a mark by hand on the episodes `first` to `last`, within the transaction
     // that changes their state, and before it: those not watched yet are marked now; taken back,
-    // only what was really played stays.
+    // what was really played, or has a known length, stays.
     Stored<void> mark(const QString& slug, double first, double last, qint64 now);
     Stored<void> unmark(const QString& slug, double first, double last);
     // What marks by hand left in those episodes, and putting exactly that back.
@@ -159,19 +169,20 @@ public:
     [[nodiscard]] Stored<HistoryPage> page(const QString& slug, std::optional<qint64> before,
                                            int lines) const;
     // The viewings with these ids leave, or all of them. The answer names what undo() brings
-    // back until AnimeHub closes.
+    // back until AnimeHub closes: it is kept in memory and nowhere else. All of them, and any
+    // undo, can be years of history: they are written off this thread, as ask() reads.
     Stored<int> remove(const QList<qint64>& ids);
-    Stored<int> clear();
-    Stored<void> undo(int removal);
+    void clear(QObject* context, std::function<void(Stored<int>)> done);
+    void undo(int removal, QObject* context, std::function<void(Stored<void>)> done);
     // What `removal` took, or what any took of a work that leaves the library, is gone for good.
-    Stored<void> forget(int removal);
-    Stored<void> forget(const QString& slug);
+    void forget(int removal);
+    void forget(const QString& slug);
 
     // From `from` to `to`, both included, in local days; without them, everything.
     [[nodiscard]] Stored<Statistics> statistics(const QDate& from = {}, const QDate& to = {}) const;
     // The days something was played, in order.
     [[nodiscard]] Stored<QList<QDate>> playedDays() const;
-    // The first day with something; not valid without any.
+    // The first day with something that has a date; not valid without any.
     [[nodiscard]] Stored<QDate> firstDay() const;
     // How long `slug` was played in all, and when it was the last time (0: never).
     struct Played {
@@ -181,19 +192,28 @@ public:
     [[nodiscard]] Stored<Played> played(const QString& slug) const;
 
     // Years of history take longer to add up than a frame: `read` runs off this thread, on a
-    // connection of its own, and `done` gets its answer here, unless `context` is gone. A library
-    // in memory has no other connection: it is read at once.
+    // connection of its own, and `done` gets its answer here, unless `context` is gone. All that
+    // `read` asks is of one same moment, whatever is written meanwhile. A library in memory has
+    // no other connection: it is read at once.
     template <class Answer>
     void ask(QObject* context, std::function<Stored<Answer>(const History&)> read,
              std::function<void(Stored<Answer>)> done) const {
-        auto answer = std::make_shared<std::optional<Stored<Answer>>>();
+        auto answer = std::make_shared<Stored<Answer>>(std::unexpected(storage::StorageError{}));
         aside(
-            [answer, read = std::move(read)](const Stored<const History*>& history) {
-                *answer = history ? read(**history) : std::unexpected(history.error());
+            [answer, read = std::move(read)](const Stored<storage::Database*>& database) {
+                if (!database) {
+                    *answer = std::unexpected(database.error());
+                    return;
+                }
+                const auto snapshot =
+                    moment(**database, [&](const History& history) { *answer = read(history); });
+                if (!snapshot) {
+                    *answer = std::unexpected(snapshot.error());
+                }
             },
             [answer, done = std::move(done), context = QPointer<QObject>(context)] {
                 if (context) {
-                    done(std::move(**answer));
+                    done(std::move(*answer));
                 }
             });
     }
@@ -201,23 +221,39 @@ public:
 private:
     // A playback being followed.
     struct Playing {
-        qint64 id = 0;
+        qint64 id = 0; // 0: too short yet to have a viewing
         PlayedTime time;
         qint64 before = 0; // played before this follow-up, in the same viewing
         qint64 savedMs = 0;
-        qint64 savedAt = 0;  // steady
-        qint64 playedAt = 0; // wall, the last time it advanced
+        qint64 savedAt = 0;   // steady
+        qint64 startedAt = 0; // wall
+        qint64 playedAt = 0;  // wall, the last time it advanced
         bool finished = false;
+        bool saidWatched = false; // by the person, since it is followed
+    };
+    struct Removed {
+        QString slug;
+        Viewing viewing;
+    };
+    struct Removals {
+        int last = 0;
+        QHash<int, QList<Removed>> kept;
+
+        int keep(QList<Removed> removed);
     };
 
-    Stored<Playing> open(const PlaybackReport& report, Moment at);
-    Stored<int> removeWhere(const QString& condition);
-    void aside(std::function<void(const Stored<const History*>&)> read,
+    [[nodiscard]] Stored<Playing> open(const PlaybackReport& report, Moment at) const;
+    static Stored<QList<Removed>> take(const storage::Database& database, const QString& condition);
+    static Stored<void> putBack(storage::Database& database, const QList<Removed>& removed);
+    static Stored<void> moment(storage::Database& database,
+                               const std::function<void(const History&)>& read);
+    void aside(std::function<void(const Stored<storage::Database*>&)> work,
                std::function<void()> then) const;
 
     storage::Database& database_;
     QHash<std::pair<QString, double>, Playing> playing_;
-    int removals_ = 0;
+    // Shared with what is written off this thread, which may outlive this.
+    std::shared_ptr<Removals> removals_ = std::make_shared<Removals>();
 };
 
 } // namespace animehub::library
