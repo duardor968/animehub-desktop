@@ -30,7 +30,7 @@ ApplicationWindow {
     property var leaving: null
     function here() {
         return { page: tabs.currentIndex,
-                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, history: "" },
+                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, history: "", archive: false },
                  catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "" }
     }
     function remember() {
@@ -47,9 +47,49 @@ ApplicationWindow {
         history = history.slice(0, historyIndex + 1).concat([now])
         historyIndex = history.length - 1
     }
+    // The next place that way: past what is empty by now (a franchise taken out of the library, the
+    // Archivo with nothing left in it) and past the one on view. -1, none.
+    function placeAt(step) {
+        const now = JSON.stringify(history[historyIndex])
+        for (let index = historyIndex + step; index >= 0 && index < history.length; index += step) {
+            if (stands(history[index]) && JSON.stringify(history[index]) !== now)
+                return index
+        }
+        return -1
+    }
+    function stands(place) {
+        const library = place.library
+        if (place.page !== 0 || library.slug || library.history)
+            return true
+        return library.group ? app.library.franchiseTitle(library.group, library.archive) !== ""
+                             : !library.archive || app.library.archivedCount > 0
+    }
+    // Where ← goes, by its name, for a page to say it: {text, go}. Null with nowhere to go back to.
+    readonly property var origin: {
+        const index = app.library.total >= 0 ? placeAt(-1) : -1 // again as the library changes
+        const name = index >= 0 ? nameOf(history[index]) : ""
+        return name !== "" ? { text: name, go: () => window.travel(-1) } : null
+    }
+    function nameOf(place) {
+        const library = place.library
+        switch (place.page) {
+        case 0:
+            return library.group ? app.library.franchiseTitle(library.group, library.archive)
+                 : library.slug ? app.libraryAnime.titleOf(library.slug)
+                 : library.history ? "Historial" : library.archive ? "Archivo"
+                 : library.grid ? "Animes" : "Inicio"
+        case 1:
+            return place.catalog ? app.catalogAnime.titleOf(place.catalog) : "Catálogo"
+        case 2:
+            return "Horario"
+        case 3:
+            return "Descargas"
+        }
+        return ""
+    }
     function travel(step) {
-        const index = historyIndex + step
-        if (index < 0 || index >= history.length)
+        const index = placeAt(step)
+        if (index < 0)
             return
         const reason = openingReason()
         focusAt[historyIndex] = { item: activeFocusItem }
@@ -83,7 +123,7 @@ ApplicationWindow {
     }
     // Esc: back where the user was; at the first place, up to the tab's start.
     function goBack() {
-        if (historyIndex > 0)
+        if (placeAt(-1) >= 0)
             travel(-1)
         else if (tabs.currentIndex === 0)
             libraryPage.select("")
@@ -482,6 +522,10 @@ ApplicationWindow {
     Connections {
         target: window.app.catalogAnime
         function onSlugChanged() { rememberLater.restart() }
+    }
+    Connections {
+        target: window.app.library
+        function onArchivedOnlyChanged() { rememberLater.restart() }
     }
 
     // The search over everything, made while nobody waits for it: it opens in one frame.

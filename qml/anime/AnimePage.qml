@@ -52,30 +52,7 @@ Item {
     // ---- The way back
 
     // Where the window was before, by its name; without that, the place above.
-    readonly property var origin: {
-        const window = ApplicationWindow.window
-        const place = window?.history?.[window.historyIndex - 1]
-        const name = place ? nameOf(place) : ""
-        return name !== "" ? { text: name, go: () => page.back() } : franchise ?? home
-    }
-    function nameOf(place) {
-        switch (place.page) {
-        case 0:
-            if (place.library.group) {
-                const franchise = ApplicationWindow.window.app.library.franchise
-                return franchise.id === place.library.group ? franchise.title : ""
-            }
-            return place.library.slug ? view.titleOf(place.library.slug)
-                 : place.library.history ? "Historial" : place.library.grid ? "Animes" : "Inicio"
-        case 1:
-            return place.catalog ? view.titleOf(place.catalog) : "Catálogo"
-        case 2:
-            return "Horario"
-        case 3:
-            return "Descargas"
-        }
-        return ""
-    }
+    readonly property var origin: ApplicationWindow.window?.origin ?? franchise ?? home
 
     // How each anime was left, for coming back to it, by slug: {row, by, span, watched}. The row under
     // the tabs and how far past its start the view was, as where a row is in the list changes with
