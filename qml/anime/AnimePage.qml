@@ -558,7 +558,8 @@ Item {
         margin: page.side
         span: page.contentWidth
         actions: Actions {
-            width: Math.min(buttonsWidth, bar.span - 150)
+            room: bar.span - 150
+            width: Math.min(buttonsWidth, room)
             brief: true
         }
         onYielded: reason => page.head?.tools?.enter(reason)

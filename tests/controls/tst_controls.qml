@@ -6,6 +6,7 @@ import AnimeHub.Controls
 // AnimeHub's own controls, and what Qt draws itself in the application's style.
 Item {
     id: root
+    readonly property Menu choices: menu
     width: 640
     height: 480
 
@@ -40,7 +41,7 @@ Item {
         yields: [folder, star, download]
         overflow: more
         Button { id: main; highlighted: true; text: "Continuar ep. 5" }
-        SplitButton { id: download; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: "image://glyph/e896"; menu: menu }
+        SplitButton { id: download; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: "image://glyph/e896"; menu: root.choices }
         Button { id: folder; text: "Abrir la carpeta" }
         ToolButton { id: star; text: "Favorito"; display: ToolButton.IconOnly; icon.source: "image://glyph/e734" }
         SegmentedControl {
@@ -49,6 +50,29 @@ Item {
             SegmentButton { id: covers; text: "Portadas" }
         }
         ToolButton { id: more; wanted: false; text: "Más opciones"; display: ToolButton.IconOnly; icon.source: "image://glyph/e712" }
+    }
+
+    Component {
+        id: measured
+        Flow {
+            id: page
+            property alias actions: actions
+            property alias text: first.text
+            property real room: 2000
+            readonly property real wide: actions.fullWidth
+
+            width: Math.min(wide, room)
+            Bar {
+                id: actions
+                available: page.width
+                yields: [aside, second]
+                overflow: rest
+                Button { id: first; width: implicitWidth - actions.lacking; highlighted: true; text: "Continuar" }
+                SplitButton { id: second; keepsIcon: true; text: "Descargar"; iconSource: "image://glyph/e896"; menu: root.choices }
+                Button { id: aside; text: "Abrir la carpeta"; icon.source: "image://glyph/e896" }
+                ToolButton { id: rest; text: "Más opciones"; display: ToolButton.IconOnly; icon.source: "image://glyph/e712" }
+            }
+        }
     }
 
     // Built while hidden, as the pages of a dialog are.
@@ -252,17 +276,16 @@ Item {
             main.wanted = true
         }
 
-        // The page may give it what it takes, up to what there is.
+        // The page may give it what it takes, up to what there is, from the moment it is made.
         function test_aBarIsMeasuredByWhatItTakes() {
             failOnWarning(/Binding loop/)
-            bar.available = Qt.binding(() => Math.min(bar.fullWidth, 2000))
-            compare(bar.lacking, 0)
-            verify(!more.visible)
-            main.text = "Continuar por donde ibas"
-            verify(!more.visible)
-            compare(bar.width, bar.fullWidth)
-            main.text = "Continuar ep. 5"
-            bar.available = Infinity
+            const page = createTemporaryObject(measured, root)
+            compare(page.actions.lacking, 0)
+            compare(page.actions.width, page.width)
+            page.text = "Continuar por donde ibas"
+            compare(page.actions.width, page.width)
+            page.room = page.width - 1
+            verify(page.actions.width <= page.room)
         }
 
         function test_theArrowsGoThroughAChoice() {
