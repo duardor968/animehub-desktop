@@ -547,6 +547,7 @@ private slots:
              {std::pair{QStringLiteral("historial"), QStringLiteral("page.history")},
               std::pair{QStringLiteral("estadisticas"), QStringLiteral("page.statistics")},
               std::pair{QStringLiteral("resumen"), QStringLiteral("page.year")},
+              std::pair{QStringLiteral("miniaturas"), QStringLiteral("settings.downloads")},
               std::pair{QStringLiteral("tema"), QStringLiteral("settings.appearance")},
               std::pair{QStringLiteral("integraciones"), QStringLiteral("settings.integrations")},
               std::pair{QStringLiteral("anilist"), QStringLiteral("settings.integrations")}}) {

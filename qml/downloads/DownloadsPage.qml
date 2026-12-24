@@ -282,7 +282,6 @@ Item {
                 downloads: page.downloads
                 settings: page.app.settings
                 onArt: page.led
-                listed: !page.empty
                 onFolderRequested: page.app.openDownloadFolder()
             }
 

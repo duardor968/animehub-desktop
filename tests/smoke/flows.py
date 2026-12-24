@@ -113,6 +113,15 @@ def queue_three(app):
     app.until("the other two are in line", lambda: line_of(app) == [SECOND, THIRD])
 
 
+def episodes_as(app, look):
+    """Ajustes › Descargas › Episodios en Descargas, and back to the page."""
+    settings_page(app, "Descargas")
+    app.click("Episodios en Descargas", type="SettingChoice")
+    app.click(look, type="ItemDelegate")
+    app.key("Esc")
+    expect(not app.sees(name="settingsDialog"), "Esc to leave Ajustes")
+
+
 @flow("downloads", transfers=True, prepare=slow_downloads,
       settings={"downloads/concurrent": "1"})  # fmt: skip
 def downloads(app):
@@ -214,7 +223,7 @@ def downloads_order(app):
     expect(app.focus()["labels"][0].startswith("Episodio 4"), "↓ down to the last episode")
     app.key("Down")
     expect(app.focus()["labels"][0].startswith(THIRD), "and past it, on the next series")
-    app.click("Compacta")
+    episodes_as(app, "Compacta")
     app.until("the episodes in a table", lambda: app.sees("Ep. 1"))
     app.click(**head(SECOND))
 
@@ -292,7 +301,7 @@ def downloads_forced(app):
     app.choose("Forzar descarga")
     app.until("a second one transfers", lambda: states(app, FIRST).get(2) == "downloading")
     expect(app.sees("Forzada", type="StateChip", in_={"type": "EpisodeLine", "nth": 1}), "its chip")
-    app.click("Compacta")
+    episodes_as(app, "Compacta")
     app.until("the episodes in a table", lambda: app.sees("Ep. 2"))
     line = {"type": "EpisodeLine", "nth": 1}
     expect(len(app.find(like="Forzada · ", in_=line)) == 1, "said in its line, once")

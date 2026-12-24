@@ -321,7 +321,8 @@ QList<SearchView::Action> SearchView::actions() const {
          .words = QStringLiteral("tema oscuro claro")},
         {.id = QStringLiteral("settings.downloads"),
          .title = QStringLiteral("Ajustes de descargas"),
-         .words = QStringLiteral("audio doblado subtitulado servidores jdownloader límite")},
+         .words = QStringLiteral("audio doblado subtitulado servidores jdownloader límite "
+                                 "episodios miniaturas compacta")},
         {.id = QStringLiteral("settings.network"),
          .title = QStringLiteral("Ajustes de red"),
          .words = QStringLiteral("proxy conexión")},

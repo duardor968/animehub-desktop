@@ -3,8 +3,8 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// The top of Descargas: the queue's own controls, always there and in one line, how the list is
-// seen, and what the whole queue waits for.
+// The top of Descargas: the queue's own controls, always there and in one line, and what the whole
+// queue waits for.
 Item {
     id: root
     objectName: "downloadsHeader"
@@ -13,8 +13,6 @@ Item {
     required property AppSettings settings
     // Over the art of the series on top.
     property bool onArt: false
-    // There is something to see one way or the other.
-    property bool listed: true
 
     signal folderRequested()
 
@@ -165,16 +163,6 @@ Item {
             Accessible.name: "Más opciones de Descargas"
             onClicked: pageMenu.show(stripMoreButton, false)
         }
-    }
-
-    ViewSwitch {
-        visible: root.listed
-        anchors.right: parent.right
-        anchors.verticalCenter: title.verticalCenter
-        onArt: root.onArt
-        options: [{ text: "Miniaturas", value: "cards" }, { text: "Compacta", value: "compact" }]
-        value: root.settings.downloadEpisodesStyle
-        onChosen: value => root.settings.downloadEpisodesStyle = value
     }
 
     Column {

@@ -118,6 +118,18 @@ SettingsPage {
     }
 
     SettingRow {
+        id: episodes
+        label: "Episodios en Descargas"
+
+        SettingChoice {
+            model: ["Miniaturas", "Compacta"]
+            syncedIndex: page.settings.downloadEpisodesStyle === "compact" ? 1 : 0
+            onActivated: index => page.settings.downloadEpisodesStyle = index === 1 ? "compact" : "cards"
+            Accessible.name: episodes.label
+        }
+    }
+
+    SettingRow {
         id: audio
         label: "Audio"
 
