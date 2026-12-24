@@ -354,7 +354,6 @@ ApplicationWindow {
         sourceComponent: LibraryPage {
             objectName: "libraryPage"
             app: window.app
-            onActionFailed: text => toast.show(text, true)
             onBrowseCatalog: window.showPage(1)
             onSearchCatalog: text => window.searchCatalog(text)
             onBack: window.goBack()

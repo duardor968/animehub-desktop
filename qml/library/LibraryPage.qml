@@ -23,7 +23,6 @@ Item {
 
     signal browseCatalog()
     signal searchCatalog(string text)
-    signal actionFailed(string text)
     // Esc on a page: the window goes back as its ← does.
     signal back()
     signal showDownloads()
@@ -172,7 +171,7 @@ Item {
             SplitView.preferredWidth: chosen !== 300 ? chosen : page.width >= 1100 ? 288 : 248
             SplitView.minimumWidth: 240
             SplitView.maximumWidth: 480
-            model: page.app.library
+            app: page.app
             selectedSlug: page.selected
             selectedGroup: page.selectedGroup
             homeShown: !page.selected && !page.selectedGroup && !page.showGrid
@@ -196,8 +195,11 @@ Item {
             onHistoryRequested: page.openHistory(page.historyTab)
             onActivated: (slug, quiet) => page.select(slug, "library", quiet)
             onFranchiseActivated: (id, quiet) => page.openFranchise(id, quiet)
-            onActionFailed: text => page.actionFailed(text)
-            onRemoveRequested: (slug, title) => removal.show([slug], title, page.app.library.archivedOnly)
+            // Its own page has nothing more to say of it; any other stays.
+            onRemoved: slug => {
+                if (page.selected === slug)
+                    page.select("")
+            }
             onCreateFranchiseRequested: (slug, title) => createGroup.askFor([slug], title)
             onSearchCatalog: text => page.searchCatalog(text)
             onWidthChanged: if (split.resizing) page.app.settings.setValue("library/listWidth", Math.round(width))

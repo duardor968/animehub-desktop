@@ -20,12 +20,14 @@ Item {
 
     // On the pages that put the library in order, it also takes part in franchises.
     property bool organises: false
-    // Lines of the page's own, before the last ones.
+    // Lines of the page's own, with those that copy.
     default property list<QtObject> extra
 
     // «Ver ficha».
     signal opened(string slug)
     signal createFranchiseRequested(string slug, string title)
+    // Out of the library, put away or deleted.
+    signal removed(string slug)
 
     function openFor(work, anchor) {
         root.work = work
@@ -45,9 +47,10 @@ Item {
     ActionMenu {
         id: menu
         objectName: "workMenu"
-        entries: [playEntry, openEntry, downloadsLine, episodeEntry, missingEntry, keepLine, favoriteEntry,
-                  laterEntry, createEntry, detachEntry, libraryLine, addEntry, restoreEntry, removeEntry,
-                  deleteEntry, copyLine, ...root.extra, copyEntry]
+        // What it is for, how it is kept, what is taken of it, and apart, what takes it out.
+        entries: [playEntry, openEntry, episodeEntry, missingEntry, addEntry, restoreEntry, keepLine,
+                  favoriteEntry, laterEntry, createEntry, detachEntry, copyLine, ...root.extra, copyEntry,
+                  linkEntry, removeLine, removeEntry, deleteEntry]
 
         // «Ver ep. 5», with it on disk.
         MenuEntry {
@@ -60,10 +63,6 @@ Item {
             id: openEntry
             text: "Ver ficha"
             onTriggered: root.opened(root.work.slug)
-        }
-        MenuSeparator {
-            id: downloadsLine
-            property bool separator: true
         }
         MenuEntry {
             id: episodeEntry
@@ -85,6 +84,7 @@ Item {
         }
         MenuSeparator {
             id: keepLine
+            property bool wanted: root.known.inLibrary === true
             property bool separator: true
         }
         MenuEntry {
@@ -94,10 +94,18 @@ Item {
             onTriggered: root.app.library.setFavorite([root.work.slug], !root.known.favorite)
         }
         MenuEntry {
+            // Kept without being followed, as on its page: without the check, it is followed again.
             id: laterEntry
-            wanted: root.known.inLibrary === true
-            text: root.known.watchLater ? "Quitar de Ver más tarde" : "Ver más tarde"
-            onTriggered: root.app.library.setWatchLater([root.work.slug], !root.known.watchLater)
+            wanted: !root.known.archived
+            ticks: true
+            on: root.known.watchLater === true
+            text: "Ver más tarde"
+            onTriggered: {
+                if (root.known.inLibrary)
+                    root.app.library.setWatchLater([root.work.slug], !root.known.watchLater)
+                else
+                    root.app.library.addForLater(root.work.slug, root.work.title, root.work.posterUrl)
+            }
         }
         MenuEntry {
             id: createEntry
@@ -114,10 +122,6 @@ Item {
                     root.app.message(root.app.library.error, true)
             }
         }
-        MenuSeparator {
-            id: libraryLine
-            property bool separator: true
-        }
         MenuEntry {
             id: addEntry
             wanted: !root.known.inLibrary && !root.known.archived
@@ -126,6 +130,7 @@ Item {
         }
         MenuEntry {
             id: restoreEntry
+            objectName: "restoreArchivedEntry"
             wanted: root.known.archived === true
             text: "Restaurar a la biblioteca"
             onTriggered: {
@@ -135,6 +140,7 @@ Item {
         }
         MenuEntry {
             id: removeEntry
+            objectName: "removeWorkEntry"
             wanted: root.known.inLibrary === true
             text: "Quitar de la biblioteca…"
             onTriggered: removal.active = true
@@ -157,6 +163,18 @@ Item {
                 root.app.message("Título copiado", false)
             }
         }
+        MenuEntry {
+            id: linkEntry
+            text: "Copiar enlace"
+            onTriggered: {
+                root.app.copyToClipboard(root.known.link)
+                root.app.message("Enlace copiado", false)
+            }
+        }
+        MenuSeparator {
+            id: removeLine
+            property bool separator: true
+        }
     }
 
     // Made when asked for: most menus end without them.
@@ -176,6 +194,7 @@ Item {
         active: false
         sourceComponent: LibraryRemovalDialog {
             model: root.app.library
+            onCompleted: root.removed(root.work.slug)
             onClosed: removal.active = false
         }
         onLoaded: (item as LibraryRemovalDialog).show([root.work.slug], root.work.title,

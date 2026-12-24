@@ -144,11 +144,20 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         settle();
         const QString slug = model->slugAt(0);
         const int count = model->archivedCount();
-        auto* list = listWith("removeRequested(QString,QString)");
-        if (!check(list && !slug.isEmpty(), "archive fixture and list"))
+        auto* rowMenu = named("libraryRowMenu");
+        const auto openMenu = [rowMenu, &slug, &settle] {
+            QVariant opened;
+            const bool asked = rowMenu && QMetaObject::invokeMethod(rowMenu, "openForSlug",
+                                                                    Q_RETURN_ARG(QVariant, opened),
+                                                                    Q_ARG(QVariant, slug));
+            settle();
+            return asked && opened.toBool();
+        };
+        if (!check(!slug.isEmpty() && openMenu(), "a row opens the works' menu"))
             return false;
-        if (!QMetaObject::invokeMethod(list, "removeRequested", Q_ARG(QString, slug),
-                                       Q_ARG(QString, slug)))
+        auto* remove = rowMenu->findChild<QObject*>(QStringLiteral("removeWorkEntry"));
+        if (!check(remove && remove->property("wanted").toBool(), "the menu takes a work out") ||
+            !QMetaObject::invokeMethod(remove, "triggered"))
             return false;
         settle();
         auto* archive = byText(QStringLiteral("Archivar"));
@@ -160,23 +169,16 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
             return false;
         model->setArchivedOnly(true);
         settle();
-        auto* rowMenu = named("libraryRowMenu");
-        QVariant openedMenu;
-        if (!check(rowMenu &&
-                       QMetaObject::invokeMethod(rowMenu, "openForSlug",
-                                                 Q_RETURN_ARG(QVariant, openedMenu),
-                                                 Q_ARG(QVariant, slug)) &&
-                       openedMenu.toBool(),
-                   "archived row opens shared context menu"))
+        if (!check(openMenu(), "archived row opens shared context menu"))
             return false;
-        settle();
-        auto* restore = named("restoreArchivedEntry");
+        auto* restore = rowMenu->findChild<QObject*>(QStringLiteral("restoreArchivedEntry"));
         if (!check(restore != nullptr && restore->property("wanted").toBool(),
                    "archived row exposes restore action"))
             return false;
         if (!QMetaObject::invokeMethod(restore, "triggered"))
             return false;
-        QMetaObject::invokeMethod(rowMenu, "close");
+        if (auto* menu = rowMenu->findChild<QObject*>(QStringLiteral("workMenu")))
+            QMetaObject::invokeMethod(menu, "close");
         if (!check(model->archivedCount() == count, "restore action restores archive count"))
             return false;
         model->setArchivedOnly(false);

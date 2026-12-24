@@ -366,6 +366,7 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     QVariantMap state{{QStringLiteral("inLibrary"), entry != nullptr && !archived},
                       {QStringLiteral("archived"), archived},
                       {QStringLiteral("single"), entry != nullptr && isSingle(*entry)},
+                      {QStringLiteral("link"), display::webPage(slug)},
                       {QStringLiteral("episode"), -1.0},
                       {QStringLiteral("missing"), QVariantList{}}};
     if (entry != nullptr) {
@@ -420,6 +421,17 @@ void LibraryModel::addWork(const QString& slug, const QString& title, const QUrl
     // Its details and episodes follow from the network.
     if (const auto added = library_.add(recordOf(slug, title, poster)); !added) {
         emit message(display::storageError(added.error().message), true);
+        return;
+    }
+    emit addedToLibrary(slug, title);
+}
+
+void LibraryModel::addForLater(const QString& slug, const QString& title, const QUrl& poster) {
+    if (contains(slug)) {
+        return;
+    }
+    if (const auto saved = library_.saveForLater(recordOf(slug, title, poster)); !saved) {
+        emit message(display::storageError(saved.error().message), true);
         return;
     }
     emit addedToLibrary(slug, title);
@@ -1335,8 +1347,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             const bool group_named = named(group.title);
             for (const auto& slug : group.members) {
                 const auto idx = entry_index_.constFind(slug);
-                if (idx == entry_index_.cend())
+                if (idx == entry_index_.cend()) {
                     continue;
+                }
                 in_group.insert(slug);
                 if (shown(entries_[*idx], group_named)) {
                     ++visible_members;
@@ -1344,8 +1357,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                     latest = std::max(latest, entries_[*idx].lastActivityAt);
                 }
             }
-            if (visible_members == 0)
+            if (visible_members == 0) {
                 continue;
+            }
             shown_count += visible_members;
             draft.append({-1, group.id, 0, best, latest});
         }
@@ -1358,32 +1372,38 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     }
     shown_count_ = shown_count;
     const auto title_key = [this](const DraftRow& row) {
-        if (row.entry >= 0)
+        if (row.entry >= 0) {
             return sortKey(entries_[row.entry].title);
+        }
         const auto* group = franchiseFor(row.group);
         return group ? sortKey(group->title) : QString();
     };
     std::ranges::stable_sort(draft, [&](const DraftRow& a, const DraftRow& b) {
-        if (order_ == Order::Score && a.score != b.score)
+        if (order_ == Order::Score && a.score != b.score) {
             return a.score > b.score;
-        if (order_ == Order::Activity && a.activity != b.activity)
+        }
+        if (order_ == Order::Activity && a.activity != b.activity) {
             return a.activity > b.activity;
+        }
         return QString::localeAwareCompare(title_key(a), title_key(b)) < 0;
     });
     if (grouped_) {
         for (int row = 0; row < draft.size(); ++row) {
             const auto id = draft[row].group;
-            if (!id || !unfolded(id))
+            if (!id || !unfolded(id)) {
                 continue;
+            }
             const auto* group = franchiseFor(id);
-            if (!group)
+            if (!group) {
                 continue;
+            }
             QList<int> members;
             const bool group_named = named(group->title);
             for (const auto& slug : group->members) {
                 const auto idx = entry_index_.constFind(slug);
-                if (idx != entry_index_.cend() && shown(entries_[*idx], group_named))
+                if (idx != entry_index_.cend() && shown(entries_[*idx], group_named)) {
                     members.append(*idx);
+                }
             }
             std::ranges::stable_sort(members, [this](int a, int b) {
                 const auto ay = entries_[a].startYear.value_or(9999);
@@ -1392,8 +1412,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                            ? QString::localeAwareCompare(entries_[a].title, entries_[b].title) < 0
                            : ay < by;
             });
-            for (int member : members)
+            for (int member : members) {
                 draft.insert(++row, {member, id, 1});
+            }
         }
     }
 
@@ -1409,22 +1430,25 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             const auto& entry = entries_[item.entry];
             QString row_title = entry.title;
             if (item.depth > 0) {
-                if (const auto* group = franchiseFor(item.group))
+                if (const auto* group = franchiseFor(item.group)) {
                     row_title = distinctTitle(entry.title, group->title);
+                }
             }
             auto row = rowOf(entry);
             row.title = std::move(row_title);
             row.group = item.group;
             row.depth = item.depth;
             row.expanded = item.group != 0 && unfolded(item.group);
-            if (state_said && row.plain)
+            if (state_said && row.plain) {
                 row.line = row.facts;
+            }
             rows.append(std::move(row));
             continue;
         }
         const auto* group = franchiseFor(item.group);
-        if (!group)
+        if (!group) {
             continue;
+        }
         QList<int> matched;
         const bool group_named = named(group->title);
         bool group_ready = false;
@@ -1432,8 +1456,9 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         QList<double> group_failures;
         for (const auto& slug : group->members) {
             const auto idx = entry_index_.constFind(slug);
-            if (idx == entry_index_.cend())
+            if (idx == entry_index_.cend()) {
                 continue;
+            }
             if (entries_[*idx].unwatchedOnDisk > 0) {
                 group_ready = true;
             }
@@ -1695,8 +1720,9 @@ int LibraryModel::indexOf(const QString& slug) const {
 
 int LibraryModel::rowFor(const QString& slug) const {
     const int row = indexOf(slug);
-    if (row >= 0 || slug.isEmpty())
+    if (row >= 0 || slug.isEmpty()) {
         return row;
+    }
     const auto group = std::ranges::find_if(
         franchises_, [&](const auto& franchise) { return franchise.members.contains(slug); });
     return group == franchises_.end() ? -1 : indexOfGroup(group->id);
@@ -1712,23 +1738,27 @@ bool LibraryModel::contains(const QString& slug) const {
 
 QVariantMap LibraryModel::franchiseStep(const QString& slug) const {
     const auto it = member_franchise_index_.constFind(slug);
-    if (it == member_franchise_index_.cend())
+    if (it == member_franchise_index_.cend()) {
         return {};
+    }
     const auto& group = franchises_[*it];
-    if (group.members.size() < 2)
+    if (group.members.size() < 2) {
         return {};
+    }
     // Its letters and digits alone: "Ansatsu Kyoushitsu" names the series "Ansatsu Kyoushitsu".
     const auto letters = [](const QString& text) {
         QString kept;
         for (const auto c : text) {
-            if (c.isLetterOrNumber())
+            if (c.isLetterOrNumber()) {
                 kept.append(c.toCaseFolded());
+            }
         }
         return kept;
     };
     const auto* entry = entryFor(slug);
-    if (entry && letters(entry->title) == letters(group.title))
+    if (entry && letters(entry->title) == letters(group.title)) {
         return {};
+    }
     return {{QStringLiteral("id"), group.id}, {QStringLiteral("title"), group.title}};
 }
 
@@ -1807,8 +1837,9 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
 }
 
 void LibraryModel::setArchivedOnly(bool archived) {
-    if (archived_only_ == archived)
+    if (archived_only_ == archived) {
         return;
+    }
     archived_only_ = archived;
     collapsed_filtered_.clear();
     emit archivedOnlyChanged();
@@ -1816,9 +1847,11 @@ void LibraryModel::setArchivedOnly(bool archived) {
 }
 
 int LibraryModel::indexOfGroup(qint64 id) const {
-    for (int row = 0; row < rows_.size(); ++row)
-        if (rows_[row].isGroup && rows_[row].group == id)
+    for (int row = 0; row < rows_.size(); ++row) {
+        if (rows_[row].isGroup && rows_[row].group == id) {
             return row;
+        }
+    }
     return -1;
 }
 
@@ -1969,20 +2002,19 @@ void LibraryModel::rebuildFranchise() {
         for (const auto* member : members) {
             const auto& entry = *member;
             auto work = workMap(entry);
-            // Under its franchise, a work goes by what sets it apart, and by its year: the order
-            // they are in. All of them seen, that is not said on each.
+            // Under its franchise, a work goes by what sets it apart. All of them seen, that is not
+            // said on each.
             work.insert(QStringLiteral("shortTitle"), distinctTitle(entry.title, it->title));
             const auto line = work.value(QStringLiteral("line")).toString();
             work.insert(QStringLiteral("caption"),
-                        all_seen && line == u"Visto" ? work.value(QStringLiteral("facts"))
-                        : entry.startYear && !work.value(QStringLiteral("bad")).toBool()
-                            ? QString::number(*entry.startYear) + QStringLiteral(" · ") + line
-                            : line);
+                        all_seen && line == u"Visto" ? work.value(QStringLiteral("facts")) : line);
             works.append(work);
-            if (backdrop.isEmpty())
+            if (backdrop.isEmpty()) {
                 backdrop = entry.backdropUrl;
-            if (poster.isEmpty())
+            }
+            if (poster.isEmpty()) {
                 poster = entry.posterUrl;
+            }
             files += entry.downloadedEpisodes;
             episodes += episodesOf(entry);
             bytes += entry.downloadedBytes;
@@ -2286,8 +2318,9 @@ void LibraryModel::retryDownloads(const QString& slug) {
 }
 
 bool LibraryModel::setFranchiseMember(qint64 id, const QString& slug, bool included) {
-    if (!report(library_.repository().setFranchiseMember(id, slug, included)))
+    if (!report(library_.repository().setFranchiseMember(id, slug, included))) {
         return false;
+    }
     library_.announce(slug);
     reload();
     return true;
@@ -2301,8 +2334,9 @@ QVariantList LibraryModel::memberChoices(qint64 id) const {
     }
     QVariantList choices;
     for (const auto& entry : entries_) {
-        if (existing.contains(entry.slug))
+        if (existing.contains(entry.slug)) {
             continue;
+        }
         choices.append(workMap(entry));
     }
     return choices;
@@ -2310,19 +2344,23 @@ QVariantList LibraryModel::memberChoices(qint64 id) const {
 
 bool LibraryModel::createFranchise(const QString& title, const QStringList& slugs) {
     if (title.trimmed().isEmpty() || slugs.isEmpty() ||
-        !std::ranges::all_of(slugs, [this](const QString& slug) { return contains(slug); }))
+        !std::ranges::all_of(slugs, [this](const QString& slug) { return contains(slug); })) {
         return false;
+    }
     auto created = library_.repository().createFranchise(title.trimmed(), slugs.first());
-    if (!created)
+    if (!created) {
         return report(std::unexpected(created.error()));
+    }
     report({});
     for (const auto& slug : slugs) {
         if (slug != slugs.first() &&
-            !report(library_.repository().setFranchiseMember(*created, slug, true)))
+            !report(library_.repository().setFranchiseMember(*created, slug, true))) {
             break;
+        }
     }
-    for (const auto& slug : slugs)
+    for (const auto& slug : slugs) {
         library_.announce(slug);
+    }
     reload();
     openFranchise(*created);
     return error_.isEmpty();

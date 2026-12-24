@@ -6,6 +6,9 @@ import AnimeHub.Controls
 Menu {
     id: menu
 
+    // Over a notice (Toast), which would keep the pointer from its lines.
+    z: 210
+
     // Every entry, in order.
     property list<QtObject> entries
 

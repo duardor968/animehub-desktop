@@ -11,7 +11,8 @@ import AnimeHub.Controls
 Item {
     id: root
 
-    required property LibraryModel model
+    required property AppController app
+    readonly property LibraryModel model: app.library
     property string selectedSlug
     property var selectedGroup: 0
     // What the pane beside it shows: the home, the grid, the history, or an anime or a franchise.
@@ -28,9 +29,9 @@ Item {
     // `quiet`: reached with the arrows, the keyboard stays in the list.
     signal activated(string slug, bool quiet)
     signal franchiseActivated(var groupId, bool quiet)
-    signal removeRequested(string slug, string title)
+    // A work has left the library, from its menu.
+    signal removed(string slug)
     signal createFranchiseRequested(string slug, string title)
-    signal actionFailed(string text)
     signal searchCatalog(string text)
 
     // By LibraryModel.Filter.
@@ -431,9 +432,9 @@ Item {
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: rowMenu.openFor(row.index, row.slug, row.title, row.isGroup, null)
+                    onTapped: root.openMenu(row, null)
                 }
-                Keys.onMenuPressed: rowMenu.openFor(row.index, row.slug, row.title, row.isGroup, row)
+                Keys.onMenuPressed: root.openMenu(row, row)
 
                 contentItem: Item {
                     // Which way the franchise is, at the start of its line, and the way to turn it
@@ -531,86 +532,53 @@ Item {
         }
     }
 
-    // One shared row context menu for the entire library list (avoids N*5 QML objects per reload).
-    ActionMenu {
-        id: rowMenu
-        objectName: "libraryRowMenu"
-
-        property int rowIndex: -1
-        property string rowSlug: ""
-        property string rowTitle: ""
-        property bool rowIsGroup: false
-
-        entries: [openRow, createRow, groupsSeparator, toggleAllGroupsRow, removeSeparator, restoreRow, removeRow]
-
-        function openFor(index, slug, title, isGroup, anchor) {
-            rowIndex = index
-            rowSlug = slug
-            rowTitle = title
-            rowIsGroup = isGroup
-            if (anchor)
-                show(anchor)
-            else
-                showAtPointer()
+    // One of each for the whole list.
+    function openMenu(row, anchor) {
+        if (!row.isGroup) {
+            workMenu.openFor({ slug: row.slug, title: row.title, posterUrl: row.posterUrl, episode: -1 }, anchor)
+            return
         }
+        groupMenu.groupId = row.groupId
+        if (anchor)
+            groupMenu.show(anchor)
+        else
+            groupMenu.showAtPointer()
+    }
+    WorkMenu {
+        id: workMenu
+        objectName: "libraryRowMenu"
+        app: root.app
+        organises: true
+        onOpened: slug => root.activated(slug, false)
+        onCreateFranchiseRequested: (slug, title) => root.createFranchiseRequested(slug, title)
+        onRemoved: slug => root.removed(slug)
 
         function openForSlug(slug) {
             const index = root.model.indexOf(slug)
             if (index < 0)
                 return false
             list.positionViewAtIndex(index, ListView.Contain)
-            const item = list.itemAtIndex(index)
-            openFor(index, slug, item ? item.title : slug, false, item || list)
+            const row = list.itemAtIndex(index)
+            openFor({ slug: slug, title: row?.title ?? slug, posterUrl: row?.posterUrl ?? "", episode: -1 }, row ?? list)
             return true
         }
+    }
+    ActionMenu {
+        id: groupMenu
+
+        property var groupId: 0
+
+        entries: [openGroup, toggleAllGroups]
 
         MenuEntry {
-            id: openRow
-            text: rowMenu.rowIsGroup ? "Ver franquicia" : "Ver ficha"
-            onTriggered: root.activateRow(rowMenu.rowIndex, false)
+            id: openGroup
+            text: "Ver franquicia"
+            onTriggered: root.franchiseActivated(groupMenu.groupId, false)
         }
-
         MenuEntry {
-            id: createRow
-            wanted: !rowMenu.rowIsGroup
-            text: "Crear franquicia…"
-            onTriggered: root.createFranchiseRequested(rowMenu.rowSlug, rowMenu.rowTitle)
-        }
-
-        MenuSeparator {
-            id: groupsSeparator
-            property bool separator: true
-        }
-
-        MenuEntry {
-            id: toggleAllGroupsRow
-            wanted: root.model.grouped && root.model.hasGroups
-            text: root.model.allExpanded ? "Contraer todas las franquicias"
-                                         : "Expandir todas las franquicias"
+            id: toggleAllGroups
+            text: root.model.allExpanded ? "Contraer todas las franquicias" : "Expandir todas las franquicias"
             onTriggered: root.model.allExpanded ? root.model.collapseAll() : root.model.expandAll()
-        }
-
-        MenuSeparator {
-            id: removeSeparator
-            property bool separator: true
-        }
-
-        MenuEntry {
-            id: restoreRow
-            objectName: "restoreArchivedEntry"
-            wanted: !rowMenu.rowIsGroup && root.model.archivedOnly
-            text: "Restaurar a la biblioteca"
-            onTriggered: {
-                if (!root.model.archive([rowMenu.rowSlug], false))
-                    root.actionFailed(root.model.error)
-            }
-        }
-
-        MenuEntry {
-            id: removeRow
-            wanted: !rowMenu.rowIsGroup
-            text: root.model.archivedOnly ? "Eliminar…" : "Quitar de la biblioteca…"
-            onTriggered: root.removeRequested(rowMenu.rowSlug, rowMenu.rowTitle)
         }
     }
 }

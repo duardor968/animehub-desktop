@@ -532,9 +532,9 @@ private slots:
         QCOMPARE(first.value(QStringLiteral("facts")).toString(),
                  QStringLiteral("TV · 2012 · 2 ep."));
         // In order, by year, and where the user is with each.
-        QCOMPARE(first.value(QStringLiteral("caption")).toString(), QStringLiteral("2012 · Visto"));
+        QCOMPARE(first.value(QStringLiteral("caption")).toString(), QStringLiteral("Visto"));
         QCOMPARE(second.value(QStringLiteral("caption")).toString(),
-                 QStringLiteral("2014 · Siguiente · Ep. 2"));
+                 QStringLiteral("Siguiente · Ep. 2"));
         QCOMPARE(second.value(QStringLiteral("action")).toString(), QStringLiteral("play"));
         QCOMPARE(franchise.value(QStringLiteral("facts")).toString(),
                  QStringLiteral("2 animes · 2012–2014"));
@@ -584,8 +584,7 @@ private slots:
             }
             return lines;
         };
-        QCOMPARE(captions(done),
-                 (QStringList{QStringLiteral("2012 · Visto"), QStringLiteral("2014 · Al día")}));
+        QCOMPARE(captions(done), (QStringList{QStringLiteral("Visto"), QStringLiteral("Al día")}));
         // With every one of them seen, "Visto" on each would say nothing.
         auto over = **repo.anime(QStringLiteral("second"));
         over.status = api::AnimeStatus::Finished;
@@ -1612,6 +1611,8 @@ private slots:
         QVERIFY(value("missing").toList().isEmpty());
         QCOMPARE(value("episode").toDouble(), -1.0);
         QCOMPARE(value("episode", 3).toDouble(), 3.0);
+        QCOMPARE(value("link").toString(),
+                 QStringLiteral("https://animehub.duardo.dev/anime/") + slug);
 
         QSignalSpy added(&model, &LibraryModel::addedToLibrary);
         model.addWork(slug, QStringLiteral("New One"),
@@ -1650,6 +1651,17 @@ private slots:
         model.downloadWork(QStringLiteral("other"), QStringLiteral("Other"), {}, {7});
         QCOMPARE(added.size(), 2);
         QVERIFY(downloads.activeTaskFor(QStringLiteral("other"), 7));
+
+        // Saved from its card, it is in the library and not followed, until it is asked for.
+        const auto later = QStringLiteral("later");
+        const auto kept = [&](const char* key) {
+            return model.workState(later, -1).value(QLatin1StringView(key)).toBool();
+        };
+        model.addForLater(later, QStringLiteral("Later"), {});
+        QCOMPARE(added.size(), 3);
+        QTRY_VERIFY(kept("inLibrary") && kept("watchLater"));
+        model.setWatchLater({later}, false);
+        QTRY_VERIFY(kept("inLibrary") && !kept("watchLater"));
         downloads.shutdown([] {});
     }
 

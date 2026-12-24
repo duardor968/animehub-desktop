@@ -347,9 +347,10 @@ public:
     // ones the library still needs. In the library also `playText` ("Ver ep. 5", with its episode
     // on disk), `favorite`, `watchLater` and `franchise`, the id of its own or 0.
     Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
-    // For a work known by its card alone. Both say how it went (`addedToLibrary`,
-    // `queuedHeld`, `message`).
+    // For a work known by its card alone, `addForLater` without following it. They say how it went
+    // (`addedToLibrary`, `queuedHeld`, `message`).
     Q_INVOKABLE void addWork(const QString& slug, const QString& title, const QUrl& poster);
+    Q_INVOKABLE void addForLater(const QString& slug, const QString& title, const QUrl& poster);
     Q_INVOKABLE void downloadWork(const QString& slug, const QString& title, const QUrl& poster,
                                   const QList<double>& numbers);
     // The breadcrumb's step between the library and an anime: its franchise, {id, title}. Empty
