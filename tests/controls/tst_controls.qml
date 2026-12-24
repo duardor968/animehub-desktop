@@ -19,6 +19,7 @@ Item {
         TextField { id: field; placeholderText: "Correo" }
         SpinBox { id: spin; from: 1; to: 6; value: 2 }
     }
+    ComboBox { id: written; y: 400; editable: true; model: ["Uno", "Dos"] }
     ComboBox { id: low; y: 440; model: ["Uno", "Dos", "Tres", "Cuatro"] }
     Qt6.Button { id: foreign; y: 400; x: 300; text: "Qt" }
 
@@ -141,6 +142,55 @@ Item {
                 tryVerify(() => !item.popup.visible)
                 compare(item.currentIndex, 1)
             }
+        }
+
+        // The arrows point at an option; the mark stays on the chosen one until Return.
+        function test_comboMarksTheChosen() {
+            combo.currentIndex = 0
+            mouseClick(combo)
+            tryVerify(() => combo.popup.opened)
+            keyClick(Qt.Key_Down)
+            const options = combo.popup.contentItem
+            verify(options.itemAtIndex(0).marked && !options.itemAtIndex(0).highlighted)
+            verify(!options.itemAtIndex(1).marked && options.itemAtIndex(1).highlighted)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !combo.popup.visible)
+        }
+
+        // The window's notice (Toast) is over a dialog, and under what is being chosen from.
+        function test_whatIsOpenIsOverANotice() {
+            const notice = 200
+            menu.popup(root, 300, 100)
+            tryVerify(() => menu.opened)
+            verify(menu.contentItem.parent.z > notice)
+            menu.close()
+            mouseClick(low)
+            tryVerify(() => low.popup.opened)
+            verify(low.popup.contentItem.parent.z > notice)
+            low.popup.close()
+            tryVerify(() => !low.popup.visible && !menu.visible)
+        }
+
+        function test_whatIsWrittenHasTheEditMenu_data() {
+            return [{ tag: "TextField", editor: field }, { tag: "SpinBox", editor: spin.contentItem },
+                    { tag: "ComboBox", editor: written.contentItem }]
+        }
+        function test_whatIsWrittenHasTheEditMenu(data) {
+            const edit = data.editor.ContextMenu.menu
+            verify(edit)
+            compare(edit.editor, data.editor)
+            mouseClick(data.editor, 20, data.editor.height / 2, Qt.RightButton)
+            tryVerify(() => edit.opened)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !edit.visible)
+            // Where nothing is written there is none.
+            verify(!combo.contentItem.ContextMenu.menu)
+        }
+
+        // A name comes from outside: its signs are letters, never a format.
+        function test_textsArePlain() {
+            for (const item of [bare, box, named, shortEntry, button.ToolTip.toolTip])
+                compare(item.contentItem.textFormat, Text.PlainText, String(item))
         }
 
         function test_spinBoxLessIsOnTheLeft() {

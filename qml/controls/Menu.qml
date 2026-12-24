@@ -8,6 +8,7 @@ T.Menu {
     implicitWidth: Math.max(implicitBackgroundWidth, implicitContentWidth + leftPadding + rightPadding)
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     margins: 12
+    z: 300 // over the window's notices, which are over the dialogs
     padding: 6
     overlap: 4
     font.family: Tokens.text

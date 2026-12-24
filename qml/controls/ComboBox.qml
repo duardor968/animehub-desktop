@@ -22,6 +22,7 @@ T.ComboBox {
         width: ListView.view.width
         text: model[control.textRole]
         highlighted: control.highlightedIndex === index
+        marked: control.currentIndex === index
         hoverEnabled: control.hoverEnabled
     }
 
@@ -35,6 +36,7 @@ T.ComboBox {
 
     // A TextInput and not a Text: ComboBox measures its widest option with it.
     contentItem: TextInput {
+        id: words
         clip: width < implicitWidth
         text: control.editable ? control.editText : control.displayText
         font: control.font
@@ -48,6 +50,14 @@ T.ComboBox {
         inputMethodHints: control.inputMethodHints
         validator: control.validator
         selectByMouse: control.selectTextByMouse
+        T.ContextMenu.menu: written.item as T.Menu
+
+        // Most only choose.
+        Loader {
+            id: written
+            active: control.editable
+            sourceComponent: EditMenu { editor: words }
+        }
     }
 
     background: Rectangle {
@@ -69,6 +79,7 @@ T.ComboBox {
         height: Math.min(implicitContentHeight + topPadding + bottomPadding,
                          control.Window.height - topMargin - bottomMargin)
         margins: 8
+        z: 300 // as a menu
         padding: 6
         font: control.font
 

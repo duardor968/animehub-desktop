@@ -21,6 +21,7 @@ T.SpinBox {
     }
 
     contentItem: TextInput {
+        id: figure
         text: control.displayText
         font: control.font
         color: control.enabled ? Tokens.ink : Tokens.inkAt(0.34)
@@ -32,6 +33,7 @@ T.SpinBox {
         validator: control.validator
         inputMethodHints: control.inputMethodHints
         clip: width < implicitWidth
+        T.ContextMenu.menu: EditMenu { editor: figure }
     }
 
     component Step: Rectangle {

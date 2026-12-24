@@ -57,6 +57,7 @@ T.Switch {
         leftPadding: control.text !== "" && !control.mirrored ? control.indicator.width + control.spacing : 0
         rightPadding: control.text !== "" && control.mirrored ? control.indicator.width + control.spacing : 0
         text: control.text
+        textFormat: Text.PlainText
         font: control.font
         color: !control.enabled ? Tokens.inkAt(0.34) : control.down ? Tokens.inkAt(0.72) : Tokens.ink
         verticalAlignment: Text.AlignVCenter
