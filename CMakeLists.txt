@@ -284,6 +284,9 @@ qt_add_qml_module(animehub-desktop
     qml/settings/AboutPage.qml
     qml/settings/AppearanceSettingsPage.qml
     qml/settings/ChangelogDialog.qml
+    qml/settings/CleanupDialog.qml
+    qml/settings/DialogFoot.qml
+    qml/settings/DiskBar.qml
     qml/settings/DownloadsSettingsPage.qml
     qml/settings/GeneralSettingsPage.qml
     qml/settings/LibrarySettingsPage.qml
@@ -296,9 +299,13 @@ qt_add_qml_module(animehub-desktop
     qml/settings/SettingRow.qml
     qml/settings/SettingSwitch.qml
     qml/settings/SettingsPage.qml
+    qml/settings/StoragePage.qml
     qml/settings/ThemeChoice.qml
     qml/settings/UpdateFoot.qml
     qml/settings/UpdateSection.qml
+    qml/settings/WorkLine.qml
+    qml/settings/WorkList.qml
+    qml/settings/Working.qml
   RESOURCES
     assets/animehub.png
     qml/components/shaders/backdrop.frag.qsb

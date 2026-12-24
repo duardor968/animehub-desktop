@@ -1,0 +1,628 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import AnimeHub
+import AnimeHub.Controls
+
+// Ajustes › Almacenamiento: the disk, what watched episodes would give back, and what each anime
+// takes. For the keyboard the animes are one stop: the arrows go through them, Space chooses one
+// and Delete asks to clean it.
+Item {
+    id: page
+
+    required property AppController app
+    property bool shown: false
+    property int margin: 36
+
+    readonly property StorageView storage: app.storage
+    readonly property bool choosing: storage.selectedCount > 0
+    readonly property bool narrow: width - 2 * margin < 560
+    readonly property string gone: "No se encuentra la carpeta de descargas. Comprueba que su disco está conectado."
+
+    // What had the keyboard went with its anime: it goes to what comes next, undoing it.
+    function keepKeyboard() {
+        if (!page.shown || page.Window.activeFocusItem?.visible && inside(page.Window.activeFocusItem))
+            return
+        const head = list.headerItem as Head
+        if (head?.undoable)
+            head.undoButton.forceActiveFocus(InputModality.reason)
+        else
+            list.currentItem?.forceActiveFocus(InputModality.reason)
+    }
+    function inside(item) {
+        for (let at = item; at; at = at.parent)
+            if (at === page)
+                return true
+        return false
+    }
+
+    // The files of a disk that is back are linked again, and those of one that went are not.
+    function look() {
+        app.backup.refreshFiles()
+        storage.readDisk()
+    }
+
+    function follow() {
+        storage.active = shown
+        if (shown)
+            app.backup.refreshFiles()
+    }
+
+    onShownChanged: follow()
+    Component.onCompleted: follow()
+    Component.onDestruction: storage.active = false
+    // Out of the selection before out of Ajustes.
+    Keys.onEscapePressed: event => {
+        event.accepted = page.choosing && !page.storage.busy
+        if (event.accepted)
+            page.storage.selectAll(false)
+    }
+
+    Connections {
+        target: page.storage
+        function onMessage(text, problem) { outcome.show(text, problem) }
+        // At its start the page says the same, with the same button.
+        function onUndoable(text) {
+            if (list.atHead)
+                page.Accessible.announce(text)
+            else
+                outcome.show(text, false, "Deshacer", () => page.storage.undo())
+        }
+        function onBusyChanged() {
+            if (!page.storage.busy)
+                Qt.callLater(page.keepKeyboard)
+        }
+    }
+
+    // Every figure of the bar: AnimeHub's, the others', what is free and the whole disk.
+    component Key: Row {
+        id: key
+        required property color tone
+        required property string name
+        required property string figure
+
+        spacing: 8
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            width: 10
+            height: 10
+            radius: 3
+            color: key.tone
+            border.width: Tokens.outline
+            border.color: Tokens.contrastInk
+        }
+        Label {
+            text: key.name
+            color: Tokens.secondary
+            font.pixelSize: Tokens.metaSize
+        }
+        Label {
+            text: key.figure
+            font.pixelSize: Tokens.metaSize
+            font.weight: Font.DemiBold
+        }
+    }
+
+    component Head: ColumnLayout {
+        id: head
+
+        readonly property bool undoable: page.storage.undoText !== "" && !page.storage.busy
+        readonly property alias undoButton: undoAction
+
+        spacing: 0
+        // What it says comes a little later than the animes: they give way, not it.
+        onHeightChanged: if (!list.scrolled) list.toStart()
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 2
+            spacing: 10
+
+            Label {
+                Layout.alignment: Qt.AlignBaseline
+                text: page.storage.totalText
+                font.family: Tokens.display
+                font.pixelSize: Tokens.titleSize
+                font.weight: Font.DemiBold
+            }
+            Label {
+                Layout.alignment: Qt.AlignBaseline
+                Layout.fillWidth: true
+                text: page.storage.episodesText
+                color: Tokens.secondary
+                elide: Text.ElideRight
+            }
+            Label {
+                Layout.alignment: Qt.AlignBaseline
+                text: page.storage.diskText
+                color: Tokens.secondary
+            }
+        }
+
+        DiskBar {
+            Layout.fillWidth: true
+            Layout.topMargin: 12
+            visible: !page.storage.diskGone
+            known: page.storage.diskText !== ""
+            own: page.storage.diskShare
+            other: page.storage.diskOtherShare
+            Accessible.name: "Disco: " + [
+                "AnimeHub " + page.storage.diskOwnText,
+                "otros archivos " + page.storage.diskOtherText,
+                page.storage.diskText
+            ].join(", ")
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.topMargin: 10
+            // Its line is there from the start: the rows under it do not jump when it is read.
+            Layout.minimumHeight: 17
+            visible: !page.storage.diskGone
+            spacing: 20
+
+            Key {
+                visible: page.storage.diskOwnText !== ""
+                tone: Tokens.accent
+                name: "AnimeHub"
+                figure: page.storage.diskOwnText
+            }
+            Key {
+                visible: page.storage.diskOtherText !== ""
+                tone: Tokens.contrast ? Tokens.contrastFaint : Tokens.dark ? "#73737c" : "#8c8c98"
+                name: "Otros archivos"
+                figure: page.storage.diskOtherText
+            }
+            Label {
+                visible: text !== ""
+                text: page.storage.elsewhereText
+                color: Tokens.muted
+                font.pixelSize: Tokens.metaSize
+            }
+        }
+        Notice {
+            Layout.fillWidth: true
+            Layout.topMargin: 12
+            visible: page.storage.diskGone
+            text: page.gone
+            action: "Reintentar"
+            onActed: page.look()
+        }
+
+        SettingRow {
+            Layout.topMargin: 14
+            visible: page.storage.count > 0
+            label: "Episodios vistos"
+            value: page.storage.recoverableText
+            detail: page.storage.recoverableCount === 0 && page.storage.keptText === ""
+                    ? "No hay ninguno en disco"
+                    : [
+                        page.storage.recoverableCount === 1 ? "1 episodio"
+                        : page.storage.recoverableCount > 1 ? page.storage.recoverableCount + " episodios" : "",
+                        page.storage.keptText
+                    ].filter(part => part !== "").join(". ")
+            sentence: true
+
+            Button {
+                highlighted: true
+                text: "Mover a la Papelera…"
+                enabled: page.storage.recoverableCount > 0 && !page.storage.busy && !page.storage.diskGone
+                Accessible.name: "Mover a la Papelera todos los episodios vistos"
+                onClicked: page.storage.cleanAll()
+            }
+        }
+
+        SettingRow {
+            visible: head.undoable
+            label: page.storage.undoText
+
+            Button {
+                id: undoAction
+                text: "Deshacer"
+                onClicked: page.storage.undo()
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 20
+            Layout.bottomMargin: 6
+            visible: page.storage.count > 0
+            spacing: 12
+
+            CheckBox {
+                id: all
+                readonly property bool every: page.storage.selectedCount === page.storage.count
+
+                Layout.leftMargin: 8
+                enabled: !page.storage.busy
+                onEveryChanged: checked = every
+                Component.onCompleted: checked = every
+                onToggled: {
+                    page.storage.selectAll(checked)
+                    checked = every
+                }
+                Accessible.name: "Seleccionar todos los animes"
+                ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
+                ToolTip.delay: Tokens.tooltipDelay
+                ToolTip.timeout: Tokens.tooltipTimeout
+                ToolTip.text: every ? "Quitar la selección" : "Seleccionar todos"
+            }
+            Label {
+                text: page.storage.count === 1 ? "1 anime" : page.storage.count + " animes"
+                font.family: Tokens.display
+                font.pixelSize: Tokens.subSize
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                visible: !page.narrow
+                text: "Ordenar por"
+                color: Tokens.secondary
+                Accessible.ignored: true
+            }
+            SettingChoice {
+                room: 210
+                Layout.fillWidth: false
+                model: ["Tamaño", "Espacio de los vistos", "Título", "Más tiempo sin ver"]
+                syncedIndex: page.storage.sort
+                onActivated: index => {
+                    page.storage.sort = index
+                    list.currentIndex = 0
+                    list.toStart()
+                    list.scrolled = false
+                }
+                Accessible.name: "Ordenar por"
+            }
+        }
+
+        EmptyState {
+            Layout.fillWidth: true
+            Layout.topMargin: 72
+            Layout.bottomMargin: 40
+            visible: page.storage.loaded && page.storage.count === 0
+            glyph: Theme.icon.download
+            title: "No hay episodios en disco"
+            // They were, and their disk may be the reason.
+            readonly property bool lost: page.app.backup.missingEpisodes > 0 && !page.storage.diskGone
+            detail: lost ? page.app.backup.missingText + ". Comprueba que su disco está conectado."
+                    : page.storage.diskGone ? "" : "Los que descargues aparecerán aquí, por anime y con lo que ocupan."
+            action: lost ? "Reintentar" : ""
+            primary: false
+            onActed: page.look()
+        }
+    }
+
+    ListView {
+        id: list
+        objectName: "storageList"
+
+        // What the bar over its foot covers.
+        readonly property real pinnedBottom: foot.wanted ? foot.height + 20 : 0
+        // By the person, from its start.
+        property bool scrolled: false
+        readonly property bool atHead: contentY <= originY
+        onAtHeadChanged: if (atHead && outcome.acting) outcome.hide()
+
+        // With its margin, which positionViewAtBeginning() leaves out.
+        function toStart() {
+            positionViewAtBeginning()
+            contentY = originY - topMargin
+        }
+        // In sight, clear of the bar over the foot.
+        function show(row) {
+            positionViewAtIndex(row, ListView.Contain)
+            const item = itemAtIndex(row)
+            const under = item ? item.y + item.height - (contentY + height - pinnedBottom) : 0
+            if (under > 0)
+                contentY += under
+            scrolled = !atYBeginning
+        }
+
+        anchors.fill: parent
+        clip: true
+        model: page.storage
+        reuseItems: true
+        leftMargin: page.margin
+        rightMargin: page.margin
+        onLeftMarginChanged: contentX = -leftMargin
+        topMargin: 4
+        bottomMargin: 24 + pinnedBottom
+        boundsBehavior: Flickable.StopAtBounds
+        highlightFollowsCurrentItem: false
+        onMovementEnded: scrolled = !atYBeginning
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AlwaysOn
+            onPressedChanged: if (!pressed) list.scrolled = !list.atYBeginning
+        }
+        Accessible.role: Accessible.List
+        Accessible.name: "Animes por lo que ocupan"
+
+        header: Head { width: list.width - 2 * page.margin }
+
+        delegate: ItemDelegate {
+            id: row
+
+            required property int index
+            required property string slug
+            required property string title
+            required property url posterUrl
+            required property string sizeText
+            required property real share
+            required property string episodesText
+            required property string recoverableText
+            required property int recoverableCount
+            required property real recoverableShare
+            required property bool selected
+
+            function go(step) {
+                const to = Math.max(0, Math.min(list.count - 1, index + step))
+                list.currentIndex = to
+                list.show(to)
+                list.currentItem?.forceActiveFocus(InputModality.reason)
+            }
+
+            width: ListView.view.width - 2 * page.margin
+            height: 64
+            leftPadding: 8
+            rightPadding: 4
+            // One of them is the keyboard's stop; the one that has it, until it leaves.
+            activeFocusOnTab: ListView.isCurrentItem || activeFocus
+            enabled: !page.storage.busy
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: selected
+            Accessible.name: [title, sizeText, episodesText,
+                              recoverableText !== "" ? recoverableText + " vistos" : ""]
+                             .filter(part => part !== "").join(", ")
+            Accessible.onToggleAction: click()
+            onClicked: {
+                list.currentIndex = index
+                page.storage.select(slug, !selected)
+                list.show(index)
+            }
+            Keys.onUpPressed: go(-1)
+            Keys.onDownPressed: go(1)
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Delete && recoverableCount > 0) {
+                    event.accepted = true
+                    page.storage.clean([slug])
+                } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                    event.accepted = true
+                    go(event.key === Qt.Key_Home ? -list.count : list.count)
+                } else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                    event.accepted = true
+                    go((event.key === Qt.Key_PageUp ? -1 : 1) * Math.max(1, Math.floor(list.height / height) - 1))
+                }
+            }
+
+            contentItem: Item {
+                // As the row says it: the row is what is pressed.
+                Rectangle {
+                    id: box
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 20
+                    height: 20
+                    radius: 6
+                    color: row.selected ? (row.hovered ? Tokens.accentFillHover : Tokens.accentFill)
+                                        : Tokens.layer(row.hovered ? 0.06 : 0)
+                    border.width: row.selected ? Tokens.outline : 2
+                    border.color: Tokens.edge(row.hovered ? 0.70 : 0.42)
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        visible: row.selected
+                        glyph: Theme.icon.check
+                        size: 12
+                        color: Tokens.accentInk
+                    }
+                }
+                Picture {
+                    id: poster
+                    anchors.left: box.right
+                    anchors.leftMargin: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 34
+                    height: 48
+                    source: row.posterUrl
+                }
+                Column {
+                    anchors.left: poster.right
+                    anchors.leftMargin: 14
+                    anchors.right: figures.left
+                    anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+
+                    Label {
+                        width: parent.width
+                        text: row.title
+                        elide: Text.ElideRight
+                        ToolTip.visible: row.hovered && truncated
+                        ToolTip.delay: Tokens.tooltipDelay
+                        ToolTip.timeout: Tokens.tooltipTimeout
+                        ToolTip.text: text
+                    }
+                    Label {
+                        width: parent.width
+                        text: row.episodesText
+                        color: Tokens.muted
+                        font.pixelSize: Tokens.metaSize
+                        elide: Text.ElideRight
+                    }
+                }
+                // Of the largest one: the whole, and what of it is watched and can go.
+                Item {
+                    id: figures
+                    anchors.right: action.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: page.narrow ? 124 : 190
+                    height: 40
+
+                    Label {
+                        anchors.right: parent.right
+                        text: row.sizeText
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        anchors.left: parent.left
+                        anchors.baseline: parent.top
+                        anchors.baselineOffset: 15
+                        visible: text !== ""
+                        text: row.recoverableText !== "" ? row.recoverableText + (page.narrow ? "" : " vistos") : ""
+                        color: Tokens.accentText
+                        font.pixelSize: Tokens.metaSize
+                    }
+                    Rectangle {
+                        y: 28
+                        width: parent.width
+                        height: 5
+                        radius: 2.5
+                        color: Tokens.layer(0.07)
+                        border.width: Tokens.outline
+                        border.color: Tokens.contrastInk
+
+                        Rectangle {
+                            width: Math.max(height, parent.width * row.share)
+                            height: parent.height
+                            radius: 2.5
+                            color: Tokens.contrast ? Tokens.contrastFaint : Tokens.layer(0.30)
+                        }
+                        Rectangle {
+                            visible: row.recoverableCount > 0
+                            width: Math.max(height, parent.width * row.recoverableShare)
+                            height: parent.height
+                            radius: 2.5
+                            color: Tokens.accent
+                        }
+                    }
+                }
+                ToolButton {
+                    id: action
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    focusPolicy: Qt.NoFocus
+                    display: AbstractButton.IconOnly
+                    icon.source: Theme.source(Theme.icon.trash)
+                    icon.width: 16
+                    icon.height: 16
+                    enabled: row.recoverableCount > 0 && !page.storage.busy && !page.storage.diskGone
+                    opacity: enabled ? 1 : 0
+                    text: row.recoverableCount === 1 ? "Mover a la Papelera el episodio visto…"
+                          : "Mover a la Papelera los " + row.recoverableCount + " episodios vistos…"
+                    onClicked: page.storage.clean([row.slug])
+                }
+            }
+        }
+    }
+
+    // What is chosen, or how the moving goes, over the foot of the list.
+    Item {
+        id: foot
+
+        readonly property bool wanted: page.choosing || page.storage.busy
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: page.margin
+        anchors.rightMargin: page.margin
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        height: 60
+        visible: opacity > 0
+        opacity: wanted ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+        Accessible.role: Accessible.ToolBar
+        Accessible.name: page.storage.busy ? page.storage.activityText : chosen.text
+
+        // The rows under it are not pressed through it.
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            onWheel: wheel => wheel.accepted = false
+        }
+        Surface { anchors.fill: parent }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            visible: !page.storage.busy
+            spacing: 6
+
+            ToolButton {
+                display: AbstractButton.IconOnly
+                icon.source: Theme.source(Theme.icon.cancel)
+                icon.width: 14
+                icon.height: 14
+                text: "Quitar la selección (Esc)"
+                onClicked: {
+                    page.storage.selectAll(false)
+                    list.currentItem?.forceActiveFocus(InputModality.reason)
+                }
+            }
+            Label {
+                id: chosen
+                Layout.fillWidth: true
+                text: (page.storage.selectedCount === 1 ? "1 seleccionado"
+                                                        : page.storage.selectedCount + " seleccionados")
+                      + (page.storage.selectedText !== "" ? " · " + page.storage.selectedText + " vistos"
+                                                          : " · Sin episodios vistos")
+                elide: Text.ElideRight
+            }
+            Button {
+                highlighted: true
+                text: "Mover a la Papelera…"
+                enabled: page.storage.selectedRecoverable > 0 && !page.storage.diskGone
+                Accessible.name: "Mover a la Papelera los episodios vistos de los animes seleccionados"
+                onClicked: page.storage.cleanSelected()
+            }
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 20
+            anchors.rightMargin: 12
+            visible: page.storage.busy
+            spacing: 20
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: page.storage.activityText
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        text: page.storage.busyText
+                        color: Tokens.secondary
+                    }
+                }
+                ProgressBar {
+                    Layout.fillWidth: true
+                    value: page.storage.progress
+                    Accessible.name: page.storage.activityText
+                }
+            }
+            Button {
+                text: "Cancelar"
+                onClicked: page.storage.stop()
+            }
+        }
+    }
+
+    CleanupDialog {
+        id: question
+        storage: page.storage
+    }
+
+    Toast {
+        id: outcome
+        bottomInset: 28
+    }
+}
