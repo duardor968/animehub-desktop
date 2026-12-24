@@ -2003,6 +2003,37 @@ private slots:
         QCOMPARE(f_.manager->putBack(removed), 1);
         QCOMPARE(f_.taskFor(kFrieren, 1)->bytesDone, half);
     }
+
+    // Its own holes are still to be written: a download that fills the disk needs their room too,
+    // when it stops and when it starts again.
+    void aTransferWithHolesNeedsTheirRoom() {
+        const auto [removed, partials] = removeHalfDone({1});
+        const auto size = megaEncrypted().size();
+        const auto short_of = [](qint64 bytes) { return 256LL * 1024 * 1024 + bytes - 1; };
+        int transfers = 0;
+        f_.engine->setAddHandler([&](FakeTransferEngine::Entry& entry) {
+            ++transfers;
+            FakeTransferEngine::writeBytes(entry.partialPath, {});
+            (void)QFile::resize(entry.partialPath, size / 2);
+            // What the removed one leaves is enough the first time.
+            room_ = [left = short_of(2 * size), first = partials[1]] {
+                return left + (QFileInfo::exists(first) ? 0 : 1);
+            };
+            entry.status = decltype(entry.status)::Error;
+            entry.errorCode = 9;
+            return std::optional<QString>();
+        });
+        const auto id = downloadBebop(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->active(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::NoSpace);
+        QCOMPARE(transfers, 2);
+        QVERIFY(!QFileInfo::exists(partials[1]));
+        room_ = [left = short_of(2 * size)] { return left; };
+        f_.manager->retry(id);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->active(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->issue, TaskIssue::NoSpace);
+        QCOMPARE(transfers, 2);
+    }
 #endif
 
     // Red zone: with its disk away, an episode asked for by hand, or already in the queue, makes
