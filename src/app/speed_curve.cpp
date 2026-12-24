@@ -483,8 +483,7 @@ QImage SpeedCurve::painted(qreal ratio) const {
     };
     QLinearGradient own_body(0, top_room_, 0, foot());
     own_body.setColorAt(0, toned(tone_, body_));
-    own_body.setColorAt(0.85, toned(tone_, body_ * 0.29));
-    own_body.setColorAt(1, toned(tone_, 0));
+    own_body.setColorAt(1, toned(tone_, body_ * 0.16));
 
     const qreal pixel = 1 / ratio;
     QPolygonF own;
@@ -505,7 +504,7 @@ QImage SpeedCurve::painted(qreal ratio) const {
                 painter.setBrush(toned(second_, body_ * 0.5));
                 painter.drawPolygon(lent);
                 auto body = own;
-                body << QPointF(own.last().x(), foot()) << QPointF(own.first().x(), foot());
+                body << QPointF(own.last().x(), height()) << QPointF(own.first().x(), height());
                 painter.setBrush(own_body);
                 painter.drawPolygon(body);
             }

@@ -88,16 +88,14 @@ void main() {
         float added = clamp((ownTop - allTop) / 3.0, 0.0, 1.0);
 
         // The light is measured straight down, not across the line: it goes on the same from one
-        // stretch to the next. The body is denser the higher it goes, and comes to nothing at the
-        // foot: the page goes on.
+        // stretch to the next. The body is denser the higher it goes, and what is left of it at
+        // the foot rests there: it ends in the same row as the line does at nothing.
         float up = clamp((foot - y) / max(1.0, foot - look.z), 0.0, 1.0);
-        float ground = smoothstep(0.0, 14.0, foot - y);
-        float lit = (light.x * (0.16 + 0.84 * up) + light.y * exp(-max(y - ownTop, 0.0) / 11.0)) * ground;
+        float lit = light.x * (0.16 + 0.84 * up) + light.y * exp(-max(y - ownTop, 0.0) / 11.0);
         float inOwn = clamp(own / box.z + 0.5, 0.0, 1.0);
         float inAll = clamp(all / box.z + 0.5, 0.0, 1.0);
         float depth = clamp((ownTop - y) / max(1.0, ownTop - allTop), 0.0, 1.0);
-        float lent = (light.x * 0.62 * mix(0.7, 1.0, depth) + light.y * 0.5 * exp(-max(y - allTop, 0.0) / 11.0))
-                   * smoothstep(0.0, 4.0, foot - y);
+        float lent = light.x * 0.62 * mix(0.7, 1.0, depth) + light.y * 0.5 * exp(-max(y - allTop, 0.0) / 11.0);
         colour = over(colour, second.rgb, second.a * min(1.0, lent) * inAll * (1.0 - inOwn) * added);
         colour = over(colour, tone.rgb, tone.a * min(1.0, lit) * inOwn);
         // What the line itself sheds upwards.
