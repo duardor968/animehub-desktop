@@ -57,7 +57,13 @@ Item {
         }
         picked = next
     }
-    function chooseAll() { picked = Object.fromEntries(library.allWorks().map(slug => [slug, true])) }
+    function pick(slugs) {
+        const next = {}
+        for (const slug of slugs)
+            next[slug] = true
+        picked = next
+    }
+    function chooseAll() { pick(library.allWorks()) }
     function clearSelection() {
         picked = {}
         from = ""
@@ -116,7 +122,7 @@ Item {
             const here = new Set(root.library.allWorks())
             const left = root.slugs.filter(slug => here.has(slug))
             if (left.length < root.slugs.length)
-                root.picked = Object.fromEntries(left.map(slug => [slug, true]))
+                root.pick(left)
         }
     }
 
@@ -302,7 +308,7 @@ Item {
         objectName: "franchiseMenu"
         property var group: ({ works: [] })
 
-        entries: [openGroup, selectGroup, groupLine, restoreGroup, removeGroup]
+        entries: [openGroup, selectGroup, restoreGroup, groupLine, removeGroup]
 
         function openFor(row, anchor) {
             group = { id: row.groupId, title: row.title, key: row.key, works: row.works }

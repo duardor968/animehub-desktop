@@ -140,7 +140,7 @@ Rectangle {
     ActionMenu {
         id: menu
 
-        entries: [allEntry, favoriteEntry, laterEntry, removalLine, franchiseEntry, removeEntry]
+        entries: [allEntry, favoriteEntry, laterEntry, franchiseEntry, removalLine, removeEntry]
 
         MenuEntry {
             id: allEntry

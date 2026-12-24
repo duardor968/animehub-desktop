@@ -198,7 +198,7 @@ Item {
         leftMargin: Theme.section
         bottomMargin: 8
         cellWidth: cardWidth + Theme.posterGap
-        cellHeight: Theme.posterCardHeight(cardWidth) + Theme.posterGap
+        cellHeight: Theme.posterCardHeight(cardWidth) + 18 + Theme.posterGap
         activeFocusOnTab: count > 0
         keyNavigationEnabled: true
         highlightFollowsCurrentItem: false
@@ -234,12 +234,14 @@ Item {
             text: modelData.shortTitle
             posterUrl: modelData.posterUrl
             caption: modelData.caption
+            // Its kind and year, which are the caption once everything is seen.
+            detail: modelData.facts === modelData.caption ? "" : modelData.facts
             mood: modelData.bad ? "bad" : ""
             progress: modelData.progress
             fresh: modelData.fresh
             quickAction: modelData.action
             quickName: modelData.actionText
-            Accessible.name: [modelData.title, caption, fresh ? "nuevo" : "", modelData.diskText].filter(part => part !== "").join(", ")
+            Accessible.name: [modelData.title, caption, detail, fresh ? "nuevo" : "", modelData.diskText].filter(part => part !== "").join(", ")
             // Its whole name, and what it takes up.
             ToolTip.visible: hovered || focusShown
             ToolTip.text: modelData.title + "\n" + modelData.diskText
@@ -273,7 +275,7 @@ Item {
     }
     ActionMenu {
         id: groupMenu
-        entries: [addEntry, groupLine, restoreEntry, removeEntry]
+        entries: [addEntry, restoreEntry, groupLine, removeEntry]
 
         MenuEntry {
             id: addEntry
