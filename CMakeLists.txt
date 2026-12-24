@@ -276,6 +276,10 @@ qt_add_qml_module(animehub-desktop
     qml/library/LibraryPosters.qml
     qml/library/LibraryRemovalDialog.qml
     qml/library/LibraryTable.qml
+    qml/library/PlaylistMenu.qml
+    qml/library/PlaylistPage.qml
+    qml/library/PlaylistRow.qml
+    qml/library/PlaylistShelf.qml
     qml/library/SelectionActions.qml
     qml/library/UpcomingAgenda.qml
     qml/schedule/DayTabs.qml

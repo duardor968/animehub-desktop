@@ -9,6 +9,10 @@ Item {
 
     required property AnimeView view
 
+    readonly property UpNextView playlist: ApplicationWindow.window?.app.upNext ?? null // qmllint disable missing-property
+    // Its place in the playlist; -1 out of it.
+    property int queued: -1
+
     // A card or a row: number, label, watched, hasFile, first and downloadState.
     property var episode: null
 
@@ -17,6 +21,7 @@ Item {
     // Without an `anchor`, at the pointer.
     function show(episode, anchor) {
         root.episode = episode
+        queued = playlist?.rowOf(view.slug, episode.number) ?? -1
         if (anchor)
             options.show(anchor, true)
         else
@@ -36,8 +41,9 @@ Item {
         readonly property real number: root.episode?.number ?? 0
 
         // What removes things, last and apart.
-        entries: [watchedEntry, throughEntry, positionEntry, selectEntry, fileSeparator, revealEntry,
-                  removalSeparator, cancelEntry, trashEntry]
+        entries: [watchedEntry, throughEntry, positionEntry, selectEntry, playlistSeparator, nextEntry,
+                  queueEntry, unqueueEntry, fileSeparator, revealEntry, removalSeparator, cancelEntry,
+                  trashEntry]
 
         MenuEntry {
             id: watchedEntry
@@ -60,6 +66,28 @@ Item {
             id: selectEntry
             text: "Seleccionar"
             onTriggered: root.selectRequested(options.number)
+        }
+        MenuSeparator {
+            id: playlistSeparator
+            property bool separator: true
+        }
+        MenuEntry {
+            id: nextEntry
+            wanted: root.queued !== 0
+            text: "Reproducir a continuación"
+            onTriggered: root.playlist.playNext(root.view.slug, options.number)
+        }
+        MenuEntry {
+            id: queueEntry
+            wanted: root.queued < 0
+            text: "Añadir a la lista de reproducción"
+            onTriggered: root.playlist.append(root.view.slug, options.number)
+        }
+        MenuEntry {
+            id: unqueueEntry
+            wanted: root.queued >= 0
+            text: "Quitar de la lista de reproducción"
+            onTriggered: root.playlist.removeEpisode(root.view.slug, options.number)
         }
         MenuSeparator {
             id: fileSeparator

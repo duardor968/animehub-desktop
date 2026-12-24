@@ -356,9 +356,9 @@ public:
     Q_INVOKABLE bool contains(const QString& slug) const;
     // What a work's menu offers, wherever its card is: `inLibrary`, `archived`, `single` (a
     // film), `failed` (some download of it), `episode` (the card's, if it can be downloaded; else
-    // -1) and `missing`, the unwatched ones the library still needs. In the library also `playText`
-    // ("Ver ep. 5", with its episode on disk), `favorite`, `watchLater` and `franchise`, the id of
-    // its own or 0.
+    // -1), `missing`, the unwatched ones the library still needs, and `next`, the one it goes on
+    // with (or -1). In the library also `playText` ("Ver ep. 5", with its episode on disk),
+    // `favorite`, `watchLater` and `franchise`, the id of its own or 0.
     Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
     // For a work known by its card alone, `addForLater` without following it. They say how it went
     // (`addedToLibrary`, `queuedHeld`, `message`).

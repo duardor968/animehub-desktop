@@ -19,6 +19,11 @@ Item {
     readonly property real episode: (known.episode ?? -1) >= 0 ? known.episode
                                     : missing.length === 1 ? missing[0] : -1
 
+    // For the playlist, of a work of the library: the card's, or the one it goes on with. And its
+    // place there, or -1.
+    readonly property real next: !known.inLibrary ? -1 : known.episode >= 0 ? known.episode : known.next
+    property int queued: -1
+
     // Lines of the page's own, with those that copy.
     default property list<QtObject> extra
     // In the menu from the first moment, where nothing of them shows until it opens.
@@ -36,6 +41,7 @@ Item {
         if (!state.inLibrary && !state.archived && app.catalog.isFilm(work.slug))
             state.single = true
         known = state
+        queued = next >= 0 ? app.upNext.rowOf(work.slug, next) : -1
         if (!anchor) {
             menu.showAtPointer()
             return
@@ -51,10 +57,11 @@ Item {
     ActionMenu {
         id: menu
         objectName: "workMenu"
-        // What it is for, how it is kept, what is taken of it, and apart, what takes it out.
-        entries: [playEntry, openEntry, retryEntry, episodeEntry, missingEntry, addEntry, restoreEntry, keepLine,
-                  favoriteEntry, laterEntry, createEntry, detachEntry, copyLine, ...root.extra, copyEntry,
-                  linkEntry, removeLine, removeEntry, deleteEntry]
+        // What it is for, the playlist, how it is kept, what is taken of it, and apart, what takes it out.
+        entries: [playEntry, openEntry, retryEntry, episodeEntry, missingEntry, addEntry, restoreEntry,
+                  playlistLine, nextEntry, queueEntry, unqueueEntry, keepLine, favoriteEntry, laterEntry,
+                  createEntry, detachEntry, copyLine, ...root.extra, copyEntry, linkEntry, removeLine,
+                  removeEntry, deleteEntry]
 
         // «Ver ep. 5», with it on disk.
         MenuEntry {
@@ -92,6 +99,28 @@ Item {
                 else
                     question.active = true
             }
+        }
+        MenuSeparator {
+            id: playlistLine
+            property bool separator: true
+        }
+        MenuEntry {
+            id: nextEntry
+            wanted: root.next >= 0 && root.queued !== 0
+            text: "Reproducir a continuación"
+            onTriggered: root.app.upNext.playNext(root.work.slug, root.next)
+        }
+        MenuEntry {
+            id: queueEntry
+            wanted: root.next >= 0 && root.queued < 0
+            text: "Añadir a la lista de reproducción"
+            onTriggered: root.app.upNext.append(root.work.slug, root.next)
+        }
+        MenuEntry {
+            id: unqueueEntry
+            wanted: root.queued >= 0
+            text: "Quitar de la lista de reproducción"
+            onTriggered: root.app.upNext.removeEpisode(root.work.slug, root.next)
         }
         MenuSeparator {
             id: keepLine

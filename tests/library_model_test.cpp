@@ -1801,6 +1801,7 @@ private slots:
         QVERIFY(value("missing").toList().isEmpty());
         QCOMPARE(value("episode").toDouble(), -1.0);
         QCOMPARE(value("episode", 3).toDouble(), 3.0);
+        QCOMPARE(value("next").toDouble(), -1.0);
         QCOMPARE(value("link").toString(),
                  QStringLiteral("https://animehub.duardo.dev/anime/") + slug);
 
@@ -1820,6 +1821,7 @@ private slots:
                                   false));
         service.announce(slug);
         QTRY_COMPARE(value("missing").toList(), (QVariantList{1.0, 2.0, 3.0}));
+        QCOMPARE(value("next").toDouble(), 1.0);
 
         // Queued, it is no longer offered; on disk, neither.
         model.downloadWork(slug, QStringLiteral("New One"), {}, {2});
@@ -1835,6 +1837,7 @@ private slots:
         QVERIFY(value("archived").toBool());
         QVERIFY(!value("inLibrary").toBool());
         QCOMPARE(value("episode", 1).toDouble(), -1.0);
+        QCOMPARE(value("next").toDouble(), -1.0);
         QVERIFY(value("missing").toList().isEmpty());
 
         // A download of a work that was not there brings it in.

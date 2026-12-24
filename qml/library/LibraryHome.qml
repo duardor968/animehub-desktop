@@ -17,7 +17,7 @@ Item {
     readonly property bool empty: library.total === 0
     readonly property bool led: Boolean(library.featured.slug)
     readonly property bool idle: !empty && !led && library.readyCount === 0 && library.downloadCount === 0
-                                 && library.nextShelf.count === 0
+                                 && library.nextShelf.count === 0 && app.upNext.count === 0
     readonly property bool twoZone: width >= 840 && !empty
     readonly property int railWidth: width >= 1000 ? 320 : 288
     // Cinematic, with «Para ver» whole under it in a 768 px window.
@@ -26,6 +26,9 @@ Item {
     readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
 
     signal activated(string slug)
+    // An episode of the playlist, and all of it.
+    signal episodeActivated(string slug, real number)
+    signal playlistRequested()
     signal browseCatalog()
     signal openSchedule()
 
@@ -131,7 +134,7 @@ Item {
                         else
                             root.openWork(featured.slug)
                     }
-                    onNext: ready.focusRow()
+                    onNext: (playlist.visible ? playlist : ready).focusRow()
                     onMenuRequested: anchor => menu.openFor(featured, anchor)
                 }
             }
@@ -170,6 +173,14 @@ Item {
                 onActed: root.library.retrySchedule()
             }
 
+            PlaylistShelf {
+                id: playlist
+                width: parent.width
+                app: root.app
+                onOpened: (slug, number) => root.episodeActivated(slug, number)
+                onAllRequested: root.playlistRequested()
+                onReachedStart: if (root.led) lead.forceFocus(Qt.BacktabFocusReason)
+            }
             Shelf {
                 id: ready
                 width: parent.width
@@ -181,7 +192,7 @@ Item {
                 ratio: 9 / 16
                 textHeight: 73
                 tileBelow: 3
-                onReachedStart: if (root.led) lead.forceFocus(Qt.BacktabFocusReason)
+                onReachedStart: if (root.led && !playlist.visible) lead.forceFocus(Qt.BacktabFocusReason)
 
                 card: EpisodeCard {
                     id: episode

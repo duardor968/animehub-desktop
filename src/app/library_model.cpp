@@ -388,6 +388,7 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
                       {QStringLiteral("link"), display::webPage(slug)},
                       {QStringLiteral("failed"), false},
                       {QStringLiteral("episode"), -1.0},
+                      {QStringLiteral("next"), -1.0},
                       {QStringLiteral("missing"), QVariantList{}}};
     if (entry != nullptr) {
         const auto it = member_franchise_index_.constFind(slug);
@@ -411,6 +412,7 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
         state.insert(QStringLiteral("begun"), begun(*entry));
         state.insert(QStringLiteral("downloadText"),
                      batchText(static_cast<int>(missing.size()), begun(*entry)));
+        state.insert(QStringLiteral("next"), entry->resumeNumber.value_or(-1));
     }
     if (episode >= 0 && !downloads_.activeTaskFor(slug, episode)) {
         const auto stored = library_.repository().episode(slug, episode);
