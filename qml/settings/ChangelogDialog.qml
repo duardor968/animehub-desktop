@@ -174,8 +174,8 @@ ModalDialog {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             // Only those on view are made to open it, and the rest in its spare time: how long the
-            // page is, which the bar shows, is a guess until then. Enough for some forty versions.
-            cacheBuffer: 16000
+            // page is, which the bar shows, is a guess until then. Enough for some sixty versions.
+            cacheBuffer: 32000
             // A page to read: none of its versions has the keyboard, which would bring that one on
             // view. A list makes one the current one with each new count.
             currentIndex: -1
@@ -223,11 +223,14 @@ ModalDialog {
                 readonly property string badge: dialog.badgeOf(row)
 
                 width: notes.width - 14
-                height: body.height + (index < notes.count - 1 ? 36 : 0)
+                height: body.height + (index < notes.count - 1 ? 36 : ring)
+                // The keyboard's ring round the link, whole inside the page.
+                readonly property int ring: 5
 
                 Column {
                     id: body
-                    width: parent.width
+                    x: section.ring
+                    width: parent.width - x
                     spacing: 10
 
                     Item {

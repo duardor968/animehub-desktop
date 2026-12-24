@@ -264,6 +264,13 @@ Item {
         function test_scrollStopsAtItsEnds() {
             const page = scroll.contentItem
             verify(page.contentHeight > page.height)
+            // Its bar says how much of the page is seen, and where, and moves it.
+            const bar = scroll.ScrollBar.vertical
+            fuzzyCompare(bar.size, page.height / page.contentHeight, 0.001)
+            bar.position = 0.5 * (1 - bar.size)
+            fuzzyCompare(page.contentY, 0.5 * (page.contentHeight - page.height), 1)
+            page.contentY = 0
+            fuzzyCompare(bar.position, 0, 0.001)
             page.flick(0, 4000)
             for (let turn = 0; turn < 10; ++turn) {
                 verify(page.contentY >= 0)

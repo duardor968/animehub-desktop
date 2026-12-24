@@ -42,7 +42,8 @@ Item {
     readonly property int gap: Theme.posterGap
     readonly property int columns: Math.max(1, Math.round((width + gap) / (itemTarget + gap)))
     // Never below 0, as a page not laid out yet would say: the list would build every card.
-    readonly property real cardWidth: Math.max(0, (width - (columns - 1) * gap) / columns)
+    // Whole pixels: with parts of one, a list loses the place of the cards it no longer keeps.
+    readonly property real cardWidth: Math.max(0, Math.floor((width - (columns - 1) * gap) / columns))
     readonly property bool tiled: tile !== null && list.count > 0 && list.count < Math.min(tileBelow, columns)
     // The first whole card on view, or that will be once the row stops; kept across resizes.
     property int first: 0
@@ -84,6 +85,8 @@ Item {
     // A turn of the wheel, 120 a notch and forwards below 0. What comes in smaller parts (fingers, a
     // wheel without notches) takes the row with it, `pixels` if it says how many.
     function turn(angle, pixels) {
+        if (angle === 0 && pixels === 0) // the fingers up
+            return
         if (pixels === 0 && angle % 120 === 0) {
             show(first - angle / 120, true)
             return
@@ -183,6 +186,8 @@ Item {
     component Wheel: WheelHandler {
         enabled: !root.tiled && root.last > 0
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        // A fine wheel turned slowly takes some 100 ms from one step to the next: still one turn.
+        activeTimeout: 0.2
         onActiveChanged: if (!active) root.letGo()
     }
     // Neither Windows nor Linux turns the wheel sideways when Mayús is held.

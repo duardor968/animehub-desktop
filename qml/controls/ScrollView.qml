@@ -10,12 +10,9 @@ T.ScrollView {
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              implicitContentHeight + topPadding + bottomPadding)
 
-    // It stops at its ends, as every list of the app.
-    Binding {
-        target: control.contentItem
-        property: "boundsBehavior"
-        value: Flickable.StopAtBounds
-    }
+    // It stops at its ends, as every list of the app. Not a Binding: asking for the page before it is
+    // whole leaves the bars without it.
+    Component.onCompleted: (contentItem as Flickable).boundsBehavior = Flickable.StopAtBounds
 
     ScrollBar.vertical: ScrollBar {
         id: vertical
