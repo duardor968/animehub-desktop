@@ -21,6 +21,7 @@
 #include <QUuid>
 
 #include <array>
+#include <functional>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -171,6 +172,16 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
             }
         }
         return 42; // crash without signaling healthy event!
+    }
+    if (behavior == "hand-over") {
+        return 0; // as a start that finds another AnimeHub open
+    }
+    if (behavior == "stay") {
+        QFile input;
+        if (input.open(stdin, QIODevice::ReadOnly)) {
+            input.readAll(); // until the test closes it
+        }
+        return 0;
     }
     // Default healthy behavior: signal Local\AnimeHubUpdateHealthy_<token>.
 #ifdef Q_OS_WIN
@@ -412,6 +423,7 @@ private slots:
         QVERIFY2(QFileInfo::exists(updater_exe), qPrintable(updater_exe));
         const QString stub_src = QCoreApplication::applicationFilePath();
 
+        std::function<void(const QString&)> before_helper;
         // Helper lambda to run a full staged update through the REAL AnimeHubUpdater.exe.
         auto runScenario = [&](const QString& stub_behavior, int expected_exit, QTemporaryDir& temp,
                                QString& install_dir, QString& data_dir, bool portable = false) {
@@ -525,6 +537,9 @@ private slots:
             QVERIFY(svc.applyAndRestart({QStringLiteral("--data-dir"), data_dir}));
             QVERIFY(!helper_bin.isEmpty());
 
+            if (before_helper) {
+                before_helper(data_dir);
+            }
             // Execute the REAL AnimeHubUpdater.exe synchronously and assert exact exit code!
             QProcess helper;
             helper.start(helper_bin,
@@ -621,6 +636,66 @@ private slots:
             QCOMPARE(readFileBytes(data_dir + QStringLiteral("/settings.ini")),
                      QByteArray("theme=dark\nversion=1\n"));
         }
+
+        // --- Subcase D: AnimeHub was opened again while it was updated and has the library ---
+        {
+            QTemporaryDir temp;
+            QString install_dir;
+            QString data_dir;
+            const auto name = QStringLiteral("opened-meanwhile");
+            {
+                auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+                before_helper = [&](const QString& data) {
+                    db.setDatabaseName(data + QStringLiteral("/library.sqlite3"));
+                    QVERIFY(db.open());
+                    QSqlQuery query(db);
+                    QVERIFY(query.exec(QStringLiteral("PRAGMA journal_mode = WAL")));
+                    QVERIFY(query.exec(QStringLiteral("CREATE TABLE meanwhile(id INTEGER)")));
+                };
+                runScenario(QStringLiteral("hand-over"), 10, temp, install_dir, data_dir);
+                before_helper = {};
+                QSqlQuery query(db);
+                QVERIFY(query.exec(QStringLiteral("INSERT INTO meanwhile VALUES (7)")));
+                db.close();
+            }
+            {
+                auto db = QSqlDatabase::database(name);
+                QSqlQuery query(db);
+                QVERIFY(query.exec(QStringLiteral("PRAGMA integrity_check")) && query.next());
+                QCOMPARE(query.value(0).toString(), QStringLiteral("ok"));
+                QVERIFY(query.exec(QStringLiteral("SELECT id FROM meanwhile")) && query.next());
+                QCOMPARE(query.value(0).toInt(), 7);
+            }
+            QSqlDatabase::removeDatabase(name);
+            QCOMPARE(readFileBytes(install_dir + QStringLiteral("/resource.txt")),
+                     QByteArray("version-1"));
+            QCOMPARE(readSampleSqliteMarker(data_dir + QStringLiteral("/library.sqlite3")),
+                     QStringLiteral("v1-intact-row"));
+        }
+    }
+
+    void anotherCopyIsFoundWhereverTheUpdaterPutIt() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto folder = temp.filePath(QStringLiteral("install"));
+        const auto aside = folder + QStringLiteral("/.update/backup");
+        QVERIFY(QDir().mkpath(aside));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                            folder + QStringLiteral("/AnimeHub.exe")));
+        writeFileBytes(folder + QStringLiteral("/stub-behavior.txt"), QByteArray("stay"));
+        QVERIFY(!UpdateService::isAnotherCopyRunning(folder));
+        QProcess copy;
+        copy.start(folder + QStringLiteral("/AnimeHub.exe"),
+                   {QStringLiteral("--post-update-verify"), QStringLiteral("token")});
+        QVERIFY(copy.waitForStarted());
+        QVERIFY(UpdateService::isAnotherCopyRunning(folder));
+        QVERIFY(!UpdateService::isAnotherCopyRunning(temp.filePath(QStringLiteral("other"))));
+        QVERIFY(QFile::rename(folder + QStringLiteral("/AnimeHub.exe"),
+                              aside + QStringLiteral("/AnimeHub.exe")));
+        QVERIFY(UpdateService::isAnotherCopyRunning(folder));
+        copy.closeWriteChannel();
+        QVERIFY(copy.waitForFinished());
+        QVERIFY(!UpdateService::isAnotherCopyRunning(folder));
     }
 #endif
 

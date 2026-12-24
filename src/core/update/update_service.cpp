@@ -101,6 +101,49 @@ std::expected<void, UpdateError> defaultLaunchUpdater(const QString& helper_path
     return {};
 }
 
+#ifdef Q_OS_WIN
+// Whether `matches` takes one of the processes of that name, given its id and its path.
+template <class Matches> bool anyProcess(const QString& name, Matches matches) {
+    if (name.isEmpty()) {
+        return false;
+    }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    struct SnapGuard {
+        HANDLE h;
+        ~SnapGuard() {
+            CloseHandle(h);
+        }
+    } guard{snap};
+
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (!Process32FirstW(snap, &entry)) {
+        return false;
+    }
+    do {
+        if (QString::fromWCharArray(entry.szExeFile).compare(name, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (proc == nullptr) {
+            continue;
+        }
+        std::array<wchar_t, 32768> path_buf{};
+        auto size = static_cast<DWORD>(path_buf.size());
+        const bool ok = QueryFullProcessImageNameW(proc, 0, path_buf.data(), &size) != FALSE;
+        CloseHandle(proc);
+        if (ok && matches(entry.th32ProcessID,
+                          QDir::toNativeSeparators(QString::fromWCharArray(path_buf.data())))) {
+            return true;
+        }
+    } while (Process32NextW(snap, &entry));
+    return false;
+}
+#endif
+
 QUrl resolveApiEndpoint(const QUrl& base, const QString& relative_path, const QString& channel) {
     QUrl base_dir = base;
     if (!base_dir.path().endsWith(QLatin1Char('/'))) {
@@ -172,50 +215,26 @@ bool UpdateService::isExecutableRunningAtPath(const QString& exe_path) {
     const QString target_canonical = QDir::toNativeSeparators(
         target_fi.canonicalFilePath().isEmpty() ? target_fi.absoluteFilePath()
                                                 : target_fi.canonicalFilePath());
-    const QString target_name = target_fi.fileName();
-    if (target_name.isEmpty()) {
-        return false;
-    }
-
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    struct SnapGuard {
-        HANDLE h;
-        ~SnapGuard() {
-            CloseHandle(h);
-        }
-    } guard{snap};
-
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (!Process32FirstW(snap, &entry)) {
-        return false;
-    }
-    do {
-        if (QString::fromWCharArray(entry.szExeFile).compare(target_name, Qt::CaseInsensitive) !=
-            0) {
-            continue;
-        }
-        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
-        if (proc == nullptr) {
-            continue;
-        }
-        std::array<wchar_t, 32768> path_buf{};
-        auto size = static_cast<DWORD>(path_buf.size());
-        const bool ok = QueryFullProcessImageNameW(proc, 0, path_buf.data(), &size) != FALSE;
-        CloseHandle(proc);
-        if (!ok) {
-            continue;
-        }
-        const QString running = QDir::toNativeSeparators(QString::fromWCharArray(path_buf.data()));
-        if (running.compare(target_canonical, Qt::CaseInsensitive) == 0) {
-            return true;
-        }
-    } while (Process32NextW(snap, &entry));
-    return false;
+    return anyProcess(target_fi.fileName(), [&](DWORD, const QString& running) {
+        return running.compare(target_canonical, Qt::CaseInsensitive) == 0;
+    });
 #else
+    return false;
+#endif
+}
+
+bool UpdateService::isAnotherCopyRunning(const QString& install_dir) {
+#ifdef Q_OS_WIN
+    const QFileInfo folder(install_dir);
+    const QString root = QDir::toNativeSeparators(folder.canonicalFilePath().isEmpty()
+                                                      ? folder.absoluteFilePath()
+                                                      : folder.canonicalFilePath()) +
+                         QLatin1Char('\\');
+    return anyProcess(QStringLiteral("AnimeHub.exe"), [&](DWORD pid, const QString& running) {
+        return pid != GetCurrentProcessId() && running.startsWith(root, Qt::CaseInsensitive);
+    });
+#else
+    Q_UNUSED(install_dir);
     return false;
 #endif
 }

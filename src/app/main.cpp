@@ -603,6 +603,9 @@ int main(int argc, char* argv[]) {
             return 2;
     }
 
+    if (!smoke && !paths.postUpdateVerifyToken.isEmpty()) {
+        animehub::app::AppController::replaceEarlierVersion(paths.data);
+    }
     const bool ask_to_show = (!hidden || from_notice) && !smoke;
     if (animehub::app::AppController::handOffToRunningInstance(paths.data, ask_to_show)) {
         return smoke ? 6 : 0;

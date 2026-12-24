@@ -16,6 +16,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -27,6 +28,7 @@
 #include <QMenu>
 #include <QProcess>
 #include <QSysInfo>
+#include <QThread>
 #include <QTimer>
 
 #ifdef Q_OS_LINUX
@@ -866,6 +868,19 @@ bool AppController::handOffQuitToRunningInstance(const QString& data_directory) 
     socket.waitForBytesWritten(500);
     socket.waitForDisconnected(1000);
     return true;
+}
+
+void AppController::replaceEarlierVersion(const QString& data_directory) {
+    // Within the 15 s the updater gives the new version. One still starting does not listen yet,
+    // so it is asked again.
+    const QDeadlineTimer deadline(std::chrono::seconds(8));
+    do {
+        if (!handOffQuitToRunningInstance(data_directory) &&
+            !update::UpdateService::isAnotherCopyRunning(QCoreApplication::applicationDirPath())) {
+            return;
+        }
+        QThread::msleep(100);
+    } while (!deadline.hasExpired());
 }
 
 bool AppController::handOffSignIn(const QString& data_directory, const QString& address) {
