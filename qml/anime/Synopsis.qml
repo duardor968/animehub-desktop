@@ -19,7 +19,7 @@ Column {
     spacing: 4
 
     Label {
-        id: folded
+        id: summary
         width: parent.width
         visible: !root.whole && truncated
         text: root.view.synopsis
@@ -32,7 +32,7 @@ Column {
     }
     TextEdit {
         width: parent.width
-        visible: !folded.visible && root.view.synopsis !== ""
+        visible: !summary.visible && root.view.synopsis !== ""
         // Its lines as far apart as those of the folded text, which only rich text can say.
         text: visible ? "<p style=\"line-height:120%; margin:0\">"
                         + root.view.synopsis.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>") + "</p>"
@@ -53,7 +53,7 @@ Column {
         HoverHandler { cursorShape: Qt.IBeamCursor }
     }
     Button {
-        visible: folded.truncated || root.whole
+        visible: summary.truncated || root.whole
         x: -leftPadding
         flat: true
         text: root.whole ? "Mostrar menos" : "Mostrar más"
