@@ -109,12 +109,7 @@ Rectangle {
             ToolTip.delay: Theme.tooltipDelay
             ToolTip.timeout: Theme.tooltipTimeout
             ToolTip.text: text
-            onClicked: {
-                overflowMenu.rebuild()
-                overflowMenu.fit()
-                overflowMenu.popup(more, more.width - overflowMenu.width + overflowMenu.rightInset,
-                                   -overflowMenu.implicitHeight)
-            }
+            onClicked: overflowMenu.show(more, true)
         }
     }
 
