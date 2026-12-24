@@ -99,16 +99,7 @@ RemoteService::RemoteService(QNetworkAccessManager& network, QUrl apiBase, QStri
     if (!path.endsWith(u'/'))
         path += u'/';
     base_.setPath(path + QStringLiteral("remote/"));
-    const auto target = credentialTarget(apiBase, directory);
-    readCredentials_ = [target]() -> std::optional<Credentials> {
-        const auto value = platform::readCredential(target);
-        if (!value)
-            return std::nullopt;
-        return Credentials{value->user, value->secret};
-    };
-    saveCredentials_ = [target](const Credentials& value) {
-        return platform::storeCredential(target, {value.id, value.token});
-    };
+    keepCredentialsIn(credentialTarget(apiBase, directory));
     timer_.setInterval(kInboxInterval);
     connect(&timer_, &QTimer::timeout, this, &RemoteService::poll);
     reconnect_.setSingleShot(true);
@@ -124,6 +115,24 @@ RemoteService::~RemoteService() {
 void RemoteService::setCredentialStore(ReadCredentials read, SaveCredentials save) {
     readCredentials_ = std::move(read);
     saveCredentials_ = std::move(save);
+}
+void RemoteService::keepCredentialsIn(const QString& target) {
+    setCredentialStore(
+        [target]() -> std::optional<Credentials> {
+            const auto value = platform::readCredential(target);
+            if (!value)
+                return std::nullopt;
+            return Credentials{value->user, value->secret};
+        },
+        [target](const Credentials& value) {
+            return platform::storeCredential(target, {value.id, value.token});
+        });
+}
+void RemoteService::keepCredentialsAs(const QString& account) {
+    const auto scope = base_.toString().toUtf8() + '\n' + account.toUtf8();
+    keepCredentialsIn(
+        QStringLiteral("AnimeHub/Remote/") +
+        QString::fromLatin1(QCryptographicHash::hash(scope, QCryptographicHash::Sha256).toHex()));
 }
 void RemoteService::keepCredentialsInProfile() {
     const auto file =

@@ -118,6 +118,32 @@ private slots:
         }
     }
 
+    // A portable copy on a PC with AnimeHub installed: neither its start nor its end touch it.
+    void aPortableCopySignsUpApart() {
+        PrivateRegistry registry;
+        const auto installed = QStringLiteral("C:/Program Files/AnimeHub/AnimeHub.exe");
+        const auto portable = QStringLiteral("E:/AnimeHub/AnimeHub.exe");
+        QVERIFY(toast::writeIdentity(
+            registry.root, {.icon = QStringLiteral("C:/icon.png"), .executable = installed}));
+        QVERIFY(toast::writeIdentity(
+            registry.root, {.icon = QStringLiteral("E:/icon.png"), .executable = portable},
+            toast::kPortable));
+        const auto unchanged = [&] {
+            return toast::ownsIdentity(registry.root, installed) &&
+                   registry.value(kAppKey, L"IconUri") == QStringLiteral(R"(C:\icon.png)") &&
+                   registry.value(kAppKey, L"CustomActivator") == kActivatorText;
+        };
+        QVERIFY(unchanged());
+        QVERIFY(toast::ownsIdentity(registry.root, portable, toast::kPortable));
+        const auto portable_key =
+            QStringLiteral(R"(AppUserModelId\)") + QString::fromWCharArray(toast::kPortable.app);
+        QCOMPARE(registry.value(portable_key, L"DisplayName"), QStringLiteral("AnimeHub portable"));
+        QVERIFY(registry.value(portable_key, L"CustomActivator") != kActivatorText);
+        toast::removeIdentity(registry.root, toast::kPortable);
+        QVERIFY(!toast::ownsIdentity(registry.root, portable, toast::kPortable));
+        QVERIFY(unchanged());
+    }
+
     void identityThatCannotBeWrittenIsReported() {
         PrivateRegistry registry;
         HKEY classes = nullptr;

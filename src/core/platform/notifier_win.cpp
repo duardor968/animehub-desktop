@@ -113,16 +113,16 @@ private:
 
 class ToastNotifier final : public Notifier {
 public:
-    ToastNotifier()
-        : server_(toast::kActivator,
-                  [notifier = QPointer<ToastNotifier>(this)](const QString& target) {
-                      // Windows waits for the answer: what the click asks for runs after it.
-                      if (notifier) {
-                          QMetaObject::invokeMethod(
-                              notifier, [notifier, target] { emit notifier->activated(target); },
-                              Qt::QueuedConnection);
-                      }
-                  }) {
+    explicit ToastNotifier(const toast::Signature& who)
+        : who_(who),
+          server_(who.activator, [notifier = QPointer<ToastNotifier>(this)](const QString& target) {
+              // Windows waits for the answer: what the click asks for runs after it.
+              if (notifier) {
+                  QMetaObject::invokeMethod(
+                      notifier, [notifier, target] { emit notifier->activated(target); },
+                      Qt::QueuedConnection);
+              }
+          }) {
         // The pool's threads can then use COM without setting it up, for as long as AnimeHub runs.
         CO_MTA_USAGE_COOKIE cookie = nullptr;
         CoIncrementMTAUsage(&cookie);
@@ -136,7 +136,7 @@ public:
         try {
             if (!toasts_) {
                 toasts_ = notifications::ToastNotificationManager::CreateToastNotifier(
-                    winrt::hstring(toast::kAppId));
+                    winrt::hstring(who_.app));
             }
             winrt::Windows::Data::Xml::Dom::XmlDocument content;
             content.LoadXml(hstring(toast::xml(notice)));
@@ -156,10 +156,9 @@ public:
 
     void withdraw(const QString& tag) override {
         // Another process answers, so not on the window's thread.
-        QThreadPool::globalInstance()->start([tag = toastTag(tag)] {
+        QThreadPool::globalInstance()->start([tag = toastTag(tag), app = who_.app] {
             try {
-                notifications::ToastNotificationManager::History().Remove(tag, kGroup,
-                                                                          toast::kAppId);
+                notifications::ToastNotificationManager::History().Remove(tag, kGroup, app);
             } catch (const winrt::hresult_error&) {
                 // Nothing was shown yet: nothing to take away.
             }
@@ -167,6 +166,7 @@ public:
     }
 
 private:
+    const toast::Signature& who_;
     toast::ActivationServer server_;
     notifications::ToastNotifier toasts_{nullptr};
 };
@@ -176,16 +176,16 @@ private:
 namespace toast {
 namespace {
 
-std::wstring appKey() {
-    return std::wstring(LR"(AppUserModelId\)") + kAppId;
+std::wstring appKey(const Signature& who) {
+    return std::wstring(LR"(AppUserModelId\)") + who.app;
 }
 
-std::wstring classKey() {
-    return QStringLiteral(R"(CLSID\%1)").arg(guidText(kActivator)).toStdWString();
+std::wstring classKey(const Signature& who) {
+    return QStringLiteral(R"(CLSID\%1)").arg(guidText(who.activator)).toStdWString();
 }
 
-std::wstring serverKey() {
-    return classKey() + LR"(\LocalServer32)";
+std::wstring serverKey(const Signature& who) {
+    return classKey(who) + LR"(\LocalServer32)";
 }
 
 QString command(const QString& executable) {
@@ -194,21 +194,21 @@ QString command(const QString& executable) {
 
 } // namespace
 
-bool writeIdentity(HKEY classes, const Identity& identity) {
-    const auto app = appKey();
-    return setText(classes, serverKey(), nullptr, command(identity.executable)) &&
-           setText(classes, app, L"DisplayName", QStringLiteral("AnimeHub")) &&
+bool writeIdentity(HKEY classes, const Identity& identity, const Signature& who) {
+    const auto app = appKey(who);
+    return setText(classes, serverKey(who), nullptr, command(identity.executable)) &&
+           setText(classes, app, L"DisplayName", QString::fromLatin1(who.name)) &&
            setText(classes, app, L"IconUri", QDir::toNativeSeparators(identity.icon)) &&
-           setText(classes, app, L"CustomActivator", guidText(kActivator));
+           setText(classes, app, L"CustomActivator", guidText(who.activator));
 }
 
-bool ownsIdentity(HKEY classes, const QString& executable) {
-    return holds(classes, serverKey(), nullptr, command(executable).toStdWString());
+bool ownsIdentity(HKEY classes, const QString& executable, const Signature& who) {
+    return holds(classes, serverKey(who), nullptr, command(executable).toStdWString());
 }
 
-void removeIdentity(HKEY classes) {
-    RegDeleteTreeW(classes, classKey().c_str());
-    RegDeleteTreeW(classes, appKey().c_str());
+void removeIdentity(HKEY classes, const Signature& who) {
+    RegDeleteTreeW(classes, classKey(who).c_str());
+    RegDeleteTreeW(classes, appKey(who).c_str());
 }
 
 QString xml(const Notice& notice) {
@@ -273,6 +273,10 @@ ActivationServer::~ActivationServer() {
 
 namespace {
 
+const toast::Signature& signatureOf(const NotifierSetup& setup) {
+    return setup.portable ? toast::kPortable : toast::kInstalled;
+}
+
 // The person's classes, for a copy of AnimeHub that may sign itself up there; null for a test's
 // profile or a build.
 HKEY openClasses(const NotifierSetup& setup, const QString& executable) {
@@ -289,35 +293,37 @@ HKEY openClasses(const NotifierSetup& setup, const QString& executable) {
 
 void forgetSystemNotifier(const NotifierSetup& setup) {
     const auto executable = launcherPath();
+    const auto& who = signatureOf(setup);
     const auto classes = openClasses(setup, executable);
     if (!classes) {
         return;
     }
-    if (toast::ownsIdentity(classes, executable)) {
+    if (toast::ownsIdentity(classes, executable, who)) {
         try {
             // The ones still in the action centre could not start anything any more.
-            notifications::ToastNotificationManager::History().Clear(toast::kAppId);
+            notifications::ToastNotificationManager::History().Clear(who.app);
         } catch (const winrt::hresult_error&) {
             // None was shown.
         }
-        toast::removeIdentity(classes);
+        toast::removeIdentity(classes, who);
     }
     RegCloseKey(classes);
 }
 
 std::unique_ptr<Notifier> systemNotifier(const NotifierSetup& setup) {
     const auto executable = launcherPath();
+    const auto& who = signatureOf(setup);
     const auto classes = openClasses(setup, executable);
     if (!classes) {
         return nullptr;
     }
     const bool written =
-        toast::writeIdentity(classes, {.icon = setup.icon, .executable = executable});
+        toast::writeIdentity(classes, {.icon = setup.icon, .executable = executable}, who);
     RegCloseKey(classes);
     if (!written) {
         return nullptr;
     }
-    auto notifier = std::make_unique<ToastNotifier>();
+    auto notifier = std::make_unique<ToastNotifier>(who);
     if (!notifier->running()) {
         return nullptr; // its clicks would open nothing
     }

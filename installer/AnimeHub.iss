@@ -101,8 +101,8 @@ Name: "{autodesktop}\AnimeHub"; Filename: "{app}\AnimeHub.exe"; Tasks: desktopic
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
   ValueName: "AnimeHub"; ValueData: """{app}\AnimeHub.exe"" --tray"; Check: ShouldInstallStartupEntry
 ; Who sends Windows' notifications and what their clicks start: the same entries AnimeHub writes
-; when it starts (src/core/platform/notifier_win.cpp), which covers the portable copy and in-app
-; updates, and takes away while its notices are off. The shortcuts carry no AppUserModelID: the
+; when it starts (src/core/platform/notifier_win.cpp), which covers in-app updates, and takes
+; away while its notices are off; a portable copy signs up apart, with its own names. The shortcuts carry no AppUserModelID: the
 ; window would leave the taskbar button that people pinned with an earlier version.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#NotificationAppId}"; ValueType: string; \
   ValueName: "DisplayName"; ValueData: "AnimeHub"
@@ -513,7 +513,7 @@ begin
     RegDeleteValue(HKCU, RunKey, 'AnimeHub');
     RegDeleteValue(HKCU, StartupApprovedKey, 'AnimeHub');
   end;
-  // So do its notifications, unless a portable copy took them over since.
+  // So do its notifications, unless another copy took them over since; a portable one never does.
   if RegQueryStringValue(HKCU, NotificationClassKey + '\LocalServer32', '', Command) and
      (Pos(Lowercase(ExpandConstant('{app}\AnimeHub.exe')), Lowercase(Command)) > 0) then
   begin

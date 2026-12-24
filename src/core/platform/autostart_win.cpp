@@ -5,6 +5,7 @@
 #include <QSettings>
 
 #include <array>
+#include <string>
 #include <vector>
 
 #include <windows.h>
@@ -12,8 +13,10 @@
 namespace animehub::platform {
 namespace {
 
-const auto kEntry = QStringLiteral("AnimeHub");
-constexpr const wchar_t* kEntryWide = L"AnimeHub";
+// The entry's name; the installer writes the first one (installer/AnimeHub.iss).
+QString entryName(bool portable) {
+    return portable ? QStringLiteral("AnimeHub.Portable") : QStringLiteral("AnimeHub");
+}
 constexpr BYTE kStartupDisabledBit = 0x01U;
 
 struct RegKey {
@@ -50,7 +53,7 @@ QString startupApprovedSubkey(const QString& key) {
 
 // Windows records Task Manager / Settings startup overrides as REG_BINARY in StartupApproved\Run;
 // bit 0 of byte 0 is set (e.g. 0x03 or 0x07) when the user disabled the entry.
-bool isDisabledInStartupApproved(const QString& approved_subkey) {
+bool isDisabledInStartupApproved(const QString& approved_subkey, const std::wstring& entry) {
     if (approved_subkey.isEmpty()) {
         return false;
     }
@@ -62,12 +65,13 @@ bool isDisabledInStartupApproved(const QString& approved_subkey) {
     }
     DWORD type = 0;
     DWORD size = 0;
-    if (RegQueryValueExW(key.handle, kEntryWide, nullptr, &type, nullptr, &size) != ERROR_SUCCESS ||
+    if (RegQueryValueExW(key.handle, entry.c_str(), nullptr, &type, nullptr, &size) !=
+            ERROR_SUCCESS ||
         type != REG_BINARY || size < 1) {
         return false;
     }
     std::vector<BYTE> data(size);
-    if (RegQueryValueExW(key.handle, kEntryWide, nullptr, &type, data.data(), &size) !=
+    if (RegQueryValueExW(key.handle, entry.c_str(), nullptr, &type, data.data(), &size) !=
             ERROR_SUCCESS ||
         type != REG_BINARY || size < 1) {
         return false;
@@ -75,7 +79,7 @@ bool isDisabledInStartupApproved(const QString& approved_subkey) {
     return (data[0] & kStartupDisabledBit) != 0U;
 }
 
-void clearStartupApprovedOverride(const QString& approved_subkey) {
+void clearStartupApprovedOverride(const QString& approved_subkey, const std::wstring& entry) {
     if (approved_subkey.isEmpty()) {
         return;
     }
@@ -85,7 +89,7 @@ void clearStartupApprovedOverride(const QString& approved_subkey) {
         ERROR_SUCCESS) {
         return;
     }
-    RegDeleteValueW(key.handle, kEntryWide);
+    RegDeleteValueW(key.handle, entry.c_str());
 }
 
 QString extractExecutablePath(const QString& command) {
@@ -138,7 +142,7 @@ bool isDevOrTempPath(const QString& executable_path) {
     return false;
 }
 
-QString autostartLocation() {
+QString autostartLocation(bool /*portable*/) {
     return QStringLiteral(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)");
 }
 
@@ -146,24 +150,26 @@ QString launcherPath() {
     return QCoreApplication::applicationFilePath();
 }
 
-QString autostartCommand(const QString& key) {
-    const auto command = QSettings(key, QSettings::NativeFormat).value(kEntry).toString();
+QString autostartCommand(const QString& key, bool portable) {
+    const auto entry = entryName(portable);
+    const auto command = QSettings(key, QSettings::NativeFormat).value(entry).toString();
     if (command.isEmpty()) {
         return {};
     }
-    if (isDisabledInStartupApproved(startupApprovedSubkey(key))) {
+    if (isDisabledInStartupApproved(startupApprovedSubkey(key), entry.toStdWString())) {
         return {};
     }
     return command;
 }
 
-bool setAutostartCommand(const QString& command, const QString& key) {
+bool setAutostartCommand(const QString& command, const QString& key, bool portable) {
+    const auto entry = entryName(portable);
     const auto approved_subkey = startupApprovedSubkey(key);
     if (command.isEmpty()) {
         QSettings run(key, QSettings::NativeFormat);
-        run.remove(kEntry);
+        run.remove(entry);
         run.sync();
-        clearStartupApprovedOverride(approved_subkey);
+        clearStartupApprovedOverride(approved_subkey, entry.toStdWString());
         return run.status() == QSettings::NoError;
     }
 
@@ -173,13 +179,13 @@ bool setAutostartCommand(const QString& command, const QString& key) {
     }
 
     QSettings run(key, QSettings::NativeFormat);
-    run.setValue(kEntry, command);
+    run.setValue(entry, command);
     run.sync();
     if (run.status() != QSettings::NoError) {
         return false;
     }
     // Clear any disabled override from Task Manager so enabling from Settings takes effect.
-    clearStartupApprovedOverride(approved_subkey);
+    clearStartupApprovedOverride(approved_subkey, entry.toStdWString());
     return true;
 }
 

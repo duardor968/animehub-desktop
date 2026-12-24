@@ -46,6 +46,7 @@ signals:
 struct NotifierSetup {
     QString icon;          // AnimeHub's icon, a PNG on disk
     bool isolated = false; // a test profile: it never takes AnimeHub's name in the system
+    bool portable = false; // a portable copy has a name of its own there, never the installed one's
 };
 
 // Windows' toasts or the desktop's org.freedesktop.Notifications; nothing when this copy of

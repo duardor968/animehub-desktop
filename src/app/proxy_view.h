@@ -63,7 +63,7 @@ public:
     };
 
     ProxyView(AppSettings& settings, QString data_dir, bool isolated, QUrl api_base_url = {},
-              Dependencies deps = {}, QObject* parent = nullptr);
+              Dependencies deps = {}, QObject* parent = nullptr, const QString& account = {});
     ~ProxyView() override;
 
     [[nodiscard]] Mode mode() const;

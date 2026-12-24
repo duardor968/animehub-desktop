@@ -31,9 +31,10 @@ QString unescape(QStringView value) {
 
 } // namespace
 
-QString autostartLocation() {
+QString autostartLocation(bool portable) {
     return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
-        .filePath(QStringLiteral("autostart/" ANIMEHUB_APP_ID ".desktop"));
+        .filePath(portable ? QStringLiteral("autostart/" ANIMEHUB_APP_ID ".Portable.desktop")
+                           : QStringLiteral("autostart/" ANIMEHUB_APP_ID ".desktop"));
 }
 
 QString launcherPath() {
@@ -49,7 +50,7 @@ QString launcherPath() {
     return executable;
 }
 
-QString autostartCommand(const QString& location) {
+QString autostartCommand(const QString& location, bool /*portable*/) {
     QFile entry(location);
     if (!entry.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return {};
@@ -68,7 +69,7 @@ QString autostartCommand(const QString& location) {
     return command;
 }
 
-bool setAutostartCommand(const QString& command, const QString& location) {
+bool setAutostartCommand(const QString& command, const QString& location, bool /*portable*/) {
     if (command.isEmpty()) {
         return !QFile::exists(location) || QFile::remove(location);
     }

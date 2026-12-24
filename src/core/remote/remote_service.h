@@ -67,6 +67,8 @@ public:
     // For a test profile (--data-dir): the device credential stays in the profile, never in
     // the system's store.
     void keepCredentialsInProfile();
+    // For a portable AnimeHub: in the system's store under this name, not under its folder's.
+    void keepCredentialsAs(const QString& account);
     // Call before start, and whenever the local configuration changes. revision must increase
     // when the profiles change; only a new revision is published.
     void setProfiles(int revision, QList<Profile> profiles);
@@ -116,6 +118,7 @@ signals:
     void changed();
 
 private:
+    void keepCredentialsIn(const QString& target);
     using Response = std::function<void(int, const QJsonObject&)>;
     // User: busy while it runs, and its failure is the page's error. Background: only the error.
     // Quiet: neither.

@@ -146,8 +146,10 @@ QString classifyProbeError(QNetworkReply::NetworkError error, int http_status,
 } // namespace
 
 ProxyView::ProxyView(AppSettings& settings, QString data_dir, bool isolated, QUrl api_base_url,
-                     Dependencies deps, QObject* parent)
-    : QObject(parent), credential_target_(network::proxyCredentialTarget(data_dir, isolated)),
+                     Dependencies deps, QObject* parent, const QString& account)
+    : QObject(parent),
+      credential_target_(account.isEmpty() ? network::proxyCredentialTarget(data_dir, isolated)
+                                           : QStringLiteral("AnimeHub/Proxy/") + account),
       probe_url_(buildProbeUrl(api_base_url)), deps_(std::move(deps)), settings_(settings) {
     if (!deps_.storeCredential) {
         deps_.storeCredential = [](const QString& target, const platform::Credential& credential) {

@@ -79,6 +79,23 @@ private slots:
         QVERIFY(platform::autostartCommand(kTestKey).isEmpty());
     }
 
+    void aPortableCopyHasAnEntryOfItsOwn() {
+        const auto installed = QStringLiteral(R"("C:\Programs\AnimeHub\AnimeHub.exe" --tray)");
+        const auto portable = QStringLiteral(R"("E:\AnimeHub\AnimeHub.exe" --tray)");
+        QVERIFY(platform::setAutostartCommand(installed, kTestKey));
+        QVERIFY(platform::autostartCommand(kTestKey, true).isEmpty());
+        QVERIFY(platform::setAutostartCommand(portable, kTestKey, true));
+        QCOMPARE(platform::autostartCommand(kTestKey), installed);
+        QCOMPARE(platform::autostartCommand(kTestKey, true), portable);
+        QVERIFY(writeStartupApprovedByte(0x03U)); // the installed one's, off in Task Manager
+        QCOMPARE(platform::autostartCommand(kTestKey, true), portable);
+        QVERIFY(platform::setAutostartCommand(QString(), kTestKey, true));
+        QVERIFY(platform::autostartCommand(kTestKey, true).isEmpty());
+        QVERIFY(hasStartupApprovedEntry());
+        QVERIFY(platform::setAutostartCommand(installed, kTestKey));
+        QCOMPARE(platform::autostartCommand(kTestKey), installed);
+    }
+
     void honorsStartupApprovedDisableAndClearsOverrideOnEnable() {
         const auto command =
             QStringLiteral(R"("C:\Users\u\AppData\Local\Programs\AnimeHub\AnimeHub.exe" --tray)");

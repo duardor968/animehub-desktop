@@ -144,6 +144,25 @@ class ProxyViewTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    // The same portable copy under another drive letter still finds its password.
+    void aPortableCopyKeepsItsPasswordWhenItMoves() {
+        QTemporaryDir root;
+        app::AppSettings settings(root.filePath(QStringLiteral("settings.ini")), root.path());
+        FakePlatform fake;
+        const auto account = QStringLiteral("0123abcd");
+        ProxyView before(settings, QStringLiteral("E:/AnimeHub/data"), false, {},
+                         fake.makeDependencies(), nullptr, account);
+        QVERIFY(before.saveManual(ProxyView::Protocol::Http, QStringLiteral("proxy.local"), 8080,
+                                  true, QStringLiteral("ana"), QStringLiteral("clave"), false));
+        const ProxyView after(settings, QStringLiteral("F:/AnimeHub/data"), false, {},
+                              fake.makeDependencies(), nullptr, account);
+        QVERIFY(after.hasStoredPassword());
+        QCOMPARE(after.currentPassword(), QStringLiteral("clave"));
+        const ProxyView other(settings, QStringLiteral("F:/AnimeHub/data"), false, {},
+                              fake.makeDependencies());
+        QVERIFY(!other.hasStoredPassword());
+    }
+
     void persistsModesAndNeverWritesPasswordToIni() {
         QTemporaryDir root;
         app::AppSettings settings(QDir(root.path()).filePath(QStringLiteral("settings.ini")),
