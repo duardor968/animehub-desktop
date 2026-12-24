@@ -126,7 +126,7 @@ Item {
                 hoverEnabled: true
                 focusPolicy: Qt.StrongFocus
                 text: root.featured.title ?? ""
-                background: null
+                background: Item { FocusRing { target: heroTitleBtn; radiusInside: 4 } }
                 onClicked: root.open(root.featured.slug)
                 Keys.onReturnPressed: event => { event.accepted = true; clicked() }
                 Keys.onEnterPressed: event => { event.accepted = true; clicked() }

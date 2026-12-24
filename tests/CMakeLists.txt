@@ -105,6 +105,12 @@ target_link_libraries(input-modality-test PRIVATE Qt6::Quick)
 set_tests_properties(input-modality-test PROPERTIES ENVIRONMENT
   "${ANIMEHUB_TEST_ENVIRONMENT}"
 )
+animehub_add_test(focus-path-test focus_path_test.cpp ../src/app/focus_path.cpp ../src/app/input_modality.cpp)
+target_include_directories(focus-path-test PRIVATE ../src)
+target_link_libraries(focus-path-test PRIVATE Qt6::Quick)
+set_tests_properties(focus-path-test PROPERTIES ENVIRONMENT
+  "${ANIMEHUB_TEST_ENVIRONMENT}"
+)
 animehub_add_test(ambient-palette-test ambient_palette_test.cpp ../src/app/ambient_palette.cpp)
 target_include_directories(ambient-palette-test PRIVATE ../src)
 # Qt Quick: a real Image loads the posters the colours share.

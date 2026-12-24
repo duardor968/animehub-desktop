@@ -4,6 +4,7 @@
 #include "backup/library_copy.h"
 #include "backup/portable.h"
 #include "backup/restore.h"
+#include "focus_path.h"
 #include "glyph_provider.h"
 #include "input_modality.h"
 #include "network/proxy_config.h"
@@ -692,11 +693,12 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     // Ensure InputModality installs its event filter immediately before the first interaction.
-    (void)engine.singletonInstance<animehub::app::InputModality*>(QStringLiteral("AnimeHub"),
-                                                                  QStringLiteral("InputModality"));
+    const auto* modality = engine.singletonInstance<animehub::app::InputModality*>(
+        QStringLiteral("AnimeHub"), QStringLiteral("InputModality"));
     auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
-    if (!window)
+    if (!window || !modality)
         return 1;
+    new animehub::app::FocusPath(window, modality, tokens->property("topBarHeight").toReal());
     if (smoke || !window->isVisible()) {
         controller.start();
     } else {

@@ -87,43 +87,11 @@ ModalDialog {
         updateSection.notesExpanded = false
     }
 
-    // Keep whatever the keyboard reaches inside the active settings ScrollView cleanly in view.
-    Connections {
-        target: dialog.T.ApplicationWindow.window
-        function onActiveFocusItemChanged() {
-            if (!dialog.visible)
-                return
-            const win = dialog.T.ApplicationWindow.window
-            const item = win ? win.activeFocusItem : null
-            const page = pages.children[pages.currentIndex] as SettingsPage
-            page?.ensureVisible(item)
-        }
-    }
-
     // A category's rows; only the page scrolls when the dialog is shorter than they are.
     component SettingsPage: ScrollView {
         id: page
 
         default property alias rows: column.data
-
-        function ensureVisible(item) {
-            if (!item || !page.visible || !InputModality.keyboard)
-                return
-            const flick = page.contentItem as Flickable
-            if (!flick || flick.contentHeight <= flick.height)
-                return
-            let inside = false
-            for (let p = item; p && !inside; p = p.parent)
-                inside = p === column
-            if (!inside)
-                return
-            const top = item.mapToItem(column, 0, 0).y
-            if (top - 16 < flick.contentY)
-                flick.contentY = Math.max(0, top - 16)
-            else if (top + item.height + 16 > flick.contentY + flick.height)
-                flick.contentY = Math.min(top + item.height + 16 - flick.height,
-                                          Math.max(0, flick.contentHeight - flick.height))
-        }
 
         contentWidth: availableWidth
         clip: true
