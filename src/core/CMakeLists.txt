@@ -97,6 +97,7 @@ qt_add_library(animehub-core STATIC
   playback/vlc_session.h
   platform/aes.h
   platform/autostart.h
+  platform/link_scheme.h
   platform/credentials.h
   platform/installed_apps.cpp
   platform/installed_apps.h
@@ -134,6 +135,7 @@ if(WIN32)
     platform/installed_apps_win.cpp platform/message_window.h platform/message_window_win.cpp
     platform/notifier_win.cpp platform/notifier_win.h platform/player_window_win.cpp
     playback/mpc_session.cpp playback/mpc_session.h
+    platform/link_scheme_win.cpp
     platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp)
   target_link_libraries(animehub-core PRIVATE bcrypt advapi32 ole32 oleaut32 runtimeobject
     shlwapi user32 winhttp)
@@ -144,6 +146,7 @@ elseif(LINUX)
   pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
   target_sources(animehub-core PRIVATE
     platform/aes_linux.cpp platform/autostart_linux.cpp platform/credentials_linux.cpp
+    platform/link_scheme_linux.cpp
     platform/installed_apps_linux.cpp platform/notifier_linux.cpp
     platform/player_window_linux.cpp
     platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp
