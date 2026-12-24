@@ -184,4 +184,12 @@ set_tests_properties(api-client-test anime-view-test qml-components-test PROPERT
 
 if(LINUX)
   animehub_add_test(platform-linux-test platform_linux_test.cpp)
+  animehub_add_test(notifier-test notifier_linux_test.cpp)
+  target_link_libraries(notifier-test PRIVATE Qt6::DBus)
+elseif(WIN32)
+  animehub_add_test(notifier-test notifier_win_test.cpp)
+  target_compile_definitions(notifier-test PRIVATE
+    ANIMEHUB_INSTALLER_SCRIPT="${PROJECT_SOURCE_DIR}/installer/AnimeHub.iss"
+  )
+  target_link_libraries(notifier-test PRIVATE advapi32 ole32 oleaut32 runtimeobject)
 endif()

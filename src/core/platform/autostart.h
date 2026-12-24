@@ -16,6 +16,11 @@ namespace animehub::platform {
 // Writes the entry, or removes it with an empty command.
 bool setAutostartCommand(const QString& command, const QString& location = autostartLocation());
 
+#ifdef Q_OS_WIN
+// A build folder or a temporary one: a copy there never signs itself up in the user's Windows.
+[[nodiscard]] bool isDevOrTempPath(const QString& executable_path);
+#endif
+
 } // namespace animehub::platform
 
 #endif // ANIMEHUB_CORE_PLATFORM_AUTOSTART_H

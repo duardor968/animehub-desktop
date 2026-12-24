@@ -105,6 +105,8 @@ QString extractExecutablePath(const QString& command) {
     return trimmed;
 }
 
+} // namespace
+
 bool isDevOrTempPath(const QString& executable_path) {
     if (executable_path.isEmpty()) {
         return false;
@@ -135,8 +137,6 @@ bool isDevOrTempPath(const QString& executable_path) {
     }
     return false;
 }
-
-} // namespace
 
 QString autostartLocation() {
     return QStringLiteral(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)");
