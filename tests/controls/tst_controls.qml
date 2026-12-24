@@ -26,6 +26,15 @@ Item {
     ComboBox { id: low; y: 440; model: ["Uno", "Dos", "Tres", "Cuatro"] }
     Qt6.Button { id: foreign; y: 400; x: 300; text: "Qt" }
 
+    ScrollView {
+        id: scroll
+        x: 440
+        y: 200
+        width: 120
+        height: 100
+        Column { Repeater { model: 10; Label { text: "Línea" } } }
+    }
+
     // Built while hidden, as the pages of a dialog are.
     Item {
         id: later
@@ -250,6 +259,23 @@ Item {
             mouseClick(spin, spin.width - 10, 18)
             mouseClick(spin, spin.width - 10, 18)
             compare(spin.value, 3)
+        }
+
+        function test_scrollStopsAtItsEnds() {
+            const page = scroll.contentItem
+            verify(page.contentHeight > page.height)
+            page.flick(0, 4000)
+            for (let turn = 0; turn < 10; ++turn) {
+                verify(page.contentY >= 0)
+                wait(16)
+            }
+            page.cancelFlick()
+            page.flick(0, -40000)
+            for (let turn = 0; turn < 40; ++turn) {
+                verify(page.contentY <= page.contentHeight - page.height)
+                wait(16)
+            }
+            tryCompare(page, "contentY", page.contentHeight - page.height)
         }
 
         function test_dialogButtons() {

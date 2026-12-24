@@ -10,6 +10,13 @@ T.ScrollView {
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              implicitContentHeight + topPadding + bottomPadding)
 
+    // It stops at its ends, as every list of the app.
+    Binding {
+        target: control.contentItem
+        property: "boundsBehavior"
+        value: Flickable.StopAtBounds
+    }
+
     ScrollBar.vertical: ScrollBar {
         id: vertical
         parent: control
