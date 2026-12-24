@@ -25,7 +25,14 @@ T.Menu {
                 widest = Math.max(widest, control.itemAt(i)?.implicitWidth ?? 0)
             return widest
         }
-        implicitHeight: contentHeight
+        // Counted entry by entry: until it is laid out, the list only guesses, and a menu that opens
+        // over what called it is placed by this.
+        implicitHeight: {
+            let height = Math.max(0, control.count - 1) * spacing
+            for (let i = 0; i < control.count; ++i)
+                height += control.itemAt(i)?.height ?? 0
+            return height
+        }
         model: control.contentModel
         currentIndex: control.currentIndex
         spacing: 4

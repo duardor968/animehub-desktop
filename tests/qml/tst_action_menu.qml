@@ -52,6 +52,24 @@ Item {
         }
     }
 
+    Button {
+        id: low
+        x: 20
+        y: 360
+        text: "…"
+    }
+
+    ActionMenu {
+        id: rising
+
+        entries: [cancel, line, pause, resume]
+
+        MenuItem { id: cancel; text: "Cancelar la descarga" }
+        MenuSeparator { id: line; property bool separator: true }
+        MenuItem { id: pause; text: "Pausar" }
+        MenuItem { id: resume; property bool wanted: false; text: "Reanudar" }
+    }
+
     TestCase {
         name: "ActionMenu"
         when: windowShown
@@ -98,6 +116,20 @@ Item {
                 }
                 menu.close()
                 tryVerify(() => !menu.visible, 2000)
+            }
+        }
+
+        // The first time too, when the list has not been laid out yet.
+        function test_opensRightOverWhatIsNearTheBottom() {
+            for (let round = 0; round < 2; ++round) {
+                rising.show(low)
+                tryVerify(() => rising.opened, 2000)
+                compare(rising.count, 3)
+                compare(rising.contentItem.contentHeight, rising.contentItem.height)
+                compare(rising.contentItem.mapToItem(root, 0, 0).y + rising.contentItem.height
+                        + rising.bottomPadding, low.y - 4)
+                rising.close()
+                tryVerify(() => !rising.visible, 2000)
             }
         }
 
