@@ -2,25 +2,20 @@
 
 #include "downloads_view.h"
 #include "library_model.h"
-#include <QCoreApplication>
-#include <QEventLoop>
+#include "smoke_stage.h"
+
 #include <QKeyEvent>
-#include <QQmlContext>
-#include <QQmlEngine>
-#include <QQuickItem>
-#include <QQuickWindow>
-#include <QSet>
-#include <QTimer>
 
 namespace animehub::app {
 // Runs only against an explicit smoke profile; events stay inside this Qt process.
-inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QString& flow,
-                         DownloadsView* downloads = nullptr) {
-    const auto settle = [] {
-        QEventLoop loop;
-        QTimer::singleShot(260, &loop, &QEventLoop::quit);
-        loop.exec();
+inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString& flow,
+                         DownloadsView* downloads) {
+    auto* window = stage.window();
+    const auto settle = [&stage] { stage.settle(); };
+    const auto waitFor = [&stage](const std::function<bool()>& ready) {
+        return stage.waitFor(ready, std::chrono::seconds(10));
     };
+    settle(); // the start, with what it asks for
     const auto check = [](bool ok, const char* message) {
         if (ok)
             qInfo("Flow PASS: %s", message);
@@ -47,22 +42,7 @@ inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QStrin
         return QString::fromLatin1(item->metaObject()->className()) + u' ' +
                (name.isEmpty() ? text.left(40) : name);
     };
-    const auto descendants = [window] {
-        QList<QObject*> result{window};
-        QSet<QObject*> seen{window};
-        for (qsizetype i = 0; i < result.size(); ++i) {
-            auto children = result[i]->children();
-            if (auto* item = qobject_cast<QQuickItem*>(result[i]))
-                for (auto* child : item->childItems())
-                    children.append(child);
-            for (auto* child : children)
-                if (!seen.contains(child)) {
-                    seen.insert(child);
-                    result.append(child);
-                }
-        }
-        return result;
-    };
+    const auto descendants = [&stage] { return stage.objects(); };
     const auto byText = [&descendants](const QString& text) -> QObject* {
         for (auto* object : descendants())
             if (object->property("text").toString() == text && object->property("visible").toBool())
@@ -210,13 +190,10 @@ inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QStrin
         auto* pages = qobject_cast<QQuickItem*>(named("settingsPages"));
         if (!dialog || !categories || !pages || !QMetaObject::invokeMethod(dialog, "open"))
             return false;
-        // Its opening transition runs at the hidden window's own pace.
         const auto opened = [dialog, categories] {
             return dialog->property("opened").toBool() && categories->hasActiveFocus();
         };
-        for (int wait = 0; wait < 10 && !opened(); ++wait)
-            settle();
-        if (!check(opened(), "categories hold the focus on opening"))
+        if (!check(waitFor(opened), "categories hold the focus on opening"))
             return false;
         const int count = categories->property("count").toInt();
         if (!check(count == pages->childItems().size(), "one page per category"))
@@ -395,9 +372,8 @@ inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QStrin
             QMetaObject::invokeMethod(catalog, "openAnime", Q_ARG(QVariant, slug),
                                       Q_ARG(QVariant, QStringLiteral("catalog")),
                                       Q_ARG(QVariant, false));
+            waitFor([catalog] { return !catalog->property("busy").toBool(); });
             settle();
-            for (int wait = 0; wait < 10 && catalog->property("busy").toBool(); ++wait)
-                settle();
         };
         open();
         auto* anime = catalog->property("currentItem").value<QQuickItem*>();
@@ -415,9 +391,8 @@ inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QStrin
         if (!check(back && back->property("visible").toBool(), "its breadcrumb starts at Catálogo"))
             return false;
         QMetaObject::invokeMethod(back, "clicked");
+        waitFor([catalog] { return !catalog->property("busy").toBool(); });
         settle();
-        for (int wait = 0; wait < 10 && catalog->property("busy").toBool(); ++wait)
-            settle();
         if (!check(catalog->property("depth").toInt() == 1, "the breadcrumb leads back to it"))
             return false;
         open();
@@ -433,11 +408,6 @@ inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QStrin
             auto* popup = dialog->property("contentItem").value<QQuickItem*>();
             auto* box = popup ? popup->parentItem() : nullptr;
             return item && box && (box == item || box->isAncestorOf(item));
-        };
-        const auto waitFor = [&settle](const std::function<bool()>& ready, int tries = 12) {
-            for (int wait = 0; wait < tries && !ready(); ++wait)
-                settle();
-            return ready();
         };
         // Tab round the dialog: every stop inside it, framed, and back to where it started.
         const auto tabRound = [&](QObject* dialog, const char* what) {
@@ -497,12 +467,10 @@ inline bool runSmokeFlow(QQuickWindow* window, LibraryModel* model, const QStrin
             key(Qt::Key_Return);
             if (!check(setup->property("step").toInt() == 2, "Enter goes on to the test"))
                 return false;
-            const bool retried = waitFor(
-                [&] {
-                    return !setup->property("testing").toBool() && inside(setup) &&
-                           focused().endsWith(QStringLiteral("Probar otra vez"));
-                },
-                30);
+            const bool retried = waitFor([&] {
+                return !setup->property("testing").toBool() && inside(setup) &&
+                       focused().endsWith(QStringLiteral("Probar otra vez"));
+            });
             qInfo("Flow setup after the test: %s", qPrintable(focused()));
             if (!check(retried, "a failed test leaves the keyboard on Probar otra vez"))
                 return false;

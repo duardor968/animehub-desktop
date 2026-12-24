@@ -195,11 +195,23 @@ AppController::AppController(AppPaths paths, QObject* parent)
     library_ = std::make_unique<library::LibraryService>(
         *library_repository_, *api_, nullptr,
         [this](const QString& path) -> std::optional<QString> {
+#ifndef QT_NO_DEBUG
+            if (!paths_.testTrash.isEmpty()) {
+                const auto moved = QDir(paths_.testTrash).filePath(QFileInfo(path).fileName());
+                return QDir().mkpath(paths_.testTrash) && QFile::rename(path, moved)
+                           ? std::optional(moved)
+                           : std::nullopt;
+            }
+#endif
             if (paths_.isolated)
                 return std::nullopt;
             return platform::moveToTrash(path);
         },
         [this](const QString& source, const QString& destination) {
+#ifndef QT_NO_DEBUG
+            if (!paths_.testTrash.isEmpty())
+                return QFile::rename(source, destination);
+#endif
             return !paths_.isolated && platform::restoreFromTrash(source, destination);
         });
     last_include_spinoffs_ = settings_->includeSpinOffs();
@@ -231,6 +243,14 @@ AppController::AppController(AppPaths paths, QObject* parent)
     });
     mega_ = std::make_unique<downloads::mega::Api>(network_);
     pixeldrain_ = std::make_unique<downloads::pixeldrain::Api>(network_);
+#ifndef QT_NO_DEBUG
+    if (!paths_.testServers.isEmpty()) {
+        mega_ = std::make_unique<downloads::mega::Api>(
+            network_, nullptr, paths_.testServers.resolved(QUrl(QStringLiteral("mega"))));
+        pixeldrain_ = std::make_unique<downloads::pixeldrain::Api>(
+            network_, nullptr, paths_.testServers.resolved(QUrl(QStringLiteral("pixeldrain/"))));
+    }
+#endif
     myjd_ = std::make_unique<downloads::myjd::Client>(network_);
     // One saved account per data folder, so test profiles never touch the real one.
     const auto credential = QStringLiteral("AnimeHub/MyJDownloader/") + instanceName(paths_.data);

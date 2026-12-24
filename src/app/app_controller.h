@@ -44,6 +44,12 @@ struct AppPaths {
     QString postUpdateVerifyToken;
     // Windows started it for a notice that was clicked: it opens what that notice says.
     bool fromNotice = false;
+#ifndef QT_NO_DEBUG
+    // Set by a walk of scripts/smoke.py: the folder deleted files go to instead of the system's
+    // bin, and the local server that answers for MEGA and Pixeldrain.
+    QString testTrash;
+    QUrl testServers;
+#endif
 };
 
 // Builds and owns everything the window shows, and the app's life outside it: tray icon,

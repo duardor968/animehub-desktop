@@ -3,6 +3,8 @@
 #include "glyph_provider.h"
 #include "input_modality.h"
 #include "network/proxy_config.h"
+#include "smoke_clock.h"
+#include "smoke_driver.h"
 #include "smoke_flow.h"
 
 #include <QApplication>
@@ -21,6 +23,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QSessionManager>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -165,21 +168,32 @@ int main(int argc, char* argv[]) {
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(argv[index]);
         if (argument == "--smoke-screenshot" || argument.starts_with("--smoke-screenshot=") ||
-            argument == "--smoke-hidden-native") {
+            argument.starts_with("--smoke-driver") || argument == "--smoke-hidden-native") {
             suppressHeadlessErrorDialogs();
             // A hidden window has no vsync to pace the threaded render loop: its frames could
             // stall in grabWindow() and its animations stand still between captures. The basic
             // loop renders each grab on this thread, with the animations at the wall clock.
             if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP"))
                 qputenv("QSG_RENDER_LOOP", "basic");
+            // A hang of the main thread. On a loaded PC a Debug build takes half a minute to start.
+            animehub::app::smoke::beat();
             smokeWatchdog = std::jthread([](std::stop_token stop) {
+                using std::chrono::steady_clock;
                 std::mutex mutex;
                 std::condition_variable_any wake;
                 std::unique_lock lock(mutex);
-                wake.wait_for(lock, stop, std::chrono::seconds(30), [] { return false; });
-                if (!stop.stop_requested()) {
-                    // Do not acquire a logger/Qt lock if a rendering thread is stuck.
-                    std::_Exit(4);
+                while (!stop.stop_requested()) {
+                    wake.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
+                    const steady_clock::duration beat{animehub::app::smoke::last_beat.load()};
+                    if (steady_clock::now().time_since_epoch() - beat > std::chrono::seconds(90)) {
+                        // Do not acquire a logger/Qt lock if a rendering thread is stuck.
+#ifdef Q_OS_WIN
+                        // _Exit() would still unload Qt's DLLs, which can wait for that thread.
+                        TerminateProcess(GetCurrentProcess(), 4);
+#else
+                        std::_Exit(4);
+#endif
+                    }
                 }
             });
             break;
@@ -281,6 +295,20 @@ int main(int argc, char* argv[]) {
                        "ready, error, notify-available, notify-downloading o confirm-restart."),
         QStringLiteral("estado"));
     parser.addOption(smoke_update_state);
+#ifndef QT_NO_DEBUG
+    const QCommandLineOption smoke_driver(
+        QStringLiteral("smoke-driver"),
+        QStringLiteral("Puerto local desde el que scripts/smoke.py maneja la ventana oculta."),
+        QStringLiteral("puerto"));
+    const QCommandLineOption smoke_clock(QStringLiteral("smoke-clock"),
+                                         QStringLiteral("Hora fija de la app, en ISO 8601."),
+                                         QStringLiteral("hora"));
+    const QCommandLineOption smoke_servers(
+        QStringLiteral("smoke-servers"),
+        QStringLiteral("Servidor local que responde por MEGA y Pixeldrain."),
+        QStringLiteral("url"));
+    parser.addOptions({smoke_driver, smoke_clock, smoke_servers});
+#endif
     parser.addOptions({api_base, smoke_image, smoke_size, smoke_page, smoke_settings,
                        profile_transfers, smoke_hidden_native, smoke_view, smoke_archive,
                        smoke_franchise, smoke_anime});
@@ -306,7 +334,16 @@ int main(int argc, char* argv[]) {
         return argument.compare(u"-Embedding", Qt::CaseInsensitive) == 0;
     });
     parser.process(arguments);
-    const bool smoke = parser.isSet(smoke_image);
+#ifndef QT_NO_DEBUG
+    const auto driverPort = parser.value(smoke_driver).toUShort();
+    if (parser.isSet(smoke_driver) &&
+        (driverPort == 0 || parser.isSet(smoke_image) || !parser.isSet(smoke_hidden_native)))
+        return 2;
+    const bool driven = driverPort != 0;
+#else
+    constexpr bool driven = false;
+#endif
+    const bool smoke = parser.isSet(smoke_image) || driven;
     const bool smokeHidden = parser.isSet(smoke_hidden_native);
     if (parser.isSet(smoke_flow) &&
         (!smokeHidden ||
@@ -316,9 +353,10 @@ int main(int argc, char* argv[]) {
                       QStringLiteral("speed"), QStringLiteral("speed-editor")}
               .contains(parser.value(smoke_flow))))
         return 2;
-    if (smokeHidden &&
-        (!smoke || !parser.isSet(data_dir) || QGuiApplication::platformName() != u"windows")) {
-        qCritical("Smoke nativo oculto requiere captura, perfil y plataforma windows");
+    if (smokeHidden && (!smoke || !parser.isSet(data_dir) ||
+                        (QGuiApplication::platformName() != u"windows" &&
+                         QGuiApplication::platformName() != u"xcb"))) {
+        qCritical("Smoke nativo oculto requiere captura, perfil y plataforma windows o xcb");
         return 2;
     }
     if (parser.isSet(data_dir) && !QDir::isAbsolutePath(parser.value(data_dir))) {
@@ -387,7 +425,7 @@ int main(int argc, char* argv[]) {
         (parser.isSet(smoke_anime) && parser.value(smoke_anime).trimmed().isEmpty()) ||
         (parser.isSet(smoke_franchise) && parser.isSet(smoke_anime)))
         return 2;
-    if (smoke) {
+    if (smoke && !driven) {
         const auto logPath = parser.value(smoke_image) + QStringLiteral(".log");
         QDir().mkpath(QFileInfo(logPath).absolutePath());
         app.setProperty("smokeLogPath", logPath);
@@ -433,7 +471,22 @@ int main(int argc, char* argv[]) {
     paths.fromNotice = from_notice;
     paths.postUpdateVerifyToken = parser.value(post_update_verify);
     paths.detectJDownloader = parser.value(smoke_dialog) != u"setup-install";
-    paths.transfers = !smoke && (!paths.isolated || parser.isSet(profile_transfers));
+    paths.transfers = (!smoke || driven) && (!paths.isolated || parser.isSet(profile_transfers));
+#ifndef QT_NO_DEBUG
+    if (parser.isSet(smoke_clock)) {
+        const auto now = QDateTime::fromString(parser.value(smoke_clock), Qt::ISODate);
+        if (!smoke || !now.isValid() || !animehub::app::smoke::stopClock(now)) {
+            qCritical("--smoke-clock: hora no válida o reloj que no se pudo fijar");
+            return 2;
+        }
+    }
+    if (parser.isSet(smoke_servers)) {
+        if (!driven)
+            return 2;
+        paths.testServers = QUrl(parser.value(smoke_servers));
+        paths.testTrash = QDir(paths.data).filePath(QStringLiteral("trash"));
+    }
+#endif
     if (paths.isolated)
         paths.downloads = QDir(paths.data).filePath(QStringLiteral("downloads"));
     if (parser.isSet(api_base)) {
@@ -511,8 +564,25 @@ int main(int argc, char* argv[]) {
         if (smokeHidden) {
             if (window->isVisible())
                 return 7;
-            window->create(); // Creates a hidden HWND; never calls show or activates it.
+            // Without a limit of its own, Windows cuts a window to the size of the desktop.
+            window->setMaximumSize(window->size());
+            window->create(); // Creates a hidden window; never calls show or activates it.
+            // X11 announces a window's size when it is mapped, and this one never is: without
+            // it, the content and the dialogs keep the size they were declared with.
+            QResizeEvent sized(window->size(), QSize());
+            QCoreApplication::sendEvent(window, &sized);
         }
+        auto* heartbeat = new QTimer(&app);
+        QObject::connect(heartbeat, &QTimer::timeout, &app, [] { animehub::app::smoke::beat(); });
+        heartbeat->start(1000);
+#ifndef QT_NO_DEBUG
+        if (driven) {
+            const animehub::app::smoke::Driver driver(window, &controller.network(),
+                                                      controller.downloads(), controller.updater(),
+                                                      driverPort);
+            return QApplication::exec();
+        }
+#endif
         const auto pageName = parser.value(smoke_page);
         const int pageIndex = pageName == u"downloads"  ? 3
                               : pageName == u"schedule" ? 2
@@ -635,9 +705,10 @@ int main(int argc, char* argv[]) {
             }
             window->grabWindow();
         });
-        warmup->start();
+        if (!parser.isSet(smoke_flow)) // a flow draws its own frames, when it waits
+            warmup->start();
         const auto capture = [window, warmup, smokeHidden, file = parser.value(smoke_image),
-                              frames = smokeFrames, &app] {
+                              frames = smokeFrames, &app](int code) {
             warmup->stop();
             if (auto* grid = window->findChild<QObject*>(QStringLiteral("franchiseWorks"))) {
                 qInfo("Smoke franchise grid: height=%.1f contentY=%.1f originY=%.1f",
@@ -656,7 +727,7 @@ int main(int argc, char* argv[]) {
             auto* shot = new QTimer(&app);
             shot->setInterval(350);
             auto taken = std::make_shared<int>(0);
-            const auto take = [window, warmup, shot, taken, file, frames] {
+            const auto take = [window, warmup, shot, taken, file, frames, code] {
                 warmup->stop();
                 const QFileInfo info(file);
                 const auto path =
@@ -672,7 +743,7 @@ int main(int argc, char* argv[]) {
                 qInfo("Smoke: %dx%d guardada", image.width(), image.height());
                 if (++*taken >= frames) {
                     shot->stop();
-                    QCoreApplication::exit(0);
+                    QCoreApplication::exit(code);
                     return;
                 }
                 warmup->start();
@@ -682,16 +753,19 @@ int main(int argc, char* argv[]) {
             if (*taken < frames)
                 shot->start();
         };
-        // A flow runs while frames keep rendering, and the capture shows where it ended.
+        // The capture shows where the flow ended, also when it failed.
         if (parser.isSet(smoke_flow)) {
-            QTimer::singleShot(650, &app,
-                               [window, &controller, capture, flow = parser.value(smoke_flow)] {
-                                   if (animehub::app::runSmokeFlow(window, controller.library(),
-                                                                   flow, controller.downloads()))
-                                       capture();
-                                   else
-                                       QCoreApplication::exit(8);
-                               });
+            QTimer::singleShot(
+                0, &app, [window, &controller, capture, flow = parser.value(smoke_flow)] {
+                    bool passed = false;
+                    {
+                        animehub::app::smoke::Stage stage(window, &controller.network());
+                        passed = animehub::app::runSmokeFlow(stage, controller.library(), flow,
+                                                             controller.downloads());
+                        stage.settle();
+                    }
+                    capture(passed ? 0 : 8);
+                });
         } else if (dialog) {
             // Not at a fixed time: once the dialog is open, its transition over, and the state
             // it is captured in reached.
@@ -711,13 +785,15 @@ int main(int argc, char* argv[]) {
                                  if (*openedFor < 5) // half a second open and settled
                                      return;
                                  ready->stop();
-                                 capture();
+                                 capture(0);
                              });
             ready->start();
         } else {
-            QTimer::singleShot(smokeWait, &app, capture);
+            QTimer::singleShot(smokeWait, &app, [capture] { capture(0); });
         }
-        QTimer::singleShot(25000, &app, [] { QCoreApplication::exit(4); });
+        // A flow waits for what it needs, each wait with its own limit.
+        if (!parser.isSet(smoke_flow))
+            QTimer::singleShot(25000, &app, [] { QCoreApplication::exit(4); });
     }
     return QApplication::exec();
 }

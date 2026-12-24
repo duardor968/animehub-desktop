@@ -1,0 +1,554 @@
+#pragma once
+
+// Debug builds only: lets scripts/smoke.py walk the interface. The app connects to the script's
+// port and answers one JSON object per line: find, click, type, wait, look. The input goes
+// straight to the hidden window, never through the desktop.
+#ifndef QT_NO_DEBUG
+
+#include "downloads_view.h"
+#include "smoke_stage.h"
+#include "update_view.h"
+
+#include <QDir>
+#include <QExposeEvent>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QMouseEvent>
+#include <QNetworkProxy>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlExpression>
+#include <QShowEvent>
+#include <QStyleHints>
+#include <QTcpSocket>
+#include <private/qquickwindow_p.h>
+
+#include <algorithm>
+#include <ranges>
+
+namespace animehub::app::smoke {
+class Driver {
+public:
+    Driver(QQuickWindow* window, QNetworkAccessManager* network, DownloadsView* downloads,
+           UpdateView* updater, quint16 port)
+        : stage_(window, network), downloads_(downloads), updater_(updater) {
+        // Qt draws every frame of a hidden window on a graphics device it builds for that frame
+        // alone, seconds of work on some PCs. Told for a moment that the window is in view, it
+        // builds one that lasts. Only Qt's own notes change: the system never shows the window.
+        auto* notes = QWindowPrivate::get(window);
+        notes->visible = notes->exposed = true;
+        QShowEvent shown;
+        QCoreApplication::sendEvent(window, &shown);
+        QExposeEvent exposed(QRect(QPoint(), window->size()));
+        QCoreApplication::sendEvent(window, &exposed);
+        notes->visible = notes->exposed = false;
+        // What a window on the screen gets when it comes to the front. The style draws its frame
+        // around the control with the keyboard when the application says which one it is.
+        QObject::connect(window, &QWindow::focusObjectChanged, qGuiApp,
+                         &QGuiApplication::focusObjectChanged);
+        window->contentItem()->forceActiveFocus(Qt::ActiveWindowFocusReason);
+        QGuiApplication::styleHints()->setCursorFlashTime(0); // a caret that is always there
+        socket_.setProxy(QNetworkProxy::NoProxy);
+        QObject::connect(&socket_, &QTcpSocket::readyRead, &socket_, [this] { read(); });
+        QObject::connect(&socket_, &QTcpSocket::disconnected, &socket_,
+                         [] { QCoreApplication::exit(0); });
+        QObject::connect(&socket_, &QTcpSocket::errorOccurred, &socket_, [this] {
+            if (socket_.state() != QAbstractSocket::ConnectedState)
+                QCoreApplication::exit(9);
+        });
+        socket_.connectToHost(QHostAddress(QHostAddress::LocalHost), port);
+    }
+    Q_DISABLE_COPY_MOVE(Driver)
+    ~Driver() {
+        socket_.disconnect();
+    }
+
+private:
+    void read() {
+        while (socket_.canReadLine()) {
+            const auto request = QJsonDocument::fromJson(socket_.readLine()).object();
+            QJsonObject answer;
+            error_.clear();
+            const auto value = run(request);
+            if (stage_.window()->isVisible())
+                error_ = QStringLiteral("the hidden window was shown");
+            if (error_.isEmpty())
+                answer.insert(QStringLiteral("ok"), value);
+            else
+                answer.insert(QStringLiteral("error"), error_);
+            socket_.write(QJsonDocument(answer).toJson(QJsonDocument::Compact) + '\n');
+        }
+    }
+
+    QJsonValue fail(const QString& error) {
+        error_ = error;
+        return {};
+    }
+
+    QJsonValue run(const QJsonObject& request) {
+        const auto name = request.value(QStringLiteral("do")).toString();
+        const auto text = request.value(QStringLiteral("text")).toString();
+        const auto selector = request.value(QStringLiteral("on")).toObject();
+        if (name == u"settle")
+            return settle();
+        if (name == u"find") {
+            stage_.draw(); // a hidden window lays out what has just arrived only then
+            QJsonArray found;
+            for (const auto* object : find(selector))
+                found.append(describe(object));
+            return found;
+        }
+        if (name == u"focus") {
+            const auto* item = stage_.window()->activeFocusItem();
+            return item ? describe(item) : QJsonValue();
+        }
+        if (name == u"click" || name == u"hover")
+            return point(selector, name == u"click",
+                         request.value(QStringLiteral("button")).toString() == u"right"
+                             ? Qt::RightButton
+                             : Qt::LeftButton);
+        if (name == u"key")
+            return press(text, request.value(QStringLiteral("quick")).toBool());
+        if (name == u"type") {
+            for (const auto character : text) {
+                key(0, Qt::NoModifier, character);
+                stage_.draw(); // nobody types two letters in one frame
+            }
+            return settle();
+        }
+        if (name == u"eval" || name == u"wait")
+            return evaluate(selector, request.value(QStringLiteral("js")).toString(),
+                            name == u"wait" ? request.value(QStringLiteral("ms")).toInt(10'000)
+                                            : 0);
+        if (name == u"away") { // the pointer off everything, and with it any hover or tooltip
+            pointer(QEvent::MouseMove, {}, Qt::NoButton, Qt::NoButton);
+            return true;
+        }
+        if (name == u"shot") {
+            const auto file = request.value(QStringLiteral("file")).toString();
+            const auto settled = settle(true);
+            if (!error_.isEmpty())
+                return settled;
+            QDir().mkpath(QFileInfo(file).absolutePath());
+            constexpr int kFastPng = 80; // lossless as any, a little larger
+            // Drawn from nothing: how Qt smooths some letters depends on what the scene was
+            // before, and two runs would differ in it.
+            QQuickWindowPrivate::get(stage_.window())->cleanupNodesOnShutdown();
+            const auto picture = stage_.window()->grabWindow();
+            if (picture.isNull() || !picture.save(file, "PNG", kFastPng))
+                return fail(QStringLiteral("empty or unsaved capture: ") + file);
+            notePopups();
+            const auto before = request.value(QStringLiteral("before")).toString();
+            return !before.isEmpty() && differs(picture, QImage(before));
+        }
+        if (name == u"popups")
+            return popups();
+        // What only a real download, JDownloader or a published update would bring.
+        if (name == u"offer") {
+            downloads_->previewOffer(text == u"servers" ? DownloadsView::Offer::Servers
+                                                        : DownloadsView::Offer::JDownloader,
+                                     request.value(QStringLiteral("title")).toString(), 5,
+                                     {api::Provider::OneFichier, api::Provider::Mp4Upload});
+            return true;
+        }
+        if (name == u"update") {
+            if (text == u"confirm-restart")
+                updater_->requestRestartConfirmation();
+            else
+                updater_->previewState(text);
+            return true;
+        }
+        if (name == u"speed") {
+            for (int i = 0; i < 60; ++i) {
+                const int native = 1'250'000 + (i % 8) * 90'000;
+                downloads_->recordSpeedSample(native + 900'000 + (i % 5) * 80'000, native);
+            }
+            return true;
+        }
+        return fail(QStringLiteral("unknown command: ") + name);
+    }
+
+    QJsonValue settle(bool capture = false) {
+        if (!stage_.settle(capture))
+            return fail(QStringLiteral("still loading"));
+        return true;
+    }
+
+    // Whether two captures look different. The same text drawn twice varies in a few levels (it
+    // depends on where its letters fell in the glyph cache), under a thousandth of the pixels: a
+    // difference is one pixel past that, or a slighter one, as another grey, over an area.
+    static bool differs(const QImage& one, const QImage& other) {
+        if (one.size() != other.size())
+            return true;
+        const auto a = one.convertToFormat(QImage::Format_RGB32);
+        const auto b = other.convertToFormat(QImage::Format_RGB32);
+        qsizetype slight = 0;
+        for (int y = 0; y < a.height(); ++y) {
+            const auto* p = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+            const auto* q = reinterpret_cast<const QRgb*>(b.constScanLine(y));
+            for (int x = 0; x < a.width(); ++x) {
+                const int most = std::max({std::abs(qRed(p[x]) - qRed(q[x])),
+                                           std::abs(qGreen(p[x]) - qGreen(q[x])),
+                                           std::abs(qBlue(p[x]) - qBlue(q[x]))});
+                if (most > 12)
+                    return true;
+                slight += most > 0;
+            }
+        }
+        return slight * 200 > qsizetype{a.width()} * a.height();
+    }
+
+    // "File.id" as written in the QML, or the type's own name.
+    static QString qmlId(const QObject* object) {
+        const auto* context = qmlContext(object);
+        if (!context)
+            return {};
+        const auto id = context->nameForObject(object);
+        const auto file = QFileInfo(context->baseUrl().path()).completeBaseName();
+        return id.isEmpty() ? QString() : file + u'.' + id;
+    }
+    static QString typeName(const QObject* object) {
+        const auto name = QString::fromLatin1(object->metaObject()->className());
+        return name.section(QStringLiteral("_QML"), 0, 0);
+    }
+    static QStringList labels(const QObject* object) {
+        QStringList texts;
+        for (const auto* property : {"text", "title", "placeholderText"})
+            if (const auto value = object->property(property).toString(); !value.isEmpty())
+                texts.append(value);
+        for (const auto* child : object->children())
+            if (child->inherits("QQuickAccessibleAttached"))
+                if (const auto value = child->property("name").toString(); !value.isEmpty())
+                    texts.append(value);
+        return texts;
+    }
+    static bool shown(const QObject* object) {
+        if (const auto* item = qobject_cast<const QQuickItem*>(object))
+            return item->isVisible() && item->width() > 0 && item->height() > 0;
+        return object->property("visible").toBool();
+    }
+    static bool pressable(const QObject* object) {
+        return object->metaObject()->indexOfSignal("clicked()") >= 0;
+    }
+
+    QJsonObject describe(const QObject* object) const {
+        QJsonObject result{{QStringLiteral("type"), typeName(object)},
+                           {QStringLiteral("id"), qmlId(object)},
+                           {QStringLiteral("name"), object->objectName()},
+                           {QStringLiteral("labels"), QJsonArray::fromStringList(labels(object))},
+                           {QStringLiteral("shown"), shown(object)}};
+        if (const auto* item = qobject_cast<const QQuickItem*>(object)) {
+            const auto box = item->mapRectToScene(item->boundingRect());
+            result.insert(QStringLiteral("enabled"), item->isEnabled());
+            result.insert(QStringLiteral("box"),
+                          QJsonArray{box.x(), box.y(), box.width(), box.height()});
+            const auto framed = item->property("visualFocus");
+            if (framed.isValid())
+                result.insert(QStringLiteral("visualFocus"), framed.toBool());
+        }
+        return result;
+    }
+
+    // name (objectName), id, type, label (exact) or like (a part of it); in: only inside another;
+    // hidden: also what is not shown; nth: one of several, from the end if negative.
+    QList<QObject*> find(const QJsonObject& selector) const {
+        QObject* root = nullptr;
+        if (const auto outer = selector.value(QStringLiteral("in")).toObject(); !outer.isEmpty()) {
+            const auto found = find(outer);
+            if (found.isEmpty())
+                return {};
+            root = found.first();
+            // A popup is an object; what it shows hangs from its item.
+            if (root->inherits("QQuickPopup"))
+                if (auto* content = root->property("contentItem").value<QQuickItem*>())
+                    root = content->parentItem();
+        }
+        const auto text = [&selector](const char* key) {
+            return selector.value(QLatin1StringView(key)).toString();
+        };
+        const auto name = text("name");
+        const auto id = text("id");
+        const auto type = text("type");
+        const auto label = text("label");
+        const auto like = text("like");
+        const bool hidden = selector.value(QStringLiteral("hidden")).toBool();
+        QList<QObject*> result;
+        const auto all = stage_.objects(root);
+        for (auto* object : all) {
+            if ((!name.isEmpty() && object->objectName() != name) ||
+                (!type.isEmpty() && typeName(object) != type) ||
+                (!id.isEmpty() && qmlId(object) != id) || (!hidden && !shown(object)))
+                continue;
+            if (!label.isEmpty() || !like.isEmpty()) {
+                const auto texts = labels(object);
+                if ((!label.isEmpty() && !texts.contains(label)) ||
+                    (!like.isEmpty() && std::ranges::none_of(texts, [&like](const auto& t) {
+                        return t.contains(like);
+                    })))
+                    continue;
+            }
+            result.append(object);
+        }
+        // The button rather than the label inside it.
+        std::ranges::stable_partition(result, pressable);
+        const auto nth = selector.value(QStringLiteral("nth"));
+        if (nth.isDouble()) {
+            const auto index = nth.toInt() < 0 ? result.size() + nth.toInt() : nth.toInt();
+            return index >= 0 && index < result.size() ? QList{result[index]} : QList<QObject*>{};
+        }
+        return result;
+    }
+
+    // Scrolls whatever holds the item until it is inside the window, as a wheel would.
+    static void reveal(QQuickItem* item) {
+        for (auto* outer = item->parentItem(); outer; outer = outer->parentItem()) {
+            if (!outer->inherits("QQuickFlickable"))
+                continue;
+            const auto* content = outer->property("contentItem").value<QQuickItem*>();
+            if (!content || !content->isAncestorOf(item))
+                continue;
+            const auto box = item->mapRectToItem(outer, item->boundingRect());
+            for (const auto& [property, start, end, room] :
+                 {std::tuple{"contentY", box.top(), box.bottom(), outer->height()},
+                  std::tuple{"contentX", box.left(), box.right(), outer->width()}}) {
+                const double at = outer->property(property).toDouble();
+                if (start < 0)
+                    outer->setProperty(property, at + start);
+                else if (end > room)
+                    outer->setProperty(property, at + std::min(end - room, start));
+            }
+        }
+    }
+
+    // What a press at `at` (of the scene) reaches first: the last drawn that takes the button.
+    static QQuickItem* topmost(QQuickItem* item, QPointF at, Qt::MouseButton button) {
+        const bool inside = item->contains(item->mapFromScene(at));
+        if (!item->isVisible() || (item->clip() && !inside))
+            return nullptr;
+        auto children = item->childItems();
+        std::ranges::stable_sort(children, {}, &QQuickItem::z);
+        for (auto* child : std::views::reverse(children))
+            if (auto* hit = topmost(child, at, button))
+                return hit;
+        // A text lets the press through, and so does the layer of the popups around them.
+        const bool takes = item->acceptedMouseButtons().testFlag(button) && item->isEnabled();
+        return inside && takes && !item->inherits("QQuickOverlay") && !item->inherits("QQuickText")
+                   ? item
+                   : nullptr;
+    }
+
+    const QQuickItem* covering(const QQuickItem* item, QPointF at, Qt::MouseButton button) const {
+        const auto* hit = topmost(stage_.window()->contentItem(), at, button);
+        return hit && hit != item && !hit->isAncestorOf(item) && !item->isAncestorOf(hit) ? hit
+                                                                                          : nullptr;
+    }
+
+    // Scrolls the list that holds the item until it is in the middle, or as far as it goes.
+    static void center(const QQuickItem* item) {
+        for (auto* outer = item->parentItem(); outer; outer = outer->parentItem()) {
+            if (!outer->inherits("QQuickFlickable"))
+                continue;
+            const double top = outer->property("originY").toDouble();
+            const double room = outer->property("contentHeight").toDouble() - outer->height();
+            const double at = outer->property("contentY").toDouble() +
+                              item->mapRectToItem(outer, item->boundingRect()).center().y() -
+                              outer->height() / 2;
+            outer->setProperty("contentY", std::clamp(at, top, top + std::max(0.0, room)));
+            return;
+        }
+    }
+
+    QJsonValue point(const QJsonObject& selector, bool click, Qt::MouseButton button) {
+        auto found = find(selector);
+        if (found.isEmpty()) // on its way: what follows a download comes to the page a little later
+            stage_.waitFor(
+                [&] {
+                    found = find(selector);
+                    return !found.isEmpty();
+                },
+                std::chrono::seconds(5));
+        QQuickItem* item = nullptr;
+        for (auto* object : found)
+            if ((item = qobject_cast<QQuickItem*>(object)))
+                break;
+        const auto what = QString::fromUtf8(QJsonDocument(selector).toJson(QJsonDocument::Compact));
+        if (!item)
+            return fail(QStringLiteral("nothing on screen is ") + what);
+        if (click && !item->isEnabled())
+            return fail(QStringLiteral("disabled: ") + what);
+        reveal(item);
+        settle();
+        auto at = item->mapToScene(item->boundingRect().center());
+        if (click && covering(item, at, button)) { // by a bar over the list: a little further
+            center(item);
+            settle();
+            at = item->mapToScene(item->boundingRect().center());
+        }
+        if (!QRectF(QPointF(), stage_.window()->size()).contains(at))
+            return fail(QStringLiteral("outside the window: ") + what);
+        const auto open = openPopups();
+        for (const auto* popup : open)
+            if (popup->property("modal").toBool()) {
+                const auto* content = popup->property("contentItem").value<QQuickItem*>();
+                const auto* box = content ? content->parentItem() : nullptr;
+                if (box && !std::ranges::any_of(open, [item](const QObject* one) {
+                        const auto* inner = one->property("contentItem").value<QQuickItem*>();
+                        return inner && inner->parentItem() &&
+                               inner->parentItem()->isAncestorOf(item);
+                    }))
+                    return fail(QStringLiteral("behind a dialog: ") + what);
+            }
+        if (click)
+            if (const auto* hit = covering(item, at, button))
+                return fail(what + QStringLiteral(" is covered by ") + typeName(hit) + u' ' +
+                            labels(hit).join(u' '));
+        pointer(QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton);
+        if (click) {
+            pointer(QEvent::MouseButtonPress, at, button, button);
+            pointer(QEvent::MouseButtonRelease, at, button, Qt::NoButton);
+        }
+        // A right click's menu opens at the desktop's pointer, which is somewhere else.
+        if (click && button == Qt::RightButton)
+            for (auto* menu : openPopups())
+                if (const auto* parent = menu->property("parent").value<QQuickItem*>();
+                    parent && menu->inherits("QQuickMenu")) {
+                    const auto corner = parent->mapFromScene(at);
+                    menu->setProperty("x", corner.x());
+                    menu->setProperty("y", corner.y());
+                }
+        return settle();
+    }
+
+    void pointer(QEvent::Type type, QPointF at, Qt::MouseButton one, Qt::MouseButtons all) {
+        QMouseEvent event(type, at, at, at, one, all, Qt::NoModifier);
+        QCoreApplication::sendEvent(stage_.window(), &event);
+    }
+
+    void key(int code, Qt::KeyboardModifiers modifiers, const QString& text) {
+        QKeyEvent down(QEvent::KeyPress, code, modifiers, text);
+        QCoreApplication::sendEvent(stage_.window(), &down);
+        QKeyEvent up(QEvent::KeyRelease, code, modifiers, text);
+        QCoreApplication::sendEvent(stage_.window(), &up);
+    }
+
+    // A shortcut answers to the window with the desktop's focus, which this one never has: the
+    // enabled one with these keys is activated, as Qt would before giving them to an item.
+    // Quick: one frame later, without waiting for what the key sets in motion.
+    QJsonValue press(const QString& keys, bool quick) {
+        const auto sequence = QKeySequence::fromString(keys, QKeySequence::PortableText);
+        if (sequence.isEmpty())
+            return fail(QStringLiteral("no such key: ") + keys);
+        for (auto* object : stage_.objects()) {
+            if (!object->inherits("QQuickShortcut") || !object->property("enabled").toBool())
+                continue;
+            auto wanted = object->property("sequences").toList();
+            wanted.append(object->property("sequence"));
+            const bool matches = std::ranges::any_of(wanted, [&sequence](const QVariant& value) {
+                if (value.typeId() == QMetaType::Int)
+                    return QKeySequence::keyBindings(
+                               static_cast<QKeySequence::StandardKey>(value.toInt()))
+                        .contains(sequence);
+                return QKeySequence::fromString(value.toString()) == sequence;
+            });
+            if (matches) {
+                QMetaObject::invokeMethod(object, "activated");
+                return settle();
+            }
+        }
+        const auto combination = sequence[0];
+        const auto code = combination.key();
+        key(code, combination.keyboardModifiers(),
+            code == Qt::Key_Space ? QStringLiteral(" ") : QString());
+        if (!quick)
+            return settle();
+        stage_.draw();
+        return true;
+    }
+
+    // JavaScript in the scope of an object of the interface (the window by default); a wait
+    // repeats it until it holds.
+    QJsonValue evaluate(const QJsonObject& selector, const QString& code, int ms) {
+        QObject* scope = stage_.window();
+        QJsonValue result;
+        const auto once = [&] {
+            if (!selector.isEmpty()) {
+                const auto found = find(selector);
+                if (found.isEmpty()) {
+                    fail(QStringLiteral("nothing is ") +
+                         QString::fromUtf8(QJsonDocument(selector).toJson(QJsonDocument::Compact)));
+                    return false;
+                }
+                scope = found.first();
+            }
+            QQmlExpression expression(qmlContext(scope), scope, code);
+            bool undefined = false;
+            const auto value = expression.evaluate(&undefined);
+            if (expression.hasError()) {
+                fail(expression.error().toString());
+                return false;
+            }
+            error_.clear();
+            result = undefined ? QJsonValue() : QJsonValue::fromVariant(plain(value));
+            return value.toBool();
+        };
+        if (ms <= 0) {
+            once();
+            return result;
+        }
+        if (!stage_.waitFor(once, std::chrono::milliseconds(ms)) && error_.isEmpty())
+            return fail(QStringLiteral("never held in %1 ms: %2").arg(ms).arg(code));
+        return result;
+    }
+    static QVariant plain(const QVariant& value) {
+        return value.typeId() == qMetaTypeId<QJSValue>() ? value.value<QJSValue>().toVariant()
+                                                         : value;
+    }
+
+    QList<QObject*> openPopups() const {
+        auto all = stage_.objects();
+        all.removeIf([](const QObject* object) {
+            return !object->inherits("QQuickPopup") || !object->property("visible").toBool();
+        });
+        return all;
+    }
+    static QString popupKey(const QObject* popup) {
+        const auto id = qmlId(popup);
+        const auto* context = qmlContext(popup);
+        return id.isEmpty() ? (context ? QFileInfo(context->baseUrl().path()).completeBaseName()
+                                       : QString()) +
+                                  u':' + typeName(popup)
+                            : id;
+    }
+    void notePopups() {
+        for (const auto* object : stage_.objects())
+            if (object->inherits("QQuickPopup") && !object->inherits("QQuickToolTip") &&
+                qmlContext(object) &&
+                qmlContext(object)->baseUrl().path().contains(u"/AnimeHub/")) {
+                auto& opened = popups_[popupKey(object)];
+                opened = opened || object->property("visible").toBool();
+            }
+    }
+    // Every menu, dialog and popup there was in a capture, and whether one shows it open.
+    QJsonValue popups() const {
+        QJsonObject result;
+        for (auto it = popups_.cbegin(); it != popups_.cend(); ++it)
+            result.insert(it.key(), it.value());
+        return result;
+    }
+
+    Stage stage_;
+    DownloadsView* downloads_;
+    UpdateView* updater_;
+    QTcpSocket socket_;
+    QString error_;
+    QMap<QString, bool> popups_;
+};
+} // namespace animehub::app::smoke
+
+#endif // QT_NO_DEBUG
