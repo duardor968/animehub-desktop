@@ -651,7 +651,13 @@ private slots:
     }
 
     // The library was never seen with its disk, and there is one with some of its names now.
+    void aFileOfADiskNobodyKnowsStays_data() {
+        QTest::addColumn<QByteArray>("video"); // each of the library's takes 100 bytes
+        QTest::newRow("another video") << QByteArray("another video");
+        QTest::newRow("one as large") << QByteArray(100, 'x');
+    }
     void aFileOfADiskNobodyKnowsStays() {
+        QFETCH(const QByteArray, video);
         FakeDisk disk(f_.root->path());
         onDisk(disk);
         for (const double number : {1, 2, 3}) {
@@ -663,12 +669,29 @@ private slots:
         disk.unplug(u"another disk"_s);
         restart();
         QCOMPARE(volumes(), QStringList{});
+        f_.manager->cancelSeries(kFrieren); // what is on its way stays anyway
+        settle();
         for (const auto& name : names) {
-            FakeTransferEngine::writeBytes(name, "another video");
+            FakeTransferEngine::writeBytes(name, video);
         }
         watch(1);
         watch(2);
         QVERIFY(QFile::exists(names.first()) && QFile::exists(names.last()));
+        QVERIFY(keep_->takeUntold().isEmpty());
+    }
+
+    // The person put another video under the name of one: it is not the one that was watched.
+    void aFileThatIsNotTheOneOfTheLibraryNeverGoesToTheBin() {
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        settle();
+        const auto first = pathOf(1);
+        FakeTransferEngine::writeBytes(first, "another video");
+        watch(1);
+        watch(2);
+        QVERIFY(QFile::exists(first));
         QVERIFY(keep_->takeUntold().isEmpty());
     }
 
