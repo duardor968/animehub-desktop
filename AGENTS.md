@@ -25,6 +25,9 @@ AnimeHub Desktop es una aplicación nativa C++26 con Qt Quick para Windows y Lin
 - La ventana crea cada página al abrirla y la conserva (`LazyPage`): nada de fuera supone que existe. Una página con `underTabs` empieza bajo las pestañas, para que su arte llegue arriba, y pone `TabsScrim` sobre lo que desplaza.
 - Piezas aprobadas por Duardo (se conservan; solo él las cambia): `SelectionMark` (esquina de selección en la miniatura con borde azul de `2 px` al seleccionar), el marcador superior derecho en Catálogo y el disco de reproducción centrado en *Para ver*.
 - Teclado, foco visible, nombres accesibles y la acción "pulsar" de accesibilidad en todo control; la ventana debe funcionar desde su ancho mínimo.
+- `FocusPath` (C++) hace en toda la ventana lo que pide el tabulador: recorre las filas de cada lista en el orden en que se ven y desplaza la página hasta lo enfocado. Una página no lo repite; si algo fijo tapa sus bordes, su vista declara `property real pinnedTop` o `pinnedBottom`.
+- Los títulos se buscan con `TitleSearch` y se comparan con `foldedTitle` (`src/app/title_search.h`): sin acentos, mayúsculas ni signos.
+- Una vista se mueve o elige fila con `rowsChanged` del modelo o `Qt.callLater`, nunca dentro de `rowsInserted`/`rowsRemoved`: ahí la vista puede no saber aún del cambio.
 - Las acciones destructivas o automáticas comunican destino, alcance y recuperación (los archivos van a la papelera).
 
 ## Arquitectura y C++
@@ -45,7 +48,9 @@ AnimeHub Desktop es una aplicación nativa C++26 con Qt Quick para Windows y Lin
 - Nada de lo que se prueba abre un cuadro en la pantalla de Duardo: pruebas solo con `scripts\build.ps1`, y todo ejecutable compilado (la app o una prueba suelta) con `scripts\run.ps1 <exe> <args>`, que pone el `bin` de Qt en el `PATH` de ese proceso y el modo de error que convierte una DLL ausente o un fallo en código de salida. Nunca `ctest` ni un `.exe` de `out` lanzados a pelo. Tampoco abre aplicaciones reales de su equipo (PotPlayer, JDownloader, el reproductor o la carpeta del sistema): el código las resuelve por una dependencia inyectable y las pruebas la sustituyen.
 - Capturas y recorridos sin tocar la pantalla: `scripts/smoke.py`, con la Debug y la biblioteca sintética de `tests/smoke` (sin red, sin datos reales, reloj fijo; ventana oculta en Windows y Xvfb en Linux; el modo de error de `run.ps1` lo pone él).
   - `python scripts/smoke.py capture --out out/antes` fotografía cada página, diálogo, menú y estado en tres tamaños. Tras el cambio, `capture --out out/despues --before out/antes` deja en `sheet.html` el antes, el después y la diferencia. Con `--only catalog downloads-none` y `--sizes 820x700`, solo una parte.
+  - `--theme dark|light|contrast`, antes de la orden, elige el aspecto (`contrast`: alto contraste y movimiento reducido). Un cambio visual se mira en los tres.
   - `python scripts/smoke.py flows` usa cada página como una persona y deja una captura donde falla; corre en los dos CI. Con `--repeat 10` y `--only downloads`, para lo intermitente.
+  - Una escena o un recorrido encuentra las cosas por lo que se lee, por nombre accesible con `role`, o por la lista en la que están (`rows_of`); por `id` solo lo que no tiene texto.
   - Lo nuevo entra en el mismo cambio: el contenido en `library.json`, lo que se ve en `scenes.py`, lo que se hace en `flows.py`. `Without a capture`, al final de `capture`, dice qué menú o diálogo se quedó sin foto.
   - El conductor (`src/app/smoke_driver.h`), el reloj y los servidores de prueba solo existen en Debug.
   - Una captura suelta de un perfil propio: `--data-dir <perfil> --smoke-screenshot <png> --smoke-hidden-native`, con `--smoke-page`, `--smoke-settings-page`, `--smoke-anime`, `--smoke-franchise`, `--smoke-library-view` o `--smoke-archive`.
