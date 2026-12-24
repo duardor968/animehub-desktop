@@ -19,9 +19,9 @@ Item {
     readonly property real episode: (known.episode ?? -1) >= 0 ? known.episode
                                     : missing.length === 1 ? missing[0] : -1
 
-    // For the playlist, of a work of the library: the card's, or the one it goes on with. And its
-    // place there, or -1.
-    readonly property real next: !known.inLibrary ? -1 : known.episode >= 0 ? known.episode : known.next
+    // For the playlist, of a work of the library: the card's own, on disk or not; without one, the
+    // one it goes on with. And its place there, or -1.
+    readonly property real next: !known.inLibrary ? -1 : (work.episode ?? -1) >= 0 ? work.episode : known.next
     property int queued: -1
 
     // Lines of the page's own, with those that copy.
