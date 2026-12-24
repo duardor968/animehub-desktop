@@ -39,8 +39,12 @@ struct WeeklySlot {
 // to be weekly or after a special.
 [[nodiscard]] std::optional<Next> next(const api::ScheduleEntry& slot, const QDateTime& now);
 // For the week's agenda: the episode out today (local day) if there is one, `next` otherwise. Its
-// days run from today to six days on, so a slot never reads as a date a week away.
-[[nodiscard]] std::optional<Next> agenda(const api::ScheduleEntry& slot, const QDateTime& now);
+// days run from today to six days on, so a slot never reads as a date a week away. A `stale` copy
+// cannot tell late from aired: the slot goes on to its next week, with the episode that brings.
+[[nodiscard]] std::optional<Next> agenda(const api::ScheduleEntry& slot, const QDateTime& now,
+                                         bool stale = false);
+// What is left until something still to come today: "en 28 min", "en 2 h". Empty once it is due.
+[[nodiscard]] QString until(int minutes);
 // For the Monday–Sunday weekly board: derives the episode number and 4-state status ("Emitido",
 // "Final", "Próximo", "Retrasado" — never "Ahora") for the current calendar week. A `stale` copy
 // cannot tell late from aired: it leaves "Retrasado" out. Whatever the copy, the episode is the one
@@ -51,22 +55,10 @@ struct WeeklySlot {
 [[nodiscard]] bool isToday(const Next& next, const QDateTime& now);
 // Capitalized Spanish weekday name for `weekday` in 0 (Lunes) .. 6 (Domingo).
 [[nodiscard]] QString weekdayName(int weekday);
-// Heading for the library's today rail: e.g. "Hoy · Jueves".
-[[nodiscard]] QString todayHeading(const QDate& today);
-// For an agenda: the day it goes under, as display::day words it ("Hoy", "Jueves"), with what is
-// out, due or late under "Hoy"; and what is left for its line. The states match AnimeHub Web:
-// "09:37 · Ep. 9 · Emitido", "Final" for a finale, "22:00 · Ep. 14 · Próximo" for one still to
-// come today or within the 3-hour grace window, "13:00 · Ep. 7 · Retrasado" once at or past +3h
-// (with its day when that was before today), and on later days the time and episode alone.
-[[nodiscard]] QString day(const Next& next, const QDateTime& now);
-[[nodiscard]] QString slot(const Next& next, const QDateTime& now);
-// Its state for the line's tint: "aired", "finale", "upcoming", "late" or empty.
+// Its state, for the tint of its chip: "aired", "finale", "upcoming", "late" or empty.
 [[nodiscard]] QString state(const Next& next, const QDateTime& now);
 // Short state badge: "Final", "Emitido", "Retrasado", "Próximo", or empty for later days.
 [[nodiscard]] QString badge(const Next& next, const QDateTime& now);
-// Compact time label for agenda rows: "09:37", or "Vie 13:00" when due on an earlier day.
-[[nodiscard]] QString timeText(const Next& next, const QDateTime& now);
-
 } // namespace animehub::app::schedule
 
 #endif // ANIMEHUB_APP_SCHEDULE_H

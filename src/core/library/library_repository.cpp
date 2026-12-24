@@ -152,6 +152,7 @@ struct UnwatchedRow {
     bool hasStateAt = false;
     qint64 stateAt = 0;
     bool hasFile = false;
+    QUrl image; // of one on disk
 };
 
 void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
@@ -203,7 +204,10 @@ void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
             continue;
         }
         if (row.hasFile) {
-            entry.resumeOnDisk = entry.resumeOnDisk || row.number == *entry.resumeNumber;
+            if (row.number == *entry.resumeNumber) {
+                entry.resumeOnDisk = true;
+                entry.resumeImage = row.image;
+            }
             ++entry.unwatchedOnDisk;
         } else {
             entry.missingEpisodes.append(row.number);
@@ -592,7 +596,7 @@ FROM episode WHERE slug = ?
     auto ahead = database_.run(QStringLiteral(R"sql(
 SELECT number,
        EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = episode.slug AND f.number = episode.number),
-       position_ms, duration_ms
+       position_ms, duration_ms, image_url
 FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
 )sql"),
                                {entry.slug, *entry.resumeNumber});
@@ -607,7 +611,10 @@ FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
             entry.resumeDurationMs = ahead->value(3).toLongLong();
         }
         if (ahead->value(1).toBool()) {
-            entry.resumeOnDisk = entry.resumeOnDisk || number == *entry.resumeNumber;
+            if (number == *entry.resumeNumber) {
+                entry.resumeOnDisk = true;
+                entry.resumeImage = QUrl(ahead->value(4).toString());
+            }
             ++entry.unwatchedOnDisk;
         } else {
             entry.missingEpisodes.append(number);
@@ -761,7 +768,8 @@ SELECT e.slug,
        e.position_ms,
        e.duration_ms,
        e.state_at,
-       EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND f.number = e.number)
+       EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND f.number = e.number),
+       e.image_url
 FROM episode e
 WHERE e.slug IN (SELECT slug FROM anime WHERE %1)
   AND e.state <> 2
@@ -793,13 +801,16 @@ ORDER BY e.slug, e.number
             current_slug = slug;
         }
         const auto state_at = unwatched->value(5);
-        current_rows.append(UnwatchedRow{.number = unwatched->value(1).toDouble(),
-                                         .state = unwatched->value(2).toInt(),
-                                         .positionMs = unwatched->value(3).toLongLong(),
-                                         .durationMs = unwatched->value(4).toLongLong(),
-                                         .hasStateAt = !state_at.isNull(),
-                                         .stateAt = state_at.isNull() ? 0 : state_at.toLongLong(),
-                                         .hasFile = unwatched->value(6).toBool()});
+        const bool has_file = unwatched->value(6).toBool();
+        current_rows.append(
+            UnwatchedRow{.number = unwatched->value(1).toDouble(),
+                         .state = unwatched->value(2).toInt(),
+                         .positionMs = unwatched->value(3).toLongLong(),
+                         .durationMs = unwatched->value(4).toLongLong(),
+                         .hasStateAt = !state_at.isNull(),
+                         .stateAt = state_at.isNull() ? 0 : state_at.toLongLong(),
+                         .hasFile = has_file,
+                         .image = has_file ? QUrl(unwatched->value(7).toString()) : QUrl()});
     }
     flush_slug();
     return entries;

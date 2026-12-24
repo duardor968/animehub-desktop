@@ -12,6 +12,7 @@ struct Card {
     QString slug;
     QString title;
     QUrl posterUrl;
+    QUrl stillUrl; // the episode's, wide, for a card that is about one
     QString caption;
     double progress = -1; // < 0 hides the bar
     double episode = -1;  // the episode a click acts on, when there is one
@@ -38,6 +39,7 @@ public:
         EpisodeRole,
         FreshRole,
         ActionRole,
+        StillRole,
     };
 
     using QAbstractListModel::QAbstractListModel;

@@ -15,18 +15,6 @@ constexpr qint64 kMaxAgeSeconds = 21LL * 24 * 3600;
 // Past its hour, an episode stays upcoming for a 3-hour grace window before it counts as late.
 constexpr qint64 kGraceSeconds = 3LL * 3600;
 
-QString shortWeekday(int day_of_week) {
-    static const QLocale kSpanish(QLocale::Spanish, QLocale::Spain);
-    auto name = kSpanish.dayName(day_of_week, QLocale::ShortFormat);
-    if (name.endsWith(QLatin1Char('.'))) {
-        name.chop(1);
-    }
-    if (!name.isEmpty()) {
-        name[0] = name[0].toUpper();
-    }
-    return name;
-}
-
 } // namespace
 
 std::optional<Next> next(const api::ScheduleEntry& slot, const QDateTime& now) {
@@ -43,7 +31,7 @@ std::optional<Next> next(const api::ScheduleEntry& slot, const QDateTime& now) {
     return Next{.number = latest + 1, .at = at, .late = now >= at.addSecs(kGraceSeconds)};
 }
 
-std::optional<Next> agenda(const api::ScheduleEntry& slot, const QDateTime& now) {
+std::optional<Next> agenda(const api::ScheduleEntry& slot, const QDateTime& now, bool stale) {
     const auto& basis = slot.basisPublishedAt;
     const auto latest = slot.latestEpisode.number;
     // Out today: the day's episode, not next week's. A finished series shows only its finale.
@@ -51,7 +39,23 @@ std::optional<Next> agenda(const api::ScheduleEntry& slot, const QDateTime& now)
         (slot.isFinalEpisode || slot.anime.status != api::AnimeStatus::Finished)) {
         return Next{.number = latest, .at = basis, .aired = true, .finale = slot.isFinalEpisode};
     }
-    return next(slot, now);
+    auto due = next(slot, now);
+    if (due && stale) {
+        while (due->at.toLocalTime().date() < now.toLocalTime().date()) {
+            due->at = due->at.addDays(7);
+            due->number += 1;
+        }
+        due->late = false;
+    }
+    return due;
+}
+
+QString until(int minutes) {
+    if (minutes <= 0) {
+        return {};
+    }
+    return minutes < 60 ? QStringLiteral("en %1 min").arg(minutes)
+                        : QStringLiteral("en %1 h").arg(qRound(minutes / 60.0));
 }
 
 namespace {
@@ -77,14 +81,6 @@ QString weekdayName(int weekday) {
         name[0] = name[0].toUpper();
     }
     return name;
-}
-
-QString todayHeading(const QDate& today_date) {
-    if (!today_date.isValid()) {
-        return QStringLiteral("Hoy");
-    }
-    const auto name = weekdayName(today_date.dayOfWeek() - 1);
-    return name.isEmpty() ? QStringLiteral("Hoy") : QStringLiteral("Hoy · ") + name;
 }
 
 std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime& now, bool stale,
@@ -173,18 +169,10 @@ std::optional<WeeklySlot> weekly(const api::ScheduleEntry& slot, const QDateTime
         result.stateLabel = QStringLiteral("Retrasado");
     }
     const int minutes = slot_minutes - (local_now.time().hour() * 60 + local_now.time().minute());
-    if (is_today && minutes > 0) {
-        result.until = minutes < 60 ? QStringLiteral("en %1 min").arg(minutes)
-                                    : QStringLiteral("en %1 h").arg(qRound(minutes / 60.0));
+    if (is_today) {
+        result.until = until(minutes);
     }
     return result;
-}
-
-QString day(const Next& next, const QDateTime& now) {
-    if (today(next, now)) {
-        return QStringLiteral("Hoy");
-    }
-    return display::day(next.at.toLocalTime().date(), now.toLocalTime().date());
 }
 
 QString badge(const Next& next, const QDateTime& now) {
@@ -195,35 +183,6 @@ QString badge(const Next& next, const QDateTime& now) {
         return QStringLiteral("Retrasado");
     }
     return today(next, now) ? QStringLiteral("Próximo") : QString();
-}
-
-QString timeText(const Next& next, const QDateTime& now) {
-    if (!next.at.isValid()) {
-        return {};
-    }
-    const auto at_local = next.at.toLocalTime();
-    const auto days_earlier = at_local.date().daysTo(now.toLocalTime().date());
-    if (days_earlier > 0 && !next.aired) {
-        if (days_earlier < 7) {
-            return shortWeekday(at_local.date().dayOfWeek()) + QLatin1Char(' ') +
-                   display::time(next.at);
-        }
-        return display::when(next.at, now);
-    }
-    return display::time(next.at);
-}
-
-QString slot(const Next& next, const QDateTime& now) {
-    const auto episode = display::shortEpisode(next.number);
-    // Under "Hoy", one due on an earlier day keeps that day beside its hour.
-    const bool earlier = next.at.toLocalTime().date() < now.toLocalTime().date();
-    const auto line =
-        (earlier && !next.aired ? display::when(next.at, now) : display::time(next.at)) +
-        QStringLiteral(" · ") + episode;
-    if (const auto tag = badge(next, now); !tag.isEmpty()) {
-        return line + QStringLiteral(" · ") + tag;
-    }
-    return line;
 }
 
 QString state(const Next& next, const QDateTime& now) {

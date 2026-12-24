@@ -12,9 +12,13 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
+#include <QSortFilterProxyModel>
 #include <QTimer>
 #include <QVariantMap>
 #include <QtQmlIntegration>
+
+#include <functional>
+#include <utility>
 
 namespace animehub::app {
 
@@ -32,8 +36,8 @@ class LibraryModel final : public QAbstractListModel {
     // franchise's anime under it.
     Q_PROPERTY(bool onDiskOnly READ onDiskOnly WRITE setOnDiskOnly NOTIFY filterChanged)
     Q_PROPERTY(bool grouped READ grouped WRITE setGrouped NOTIFY filterChanged)
-    // By title, or by the person's score: the best first, those without one last. A franchise goes
-    // by the best of its works on the list.
+    // By title, by the person's score (the best first, those without one last) or by what was
+    // watched last. A franchise goes by the best, or the latest, of its works on the list.
     Q_PROPERTY(Order order READ order WRITE setOrder NOTIFY orderChanged)
     Q_PROPERTY(bool hasGroups READ hasGroups NOTIFY groupsChanged)
     Q_PROPERTY(bool allExpanded READ allExpanded NOTIFY groupsChanged)
@@ -48,11 +52,14 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(int archivedCount READ archivedCount NOTIFY countChanged)
     Q_PROPERTY(QVariantMap franchise READ franchise NOTIFY franchiseChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
-    Q_PROPERTY(QVariantList overview READ overview NOTIFY countChanged)
-    // What the user was last watching, displayed in the full-width home Hero: slug, title,
-    // backdropUrl, posterUrl, detail, progress (< 0 hides the bar), actionText and action. "play":
-    // its episode is on disk, the first of "Para ver" when nothing was watched. "open": the sequel
-    // of what was just finished, not on disk ("Seguir con *Título*"). Empty with neither.
+    // The library could not be read: what is on view may not be all of it, or nothing.
+    Q_PROPERTY(bool unreadable READ unreadable NOTIFY unreadableChanged FINAL)
+    // The rows without what is under a franchise, for the posters.
+    Q_PROPERTY(QAbstractItemModel* posters READ posters CONSTANT FINAL)
+    // What the user was last watching, which leads the home: slug, title, backdropUrl, posterUrl,
+    // detail, progress (of the episode; < 0, none), action and actionText. "play": its episode is
+    // on disk, the first of "Para ver" when nothing was watched. "open": the sequel of what was
+    // just finished, not on disk. Empty with neither.
     Q_PROPERTY(QVariantMap featured READ featured NOTIFY featuredChanged)
     // What is followed, split by what it waits for: its next episode is on disk, or episodes
     // still have to be downloaded.
@@ -66,12 +73,12 @@ class LibraryModel final : public QAbstractListModel {
     // How many anime each shelf holds, the featured one counted with "Para ver".
     Q_PROPERTY(int readyCount READ readyCount NOTIFY countChanged)
     Q_PROPERTY(int downloadCount READ downloadCount NOTIFY countChanged)
-    // Today's episodes among followed, non-archived library anime (sorted chronologically).
-    Q_PROPERTY(QVariantList upcoming READ upcoming NOTIFY scheduleChanged)
-    // Compatibility wrapper for the today rail: [{day: "Hoy", isToday: true, items}] or empty.
-    Q_PROPERTY(QVariantList upcomingDays READ upcomingDays NOTIFY upcomingChanged)
-    Q_PROPERTY(int upcomingCount READ upcomingCount NOTIFY scheduleChanged)
-    Q_PROPERTY(QString todayHeading READ todayHeading NOTIFY scheduleChanged)
+    // What airs of the followed anime from today to six days on: [{name: "Hoy", isToday, items}],
+    // today always there and the other days only with something. An item: slug, title, posterUrl,
+    // time, episodeText, slotMinutes, state ("aired", "finale", "late", "upcoming" for the rest of
+    // today, or empty), stateLabel once something happened ("Emitido", "Final", "Retrasado") and
+    // since, the day a late one was due before today ("desde el viernes").
+    Q_PROPERTY(QVariantList agenda READ agenda NOTIFY agendaChanged)
     // Full catalog Monday–Sunday weekly schedule, sorted by (weekday, slotMinutes, title).
     // With a signal of its own: "en 28 min" changes by the minute, and only its page cares.
     Q_PROPERTY(QVariantList weeklySchedule READ weeklySchedule NOTIFY weeklyScheduleChanged)
@@ -108,7 +115,7 @@ public:
     Q_ENUM(Filter)
 
     // New values go last: the choice is saved.
-    enum class Order { Title, Score };
+    enum class Order { Title, Score, Activity };
     Q_ENUM(Order)
 
     enum Role {
@@ -129,6 +136,30 @@ public:
         ProblemRole,
         // The person's score, 1 to 10; 0 without one, and for a franchise.
         ScoreRole,
+        // What tells a row apart from any other, folded or not.
+        KeyRole,
+        // The line under a poster: what is going on with it ("Descargando · Ep. 5"), what waits
+        // to be downloaded or where the user is. `bad`: a download failed.
+        LineRole,
+        BadRole,
+        // What the work is, "TV · 2012 · 26 ep.", for where its state is said some other way.
+        FactsRole,
+        // The user's place says no more than the figures beside it: seen, or not begun.
+        PlainRole,
+        // As `fresh`, a franchise's whether it is folded or not.
+        NewsRole,
+        // In numbers, a franchise the sum of its works that pass: "8/12" with how far that is,
+        // the episodes on disk with their size ("4 · 1,2 GB"), and whether it airs.
+        SeenTextRole,
+        SeenRole,
+        DiskCountRole,
+        DiskTextRole,
+        StatusRole,
+        // What can be done with it at once: "play", "download", "retry" or nothing, and its name.
+        ActionRole,
+        ActionTextRole,
+        // The works of the row: itself, or those of the franchise that pass.
+        WorksRole,
     };
 
     LibraryModel(library::LibraryService& library, downloads::DownloadManager& downloads,
@@ -183,8 +214,14 @@ public:
     QString error() const {
         return error_;
     }
-    QVariantList overview() const {
-        return overview_;
+    [[nodiscard]] bool unreadable() const {
+        return unreadable_;
+    }
+    Q_INVOKABLE void readAgain() {
+        reload();
+    }
+    [[nodiscard]] QAbstractItemModel* posters() {
+        return &posters_;
     }
     Q_INVOKABLE int indexOfGroup(qint64 id) const;
     Q_INVOKABLE void toggleGroup(qint64 id);
@@ -192,11 +229,27 @@ public:
     Q_INVOKABLE void collapseAll();
     Q_INVOKABLE void openFranchise(qint64 id);
     Q_INVOKABLE qint64 groupAt(int row) const;
+    // Both say how it went; what goes to Archivo or comes back from it can be undone.
     Q_INVOKABLE bool archive(const QStringList& slugs, bool archived);
     Q_INVOKABLE bool removePersonal(const QStringList& slugs);
     Q_INVOKABLE bool setFranchiseMember(qint64 id, const QString& slug, bool included);
     Q_INVOKABLE QVariantList memberChoices(qint64 id) const;
-    Q_INVOKABLE bool createFranchise(const QString& title, const QString& slug);
+    // Each work leaves the franchise it was in.
+    Q_INVOKABLE bool createFranchise(const QString& title, const QStringList& slugs);
+
+    // Several works at once. The rows between two, both in, by their `key`; every one shown.
+    Q_INVOKABLE QStringList worksBetween(const QString& from, const QString& to) const;
+    Q_INVOKABLE QStringList allWorks() const;
+    // What can be done with them: `missing`, the unwatched episodes to download, `favorite` and
+    // `watchLater` when all of them are, and `title` with a single one.
+    Q_INVOKABLE QVariantMap selection(const QStringList& slugs) const;
+    Q_INVOKABLE void setFavorite(const QStringList& slugs, bool favorite);
+    Q_INVOKABLE void setWatchLater(const QStringList& slugs, bool later);
+    Q_INVOKABLE void downloadWorks(const QStringList& slugs);
+    // The failed downloads of a work, again.
+    Q_INVOKABLE void retryDownloads(const QString& slug);
+    // Reverts what was last announced with `undoable`.
+    Q_INVOKABLE void undo();
     [[nodiscard]] CardModel* readyShelf() {
         return &ready_shelf_;
     }
@@ -230,18 +283,11 @@ public:
     // error, if one could not be.
     Q_INVOKABLE QString downloadPending();
     Q_INVOKABLE QString downloadPendingOf(const QString& slug);
-    [[nodiscard]] QVariantList upcoming() const {
-        return upcoming_;
+    [[nodiscard]] QVariantList agenda() const {
+        return agenda_;
     }
-    [[nodiscard]] QVariantList upcomingDays() const {
-        return upcoming_days_;
-    }
-    [[nodiscard]] int upcomingCount() const {
-        return upcoming_count_;
-    }
-    [[nodiscard]] QString todayHeading() const {
-        return today_heading_;
-    }
+    // "en 2 h", for an airing at `slot_minutes` once it is near; asked again by the minute.
+    Q_INVOKABLE static QString nearText(int slot_minutes, int now_minutes);
     [[nodiscard]] QVariantList weeklySchedule() const {
         return weekly_schedule_;
     }
@@ -298,7 +344,8 @@ public:
     Q_INVOKABLE bool contains(const QString& slug) const;
     // What a work's menu offers, wherever its card is: `inLibrary`, `archived`, `single` (a
     // film), `episode` (the card's, if it can be downloaded; else -1) and `missing`, the unwatched
-    // ones the library still needs.
+    // ones the library still needs. In the library also `playText` ("Ver ep. 5", with its episode
+    // on disk), `favorite`, `watchLater` and `franchise`, the id of its own or 0.
     Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
     // For a work known by its card alone. Both say how it went (`addedToLibrary`,
     // `queuedHeld`, `message`).
@@ -324,7 +371,7 @@ signals:
     void rowsAboutToChange();
     void rowsChanged();
     void featuredChanged();
-    void upcomingChanged();
+    void agendaChanged();
     void scheduleChanged();
     void weeklyScheduleChanged();
     void scheduleRefreshingChanged();
@@ -333,14 +380,17 @@ signals:
     void archivedOnlyChanged();
     void franchiseChanged();
     void errorChanged();
+    void unreadableChanged();
     // An anime entered or left the library.
     void membershipChanged();
-    // Some entry was read again.
-    void entriesChanged();
     // For the window's toast: what was asked from a work's menu.
     void addedToLibrary(const QString& slug, const QString& title);
     void queuedHeld(const QString& slug, int count);
     void message(const QString& text, bool problem);
+    // Some entry was read again.
+    void entriesChanged();
+    // Something that `undo` reverts.
+    void undoable(const QString& text);
 
 private:
     // Reads the whole list again: works joined or left, franchises changed.
@@ -349,9 +399,15 @@ private:
     // or the whole list when its shape changed.
     void applyChanges();
     void recount();
-    // The failed downloads again, for the rows that say them.
-    void readFailures();
-    [[nodiscard]] static QString problemOf(const QList<double>& episodes);
+    // What each work has in the queue, for the rows that say it.
+    struct Transfers {
+        QList<double> failed;
+        QList<double> running;
+        QList<double> waiting;
+        QList<double> paused;
+    };
+    void readTransfers();
+    [[nodiscard]] static QString problemOf(const QList<double>& episodes, bool single = false);
     void rebuildRows(bool force_groups_emit = false);
     void rebuildShelves();
     void tickClock();
@@ -370,8 +426,16 @@ private:
     void updateFeatured(const std::optional<NextOffer>& next);
     void fetchSchedule();
     void rebuildFranchise();
+    struct Row;
+    [[nodiscard]] Row rowOf(const library::LibraryEntry& entry) const;
+    [[nodiscard]] QString lineOf(const library::LibraryEntry& entry) const;
+    // What a press does with it: a role `ActionRole` and its name.
+    [[nodiscard]] std::pair<QString, QString> actionOf(const library::LibraryEntry& entry) const;
     QVariantMap workMap(const library::LibraryEntry& entry) const;
     bool report(const library::Stored<void>& result);
+    bool setArchived(const QStringList& slugs, bool archived);
+    // Said once it is done, with the way back.
+    void announce(const QString& text, std::function<void()> undo);
     [[nodiscard]] bool filterActive() const {
         return !search_.isEmpty() || filter_ != Filter::All || on_disk_only_;
     }
@@ -383,9 +447,9 @@ private:
     [[nodiscard]] const library::LibraryEntry* entryFor(const QString& slug) const;
     [[nodiscard]] const library::FranchiseRecord* franchiseFor(qint64 id) const;
     [[nodiscard]] static QString readyCaption(const library::LibraryEntry& entry);
-    [[nodiscard]] static QString pendingCaption(const library::LibraryEntry& entry,
-                                                const QList<double>& pending);
-    [[nodiscard]] static QString seenCaption(const library::LibraryEntry& entry);
+    [[nodiscard]] static QString factsOf(const library::LibraryEntry& entry);
+    // 0..1 of the episode it goes on with; -1 when that is not under way.
+    [[nodiscard]] static double episodeProgress(const library::LibraryEntry& entry);
     [[nodiscard]] static double progressOf(const library::LibraryEntry& entry);
     [[nodiscard]] static bool started(const library::LibraryEntry& entry);
     [[nodiscard]] static bool following(const library::LibraryEntry& entry);
@@ -405,9 +469,9 @@ private:
     api::ApiClient& api_;
     QList<library::LibraryEntry> entries_;
     QHash<QString, int> entry_index_;
+    QHash<QString, Transfers> transfers_;                 // by anime
+    QHash<qint64, downloads::TaskState> transfer_states_; // as `transfers_` was read
     library::SequelLinks sequels_;
-    QHash<QString, QList<double>> failures_; // the episodes whose download failed, by anime
-    QSet<qint64> failed_tasks_;
     struct Row {
         QString slug;
         QString title;
@@ -423,9 +487,28 @@ private:
         bool ready = false;
         QString problem;
         int score = 0;
+        QString line;
+        bool bad = false;
+        QString facts;
+        bool plain = false;
+        bool news = false;
+        int seen = 0;
+        int episodes = 0;
+        int disk = 0;
+        qint64 bytes = 0;
+        QString status;
+        QString action;
+        QString actionText;
+        QStringList works;
+
+        [[nodiscard]] QString key() const {
+            return isGroup ? QStringLiteral("g:") + QString::number(group)
+                           : QStringLiteral("a:") + slug;
+        }
         bool operator==(const Row&) const = default;
     };
     QList<Row> rows_;
+    QSortFilterProxyModel posters_;
     Order rows_order_ = Order::Title; // the one rows_ are in
     QList<library::FranchiseRecord> franchises_;
     QHash<qint64, int> franchise_index_;
@@ -440,8 +523,8 @@ private:
     int archived_count_ = 0;
     qint64 selected_franchise_ = 0;
     QVariantMap franchise_;
-    QVariantList overview_;
     QString error_;
+    bool unreadable_ = false;
     Filter filter_ = Filter::All;
     bool on_disk_only_ = false;
     bool grouped_ = true;
@@ -456,10 +539,7 @@ private:
     int pending_count_ = 0;
     int ready_count_ = 0;
     int download_count_ = 0;
-    QVariantList upcoming_;
-    QVariantList upcoming_days_;
-    int upcoming_count_ = 0;
-    QString today_heading_;
+    QVariantList agenda_;
     QVariantList weekly_schedule_;
     int today_weekday_ = 0;
     QList<api::ScheduleEntry> schedule_;
@@ -480,6 +560,7 @@ private:
     bool started_ = false;
     QSet<QString> changed_slugs_; // announced since the last turn
     bool reload_pending_ = false; // the list's shape changed since then
+    std::function<void()> undo_;  // what was last announced with `undoable`
     QTimer reload_timer_;
     QTimer rebuild_timer_; // a download came or went: what is missing changed
     QTimer franchise_timer_;

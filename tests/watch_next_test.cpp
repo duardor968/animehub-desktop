@@ -301,7 +301,7 @@ private slots:
         app.showHome();
         QCOMPARE(app.featured("slug"), kOne);
         QCOMPARE(app.featured("action"), QStringLiteral("play"));
-        QCOMPARE(app.featured("actionText"), QStringLiteral("Continuar"));
+        QCOMPARE(app.featured("actionText"), QStringLiteral("Ver ep. 2"));
         QCOMPARE(app.home->readyCount(), 3);
         QCOMPARE(app.home->readyShelf()->rowCount(), 2);
 
@@ -309,7 +309,7 @@ private slots:
         QVERIFY(fixture.service->markWatched(kOne, 2));
         QTRY_COMPARE(app.featured("slug"), kTwo);
         QCOMPARE(app.featured("action"), QStringLiteral("open"));
-        QCOMPARE(app.featured("actionText"), QStringLiteral("Seguir con Frieren 2"));
+        QCOMPARE(app.featured("actionText"), QStringLiteral("Ver ficha"));
         QCOMPARE(app.featured("detail"), QStringLiteral("Secuela de Frieren"));
         QCOMPARE(app.home->readyShelf()->rowCount(), 2); // all of what is on disk
         QCOMPARE(app.home->nextShelf()->rowCount(), 0);  // it is above
@@ -318,7 +318,7 @@ private slots:
         fixture.service->announce(kTwo);
         QTRY_COMPARE(app.featured("action"), QStringLiteral("play"));
         QCOMPARE(app.featured("slug"), kTwo);
-        QCOMPARE(app.featured("actionText"), QStringLiteral("Empezar"));
+        QCOMPARE(app.featured("actionText"), QStringLiteral("Ver ep. 1"));
         // Something else watched after: that, and the sequel waits with the rest.
         QVERIFY(fixture.repo->clearEpisodeFile(kTwo, 1));
         QVERIFY(app.lastWatched(kOne, 9000) && app.lastWatched(old, 12'000));
@@ -427,18 +427,24 @@ private slots:
         QVERIFY(app.fixture.add(slug, QStringLiteral("Airing"), 4, 0, AnimeStatus::Airing));
         app.showHome();
         app.home->start();
-        QTRY_COMPARE(app.home->upcomingCount(), 1);
+        const auto today = [&app] {
+            const auto agenda = app.home->agenda();
+            return agenda.isEmpty()
+                       ? -1
+                       : agenda.first().toMap().value(QStringLiteral("items")).toList().size();
+        };
+        QTRY_COMPARE(today(), 1);
         const auto followed = [&app] {
             return app.home->weeklySchedule().first().toMap().value(QStringLiteral("followed"));
         };
         QVERIFY(followed().toBool());
         QVERIFY(app.fixture.service->saveForLater(**app.fixture.repo->anime(slug)));
-        QTRY_COMPARE(app.home->upcomingCount(), 0);
+        QTRY_COMPARE(today(), 0);
         QVERIFY(!followed().toBool());
         QVERIFY(
             app.home->weeklySchedule().first().toMap().value(QStringLiteral("inLibrary")).toBool());
         QVERIFY(app.fixture.service->follow(slug));
-        QTRY_COMPARE(app.home->upcomingCount(), 1);
+        QTRY_COMPARE(today(), 1);
     }
 
     // The background refresh of one for later brings no notice and no season; started, both.

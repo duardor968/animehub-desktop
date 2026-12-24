@@ -520,7 +520,7 @@ private slots:
         World world;
         world.notices->animeAdded({kFrieren});
         QCOMPARE(world.last(1).text, QStringLiteral("Añadido a la biblioteca"));
-        QVERIFY(world.library->createFranchise(QStringLiteral("Dan Da Dan"), kDandadan));
+        QVERIFY(world.library->createFranchise(QStringLiteral("Dan Da Dan"), {kDandadan}));
         world.notices->animeAdded({kDandadan});
         QCOMPARE(world.last(2).text,
                  QStringLiteral("Añadido a la biblioteca · Franquicia Dan Da Dan"));

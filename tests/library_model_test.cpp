@@ -1,8 +1,10 @@
+#include "app/display.h"
 #include "app/library_model.h"
 #include "app/schedule.h"
 #include "app/title_search.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
+#include "library_test_support.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -92,10 +94,10 @@ private slots:
         QVERIFY(!model.contains(QStringLiteral("c")));
         const auto before = repo.franchises();
         QVERIFY(before);
-        QVERIFY(!model.createFranchise(QStringLiteral("   "), QStringLiteral("a")));
-        QVERIFY(!model.createFranchise(QStringLiteral("Unknown"), QStringLiteral("missing")));
+        QVERIFY(!model.createFranchise(QStringLiteral("   "), {QStringLiteral("a")}));
+        QVERIFY(!model.createFranchise(QStringLiteral("Unknown"), {QStringLiteral("missing")}));
         QCOMPARE(repo.franchises()->size(), before->size());
-        QVERIFY(model.createFranchise(QStringLiteral("Custom"), QStringLiteral("b")));
+        QVERIFY(model.createFranchise(QStringLiteral("Custom"), {QStringLiteral("b")}));
         const auto personal = model.franchise().value(QStringLiteral("id")).toLongLong();
         QVERIFY(personal != *group);
         QCOMPARE(model.memberChoices(personal).size(), 1);
@@ -173,15 +175,15 @@ private slots:
         QCOMPARE(model.featured().value(QStringLiteral("slug")).toString(),
                  QStringLiteral("ready"));
         QCOMPARE(model.featured().value(QStringLiteral("detail")).toString(),
-                 QStringLiteral("Ep. 2 · 1/3 vistos"));
+                 QStringLiteral("Ep. 2 de 3"));
         QCOMPARE(model.featured().value(QStringLiteral("actionText")).toString(),
-                 QStringLiteral("Continuar"));
+                 QStringLiteral("Ver ep. 2"));
         QVERIFY(model.readyShelf()->cards().isEmpty());
         QCOMPARE(model.downloadCount(), 2);
         QCOMPARE(model.pendingCount(), 2); // ready's 3 and hole's 2
         for (const auto& card : model.downloadShelf()->cards()) {
-            QCOMPARE(card.caption, card.slug == u"ready" ? QStringLiteral("Ep. 3 · 1/3 vistos")
-                                                         : QStringLiteral("Ep. 2 · 2/3 vistos"));
+            QCOMPARE(card.caption,
+                     card.slug == u"ready" ? QStringLiteral("Ep. 3") : QStringLiteral("Ep. 2"));
         }
 
         // "Para ver" as a filter lets through what the home's shelf holds, and counts the same.
@@ -196,8 +198,9 @@ private slots:
         QCOMPARE(model.rowCount(), 1);
         QCOMPARE(model.slugAt(0), QStringLiteral("done"));
         // Under "Vistos" a card says what the work is, not "Visto" again.
-        QCOMPARE(model.overview().first().toMap().value(QStringLiteral("caption")).toString(),
-                 QStringLiteral("2 ep."));
+        QCOMPARE(model.index(0).data(LibraryModel::LineRole).toString(), QStringLiteral("2 ep."));
+        QCOMPARE(model.index(0).data(LibraryModel::CaptionRole).toString(),
+                 QStringLiteral("Visto"));
         // A search looks through the whole library, whatever the filter.
         // Its rows come and go one run at a time; whoever shows them hears when they are all done.
         QByteArray heard;
@@ -285,11 +288,20 @@ private slots:
         LibraryModel model(service, downloads, api);
         downloads.start(true);
         QTRY_COMPARE(model.pendingCount(), 0); // on its way
+        const auto row = model.index(0);
+        QTRY_COMPARE(row.data(LibraryModel::LineRole).toString(),
+                     QStringLiteral("En pausa · Ep. 1"));
+        QCOMPARE(row.data(LibraryModel::ActionRole).toString(), QString());
 
         downloads.cancel(task->id);
         QVERIFY(downloads.task(task->id));
         QTRY_COMPARE(model.pendingCount(), 1);
         QCOMPARE(model.downloadCount(), 1);
+        QCOMPARE(row.data(LibraryModel::LineRole).toString(),
+                 QStringLiteral("Para descargar · Ep. 1"));
+        QCOMPARE(row.data(LibraryModel::ActionRole).toString(), QStringLiteral("download"));
+        QCOMPARE(row.data(LibraryModel::ActionTextRole).toString(),
+                 QStringLiteral("Descargar ep. 1"));
         downloads.shutdown([] {});
     }
 
@@ -339,8 +351,13 @@ private slots:
 
         downloads.removeAll({ids.first()});
         QTRY_COMPARE(problem(0), QStringLiteral("No se pudo descargar · Ep. 2"));
+        const auto poster = [&model](int role) { return model.posters()->index(0, 0).data(role); };
+        QCOMPARE(poster(LibraryModel::LineRole).toString(),
+                 QStringLiteral("No se pudo descargar · Ep. 2"));
+        QVERIFY(poster(LibraryModel::BadRole).toBool());
+        QCOMPARE(poster(LibraryModel::ActionTextRole).toString(), QStringLiteral("Reintentar"));
 
-        QVERIFY(model.createFranchise(QStringLiteral("Franquicia"), record.slug));
+        QVERIFY(model.createFranchise(QStringLiteral("Franquicia"), {record.slug}));
         model.setGrouped(true);
         model.collapseAll();
         QTRY_COMPARE(model.groupAt(0), model.franchise().value(QStringLiteral("id")).toLongLong());
@@ -350,11 +367,101 @@ private slots:
         QTRY_COMPARE(model.rowCount(), 2);
         QCOMPARE(problem(0), QString());
         QCOMPARE(problem(1), QStringLiteral("No se pudo descargar · Ep. 2"));
+        // Its franchise's poster says it whether its works are listed or not.
+        QCOMPARE(poster(LibraryModel::LineRole).toString(),
+                 QStringLiteral("No se pudo descargar · Ep. 2"));
 
         downloads.setQueueRunning(false);
-        downloads.retry(ids.last()); // queued again, with the queue held
+        model.retryDownloads(record.slug); // queued again, with the queue held
+        QTRY_COMPARE(model.index(1).data(LibraryModel::LineRole).toString(),
+                     QStringLiteral("En cola · Ep. 2"));
+        QVERIFY(!model.index(1).data(LibraryModel::BadRole).toBool());
         QTRY_COMPARE(problem(1), QString());
         downloads.shutdown([] {});
+    }
+
+    // Several works at once: what can be done with them, done, said and undone.
+    void severalWorksAtOnce() {
+        testing::LibraryFixture fixture;
+        using library::Flag;
+        const auto a = QStringLiteral("a");
+        const auto b = QStringLiteral("b");
+        const auto c = QStringLiteral("c");
+        QVERIFY(fixture.add(a, QStringLiteral("Alpha"), 3, 1));
+        QVERIFY(fixture.add(b, QStringLiteral("Beta"), 2));
+        QVERIFY(fixture.add(c, QStringLiteral("Gamma"), 1, 1));
+        QVERIFY(fixture.repo->setFlag(b, Flag::Favorite, true));
+        LibraryModel model(*fixture.service, *fixture.manager, *fixture.api);
+        QSignalSpy undoable(&model, &LibraryModel::undoable);
+        QSignalSpy message(&model, &LibraryModel::message);
+        const auto favorites = [&fixture, &a, &b, &c] {
+            QStringList slugs;
+            for (const auto& slug : {a, b, c}) {
+                if ((*fixture.repo->anime(slug))->favorite) {
+                    slugs.append(slug);
+                }
+            }
+            return slugs;
+        };
+
+        QCOMPARE(model.allWorks(), (QStringList{a, b, c}));
+        QCOMPARE(model.worksBetween(QStringLiteral("a:c"), QStringLiteral("a:b")),
+                 (QStringList{b, c}));
+        QCOMPARE(model.worksBetween(QStringLiteral("a:c"), QStringLiteral("a:none")),
+                 QStringList());
+        auto selected = model.selection({a, b});
+        QCOMPARE(selected.value(QStringLiteral("missing")).toInt(), 4);
+        QVERIFY(!selected.value(QStringLiteral("favorite")).toBool());
+
+        // What was already one stays one when it is undone.
+        model.setFavorite({a, b}, true);
+        QCOMPARE(favorites(), (QStringList{a, b}));
+        QCOMPARE(undoable.takeLast().first().toString(), QStringLiteral("Añadido a favoritos"));
+        model.undo();
+        QCOMPARE(favorites(), QStringList{b});
+        model.undo(); // once
+        QCOMPARE(favorites(), QStringList{b});
+
+        model.setWatchLater({a, b}, true);
+        QTRY_VERIFY(model.selection({a, b}).value(QStringLiteral("watchLater")).toBool());
+        model.undo();
+        QTRY_VERIFY(!model.selection({a}).value(QStringLiteral("watchLater")).toBool());
+
+        QVERIFY(model.archive({a, b}, true));
+        QCOMPARE(undoable.takeLast().first().toString(),
+                 QStringLiteral("2 animes movidos a Archivo"));
+        QCOMPARE(model.allWorks(), QStringList{c});
+        model.undo();
+        QCOMPARE(model.allWorks(), (QStringList{a, b, c}));
+
+        // The last watched first, and those never touched by title.
+        model.setOrder(LibraryModel::Order::Activity);
+        QCOMPARE(model.allWorks().size(), 3);
+        QVERIFY(fixture.service->markWatched(b, 1));
+        QTRY_COMPARE(model.slugAt(0), b);
+        model.setOrder(LibraryModel::Order::Title);
+
+        QVERIFY(model.createFranchise(QStringLiteral("Greek"), {a, b}));
+        QCOMPARE(model.franchise().value(QStringLiteral("works")).toList().size(), 2);
+        const auto id = model.franchise().value(QStringLiteral("id")).toLongLong();
+        QCOMPARE(model.workState(a, -1).value(QStringLiteral("franchise")).toLongLong(), id);
+        QCOMPARE(model.workState(c, -1).value(QStringLiteral("franchise")).toLongLong(), 0);
+
+        // One kept for later is followed again once its episodes are asked for.
+        model.setWatchLater({a}, true);
+        QTRY_VERIFY(model.selection({a}).value(QStringLiteral("watchLater")).toBool());
+        fixture.manager->setQueueRunning(false);
+        fixture.manager->start(true);
+        model.downloadWorks({a, b, c});
+        QCOMPARE(message.takeLast().first().toString(), QStringLiteral("3 episodios en cola"));
+        QTRY_VERIFY(!model.selection({a}).value(QStringLiteral("watchLater")).toBool());
+        QTRY_COMPARE(model.selection({a, b}).value(QStringLiteral("missing")).toInt(), 0);
+
+        QVERIFY(model.removePersonal({c}));
+        QCOMPARE(message.takeLast().first().toString(),
+                 QStringLiteral("Eliminado de la biblioteca"));
+        QVERIFY(!model.contains(c));
+        fixture.manager->shutdown([] {});
     }
 
     // A franchise's page: its works by what sets them apart, where the user is with each, and
@@ -424,28 +531,35 @@ private slots:
         QCOMPARE(second.value(QStringLiteral("shortTitle")).toString(), QStringLiteral("Part 2"));
         QCOMPARE(first.value(QStringLiteral("facts")).toString(),
                  QStringLiteral("TV · 2012 · 2 ep."));
-        QCOMPARE(first.value(QStringLiteral("state")).toString(), QStringLiteral("Visto"));
-        QCOMPARE(second.value(QStringLiteral("state")).toString(),
-                 QStringLiteral("Siguiente: Ep. 2"));
+        // In order, by year, and where the user is with each.
+        QCOMPARE(first.value(QStringLiteral("caption")).toString(), QStringLiteral("2012 · Visto"));
+        QCOMPARE(second.value(QStringLiteral("caption")).toString(),
+                 QStringLiteral("2014 · Siguiente · Ep. 2"));
         QCOMPARE(second.value(QStringLiteral("action")).toString(), QStringLiteral("play"));
-        QCOMPARE(franchise.value(QStringLiteral("facts")).toString(), QStringLiteral("2012–2014"));
+        QCOMPARE(franchise.value(QStringLiteral("facts")).toString(),
+                 QStringLiteral("2 animes · 2012–2014"));
         QCOMPARE(franchise.value(QStringLiteral("nextSlug")).toString(), QStringLiteral("second"));
         QCOMPARE(franchise.value(QStringLiteral("nextText")).toString(),
                  QStringLiteral("Ver ep. 2"));
         QCOMPARE(franchise.value(QStringLiteral("nextAction")).toString(), QStringLiteral("play"));
-        const auto figures = franchise.value(QStringLiteral("figures")).toList();
-        QCOMPARE(figures.size(), 3);
-        QCOMPARE(figures.at(0).toMap().value(QStringLiteral("value")).toString(),
-                 QStringLiteral("Part 2"));
+        QCOMPARE(franchise.value(QStringLiteral("nextLine")).toString(),
+                 QStringLiteral("Part 2 · Ep. 2 de 3"));
         // Episodes, as an anime's page counts them: 2 of the first and 1 of the second.
-        QCOMPARE(figures.at(1).toMap().value(QStringLiteral("caption")).toString(),
-                 QStringLiteral("Vistos"));
-        QCOMPARE(figures.at(1).toMap().value(QStringLiteral("value")).toString(),
-                 QStringLiteral("3/5"));
-        QCOMPARE(figures.at(2).toMap().value(QStringLiteral("caption")).toString(),
-                 QStringLiteral("En disco"));
-        QCOMPARE(figures.at(2).toMap().value(QStringLiteral("value")).toString(),
-                 QStringLiteral("1/5 · 2,0 GB"));
+        QCOMPARE(franchise.value(QStringLiteral("figures")).toString(),
+                 QStringLiteral("3/5 vistos · 1 en disco · 2,0 GB"));
+        // The list adds its works up the same way.
+        const auto row = model.index(model.indexOfGroup(*group));
+        QCOMPARE(row.data(LibraryModel::LineRole).toString(), QStringLiteral("2 animes"));
+        QCOMPARE(row.data(LibraryModel::SeenTextRole).toString(), QStringLiteral("3/5"));
+        QCOMPARE(row.data(LibraryModel::SeenRole).toDouble(), 0.6);
+        QCOMPARE(row.data(LibraryModel::DiskTextRole).toString(), QStringLiteral("1 · 2,0 GB"));
+        QCOMPARE(row.data(LibraryModel::StatusRole).toString(), QStringLiteral("En emisión"));
+        QCOMPARE(row.data(LibraryModel::WorksRole).toStringList().size(), 2);
+        // The posters are its rows without what is under a franchise, folded or not.
+        QCOMPARE(model.posters()->rowCount(), 1);
+        model.toggleGroup(*group);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.posters()->rowCount(), 1);
 
         // Its next episode not on disk: the button brings it.
         QVERIFY(repo.setWatchState(QStringLiteral("second"), 2, library::WatchState::Watched));
@@ -462,9 +576,27 @@ private slots:
         done.openFranchise(*group);
         QVERIFY(done.franchise().value(QStringLiteral("nextSlug")).toString().isEmpty());
         QVERIFY(done.franchise().value(QStringLiteral("nextText")).toString().isEmpty());
+        // The one that airs is up to date, not seen: each card still says where it is.
+        const auto captions = [](const LibraryModel& of) {
+            QStringList lines;
+            for (const auto& work : of.franchise().value(QStringLiteral("works")).toList()) {
+                lines.append(work.toMap().value(QStringLiteral("caption")).toString());
+            }
+            return lines;
+        };
+        QCOMPARE(captions(done),
+                 (QStringList{QStringLiteral("2012 · Visto"), QStringLiteral("2014 · Al día")}));
+        // With every one of them seen, "Visto" on each would say nothing.
+        auto over = **repo.anime(QStringLiteral("second"));
+        over.status = api::AnimeStatus::Finished;
+        QVERIFY(repo.saveSnapshot(over));
+        LibraryModel all(service, downloads, api);
+        all.openFranchise(*group);
+        QCOMPARE(captions(all), (QStringList{QStringLiteral("TV · 2012 · 2 ep."),
+                                             QStringLiteral("TV · 2014 · 3 ep.")}));
     }
 
-    // Featured exposes rich hero metadata; upcomingDays exposes isToday/badgeText/finale;
+    // What leads the home; the agenda's days with what happened in each;
     // setWindowShown(false) pauses the minute clock timer.
     void featuredDetailsUpcomingAgendaAndWindowShown() {
         HttpTestServer server;
@@ -574,25 +706,21 @@ private slots:
 
         LibraryModel model(service, downloads, api);
 
-        // Featured enriched keys.
         const auto featured = model.featured();
         QCOMPARE(featured.value(QStringLiteral("slug")).toString(), QStringLiteral("hero-show"));
-        QCOMPARE(featured.value(QStringLiteral("episodeLabel")).toString(),
-                 QStringLiteral("Episodio 2"));
-        QCOMPARE(featured.value(QStringLiteral("unwatchedOnDisk")).toInt(), 2);
-        QCOMPARE(featured.value(QStringLiteral("statusText")).toString(),
-                 QStringLiteral("En emisión"));
-        QCOMPARE(featured.value(QStringLiteral("genres")).toString(),
-                 QStringLiteral("Acción · Aventura · Fantasía"));
-        QVERIFY(featured.value(QStringLiteral("hasBackdrop")).toBool());
-        QCOMPARE(featured.value(QStringLiteral("remainingText")).toString(),
-                 QStringLiteral("Quedan 14 min"));
+        QCOMPARE(featured.value(QStringLiteral("backdropUrl")).toUrl(),
+                 QUrl(QStringLiteral("https://img.test/hero-bg.webp")));
+        QCOMPARE(featured.value(QStringLiteral("action")).toString(), QStringLiteral("play"));
+        QCOMPARE(featured.value(QStringLiteral("actionText")).toString(),
+                 QStringLiteral("Continuar ep. 2"));
+        QCOMPARE(featured.value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Ep. 2 de 12 · quedan 14 min"));
+        QCOMPARE(featured.value(QStringLiteral("progress")).toDouble(), 600.0 / 1440.0);
 
         // Window shown controls clock_timer_.
         QVERIFY(model.windowShown());
         QVERIFY(!model.clockActive());
         QVERIFY(!model.scheduleLoaded());
-        QVERIFY(model.todayHeading().startsWith(QStringLiteral("Hoy · ")));
         QCOMPARE(model.todayWeekday(), local_now.date().dayOfWeek() - 1);
         QVERIFY(QRegularExpression(QStringLiteral("^\\d{2}:\\d{2}$"))
                     .match(model.localTimeText())
@@ -600,45 +728,45 @@ private slots:
         model.start();
         QVERIFY(model.clockActive());
         QTRY_VERIFY(model.scheduleLoaded());
-        // Home right rail shows strictly today's followed entries (not future-show).
-        QCOMPARE(model.upcomingCount(), 2);
         QVERIFY(!model.scheduleStale());
 
-        const auto upcoming = model.upcoming();
-        QCOMPARE(upcoming.size(), 2);
-        const auto days = model.upcomingDays();
-        QCOMPARE(days.size(), 1);
+        // Today, and the day that follows with something: nothing in between.
+        const auto days = model.agenda();
+        QCOMPARE(days.size(), 2);
         const auto today_group = days.at(0).toMap();
-        QCOMPARE(today_group.value(QStringLiteral("day")).toString(), QStringLiteral("Hoy"));
+        QCOMPARE(today_group.value(QStringLiteral("name")).toString(), QStringLiteral("Hoy"));
         QVERIFY(today_group.value(QStringLiteral("isToday")).toBool());
         const auto today_items = today_group.value(QStringLiteral("items")).toList();
         QCOMPARE(today_items.size(), 2);
-
-        QVariantMap finale_item;
-        QVariantMap aired_item;
-        for (const auto& entry : upcoming) {
-            const auto map = entry.toMap();
-            QCOMPARE(map.value(QStringLiteral("day")).toString(), QStringLiteral("Hoy"));
-            if (map.value(QStringLiteral("slug")).toString() == u"finale-show") {
-                finale_item = map;
-            } else if (map.value(QStringLiteral("slug")).toString() == u"hero-show") {
-                aired_item = map;
-            }
-        }
+        const auto finale_item = today_items.at(0).toMap();
+        const auto aired_item = today_items.at(1).toMap();
+        QCOMPARE(finale_item.value(QStringLiteral("slug")).toString(),
+                 QStringLiteral("finale-show"));
         QCOMPARE(finale_item.value(QStringLiteral("state")).toString(), QStringLiteral("finale"));
         QCOMPARE(finale_item.value(QStringLiteral("stateLabel")).toString(),
                  QStringLiteral("Final"));
-        QCOMPARE(finale_item.value(QStringLiteral("badgeText")).toString(),
-                 QStringLiteral("Final"));
-        QCOMPARE(finale_item.value(QStringLiteral("episode")).toString(), QStringLiteral("12"));
         QCOMPARE(finale_item.value(QStringLiteral("episodeText")).toString(),
                  QStringLiteral("Ep. 12"));
         QVERIFY(!finale_item.value(QStringLiteral("time")).toString().isEmpty());
+        QCOMPARE(aired_item.value(QStringLiteral("slug")).toString(), QStringLiteral("hero-show"));
         QCOMPARE(aired_item.value(QStringLiteral("state")).toString(), QStringLiteral("aired"));
         QCOMPARE(aired_item.value(QStringLiteral("stateLabel")).toString(),
                  QStringLiteral("Emitido"));
-        QCOMPARE(aired_item.value(QStringLiteral("badgeText")).toString(),
-                 QStringLiteral("Emitido"));
+        const auto later = days.at(1).toMap();
+        QVERIFY(!later.value(QStringLiteral("isToday")).toBool());
+        QCOMPARE(later.value(QStringLiteral("name")).toString(),
+                 app::display::day(future_basis.addDays(7).toLocalTime().date(), local_now.date()));
+        const auto coming = later.value(QStringLiteral("items")).toList().first().toMap();
+        QCOMPARE(coming.value(QStringLiteral("slug")).toString(), QStringLiteral("future-show"));
+        QCOMPARE(coming.value(QStringLiteral("episodeText")).toString(), QStringLiteral("Ep. 4"));
+        // Nothing has happened with it yet.
+        QCOMPARE(coming.value(QStringLiteral("stateLabel")).toString(), QString());
+
+        // How long until one, once that is near.
+        QCOMPARE(LibraryModel::nearText(20 * 60, 18 * 60), QStringLiteral("en 2 h"));
+        QCOMPARE(LibraryModel::nearText(18 * 60 + 28, 18 * 60), QStringLiteral("en 28 min"));
+        QCOMPARE(LibraryModel::nearText(22 * 60, 9 * 60), QString());
+        QCOMPARE(LibraryModel::nearText(18 * 60, 18 * 60), QString());
 
         // Pausing and resuming clock_timer_ via setWindowShown.
         QSignalSpy shown_spy(&model, &LibraryModel::windowShownChanged);
@@ -713,12 +841,14 @@ private slots:
         };
         const int row = model.indexOfGroup(*group);
         QVERIFY(fresh(row));
-        QVERIFY(model.overview().first().toMap().value(QStringLiteral("fresh")).toBool());
+        QVERIFY(model.index(row).data(LibraryModel::NewsRole).toBool());
         QCOMPARE(model.indexOf(second), -1);
         QCOMPARE(model.rowFor(second), row);
 
         model.toggleGroup(*group);
         QVERIFY(!fresh(model.indexOfGroup(*group)));
+        // Its poster has no works under it: it goes on saying so.
+        QVERIFY(model.index(model.indexOfGroup(*group)).data(LibraryModel::NewsRole).toBool());
         QVERIFY(!fresh(model.indexOf(first)));
         QVERIFY(fresh(model.indexOf(second)));
         QCOMPARE(model.rowFor(second), model.indexOf(second));
@@ -1077,10 +1207,12 @@ private slots:
         model.start();
         QTRY_VERIFY(model.scheduleLoaded());
 
-        // Hoy rail includes ONLY followed, non-archived entries airing today.
-        QCOMPARE(model.upcomingCount(), 1);
-        QCOMPARE(model.upcoming().size(), 1);
-        QCOMPARE(model.upcoming().first().toMap().value(QStringLiteral("slug")).toString(),
+        // Today holds ONLY followed, non-archived entries.
+        const auto today = [&model] {
+            return model.agenda().first().toMap().value(QStringLiteral("items")).toList();
+        };
+        QCOMPARE(today().size(), 1);
+        QCOMPARE(today().first().toMap().value(QStringLiteral("slug")).toString(),
                  QStringLiteral("followed-today"));
 
         // Weekly schedule includes ALL 5 catalog entries in strict Mon..Sun (0..6) order.
@@ -1132,7 +1264,9 @@ private slots:
         QSignalSpy schedule_spy(&model, &LibraryModel::scheduleChanged);
         QVERIFY(model.archive({QStringLiteral("followed-today")}, true));
         QVERIFY(schedule_spy.size() >= 1);
-        QCOMPARE(model.upcomingCount(), 0);
+        QVERIFY(today().isEmpty()); // and still heads the agenda
+        QCOMPARE(model.agenda().first().toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("Hoy"));
         for (const auto& entry : model.weeklySchedule()) {
             const auto map = entry.toMap();
             if (map.value(QStringLiteral("slug")).toString() == u"followed-today") {
@@ -1220,31 +1354,22 @@ private slots:
             const auto map = item.toMap();
             by_slug.insert(map.value(QStringLiteral("slug")).toString(), map);
         }
-        QCOMPARE(
-            by_slug.value(QStringLiteral("one-disk")).value(QStringLiteral("diskText")).toString(),
-            QStringLiteral("1 episodio en disco"));
-        QCOMPARE(
-            by_slug.value(QStringLiteral("two-disk")).value(QStringLiteral("diskText")).toString(),
-            QStringLiteral("2 episodios en disco"));
-        QCOMPARE(by_slug.value(QStringLiteral("film")).value(QStringLiteral("diskText")).toString(),
-                 QStringLiteral("En disco"));
-        QCOMPARE(
-            by_slug.value(QStringLiteral("one-disk")).value(QStringLiteral("state")).toString(),
-            QStringLiteral("Continuar ep. 1"));
-        QCOMPARE(
-            by_slug.value(QStringLiteral("one-disk")).value(QStringLiteral("caption")).toString(),
-            QStringLiteral("Continuar ep. 1"));
-        QCOMPARE(by_slug.value(QStringLiteral("film")).value(QStringLiteral("state")).toString(),
-                 QStringLiteral("Continuar"));
-        QCOMPARE(by_slug.value(QStringLiteral("film")).value(QStringLiteral("caption")).toString(),
-                 QStringLiteral("Continuar"));
+        const auto work = [&by_slug](const char* slug, const char* key) {
+            return by_slug.value(QLatin1StringView(slug)).value(QLatin1StringView(key)).toString();
+        };
+        QCOMPARE(work("one-disk", "diskText"), QStringLiteral("1 episodio en disco · 0 KB"));
+        QCOMPARE(work("two-disk", "diskText"), QStringLiteral("2 episodios en disco · 0 KB"));
+        QCOMPARE(work("film", "diskText"), QStringLiteral("En disco · 0 KB"));
+        QCOMPARE(work("one-disk", "line"), QStringLiteral("Continuar ep. 1"));
+        QCOMPARE(work("one-disk", "actionText"), QStringLiteral("Continuar ep. 1"));
+        QCOMPARE(work("two-disk", "actionText"), QStringLiteral("Ver ep. 1"));
+        QCOMPARE(work("film", "line"), QStringLiteral("Continuar"));
+        QCOMPARE(work("film", "actionText"), QStringLiteral("Continuar"));
 
-        // Featured remainingText handles singular "Queda 1 min" and exact "Queda 1 h" (no "0 min").
-        // Film was touched most recently (and sorts first by title) so it leads featured without
-        // "Episodio 1".
+        // What is left handles singular "queda 1 min" and exact "Queda 1 h" (no "0 min").
+        // Film was touched most recently (and sorts first by title) so it leads, without "Ep. 1".
         QCOMPARE(model.featured().value(QStringLiteral("slug")).toString(), QStringLiteral("film"));
-        QCOMPARE(model.featured().value(QStringLiteral("episodeLabel")).toString(), QString());
-        QCOMPARE(model.featured().value(QStringLiteral("remainingText")).toString(),
+        QCOMPARE(model.featured().value(QStringLiteral("detail")).toString(),
                  QStringLiteral("Queda 1 h"));
 
         // Finish film so one-disk deterministically leads featured with 60 s left -> "Queda 1 min".
@@ -1252,15 +1377,15 @@ private slots:
         LibraryModel model_min(service, downloads, api);
         QCOMPARE(model_min.featured().value(QStringLiteral("slug")).toString(),
                  QStringLiteral("one-disk"));
-        QCOMPARE(model_min.featured().value(QStringLiteral("remainingText")).toString(),
-                 QStringLiteral("Queda 1 min"));
+        QCOMPARE(model_min.featured().value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Ep. 1 de 12 · queda 1 min"));
 
         // Update one-disk to 30 s left -> "Queda menos de un minuto".
         QVERIFY(repo.setWatchState(QStringLiteral("one-disk"), 1, library::WatchState::Watching,
                                    90'000, 120'000));
         LibraryModel model_sec(service, downloads, api);
-        QCOMPARE(model_sec.featured().value(QStringLiteral("remainingText")).toString(),
-                 QStringLiteral("Queda menos de un minuto"));
+        QCOMPARE(model_sec.featured().value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Ep. 1 de 12 · queda menos de un minuto"));
     }
 
     // Warm-cache boot and online refresh never flash scheduleStale=true while the API answers 200;

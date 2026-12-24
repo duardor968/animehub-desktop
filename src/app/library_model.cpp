@@ -13,21 +13,66 @@ namespace {
 
 using library::LibraryEntry;
 
-QString formatGenres(const QString& raw) {
-    if (raw.isEmpty()) {
-        return {};
+// Where a task is, as far as a row tells.
+enum class Stage { Gone, Failed, Running, Waiting, Paused };
+
+Stage stageOf(downloads::TaskState state) {
+    using downloads::TaskState;
+    switch (state) {
+    case TaskState::Queued:
+    case TaskState::Waiting:
+        return Stage::Waiting;
+    case TaskState::Resolving:
+    case TaskState::Downloading:
+    case TaskState::Verifying:
+        return Stage::Running;
+    case TaskState::Paused:
+        return Stage::Paused;
+    case TaskState::Failed:
+        return Stage::Failed;
+    case TaskState::Completed:
+    case TaskState::Cancelled:
+        break;
     }
-    QStringList parts;
-    for (const auto& item : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-        const auto trimmed = item.trimmed();
-        if (!trimmed.isEmpty()) {
-            parts.append(trimmed);
-            if (parts.size() == 3) {
-                break;
-            }
-        }
+    return Stage::Gone;
+}
+
+// A film, or anything told as one episode.
+bool isSingle(const LibraryEntry& entry) {
+    return entry.episodeCount.value_or(0) == 1 ||
+           (!entry.episodeCount && entry.knownEpisodes == 1 &&
+            entry.status == api::AnimeStatus::Finished);
+}
+
+// "Continuar ep. 5" for an episode under way, "Ver ep. 5" for one still to begin.
+QString playText(const LibraryEntry& entry) {
+    const auto verb =
+        entry.resumePositionMs > 0 ? QStringLiteral("Continuar") : QStringLiteral("Ver");
+    return isSingle(entry)
+               ? verb
+               : verb + QStringLiteral(" ep. ") + display::episodeNumber(*entry.resumeNumber);
+}
+
+int episodesOf(const LibraryEntry& entry) {
+    return std::max(entry.episodeCount.value_or(0), entry.knownEpisodes);
+}
+
+// "Ep. 9", "Ep. 9 a 11", "5 episodios" when they do not follow one another.
+QString episodesText(QList<double> numbers) {
+    std::ranges::sort(numbers);
+    if (numbers.size() == 1) {
+        return display::shortEpisode(numbers.first());
     }
-    return parts.join(QStringLiteral(" · "));
+    const bool run =
+        numbers.last() - numbers.first() == static_cast<double>(numbers.size() - 1) &&
+        std::ranges::all_of(numbers, [](double number) { return number == std::trunc(number); });
+    return run ? display::shortEpisode(numbers.first()) + QStringLiteral(" a ") +
+                     display::episodeNumber(numbers.last())
+               : display::episodes(static_cast<int>(numbers.size()));
+}
+
+QString animes(qsizetype count) {
+    return count == 1 ? QStringLiteral("1 anime") : QStringLiteral("%1 animes").arg(count);
 }
 
 } // namespace
@@ -53,7 +98,7 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     rebuild_timer_.setSingleShot(true);
     rebuild_timer_.setInterval(40);
     connect(&rebuild_timer_, &QTimer::timeout, this, [this] {
-        readFailures();
+        readTransfers();
         rebuildRows();
         rebuildShelves();
         rebuildFranchise();
@@ -76,10 +121,10 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     connect(&franchise_timer_, &QTimer::timeout, this, &LibraryModel::rebuildFranchise);
     connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this](qint64 id) {
         const auto task = downloads_.task(id);
-        // A cancelled episode is missing again, though its row may stay; a failure shows in the
-        // list for as long as it lasts.
-        if (task && (task->state == downloads::TaskState::Cancelled ||
-                     (task->state == downloads::TaskState::Failed) != failed_tasks_.contains(id))) {
+        // Its row says where it is: on its way, held, failed. A cancelled episode is missing again,
+        // though its task may stay.
+        if (task && stageOf(task->state) !=
+                        stageOf(transfer_states_.value(id, downloads::TaskState::Completed))) {
             rebuild_timer_.start();
         }
         const auto* group = franchiseFor(selected_franchise_);
@@ -94,24 +139,37 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     clock_timer_.setSingleShot(true);
     connect(&clock_timer_, &QTimer::timeout, this, &LibraryModel::tickClock);
     updateClock(QDateTime::currentDateTimeUtc(), false);
-    readFailures();
+    posters_.setFilterRole(DepthRole);
+    posters_.setFilterFixedString(QStringLiteral("0"));
+    posters_.setSourceModel(this);
+    readTransfers();
     reload();
 }
 
-void LibraryModel::readFailures() {
-    failures_.clear();
-    failed_tasks_.clear();
+void LibraryModel::readTransfers() {
+    transfers_.clear();
+    transfer_states_.clear();
     for (const auto& task : downloads_.tasks()) {
-        if (task.state == downloads::TaskState::Failed) {
-            failures_[task.slug].append(task.number);
-            failed_tasks_.insert(task.id);
+        transfer_states_.insert(task.id, task.state);
+        const auto stage = stageOf(task.state);
+        if (stage == Stage::Gone) {
+            continue;
         }
+        auto& transfers = transfers_[task.slug];
+        auto& list = stage == Stage::Failed    ? transfers.failed
+                     : stage == Stage::Running ? transfers.running
+                     : stage == Stage::Paused  ? transfers.paused
+                                               : transfers.waiting;
+        list.append(task.number);
     }
 }
 
-QString LibraryModel::problemOf(const QList<double>& episodes) {
+QString LibraryModel::problemOf(const QList<double>& episodes, bool single) {
     if (episodes.isEmpty()) {
         return {};
+    }
+    if (single) {
+        return QStringLiteral("No se pudo descargar");
     }
     return episodes.size() == 1
                ? QStringLiteral("No se pudo descargar · ") + display::shortEpisode(episodes.first())
@@ -302,16 +360,6 @@ QList<double> LibraryModel::missingOf(const LibraryEntry& entry) const {
     return missing;
 }
 
-namespace {
-
-bool isSingle(const library::LibraryEntry& entry) {
-    return entry.episodeCount.value_or(0) == 1 ||
-           (!entry.episodeCount && entry.knownEpisodes == 1 &&
-            entry.status == api::AnimeStatus::Finished);
-}
-
-} // namespace
-
 QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     const auto* entry = entryFor(slug);
     const bool archived = entry != nullptr && entry->archived;
@@ -320,6 +368,15 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
                       {QStringLiteral("single"), entry != nullptr && isSingle(*entry)},
                       {QStringLiteral("episode"), -1.0},
                       {QStringLiteral("missing"), QVariantList{}}};
+    if (entry != nullptr) {
+        const auto it = member_franchise_index_.constFind(slug);
+        state.insert(QStringLiteral("favorite"), entry->favorite);
+        state.insert(QStringLiteral("watchLater"), entry->watchLater);
+        state.insert(QStringLiteral("franchise"),
+                     it == member_franchise_index_.cend() ? 0 : franchises_[*it].id);
+        state.insert(QStringLiteral("playText"),
+                     entry->resumeNumber && entry->resumeOnDisk ? playText(*entry) : QString());
+    }
     if (archived) {
         return state;
     }
@@ -409,55 +466,102 @@ QString LibraryModel::captionOf(const LibraryEntry& entry) {
     return QStringLiteral("Sin empezar");
 }
 
-// Every card of the home reads the same way: the episode it is about, then how far the series
-// is. " · 3/12 vistos", or nothing before the first one is watched.
-QString LibraryModel::seenCaption(const LibraryEntry& entry) {
-    const int total = std::max(entry.episodeCount.value_or(0), entry.knownEpisodes);
-    return entry.watchedEpisodes > 0 && total > 0
-               ? QStringLiteral(" · %1/%2 vistos").arg(entry.watchedEpisodes).arg(total)
-               : QString();
-}
-
-// "Ep. 6 · 3/12 vistos", "Ep. 6 · 8:12 de 24:00" while it is under way.
+// "Ep. 6 de 12 · quedan 15 min": the episode a press plays, and what is left of it.
 QString LibraryModel::readyCaption(const LibraryEntry& entry) {
+    const auto left = entry.resumePositionMs > 0 && entry.resumeDurationMs > entry.resumePositionMs
+                          ? (entry.resumeDurationMs - entry.resumePositionMs) / 1000
+                          : 0;
     if (isSingle(entry)) {
-        if (entry.resumePositionMs > 0) {
-            auto caption = display::clock(entry.resumePositionMs);
-            if (entry.resumeDurationMs > 0) {
-                caption += QStringLiteral(" de ") + display::clock(entry.resumeDurationMs);
-            }
-            return caption;
+        if (left > 0) {
+            return display::remainingPhrase(left, true);
         }
         return entry.category.isEmpty() ? QStringLiteral("En disco")
                                         : display::category(entry.category);
     }
     auto caption = display::shortEpisode(*entry.resumeNumber);
-    if (entry.resumePositionMs > 0) {
-        caption += QStringLiteral(" · ") + display::clock(entry.resumePositionMs);
-        if (entry.resumeDurationMs > 0) {
-            caption += QStringLiteral(" de ") + display::clock(entry.resumeDurationMs);
-        }
-        return caption;
+    // How many a series will have is not known by those out so far.
+    const int total = entry.episodeCount.value_or(
+        entry.status == api::AnimeStatus::Finished ? entry.knownEpisodes : 0);
+    if (total > 0) {
+        caption += QStringLiteral(" de %1").arg(total);
     }
-    return caption + seenCaption(entry);
+    return left > 0 ? caption + QStringLiteral(" · ") + display::remainingPhrase(left) : caption;
 }
 
-// "Ep. 4 · 3/12 vistos", "Ep. 4 a 7 · 3/12 vistos", "5 episodios"
-QString LibraryModel::pendingCaption(const LibraryEntry& entry, const QList<double>& pending) {
-    if (pending.size() == 1) {
-        return display::shortEpisode(pending.first()) + seenCaption(entry);
+double LibraryModel::episodeProgress(const LibraryEntry& entry) {
+    return entry.resumePositionMs > 0 && entry.resumeDurationMs > 0
+               ? std::clamp(static_cast<double>(entry.resumePositionMs) / entry.resumeDurationMs,
+                            0.0, 1.0)
+               : -1;
+}
+
+// "TV · 2012 · 26 ep.": what the work is, short enough for a card.
+QString LibraryModel::factsOf(const LibraryEntry& entry) {
+    QStringList facts;
+    if (!entry.category.isEmpty()) {
+        facts.append(display::category(entry.category));
     }
-    const bool run =
-        pending.last() - pending.first() == static_cast<double>(pending.size() - 1) &&
-        std::ranges::all_of(pending, [](double number) { return number == std::trunc(number); });
-    return run ? display::shortEpisode(pending.first()) + QStringLiteral(" a ") +
-                     display::episodeNumber(pending.last()) + seenCaption(entry)
-               : QStringLiteral("%1 episodios").arg(pending.size()) + seenCaption(entry);
+    if (entry.startYear) {
+        facts.append(QString::number(*entry.startYear));
+    }
+    if (const int count = episodesOf(entry); count > 1) {
+        facts.append(QStringLiteral("%1 ep.").arg(count));
+    }
+    return facts.join(QStringLiteral(" · "));
+}
+
+// What is going on with it now, else what it waits for, else where the user is.
+QString LibraryModel::lineOf(const LibraryEntry& entry) const {
+    const bool single = isSingle(entry);
+    const auto line = [single](const QString& what, const QList<double>& numbers) {
+        return single ? what : what + QStringLiteral(" · ") + episodesText(numbers);
+    };
+    const auto transfers = transfers_.value(entry.slug);
+    if (!transfers.failed.isEmpty()) {
+        return problemOf(transfers.failed, single);
+    }
+    if (!transfers.running.isEmpty()) {
+        return line(QStringLiteral("Descargando"), transfers.running);
+    }
+    if (!(entry.resumeNumber && entry.resumeOnDisk)) {
+        if (!transfers.waiting.isEmpty()) {
+            return line(QStringLiteral("En cola"), transfers.waiting);
+        }
+        if (!transfers.paused.isEmpty()) {
+            return line(QStringLiteral("En pausa"), transfers.paused);
+        }
+        if (const auto pending = entry.archived ? QList<double>() : pendingOf(entry);
+            !pending.isEmpty()) {
+            return line(QStringLiteral("Para descargar"), pending);
+        }
+    }
+    return captionOf(entry);
+}
+
+std::pair<QString, QString> LibraryModel::actionOf(const LibraryEntry& entry) const {
+    if (entry.archived) {
+        return {};
+    }
+    if (!transfers_.value(entry.slug).failed.isEmpty()) {
+        return {QStringLiteral("retry"), QStringLiteral("Reintentar")};
+    }
+    if (entry.resumeNumber && entry.resumeOnDisk) {
+        return {QStringLiteral("play"), playText(entry)};
+    }
+    const auto pending = pendingOf(entry);
+    if (pending.isEmpty()) {
+        return {};
+    }
+    return {QStringLiteral("download"),
+            isSingle(entry) ? QStringLiteral("Descargar")
+            : pending.size() == 1
+                ? QStringLiteral("Descargar ep. ") + display::episodeNumber(pending.first())
+                : QStringLiteral("Descargar %1 ep.").arg(pending.size())};
 }
 
 // How far a series is, while it is under way: a seen one needs no full bar.
 double LibraryModel::progressOf(const LibraryEntry& entry) {
-    const int total = std::max(entry.episodeCount.value_or(0), entry.knownEpisodes);
+    const int total = episodesOf(entry);
     if (!started(entry) || entry.finished()) {
         return -1;
     }
@@ -552,7 +656,7 @@ void LibraryModel::setGrouped(bool grouped) {
 
 void LibraryModel::setOrder(Order order) {
     // A saved value from another version falls back to the title.
-    if (order < Order::Title || order > Order::Score) {
+    if (order < Order::Title || order > Order::Activity) {
         order = Order::Title;
     }
     if (order_ == order) {
@@ -699,6 +803,10 @@ void LibraryModel::reload() {
     reload_pending_ = false;
     changed_slugs_.clear();
     auto entries = library_.repository().entries(true);
+    if (unreadable_ != !entries) {
+        unreadable_ = !entries;
+        emit unreadableChanged();
+    }
     if (!entries) {
         qWarning("library list: %s", qPrintable(entries.error().message));
         return;
@@ -873,8 +981,11 @@ void LibraryModel::rebuildShelves() {
         ready_cards.append({.slug = entry->slug,
                             .title = entry->title,
                             .posterUrl = entry->posterUrl,
+                            .stillUrl = !entry->resumeImage.isEmpty()   ? entry->resumeImage
+                                        : !entry->backdropUrl.isEmpty() ? entry->backdropUrl
+                                                                        : entry->posterUrl,
                             .caption = readyCaption(*entry),
-                            .progress = progressOf(*entry),
+                            .progress = episodeProgress(*entry),
                             .episode = *entry->resumeNumber,
                             .fresh = entry->newEpisodes > 0,
                             .action = QStringLiteral("play")});
@@ -885,15 +996,14 @@ void LibraryModel::rebuildShelves() {
     pending_count_ = 0;
     for (const auto& [entry, pending] : missing) {
         pending_count_ += static_cast<int>(pending.size());
-        download_cards.append({.slug = entry->slug,
-                               .title = entry->title,
-                               .posterUrl = entry->posterUrl,
-                               .caption = pendingCaption(*entry, pending),
-                               // How far it is seen belongs to "Para ver", not here.
-                               .progress = -1,
-                               .episode = pending.first(),
-                               .fresh = entry->newEpisodes > 0,
-                               .action = QStringLiteral("download")});
+        download_cards.append(
+            {.slug = entry->slug,
+             .title = entry->title,
+             .posterUrl = entry->posterUrl,
+             .caption = isSingle(*entry) ? factsOf(*entry) : episodesText(pending),
+             .episode = pending.first(),
+             .fresh = entry->newEpisodes > 0,
+             .action = QStringLiteral("download")});
     }
     download_shelf_.setCards(std::move(download_cards));
 
@@ -939,7 +1049,6 @@ void LibraryModel::updateClock(const QDateTime& now, bool notify) {
     if (!notify) {
         const auto local_date = now.toLocalTime().date();
         today_weekday_ = local_date.dayOfWeek() - 1;
-        today_heading_ = schedule::todayHeading(local_date);
         return;
     }
     if (time_changed) {
@@ -987,70 +1096,91 @@ QString LibraryModel::downloadPending() {
     return failed.join(QLatin1Char('\n'));
 }
 
-// Rebuilds both the home's today-only rail (followed, non-archived library anime airing today)
-// and the full catalog Monday–Sunday weekly timetable.
+QString LibraryModel::nearText(int slot_minutes, int now_minutes) {
+    constexpr int kNear = 6 * 60; // further than that, the hour says it better
+    const int left = slot_minutes - now_minutes;
+    return left <= kNear ? schedule::until(left) : QString();
+}
+
+// Rebuilds both the home's agenda (what airs of the followed anime from today on) and the full
+// catalog Monday–Sunday weekly timetable.
 void LibraryModel::rebuildSchedule(bool force_emit) {
     const auto now = QDateTime::currentDateTimeUtc();
     const auto local_date = now.toLocalTime().date();
     const int next_today_weekday = local_date.dayOfWeek() - 1;
-    const QString next_today_heading = schedule::todayHeading(local_date);
 
-    // 1) Home right rail: strictly today's followed, non-archived library anime.
-    struct Upcoming {
+    // 1) The home's agenda: today, then each later day with something.
+    struct Airing {
         const LibraryEntry* entry;
         schedule::Next next;
+        QDate day;
     };
-    QList<Upcoming> today_entries;
+    QList<Airing> airings;
+    const bool stale = schedule_stale_ || schedule_unconfirmed_;
     for (const auto& slot : schedule_) {
-        const auto next = schedule::agenda(slot, now);
-        if (!next || !schedule::isToday(*next, now)) {
-            continue;
-        }
         const auto* entry = entryFor(slot.anime.slug);
         if (!entry || entry->archived || entry->watchLater) {
             continue;
         }
-        // A copy from the cache cannot tell a late episode from one already out.
-        if (next->late && (schedule_stale_ || schedule_unconfirmed_)) {
+        const auto next = schedule::agenda(slot, now, stale);
+        if (!next) {
             continue;
         }
-        today_entries.append({.entry = entry, .next = *next});
+        airings.append(
+            {.entry = entry,
+             .next = *next,
+             .day = schedule::isToday(*next, now) ? local_date : next->at.toLocalTime().date()});
     }
-    std::ranges::sort(today_entries, [](const Upcoming& a, const Upcoming& b) {
+    std::ranges::sort(airings, [](const Airing& a, const Airing& b) {
+        if (a.day != b.day) {
+            return a.day < b.day;
+        }
         if (a.next.at != b.next.at) {
             return a.next.at < b.next.at;
         }
         return QString::localeAwareCompare(a.entry->title, b.entry->title) < 0;
     });
 
-    QVariantList upcoming_list;
-    upcoming_list.reserve(today_entries.size());
-    for (const auto& item : today_entries) {
-        const auto slot_text = schedule::slot(item.next, now);
-        const auto state = schedule::state(item.next, now);
-        const auto badge = schedule::badge(item.next, now);
-        const auto time_text = schedule::timeText(item.next, now);
-        upcoming_list.append(
-            QVariantMap{{QStringLiteral("slug"), item.entry->slug},
-                        {QStringLiteral("title"), item.entry->title},
-                        {QStringLiteral("posterUrl"), item.entry->posterUrl.toString()},
-                        {QStringLiteral("episode"), display::episodeNumber(item.next.number)},
-                        {QStringLiteral("episodeNumber"), item.next.number},
-                        {QStringLiteral("episodeText"), display::shortEpisode(item.next.number)},
-                        {QStringLiteral("time"), time_text},
-                        {QStringLiteral("timeText"), time_text},
-                        {QStringLiteral("state"), state},
-                        {QStringLiteral("stateLabel"), badge},
-                        {QStringLiteral("badgeText"), badge},
-                        {QStringLiteral("day"), QStringLiteral("Hoy")},
-                        {QStringLiteral("caption"), slot_text},
-                        {QStringLiteral("slot"), slot_text}});
-    }
+    const auto itemOf = [&](const Airing& airing) {
+        const auto& next = airing.next;
+        const auto due = next.at.toLocalTime();
+        const auto state = schedule::state(next, now);
+        QString since;
+        if (next.late && due.date() < local_date) {
+            since = QStringLiteral("desde el ") +
+                    (due.date().daysTo(local_date) < 7
+                         ? schedule::weekdayName(due.date().dayOfWeek() - 1).toLower()
+                         : display::date(next.at, local_date));
+        }
+        return QVariantMap{
+            {QStringLiteral("slug"), airing.entry->slug},
+            {QStringLiteral("title"), airing.entry->title},
+            {QStringLiteral("posterUrl"), airing.entry->posterUrl},
+            {QStringLiteral("time"), display::time(next.at)},
+            {QStringLiteral("slotMinutes"), due.time().hour() * 60 + due.time().minute()},
+            {QStringLiteral("episodeText"), display::shortEpisode(next.number)},
+            {QStringLiteral("state"), state},
+            {QStringLiteral("stateLabel"),
+             state == u"upcoming" ? QString() : schedule::badge(next, now)},
+            {QStringLiteral("since"), since}};
+    };
     QVariantList days;
-    if (!upcoming_list.isEmpty()) {
-        days.append(QVariantMap{{QStringLiteral("day"), QStringLiteral("Hoy")},
-                                {QStringLiteral("isToday"), true},
-                                {QStringLiteral("items"), upcoming_list}});
+    const auto addDay = [&](const QDate& date) {
+        QVariantList items;
+        for (const auto& airing : std::as_const(airings)) {
+            if (airing.day == date) {
+                items.append(itemOf(airing));
+            }
+        }
+        const bool today = date == local_date;
+        if (today || !items.isEmpty()) {
+            days.append(QVariantMap{{QStringLiteral("name"), display::day(date, local_date)},
+                                    {QStringLiteral("isToday"), today},
+                                    {QStringLiteral("items"), items}});
+        }
+    };
+    for (int ahead = 0; ahead < 7; ++ahead) {
+        addDay(local_date.addDays(ahead));
     }
 
     // 2) Full catalog Monday–Sunday weekly timetable (strictly 0..6, never rotating Today first).
@@ -1067,8 +1197,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     QList<WeeklyItem> weekly_items;
     weekly_items.reserve(schedule_.size());
     for (const auto& entry_slot : schedule_) {
-        const auto derived = schedule::weekly(
-            entry_slot, now, schedule_stale_ || schedule_unconfirmed_, schedule_as_of_);
+        const auto derived = schedule::weekly(entry_slot, now, stale, schedule_as_of_);
         if (!derived) {
             continue;
         }
@@ -1125,9 +1254,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
                         {QStringLiteral("followed"), item.followed}});
     }
 
-    const int next_upcoming_count = static_cast<int>(today_entries.size());
-    const bool upcoming_changed = (upcoming_list != upcoming_) || (days != upcoming_days_) ||
-                                  (next_upcoming_count != upcoming_count_);
+    const bool agenda_changed = days != agenda_;
     const auto next_since = schedule_offline_ ? since(schedule_as_of_, now) : QString();
     const bool weekly_changed = weekly_list != weekly_schedule_;
     // What is left until an episode is the week's page's alone.
@@ -1140,20 +1267,16 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     };
     const bool airings_changed =
         weekly_changed && !std::ranges::equal(weekly_list, weekly_schedule_, same_airing);
-    const bool schedule_changed =
-        upcoming_changed || airings_changed || (next_today_weekday != today_weekday_) ||
-        (next_today_heading != today_heading_) || (next_since != schedule_since_) || force_emit;
+    const bool schedule_changed = airings_changed || (next_today_weekday != today_weekday_) ||
+                                  (next_since != schedule_since_) || force_emit;
 
-    upcoming_ = std::move(upcoming_list);
-    upcoming_days_ = std::move(days);
-    upcoming_count_ = next_upcoming_count;
+    agenda_ = std::move(days);
     weekly_schedule_ = std::move(weekly_list);
     today_weekday_ = next_today_weekday;
-    today_heading_ = next_today_heading;
     schedule_since_ = next_since;
 
-    if (upcoming_changed || force_emit) {
-        emit upcomingChanged();
+    if (agenda_changed) {
+        emit agendaChanged();
     }
     if (schedule_changed) {
         emit scheduleChanged();
@@ -1164,7 +1287,6 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
 }
 
 void LibraryModel::updateFeatured(const std::optional<NextOffer>& next) {
-    const auto* entry = featured_slug_.isEmpty() ? nullptr : entryFor(featured_slug_);
     QVariantMap featured;
     if (next) {
         const auto& work = next->work;
@@ -1175,45 +1297,18 @@ void LibraryModel::updateFeatured(const std::optional<NextOffer>& next) {
                     {QStringLiteral("detail"), QStringLiteral("Secuela de ") + next->after},
                     {QStringLiteral("progress"), -1.0},
                     {QStringLiteral("action"), QStringLiteral("open")},
-                    {QStringLiteral("actionText"), QStringLiteral("Seguir con ") + work.title},
-                    {QStringLiteral("episodeLabel"), QString()},
-                    {QStringLiteral("unwatchedOnDisk"), 0},
-                    {QStringLiteral("statusText"), display::status(work.status)},
-                    {QStringLiteral("genres"), entry ? formatGenres(entry->genres) : QString()},
-                    {QStringLiteral("hasBackdrop"), !work.backdropUrl.isEmpty()},
-                    {QStringLiteral("remainingText"), QString()}};
-    } else if (entry && entry->resumeNumber) {
-        // The line reads as the posters' beside it; the button only says what it does.
-        double progress = -1;
-        QString remaining_text;
-        if (entry->resumePositionMs > 0 && entry->resumeDurationMs > 0) {
-            progress = std::clamp(
-                static_cast<double>(entry->resumePositionMs) / entry->resumeDurationMs, 0.0, 1.0);
-            if (entry->resumeDurationMs > entry->resumePositionMs) {
-                const qint64 secs = (entry->resumeDurationMs - entry->resumePositionMs) / 1000;
-                remaining_text = display::remainingPhrase(secs, true);
-            }
-        } else if (entry->resumePositionMs <= 0) {
-            progress = progressOf(*entry);
-        }
+                    {QStringLiteral("actionText"), QStringLiteral("Ver ficha")}};
+    } else if (const auto* entry = featured_slug_.isEmpty() ? nullptr : entryFor(featured_slug_);
+               entry && entry->resumeNumber) {
         // It is on disk: the button plays it.
         featured = {{QStringLiteral("slug"), entry->slug},
                     {QStringLiteral("title"), entry->title},
                     {QStringLiteral("backdropUrl"), entry->backdropUrl},
                     {QStringLiteral("posterUrl"), entry->posterUrl},
                     {QStringLiteral("detail"), readyCaption(*entry)},
-                    {QStringLiteral("progress"), progress},
+                    {QStringLiteral("progress"), episodeProgress(*entry)},
                     {QStringLiteral("action"), QStringLiteral("play")},
-                    {QStringLiteral("actionText"),
-                     started(*entry) ? QStringLiteral("Continuar") : QStringLiteral("Empezar")},
-                    {QStringLiteral("episodeLabel"),
-                     isSingle(*entry) ? QString() : display::episode(*entry->resumeNumber)},
-                    {QStringLiteral("unwatchedOnDisk"), entry->unwatchedOnDisk},
-                    {QStringLiteral("statusText"), display::status(entry->status)},
-                    {QStringLiteral("genres"), formatGenres(entry->genres)},
-                    {QStringLiteral("hasBackdrop"),
-                     entry->backdropUrl.isValid() && !entry->backdropUrl.isEmpty()},
-                    {QStringLiteral("remainingText"), remaining_text}};
+                    {QStringLiteral("actionText"), playText(*entry)}};
     }
     if (featured != featured_) {
         featured_ = std::move(featured);
@@ -1227,6 +1322,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         qint64 group = 0;
         int depth = 0;
         int score = 0;
+        QDateTime activity;
     };
     QList<DraftRow> draft;
     QSet<QString> in_group;
@@ -1235,6 +1331,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         for (const auto& group : franchises_) {
             int visible_members = 0;
             int best = 0;
+            QDateTime latest;
             const bool group_named = named(group.title);
             for (const auto& slug : group.members) {
                 const auto idx = entry_index_.constFind(slug);
@@ -1244,17 +1341,18 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                 if (shown(entries_[*idx], group_named)) {
                     ++visible_members;
                     best = std::max(best, entries_[*idx].score.value_or(0));
+                    latest = std::max(latest, entries_[*idx].lastActivityAt);
                 }
             }
             if (visible_members == 0)
                 continue;
             shown_count += visible_members;
-            draft.append({-1, group.id, 0, best});
+            draft.append({-1, group.id, 0, best, latest});
         }
     }
     for (int i = 0; i < entries_.size(); ++i) {
         if (shown(entries_[i], false) && !in_group.contains(entries_[i].slug)) {
-            draft.append({i, 0, 0, entries_[i].score.value_or(0)});
+            draft.append({i, 0, 0, entries_[i].score.value_or(0), entries_[i].lastActivityAt});
             ++shown_count;
         }
     }
@@ -1268,6 +1366,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     std::ranges::stable_sort(draft, [&](const DraftRow& a, const DraftRow& b) {
         if (order_ == Order::Score && a.score != b.score)
             return a.score > b.score;
+        if (order_ == Order::Activity && a.activity != b.activity)
+            return a.activity > b.activity;
         return QString::localeAwareCompare(title_key(a), title_key(b)) < 0;
     });
     if (grouped_) {
@@ -1299,7 +1399,6 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
 
     QList<Row> rows;
     rows.reserve(draft.size());
-    overview_.clear();
     // Under "Sin empezar", "Vistos" or "Ver más tarde", where the user is says nothing: what the
     // work is does.
     const bool state_said =
@@ -1313,27 +1412,14 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                 if (const auto* group = franchiseFor(item.group))
                     row_title = distinctTitle(entry.title, group->title);
             }
-            rows.append({.slug = entry.slug,
-                         .title = std::move(row_title),
-                         .posterUrl = entry.posterUrl,
-                         .caption = captionOf(entry),
-                         .progress = progressOf(entry),
-                         .fresh = entry.newEpisodes > 0,
-                         .favorite = entry.favorite,
-                         .group = item.group,
-                         .isGroup = false,
-                         .depth = item.depth,
-                         .expanded = item.group != 0 && unfolded(item.group),
-                         .ready = entry.unwatchedOnDisk > 0,
-                         .problem = problemOf(failures_.value(entry.slug)),
-                         .score = entry.score.value_or(0)});
-            if (item.depth == 0) {
-                auto card = workMap(entry);
-                card.insert(QStringLiteral("groupId"), 0);
-                if (state_said)
-                    card.insert(QStringLiteral("caption"), card.value(QStringLiteral("facts")));
-                overview_.append(card);
-            }
+            auto row = rowOf(entry);
+            row.title = std::move(row_title);
+            row.group = item.group;
+            row.depth = item.depth;
+            row.expanded = item.group != 0 && unfolded(item.group);
+            if (state_said && row.plain)
+                row.line = row.facts;
+            rows.append(std::move(row));
             continue;
         }
         const auto* group = franchiseFor(item.group);
@@ -1342,7 +1428,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         QList<int> matched;
         const bool group_named = named(group->title);
         bool group_ready = false;
-        bool group_fresh = false;
+        Row row;
         QList<double> group_failures;
         for (const auto& slug : group->members) {
             const auto idx = entry_index_.constFind(slug);
@@ -1353,8 +1439,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             }
             if (shown(entries_[*idx], group_named)) {
                 matched.append(*idx);
-                group_fresh = group_fresh || entries_[*idx].newEpisodes > 0;
-                group_failures.append(failures_.value(slug));
+                group_failures.append(transfers_.value(slug).failed);
             }
         }
         std::ranges::sort(matched);
@@ -1365,30 +1450,37 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                 break;
             }
         }
-        const auto count = matched.size(); // the works that pass, as the filter counts them
-        const QString caption =
-            count == 1 ? QStringLiteral("1 entrega") : QStringLiteral("%1 entregas").arg(count);
-        rows.append({.slug = {},
-                     .title = group->title,
-                     .posterUrl = poster,
-                     .caption = caption,
-                     .progress = -1.0,
-                     // Folded, it speaks for its works; unfolded, each one shows its own.
-                     .fresh = group_fresh && !unfolded(group->id),
-                     .favorite = false,
-                     .group = group->id,
-                     .isGroup = true,
-                     .depth = 0,
-                     .expanded = unfolded(group->id),
-                     .ready = group_ready,
-                     .problem = unfolded(group->id) ? QString() : problemOf(group_failures)});
-        overview_.append(QVariantMap{{QStringLiteral("groupId"), group->id},
-                                     {QStringLiteral("slug"), QString()},
-                                     {QStringLiteral("title"), group->title},
-                                     {QStringLiteral("posterUrl"), poster},
-                                     {QStringLiteral("caption"), caption},
-                                     {QStringLiteral("fresh"), group_fresh},
-                                     {QStringLiteral("progress"), -1.0}});
+        // In numbers it is the sum of the works that pass, as the filter counts them.
+        const std::array kAiring{api::AnimeStatus::Airing, api::AnimeStatus::Paused,
+                                 api::AnimeStatus::Upcoming, api::AnimeStatus::Finished};
+        auto status = kAiring.end();
+        for (const int idx : matched) {
+            const auto& entry = entries_[idx];
+            row.news = row.news || entry.newEpisodes > 0;
+            row.seen += entry.watchedEpisodes;
+            row.episodes += episodesOf(entry);
+            row.disk += entry.downloadedEpisodes;
+            row.bytes += entry.downloadedBytes;
+            row.works.append(entry.slug);
+            status = std::min(status, std::ranges::find(kAiring, entry.status));
+        }
+        const bool open = unfolded(group->id);
+        const auto problem = problemOf(group_failures);
+        row.title = group->title;
+        row.posterUrl = poster;
+        row.caption = animes(matched.size());
+        row.line = problem.isEmpty() ? row.caption : problem;
+        row.bad = !problem.isEmpty();
+        row.facts = row.caption;
+        row.status = status == kAiring.end() ? QString() : display::status(*status);
+        // Folded, it speaks for its works; unfolded, each one shows its own.
+        row.fresh = row.news && !open;
+        row.problem = open ? QString() : problem;
+        row.group = group->id;
+        row.isGroup = true;
+        row.expanded = open;
+        row.ready = group_ready;
+        rows.append(std::move(row));
     }
 
     bool has_groups = false;
@@ -1408,10 +1500,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     has_groups_ = has_groups;
     all_expanded_ = all_expanded;
 
-    const auto row_key = [](const Row& row) {
-        return row.isGroup ? QStringLiteral("g:") + QString::number(row.group)
-                           : QStringLiteral("a:") + row.slug;
-    };
+    const auto row_key = [](const Row& row) { return row.key(); };
     const auto diff_roles = [](const Row& a, const Row& b) {
         QList<int> roles;
         if (a.slug != b.slug) {
@@ -1456,6 +1545,39 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         }
         if (a.score != b.score) {
             roles.append(ScoreRole);
+        }
+        if (a.line != b.line) {
+            roles.append(LineRole);
+        }
+        if (a.bad != b.bad) {
+            roles.append(BadRole);
+        }
+        if (a.facts != b.facts) {
+            roles.append(FactsRole);
+        }
+        if (a.plain != b.plain) {
+            roles.append(PlainRole);
+        }
+        if (a.news != b.news) {
+            roles.append(NewsRole);
+        }
+        if (a.seen != b.seen || a.episodes != b.episodes) {
+            roles.append({SeenTextRole, SeenRole});
+        }
+        if (a.disk != b.disk || a.bytes != b.bytes) {
+            roles.append({DiskCountRole, DiskTextRole});
+        }
+        if (a.status != b.status) {
+            roles.append(StatusRole);
+        }
+        if (a.action != b.action) {
+            roles.append(ActionRole);
+        }
+        if (a.actionText != b.actionText) {
+            roles.append(ActionTextRole);
+        }
+        if (a.works != b.works) {
+            roles.append(WorksRole);
         }
         return roles;
     };
@@ -1649,6 +1771,36 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return row.problem;
     case ScoreRole:
         return row.score;
+    case KeyRole:
+        return row.key();
+    case LineRole:
+        return row.line;
+    case BadRole:
+        return row.bad;
+    case FactsRole:
+        return row.facts;
+    case PlainRole:
+        return row.plain;
+    case NewsRole:
+        return row.news;
+    case SeenTextRole:
+        return row.episodes > 0 ? QStringLiteral("%1/%2").arg(row.seen).arg(row.episodes)
+                                : QString();
+    case SeenRole:
+        return row.episodes > 0 ? static_cast<double>(row.seen) / row.episodes : 0.0;
+    case DiskCountRole:
+        return row.disk;
+    case DiskTextRole:
+        return row.disk > 0 ? QStringLiteral("%1 · %2").arg(row.disk).arg(display::bytes(row.bytes))
+                            : QString();
+    case StatusRole:
+        return row.status;
+    case ActionRole:
+        return row.action;
+    case ActionTextRole:
+        return row.actionText;
+    case WorksRole:
+        return row.works;
     default:
         return {};
     }
@@ -1726,63 +1878,60 @@ void LibraryModel::collapseAll() {
     rebuildRows(true);
 }
 
+LibraryModel::Row LibraryModel::rowOf(const LibraryEntry& entry) const {
+    const auto failed = transfers_.value(entry.slug).failed;
+    auto [action, action_text] = actionOf(entry);
+    const auto caption = captionOf(entry);
+    const auto line = lineOf(entry);
+    return {.slug = entry.slug,
+            .title = entry.title,
+            .posterUrl = entry.posterUrl,
+            .caption = caption,
+            .progress = progressOf(entry),
+            .fresh = entry.newEpisodes > 0,
+            .favorite = entry.favorite,
+            .ready = entry.unwatchedOnDisk > 0,
+            .problem = problemOf(failed, isSingle(entry)),
+            .score = entry.score.value_or(0),
+            .line = line,
+            .bad = !failed.isEmpty(),
+            .facts = factsOf(entry),
+            // Under "Sin empezar", "Vistos" or "Ver más tarde", or beside "12/12".
+            .plain = line == caption &&
+                     (entry.watchLater ||
+                      (entry.newEpisodes == 0 && (entry.finished() || !started(entry)))),
+            .news = entry.newEpisodes > 0,
+            .seen = entry.watchedEpisodes,
+            .episodes = episodesOf(entry),
+            .disk = entry.downloadedEpisodes,
+            .bytes = entry.downloadedBytes,
+            .status = display::status(entry.status),
+            .action = std::move(action),
+            .actionText = std::move(action_text),
+            .works = {entry.slug}};
+}
+
+// A work of a franchise, for its page.
 QVariantMap LibraryModel::workMap(const LibraryEntry& entry) const {
-    const bool single = isSingle(entry);
-    // "TV · 2012 · 26 ep.": what the work is, short enough for a card.
-    QStringList facts;
-    if (!entry.category.isEmpty()) {
-        facts.append(display::category(entry.category));
-    }
-    if (entry.startYear) {
-        facts.append(QString::number(*entry.startYear));
-    }
-    if (const int count = std::max(entry.episodeCount.value_or(0), entry.knownEpisodes);
-        count > 1) {
-        facts.append(QStringLiteral("%1 ep.").arg(count));
-    }
-    // Where the user is with it: "Siguiente: Ep. 6".
-    QString state = QStringLiteral("Sin empezar");
-    if (entry.resumeNumber && entry.resumePositionMs > 0) {
-        state =
-            single ? QStringLiteral("Continuar")
-                   : QStringLiteral("Continuar ep. ") + display::episodeNumber(*entry.resumeNumber);
-    } else if (entry.resumeNumber && entry.watchedEpisodes > 0) {
-        state = QStringLiteral("Siguiente: ") + display::shortEpisode(*entry.resumeNumber);
-    } else if (entry.finished()) {
-        state = QStringLiteral("Visto");
-    } else if (entry.watchedEpisodes > 0) {
-        state = QStringLiteral("Al día");
-    }
-    // The poster's own button, as on the home: play the episode it goes on with, or fetch it.
-    QString action;
-    if (entry.resumeNumber && !entry.finished()) {
-        if (entry.resumeOnDisk) {
-            action = QStringLiteral("play");
-        } else if (!downloads_.activeTaskFor(entry.slug, *entry.resumeNumber)) {
-            action = QStringLiteral("download");
-        }
-    }
-    return {{QStringLiteral("slug"), entry.slug},
-            {QStringLiteral("facts"), facts.join(QStringLiteral(" · "))},
-            {QStringLiteral("state"), state},
-            {QStringLiteral("action"), action},
-            {QStringLiteral("fresh"), entry.newEpisodes > 0},
-            {QStringLiteral("title"), entry.title},
-            {QStringLiteral("posterUrl"), entry.posterUrl},
-            {QStringLiteral("caption"), captionOf(entry)},
-            {QStringLiteral("progress"), progressOf(entry)},
+    const auto row = rowOf(entry);
+    return {{QStringLiteral("slug"), row.slug},
+            {QStringLiteral("title"), row.title},
+            {QStringLiteral("posterUrl"), row.posterUrl},
+            {QStringLiteral("facts"), row.facts},
+            {QStringLiteral("line"), row.line},
+            {QStringLiteral("bad"), row.bad},
+            {QStringLiteral("fresh"), row.news},
+            {QStringLiteral("progress"), row.progress},
+            {QStringLiteral("action"), row.action},
+            {QStringLiteral("actionText"), row.actionText},
             {QStringLiteral("archived"), entry.archived},
-            {QStringLiteral("score"), entry.score.value_or(0)},
             {QStringLiteral("watchLater"), entry.watchLater},
-            {QStringLiteral("bytesText"),
-             entry.downloadedBytes > 0 ? display::bytes(entry.downloadedBytes) : QString()},
             {QStringLiteral("diskText"),
-             entry.downloadedEpisodes > 0
-                 ? (single ? QStringLiteral("En disco")
-                    : entry.downloadedEpisodes == 1
-                        ? QStringLiteral("1 episodio en disco")
-                        : QStringLiteral("%1 episodios en disco").arg(entry.downloadedEpisodes))
-                 : QStringLiteral("Sin archivos locales")}};
+             row.disk == 0
+                 ? QStringLiteral("Sin archivos en disco")
+                 : (isSingle(entry) ? QStringLiteral("En disco")
+                                    : display::episodes(row.disk) + QStringLiteral(" en disco")) +
+                       QStringLiteral(" · ") + display::bytes(row.bytes)}};
 }
 
 void LibraryModel::openFranchise(qint64 id) {
@@ -1815,18 +1964,27 @@ void LibraryModel::rebuildFranchise() {
             const auto by = b->startYear.value_or(9999);
             return ay == by ? QString::localeAwareCompare(a->title, b->title) < 0 : ay < by;
         });
+        const bool all_seen = std::ranges::all_of(
+            members, [](const LibraryEntry* entry) { return entry->finished(); });
         for (const auto* member : members) {
             const auto& entry = *member;
             auto work = workMap(entry);
-            // Under its franchise, a work goes by what sets it apart.
+            // Under its franchise, a work goes by what sets it apart, and by its year: the order
+            // they are in. All of them seen, that is not said on each.
             work.insert(QStringLiteral("shortTitle"), distinctTitle(entry.title, it->title));
+            const auto line = work.value(QStringLiteral("line")).toString();
+            work.insert(QStringLiteral("caption"),
+                        all_seen && line == u"Visto" ? work.value(QStringLiteral("facts"))
+                        : entry.startYear && !work.value(QStringLiteral("bad")).toBool()
+                            ? QString::number(*entry.startYear) + QStringLiteral(" · ") + line
+                            : line);
             works.append(work);
             if (backdrop.isEmpty())
                 backdrop = entry.backdropUrl;
             if (poster.isEmpty())
                 poster = entry.posterUrl;
             files += entry.downloadedEpisodes;
-            episodes += entry.knownEpisodes;
+            episodes += episodesOf(entry);
             bytes += entry.downloadedBytes;
             slugs.append(entry.slug);
             started_works += started(entry) ? 1 : 0;
@@ -1852,42 +2010,28 @@ void LibraryModel::rebuildFranchise() {
                                    : after != members.end()   ? *after
                                    : first != members.end()   ? *first
                                                               : nullptr;
-        // The years head the page; the rest goes beside the main button.
-        QString facts;
+        // "3 animes · 2014–2026": what it is.
+        QString facts = animes(members.size());
         if (first_year) {
-            facts = *first_year == *last_year
-                        ? QString::number(*first_year)
-                        : QStringLiteral("%1–%2").arg(*first_year).arg(*last_year);
+            facts += QStringLiteral(" · ") +
+                     (*first_year == *last_year
+                          ? QString::number(*first_year)
+                          : QStringLiteral("%1–%2").arg(*first_year).arg(*last_year));
         }
-        const auto figure = [](const QString& caption, const QString& value,
-                               double progress = -1.0) {
-            return QVariantMap{{QStringLiteral("caption"), caption},
-                               {QStringLiteral("value"), value},
-                               {QStringLiteral("progress"), progress},
-                               {QStringLiteral("problem"), false}};
-        };
-        // Beside the main button: which work it goes on with, how many are seen, what is on
-        // disk. The button says what a press does with that work's next episode, as an anime's
-        // does: watch it, or bring it to disk.
-        QVariantList figures;
+        // What the main button does with the work it goes on with, as that work's page does:
+        // watch its episode, or bring it to disk; and which one that is, to read beside it.
         QString next_text;
         QString next_action;
+        QString next_line;
         if (next) {
-            figures.append(
-                figure(QStringLiteral("Entrega"), distinctTitle(next->title, it->title)));
-            // A film is not counted in episodes, as its card does not.
-            const bool single = next->episodeCount.value_or(0) == 1 ||
-                                (!next->episodeCount && next->knownEpisodes == 1 &&
-                                 next->status == api::AnimeStatus::Finished);
+            const bool single = isSingle(*next);
             const auto number = *next->resumeNumber;
             const auto episode =
                 single ? QString() : QStringLiteral(" ep. ") + display::episodeNumber(number);
             const auto download = single ? QStringLiteral(" la descarga") : episode;
             if (next->resumeOnDisk) {
                 next_action = QStringLiteral("play");
-                next_text = (next->resumePositionMs > 0 ? QStringLiteral("Continuar")
-                                                        : QStringLiteral("Ver")) +
-                            episode;
+                next_text = playText(*next);
             } else if (const auto task = downloads_.activeTaskFor(next->slug, number)) {
                 if (task->state == downloads::TaskState::Paused) {
                     next_action = QStringLiteral("resume");
@@ -1903,18 +2047,20 @@ void LibraryModel::rebuildFranchise() {
                 next_action = QStringLiteral("download");
                 next_text = QStringLiteral("Descargar") + episode;
             }
+            QStringList parts{distinctTitle(next->title, it->title),
+                              single && next->resumePositionMs <= 0 ? factsOf(*next)
+                                                                    : readyCaption(*next)};
+            parts.removeAll(QString());
+            next_line = parts.join(QStringLiteral(" · "));
         }
-        // Episodes, as an anime's page counts them: "30/52", then "4/52 · 532 MB".
+        // Episodes, as an anime's page counts them: "30/52 vistos · 4 en disco · 532 MB".
+        QStringList figures;
         if (started_works > 0 && episodes > 0) {
-            figures.append(figure(QStringLiteral("Vistos"),
-                                  QStringLiteral("%1/%2").arg(watched).arg(episodes),
-                                  std::clamp(static_cast<double>(watched) / episodes, 0.0, 1.0)));
+            figures.append(QStringLiteral("%1/%2 vistos").arg(watched).arg(episodes));
         }
-        // Counted as an anime's are: "195/196 · 44,0 GB".
         if (files > 0) {
-            figures.append(figure(QStringLiteral("En disco"),
-                                  QStringLiteral("%1/%2 · ").arg(files).arg(episodes) +
-                                      display::bytes(bytes)));
+            figures.append(
+                QStringLiteral("%1 en disco · %2").arg(files).arg(display::bytes(bytes)));
         }
         value = {{QStringLiteral("id"), it->id},
                  {QStringLiteral("title"), it->title},
@@ -1922,10 +2068,10 @@ void LibraryModel::rebuildFranchise() {
                  {QStringLiteral("slugs"), slugs},
                  {QStringLiteral("backdropUrl"), backdrop},
                  {QStringLiteral("posterUrl"), poster},
-                 {QStringLiteral("files"), files},
                  {QStringLiteral("facts"), facts},
-                 {QStringLiteral("figures"), figures},
+                 {QStringLiteral("figures"), figures.join(QStringLiteral(" · "))},
                  {QStringLiteral("nextSlug"), next ? next->slug : QString()},
+                 {QStringLiteral("nextLine"), next_line},
                  {QStringLiteral("nextText"), next_text},
                  // play, download, resume, retry; busy while its download runs or waits.
                  {QStringLiteral("nextAction"), next_action}};
@@ -1948,7 +2094,7 @@ bool LibraryModel::report(const library::Stored<void>& result) {
     return result.has_value();
 }
 
-bool LibraryModel::archive(const QStringList& slugs, bool archived) {
+bool LibraryModel::setArchived(const QStringList& slugs, bool archived) {
     for (const auto& slug : slugs) {
         if (!report(library_.archive(slug, archived))) {
             reload();
@@ -1956,6 +2102,35 @@ bool LibraryModel::archive(const QStringList& slugs, bool archived) {
         }
     }
     reload();
+    return true;
+}
+
+void LibraryModel::announce(const QString& text, std::function<void()> undo) {
+    undo_ = std::move(undo);
+    emit undoable(text);
+}
+
+void LibraryModel::undo() {
+    if (const auto undo = std::exchange(undo_, {})) {
+        undo();
+    }
+}
+
+bool LibraryModel::archive(const QStringList& slugs, bool archived) {
+    if (!setArchived(slugs, archived)) {
+        return false;
+    }
+    const auto count = slugs.size();
+    announce(archived
+                 ? (count == 1 ? QStringLiteral("Movido a Archivo")
+                               : animes(count) + QStringLiteral(" movidos a Archivo"))
+                 : (count == 1 ? QStringLiteral("De vuelta en la biblioteca")
+                               : animes(count) + QStringLiteral(" de vuelta en la biblioteca")),
+             [this, slugs, archived] {
+                 if (!setArchived(slugs, !archived)) {
+                     emit message(error_, true);
+                 }
+             });
     return true;
 }
 
@@ -1967,7 +2142,147 @@ bool LibraryModel::removePersonal(const QStringList& slugs) {
         }
     }
     reload();
+    emit message(slugs.size() == 1
+                     ? QStringLiteral("Eliminado de la biblioteca")
+                     : animes(slugs.size()) + QStringLiteral(" eliminados de la biblioteca"),
+                 false);
     return true;
+}
+
+QStringList LibraryModel::worksBetween(const QString& from, const QString& to) const {
+    const auto first = std::ranges::find(rows_, from, &Row::key);
+    const auto last = std::ranges::find(rows_, to, &Row::key);
+    if (first == rows_.cend() || last == rows_.cend()) {
+        return {};
+    }
+    QStringList works;
+    for (auto row = std::min(first, last); row <= std::max(first, last); ++row) {
+        works.append(row->works);
+    }
+    works.removeDuplicates();
+    return works;
+}
+
+QStringList LibraryModel::allWorks() const {
+    QStringList works;
+    for (const auto& row : rows_) {
+        if (row.depth == 0) {
+            works.append(row.works);
+        }
+    }
+    return works;
+}
+
+QVariantMap LibraryModel::selection(const QStringList& slugs) const {
+    int missing = 0;
+    bool favorite = !slugs.isEmpty();
+    bool later = !slugs.isEmpty();
+    QString title;
+    for (const auto& slug : slugs) {
+        const auto* entry = entryFor(slug);
+        if (entry == nullptr) {
+            continue;
+        }
+        missing += static_cast<int>(missingOf(*entry).size());
+        favorite = favorite && entry->favorite;
+        later = later && entry->watchLater;
+        title = slugs.size() == 1 ? entry->title : QString();
+    }
+    return {{QStringLiteral("missing"), missing},
+            {QStringLiteral("favorite"), favorite},
+            {QStringLiteral("watchLater"), later},
+            {QStringLiteral("title"), title}};
+}
+
+void LibraryModel::setFavorite(const QStringList& slugs, bool favorite) {
+    const auto set = [this](const QStringList& works, bool value) {
+        return std::ranges::all_of(works, [this, value](const QString& slug) {
+            return report(library_.setFlag(slug, library::Flag::Favorite, value));
+        });
+    };
+    QStringList changed;
+    for (const auto& slug : slugs) {
+        if (const auto* entry = entryFor(slug); entry && entry->favorite != favorite) {
+            changed.append(slug);
+        }
+    }
+    if (changed.isEmpty()) {
+        return;
+    }
+    if (!set(changed, favorite)) {
+        emit message(error_, true);
+        return;
+    }
+    announce(favorite ? QStringLiteral("Añadido a favoritos")
+                      : QStringLiteral("Quitado de favoritos"),
+             [this, set, changed, favorite] {
+                 if (!set(changed, !favorite)) {
+                     emit message(error_, true);
+                 }
+             });
+}
+
+void LibraryModel::setWatchLater(const QStringList& slugs, bool later) {
+    const auto set = [this](const QStringList& works, bool value) {
+        return std::ranges::all_of(works, [this, value](const QString& slug) {
+            const auto* entry = entryFor(slug);
+            return entry == nullptr ||
+                   report(value ? library_.saveForLater(*entry) : library_.follow(slug));
+        });
+    };
+    QStringList changed;
+    for (const auto& slug : slugs) {
+        if (const auto* entry = entryFor(slug); entry && entry->watchLater != later) {
+            changed.append(slug);
+        }
+    }
+    if (changed.isEmpty()) {
+        return;
+    }
+    if (!set(changed, later)) {
+        emit message(error_, true);
+        return;
+    }
+    announce(later ? QStringLiteral("Añadido a Ver más tarde")
+                   : QStringLiteral("Quitado de Ver más tarde"),
+             [this, set, changed, later] {
+                 if (!set(changed, !later)) {
+                     emit message(error_, true);
+                 }
+             });
+}
+
+void LibraryModel::downloadWorks(const QStringList& slugs) {
+    int added = 0;
+    QStringList failed;
+    for (const auto& slug : slugs) {
+        const auto* entry = entryFor(slug);
+        const auto missing = entry ? missingOf(*entry) : QList<double>{};
+        if (missing.isEmpty()) {
+            continue;
+        }
+        const auto queued =
+            downloads_.enqueueMany(slug, missing, entry->title, downloads::TaskOrigin::Manual);
+        if (!queued) {
+            failed.append(display::storageError(queued.error()));
+            continue;
+        }
+        added += queued->added;
+        // One kept for later starts here.
+        if (const auto followed = library_.follow(slug); !followed) {
+            failed.append(display::storageError(followed.error().message));
+        }
+    }
+    failed.removeDuplicates();
+    if (!failed.isEmpty()) {
+        emit message(failed.join(QLatin1Char('\n')), true);
+    } else if (added > 0) {
+        emit message(display::episodes(added) + QStringLiteral(" en cola"), false);
+    }
+}
+
+void LibraryModel::retryDownloads(const QString& slug) {
+    downloads_.retryFailed(slug);
 }
 
 bool LibraryModel::setFranchiseMember(qint64 id, const QString& slug, bool included) {
@@ -1993,17 +2308,24 @@ QVariantList LibraryModel::memberChoices(qint64 id) const {
     return choices;
 }
 
-bool LibraryModel::createFranchise(const QString& title, const QString& slug) {
-    if (title.trimmed().isEmpty() || !contains(slug))
+bool LibraryModel::createFranchise(const QString& title, const QStringList& slugs) {
+    if (title.trimmed().isEmpty() || slugs.isEmpty() ||
+        !std::ranges::all_of(slugs, [this](const QString& slug) { return contains(slug); }))
         return false;
-    auto created = library_.repository().createFranchise(title.trimmed(), slug);
+    auto created = library_.repository().createFranchise(title.trimmed(), slugs.first());
     if (!created)
         return report(std::unexpected(created.error()));
     report({});
-    library_.announce(slug);
+    for (const auto& slug : slugs) {
+        if (slug != slugs.first() &&
+            !report(library_.repository().setFranchiseMember(*created, slug, true)))
+            break;
+    }
+    for (const auto& slug : slugs)
+        library_.announce(slug);
     reload();
     openFranchise(*created);
-    return true;
+    return error_.isEmpty();
 }
 
 QHash<int, QByteArray> LibraryModel::roleNames() const {
@@ -2012,7 +2334,12 @@ QHash<int, QByteArray> LibraryModel::roleNames() const {
         {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
         {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
         {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"},
-        {ProblemRole, "problem"},   {ScoreRole, "score"},
+        {ProblemRole, "problem"},   {ScoreRole, "score"},       {KeyRole, "key"},
+        {LineRole, "line"},         {BadRole, "bad"},           {FactsRole, "facts"},
+        {PlainRole, "plain"},       {NewsRole, "news"},         {SeenTextRole, "seenText"},
+        {SeenRole, "seen"},         {DiskCountRole, "disk"},    {DiskTextRole, "diskText"},
+        {StatusRole, "status"},     {ActionRole, "quick"},      {ActionTextRole, "quickText"},
+        {WorksRole, "works"},
     };
     return kRoles;
 }

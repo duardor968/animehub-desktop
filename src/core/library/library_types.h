@@ -69,6 +69,7 @@ struct LibraryEntry : AnimeRecord {
     std::optional<double> resumeNumber;
     qint64 resumePositionMs = 0;
     qint64 resumeDurationMs = 0;
+    QUrl resumeImage; // its still, once it is on disk
     // From the resume episode on, the unwatched episodes: how many are on disk, and which not.
     bool resumeOnDisk = false;
     int unwatchedOnDisk = 0;

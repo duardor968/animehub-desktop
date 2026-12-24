@@ -1368,6 +1368,17 @@ private slots:
         QVERIFY(repository_->setEpisodeFile(QStringLiteral("finished-show"), 2,
                                             root + QStringLiteral("extra-2.mkv"), 250));
 
+        // 6. The next episode, on disk with its still, and another without a file.
+        seed(QStringLiteral("still-show"), QStringLiteral("Zeta Still"), api::AnimeStatus::Airing,
+             2);
+        auto pictured = episodes(2);
+        for (auto& episode : pictured) {
+            episode.imageUrl = QUrl(QStringLiteral("https://img.test/%1.webp").arg(episode.number));
+        }
+        QVERIFY(repository_->syncEpisodes(QStringLiteral("still-show"), pictured, false));
+        QVERIFY(repository_->setEpisodeFile(QStringLiteral("still-show"), 1,
+                                            root + QStringLiteral("zeta-1.mkv"), 100));
+
         const auto compareAll = [&](const QList<LibraryEntry>& bulk) {
             for (const auto& item : bulk) {
                 const auto single = repository_->entry(item.slug);
@@ -1382,6 +1393,7 @@ private slots:
                 QCOMPARE(item.resumePositionMs, expected.resumePositionMs);
                 QCOMPARE(item.resumeDurationMs, expected.resumeDurationMs);
                 QCOMPARE(item.resumeOnDisk, expected.resumeOnDisk);
+                QCOMPARE(item.resumeImage, expected.resumeImage);
                 QCOMPARE(item.unwatchedOnDisk, expected.unwatchedOnDisk);
                 QCOMPARE(item.missingEpisodes, expected.missingEpisodes);
                 QCOMPARE(item.finished(), expected.finished());
@@ -1390,17 +1402,17 @@ private slots:
 
         const auto active = repository_->entries(false);
         QVERIFY2(active, why(active));
-        QCOMPARE(active->size(), 4);
+        QCOMPARE(active->size(), 5);
         compareAll(*active);
 
         const auto all = repository_->entries(true);
         QVERIFY2(all, why(all));
-        QCOMPARE(all->size(), 5);
+        QCOMPARE(all->size(), 6);
         compareAll(*all);
 
         const auto followed = repository_->followedEntries();
         QVERIFY2(followed, why(followed));
-        QCOMPARE(followed->size(), 5);
+        QCOMPARE(followed->size(), 6);
         compareAll(*followed);
 
         // Spot-check key edge-case expectations explicitly.
@@ -1409,6 +1421,9 @@ private slots:
             Q_ASSERT(it != all->end());
             return *it;
         };
+        QCOMPARE(bySlug(QStringLiteral("still-show")).resumeImage,
+                 QUrl(QStringLiteral("https://img.test/1.webp")));
+        QCOMPARE(bySlug(QStringLiteral("skipped-show")).resumeImage, QUrl());
         QCOMPARE(bySlug(QStringLiteral("watching-show")).resumeNumber, 2.0);
         QCOMPARE(bySlug(QStringLiteral("watching-show")).resumePositionMs, 45'000);
         QVERIFY(bySlug(QStringLiteral("watching-show")).resumeOnDisk);
