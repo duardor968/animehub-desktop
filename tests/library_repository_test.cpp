@@ -2895,6 +2895,7 @@ private slots:
         const auto old_library = [](const QString& path) {
             auto opened = storage::Database::open(path);
             QVERIFY(opened);
+            dropSchemaEleven(**opened);
             for (const auto& index : kNewIndexes) {
                 QVERIFY((*opened)->run(QStringLiteral("DROP INDEX %1").arg(index)));
             }
