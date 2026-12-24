@@ -159,15 +159,17 @@ private slots:
         QVERIFY(!refused);
         QCOMPARE(refused.error(), TrashProblem::TooBig);
         QCOMPARE(QFileInfo(path).size(), 8 * kMega);
-        QVERIFY(platform::moveToTrash(path, 12 * kMega));
+        const auto last = platform::moveToTrash(path, 12 * kMega);
+        QVERIFY(last);
+        // Emptied while Windows still has room to make, the bin can hang for ever.
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(places.at(places.size() - 2)), 60'000);
+        QVERIFY(QFile::exists(*last));
     }
 
     // Not even without knowing how much it takes: Windows deletes it and it comes back.
     void bringsBackOneWindowsDeleted() {
         const QTemporaryDir root;
-        // Larger than what Windows gives the bin by itself, which is what it does with a limit
-        // that is not a number.
-        const qint64 megas = capacity_.toInt() + 1000;
+        const qint64 megas = 60;
         const auto path = made(root.filePath(QStringLiteral("a.mp4")), megas);
         bin_->setValue(QStringLiteral("MaxCapacity"), QStringLiteral("none"));
         bin_->sync();
