@@ -214,8 +214,8 @@ class PlayerTest final : public QObject {
     }
 
     // mpv without a window has no size to look at: in this copy of the profile, anime4k.lua gets
-    // the one `resizeTo` says, and what mpv has loaded after each change is told back
-    // (Anime4kProbe).
+    // the one `resizeTo` says, and what mpv has loaded after each change is told back, also when
+    // that script asks for nothing (Anime4kProbe).
     static void giveWindowSizes(const QString& profile) {
         QFile script(profile + QStringLiteral("/scripts/animehub/anime4k.lua"));
         if (!script.open(QIODevice::ReadOnly)) {
@@ -226,25 +226,27 @@ class PlayerTest final : public QObject {
         if (!script.open(QIODevice::WriteOnly)) {
             qFatal("cannot write anime4k.lua");
         }
-        script.write(R"(local observe, seen = mp.observe_property, {}
+        script.write(R"(local observe, seen, changed = mp.observe_property, {}, {}
 local names = { ["osd-dimensions"] = "window", ["video-out-params"] = "video" }
-function mp.observe_property(name, kind, changed)
-    if not names[name] then -- the rest of AnimeHub's script
-        return observe(name, kind, changed)
+function mp.observe_property(name, kind, handler)
+    if names[name] then
+        changed[names[name]] = handler
+    else
+        observe(name, kind, handler)
     end
-    local function told(value)
-        changed(name, value)
-        seen[names[name]] = value
-        seen.shaders = mp.get_property_native("glsl-shaders")
-        mp.set_property_native("user-data/test/seen", seen)
-    end
-    if names[name] == "video" then
-        return observe(name, kind, function(_, value) told(value) end)
-    end
-    mp.register_script_message("window", function(size)
-        told(require("mp.utils").parse_json(size))
-    end)
 end
+local function tell(what, value)
+    if changed[what] then
+        changed[what](nil, value)
+    end
+    seen[what] = value
+    seen.shaders = mp.get_property_native("glsl-shaders")
+    mp.set_property_native("user-data/test/seen", seen)
+end
+observe("video-out-params", "native", function(_, value) tell("video", value) end)
+mp.register_script_message("window", function(size)
+    tell("window", require("mp.utils").parse_json(size))
+end)
 )" + released);
     }
 
@@ -282,6 +284,9 @@ end
                                    {QStringLiteral("mt"), 0},     {QStringLiteral("mb"), 0}};
             client.send({QStringLiteral("script-message"), QStringLiteral("window"),
                          QString::fromUtf8(QJsonDocument(size).toJson(QJsonDocument::Compact))});
+        }
+        void fullScreen(bool on) {
+            client.send({QStringLiteral("set_property"), QStringLiteral("fullscreen"), on});
         }
         // Whether anime4k.lua has decided for a window this wide and a video this wide.
         bool decided(int window, int video) {
@@ -923,7 +928,8 @@ private slots:
     }
 
     // Anime4K's own mode A presets, in the order of its instructions, while the video (64x48) is
-    // shown larger than it is, wherever AnimeHub's folder is.
+    // shown larger than it is, and in full screen at its own size too, wherever AnimeHub's folder
+    // is.
     void improvesTheImageWhileItIsShownLarger_data() {
         QTest::addColumn<bool>("profileAsConfig");
         QTest::addColumn<QString>("preset");
@@ -991,12 +997,20 @@ private slots:
         QCOMPARE(shown(32, 24), QString());      // smaller
         QCOMPARE(shown(192, 48, 64), QString()); // a wide window that shows it at its size
         QCOMPARE(shown(76, 57), QString());      // less than Anime4K's upscalers ask for
-        QCOMPARE(shown(1920, 1200, 160), names); // full screen
+        QCOMPARE(shown(1920, 1200, 160), names); // much larger
         QCOMPARE(shown(0, 0), names);            // no window for a moment
         QTRY_COMPARE_WITH_TIMEOUT(anime4kOf(mpv.shaders, profile), names, 5000);
         QCOMPARE(shown(65, 48), QString()); // back in its window
         QCOMPARE(shown(78, 59), names);
         QTRY_COMPARE_WITH_TIMEOUT(anime4kOf(mpv.shaders, profile), names, 5000);
+
+        mpv.fullScreen(true);
+        QCOMPARE(shown(64, 60), names);      // a screen as wide as the video
+        QCOMPARE(shown(76, 57), names);      // a little larger
+        QCOMPARE(shown(63, 47), QString());  // smaller than the video
+        QCOMPARE(shown(192, 48, 64), names); // a wide one, as high as the video
+        mpv.fullScreen(false);
+        QCOMPARE(shown(76, 57), QString());
     }
 
     // Without a preset, mpv has no shader but those of whoever set it up; with one's own setup,
@@ -1012,6 +1026,7 @@ private slots:
         QFETCH(QString, preset);
         const auto own = QStringLiteral("glsl-shaders-append=own.glsl\nloop-file=inf\n");
         const auto profile = headlessProfile(own);
+        giveWindowSizes(profile);
         const auto user = headlessConfig(own);
         const auto before = qgetenv("MPV_HOME");
         const auto restore = qScopeGuard(
@@ -1040,23 +1055,36 @@ private slots:
         mpv.watch();
         QTRY_COMPARE_WITH_TIMEOUT(mpv.videoWidth, 64, 15'000);
         QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders, QJsonArray{QStringLiteral("own.glsl")}, 5000);
+        // Nor when the video is enlarged; with one's own setup, AnimeHub's script is not there.
+        const bool scripted = arguments.join(u' ').contains(native(profile));
+        QCOMPARE(scripted, !userMpvConfig);
+        if (scripted) {
+            mpv.fullScreen(true);
+            mpv.resizeTo(1920, 1200, 160);
+            QTRY_VERIFY_WITH_TIMEOUT(mpv.decided(1920, 64), 15'000);
+            QCOMPARE(mpv.reply.value(u"shaders").toArray(), QJsonArray{QStringLiteral("own.glsl")});
+        }
     }
 
 #ifdef Q_OS_LINUX
     // On a screen of its own (Xvfb), mpv's real window: it gets the shaders when it goes to full
-    // screen and leaves them after. With one that does not compile the episode is played to its
-    // end all the same.
+    // screen and leaves them after, also on a screen of the video's size (64x48), where the window
+    // does not change. With one that does not compile the episode is played to its end all the
+    // same.
     void followsTheWindowToFullScreen_data() {
+        QTest::addColumn<QString>("size");
         QTest::addColumn<bool>("broken");
-        QTest::newRow("as released") << false;
-        QTest::newRow("one does not compile") << true;
+        QTest::newRow("as released") << QStringLiteral("160x120") << false;
+        QTest::newRow("the video's size") << QStringLiteral("64x48") << false;
+        QTest::newRow("one does not compile") << QStringLiteral("160x120") << true;
     }
     void followsTheWindowToFullScreen() {
+        QFETCH(QString, size);
         QFETCH(bool, broken);
         QProcess screen;
         screen.start(QStringLiteral("Xvfb"),
                      {QStringLiteral("-displayfd"), QStringLiteral("1"), QStringLiteral("-screen"),
-                      QStringLiteral("0"), QStringLiteral("160x120x24")});
+                      QStringLiteral("0"), size + QStringLiteral("x24")});
         QVERIFY2(screen.waitForReadyRead(30'000), "Xvfb gives the screen for this test");
         const auto before = qgetenv("DISPLAY");
         const auto restore = qScopeGuard([&] {
@@ -1097,29 +1125,29 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(mpv.client.connectTo(socketName(server)), 15'000);
         const auto quit = qScopeGuard([&] { mpv.client.send({QStringLiteral("quit")}); });
         mpv.watch();
-        const auto fullScreen = [&mpv](bool on) {
-            mpv.client.send({QStringLiteral("set_property"), QStringLiteral("fullscreen"), on});
-        };
         QTRY_COMPARE_WITH_TIMEOUT(mpv.windowWidth, 64, 30'000); // the window is the video's size
         QCOMPARE(mpv.shaders, QJsonArray());
-        fullScreen(true);
+        mpv.fullScreen(true);
         QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders.size(), 6, 30'000);
-        QCOMPARE(mpv.windowWidth, 160);
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.windowWidth, size.section(u'x', 0, 0).toInt(), 30'000);
 
         // They run: the renderer says each step it takes, or what does not compile.
-        const auto runs = [&mpv, &log, broken] {
+        const auto runs = [&] {
             if (broken) {
                 QFile file(log);
                 return file.open(QIODevice::ReadOnly) && file.readAll().contains("not_a_name");
             }
             mpv.client.send({QStringLiteral("get_property"), QStringLiteral("vo-passes")});
-            return QJsonDocument(mpv.reply).toJson().contains(
-                "Anime4K-v3.2-Upscale-CNN-x2-(M)-Depth-to-Space");
+            const auto steps = QJsonDocument(mpv.reply).toJson();
+            // At its own size there is nothing to enlarge.
+            return steps.contains("Anime4K-v4.0-Restore-CNN-(M)") &&
+                   steps.contains("Anime4K-v3.2-Upscale-CNN-x2-(M)-Depth-to-Space") ==
+                       (size == u"160x120");
         };
         QTRY_VERIFY_WITH_TIMEOUT(runs(), 60'000);
-        fullScreen(false);
+        mpv.fullScreen(false);
         QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders, QJsonArray(), 30'000);
-        fullScreen(true);
+        mpv.fullScreen(true);
         mpv.client.send(
             {QStringLiteral("set_property"), QStringLiteral("loop-file"), QStringLiteral("no")});
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watched, 60'000);

@@ -23,10 +23,10 @@ for _, name in ipairs(preset) do
     with[#with + 1] = mp.get_script_directory() .. "/anime4k/Anime4K_" .. name .. ".glsl"
 end
 
--- They run only while the video is shown larger than it is, by what Anime4K's own upscalers ask
--- for (1.2 on each side): a 1080p episode on a 4K screen, but not in a window of its size, where
--- they would only cost. The window that goes to full screen gets them, and leaves them after.
-local least = 1.2
+-- In full screen they run unless the video is shown smaller than it is: mode A improves a 1080p
+-- episode on a 1080p screen too, by Anime4K's instructions. In a window, only while it is shown
+-- larger, by what Anime4K's own upscalers ask for (on each side).
+local least_in_window = 1.2
 local video, window
 local applied = false
 
@@ -37,7 +37,8 @@ local function update()
     end
     -- As areas: a video on its side has them the other way round.
     local shown = (window.w - window.ml - window.mr) * (window.h - window.mt - window.mb)
-    local wanted = shown > video.dw * video.dh * least * least
+    local least = mp.get_property_bool("fullscreen") and 1 or least_in_window
+    local wanted = shown >= video.dw * video.dh * least * least
     if wanted ~= applied then
         applied = wanted
         mp.set_property_native("glsl-shaders", wanted and with or without)
@@ -52,3 +53,5 @@ mp.observe_property("osd-dimensions", "native", function(_, value)
     window = value
     update()
 end)
+-- A window as large as the screen goes to full screen without changing its size.
+mp.observe_property("fullscreen", "bool", update)
