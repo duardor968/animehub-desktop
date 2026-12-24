@@ -784,9 +784,9 @@ int main(int argc, char* argv[]) {
             } else if (parser.isSet(smoke_anime)) {
                 if (!controller.library()->contains(parser.value(smoke_anime)))
                     return 5;
-                QMetaObject::invokeMethod(
-                    page, "select", Q_ARG(QVariant, parser.value(smoke_anime)),
-                    Q_ARG(QVariant, QStringLiteral("library")), Q_ARG(QVariant, false));
+                QMetaObject::invokeMethod(page, "select",
+                                          Q_ARG(QVariant, parser.value(smoke_anime)),
+                                          Q_ARG(QVariant, false));
             }
         }
         // Ajustes on one of its categories; linked-devices is Ajustes on that category.
