@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QThreadPool>
 
 #include <algorithm>
@@ -18,8 +19,13 @@ namespace animehub::library {
 namespace {
 
 using namespace std::chrono_literals;
+using namespace Qt::StringLiterals;
 
 constexpr int kEpisodesPerPage = 50;
+
+// The first question, with no moment of the server's yet: further back than it answers, so it says
+// where to go on from. The same for every AnimeHub, whose answer is then shared.
+constexpr auto kSinceEver = "1970-01-01T00:00:00.000Z"_L1;
 
 bool isUnrefreshed(const QDateTime& refreshed_at) {
     return !refreshed_at.isValid() || refreshed_at.toMSecsSinceEpoch() <= 0;
@@ -36,11 +42,13 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
                 restore_from_trash ? std::move(restore_from_trash) : platform::restoreFromTrash,
             .inUse = in_use ? std::move(in_use) : platform::isFileInUse},
       alive_(std::make_shared<LibraryService*>(this)) {
-    recent_timer_.setInterval(3min);
-    connect(&recent_timer_, &QTimer::timeout, this, &LibraryService::checkNow);
+    recent_timer_.setInterval(policy_.homeInterval);
+    connect(&recent_timer_, &QTimer::timeout, this, &LibraryService::watchHome);
+    changes_timer_.setSingleShot(true);
+    connect(&changes_timer_, &QTimer::timeout, this, &LibraryService::askChanges);
     startup_sweep_timer_.setSingleShot(true);
     connect(&startup_sweep_timer_, &QTimer::timeout, this, [this] {
-        runSweep(true, true);
+        askChanges(); // what it says decides the first sweep
         sweep_timer_.start();
     });
     sweep_timer_.setInterval(
@@ -56,7 +64,8 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
 }
 
 void LibraryService::setMaintenancePolicy(MaintenancePolicy policy) {
-    policy_ = policy;
+    policy_ = std::move(policy);
+    recent_timer_.setInterval(policy_.homeInterval);
     sweep_timer_.setInterval(
         static_cast<int>(std::max<qint64>(1000, policy_.sweepInterval.count())));
 }
@@ -102,12 +111,16 @@ void LibraryService::rescanForNewRelations() {
         added = true;
     }
     if (added) {
-        const int desired = std::max(0, rateLimitRemainingMs());
-        const int cap =
-            std::max(static_cast<int>(std::max<qint64>(0, policy_.rescanSpacing.count())), desired);
-        if (!sweep_dispatch_timer_.isActive() || sweep_dispatch_timer_.remainingTime() > cap) {
-            sweep_dispatch_timer_.start(desired);
-        }
+        hastenSweep(policy_.rescanSpacing);
+    }
+}
+
+// The next one now, unless it already was at most `spacing` away.
+void LibraryService::hastenSweep(std::chrono::milliseconds spacing) {
+    const int pause = rateLimitRemainingMs();
+    const int cap = std::max(static_cast<int>(std::max<qint64>(0, spacing.count())), pause);
+    if (!sweep_dispatch_timer_.isActive() || sweep_dispatch_timer_.remainingTime() > cap) {
+        sweep_dispatch_timer_.start(pause);
     }
 }
 
@@ -575,6 +588,11 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
     if (full_episodes) {
         full_episodes_refreshing_.insert(slug);
     }
+    const auto* change = changeOf(slug);
+    if (const auto moment =
+            change ? std::optional(change->changedAt) : repository_.changeLog().asOf(slug)) {
+        refresh_as_of_.insert(slug, *moment);
+    }
     api_.anime(
         slug, this,
         [this, slug, flag_new, full_episodes](const api::Result<api::AnimeDetail>& detail) {
@@ -583,17 +601,18 @@ void LibraryService::startRefresh(const QString& slug, bool flag_new, bool full_
                 full_episodes_refreshing_.remove(slug);
                 settle(slug);
                 emit refreshFailed(slug, detail.error().message);
-                handleRefreshFailure(slug, detail.error().kind, detail.error().retryAfter);
+                handleRefreshFailure(slug, detail.error());
                 return;
             }
             store(detail->value, flag_new, full_episodes);
         },
-        api::CachePolicy::NetworkOnly);
+        api::CachePolicy::NetworkOnly, refresh_as_of_.value(slug).text);
 }
 
 void LibraryService::refreshShown(const QString& slug, QObject* context,
                                   api::ApiClient::Callback<api::AnimeDetail> shown) {
     ++shown_details_[slug];
+    const auto as_of = asOf(slug);
     api_.anime(
         slug, this,
         [this, slug, receiver = QPointer<QObject>(context),
@@ -627,7 +646,7 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
                 shown(detail);
             }
         },
-        api::CachePolicy::CacheThenNetwork);
+        api::CachePolicy::CacheThenNetwork, as_of);
     // The page waits for the episodes: the ones it asks for now, or those already on their way.
     if (!refreshing_.contains(slug)) {
         refreshing_.insert(slug);
@@ -636,7 +655,7 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
         if (start.page == 1) {
             full_episodes_refreshing_.insert(slug);
         }
-        fetchEpisodes(slug, start.page, false, {});
+        fetchEpisodes(slug, start.page, false, {}, as_of);
     }
 }
 
@@ -703,7 +722,7 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
     if (first_page == 1) {
         full_episodes_refreshing_.insert(slug);
     }
-    fetchEpisodes(slug, first_page, flag_new && start.synced, {});
+    fetchEpisodes(slug, first_page, flag_new && start.synced, {}, refresh_as_of_.value(slug).text);
 }
 
 LibraryService::EpisodesStart LibraryService::episodesStart(const QString& slug) const {
@@ -718,17 +737,25 @@ LibraryService::EpisodesStart LibraryService::episodesStart(const QString& slug)
 }
 
 void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
-                                   QList<double> added) {
+                                   QList<double> added, const QString& as_of) {
     api_.episodes(
         slug, page, this,
-        [this, slug, page, flag_new, added](const api::Result<api::EpisodePage>& result) mutable {
+        [this, slug, page, flag_new, added,
+         as_of](const api::Result<api::EpisodePage>& result) mutable {
+            // Those already stored are not new to the next attempt: they are told now.
+            const auto tell_stored = [&] {
+                if (flag_new && !added.isEmpty()) {
+                    emit newEpisodes(slug, added);
+                }
+            };
             if (!result) {
                 held_.remove(slug);
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 settle(slug);
+                tell_stored();
                 emit refreshFailed(slug, result.error().message);
-                handleRefreshFailure(slug, result.error().kind, result.error().retryAfter);
+                handleRefreshFailure(slug, result.error());
                 return;
             }
             const bool last = page >= result->value.totalPages;
@@ -740,7 +767,7 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 if (last) {
                     storeHeld(slug);
                 } else {
-                    fetchEpisodes(slug, page + 1, flag_new, added);
+                    fetchEpisodes(slug, page + 1, flag_new, added, as_of);
                 }
                 return;
             }
@@ -750,19 +777,20 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 settle(slug);
+                tell_stored();
                 emit refreshFailed(slug, stored.error().message);
-                handleRefreshFailure(slug, api::ApiError::Kind::Server, {});
+                handleRefreshFailure(slug, {.message = stored.error().message});
                 return;
             }
             added += *stored;
             if (!last) {
                 emit refreshed(slug); // a page shows the first pages while the rest arrive
-                fetchEpisodes(slug, page + 1, flag_new, added);
+                fetchEpisodes(slug, page + 1, flag_new, added, as_of);
                 return;
             }
             finishRefresh(slug, flag_new, added);
         },
-        api::CachePolicy::NetworkOnly);
+        api::CachePolicy::NetworkOnly, as_of);
 }
 
 void LibraryService::storeHeld(const QString& slug) {
@@ -799,6 +827,7 @@ void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QLi
     refreshing_.remove(slug);
     rate_limit_retries_.remove(slug);
     sweep_active_.remove(slug);
+    gone_.remove(slug);
     if (full_episodes_refreshing_.remove(slug)) {
         full_episodes_synced_.insert(slug);
     }
@@ -806,24 +835,35 @@ void LibraryService::finishRefresh(const QString& slug, bool flag_new, const QLi
     if (flag_new && !added.isEmpty()) {
         emit newEpisodes(slug, added);
     }
+    // After its episodes were told: closing before this line looks at it again.
+    if (const auto held = refresh_as_of_.constFind(slug); held != refresh_as_of_.cend()) {
+        reached(slug, refresh_as_of_.take(slug));
+    }
     finishFranchiseExpansion(slug);
     finishMediaRepair(slug, true, std::nullopt, {});
     scheduleMediaRepairDrain();
 }
 
-void LibraryService::handleRefreshFailure(const QString& slug, api::ApiError::Kind error_kind,
-                                          std::chrono::seconds retry_after) {
+void LibraryService::pauseRequests(std::chrono::seconds retry_after) {
+    const QDeadlineTimer pause(std::max<std::chrono::milliseconds>(
+        100ms, retry_after.count() > 0 ? retry_after : policy_.defaultRateLimitBackoff));
+    rate_limit_pause_ = std::max(rate_limit_pause_, pause);
+}
+
+void LibraryService::handleRefreshFailure(const QString& slug, const api::ApiError& error) {
     constexpr int kMaxRateLimitRetries = 2;
-    bool requeued = false;
-    if (error_kind == api::ApiError::Kind::RateLimited) {
-        const auto backoff =
-            retry_after.count() > 0 ? retry_after : policy_.defaultRateLimitBackoff;
-        const qint64 wait_ms = std::max<qint64>(
-            100, std::chrono::duration_cast<std::chrono::milliseconds>(backoff).count());
-        const auto until = QDateTime::currentDateTimeUtc().addMSecs(wait_ms);
-        if (!rate_limit_paused_until_.isValid() || until > rate_limit_paused_until_) {
-            rate_limit_paused_until_ = until;
+    const auto as_of = refresh_as_of_.constFind(slug);
+    const auto moment =
+        as_of != refresh_as_of_.cend() ? std::optional(refresh_as_of_.take(slug)) : std::nullopt;
+    if (error.kind == api::ApiError::Kind::NotFound && error.byApi) {
+        gone_.insert(slug);
+        if (moment) {
+            reached(slug, *moment); // there is nothing to write
         }
+    }
+    bool requeued = false;
+    if (error.kind == api::ApiError::Kind::RateLimited) {
+        pauseRequests(error.retryAfter);
         const int delay = std::max(1, rateLimitRemainingMs());
         const int retries = rate_limit_retries_.value(slug, 0);
         if (franchise_bfs_active_.contains(slug)) {
@@ -864,18 +904,17 @@ void LibraryService::handleRefreshFailure(const QString& slug, api::ApiError::Ki
     if (!requeued) {
         rate_limit_retries_.remove(slug);
         sweep_active_.remove(slug);
+        if (changeOf(slug)) {
+            retryChanges();
+        }
         finishFranchiseExpansion(slug);
     }
-    finishMediaRepair(slug, false, error_kind, retry_after);
+    finishMediaRepair(slug, false, error.kind, error.retryAfter);
     scheduleMediaRepairDrain();
 }
 
 int LibraryService::rateLimitRemainingMs() const {
-    if (!rate_limit_paused_until_.isValid()) {
-        return 0;
-    }
-    const qint64 remaining = QDateTime::currentDateTimeUtc().msecsTo(rate_limit_paused_until_);
-    return remaining > 0 ? static_cast<int>(std::min<qint64>(remaining, 3'600'000)) : 0;
+    return static_cast<int>(std::min<qint64>(rate_limit_pause_.remainingTime(), 3'600'000));
 }
 
 void LibraryService::enqueueFranchiseExpansion(const QString& root_slug,
@@ -954,7 +993,7 @@ void LibraryService::drainFranchiseExpansion() {
         }
         franchise_bfs_visited_.insert(slug);
         franchise_bfs_active_.insert(slug);
-        startRefresh(slug, false, false);
+        startRefresh(slug, (*current)->followed(), false);
         break;
     }
     if (!franchise_bfs_queue_.isEmpty()) {
@@ -1052,6 +1091,7 @@ void LibraryService::flushSettledFranchiseNotifications() {
 }
 
 void LibraryService::startWatching(std::chrono::milliseconds initial_delay) {
+    last_home_tick_ = policy_.now();
     recent_timer_.start();
     sweep_timer_.setInterval(
         static_cast<int>(std::max<qint64>(1000, policy_.sweepInterval.count())));
@@ -1065,8 +1105,19 @@ void LibraryService::startWatching(std::chrono::milliseconds initial_delay) {
     startup_sweep_timer_.start(startup_delay);
 }
 
+// The timer stands still while the computer sleeps and its clock does not.
+void LibraryService::watchHome() {
+    const auto now = policy_.now();
+    const auto since_last = std::chrono::milliseconds(last_home_tick_.msecsTo(now));
+    last_home_tick_ = now;
+    checkNow();
+    if (since_last > policy_.sleepGap && !startup_sweep_timer_.isActive()) {
+        askChanges();
+    }
+}
+
 void LibraryService::checkNow() {
-    if (checking_recent_) {
+    if (checking_recent_ || rateLimitRemainingMs() > 0) {
         return;
     }
     checking_recent_ = true;
@@ -1076,7 +1127,14 @@ void LibraryService::checkNow() {
         [this](const api::Result<api::Home>& home) {
             checking_recent_ = false;
             if (!home) {
+                home_offline_ = home.error().offline();
+                if (home.error().kind == api::ApiError::Kind::RateLimited) {
+                    pauseRequests(home.error().retryAfter);
+                }
                 return;
+            }
+            if (std::exchange(home_offline_, false) && changes_timer_.isActive()) {
+                askChanges(); // the connection is back
             }
             const auto followed = repository_.followedSlugs();
             if (!followed || followed->isEmpty()) {
@@ -1098,19 +1156,228 @@ void LibraryService::checkNow() {
         api::CachePolicy::NetworkOnly);
 }
 
+const api::AnimeChange* LibraryService::changeOf(const QString& slug) const {
+    const auto found = std::ranges::find(changed_, slug, &api::AnimeChange::slug);
+    return found != changed_.end() ? &*found : nullptr;
+}
+
+// Of a library work, what an answer has to hold not to undo what is stored; empty for any other.
+QString LibraryService::asOf(const QString& slug) const {
+    if (const auto* change = changeOf(slug)) {
+        return change->changedAt.text;
+    }
+    const auto record = repository_.anime(slug);
+    const auto moment = record && *record && (*record)->inLibrary
+                            ? repository_.changeLog().asOf(slug)
+                            : std::nullopt;
+    return moment ? moment->text : QString();
+}
+
+// By this computer's clock. A time still to come is of a clock that was set back since: it says
+// nothing, as none does.
+bool LibraryService::isOlder(const QDateTime& then, std::chrono::seconds age) const {
+    if (!then.isValid()) {
+        return true;
+    }
+    const auto elapsed = then.secsTo(policy_.now());
+    return elapsed < 0 || elapsed >= age.count();
+}
+
+void LibraryService::askChanges() {
+    if (asking_changes_) {
+        return;
+    }
+    if (const int pause = rateLimitRemainingMs(); pause > 0) {
+        changes_timer_.start(pause + QRandomGenerator::global()->bounded(pause / 4 + 1));
+        return;
+    }
+    asking_changes_ = true;
+    changes_timer_.stop();
+    const auto& kept = repository_.changeLog().until();
+    api_.changes(
+        kept ? kept->text : QString(kSinceEver), this,
+        [this, from_kept = kept.has_value()](const api::Result<api::AnimeChanges>& answer) {
+            asking_changes_ = false;
+            if (answer) {
+                learnChanges(answer->value, from_kept);
+            } else {
+                changesFailed(answer.error(), from_kept);
+            }
+        });
+}
+
+void LibraryService::learnChanges(const api::AnimeChanges& answer, bool from_kept) {
+    auto& log = repository_.changeLog();
+    const auto failed = [this](const storage::StorageError& error) {
+        qWarning("library: %s", qPrintable(error.message));
+        ++changes_failures_;
+        distrustChanges(changesRetryDelay());
+    };
+    if (answer.complete) {
+        const auto works = repository_.librarySlugs();
+        if (!works) {
+            failed(works.error());
+            return;
+        }
+        last_pass_at_ = {};
+        changed_.clear();
+        for (const auto& change : answer.items) {
+            if (!works->contains(change.slug) || log.holds(change.slug, change.changedAt)) {
+                continue;
+            }
+            const auto same = std::ranges::find(changed_, change.slug, &api::AnimeChange::slug);
+            if (same == changed_.end()) {
+                changed_.append(change);
+            } else if (same->changedAt.ms < change.changedAt.ms) {
+                same->changedAt = change.changedAt;
+            }
+        }
+        answered_ = answer.until;
+    } else {
+        // One pass answers for what it could not tell. If it still cannot, since a moment of its
+        // own, passes would follow one another: a day goes by before the next.
+        if (from_kept && last_pass_at_.isValid() &&
+            !isOlder(last_pass_at_, policy_.finishedRefreshAge)) {
+            distrustChanges(policy_.changesInterval);
+            return;
+        }
+        if (const auto started = log.startPass(answer.until, policy_.now()); !started) {
+            failed(started.error());
+            return;
+        }
+        last_pass_at_ = from_kept ? policy_.now() : QDateTime();
+        changed_.clear();
+        answered_.reset();
+        changes_failures_ = 0;
+    }
+    const bool resumed = !std::exchange(changes_answered_, true);
+    left_changes_ = false;
+    last_active_sweep_at_ = policy_.now(); // whatever changed in any of them is known
+    settleChanges();
+    // A little before its time, by chance: those that started together do not go on together.
+    const auto interval = static_cast<int>(std::max<qint64>(1, policy_.changesInterval.count()));
+    changes_timer_.start(interval - QRandomGenerator::global()->bounded(interval / 15 + 1));
+    if (resumed || !answer.complete) {
+        runSweep(false, true);
+    } else {
+        queueChanged();
+    }
+}
+
+void LibraryService::changesFailed(const api::ApiError& error, bool from_kept) {
+    if (from_kept && error.httpStatus == 400) {
+        // The server's clock is behind what it once said, or it no longer reads it.
+        if (const auto forgotten = repository_.changeLog().forget(); forgotten) {
+            changed_.clear();
+            answered_.reset();
+            askChanges();
+            return;
+        }
+    }
+    if (error.kind == api::ApiError::Kind::RateLimited) {
+        pauseRequests(error.retryAfter);
+    }
+    ++changes_failures_;
+    const auto next =
+        error.kind == api::ApiError::Kind::NotFound ? policy_.changesInterval : changesRetryDelay();
+    distrustChanges(std::max(next, std::chrono::milliseconds(rateLimitRemainingMs())));
+}
+
+void LibraryService::distrustChanges(std::chrono::milliseconds next_question) {
+    changes_answered_ = false;
+    changes_timer_.start(next_question);
+    if (!last_active_sweep_at_.isValid()) {
+        runSweep(true, true); // the first since AnimeHub started
+    }
+}
+
+std::chrono::milliseconds LibraryService::changesRetryDelay() const {
+    const int doublings = std::clamp(changes_failures_ - 1, 0, 16);
+    return std::min(policy_.changesInterval, policy_.changesRetry * (1 << doublings));
+}
+
+// A work of the last answer is left: the question is asked again, from where it was, before its
+// time.
+void LibraryService::retryChanges() {
+    if (!std::exchange(left_changes_, true)) {
+        ++changes_failures_;
+    }
+    const auto delay = changesRetryDelay();
+    if (changes_timer_.isActive() && changes_timer_.remainingTimeAsDuration() > delay) {
+        changes_timer_.start(delay);
+    }
+}
+
+void LibraryService::queueChanged() {
+    sweep_queue_.removeIf([](const SweepItem& item) {
+        return item.tier == SweepTier::Changed && !item.rateLimitRetry;
+    });
+    qsizetype at = 0;
+    QSet<QString> retried;
+    while (at < sweep_queue_.size() && sweep_queue_.at(at).rateLimitRetry) {
+        retried.insert(sweep_queue_.at(at++).slug);
+    }
+    for (const auto& change : std::as_const(changed_)) {
+        if (!retried.contains(change.slug)) {
+            sweep_queue_.insert(at++, SweepItem{.slug = change.slug, .tier = SweepTier::Changed});
+        }
+    }
+    if (!changed_.isEmpty()) {
+        hastenSweep(policy_.sweepSpacing);
+    }
+}
+
+void LibraryService::settleChanges() {
+    auto& log = repository_.changeLog();
+    if (answered_ && changed_.isEmpty()) {
+        if (const auto kept = log.advance(*answered_, policy_.now()); !kept) {
+            qWarning("library: %s", qPrintable(kept.error().message));
+            return;
+        }
+        answered_.reset();
+        changes_failures_ = 0;
+    }
+    if (!log.pass()) {
+        return;
+    }
+    const auto works = repository_.librarySlugs();
+    if (works && std::ranges::all_of(*works, [&log](const QString& slug) {
+            return log.holds(slug, *log.pass());
+        })) {
+        if (const auto ended = log.endPass(); !ended) {
+            qWarning("library: %s", qPrintable(ended.error().message));
+        }
+    }
+}
+
+void LibraryService::reached(const QString& slug, const api::Instant& moment) {
+    auto& log = repository_.changeLog();
+    const bool in_pass = log.pass() && !log.holds(slug, *log.pass());
+    if (!in_pass && !changeOf(slug)) {
+        return;
+    }
+    if (const auto held = log.hold(slug, moment); !held) {
+        qWarning("library: %s", qPrintable(held.error().message));
+        retryChanges();
+        return;
+    }
+    changed_.removeIf([&](const api::AnimeChange& change) {
+        return change.slug == slug && change.changedAt.ms <= moment.ms;
+    });
+    settleChanges();
+}
+
 void LibraryService::sweep() {
     runSweep(true, false);
 }
 
 void LibraryService::onPeriodicSweep() {
-    const auto now = QDateTime::currentDateTimeUtc();
     const auto tolerance = policy_.activeRefreshAge >= std::chrono::minutes(2)
                                ? std::chrono::seconds(60)
                                : std::chrono::seconds(0);
-    const bool include_active =
-        !last_active_sweep_at_.isValid() ||
-        last_active_sweep_at_.secsTo(now) >= (policy_.activeRefreshAge - tolerance).count();
-    runSweep(include_active, true);
+    runSweep(!changes_answered_ &&
+                 isOlder(last_active_sweep_at_, policy_.activeRefreshAge - tolerance),
+             true);
 }
 
 void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
@@ -1164,13 +1431,26 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         flushSettledFranchiseNotifications();
         return;
     }
-    const auto now = QDateTime::currentDateTimeUtc();
+    auto& log = repository_.changeLog();
+    // Those a pass still has to reach. The rest, by their age: while the API says what changed, a
+    // net under its answers; otherwise, since they were looked at or it last said.
+    const auto in_pass = [&log](const LibraryEntry& entry) {
+        return log.pass() && !log.holds(entry.slug, *log.pass());
+    };
+    const auto by_age = [&](const LibraryEntry& entry) {
+        return changes_answered_ ? isOlder(entry.refreshedAt, policy_.netRefreshAge)
+                                 : isOlder(entry.refreshedAt, policy_.finishedRefreshAge) &&
+                                       isOlder(log.askedAt(), policy_.finishedRefreshAge);
+    };
     QList<const LibraryEntry*> unvisited;
     QList<const LibraryEntry*> active_items;
     QList<const LibraryEntry*> stale;
     for (const auto& entry : *entries) {
         if (franchise_bfs_queued_.contains(entry.slug) ||
             franchise_bfs_active_.contains(entry.slug) || sweep_active_.contains(entry.slug)) {
+            continue;
+        }
+        if (changes_answered_ && gone_.contains(entry.slug) && !in_pass(entry)) {
             continue;
         }
         if (isUnrefreshed(entry.refreshedAt)) {
@@ -1181,17 +1461,19 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
                             entry.status == api::AnimeStatus::Upcoming ||
                             entry.status == api::AnimeStatus::Paused;
         if (active && entry.followed()) {
-            if (include_active) {
+            if (include_active || in_pass(entry)) {
                 active_items.append(&entry);
+            } else if (changes_answered_ && by_age(entry)) {
+                stale.append(&entry);
             }
             continue;
         }
-        if (entry.refreshedAt.secsTo(now) >= policy_.finishedRefreshAge.count()) {
+        if (in_pass(entry) || by_age(entry)) {
             stale.append(&entry);
         }
     }
     if (include_active) {
-        last_active_sweep_at_ = now;
+        last_active_sweep_at_ = policy_.now();
     }
 
     QSet<QString> queued_slugs;
@@ -1204,7 +1486,16 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         queued_slugs.insert(item.slug);
     }
 
-    // 1) Unvisited nodes (refreshed_at IS NULL or <= 0) visit ASAP ahead of everything else.
+    // 1) What the API said that changed.
+    for (const auto& change : std::as_const(changed_)) {
+        if (queued_slugs.contains(change.slug)) {
+            continue;
+        }
+        sweep_queue_.append(SweepItem{.slug = change.slug, .tier = SweepTier::Changed});
+        queued_slugs.insert(change.slug);
+    }
+
+    // 2) Unvisited nodes (refreshed_at IS NULL or <= 0) visit ASAP ahead of everything else.
     std::ranges::sort(unvisited, [](const LibraryEntry* a, const LibraryEntry* b) {
         if (a->archived != b->archived) {
             return !a->archived;
@@ -1223,16 +1514,17 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         queued_slugs.insert(slug);
     }
 
-    // 2) Active airing/upcoming/paused followed anime.
+    // 3) Active airing/upcoming/paused followed anime.
     for (const auto* entry : active_items) {
         if (queued_slugs.contains(entry->slug)) {
             continue;
         }
-        sweep_queue_.append(SweepItem{.slug = entry->slug, .tier = SweepTier::Active});
+        sweep_queue_.append(
+            SweepItem{.slug = entry->slug, .tier = SweepTier::Active, .pass = in_pass(*entry)});
         queued_slugs.insert(entry->slug);
     }
 
-    // 3) Preserved user-triggered relation rescan items (e.g. after enabling spin-offs).
+    // 4) Preserved user-triggered relation rescan items (e.g. after enabling spin-offs).
     for (const auto& item : kept_rescan) {
         if (queued_slugs.contains(item.slug)) {
             continue;
@@ -1241,8 +1533,8 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         queued_slugs.insert(item.slug);
     }
 
-    // 4) Stale visited finished/unfollowed entries (> finishedRefreshAge, default 24 h), rotated
-    // oldest `refreshed_at ASC` first across restarts and dripped smoothly at finishedSweepSpacing.
+    // 5) The rest that is due, rotated oldest `refreshed_at ASC` first across restarts and dripped
+    // smoothly at finishedSweepSpacing.
     std::ranges::sort(stale, [](const LibraryEntry* a, const LibraryEntry* b) {
         if (a->archived != b->archived) {
             return !a->archived;
@@ -1260,7 +1552,8 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         if (queued_slugs.contains(slug)) {
             continue;
         }
-        sweep_queue_.append(SweepItem{.slug = slug, .tier = SweepTier::Finished});
+        sweep_queue_.append(SweepItem{
+            .slug = slug, .tier = SweepTier::Finished, .pass = in_pass(*stale.at(index))});
         queued_slugs.insert(slug);
     }
     flushSettledFranchiseNotifications();
@@ -1286,15 +1579,36 @@ void LibraryService::drainSweepQueue() {
     }
     sweep_yielded_to_bfs_ = false;
     bool skipped = false;
+    // A refresh already on its way may not hold what these need: they wait for it to end, and
+    // nothing slower goes first.
+    QList<SweepItem> waiting;
+    const auto& log = repository_.changeLog();
     while (!sweep_queue_.isEmpty()) {
+        if (!waiting.isEmpty() && sweep_queue_.first().tier != waiting.first().tier) {
+            break;
+        }
         const SweepItem item = sweep_queue_.takeFirst();
+        // Another refresh of it got there first.
+        if ((item.tier == SweepTier::Changed && !changeOf(item.slug)) ||
+            (item.pass && (!log.pass() || log.holds(item.slug, *log.pass())))) {
+            continue;
+        }
         if (refreshing_.contains(item.slug)) {
-            skipped = true;
+            if (item.tier == SweepTier::Changed || item.pass) {
+                waiting.append(item);
+            } else {
+                skipped = true;
+            }
             continue;
         }
         const auto current = repository_.anime(item.slug);
         if (!current || !*current || !(*current)->inLibrary) {
             skipped = true;
+            if (current && item.tier == SweepTier::Changed) {
+                changed_.removeIf(
+                    [&item](const api::AnimeChange& change) { return change.slug == item.slug; });
+                settleChanges();
+            }
             continue;
         }
         if (item.onlyIfUnrefreshed && !isUnrefreshed((*current)->refreshedAt)) {
@@ -1306,6 +1620,7 @@ void LibraryService::drainSweepQueue() {
         refresh(item.slug, (*current)->followed());
         break;
     }
+    sweep_queue_ = waiting + sweep_queue_;
     if (skipped) {
         flushSettledFranchiseNotifications();
     }
@@ -1319,12 +1634,13 @@ void LibraryService::scheduleNextSweepTick() {
     const auto tier = sweep_queue_.first().tier;
     qint64 spacing_ms = 0;
     switch (tier) {
+    case SweepTier::Changed:
+    case SweepTier::Active:
+        spacing_ms = policy_.sweepSpacing.count();
+        break;
     case SweepTier::Unvisited:
         spacing_ms =
             std::min(policy_.franchiseExpansionSpacing.count(), policy_.sweepSpacing.count());
-        break;
-    case SweepTier::Active:
-        spacing_ms = policy_.sweepSpacing.count();
         break;
     case SweepTier::Rescan:
         spacing_ms = policy_.rescanSpacing.count();
@@ -1437,7 +1753,8 @@ void LibraryService::drainMediaRepairs() {
         }
         media_repair_active_.insert(item.slug, item.fullEpisodes);
         media_repair_last_dispatch_.restart();
-        startRefresh(item.slug, false, item.fullEpisodes);
+        const auto current = repository_.anime(item.slug);
+        startRefresh(item.slug, current && *current && (*current)->followed(), item.fullEpisodes);
         break;
     }
     if (!media_repair_queue_.isEmpty() && static_cast<int>(media_repair_active_.size()) < limit &&

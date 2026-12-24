@@ -6,6 +6,7 @@
 #include "platform/trash.h"
 
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMultiHash>
@@ -194,6 +195,17 @@ public:
         std::chrono::milliseconds franchiseExpansionSpacing{1500};
         qsizetype maxFranchiseExpansionSlugs{128};
         std::chrono::seconds defaultRateLimitBackoff{std::chrono::seconds(30)};
+        std::chrono::milliseconds homeInterval{std::chrono::minutes(3)};
+        // Between two looks at the home, what the clock moves only if the computer slept.
+        std::chrono::milliseconds sleepGap{std::chrono::minutes(6)};
+        // One question for the whole library: which works changed. While it is answered, a work
+        // no answer names is looked at again only at `netRefreshAge`; while it is not, all of them
+        // are at `activeRefreshAge` and `finishedRefreshAge`.
+        std::chrono::milliseconds changesInterval{std::chrono::minutes(30)};
+        std::chrono::milliseconds changesRetry{std::chrono::minutes(5)}; // doubles up to the above
+        std::chrono::seconds netRefreshAge{std::chrono::hours(24 * 7)};
+        // This computer's clock, which can be wrong or jump: it only says how old something is.
+        std::function<QDateTime()> now = [] { return QDateTime::currentDateTimeUtc(); };
     };
 
     void setMaintenancePolicy(MaintenancePolicy policy);
@@ -205,9 +217,11 @@ public:
     // or alternative versions) without hammering the API.
     void rescanForNewRelations();
 
-    // Starts periodic checks for new episodes of the library's airing anime.
+    // Starts to follow the API: its home and what changed in it, each on its own interval, also
+    // when the computer wakes up or the connection comes back.
     void startWatching(std::chrono::milliseconds initial_delay = std::chrono::milliseconds{0});
     void checkNow();
+    // Looks now at the works that are due by their age.
     void sweep();
     // Self-heals stale/dead poster, backdrop or episode thumbnail URLs for library anime.
     void repairMediaUrl(const QUrl& url);
@@ -253,19 +267,21 @@ private:
         bool fullEpisodes = false;
     };
 
-    enum class SweepTier { Unvisited, Active, Rescan, Finished };
+    enum class SweepTier { Changed, Unvisited, Active, Rescan, Finished };
 
     struct SweepItem {
         QString slug;
         SweepTier tier = SweepTier::Finished;
         bool onlyIfUnrefreshed = false;
         bool rateLimitRetry = false;
+        bool pass = false; // of the pass over every work, until the work holds its moment
     };
 
     void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
     void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
     [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
-    void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added);
+    void fetchEpisodes(const QString& slug, int page, bool flag_new, QList<double> added,
+                       const QString& as_of);
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
     // What is stored about `slug` now, to tell later whether a refresh changed it; none when it
@@ -276,8 +292,23 @@ private:
     bool announceIfChanged(const QString& slug, const std::optional<QByteArray>& before);
     // The end of a refresh, whatever it brought: announced as above, and to the page that waits.
     void settle(const QString& slug);
-    void handleRefreshFailure(const QString& slug, api::ApiError::Kind error_kind,
-                              std::chrono::seconds retry_after);
+    void handleRefreshFailure(const QString& slug, const api::ApiError& error);
+    void askChanges();
+    void learnChanges(const api::AnimeChanges& answer, bool from_kept);
+    void changesFailed(const api::ApiError& error, bool from_kept);
+    // The question has no answer to go on with: the works are looked at by their age.
+    void distrustChanges(std::chrono::milliseconds next_question);
+    void retryChanges();
+    [[nodiscard]] std::chrono::milliseconds changesRetryDelay() const;
+    void queueChanged();
+    // Keeps the last answer once all its works are written, and ends the pass that reached all.
+    void settleChanges();
+    // What is stored of `slug` holds what had changed by `moment`.
+    void reached(const QString& slug, const api::Instant& moment);
+    [[nodiscard]] const api::AnimeChange* changeOf(const QString& slug) const;
+    [[nodiscard]] QString asOf(const QString& slug) const;
+    [[nodiscard]] bool isOlder(const QDateTime& then, std::chrono::seconds age) const;
+    void watchHome();
     void enqueueFranchiseExpansion(const QString& root_slug, const QStringList& discovered,
                                    bool group_created, bool prepend_priority = true);
     void enqueueFranchiseSlugs(const QStringList& slugs, bool prepend_priority);
@@ -289,6 +320,8 @@ private:
     void onPeriodicSweep();
     void drainSweepQueue();
     void scheduleNextSweepTick();
+    void hastenSweep(std::chrono::milliseconds spacing);
+    void pauseRequests(std::chrono::seconds retry_after);
     [[nodiscard]] int rateLimitRemainingMs() const;
     void scheduleMediaRepairDrain();
     void drainMediaRepairs();
@@ -325,6 +358,21 @@ private:
     QHash<QString, std::optional<QByteArray>> refresh_digests_;
     QHash<QString, Held> held_;
     QTimer recent_timer_;
+    QDateTime last_home_tick_;
+    QTimer changes_timer_;
+    // Of the last answer, the works still to be written, the oldest change first, and its `until`,
+    // kept when none is left.
+    QList<api::AnimeChange> changed_;
+    std::optional<api::Instant> answered_;
+    // By the refresh on its way: what its answers hold.
+    QHash<QString, api::Instant> refresh_as_of_;
+    QSet<QString> gone_; // the API said it does not have them; one that comes back has changed
+    QDateTime last_pass_at_;
+    int changes_failures_ = 0;
+    bool asking_changes_ = false;
+    bool changes_answered_ = false; // the last question was: it says what to look at
+    bool left_changes_ = false;     // a work of the last answer could not be refreshed
+    bool home_offline_ = false;
     QTimer startup_sweep_timer_;
     QTimer sweep_timer_;
     QTimer sweep_dispatch_timer_;
@@ -337,7 +385,7 @@ private:
     QSet<QString> franchise_bfs_visited_;
     QSet<QString> franchise_bfs_active_;
     QHash<qint64, QStringList> pending_franchise_notify_;
-    QDateTime rate_limit_paused_until_;
+    QDeadlineTimer rate_limit_pause_;
     QHash<QString, int> rate_limit_retries_;
     bool checking_recent_ = false;
     bool verifying_files_ = false;

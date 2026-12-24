@@ -85,6 +85,8 @@ qt_add_library(animehub-core STATIC
   integrations/anilist_service.h
   integrations/anilist_sign_in.cpp
   integrations/anilist_sign_in.h
+  library/change_log.cpp
+  library/change_log.h
   library/history.cpp
   library/history.h
   library/library_service.cpp

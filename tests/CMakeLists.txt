@@ -5,6 +5,7 @@ qt_add_library(animehub-test-support STATIC
   support/download_test_support.h
   support/fake_anilist.cpp
   support/fake_anilist.h
+  support/fake_api.h
   support/fake_transfer_engine.cpp
   support/fake_transfer_engine.h
   support/folder_link.h
@@ -42,6 +43,7 @@ animehub_add_test(api-json-test api_json_test.cpp)
 animehub_add_test(autostart-test autostart_test.cpp)
 animehub_add_test(api-client-test api_client_test.cpp)
 animehub_add_test(library-repository-test library_repository_test.cpp)
+animehub_add_test(library-changes-test library_changes_test.cpp)
 animehub_add_test(work-folders-test work_folders_test.cpp)
 animehub_add_test(link-scheme-test link_scheme_test.cpp)
 animehub_add_test(backup-test backup_test.cpp)

@@ -250,7 +250,7 @@ void applyBestLocation(const QList<EpisodeLocation>& locations, Episode& episode
 } // namespace
 
 LibraryRepository::LibraryRepository(storage::Database& database)
-    : database_(database), history_(database), up_next_(database) {}
+    : database_(database), history_(database), up_next_(database), change_log_(database) {}
 
 Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& snapshot, bool mark_refreshed) {
     if (auto written = writeSnapshot(snapshot, mark_refreshed); !written) {
@@ -634,7 +634,15 @@ Stored<QList<LibraryEntry>> LibraryRepository::followedEntries() const {
 }
 
 Stored<QSet<QString>> LibraryRepository::followedSlugs() const {
-    auto query = database_.run(QStringLiteral("SELECT slug FROM anime WHERE ") + followedSql());
+    return querySlugs(followedSql());
+}
+
+Stored<QSet<QString>> LibraryRepository::librarySlugs() const {
+    return querySlugs(QStringLiteral("in_library = 1"));
+}
+
+Stored<QSet<QString>> LibraryRepository::querySlugs(const QString& predicate) const {
+    auto query = database_.run(QStringLiteral("SELECT slug FROM anime WHERE ") + predicate);
     if (!query) {
         return std::unexpected(query.error());
     }

@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_CORE_LIBRARY_REPOSITORY_H
 #define ANIMEHUB_CORE_LIBRARY_REPOSITORY_H
 
+#include "change_log.h"
 #include "history.h"
 #include "library_types.h"
 #include "next_season.h"
@@ -114,6 +115,7 @@ public:
     [[nodiscard]] Stored<QList<LibraryEntry>> entries(bool include_archived = false) const;
     [[nodiscard]] Stored<QList<LibraryEntry>> followedEntries() const;
     [[nodiscard]] Stored<QSet<QString>> followedSlugs() const;
+    [[nodiscard]] Stored<QSet<QString>> librarySlugs() const;
     [[nodiscard]] Stored<QList<MediaOwner>> mediaOwners(const QUrl& url) const;
     [[nodiscard]] Stored<bool> hasEpisode(const QString& slug, double number) const;
     // Archive is a view of the personal library, independent from follow and watch state.
@@ -203,6 +205,9 @@ public:
     [[nodiscard]] UpNext& upNext() {
         return up_next_;
     }
+    [[nodiscard]] ChangeLog& changeLog() {
+        return change_log_;
+    }
 
     // With `id`, a file that comes back takes the one it had among the copies of the episode.
     Stored<void> setEpisodeFile(const QString& slug, double number, const QString& path,
@@ -257,6 +262,7 @@ private:
     Stored<void> leaveWatchLater(const QString& slug);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;
+    Stored<QSet<QString>> querySlugs(const QString& predicate) const;
     Stored<QList<StoryWork>> queryStoryWorks(const QString& predicate,
                                              const QVariantList& bindings) const;
     Stored<QList<StoredFile>> queryStoredFiles(const QString& predicate,
@@ -272,6 +278,7 @@ private:
     storage::Database& database_;
     History history_;
     UpNext up_next_;
+    ChangeLog change_log_;
 };
 
 } // namespace animehub::library
