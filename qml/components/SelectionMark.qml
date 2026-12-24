@@ -33,6 +33,33 @@ Item {
     Accessible.onPressAction: chosen(false)
     Accessible.onToggleAction: chosen(false)
 
+    // The upper-right triangle, with the picture's round corner. The layer smooths its edges;
+    // Shape.CurveRenderer, which would do it alone, paints nothing on Direct3D 11. A layer already
+    // drawn does not follow its shape's colour: each state is a corner of its own.
+    component Corner: Shape {
+        id: corner
+
+        property color tone
+
+        anchors.fill: parent
+        layer.enabled: true
+        layer.samples: 4
+
+        ShapePath {
+            fillColor: corner.tone
+            strokeWidth: -1
+            PathLine { x: root.size - root.radius; y: 0 }
+            PathArc {
+                x: root.size
+                y: root.radius
+                radiusX: root.radius
+                radiusY: root.radius
+            }
+            PathLine { x: root.size; y: root.size }
+            PathLine { x: 0; y: 0 }
+        }
+    }
+
     // Visual corner kept inside a child container so `MouseArea` stays hittable while opacity is 0.
     Item {
         id: visual
@@ -43,31 +70,26 @@ Item {
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
 
-        // The upper-right triangle, with the picture's round corner. The layer smooths its edges;
-        // Shape.CurveRenderer, which would do it alone, paints nothing on Direct3D 11.
+        Corner {
+            visible: root.checked
+            tone: Tokens.accent
+        }
+        Corner {
+            visible: !root.checked
+            opacity: root.hovered ? 0.86 : root.rowHovered ? 0.76 : 0.45
+            tone: Tokens.artScrim
+        }
         Shape {
             anchors.fill: parent
+            visible: !root.checked
+            opacity: root.hovered ? 0.34 : root.rowHovered ? 0.26 : 0.16
             layer.enabled: true
             layer.samples: 4
 
             ShapePath {
-                fillColor: root.checked ? Tokens.accent
-                           : Qt.alpha(Tokens.artScrim, root.hovered ? 0.86 : root.rowHovered ? 0.76 : 0.45)
-                strokeWidth: -1
-                PathLine { x: root.size - root.radius; y: 0 }
-                PathArc {
-                    x: root.size
-                    y: root.radius
-                    radiusX: root.radius
-                    radiusY: root.radius
-                }
-                PathLine { x: root.size; y: root.size }
-                PathLine { x: 0; y: 0 }
-            }
-            ShapePath {
                 fillColor: "transparent"
-                strokeWidth: root.checked ? -1 : 1
-                strokeColor: Qt.alpha(Tokens.artInk, root.hovered ? 0.34 : root.rowHovered ? 0.26 : 0.16)
+                strokeWidth: 1
+                strokeColor: Tokens.artInk
                 PathLine { x: root.size; y: root.size }
             }
         }

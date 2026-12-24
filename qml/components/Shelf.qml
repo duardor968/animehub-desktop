@@ -46,8 +46,14 @@ Item {
     function show(index, animated) {
         first = Math.max(0, Math.min(index, list.count - columns))
         paging = animated
-        if (list.count > 0)
+        if (list.count > 0) {
             list.positionViewAtIndex(first, ListView.Beginning)
+            // A list whose cards all left it while they changed width, and already there, makes none.
+            if (!list.itemAtIndex(first)) {
+                list.contentX += 1
+                list.positionViewAtIndex(first, ListView.Beginning)
+            }
+        }
         paging = false
     }
     function stay() { show(first, false) }
@@ -58,7 +64,8 @@ Item {
             (tiled ? tiles : list).forceActiveFocus(InputModality.reason)
     }
 
-    onCardWidthChanged: stay()
+    // Once the cards have their new width too: placed before that, the row stops mid-card.
+    onCardWidthChanged: Qt.callLater(stay)
 
     implicitHeight: heading.height + 14 + (tiled ? tiles.height : list.height)
     visible: list.count > 0
