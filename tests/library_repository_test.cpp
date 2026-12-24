@@ -231,9 +231,10 @@ const QStringList kNewColumns{
     QStringLiteral("anime.audio"),      QStringLiteral("anime.watch_later"),
     QStringLiteral("anime.keep_ahead"), QStringLiteral("anime_relation.kind")};
 
-// Undoes schema 11, for a library as an earlier version left it.
-void dropSchemaEleven(storage::Database& database) {
-    for (const auto* table : {"viewing", "up_next"}) {
+// Undoes schemas 11 and 12, for a library as an earlier version left it.
+void dropSinceSchemaEleven(storage::Database& database) {
+    for (const auto* table : {"viewing", "up_next", "anilist_part", "anilist_match",
+                              "anilist_pending", "anilist_account"}) {
         QVERIFY(database.run(QStringLiteral("DROP TABLE %1").arg(QLatin1StringView(table))));
     }
     for (const auto& column : kNewColumns) {
@@ -327,7 +328,7 @@ private slots:
     }
 
     void migratesToTheCurrentSchema() {
-        QCOMPARE(database_->schemaVersion(), 11);
+        QCOMPARE(database_->schemaVersion(), 12);
     }
 
     void fileReferenceLookupUsesTheReverseIndex() {
@@ -383,7 +384,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         const auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 11);
+        QCOMPARE(database.schemaVersion(), 12);
         // The library as it was before the migration stays beside it.
         const auto copy = QStringLiteral("%1.schema-%2.bak").arg(path).arg(version);
         QVERIFY(QFileInfo::exists(copy));
@@ -2882,7 +2883,7 @@ private slots:
                 {QStringLiteral("frieren-2"), 3, QStringLiteral("Sousou no Frieren 2"),
                  dir.filePath(QStringLiteral("Frieren 2 - 03"))}));
             // Back to schema 9 as 0.7.1 left it: its tables, without what came later.
-            dropSchemaEleven(database);
+            dropSinceSchemaEleven(database);
             for (const auto& index : kNewIndexes) {
                 QVERIFY(database.run(QStringLiteral("DROP INDEX %1").arg(index)));
             }
@@ -2900,7 +2901,7 @@ private slots:
         auto opened = storage::Database::open(path);
         QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().message));
         auto& database = **opened;
-        QCOMPARE(database.schemaVersion(), 11);
+        QCOMPARE(database.schemaVersion(), 12);
         QCOMPARE(dump(database), before);
         const auto indexes = indexesOf(database);
         for (const auto& index : kNewIndexes) {
@@ -2964,7 +2965,7 @@ private slots:
         const auto old_library = [](const QString& path) {
             auto opened = storage::Database::open(path);
             QVERIFY(opened);
-            dropSchemaEleven(**opened);
+            dropSinceSchemaEleven(**opened);
             for (const auto& index : kNewIndexes) {
                 QVERIFY((*opened)->run(QStringLiteral("DROP INDEX %1").arg(index)));
             }
@@ -3000,7 +3001,7 @@ private slots:
             const auto later = storage::Database::open(path);
             QVERIFY(release->wait());
             QVERIFY2(later, why(later));
-            QCOMPARE((*later)->schemaVersion(), 11);
+            QCOMPARE((*later)->schemaVersion(), 12);
             QVERIFY(QFileInfo::exists(copy));
             QVERIFY(!QFileInfo::exists(partial));
         }
@@ -3031,14 +3032,14 @@ private slots:
                          qPrintable(opened.error().message));
             } else {
                 QVERIFY2(opened, why(opened));
-                QCOMPARE((*opened)->schemaVersion(), 11);
+                QCOMPARE((*opened)->schemaVersion(), 12);
             }
             QVERIFY(holder->wait());
         }
         // Free again: the next start makes the copy and updates.
         const auto opened = storage::Database::open(path);
         QVERIFY2(opened, why(opened));
-        QCOMPARE((*opened)->schemaVersion(), 11);
+        QCOMPARE((*opened)->schemaVersion(), 12);
         QVERIFY(QFileInfo::exists(copy));
         QVERIFY(!QFileInfo::exists(partial));
     }
