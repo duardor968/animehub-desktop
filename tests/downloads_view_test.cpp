@@ -577,6 +577,9 @@ private slots:
         QFile file(task->targetPath);
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write("video"), 5);
+        // Linux stamps files with a clock some milliseconds behind: written after it was asked for.
+        QVERIFY(file.flush() &&
+                file.setFileTime(task->createdAt.addSecs(1), QFileDevice::FileModificationTime));
         file.close();
         QVERIFY(f.queue->save(*task));
         QVERIFY(f.db->run(QStringLiteral("PRAGMA busy_timeout = 60")));
@@ -606,6 +609,9 @@ private slots:
         QFile file(task->targetPath);
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write("video"), 5);
+        // Linux stamps files with a clock some milliseconds behind: written after it was asked for.
+        QVERIFY(file.flush() &&
+                file.setFileTime(task->createdAt.addSecs(1), QFileDevice::FileModificationTime));
         file.close();
         QVERIFY(f.queue->save(*task));
         QVERIFY(f.db->run(QStringLiteral("PRAGMA busy_timeout = 20")));
