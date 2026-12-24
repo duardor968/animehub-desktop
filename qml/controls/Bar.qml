@@ -19,7 +19,8 @@ import QtQuick
 //         ToolButton { id: moreButton; … }  // its menu: MenuEntry { wanted: folder.folded; … }
 //     }
 //
-// A piece that yields says with `wanted`, and not with `visible`, when it applies.
+// A piece says with `wanted`, and not with `visible`, when it applies: with `visible` its room would
+// still be counted.
 Item {
     id: bar
 
@@ -27,8 +28,15 @@ Item {
     property real available: Infinity
     property list<Item> yields
     property alias overflow: line.overflow
-    // What all of them take, whole.
-    readonly property real fullWidth: fit.whole
+    // What all of them take, whole. Apart from `fit`, so that a page may measure `available` by it.
+    readonly property real fullWidth: {
+        let whole = 0
+        for (const item of line.children) {
+            if (told(item, "wanted") ?? item.visible)
+                whole += told(item, "fullWidth") ?? item.width
+        }
+        return whole
+    }
     // What is still missing once all of them have made room: the main one's `width` gives it up, its
     // text is cut and its tooltip has it whole.
     readonly property real lacking: fit.lacking
@@ -52,12 +60,7 @@ Item {
         return shown
     }
     readonly property var fit: {
-        let whole = 0
-        for (const item of line.children) {
-            if (told(item, "wanted") ?? item.visible)
-                whole += told(item, "fullWidth") ?? item.width
-        }
-        let room = whole
+        let room = fullWidth
         const given = []
         let opened = overflow === null || told(overflow, "wanted")
         while (room > available && given.length < yields.length) {
@@ -72,7 +75,7 @@ Item {
                 opened = true
             }
         }
-        return { whole: whole, given: given, lacking: Math.max(0, room - available) }
+        return { given: given, lacking: Math.max(0, room - available) }
     }
 
     // What a piece says of itself, if it is one that says it.
