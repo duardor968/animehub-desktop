@@ -410,7 +410,7 @@ private slots:
             QStringList all;
             auto rows = f_.database->run(
                 u"SELECT name FROM maintenance WHERE instr(name, '/D') OR instr(name, '/E') "
-                "ORDER BY name"_s);
+                u"ORDER BY name"_s);
             while (rows && rows->next()) {
                 all.append(rows->value(0).toString());
             }
