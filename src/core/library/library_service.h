@@ -140,7 +140,6 @@ public:
     Stored<void> markWatchedThrough(const QString& slug, double number);
     Stored<void> markAllUnwatched(const QString& slug);
     Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
-    // Undoes a mark: the episodes and their history are as `backup` says.
     // What `act` does to a work, kept to take it back whole: what it was, and what it brought.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
     Stored<void> undo(const WorkChange& change);

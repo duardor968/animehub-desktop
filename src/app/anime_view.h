@@ -60,8 +60,6 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY headerChanged)
     // "7,4": Spanish-formatted score alone; empty when missing or <= 0.
     Q_PROPERTY(QString scoreText READ scoreText NOTIFY headerChanged)
-    // "1.842"; empty when votes <= 0.
-    Q_PROPERTY(QString votesText READ votesText NOTIFY headerChanged)
     // "En emisión", "Finalizado", "Próximamente", "En pausa", or empty if unknown.
     Q_PROPERTY(QString statusText READ statusText NOTIFY headerChanged)
     // Plain metadata without status: "TV · 2026 · 8 episodios" or "Película · 2024".
@@ -123,10 +121,8 @@ class AnimeView final : public QObject {
     // Label for the batch download SplitButton: "Descargar ep. 5", "Descargar restantes (7)", or
     // "Descargar todo (8)".
     Q_PROPERTY(QString batchDownloadText READ batchDownloadText NOTIFY actionChanged)
-    // Episodes neither on disk nor on their way; of those, the unwatched ones. As a label
-    // names them: "ep. 9", "7 episodios".
+    // Episodes neither on disk nor on their way; of those, the unwatched ones.
     Q_PROPERTY(int missingCount READ missingCount NOTIFY actionChanged)
-    Q_PROPERTY(QString missingText READ missingText NOTIFY actionChanged)
     Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY actionChanged)
     Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
     Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
@@ -219,7 +215,6 @@ public:
     [[nodiscard]] QUrl posterUrl() const;
     [[nodiscard]] QUrl backdropUrl() const;
     [[nodiscard]] QString scoreText() const;
-    [[nodiscard]] QString votesText() const;
     [[nodiscard]] QString statusText() const;
     [[nodiscard]] QString metaLine() const;
     [[nodiscard]] QVariantList genreChips() const;
@@ -259,9 +254,6 @@ public:
     [[nodiscard]] QString batchDownloadText() const;
     [[nodiscard]] int missingCount() const {
         return static_cast<int>(summary_.missing.size());
-    }
-    [[nodiscard]] QString missingText() const {
-        return EpisodeModel::countText(summary_.missing);
     }
     [[nodiscard]] int unwatchedMissingCount() const {
         return static_cast<int>(summary_.unwatchedMissing.size());
@@ -373,7 +365,8 @@ public:
     Q_INVOKABLE void openFolder();
     Q_INVOKABLE void openTrailer();
     Q_INVOKABLE void openSource();
-    Q_INVOKABLE void setInLibrary(bool value);
+    // Joins the library when it is not there yet, saying so; saved for later, it is followed.
+    Q_INVOKABLE void joinLibrary();
     Q_INVOKABLE void setFavorite(bool value);
     Q_INVOKABLE void setNotify(bool value);
     Q_INVOKABLE void setAutoDownload(bool value);
@@ -491,8 +484,6 @@ private:
     [[nodiscard]] QDateTime premiere() const;
     // The series' downloads, not one episode's: several of them are on their way.
     [[nodiscard]] bool batch() const;
-    // Joins the library when it is not there yet, saying so; saved for later, it is followed.
-    void joinLibrary();
     [[nodiscard]] library::AnimeRecord snapshot() const;
     void rememberRelated();
     // What `act` does to the anime, to take it back; nothing if it could not be done, said here.

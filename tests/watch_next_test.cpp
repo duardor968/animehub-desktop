@@ -553,20 +553,13 @@ private slots:
         QVERIFY(repo.followedSlugs()->isEmpty());
         QVERIFY(!(*repo.anime(kTwo))->inLibrary); // its season did not come with it
 
-        // Out of the library and back with "Deshacer": as it was, its audio too.
-        app.page->setAudio(AnimeView::Audio::Dubbed);
-        app.page->setInLibrary(false);
-        QVERIFY(!app.page->inLibrary() && !app.page->watchLater());
-        app.page->undo();
-        QVERIFY(app.page->inLibrary() && app.page->watchLater());
-        QCOMPARE(app.page->audio(), AnimeView::Audio::Dubbed);
-
         app.page->markAllWatched();
         QVERIFY(!app.page->watchLater());
         app.page->undo();
         QVERIFY(app.page->watchLater());
-        app.page->setInLibrary(false);
-        app.page->setInLibrary(true); // the bookmark
+        QVERIFY(app.fixture.service->remove(kOne));
+        QVERIFY(!app.page->inLibrary() && !app.page->watchLater());
+        app.page->joinLibrary(); // the bookmark
         QVERIFY(!app.page->watchLater() && app.page->notify());
     }
 

@@ -183,7 +183,7 @@ Flow {
             bottomInset: topInset
             text: "Añadir a la biblioteca"
             icon.source: Theme.source(Theme.icon.add)
-            onClicked: root.view.setInLibrary(true)
+            onClicked: root.view.joinLibrary()
         }
         Quiet {
             id: folder

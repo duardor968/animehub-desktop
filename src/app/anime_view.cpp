@@ -837,13 +837,6 @@ QString AnimeView::scoreText() const {
     return decimal(*detail_->score, 2);
 }
 
-QString AnimeView::votesText() const {
-    if (!detail_ || !detail_->votes || *detail_->votes <= 0) {
-        return {};
-    }
-    return groupedInteger(*detail_->votes);
-}
-
 QVariantList AnimeView::genreChips() const {
     QVariantList result;
     if (detail_ && !detail_->genres.isEmpty()) {
@@ -920,8 +913,10 @@ QVariantList AnimeView::details() const {
         details.append(detail(QStringLiteral("Emisión"), emission));
     }
     // The header has the score; this is what it is worth.
-    if (const auto voted = votesText(); !scoreText().isEmpty() && !voted.isEmpty()) {
-        details.append(detail(QStringLiteral("Votos"), voted + QStringLiteral(" en AnimeAV1")));
+    if (const int votes = detail_ ? detail_->votes.value_or(0) : 0;
+        votes > 0 && !scoreText().isEmpty()) {
+        details.append(detail(QStringLiteral("Votos"),
+                              groupedInteger(votes) + QStringLiteral(" en AnimeAV1")));
     }
     return details;
 }
@@ -1390,47 +1385,6 @@ void AnimeView::primary() {
     case PrimaryAction::None:
         break;
     }
-}
-
-void AnimeView::setInLibrary(bool value) {
-    if (value) {
-        joinLibrary();
-        return;
-    }
-    if (!record_) {
-        return;
-    }
-    // The next episodes would be downloaded again if their files did not come back.
-    QList<std::pair<double, library::EpisodeLocation>> files;
-    for (const auto& episode : episodes_.episodes()) {
-        if (episode.filePath.isEmpty()) {
-            continue;
-        }
-        if (const auto places =
-                services_.library.repository().episodeLocations(slug_, episode.number)) {
-            for (const auto& file : *places) {
-                files.append({episode.number, file});
-            }
-        }
-    }
-    const auto ahead =
-        services_.keepAhead ? services_.keepAhead->memory(slug_) : downloads::KeepAhead::Memory{};
-    auto done = change([this] { return services_.library.remove(slug_); });
-    if (!done) {
-        return;
-    }
-    undo_ = [this, slug = slug_, removed = std::move(*done), files = std::move(files), ahead] {
-        report(services_.library.undo(removed));
-        for (const auto& [number, file] : files) {
-            report(
-                services_.library.repository().setEpisodeFile(slug, number, file.path, file.size));
-        }
-        if (ahead.rule.episodes > 0) {
-            report(services_.keepAhead->restore(slug, ahead));
-        }
-        services_.library.announce(slug);
-    };
-    emit undoable(QStringLiteral("Quitado de la biblioteca"));
 }
 
 void AnimeView::play(double number) {

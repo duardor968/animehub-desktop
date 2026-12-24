@@ -751,7 +751,7 @@ private slots:
         QVERIFY(!f.view->loaded()); // no record: only the API's answer, from its saved copy
         QCOMPARE(f.view->title(), QString());
         QSignalSpy added(f.view.get(), &AnimeView::addedToLibrary);
-        f.view->setInLibrary(true);
+        f.view->joinLibrary();
         QVERIFY(f.view->inLibrary());
         QCOMPARE(added.size(), 1);
         QCOMPARE(f.view->title(), QStringLiteral("Sousou no Frieren"));
@@ -852,7 +852,6 @@ private slots:
         QVERIFY(f.view->showSecondaryDownload());
         QCOMPARE(f.view->batchDownloadText(), QStringLiteral("Descargar ep. 4"));
         QCOMPARE(f.view->missingCount(), 1);
-        QCOMPARE(f.view->missingText(), QStringLiteral("ep. 4"));
         const auto figures = f.view->figures();
         QCOMPARE(value(figures, QStringLiteral("Vistos")), QStringLiteral("1/4"));
         QCOMPARE(value(figures, QStringLiteral("En disco")), QStringLiteral("2/4 · 2,0 GB"));
@@ -872,7 +871,7 @@ private slots:
     }
 
     // Rich Catalog detail properties: genreChips ({name, slug}), sourceUrl, mature, scoreText,
-    // votesText, Emisión date formatting, and what the header does not say in details(), with
+    // Emisión date formatting, and what the header does not say in details(), with
     // offline fallback.
     void richCatalogDetailsAndAttribution() {
         const auto detailValue = [](const QVariantList& rows, const QString& label) {
@@ -897,7 +896,6 @@ private slots:
         QTRY_VERIFY(!online.view->refreshing());
 
         QCOMPARE(online.view->scoreText(), QStringLiteral("9,25"));
-        QCOMPARE(online.view->votesText(), QStringLiteral("917.992"));
         QCOMPARE(online.view->sourceUrl(),
                  QStringLiteral("https://animeav1.com/media/sousou-no-frieren"));
         QVERIFY(!online.view->mature());
@@ -935,7 +933,6 @@ private slots:
         QTRY_VERIFY(!online.view->refreshing());
         QVERIFY(online.view->mature());
         QCOMPARE(online.view->scoreText(), QStringLiteral("7,4"));
-        QCOMPARE(online.view->votesText(), QStringLiteral("1.842"));
         QCOMPARE(online.view->sourceUrl(),
                  QStringLiteral("https://animeav1.com/media/mature-show"));
         const auto mature_rows = online.view->details();
@@ -962,7 +959,6 @@ private slots:
               0);
         online.view->open(QStringLiteral("single-vote"));
         QTRY_VERIFY(!online.view->refreshing());
-        QCOMPARE(online.view->votesText(), QStringLiteral("1"));
         const auto single_rows = online.view->details();
         QCOMPARE(online.view->metaLine(), QStringLiteral("ONA · 2026"));
         QCOMPARE(online.view->statusText(), QStringLiteral("Próximamente"));
@@ -988,7 +984,6 @@ private slots:
         online.view->open(QStringLiteral("score-only"));
         QTRY_VERIFY(!online.view->refreshing());
         QCOMPARE(online.view->scoreText(), QStringLiteral("8"));
-        QCOMPARE(online.view->votesText(), QString());
         const auto score_only_rows = online.view->details();
         QCOMPARE(detailValue(score_only_rows, QStringLiteral("Emisión")),
                  QStringLiteral("Abr 2026"));
@@ -1006,7 +1001,6 @@ private slots:
         }
         offline.show();
         QCOMPARE(offline.view->scoreText(), QString());
-        QCOMPARE(offline.view->votesText(), QString());
         QCOMPARE(offline.view->sourceUrl(), QString());
         QVERIFY(!offline.view->mature());
         const auto offline_chips = offline.view->genreChips();
@@ -1459,7 +1453,7 @@ private slots:
     }
 
     // With the watched ones going to the bin by themselves, a mark by hand gives one notice and
-    // its undo brings back both. Out of the library and back, the window is as it was.
+    // its undo brings back both.
     void whatKeepingTheNextOnesDoesIsUndoneWithItsCause() {
         Fixture f;
         QVERIFY(f.open(api::AnimeStatus::Airing, 1, 4));
@@ -1557,20 +1551,6 @@ private slots:
         QVERIFY(QFile::exists(path(1)) && QFile::exists(path(2)));
         QCOMPARE(state(2), library::WatchState::Unwatched);
         QCOMPARE(binned.size(), 0);
-
-        // Out of the library: the switches, the marks and the files come back with it.
-        keep.setRule(slug, {.episodes = 2, .binWatched = true}).value();
-        f.view->setInLibrary(false);
-        QTRY_COMPARE(f.view->keepAhead(), 0);
-        QVERIFY(!f.view->binWatched());
-        f.view->undo();
-        QCOMPARE(f.view->keepAhead(), 2);
-        QVERIFY(f.view->binWatched());
-        QCOMPARE(state(1), library::WatchState::Watched);
-        QTRY_COMPARE(f.view->keepAhead(), 2);
-        QTest::qWait(0);
-        QVERIFY(f.manager->tasks().isEmpty()); // 2 and 3 are on disk
-        QCOMPARE(f.repo->episodes(slug)->at(2).filePath, path(3));
         f.view.reset();
     }
 
@@ -1695,7 +1675,7 @@ private slots:
         f.view->undo(); // once
         QVERIFY(f.manager->tasks().isEmpty());
 
-        f.view->setInLibrary(true);
+        f.view->joinLibrary();
         f.view->setWatchLater(true);
         QTRY_COMPARE(f.view->missingBetween(1, 3), 3);
         f.view->downloadMissing();
