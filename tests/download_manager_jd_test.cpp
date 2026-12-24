@@ -119,10 +119,6 @@ private slots:
                                                  *f_.pixeldrain, *f_.repository, *f_.library};
         QCOMPARE(defaults.jdPollInterval, std::chrono::seconds(5));
         QVERIFY(defaults.jdPollInterval > defaults.pollInterval);
-        // Native polls at 10 ms while JD polls at 250 ms: verify JD keeps its slower cadence.
-        f_.pollInterval = std::chrono::milliseconds(10);
-        f_.jdPollInterval = std::chrono::milliseconds(250);
-        f_.restart();
         f_.maxConcurrent = 1;
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();
@@ -131,22 +127,25 @@ private slots:
             resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
         const auto handed = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
         QVERIFY(handed);
-        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        // JDownloader's own pace asks for it, with nothing native to watch.
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && jd.polls >= 5, kDownloadTestTimeout);
+        // At a pace that never comes, only the question of a start is left: a whole native
+        // download, watched every 10 ms, asks JDownloader nothing.
+        f_.jdPollInterval = std::chrono::hours(1);
+        const auto before = jd.polls;
+        f_.restart();
+        QTRY_VERIFY_WITH_TIMEOUT(jd.polls > before, kDownloadTestTimeout);
         f_.downloadEngine = DownloadEngine::Native;
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}), kBebop);
         f_.serveMegaApi();
         const auto native = f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual);
         QVERIFY(native);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.megaCalls > 0, kDownloadTestTimeout);
+        const auto asked = jd.polls;
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*native)->state, TaskState::Completed,
                                   kDownloadTestTimeout);
         QCOMPARE(f_.taskOf(*handed)->state, TaskState::Downloading);
-        // Measure the real interval between two consecutive timer-driven JD polls.
-        const auto start = jd.queryLinksTimesMs.size();
-        QTRY_VERIFY_WITH_TIMEOUT(jd.queryLinksTimesMs.size() >= start + 2, kDownloadTestTimeout);
-        const qint64 interval_ms = jd.queryLinksTimesMs[start + 1] - jd.queryLinksTimesMs[start];
-        // Allow 25 ms Windows coarse-timer jitter below 250 ms (still >20x slower than 10 ms).
-        QVERIFY2(interval_ms >= 225,
-                 qPrintable(QStringLiteral("JD poll interval was %1 ms").arg(interval_ms)));
+        QCOMPARE(jd.polls, asked);
     }
 
     void jdJobWithoutFilesFailsAndARetryHandsItOverAgain() {

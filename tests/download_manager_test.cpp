@@ -120,7 +120,7 @@ class DownloadManagerAria2Test final : public QObject {
     QList<api::Provider> providers_{api::Provider::Mega, api::Provider::Pixeldrain,
                                     api::Provider::Mp4Upload};
 
-    void serveMega(int bytes_per_tick = 0) {
+    void serveMega() {
         server_->route("POST", "/cs", [this](const HttpTestServer::Request&) {
             const QJsonObject file{
                 {QStringLiteral("s"), megaVectors().value(u"size")},
@@ -129,7 +129,7 @@ class DownloadManagerAria2Test final : public QObject {
             return HttpTestServer::Response{
                 .body = QJsonDocument(QJsonArray{file}).toJson(QJsonDocument::Compact)};
         });
-        server_->file("/files/episode", megaEncrypted(), bytes_per_tick);
+        server_->file("/files/episode", megaEncrypted());
     }
 
     void serveTransfer() {
@@ -331,7 +331,9 @@ private slots:
 
     void pausesAndResumes() {
         resolveTo(resolution({{"MEGA", megaUrl()}}));
-        serveMega(32 * 1024);
+        serveMega();
+        // It stops part way: a machine under load would have it whole before the pause.
+        server_->file("/files/episode", megaEncrypted(), 32 * 1024, 256 * 1024);
         QSignalSpy completed(manager_.get(), &DownloadManager::taskCompleted);
         const auto id = *manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
         QTRY_VERIFY_WITH_TIMEOUT(taskOf(id)->bytesDone > 0, kAria2Timeout);
@@ -365,6 +367,7 @@ private slots:
         QVERIFY(paused_status && paused_status->status == Aria2::Transfer::Status::Paused);
         const auto paused_at = paused_status->completedBytes;
         QCOMPARE(queryAria2()->completedBytes, paused_at);
+        serveMega();
         // Asking for the episode again resumes the same task.
         QCOMPARE(*manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual), id);
         QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, kAria2Timeout);
@@ -374,7 +377,8 @@ private slots:
 
     void cancellingRemovesThePartialFiles() {
         resolveTo(resolution({{"MEGA", megaUrl()}}));
-        serveMega(8 * 1024);
+        serveMega();
+        server_->file("/files/episode", megaEncrypted(), 8 * 1024, 256 * 1024);
         const auto id = *manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
         QTRY_VERIFY_WITH_TIMEOUT(taskOf(id)->bytesDone > 0, kAria2Timeout);
         QVERIFY(!leftovers(downloads_).isEmpty());

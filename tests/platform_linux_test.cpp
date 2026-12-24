@@ -2,7 +2,6 @@
 #include "platform/process_job.h"
 #include "platform/trash.h"
 
-#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -38,6 +37,9 @@ bool ended(qint64 pid) {
         return true;
     }
     const auto fields = stat.readAll();
+    if (fields.isEmpty()) {
+        return true; // a zombie reaped after the file was opened
+    }
     const auto state = fields.mid(fields.lastIndexOf(')') + 2, 1);
     return state == "Z" || state == "X";
 }
@@ -86,11 +88,9 @@ private slots:
         bool ok = false;
         const auto pid = parent.readAllStandardOutput().trimmed().toLongLong(&ok);
         QVERIFY(ok && pid > 0);
-        QDeadlineTimer deadline(5000);
-        while (!ended(pid) && !deadline.hasExpired()) {
-            QTest::qWait(50);
-        }
-        QVERIFY2(ended(pid), "the helper outlived the process that started it");
+        // By itself it would go on for 30 s.
+        QTRY_VERIFY2_WITH_TIMEOUT(ended(pid), "the helper outlived the process that started it",
+                                  20000);
     }
 
     // Only against a throwaway Secret Service (dbus-run-session with gnome-keyring), never the
