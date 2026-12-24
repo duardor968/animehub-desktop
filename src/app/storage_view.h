@@ -47,6 +47,8 @@ class StorageView final : public QAbstractListModel {
     Q_PROPERTY(QString elsewhereText READ elsewhereText NOTIFY changed)
     // It was looked for and neither it nor the folder is there.
     Q_PROPERTY(bool diskGone READ diskGone NOTIFY changed)
+    // Because another one has its place, which useDisk() takes.
+    Q_PROPERTY(bool anotherDisk READ anotherDisk NOTIFY changed)
     Q_PROPERTY(double diskShare READ diskShare NOTIFY changed)
     Q_PROPERTY(double diskOtherShare READ diskOtherShare NOTIFY changed)
     // The rows chosen, and what cleaning them would move.
@@ -122,6 +124,9 @@ public:
     [[nodiscard]] bool diskGone() const {
         return disk_ && disk_->total <= 0;
     }
+    [[nodiscard]] bool anotherDisk() const {
+        return diskGone() && another_disk_;
+    }
     [[nodiscard]] double diskShare() const;
     [[nodiscard]] double diskOtherShare() const;
     [[nodiscard]] int selectedCount() const {
@@ -157,6 +162,8 @@ public:
     Q_INVOKABLE void stop();
     // Looks for the disk again.
     Q_INVOKABLE void readDisk();
+    // The disk that has the place of the one the downloads were on is the one from now on.
+    Q_INVOKABLE void useDisk();
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
     [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override;
@@ -226,6 +233,7 @@ private:
     int recoverable_count_ = 0;
     std::map<library::Kept, int> kept_; // the watched ones that stay
     std::optional<Disk> disk_;
+    bool another_disk_ = false;
     qint64 own_ = 0;       // what of it is AnimeHub's
     qint64 elsewhere_ = 0; // on other disks
     int done_ = 0;

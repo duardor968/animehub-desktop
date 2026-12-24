@@ -211,8 +211,9 @@ void StorageView::readDisk() {
     auto& disks = downloads_.disks();
     disks.lookAgain();
     const bool away = disks.folder(directory) == downloads::FileState::Away;
+    const bool another = away && disks.isOnAnother(directory);
     QThreadPool::globalInstance()->start([receiver = QPointer(this), read = read_disk_, directory,
-                                          away, files = stored_] {
+                                          away, another, files = stored_] {
         const auto in_folder = [&directory](const library::StoredFile& file) {
             return util::isInside(file.path, directory);
         };
@@ -245,9 +246,10 @@ void StorageView::readDisk() {
         }
         QMetaObject::invokeMethod(
             app,
-            [receiver, disk, own, elsewhere, absent = std::move(absent)] {
+            [receiver, disk, another, own, elsewhere, absent = std::move(absent)] {
                 if (receiver) {
                     receiver->disk_ = disk;
+                    receiver->another_disk_ = another;
                     receiver->own_ = own;
                     receiver->elsewhere_ = elsewhere;
                     const bool other = std::exchange(receiver->absent_, absent) != absent;
@@ -260,6 +262,18 @@ void StorageView::readDisk() {
             },
             Qt::QueuedConnection);
     });
+}
+
+void StorageView::useDisk() {
+    const auto directory = directory_();
+    auto& disks = downloads_.disks();
+    disks.lookAgain();
+    // The one that was offered may have gone meanwhile, or its own be back.
+    if (disks.isOnAnother(directory) ? !downloads_.useDisk(directory)
+                                     : disks.folder(directory) == downloads::FileState::Away) {
+        emit message(display::absence(library::Absence::Away), true);
+    }
+    readDisk();
 }
 
 void StorageView::show(QList<Row> rows) {

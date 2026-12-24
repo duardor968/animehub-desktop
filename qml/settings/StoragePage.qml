@@ -183,9 +183,9 @@ Item {
             Layout.fillWidth: true
             Layout.topMargin: 12
             visible: page.storage.diskGone
-            text: page.gone
-            action: "Reintentar"
-            onActed: page.look()
+            text: page.storage.anotherDisk ? "En la carpeta de descargas hay otro disco." : page.gone
+            action: page.storage.anotherDisk ? "Usar este disco" : "Reintentar"
+            onActed: page.storage.anotherDisk ? page.storage.useDisk() : page.look()
         }
 
         SettingRow {
