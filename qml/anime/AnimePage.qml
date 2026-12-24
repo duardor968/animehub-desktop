@@ -10,8 +10,9 @@ Item {
     id: page
 
     required property AnimeView view
-    // The places above the page, from the top one down: [{text, go}].
-    property var steps: []
+    // {text, go}: the start of the tab it is in, and the franchise it belongs to in the library.
+    property var home: null
+    property var franchise: null
 
     readonly property bool underTabs: true
 
@@ -55,7 +56,7 @@ Item {
         const window = ApplicationWindow.window
         const place = window?.history?.[window.historyIndex - 1]
         const name = place ? nameOf(place) : ""
-        return name !== "" ? { text: name, go: () => page.back() } : steps.length > 0 ? steps[steps.length - 1] : null
+        return name !== "" ? { text: name, go: () => page.back() } : franchise ?? home
     }
     function nameOf(place) {
         switch (place.page) {
@@ -737,7 +738,7 @@ Item {
             width: page.sideBySide && !page.view.single ? 300 : page.contentWidth
             height: implicitHeight
             view: page.view
-            franchise: page.steps.length > 1 ? page.steps[page.steps.length - 1] : null
+            franchise: page.franchise
             withSynopsis: !page.aboutBelow
             mainWidth: page.sideBySide && page.view.single ? page.mainWidth : 0
             // Up from its first, back to the rows Down came from.

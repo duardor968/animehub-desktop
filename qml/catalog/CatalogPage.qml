@@ -5,16 +5,14 @@ import AnimeHub
 import AnimeHub.Controls
 
 // What AnimeHub has: the episodes added last, then the whole catalog with search, filters and
-// its own order. Opening an anime pushes its page; Esc, the breadcrumb or the back button returns
-// to the same scroll position. While something loads, its place already has its shape; a refresh
-// leaves what was on view, dimmed, until the new results arrive.
+// its own order. Opening an anime pushes its page; Esc or the way back returns to the same scroll
+// position. While something loads, its place already has its shape; a refresh leaves what was on
+// view, dimmed, until the new results arrive.
 StackView {
     id: stack
 
     required property AppController app
     property bool active: false
-    // Where the anime on view was opened from: "catalog", "schedule", or "downloads".
-    property string from: "catalog"
 
     readonly property CatalogView catalog: app.catalog
     readonly property bool selectionBarVisible: depth > 1 && currentItem !== null
@@ -24,8 +22,6 @@ StackView {
 
     // Esc on an anime: the window goes back as its ← does.
     signal back()
-    signal showDownloads()
-    signal showSchedule()
 
     // Crisp fast transitions avoid the long default push/pop slide that can leave a blank
     // frame on rapid back-and-reopen sequences.
@@ -52,10 +48,9 @@ StackView {
 
     // Unless `quiet` (← and →), the keyboard goes to the anime's title, framed when the keyboard
     // opened it.
-    function openAnime(slug, origin, quiet) {
+    function openAnime(slug, quiet) {
         const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
                                                 : Qt.OtherFocusReason
-        from = origin || "catalog"
         app.openCatalogAnime(slug)
         if (depth === 1)
             push(animePage)
@@ -98,11 +93,7 @@ StackView {
 
         AnimePage {
             view: stack.app.catalogAnime
-            steps: stack.from === "downloads"
-                   ? [{ text: "Descargas", go: () => stack.showDownloads() }]
-                   : stack.from === "schedule"
-                   ? [{ text: "Horario", go: () => stack.showSchedule() }]
-                   : [{ text: "Catálogo", go: () => stack.home() }]
+            home: ({ text: "Catálogo", go: () => stack.home() })
             onBack: stack.back()
             onGenreSelected: slug => stack.filterByGenre(slug)
         }
@@ -353,7 +344,7 @@ StackView {
                         width: ListView.view ? ListView.view.cardWidth : grid.cardWidth // qmllint disable missing-property
                         onClicked: {
                             ListView.view.currentIndex = index
-                            stack.openAnime(model.slug, "catalog")
+                            stack.openAnime(model.slug)
                         }
                         onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
                     }
@@ -459,7 +450,7 @@ StackView {
                 Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
                 onClicked: {
                     grid.currentIndex = index
-                    stack.openAnime(model.slug, "catalog")
+                    stack.openAnime(model.slug)
                 }
                 onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
             }
@@ -499,7 +490,7 @@ StackView {
         WorkMenu {
             id: menu
             app: stack.app
-            onOpened: slug => stack.openAnime(slug, "catalog")
+            onOpened: slug => stack.openAnime(slug)
         }
     }
 

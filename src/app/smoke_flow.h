@@ -314,7 +314,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         const int index = window->property("historyIndex").toInt();
         // Back to the home, then the page again, so there is a way forward to keep.
         QMetaObject::invokeMethod(page, "select", Q_ARG(QVariant, QString()),
-                                  Q_ARG(QVariant, QString()), Q_ARG(QVariant, false));
+                                  Q_ARG(QVariant, false));
         settle();
         // Alt+← and Alt+→ are shortcuts, which a sent key event does not reach: what they call.
         qInfo() << "Flow history" << window->property("historyIndex").toInt()
@@ -349,7 +349,7 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
         // The home's first row of posters by keyboard: one stop, → walks it, the capture shows
         // the frame on the second poster.
         QMetaObject::invokeMethod(page, "select", Q_ARG(QVariant, QString()),
-                                  Q_ARG(QVariant, QString()), Q_ARG(QVariant, false));
+                                  Q_ARG(QVariant, false));
         settle();
         QQuickItem* row = nullptr;
         for (auto* object : descendants())
@@ -397,7 +397,6 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
             return false;
         const auto open = [&] {
             QMetaObject::invokeMethod(catalog, "openAnime", Q_ARG(QVariant, slug),
-                                      Q_ARG(QVariant, QStringLiteral("catalog")),
                                       Q_ARG(QVariant, false));
             waitFor([catalog] { return !catalog->property("busy").toBool(); });
             settle();

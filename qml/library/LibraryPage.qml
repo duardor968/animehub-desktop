@@ -18,31 +18,18 @@ Item {
     property string historyTab: "history"
     // The list goes down from the tabs and the art of the page beside it may reach under both.
     readonly property bool underTabs: true
-    // Where the anime on view was opened from: "library", "history", "schedule", or "downloads".
-    property string from: "library"
 
     signal browseCatalog()
     signal searchCatalog(string text)
     // Esc on a page: the window goes back as its ← does.
     signal back()
-    signal showDownloads()
     signal openSchedule()
     signal openGenre(string slug)
 
-    // The breadcrumb over an anime: the place it was opened from, and its franchise in the
-    // library. Read again when the library changes.
-    readonly property var animeSteps: {
-        if (from === "downloads")
-            return [{ text: "Descargas", go: () => page.showDownloads() }]
-        if (from === "schedule")
-            return [{ text: "Horario", go: () => page.openSchedule() }]
-        if (from === "history")
-            return [{ text: "Historial", go: () => page.openHistory(page.historyTab) }]
-        const steps = [{ text: "Biblioteca", go: () => page.select("") }]
+    // The franchise of the anime on view in the library, or null. Read again when the library changes.
+    readonly property var animeFranchise: {
         const franchise = app.library.total >= 0 ? app.library.franchiseStep(selected) : ({})
-        if (franchise.id)
-            steps.push({ text: franchise.title, go: () => page.openFranchise(franchise.id) })
-        return steps
+        return franchise.id ? { text: franchise.title, go: () => page.openFranchise(franchise.id) } : null
     }
 
     // Why the list filter leaves nothing, by filter.
@@ -83,13 +70,12 @@ Item {
     readonly property AnimePage animePage: animePane.item as AnimePage
     readonly property FranchisePage franchisePage: franchisePane.item as FranchisePage
 
-    // An anime's page, opened from `origin` ("library" unless said). Unless `quiet` (the list's
-    // arrows, ← and →), the keyboard goes to its title, framed when the keyboard opened it.
-    function select(slug, origin, quiet) {
+    // An anime's page. Unless `quiet` (the list's arrows, ← and →), the keyboard goes to its title,
+    // framed when the keyboard opened it.
+    function select(slug, quiet) {
         const reason = ApplicationWindow.window ? ApplicationWindow.window.openingReason()
                                                 : InputModality.reason
         // In this order the pane goes straight to it.
-        from = origin || "library"
         selected = slug
         showGrid = false
         showHistory = false
@@ -124,7 +110,7 @@ Item {
             ApplicationWindow.window.openAnime(slug)
             return
         }
-        select(slug, "history")
+        select(slug)
         if (episode >= 0)
             animePage.showEpisode(episode)
     }
@@ -142,14 +128,14 @@ Item {
     // Where it is, for the window's back and forward: an anime, a franchise, the grid, a part of
     // the history or home.
     function location() {
-        return { slug: selected, group: selectedGroup, grid: showGrid, from: from,
+        return { slug: selected, group: selectedGroup, grid: showGrid,
                  history: showHistory ? historyTab : "" }
     }
     function restore(place) {
         if (place.group)
             openFranchise(place.group, true)
         else
-            select(place.slug, place.from, true)
+            select(place.slug, true)
         showGrid = place.grid
         if (place.history)
             openHistory(place.history)
@@ -193,7 +179,7 @@ Item {
                 page.showGrid = true
             }
             onHistoryRequested: page.openHistory(page.historyTab)
-            onActivated: (slug, quiet) => page.select(slug, "library", quiet)
+            onActivated: (slug, quiet) => page.select(slug, quiet)
             onFranchiseActivated: (id, quiet) => page.openFranchise(id, quiet)
             // Its own page has nothing more to say of it; any other stays.
             onRemoved: slug => {
@@ -227,7 +213,8 @@ Item {
                 shown: beside.pane === 1
                 sourceComponent: AnimePage {
                     view: page.app.libraryAnime
-                    steps: page.animeSteps
+                    home: ({ text: "Biblioteca", go: () => page.select("") })
+                    franchise: page.animeFranchise
                     onBack: page.back()
                     onGenreSelected: slug => page.openGenre(slug)
                 }

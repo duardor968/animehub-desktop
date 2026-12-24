@@ -1023,7 +1023,7 @@ QString AnimeView::batchDownloadText() const {
         return {};
     }
     if (count == 1) {
-        return QStringLiteral("Descargar ") + unwatchedMissingText();
+        return QStringLiteral("Descargar ") + EpisodeModel::countText(summary_.unwatchedMissing);
     }
     if (hasDownloads() || summary_.onDisk > 0 || summary_.watched > 0) {
         return QStringLiteral("Descargar restantes (%1)").arg(count);

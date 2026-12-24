@@ -1631,7 +1631,7 @@ def everywhere_places(app):
     """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
 
     def library(grid=False, history="", archive=False, chosen=0):
-        place = f'{{"slug":"","group":0,"grid":{str(grid).lower()},"from":"library","history":"{history}"}}'
+        place = f'{{"slug":"","group":0,"grid":{str(grid).lower()},"history":"{history}"}}'
         return f"{place} {str(archive).lower()},{chosen},,false"
 
     # What is typed for each, and where it ends.

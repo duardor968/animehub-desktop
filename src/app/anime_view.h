@@ -128,7 +128,6 @@ class AnimeView final : public QObject {
     Q_PROPERTY(int missingCount READ missingCount NOTIFY actionChanged)
     Q_PROPERTY(QString missingText READ missingText NOTIFY actionChanged)
     Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY actionChanged)
-    Q_PROPERTY(QString unwatchedMissingText READ unwatchedMissingText NOTIFY actionChanged)
     Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
     Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
     Q_PROPERTY(double lastNumber READ lastNumber NOTIFY actionChanged)
@@ -266,9 +265,6 @@ public:
     }
     [[nodiscard]] int unwatchedMissingCount() const {
         return static_cast<int>(summary_.unwatchedMissing.size());
-    }
-    [[nodiscard]] QString unwatchedMissingText() const {
-        return EpisodeModel::countText(summary_.unwatchedMissing);
     }
     [[nodiscard]] double firstMissing() const {
         return summary_.missing.isEmpty() ? firstNumber() : summary_.missing.first();

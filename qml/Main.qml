@@ -30,9 +30,8 @@ ApplicationWindow {
     property var leaving: null
     function here() {
         return { page: tabs.currentIndex,
-                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, from: "library", history: "" },
-                 catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "",
-                 catalogFrom: catalogPage?.from ?? "catalog" }
+                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, history: "" },
+                 catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "" }
     }
     function remember() {
         if (travelling)
@@ -59,7 +58,7 @@ ApplicationWindow {
         tabs.currentIndex = place.page
         libraryPage?.restore(place.library)
         if (place.catalog)
-            catalogPage?.openAnime(place.catalog, place.catalogFrom, true)
+            catalogPage?.openAnime(place.catalog, true)
         else
             catalogPage?.home()
         historyIndex = index
@@ -113,16 +112,14 @@ ApplicationWindow {
         onTriggered: window.remember()
     }
 
-    // An anime's page: in the library if it is there, otherwise in the catalog. Opened from
-    // Downloads or Schedule, its breadcrumb leads back there.
-    function openAnime(slug, from) {
-        const external = from === "downloads" || from === "schedule"
+    // An anime's page: in the library if it is there, otherwise in the catalog.
+    function openAnime(slug) {
         if (app.library.contains(slug)) {
             showPage(0)
-            libraryPage.select(slug, external ? from : "library")
+            libraryPage.select(slug)
         } else {
             showPage(1)
-            catalogPage.openAnime(slug, external ? from : "catalog")
+            catalogPage.openAnime(slug)
         }
     }
 
@@ -358,7 +355,6 @@ ApplicationWindow {
             onSearchCatalog: text => window.searchCatalog(text)
             onBack: window.goBack()
             onOpenSchedule: window.showPage(2)
-            onShowDownloads: window.showPage(3)
             onSelectedChanged: rememberLater.restart()
             onSelectedGroupChanged: rememberLater.restart()
             onShowGridChanged: rememberLater.restart()
@@ -376,8 +372,6 @@ ApplicationWindow {
             active: catalogPlace.shown
             onDepthChanged: rememberLater.restart()
             onBack: window.goBack()
-            onShowDownloads: window.showPage(3)
-            onShowSchedule: window.showPage(2)
         }
     }
     Place {
@@ -387,7 +381,7 @@ ApplicationWindow {
             objectName: "schedulePage"
             app: window.app
             active: schedulePlace.shown
-            onOpenAnime: slug => window.openAnime(slug, "schedule")
+            onOpenAnime: slug => window.openAnime(slug)
         }
     }
     Place {
@@ -396,7 +390,7 @@ ApplicationWindow {
             objectName: "downloadsPage"
             app: window.app
             onBrowseCatalog: window.showPage(1)
-            onOpenAnime: slug => window.openAnime(slug, "downloads")
+            onOpenAnime: slug => window.openAnime(slug)
         }
     }
 
