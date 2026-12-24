@@ -688,10 +688,15 @@ def keyboard(app, shot):
 @group("pieces", once=True)
 def pieces(app, shot):
     """Every shared piece in each of its states, those that no page has now too."""
-    app.js("width = maximumWidth = 1500; height = maximumHeight = 1900")
     app.js(
         f"Qt.createComponent('{PIECES.as_uri()}').createObject(contentItem, "
-        "{ app: app, width: width, height: height, z: 100 }) !== null"
+        "{ app: app, width: contentItem.width, height: contentItem.height, z: 100, popups: false }) !== null"
     )
     app.settle()
-    shot(app, "all")
+    view = {"name": "pieces"}
+    views = app.js("Math.ceil(contentHeight / height)", **view)
+    for number in range(views):
+        app.scroll(view, number / (views - 1))
+        if number == views - 1:
+            app.js("popups = true", type="Pieces")
+        shot(app, str(number + 1))
