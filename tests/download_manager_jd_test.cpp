@@ -279,6 +279,30 @@ private slots:
         QVERIFY(!jd.moved);
     }
 
+    // Taken out of the queue by AnimeHub and not let go by JDownloader, it is there to be seen;
+    // what the person does with it from then on is as with any other.
+    void whatJDownloaderDoesNotLetGoIsThePersonsAgain() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        f_.server->json("/downloadsV2/queryLinks", "{\"data\":null}");
+        f_.manager->withdraw({*id}, {});
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        jd.install(*f_.server);
+        f_.manager->retry(*id);
+        f_.manager->cancel(*id);
+        QTRY_COMPARE_WITH_TIMEOUT(jd.removed, 1, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(*id) || !f_.taskOf(*id)->active(),
+                                 kDownloadTestTimeout);
+        QVERIFY(f_.taskOf(*id));
+        QCOMPARE(f_.taskOf(*id)->state, TaskState::Cancelled);
+    }
+
     void jdFinishedWithoutLocalMediaDoesNotComplete() {
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();
