@@ -367,6 +367,63 @@ private slots:
         QVERIFY(queued().isEmpty()); // 2 is the next one
     }
 
+    // A copy names files that are not where it says: they were not deleted by the person.
+    void aRestoredCopyRefusesNothing() {
+        for (const double number : {1, 2, 3, 4}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        settle();
+        watch(1);
+        for (const double number : {1, 2, 3, 4}) {
+            QVERIFY(QFile::remove(pathOf(number)));
+        }
+        restart(true);
+        library_->verifyFiles();
+        settle();
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QCOMPARE(refused(), QStringList{});
+        QVERIFY(queued().isEmpty()); // the person may say where they are
+
+        store(1); // found again
+        store(2);
+        QCOMPARE(refused(), QStringList{});
+        watch(2);
+        QVERIFY(!QFile::exists(pathOf(1)));
+        QCOMPARE(queued(), (QList<double>{3, 4})); // the next ones, though the copy had them
+    }
+
+    void aRestoredCopyWithItsFilesGoesOnAtOnce() {
+        store(1);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        restart(true);
+        QCOMPARE(queued(), (QList<double>{2}));
+    }
+
+    // A portable copy whose folder moved takes along where a file was.
+    void aFileThatIsAwayFollowsAPortableFolder() {
+        const auto names = [this] {
+            QStringList all;
+            auto rows = f_.database->run(
+                u"SELECT name FROM maintenance WHERE instr(name, '/D') OR instr(name, '/E') "
+                "ORDER BY name"_s);
+            while (rows && rows->next()) {
+                all.append(rows->value(0).toString());
+            }
+            return all;
+        };
+        for (const auto& name : {u"download.partial/frieren/D:/Old/Anime/Frieren - 02.mp4"_s,
+                                 u"keep_ahead.away/frieren/1/D:/Old/Anime/Frieren - 01.mp4"_s,
+                                 u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s}) {
+            QVERIFY(f_.database->run(u"INSERT INTO maintenance(name, done_at) VALUES (?, 1)"_s,
+                                     {name}));
+        }
+        QVERIFY(f_.repository->relocate(u"D:/Old"_s, u"E:/New"_s));
+        QCOMPARE(names(), (QStringList{u"download.partial/frieren/E:/New/Anime/Frieren - 02.mp4"_s,
+                                       u"keep_ahead.away/frieren/1/E:/New/Anime/Frieren - 01.mp4"_s,
+                                       u"keep_ahead.away/frieren/3/D:/Older/Frieren - 03.mp4"_s}));
+    }
+
     void theSeriesOwnAudioIsAskedFor() {
         QVERIFY(f_.database->run(u"UPDATE anime SET audio = 'DUB' WHERE slug = ?"_s, {kFrieren}));
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
@@ -647,15 +704,15 @@ private slots:
 
 private:
     // AnimeHub closes and starts again.
-    void restart() {
+    void restart(bool restored = false) {
         keep_.reset();
         f_.restart();
         f_.manager->setQueueRunning(false);
-        makeKeepAhead();
+        makeKeepAhead(true, restored);
         settle();
     }
 
-    void makeKeepAhead(bool acts = true) {
+    void makeKeepAhead(bool acts = true, bool restored = false) {
         keep_ = std::make_unique<KeepAhead>(KeepAhead::Services{
             .database = *f_.database,
             .library = *library_,
@@ -668,7 +725,7 @@ private:
                 },
             .inUse = [this](const QString& path) { return open_.contains(path); },
             .freeSpace = [this](const QString&) { return room_; }});
-        keep_->start(acts);
+        keep_->start(acts, restored);
     }
 
     void list(int count) {

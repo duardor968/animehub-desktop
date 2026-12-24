@@ -113,7 +113,7 @@ KeepAhead::KeepAhead(Services services, QObject* parent)
     });
 }
 
-void KeepAhead::start(bool acts) {
+void KeepAhead::start(bool acts, bool restored) {
     acts_ = acts;
     auto& database = services_.database;
     auto rules = database.run(
@@ -186,8 +186,15 @@ void KeepAhead::start(bool acts) {
         if (const auto episodes = services_.library.repository().episodes(work.key())) {
             snapshot(*work, *episodes);
         }
+        if (restored) {
+            for (const auto& [number, path] : std::as_const(work->onDisk).asKeyValueRange()) {
+                if (!QFileInfo::exists(path) && !isAway(path)) {
+                    work->lost.insert(number);
+                }
+            }
+        }
         // What was watched, or the room made, right before closing.
-        work->wanted = true;
+        work->wanted = work->lost.isEmpty();
         later(work.key());
     }
     connect(&services_.library, &library::LibraryService::animeChanged, this,
@@ -460,6 +467,9 @@ void KeepAhead::missGone(const QString& slug, Work& work, const Episodes& episod
         if (episode && !episode->filePath.isEmpty()) {
             return false;
         }
+        if (work.lost.contains(number)) {
+            return true;
+        }
         if (isAway(file.value())) {
             work.away.insert(number, file.value());
             remember(kAway, slug, number, file.value());
@@ -503,6 +513,9 @@ void KeepAhead::learn(const QString& slug, Work& work, const Episodes& episodes)
             if (work.away.remove(number)) {
                 forget(kAway, slug, number); // its disk came back: nobody asked for it
                 continue;
+            }
+            if (work.lost.remove(number)) {
+                continue; // found again: as it was
             }
             if (work.skipped.remove(number)) {
                 forget(kSkip, slug, number);

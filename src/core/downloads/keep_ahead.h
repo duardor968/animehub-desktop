@@ -79,7 +79,10 @@ public:
     // Reads the rules and makes up for what was still to be done when AnimeHub closed. With `acts`
     // false (a profile without transfers) the rules are only shown. Call it before anything may
     // change the files on disk, and before the downloads start, in the same turn of the event loop.
-    void start(bool acts = true);
+    // The files a restored copy names that are not there were not deleted by the person, who may
+    // still say where they are: with `restored`, their work waits for its next change or the next
+    // start.
+    void start(bool acts = true, bool restored = false);
 
     [[nodiscard]] KeepAheadRule rule(const QString& slug) const;
     // Asked for anew, a work starts with nothing refused; turned off, it forgets everything.
@@ -109,6 +112,7 @@ private:
         QSet<double> kept;    // the person wants it on disk, watched or not
         QHash<double, QString> onDisk;
         QHash<double, QString> away; // on a disk that was not there
+        QSet<double> lost;           // named by the copy restored at this start, and not there
         QSet<double> watched;
         int known = 0; // how many episodes it has
         // Downloads AnimeHub started by itself that finished since the last look.

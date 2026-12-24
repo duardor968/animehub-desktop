@@ -572,6 +572,28 @@ Stored<int> DownloadRepository::relocate(const QString& from, const QString& to)
         if (!updated)
             return std::unexpected(updated.error());
     }
+    // Notes that end in a path, after the work and, for a file that is away, its episode.
+    auto notes = database_.run(
+        QStringLiteral("SELECT name FROM maintenance WHERE name LIKE 'download.partial/%' OR name "
+                       "LIKE 'keep\\_ahead.away/%' ESCAPE '\\'"));
+    if (!notes)
+        return std::unexpected(notes.error());
+    QList<std::pair<QString, QString>> rewritten;
+    while (notes->next()) {
+        const auto name = notes->value(0).toString();
+        const auto start = name.section(u'/', 0, name.startsWith(kPartial) ? 1 : 2).size() + 1;
+        const auto path = name.mid(start);
+        if (moved(path) != path)
+            rewritten.append({name, name.first(start) + moved(path)});
+    }
+    notes->finish();
+    for (const auto& [before, now] : rewritten) {
+        auto updated = database_.run(
+            QStringLiteral("UPDATE OR REPLACE maintenance SET name = ? WHERE name = ?"),
+            {now, before});
+        if (!updated)
+            return std::unexpected(updated.error());
+    }
     return static_cast<int>(renamed.size());
 }
 

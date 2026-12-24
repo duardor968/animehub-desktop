@@ -632,7 +632,8 @@ void AppController::start() {
                              qPrintable(skip.reason));
         }
         // Knows the files as they were left, before the library looks for them again.
-        keep_ahead_->start(!paths_.staleFiles);
+        keep_ahead_->start(!paths_.staleFiles,
+                           paths_.restore.state == backup::RestoreOutcome::State::Restored);
         if (!paths_.staleFiles) {
             backup_view_->refreshFiles();
             library_->verifyFilesAsync();
