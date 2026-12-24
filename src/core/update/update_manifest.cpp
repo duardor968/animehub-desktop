@@ -437,7 +437,11 @@ verifyAndParseManifestEnvelope(const QByteArray& envelope_json, const KeyRing& k
         manifest.bridgeVersion = *bridge;
     }
 
-    manifest.notes = root.value(QStringLiteral("notes")).toString();
+    // `notes` is the same text without marks, for the versions before 1.0.
+    manifest.notes = root.value(QStringLiteral("notesMarkdown")).toString();
+    if (manifest.notes.trimmed().isEmpty()) {
+        manifest.notes = root.value(QStringLiteral("notes")).toString();
+    }
     const QString release_url_text = root.value(QStringLiteral("releaseUrl")).toString().trimmed();
     if (!release_url_text.isEmpty()) {
         const QUrl release_url(release_url_text, QUrl::StrictMode);

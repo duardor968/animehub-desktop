@@ -115,6 +115,26 @@ class UpdateManifestTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    // `notes` goes without marks for the versions before 1.0, which show it as it comes.
+    void notesKeepTheirMarksWhenTheManifestHasThem() {
+        const auto rel = makeKeyPair(0x11);
+        const KeyRing ring{.keys = {TrustedKey{.id = QStringLiteral("release-test"),
+                                               .publicKey = rel.pub,
+                                               .isRecovery = false}}};
+        const auto notesOf = [&](const QJsonValue& markdown) {
+            auto payload = validWin64Payload();
+            payload.insert(QStringLiteral("notesMarkdown"), markdown);
+            const auto parsed = verifyAndParseManifestEnvelope(
+                signEnvelope(payload, QStringLiteral("release-test"), rel), ring, {},
+                QStringLiteral("win64"), UrlPolicy{});
+            return parsed ? parsed->notes : parsed.error().message;
+        };
+        const auto plain = QStringLiteral("Bug fixes and speedups");
+        QCOMPARE(notesOf(QStringLiteral("**Bug fixes**")), QStringLiteral("**Bug fixes**"));
+        QCOMPARE(notesOf(QStringLiteral("  ")), plain);
+        QCOMPARE(notesOf(7), plain);
+    }
+
     void validSignatureAndSchema() {
         const auto rel = makeKeyPair(0x11);
         const auto rec = makeKeyPair(0x22);

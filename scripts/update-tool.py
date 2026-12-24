@@ -251,10 +251,17 @@ def make_artifact_entry(
     return entry
 
 
-def read_notes(notes_file: str | None) -> str:
+def notes_fields(notes_file: str | None) -> dict[str, str]:
+    """The notes as `notesMarkdown`, and without marks as `notes`: AnimeHub shows that one as it is
+    written before 1.0."""
     if not notes_file:
-        return ""
-    return Path(notes_file).read_text(encoding="utf-8")
+        return {"notes": ""}
+    markdown = Path(notes_file).read_text(encoding="utf-8").strip()
+    plain = re.sub(r"^#+\s+", "", markdown, flags=re.MULTILINE)
+    plain = re.sub(r"^[-*]\s+", "\u2022 ", plain, flags=re.MULTILINE)
+    plain = re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", plain)
+    plain = re.sub(r"(\*{1,2}|`)(?=\S)(.+?)(?<=\S)\1", r"\2", plain)
+    return {"notes": plain, "notesMarkdown": markdown}
 
 
 def pack_win64_files(
@@ -418,7 +425,7 @@ def cmd_pack_win64(args: argparse.Namespace) -> int:
         "minUpdaterProtocol": UPDATER_PROTOCOL_VERSION,
         "requiresFullInstaller": bool(args.requires_full_installer),
         "bridgeVersion": args.bridge_version or "",
-        "notes": read_notes(args.notes_file),
+        **notes_fields(args.notes_file),
         "releaseUrl": args.release_url or "",
         "revokedKeyIds": list(args.revoked_key_id or []),
         "pack": make_artifact_entry(pack_path, args.base_url, extra_mirrors),
@@ -477,7 +484,7 @@ def cmd_sign_linux(args: argparse.Namespace) -> int:
         "minUpdaterProtocol": UPDATER_PROTOCOL_VERSION,
         "requiresFullInstaller": bool(args.requires_full_installer),
         "bridgeVersion": args.bridge_version or "",
-        "notes": read_notes(args.notes_file),
+        **notes_fields(args.notes_file),
         "releaseUrl": args.release_url or "",
         "revokedKeyIds": list(args.revoked_key_id or []),
         "appimage": make_artifact_entry(appimage_path, args.base_url, extra_mirrors, zsync_path),
@@ -537,7 +544,7 @@ def cmd_sign_manifest(args: argparse.Namespace) -> int:
         "minUpdaterProtocol": UPDATER_PROTOCOL_VERSION,
         "requiresFullInstaller": bool(args.requires_full_installer),
         "bridgeVersion": args.bridge_version or "",
-        "notes": read_notes(args.notes_file),
+        **notes_fields(args.notes_file),
         "releaseUrl": args.release_url or "",
         "revokedKeyIds": list(args.revoked_key_id or []),
         "pack": make_artifact_entry(pack_path, args.base_url, extra_mirrors),

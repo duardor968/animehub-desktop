@@ -205,6 +205,10 @@ jobs:
           /tmp/updater-venv/bin/pip install --quiet cryptography
           version="$(sed -nE 's/^[[:space:]]+VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' CMakeLists.txt | head -1)"
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}"
+          notes=()
+          if [[ -f "docs/novedades/${version}.md" ]]; then
+            notes=(--notes-file "docs/novedades/${version}.md")
+          fi
           /tmp/updater-venv/bin/python scripts/update-tool.py sign-manifest \
             --platform linux-x64 \
             --version "$version" \
@@ -212,6 +216,7 @@ jobs:
             --zsync "out/package/AnimeHub-${version}-x86_64.AppImage.zsync" \
             --deb "out/package/animehub_${version}_amd64.deb" \
             --base-url "$base_url" \
+            "${notes[@]}" \
             --output "out/package/update-linux-x64.json"
       - uses: actions/upload-artifact@v7
         with:
