@@ -1,8 +1,10 @@
 #include "platform/notifier.h"
 
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusContext>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
 #include <QFile>
 #include <QSignalSpy>
 #include <QTest>
@@ -75,6 +77,21 @@ private:
     [[nodiscard]] std::unique_ptr<platform::Notifier> notifier(const QStringList& capabilities) {
         server_->capabilities = capabilities;
         return platform::systemNotifier({.icon = QStringLiteral("/tmp/icon.png")});
+    }
+
+    // Everything sent up to now has gone through the bus and back.
+    void roundTrip() {
+        for (int i = 0; i < 2; ++i) {
+            auto ping = QDBusMessage::createMethodCall(
+                QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+                QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetId"));
+            QDBusPendingCallWatcher back(QDBusConnection::sessionBus().asyncCall(ping));
+            QSignalSpy finished(&back, &QDBusPendingCallWatcher::finished);
+            QTRY_COMPARE(finished.size(), 1);
+            QDBusPendingCallWatcher there(bus_->asyncCall(ping));
+            QSignalSpy finished_there(&there, &QDBusPendingCallWatcher::finished);
+            QTRY_COMPARE(finished_there.size(), 1);
+        }
     }
 
 private slots:
@@ -159,6 +176,66 @@ private slots:
         QCOMPARE(opened.at(3).first().toString(), QStringLiteral("play"));
         QCOMPARE(qgetenv("XDG_ACTIVATION_TOKEN"), QByteArray("token-101"));
         qunsetenv("XDG_ACTIVATION_TOKEN");
+    }
+
+    // The desktop starts after AnimeHub, as when both start with the session.
+    void aServerThatStartsLaterShowsWhatWaitedForIt() {
+        QVERIFY(bus_->unregisterService(kService));
+        const auto notifier = this->notifier({QStringLiteral("actions")});
+        QSignalSpy opened(notifier.get(), &platform::Notifier::activated);
+        QVERIFY(notifier->show(notice_));
+        // The refusals of a bus without a server arrive before what is asked after them.
+        QTRY_VERIFY(!bus_->interface()->isServiceRegistered(kService));
+        roundTrip();
+        auto later = notice_;
+        later.title = QStringLiteral("Re:Zero, later");
+        QVERIFY(notifier->show(later));
+        roundTrip();
+        QCOMPARE(server_->shown.size(), 0);
+
+        QVERIFY(bus_->registerService(kService));
+        QTRY_COMPARE(server_->shown.size(), 1);
+        QCOMPARE(server_->shown.first().title, later.title);
+        QCOMPARE(server_->shown.first().actions.size(), 6);
+        roundTrip();
+        emit server_->ActionInvoked(101, QStringLiteral("1"));
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), QStringLiteral("reveal"));
+    }
+
+    // The numbers of the server before are other programs' in the new one, and it may do less.
+    void aServerThatStartsAgainKnowsNothingOfTheOneBefore() {
+        const auto notifier = this->notifier({QStringLiteral("actions")});
+        QSignalSpy opened(notifier.get(), &platform::Notifier::activated);
+        QVERIFY(notifier->show(notice_)); // 101
+        QTRY_COMPARE(server_->shown.size(), 1);
+        emit server_->ActionInvoked(101, QStringLiteral("default"));
+        QTRY_COMPARE(opened.size(), 1); // so its number is known
+
+        QVERIFY(bus_->unregisterService(kService));
+        server_->capabilities = {QStringLiteral("body")};
+        QVERIFY(bus_->registerService(kService));
+        roundTrip();
+        emit server_->ActionInvoked(101, QStringLiteral("default")); // another program's now
+        notifier->withdraw(notice_.tag);
+        roundTrip();
+        QCOMPARE(opened.size(), 1);
+        QVERIFY(server_->closed.isEmpty());
+        QVERIFY(notifier->show(notice_));
+        QTRY_COMPARE(server_->shown.size(), 2);
+        QCOMPARE(server_->shown.at(1).replaces, 0U);
+        QVERIFY(server_->shown.at(1).actions.isEmpty());
+    }
+
+    void noNoticeStaysOnceNobodyAnswersIt() {
+        auto notifier = this->notifier({QStringLiteral("actions")});
+        QSignalSpy opened(notifier.get(), &platform::Notifier::activated);
+        QVERIFY(notifier->show(notice_));
+        QTRY_COMPARE(server_->shown.size(), 1);
+        emit server_->ActionInvoked(101, QStringLiteral("default"));
+        QTRY_COMPARE(opened.size(), 1);
+        notifier.reset(); // AnimeHub closes, or its notices are turned off
+        QTRY_COMPARE(server_->closed, QList<uint>{101});
     }
 
     void theSameTagTakesItsPlaceAndCanBeWithdrawn() {

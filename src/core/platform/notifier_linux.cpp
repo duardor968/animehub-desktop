@@ -4,11 +4,13 @@
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
 #include <QHash>
 #include <QStringList>
 #include <QUrl>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -21,6 +23,12 @@ const auto kInterface = QStringLiteral("org.freedesktop.Notifications");
 
 QDBusMessage method(const QString& name) {
     return QDBusMessage::createMethodCall(kService, kPath, kInterface, name);
+}
+
+QDBusMessage closing(uint id) {
+    auto close = method(QStringLiteral("CloseNotification"));
+    close << id;
+    return close;
 }
 
 // Linux desktops show notifications with or without a tray icon (GNOME has none), each with
@@ -37,34 +45,53 @@ public:
                     SLOT(handleClosed(uint)));
         bus.connect(kService, kPath, kInterface, QStringLiteral("ActivationToken"), this,
                     SLOT(handleToken(uint, QString)));
-        auto* asked = new QDBusPendingCallWatcher(
-            bus.asyncCall(method(QStringLiteral("GetCapabilities"))), this);
-        connect(asked, &QDBusPendingCallWatcher::finished, this,
-                [this](QDBusPendingCallWatcher* watcher) {
-                    const QDBusPendingReply<QStringList> reply = *watcher;
-                    capabilities_ = reply.isValid() ? reply.value() : QStringList();
-                    watcher->deleteLater();
-                    for (const auto& notice : std::exchange(early_, {})) {
-                        send(notice);
+        // The desktop's server may start after AnimeHub, or again: the new one knows nothing of
+        // what the one before showed, and gives its numbers to others.
+        auto* watcher =
+            new QDBusServiceWatcher(kService, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
+        connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
+                [this](const QString& /*name*/, const QString& /*before*/, const QString& now) {
+                    ++server_;
+                    shown_.clear();
+                    capabilities_.reset();
+                    asking_ = false;
+                    if (!now.isEmpty()) {
+                        ask();
                     }
                 });
+        ask();
+    }
+
+    // Nobody answers the clicks on what stays once AnimeHub closes, or notices are turned off.
+    ~DesktopNotifier() override {
+        auto bus = QDBusConnection::sessionBus();
+        for (auto it = shown_.cbegin(); it != shown_.cend(); ++it) {
+            bus.asyncCall(closing(it.key()));
+        }
+        if (!shown_.isEmpty()) {
+            // The bus answers after it took those, which AnimeHub may not live to see otherwise.
+            const auto bus_name = QStringLiteral("org.freedesktop.DBus");
+            bus.call(QDBusMessage::createMethodCall(bus_name,
+                                                    QStringLiteral("/org/freedesktop/DBus"),
+                                                    bus_name, QStringLiteral("GetId")),
+                     QDBus::Block, 500);
+        }
     }
 
     bool show(const Notice& notice) override {
         if (capabilities_) {
             send(notice);
         } else {
-            early_.append(notice);
+            hold(notice);
+            ask();
         }
         return true;
     }
 
     void withdraw(const QString& tag) override {
-        early_.removeIf([&tag](const Notice& notice) { return notice.tag == tag; });
+        held_.removeIf([&tag](const Notice& notice) { return notice.tag == tag; });
         if (const auto id = idOf(tag); id != 0) {
-            auto close = method(QStringLiteral("CloseNotification"));
-            close << id;
-            QDBusConnection::sessionBus().asyncCall(close);
+            QDBusConnection::sessionBus().asyncCall(closing(id));
         }
     }
 
@@ -75,7 +102,7 @@ private slots:
             return; // another program's
         }
         if (key == u"default") {
-            emit activated(shown->target);
+            emit activated(QString(shown->target));
             return;
         }
         bool number = false;
@@ -111,6 +138,39 @@ private:
         return 0;
     }
 
+    // Until there is a server that can show it.
+    void hold(const Notice& notice) {
+        held_.removeIf([&notice](const Notice& other) { return other.tag == notice.tag; });
+        held_.append(notice);
+    }
+
+    // Asks what the server can do, which also starts one the desktop starts on demand. Without
+    // an answer nothing is known: it is asked again with the next notice, or when one starts.
+    void ask() {
+        if (std::exchange(asking_, true)) {
+            return;
+        }
+        auto* asked = new QDBusPendingCallWatcher(
+            QDBusConnection::sessionBus().asyncCall(method(QStringLiteral("GetCapabilities"))),
+            this);
+        connect(asked, &QDBusPendingCallWatcher::finished, this,
+                [this, server = server_](QDBusPendingCallWatcher* watcher) {
+                    watcher->deleteLater();
+                    if (server != server_) {
+                        return; // the new one was asked too
+                    }
+                    asking_ = false;
+                    const QDBusPendingReply<QStringList> reply = *watcher;
+                    if (!reply.isValid()) {
+                        return;
+                    }
+                    capabilities_ = reply.value();
+                    for (const auto& notice : std::exchange(held_, {})) {
+                        send(notice);
+                    }
+                });
+    }
+
     void send(const Notice& notice) {
         QStringList actions;
         if (can(u"actions")) {
@@ -136,21 +196,32 @@ private:
         auto* sent =
             new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(notify), this);
         connect(sent, &QDBusPendingCallWatcher::finished, this,
-                [this, notice](QDBusPendingCallWatcher* watcher) {
+                [this, notice, server = server_](QDBusPendingCallWatcher* watcher) {
+                    watcher->deleteLater();
                     const QDBusPendingReply<uint> reply = *watcher;
+                    if (server != server_) {
+                        // The server went without showing it: the next one does, unless there
+                        // is something newer to say.
+                        if (!reply.isValid() && idOf(notice.tag) == 0 &&
+                            !std::ranges::contains(held_, notice.tag, &Notice::tag)) {
+                            show(notice);
+                        }
+                        return;
+                    }
                     if (reply.isValid()) {
                         shown_.insert(reply.value(), notice);
                     } else {
                         qWarning("notification: %s", qPrintable(reply.error().message()));
                     }
-                    watcher->deleteLater();
                 });
     }
 
     QString icon_;
     std::optional<QStringList> capabilities_; // unknown until the server answers
-    QList<Notice> early_;                     // asked for before that
-    QHash<uint, Notice> shown_;               // what the server still keeps
+    bool asking_ = false;
+    quint64 server_ = 0;        // how many servers came or went
+    QList<Notice> held_;        // asked for before one answered
+    QHash<uint, Notice> shown_; // what the server still keeps
 };
 
 } // namespace
@@ -160,6 +231,10 @@ std::unique_ptr<Notifier> systemNotifier(const NotifierSetup& setup) {
         return nullptr;
     }
     return std::make_unique<DesktopNotifier>(setup.icon);
+}
+
+void forgetSystemNotifier(const NotifierSetup& /*setup*/) {
+    // Nothing is written: the notifier took its notices with it.
 }
 
 } // namespace animehub::platform
