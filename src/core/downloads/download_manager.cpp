@@ -846,10 +846,10 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
         return std::unexpected(folder.error().message);
     const bool forced = (policy == EnqueuePolicy::Force);
     const auto replaced = completedOf(slug, {number});
-    auto created = services_.repository.create(slug, number, anime_title, settings.audio, origin,
-                                               util::downloadBasePath(*folder, anime_title, number),
-                                               settings.engine, settings.jdEndpoint.toString(),
-                                               settings.jdDeviceId, forced, {.removed = replaced});
+    auto created = services_.repository.create(
+        slug, number, anime_title, audioFor(slug, settings), origin,
+        util::downloadBasePath(*folder, anime_title, number), settings.engine,
+        settings.jdEndpoint.toString(), settings.jdDeviceId, forced, {.removed = replaced});
     if (!created) {
         return std::unexpected(created.error().message);
     }
@@ -868,6 +868,11 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
         pump();
     }
     return created->id;
+}
+
+api::Audio DownloadManager::audioFor(const QString& slug, const DownloadSettings& settings) const {
+    const auto anime = services_.library.anime(slug);
+    return anime && *anime ? (*anime)->audio.value_or(settings.audio) : settings.audio;
 }
 
 std::expected<Enqueued, QString>
@@ -899,7 +904,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         for (const auto number : wanted)
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
         auto created = services_.repository.createMany(
-            slug, episodes, anime_title, settings.audio, origin, settings.engine,
+            slug, episodes, anime_title, audioFor(slug, settings), origin, settings.engine,
             settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId, forced);
         if (!created)
             return std::unexpected(created.error().message);
@@ -990,7 +995,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         const auto plan = restart(true);
         const auto replaced = completedOf(slug, fresh);
         auto created = services_.repository.createMany(
-            slug, episodes, anime_title, settings.audio, origin, settings.engine,
+            slug, episodes, anime_title, audioFor(slug, settings), origin, settings.engine,
             settings.jdEndpoint.toString(), settings.jdDeviceId, {}, forced,
             {.changed = plan.tasks.values(), .removed = replaced});
         if (!created) {

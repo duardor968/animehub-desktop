@@ -244,6 +244,8 @@ private:
         Later,   // the database takes no writes now
     };
 
+    // The audio of the work's downloads: its own, or the one the settings ask for.
+    [[nodiscard]] api::Audio audioFor(const QString& slug, const DownloadSettings& settings) const;
     void pump();
     void resolve(qint64 id);
     void tryCandidate(qint64 id, quint64 generation, QList<api::ResolvedLink> candidates, int index,
