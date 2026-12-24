@@ -636,9 +636,13 @@ Item {
         footer: Item {
             // Room for what is laid over it: the pager, and what there is to know of the anime under
             // the episodes, or as far down as it goes beside them.
-            readonly property real aboutY: page.aboutBelow ? y + pagerArea.height + 36 : 0
+            readonly property real aboutGap: page.aboutBelow ? 36 : 0
+            readonly property real aboutY: page.aboutBelow ? y + pagerArea.height + aboutGap : 0
             width: list.width
-            height: Math.max(pagerArea.height, about.start + about.height - y) + 40
+            // Its own place counts only beside the rows: under them it moves with what is measured.
+            height: 40 + (page.sideBySide && !page.view.single
+                          ? Math.max(pagerArea.height, about.start + about.height - y)
+                          : pagerArea.height + aboutGap + about.height)
 
             Item {
                 id: pagerArea
