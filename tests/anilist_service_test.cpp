@@ -6,6 +6,7 @@
 #include "integrations/anilist_plan.h"
 #include "integrations/anilist_service.h"
 #include "library/library_service.h"
+#include "library_dump.h"
 
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -1176,27 +1177,17 @@ private slots:
         const auto watched = [this](const QString& slug) {
             return (*repository_->entry(slug))->watchedEpisodes;
         };
-        const auto episodes = [this] {
-            QStringList rows;
-            auto query = database_->run(
-                u"SELECT slug, number, state, position_ms, state_at, is_new FROM episode "
-                u"ORDER BY slug, number"_s);
-            while (query->next()) {
-                QStringList row;
-                for (int column = 0; column < 6; ++column) {
-                    row.append(query->value(column).toString());
-                }
-                rows.append(row.join(u'|'));
-            }
-            return rows;
-        };
         QCOMPARE(watched(u"frieren"_s), 2);
         QCOMPARE(watched(u"mushoku"_s), 0);
-        const auto before = episodes();
         const auto saved = anilist_->saves.size();
 
         service_->readList();
         QTRY_COMPARE(service_->incoming().size(), 2);
+        // What AniList is known to have stays known: that is not taken back.
+        const auto everything = [this] {
+            return animehub::testing::everythingIn(*database_, {u"sent_progress"_s});
+        };
+        const auto before = everything();
         QCOMPARE(service_->incoming().at(0).through, 6);
         QCOMPARE(service_->incoming().at(1).through, 13);
         QCOMPARE(service_->bringProgress(), 4 + 13);
@@ -1209,7 +1200,7 @@ private slots:
         QCOMPARE(anilist_->saves.size(), saved);
         QVERIFY(service_->canUndo());
         service_->undoBringProgress();
-        QCOMPARE(episodes(), before);
+        COMPARE_LIBRARY(everything(), before);
         QVERIFY(!service_->canUndo());
 
         QCOMPARE(service_->bringProgress(), 17);

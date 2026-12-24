@@ -1,6 +1,7 @@
 #include "app/backup_view.h"
 #include "closed_folder.h"
 #include "library/library_service.h"
+#include "library_dump.h"
 
 #include <QDir>
 #include <QFile>
@@ -203,6 +204,7 @@ private slots:
         QSignalSpy linked(&app.view, &BackupView::linked);
         QSignalSpy changed(&app.library, &library::LibraryService::animeChanged);
         QSignalSpy list(&app.library, &library::LibraryService::listChanged);
+        const auto before = testing::everythingIn(*app.database);
         app.view.linkFound(true);
         QTRY_COMPARE(linked.size(), 1);
         QCOMPARE(changed.size(), 1);
@@ -219,6 +221,7 @@ private slots:
         QCOMPARE(app.view.activityText(), u"Deshaciendo…"_s);
         QTRY_COMPARE(app.view.linkedText(), QString());
         QCOMPARE(app.view.missingEpisodes(), 4);
+        COMPARE_LIBRARY(testing::everythingIn(*app.database), before);
         QCOMPARE(app.settings.downloadDirectory(), data_ + u"/downloads"_s);
         QVERIFY((*app.repository.episode(u"uno"_s, 1))->filePath.isEmpty());
         app.view.searchIn(QUrl::fromLocalFile(folder));
