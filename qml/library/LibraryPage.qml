@@ -13,9 +13,12 @@ Item {
     property var selectedGroup: 0
     // The right pane shows the list as posters.
     property bool showGrid: false
+    // Or what was watched, by this part of it: "history", "statistics" or "year".
+    property bool showHistory: false
+    property string historyTab: "history"
     // The list goes down from the tabs and the art of the page beside it may reach under both.
     readonly property bool underTabs: true
-    // Where the anime on view was opened from: "library", "schedule", or "downloads".
+    // Where the anime on view was opened from: "library", "history", "schedule", or "downloads".
     property string from: "library"
 
     signal browseCatalog()
@@ -34,6 +37,8 @@ Item {
             return [{ text: "Descargas", go: () => page.showDownloads() }]
         if (from === "schedule")
             return [{ text: "Horario", go: () => page.openSchedule() }]
+        if (from === "history")
+            return [{ text: "Historial", go: () => page.openHistory(page.historyTab) }]
         const steps = [{ text: "Biblioteca", go: () => page.select("") }]
         const franchise = app.library.total >= 0 ? app.library.franchiseStep(selected) : ({})
         if (franchise.id)
@@ -82,6 +87,7 @@ Item {
         from = origin || "library"
         selected = slug
         showGrid = false
+        showHistory = false
         selectedGroup = 0
         if (!slug)
             return
@@ -95,10 +101,27 @@ Item {
                                                 : InputModality.reason
         selectedGroup = id
         showGrid = false
+        showHistory = false
         selected = ""
         app.library.openFranchise(id)
         if (!quiet)
             franchisePage.focusTitle(reason)
+    }
+
+    function openHistory(tab) {
+        select("")
+        historyTab = tab
+        showHistory = true
+    }
+    // From a line of it: the anime, at that episode when it is about one.
+    function openWatched(slug, episode) {
+        if (!app.library.contains(slug)) {
+            ApplicationWindow.window.openAnime(slug)
+            return
+        }
+        select(slug, "history")
+        if (episode >= 0)
+            animePage["showEpisode"]?.(episode)
     }
 
     // The title of the page on view, if it has one: where → takes the keyboard.
@@ -111,9 +134,11 @@ Item {
 
     function focusSearch() { list.focusSearch() }
 
-    // Where it is, for the window's back and forward: an anime, a franchise, the grid or home.
+    // Where it is, for the window's back and forward: an anime, a franchise, the grid, a part of
+    // the history or home.
     function location() {
-        return { slug: selected, group: selectedGroup, grid: showGrid, from: from }
+        return { slug: selected, group: selectedGroup, grid: showGrid, from: from,
+                 history: showHistory ? historyTab : "" }
     }
     function restore(place) {
         if (place.group)
@@ -121,6 +146,8 @@ Item {
         else
             select(place.slug, place.from, true)
         showGrid = place.grid
+        if (place.history)
+            openHistory(place.history)
     }
 
     SplitView {
@@ -140,8 +167,9 @@ Item {
             selectedSlug: page.selected
             selectedGroup: page.selectedGroup
             homeShown: !page.selected && !page.selectedGroup && !page.showGrid
-                       && !page.app.library.archivedOnly
+                       && !page.showHistory && !page.app.library.archivedOnly
             gridShown: page.showGrid
+            historyShown: page.showHistory
             emptyText: page.emptyText
             // The home is the library's: the archive is left for it.
             onHomeRequested: {
@@ -156,6 +184,7 @@ Item {
                 page.select("")
                 page.showGrid = true
             }
+            onHistoryRequested: page.openHistory(page.historyTab)
             onActivated: (slug, quiet) => page.select(slug, "library", quiet)
             onFranchiseActivated: (id, quiet) => page.openFranchise(id, quiet)
             onActionFailed: text => page.actionFailed(text)
@@ -175,7 +204,7 @@ Item {
             SplitView.minimumWidth: 480
             // The archive shows itself beside the list: the home and its agenda are the library's.
             readonly property int pane: page.selectedGroup ? 2 : page.selected ? 1
-                                        : page.showGrid || page.app.library.archivedOnly ? 3 : 0
+                                        : page.showHistory ? 4 : page.showGrid || page.app.library.archivedOnly ? 3 : 0
 
             LazyPage {
                 shown: beside.pane === 0
@@ -223,6 +252,16 @@ Item {
                     onFranchiseActivated: id => page.openFranchise(id)
                 }
             }
+            LazyPage {
+                shown: beside.pane === 4
+                sourceComponent: HistoryPage {
+                    app: page.app
+                    tab: page.historyTab
+                    leftZone: list.width
+                    onTabRequested: tab => page.historyTab = tab
+                    onOpened: (slug, episode) => page.openWatched(slug, episode)
+                }
+            }
         }
     }
 
@@ -241,6 +280,7 @@ Item {
         function submit() {
             if (!groupTitle.text.trim().length) return
             if (page.app.library.createFranchise(groupTitle.text, slug)) {
+                page.showHistory = false
                 page.selected = ""
                 page.selectedGroup = page.app.library.franchise.id
                 close()

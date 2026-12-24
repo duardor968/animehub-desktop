@@ -30,7 +30,7 @@ ApplicationWindow {
     property var leaving: null
     function here() {
         return { page: tabs.currentIndex,
-                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, from: "library" },
+                 library: libraryPage?.location() ?? { slug: "", group: 0, grid: false, from: "library", history: "" },
                  catalog: catalogPage && catalogPage.depth > 1 ? app.catalogAnime.slug : "",
                  catalogFrom: catalogPage?.from ?? "catalog" }
     }
@@ -344,6 +344,8 @@ ApplicationWindow {
             onSelectedChanged: rememberLater.restart()
             onSelectedGroupChanged: rememberLater.restart()
             onShowGridChanged: rememberLater.restart()
+            onShowHistoryChanged: rememberLater.restart()
+            onHistoryTabChanged: rememberLater.restart()
             onOpenGenre: slug => window.openCatalogGenre(slug)
         }
     }
@@ -447,6 +449,9 @@ ApplicationWindow {
     Voice { model: window.app.libraryAnime }
     Voice { model: window.app.catalogAnime }
     Voice { model: window.app.downloads }
+    Voice { model: window.app.history }
+    Voice { model: window.app.stats }
+    Voice { model: window.app.yearInReview }
     Connections {
         target: window.app.catalogAnime
         function onSlugChanged() { rememberLater.restart() }
@@ -530,7 +535,8 @@ ApplicationWindow {
                 return "downloads"
             if (tabs.currentIndex === 1 && catalogPage && catalogPage.depth > 1)
                 return "anime/" + window.app.catalogAnime.slug
-            if (tabs.currentIndex !== 0 || !libraryPage || libraryPage.selectedGroup || libraryPage.showGrid)
+            if (tabs.currentIndex !== 0 || !libraryPage || libraryPage.selectedGroup || libraryPage.showGrid
+                || libraryPage.showHistory)
                 return ""
             return libraryPage.selected ? "anime/" + libraryPage.selected : "library"
         }

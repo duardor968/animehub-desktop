@@ -14,15 +14,17 @@ Item {
     required property LibraryModel model
     property string selectedSlug
     property var selectedGroup: 0
-    // What the pane beside it shows: the home, the grid, or an anime or a franchise.
+    // What the pane beside it shows: the home, the grid, the history, or an anime or a franchise.
     property bool homeShown: true
     property bool gridShown: false
+    property bool historyShown: false
     // Why the filter leaves nothing to list.
     property string emptyText
 
     signal homeRequested()
     signal archiveRequested()
     signal gridRequested()
+    signal historyRequested()
     // `quiet`: reached with the arrows, the keyboard stays in the list.
     signal activated(string slug, bool quiet)
     signal franchiseActivated(var groupId, bool quiet)
@@ -101,29 +103,43 @@ Item {
         spacing: 8
 
         RowLayout {
+            id: views
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8
             Layout.bottomMargin: 2
             spacing: 4
 
+            // Their icons, while the three fit with them.
+            readonly property bool roomy: width >= 270
+
             component View: ItemDelegate {
+                property string glyph
+
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
                 implicitHeight: 36
+                horizontalPadding: 9
+                spacing: 7
                 focusPolicy: Qt.StrongFocus
+                icon.source: views.roomy ? Theme.source(glyph) : ""
             }
             View {
                 text: "Inicio"
-                icon.source: Theme.source(Theme.icon.home)
+                glyph: Theme.icon.home
                 highlighted: root.homeShown
                 onClicked: root.homeRequested()
             }
             View {
                 text: "Animes"
-                icon.source: Theme.source(Theme.icon.grid)
+                glyph: Theme.icon.grid
                 highlighted: root.gridShown
                 onClicked: root.gridRequested()
+            }
+            View {
+                text: "Historial"
+                glyph: "e81c"
+                highlighted: root.historyShown
+                onClicked: root.historyRequested()
             }
         }
 

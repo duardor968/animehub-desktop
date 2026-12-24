@@ -199,6 +199,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/EpisodeCard.qml
     qml/components/Glyph.qml
     qml/components/LazyPage.qml
+    qml/components/Late.qml
     qml/components/LibraryRibbon.qml
     qml/components/LinkText.qml
     qml/components/MenuEntry.qml
@@ -228,6 +229,16 @@ qt_add_qml_module(animehub-desktop
     qml/downloads/SectionHeading.qml
     qml/downloads/SeriesRow.qml
     qml/downloads/SpeedGraph.qml
+    qml/history/Figure.qml
+    qml/history/GenreBars.qml
+    qml/history/HistoryDiary.qml
+    qml/history/HistoryPage.qml
+    qml/history/HistoryRow.qml
+    qml/history/StatisticsPane.qml
+    qml/history/TimeBars.qml
+    qml/history/YearFact.qml
+    qml/history/YearImageDialog.qml
+    qml/history/YearPane.qml
     qml/library/FranchisePage.qml
     qml/library/LibraryRemovalDialog.qml
     qml/library/FeaturedCard.qml
