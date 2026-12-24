@@ -26,7 +26,7 @@ Item {
     readonly property Item tools: doing.item as Item
     readonly property real toolsY: words.y + doing.y
     // The least height all of it fits in.
-    readonly property real needed: clear + 52 + Math.max(posterHeight, words.height)
+    readonly property real needed: clear + 8 + Tokens.controlHeight + 8 + Math.max(posterHeight, words.height)
 
     signal genreSelected(string slug)
 
