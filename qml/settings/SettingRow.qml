@@ -5,7 +5,7 @@ import AnimeHub.Controls
 
 // One setting as in Windows' and Steam's settings: its name on the left, with an ⓘ when the
 // control alone cannot show a consequence; its value and its controls against the right edge,
-// the same edge on every row; a hairline under it. In a narrow window they go under the name.
+// the same edge on every row; a hairline under it.
 Item {
     id: row
 
@@ -13,32 +13,36 @@ Item {
     property string info
     // The current value as text, before the controls that change it.
     property string value
-    // A long value (a folder) under the name instead, muted, with the row's width.
+    // Under the name, muted, with the row's width: a folder, or what the choice does.
     property string detail
-    property color valueColor: Tokens.ink
+    property color detailColor: Tokens.muted
+    // A sentence goes on to a second line; a path keeps to one, with its middle cut.
+    property bool sentence: false
     // Why its controls cannot be used now, told over them on hover; empty while they can.
     property string unavailable
+    // The controls take the line under the name: they need the whole width.
+    property bool below: false
+    property alias divided: divider.visible
     default property alias content: slot.data
 
     // What a name keeps beside a long value.
     readonly property int nameWidth: 180
-    readonly property bool stacked: width < 520
     readonly property string shownDetail: detail !== "" ? detail : unavailable
     // Rows taller than one control line keep the name level with their first line.
     readonly property bool tall: end.implicitHeight > Tokens.primaryHeight && shownDetail === ""
     readonly property real nameLine: title.height / Math.max(1, title.lineCount)
 
     Layout.fillWidth: true
-    implicitHeight: stacked ? name.height + end.implicitHeight + 30
-                            : Math.max(52, end.implicitHeight + 20, name.height + 20)
+    implicitHeight: below ? name.height + (end.implicitHeight > 0 ? end.implicitHeight + 34 : 28)
+                          : Math.max(56, end.implicitHeight + 20, name.height + 22)
     Accessible.description: unavailable !== "" ? unavailable : info
 
     Item {
         id: name
 
-        width: row.stacked ? row.width : row.width - end.width - 24
-        height: title.height + (detailLabel.visible ? detailLabel.height + 2 : 0)
-        y: row.stacked ? 12 : row.tall ? 10 + (Tokens.controlHeight - row.nameLine) / 2 : (row.height - height) / 2
+        width: row.below ? row.width : row.width - (end.width > 0 ? end.width + 24 : 0)
+        height: title.height + (detailLabel.visible ? detailLabel.height + 3 : 0)
+        y: row.below ? 14 : row.tall ? 10 + (Tokens.controlHeight - row.nameLine) / 2 : (row.height - height) / 2
 
         Label {
             id: title
@@ -75,22 +79,24 @@ Item {
             ToolTip.visible: row.info !== ""
                              && (hovered || toggledOpen || (activeFocus && InputModality.keyboard))
             ToolTip.delay: toggledOpen || (activeFocus && InputModality.keyboard)
-                           ? 0 : Theme.tooltipDelay
-            ToolTip.timeout: toggledOpen ? 0 : Theme.tooltipTimeout
+                           ? 0 : Tokens.tooltipDelay
+            ToolTip.timeout: toggledOpen ? 0 : Tokens.tooltipTimeout
             ToolTip.text: row.info
         }
         Label {
             id: detailLabel
-            y: title.height + 2
+            y: title.height + 3
             width: name.width
             visible: row.shownDetail !== ""
             text: row.shownDetail
-            color: Tokens.muted
+            color: row.detail !== "" ? row.detailColor : Tokens.muted
             font.pixelSize: Tokens.metaSize
-            elide: Text.ElideMiddle
+            wrapMode: row.sentence ? Text.Wrap : Text.NoWrap
+            maximumLineCount: row.sentence ? 3 : 1
+            elide: row.sentence ? Text.ElideRight : Text.ElideMiddle
             ToolTip.visible: detailHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
             ToolTip.text: text
             HoverHandler { id: detailHover }
         }
@@ -104,9 +110,9 @@ Item {
                                      - Math.min(row.nameWidth, title.implicitWidth
                                                 + (mark.visible ? mark.width + 4 : 0))
 
-        width: row.stacked ? row.width : Math.min(implicitWidth, room)
+        width: row.below ? row.width : Math.min(implicitWidth, room)
         x: row.width - width
-        y: row.stacked ? name.y + name.height + 6 : row.tall ? 10 : (row.height - height) / 2
+        y: row.below ? name.y + name.height + 8 : row.tall ? 10 : (row.height - height) / 2
         spacing: 0
 
         Label {
@@ -119,11 +125,11 @@ Item {
             Layout.rightMargin: slot.implicitWidth > 0 ? 12 : 0
             visible: row.value !== ""
             text: row.value
-            color: row.valueColor
+            color: Tokens.secondary
             elide: Text.ElideMiddle
             ToolTip.visible: valueHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
             ToolTip.text: text
             HoverHandler { id: valueHover }
         }
@@ -131,12 +137,15 @@ Item {
             id: slot
             Layout.fillWidth: true
             Layout.preferredWidth: Math.ceil(implicitWidth)
-            Layout.maximumWidth: Math.ceil(implicitWidth)
+            Layout.maximumWidth: row.below ? row.width : Math.ceil(implicitWidth)
             enabled: row.unavailable === ""
             spacing: 8
         }
         // Under the name, the value and the controls start at the left.
-        Item { Layout.fillWidth: true }
+        Item {
+            visible: !row.below
+            Layout.fillWidth: true
+        }
     }
 
     // A disabled control gets no hover or focus of its own: expose the reason to hover,
@@ -155,14 +164,15 @@ Item {
         HoverHandler { id: reasonHover }
         ToolTip.visible: row.unavailable !== ""
                          && (reasonHover.hovered || (activeFocus && InputModality.keyboard))
-        ToolTip.delay: activeFocus && InputModality.keyboard ? 0 : Theme.tooltipDelay
-        ToolTip.timeout: Theme.tooltipTimeout
+        ToolTip.delay: activeFocus && InputModality.keyboard ? 0 : Tokens.tooltipDelay
+        ToolTip.timeout: Tokens.tooltipTimeout
         ToolTip.text: row.unavailable
 
         FocusRing { target: reasonTarget; radiusInside: Tokens.fieldRadius }
     }
 
     Rectangle {
+        id: divider
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom

@@ -242,12 +242,23 @@ qt_add_qml_module(animehub-desktop
     qml/schedule/SchedulePosterCard.qml
     qml/schedule/ScheduleRow.qml
     qml/schedule/ScheduleStateChip.qml
+    qml/settings/AboutPage.qml
+    qml/settings/AppearanceSettingsPage.qml
     qml/settings/ChangelogDialog.qml
+    qml/settings/DownloadsSettingsPage.qml
+    qml/settings/GeneralSettingsPage.qml
+    qml/settings/LibrarySettingsPage.qml
     qml/settings/LinkedDevicesPage.qml
     qml/settings/NativeSpeedLimit.qml
     qml/settings/NetworkSettingsPage.qml
+    qml/settings/PlaybackSettingsPage.qml
+    qml/settings/SettingChoice.qml
+    qml/settings/SettingField.qml
     qml/settings/SettingRow.qml
+    qml/settings/SettingSwitch.qml
+    qml/settings/SettingsPage.qml
     qml/settings/ThemeChoice.qml
+    qml/settings/UpdateFoot.qml
     qml/settings/UpdateSection.qml
   RESOURCES
     assets/animehub.png

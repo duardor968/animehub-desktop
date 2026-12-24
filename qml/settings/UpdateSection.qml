@@ -3,274 +3,97 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Unified updater block integrated inside Card 1 of Ajustes -> Acerca de.
-// Uses the same crisp layout for patch, minor, and major updates, with release notes
-// always accessible via "Novedades" whenever notes are non-empty.
-ColumnLayout {
-    id: section
+// The version in use and the one that waits, with what can be done about it: Acerca de's first row.
+SettingRow {
+    id: row
     objectName: "updateSection"
 
     required property UpdateView updater
-    property bool notesExpanded: false
 
-    readonly property bool compact: width > 0 && width < 480
-    // Only once something was compared with: before the first check nobody knows.
+    // Before the first check nobody knows whether it is the last one.
     readonly property bool upToDate: updater.state === "uptodate" && updater.everChecked
-    // `updater.downloading` covers both Downloading and Verifying states.
-    readonly property bool canExpandNotes: (updater.available || updater.downloading || updater.ready) && updater.notes !== ""
 
-    Layout.fillWidth: true
-    spacing: 10
-
-    Connections {
-        target: section.updater
-        function onStateChanged() {
-            if (!section.canExpandNotes)
-                section.notesExpanded = false
+    label: {
+        switch (updater.state) {
+        case "checking":    return "Buscando actualizaciones…"
+        case "available":   return "Nueva versión " + updater.targetVersion
+        case "downloading": return "Descargando " + updater.targetVersion
+        case "verifying":   return "Verificando " + updater.targetVersion
+        case "ready":       return "Versión " + updater.targetVersion + " lista"
+        case "applying":    return "Reiniciando AnimeHub…"
+        case "error":       return "No se pudo actualizar"
+        default:            return upToDate ? "Estás al día" : "Actualizaciones"
         }
     }
-
-    GridLayout {
-        Layout.fillWidth: true
-        columns: section.compact ? 1 : 2
-        columnSpacing: 12
-        rowSpacing: 10
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            spacing: 14
-
-            // Match Row 1's 44 px app-icon slot so icon centers and text columns align to 0 px.
-            Item {
-                Layout.preferredWidth: 44
-                Layout.preferredHeight: 28
-                Layout.alignment: Qt.AlignVCenter
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: 28
-                    height: 28
-                    radius: 14
-                    color: section.upToDate
-                           ? Qt.alpha(Tokens.success, 0.16)
-                           : section.updater.error
-                             ? Qt.alpha(Tokens.danger, 0.16)
-                             : Qt.alpha(Tokens.accent, 0.18)
-
-                    BusyIndicator {
-                        anchors.centerIn: parent
-                        width: 16
-                        height: 16
-                        visible: section.updater.checking
-                        running: visible
-                        Accessible.ignored: true
-                    }
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: !section.updater.checking
-                        size: 13
-                        glyph: section.upToDate
-                               ? Theme.icon.check
-                               : section.updater.error
-                                 ? Theme.icon.warning
-                                 : section.updater.downloading
-                                   ? Theme.icon.download
-                                   : Theme.icon.update
-                        color: section.upToDate
-                               ? Tokens.success
-                               : section.updater.error
-                                 ? Tokens.danger
-                                 : Tokens.accentText
-                    }
-                }
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                spacing: 2
-
-                Label {
-                    Layout.fillWidth: true
-                    text: {
-                        switch (section.updater.state) {
-                        case "checking":    return "Buscando actualizaciones…"
-                        case "available":   return "Nueva versión " + section.updater.targetVersion
-                        case "downloading": return "Descargando " + section.updater.targetVersion
-                        case "verifying":   return "Verificando " + section.updater.targetVersion
-                        case "ready":       return "Versión " + section.updater.targetVersion + " lista"
-                        case "applying":    return "Aplicando actualización…"
-                        case "error":       return "No se pudo actualizar"
-                        default:            return section.upToDate ? "Estás al día" : "Actualizaciones"
-                        }
-                    }
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                }
-
-                Label {
-                    id: subtitleLabel
-                    Layout.fillWidth: true
-                    text: {
-                        switch (section.updater.state) {
-                        case "checking":
-                            return "Comprobando si hay una versión nueva…"
-                        case "available":
-                            if (section.updater.manualOnly) {
-                                return section.updater.sizeText !== ""
-                                       ? "Actualización manual · " + section.updater.sizeText
-                                       : "Actualización manual disponible"
-                            }
-                            return section.updater.sizeText
-                        case "downloading":
-                        case "verifying":
-                            return section.updater.progressDetailText
-                        case "ready":
-                            return section.updater.readySubtitleText
-                        case "applying":
-                            return "Reiniciando AnimeHub…"
-                        case "error":
-                            return section.updater.errorDetailText
-                        default:
-                            return section.updater.lastCheckedText
-                        }
-                    }
-                    visible: text !== ""
-                    color: section.updater.error ? Tokens.danger : Tokens.muted
-                    font.pixelSize: Tokens.metaSize
-                    wrapMode: Text.Wrap
-                    maximumLineCount: section.updater.error ? 2 : 1
-                    elide: Text.ElideRight
-
-                    HoverHandler { id: subtitleHover }
-                    ToolTip.visible: subtitleHover.hovered && subtitleLabel.truncated
-                    ToolTip.delay: Theme.tooltipDelay
-                    ToolTip.timeout: Theme.tooltipTimeout
-                    ToolTip.text: subtitleLabel.text
-                }
-            }
-        }
-
-        RowLayout {
-            Layout.alignment: section.compact ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignVCenter
-            Layout.fillWidth: false
-            spacing: 8
-
-            Button {
-                visible: section.updater.state === "uptodate" || section.updater.checking
-                enabled: !section.updater.checking
-                text: "Buscar actualizaciones"
-                Accessible.name: "Buscar actualizaciones"
-                onClicked: section.updater.checkNow()
-            }
-
-            Button {
-                visible: section.updater.downloading
-                enabled: section.updater.state === "downloading"
-                text: "Cancelar"
-                Accessible.name: "Cancelar descarga de actualización"
-                onClicked: section.updater.cancelDownload()
-            }
-
-            Button {
-                visible: section.canExpandNotes
-                flat: true
-                text: "Novedades"
-                icon.source: Theme.source(section.notesExpanded ? Theme.icon.chevronUp
-                                                                : Theme.icon.chevronDown)
-                icon.width: 10
-                icon.height: 10
-                trailingIcon: true
-                Accessible.name: "Novedades de la versión " + section.updater.targetVersion
-                Accessible.checkable: true
-                Accessible.checked: section.notesExpanded
-                onClicked: section.notesExpanded = !section.notesExpanded
-            }
-
-            Button {
-                highlighted: true
-                visible: section.updater.available && !section.updater.manualOnly
-                text: "Descargar"
-                icon.source: Theme.source(Theme.icon.download)
-                onClicked: section.updater.downloadNow()
-            }
-
-            Button {
-                highlighted: true
-                visible: section.updater.available && section.updater.manualOnly
-                text: "Descargar manualmente"
-                icon.source: Theme.source(Theme.icon.openExternal)
-                onClicked: section.updater.openManualDownload()
-            }
-
-            Button {
-                highlighted: true
-                visible: section.updater.ready
-                enabled: !section.updater.busy
-                text: "Actualizar y reiniciar"
-                icon.source: Theme.source(Theme.icon.update)
-                onClicked: section.updater.requestApply()
-            }
-
-            Button {
-                visible: section.updater.error
-                flat: true
-                text: "Descargar manualmente"
-                Accessible.name: "Descargar actualización manualmente"
-                onClicked: section.updater.openManualDownload()
-            }
-
-            Button {
-                highlighted: true
-                visible: section.updater.error
-                text: "Reintentar"
-                icon.source: Theme.source(Theme.icon.retry)
-                onClicked: section.updater.checkNow()
-            }
+    detail: {
+        switch (updater.state) {
+        case "checking":
+        case "applying":
+            return ""
+        case "available":
+            if (updater.manualOnly)
+                return updater.sizeText !== "" ? "Actualización manual · " + updater.sizeText
+                                               : "Actualización manual"
+            return updater.sizeText
+        case "downloading":
+        case "verifying":
+            return updater.progressDetailText
+        case "ready":
+            return updater.readySubtitleText
+        case "error":
+            return updater.errorDetailText
+        default:
+            return updater.lastCheckedText
         }
     }
+    detailColor: updater.error ? Tokens.danger : Tokens.muted
+    sentence: true
+    // Two long buttons leave its name no room beside them: they go under it, at the same edge.
+    below: updater.error && width < 540
 
-    ProgressBar {
-        visible: section.updater.downloading
+    Item {
+        visible: row.below
         Layout.fillWidth: true
-        value: section.updater.progress
     }
 
-    Rectangle {
-        visible: section.notesExpanded && section.canExpandNotes
-        Layout.fillWidth: true
-        implicitHeight: notesCol.implicitHeight + 20
-        radius: Tokens.fieldRadius
-        color: Tokens.layer(0.035)
-        border.width: 1
-        border.color: Tokens.hairline
-
-        ColumnLayout {
-            id: notesCol
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 10
-            spacing: 5
-
-            Label {
-                Layout.fillWidth: true
-                text: "Cambios en AnimeHub " + section.updater.targetVersion
-                font.pixelSize: Tokens.metaSize
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-            }
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: Tokens.muted
-                font.pixelSize: Tokens.metaSize
-                lineHeight: 1.35
-                text: section.updater.notes
-            }
-        }
+    Button {
+        visible: row.updater.state === "uptodate" || row.updater.checking
+        enabled: !row.updater.checking
+        text: "Buscar actualizaciones"
+        onClicked: row.updater.checkNow()
+    }
+    Button {
+        visible: row.updater.downloading
+        enabled: row.updater.state === "downloading"
+        text: "Cancelar"
+        Accessible.name: "Cancelar la descarga de la actualización"
+        onClicked: row.updater.cancelDownload()
+    }
+    Button {
+        highlighted: true
+        visible: row.updater.available && !row.updater.manualOnly
+        text: "Descargar"
+        onClicked: row.updater.downloadNow()
+    }
+    Button {
+        highlighted: visible && !row.updater.error
+        flat: row.updater.error
+        visible: row.updater.error || (row.updater.available && row.updater.manualOnly)
+        text: "Descargar manualmente"
+        Accessible.name: "Descargar la actualización manualmente"
+        onClicked: row.updater.openManualDownload()
+    }
+    Button {
+        highlighted: true
+        visible: row.updater.ready
+        enabled: !row.updater.busy
+        text: "Actualizar y reiniciar"
+        onClicked: row.updater.requestApply()
+    }
+    Button {
+        highlighted: true
+        visible: row.updater.error
+        text: "Reintentar"
+        onClicked: row.updater.checkNow()
     }
 }

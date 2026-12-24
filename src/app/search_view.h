@@ -105,9 +105,8 @@ signals:
     void workRequested(const QString& slug, bool owned);
     // An action was chosen, by id: "page.library", "page.catalog", "page.schedule",
     // "page.downloads", "page.storage", "filter.towatch", "filter.watchlater", "filter.archive",
-    // "settings.general", "settings.downloads", "settings.network", "settings.linked-devices",
-    // "settings.about", "queue.toggle", "downloads.folder", and "catalog.search", which carries
-    // the text to search the Catálogo for.
+    // "settings." with the category of Ajustes, "queue.toggle", "downloads.folder", and
+    // "catalog.search", which carries the text to search the Catálogo for.
     void actionRequested(const QString& id, const QString& text);
 
 private:

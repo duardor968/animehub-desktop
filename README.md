@@ -53,7 +53,7 @@ Al no estar firmadas, Windows avisa la primera vez que se abren.
 - `animehub_<versión>_amd64.deb`, para Ubuntu 24.04 o posterior y sus derivadas: `sudo apt install ./animehub_<versión>_amd64.deb` instala también mpv y aria2.
 - `AnimeHub-<versión>-x86_64.AppImage`, para cualquier distribución con glibc 2.39 o posterior: `chmod +x` y ábrelo. Usa el mpv y el aria2 del sistema; si falta alguno, AnimeHub dice qué paquete instalar.
 
-Los datos (biblioteca, ajustes y cachés) van en `%LOCALAPPDATA%\AnimeHub` en Windows y en `~/.local/share/AnimeHub` en Linux; las descargas, por defecto, en `Descargas/AnimeHub`. Con *Ajustes → General → Al iniciar Windows* (*Al iniciar sesión* en Linux), AnimeHub se abre al iniciar sesión, en la bandeja si el escritorio tiene una.
+Los datos (biblioteca, ajustes y cachés) van en `%LOCALAPPDATA%\AnimeHub` en Windows y en `~/.local/share/AnimeHub` en Linux; las descargas, por defecto, en `Descargas/AnimeHub`. Con *Ajustes → General → Abrir en la bandeja al iniciar Windows* (*sesión* en Linux), AnimeHub se abre al iniciar sesión, en la bandeja si el escritorio tiene una.
 
 AnimeHub guarda una copia de la biblioteca al día como mucho, cuando algo ha cambiado, en `backups` dentro de esa carpeta (las siete últimas y una por semana de las cuatro anteriores). Una copia (`.ahbackup`) lleva la biblioteca, los episodios vistos, los ajustes y la ruta de cada vídeo descargado, nunca los vídeos, credenciales ni la cola de descargas; al restaurarla se guarda antes la biblioteca que había. Si estaba dañada queda aparte, en la misma lista, y de ella se recupera lo que se pueda leer.
 

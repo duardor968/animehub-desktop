@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as T
@@ -5,31 +6,23 @@ import AnimeHub
 import AnimeHub.Controls
 
 // Ajustes › Dispositivos vinculados: this PC joins the AnimeHub website, which can then send it
-// downloads from any browser linked to it. Unlinking one is confirmed in its own line. A browser
-// that links with the code shows at once, and the spent code goes: the API's live channel says so,
-// and while it is down the page on view reads the list again every few seconds.
-ColumnLayout {
+// downloads from any browser linked to it. A browser that links with the code shows at once, and
+// the spent code goes: the API's live channel says so, and while it is down the page on view reads
+// the list again every few seconds.
+SettingsPage {
     id: page
 
-    required property RemoteView remote
-    property real controlWidth: 320
-    // The page is on view.
-    property bool active: false
-    // The browser whose unlinking waits for confirmation.
-    property string revokeId: ""
+    readonly property RemoteView remote: app.remote
     // A browser linked with the code on view, since it was generated.
     property bool justLinked: false
 
-    // Each time the page comes into view.
-    function refresh() {
-        revokeId = ""
-        remote.refresh()
-    }
+    // The browsers linked to this PC change elsewhere: read again on each visit.
+    onShownChanged: if (shown) remote.refresh()
 
     Timer {
         interval: 3000
         repeat: true
-        running: page.active && page.remote.registered && !page.remote.live
+        running: page.shown && page.remote.registered && !page.remote.live
         onTriggered: page.remote.watch()
     }
 
@@ -38,26 +31,29 @@ ColumnLayout {
         function onLinked() { page.justLinked = true }
     }
 
-    spacing: 0
+    Label {
+        Layout.fillWidth: true
+        Layout.bottomMargin: 6
+        text: "Un navegador vinculado puede enviar descargas a este equipo desde la web de AnimeHub."
+        color: Tokens.secondary
+        wrapMode: Text.Wrap
+    }
 
     SettingRow {
+        id: naming
         visible: !page.remote.registered
         label: "Nombre de este equipo"
-        info: "Vincula este equipo con la web de AnimeHub para enviarle descargas desde el navegador."
 
         // The field in Ajustes' column of lists and fields, its button under it, as MyJDownloader's
         // sign-in.
         ColumnLayout {
             spacing: 8
 
-            TextField {
+            SettingField {
                 id: deviceName
-                Layout.fillWidth: true
-                Layout.preferredWidth: page.controlWidth
-                Layout.maximumWidth: page.controlWidth
                 text: page.remote.suggestedName
                 maximumLength: 80
-                Accessible.name: "Nombre de este equipo"
+                Accessible.name: naming.label
                 onAccepted: if (activate.enabled) activate.click()
             }
             Button {
@@ -78,169 +74,116 @@ ColumnLayout {
     }
 
     SettingRow {
+        id: pairing
+
+        readonly property bool coded: page.remote.code.length > 0
+
         visible: page.remote.registered
-        label: "Navegadores"
+        label: page.remote.links.length > 0 ? "Vincular otro navegador" : "Vincular un navegador"
+        // The code was used: it goes, and this says why.
+        detail: coded ? "Introduce el código en la web de AnimeHub"
+                        + (page.remote.expiresText !== "" ? " antes de las " + page.remote.expiresText : "")
+                      : page.justLinked ? "Navegador vinculado" : ""
+        detailColor: page.justLinked && !coded ? Tokens.success : Tokens.muted
+        sentence: true
+        below: coded
 
-        ColumnLayout {
+        Label {
+            visible: pairing.coded
+            text: page.remote.code
+            font.family: Tokens.display
+            font.pixelSize: Tokens.titleSize
+            font.weight: Font.DemiBold
+            font.letterSpacing: 2
+            Accessible.name: "Código de vinculación: " + text
+        }
+        ToolButton {
+            id: copy
+            property bool copied: false
+            visible: pairing.coded
+            text: copied ? "Copiado" : "Copiar el código"
+            display: T.AbstractButton.IconOnly
+            icon.source: Theme.source(copied ? Theme.icon.check : Theme.icon.copy)
+            icon.width: 16
+            icon.height: 16
+            icon.color: copied ? Tokens.success : "transparent"
+            ToolTip.visible: hovered || copied || (activeFocus && InputModality.keyboard)
+            ToolTip.delay: copied ? 0 : Tokens.tooltipDelay
+            Accessible.name: text
+            onClicked: {
+                page.remote.copyCode()
+                copied = true
+                copiedTimer.restart()
+            }
+            Timer {
+                id: copiedTimer
+                interval: 1500
+                onTriggered: copy.copied = false
+            }
+        }
+        Item {
+            visible: pairing.coded
             Layout.fillWidth: true
-            spacing: 8
-
-            // While the list is read, it is not yet empty.
-            BusyIndicator {
-                Layout.alignment: Qt.AlignRight
-                Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
-                visible: page.remote.busy && page.remote.links.length === 0
-                running: visible
-            }
-            Label {
-                Layout.alignment: Qt.AlignRight
-                visible: !page.remote.busy && page.remote.links.length === 0
-                text: "Ninguno"
-                color: Tokens.muted
-            }
-
-            Repeater {
-                model: page.remote.links
-
-                ColumnLayout {
-                    id: link
-
-                    required property var modelData
-                    readonly property bool confirming: page.revokeId === modelData.id
-
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: link.modelData.name + " · desde el " + link.modelData.since
-                            elide: Text.ElideRight
-                        }
-                        Button {
-                            visible: !link.confirming
-                            text: "Desvincular…"
-                            enabled: !page.remote.busy
-                            onClicked: page.revokeId = link.modelData.id
-                            Accessible.name: "Desvincular " + link.modelData.name
-                        }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        visible: link.confirming
-                        text: "Las solicitudes pendientes de este navegador se cancelarán. "
-                              + "Las ya recibidas seguirán en Descargas."
-                        color: Tokens.muted
-                        wrapMode: Text.Wrap
-                    }
-                    // Windows order: the action, then Cancelar.
-                    RowLayout {
-                        Layout.alignment: Qt.AlignRight
-                        visible: link.confirming
-                        spacing: 8
-
-                        Button {
-                            highlighted: true
-                            text: "Desvincular"
-                            enabled: !page.remote.busy
-                            onClicked: {
-                                page.remote.revokeLink(link.modelData.id)
-                                page.revokeId = ""
-                            }
-                            Accessible.name: "Desvincular " + link.modelData.name
-                        }
-                        Button {
-                            text: "Cancelar"
-                            onClicked: page.revokeId = ""
-                        }
-                    }
-                }
+        }
+        Button {
+            id: generate
+            text: pairing.coded ? "Generar otro código" : "Generar código"
+            enabled: !page.remote.busy
+            onClicked: {
+                page.justLinked = false
+                page.remote.generatePairingCode()
             }
         }
     }
 
-    SettingRow {
-        id: pairing
+    Label {
         visible: page.remote.registered
-        label: "Vincular otro"
+        Layout.topMargin: 24
+        Layout.bottomMargin: 4
+        text: "Navegadores"
+        font.family: Tokens.display
+        font.pixelSize: Tokens.subSize
+        font.weight: Font.DemiBold
+        Accessible.role: Accessible.Heading
+    }
 
-        ColumnLayout {
-            id: pairingColumn
+    // While the list is read, it is not yet empty.
+    BusyIndicator {
+        Layout.topMargin: 10
+        Layout.preferredWidth: 20
+        Layout.preferredHeight: 20
+        visible: page.remote.registered && page.remote.busy && page.remote.links.length === 0
+        running: visible
+    }
+    Label {
+        Layout.topMargin: 10
+        visible: page.remote.registered && !page.remote.busy && page.remote.links.length === 0
+        text: "Ninguno"
+        color: Tokens.muted
+    }
 
-            // Under its name in a narrow window, it starts at the left.
-            readonly property int side: pairing.stacked ? Qt.AlignLeft : Qt.AlignRight
+    // By number: reading the list again keeps the rows, and the keyboard in them.
+    Repeater {
+        model: page.remote.links.length
 
-            Layout.fillWidth: true
-            spacing: 8
+        SettingRow {
+            id: browser
+            required property int index
+            readonly property var link: page.remote.links[index] ?? { id: "", name: "", since: "" }
 
-            // The code and the way to copy it, side by side.
-            RowLayout {
-                Layout.alignment: pairingColumn.side
-                visible: page.remote.code.length > 0
-                spacing: 8
+            label: link.name
+            detail: "Vinculado el " + link.since
 
-                Label {
-                    text: page.remote.code
-                    font.family: Tokens.display
-                    font.pixelSize: Tokens.titleSize
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: 2
-                    Accessible.name: "Código de vinculación: " + text
-                }
-                ToolButton {
-                    id: copy
-                    property bool copied: false
-                    text: copied ? "Copiado" : "Copiar el código"
-                    display: T.AbstractButton.IconOnly
-                    icon.source: Theme.source(copied ? Theme.icon.check : Theme.icon.copy)
-                    icon.width: 16
-                    icon.height: 16
-                    icon.color: copied ? Tokens.success : "transparent"
-                    ToolTip.visible: hovered || copied || (activeFocus && InputModality.keyboard)
-                    ToolTip.delay: copied ? 0 : Theme.tooltipDelay
-                    ToolTip.timeout: Theme.tooltipTimeout
-                    ToolTip.text: text
-                    Accessible.name: text
-                    onClicked: {
-                        page.remote.copyCode()
-                        copied = true
-                        copiedTimer.restart()
-                    }
-                    Timer {
-                        id: copiedTimer
-                        interval: 1500
-                        onTriggered: copy.copied = false
-                    }
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: page.remote.code.length > 0
-                text: "Introdúcelo en la web de AnimeHub"
-                      + (page.remote.expiresText.length > 0 ? " antes de las " + page.remote.expiresText : "")
-                color: Tokens.muted
-                horizontalAlignment: pairing.stacked ? Text.AlignLeft : Text.AlignRight
-                wrapMode: Text.Wrap
-            }
-            // The code was used: it goes, and this says why.
-            Label {
-                Layout.alignment: pairingColumn.side
-                visible: page.justLinked && page.remote.code.length === 0
-                text: "Navegador vinculado"
-                color: Tokens.success
-            }
             Button {
-                Layout.alignment: pairingColumn.side
-                text: page.remote.code ? "Generar otro código" : "Generar código"
+                text: "Desvincular…"
                 enabled: !page.remote.busy
+                Accessible.name: "Desvincular " + browser.link.name
                 onClicked: {
-                    page.justLinked = false
-                    page.remote.generatePairingCode()
+                    const id = browser.link.id
+                    question.ask("¿Desvincular " + browser.link.name + "?",
+                                 "Las solicitudes pendientes de este navegador se cancelarán. "
+                                 + "Las ya recibidas seguirán en Descargas.",
+                                 "Desvincular", "Cancelar", () => page.remote.revokeLink(id))
                 }
             }
         }
@@ -253,5 +196,12 @@ ColumnLayout {
         text: page.remote.error
         color: Tokens.danger
         wrapMode: Text.Wrap
+        Accessible.role: Accessible.AlertMessage
+    }
+
+    ConfirmDialog {
+        id: question
+        // Its button may have gone with the browser.
+        onClosed: generate.forceActiveFocus(InputModality.reason)
     }
 }

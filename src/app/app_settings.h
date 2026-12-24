@@ -28,8 +28,9 @@ class AppSettings final : public QObject {
                    downloadDirectoryChanged)
     Q_PROPERTY(
         QStringList providerOrder READ providerOrder WRITE setProviderOrder NOTIFY providersChanged)
-    // Ajustes' provider switches, MEGA to 1Fichier: [{key, name, checked, enabled, reason}].
-    // MP4Upload and 1Fichier are off and unavailable while JDownloader is not used; the last
+    // Ajustes' provider switches, MEGA to 1Fichier:
+    // [{key, name, direct, checked, enabled, reason}].
+    // Those that are not `direct` are off and unavailable while JDownloader is not used; the last
     // usable one on cannot go off. `reason` says why a switch cannot be used.
     Q_PROPERTY(QVariantList providerSwitches READ providerSwitches NOTIFY providersChanged)
     Q_PROPERTY(bool dubbed READ dubbed WRITE setDubbed NOTIFY dubbedChanged)
@@ -44,11 +45,9 @@ class AppSettings final : public QObject {
     // ("vlc", platform::playerKey) or "system". A player that is no longer there counts as
     // "system".
     Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY playerChanged)
-    Q_PROPERTY(bool potPlayerFound READ potPlayerFound CONSTANT)
-    // What "Reproductor" offers, in order: [{key, name}], the key as `player` takes it.
+    // What "Reproductor" offers, in order: [{key, name, detail}], the key as `player` takes it and
+    // what that player does with the minute, the next episodes and the watched mark.
     Q_PROPERTY(QVariantList playerOptions READ playerOptions NOTIFY playersChanged FINAL)
-    // What those players do with the minute, the list and the watched mark.
-    Q_PROPERTY(QString playerInfo READ playerInfo NOTIFY playersChanged FINAL)
     // The system's default player, when AnimeHub can follow it and does not use it: {text,
     // action, dismiss}, the notice and its two buttons; empty when there is nothing to suggest.
     Q_PROPERTY(
@@ -164,12 +163,10 @@ public:
     [[nodiscard]] QString speedLimitText() const;
     [[nodiscard]] QString player() const;
     void setPlayer(const QString& player);
-    [[nodiscard]] bool potPlayerFound() const;
     [[nodiscard]] QVariantList playerOptions() const;
-    [[nodiscard]] QString playerInfo() const;
     [[nodiscard]] QVariantMap playerSuggestion() const;
     // Looks for the players again: one may have been installed, removed or made the default since.
-    // Ajustes calls it when it opens. The suggestion is known a moment later.
+    // Reproducción calls it when it opens. The system's default is known a moment later.
     Q_INVOKABLE void refreshPlayers();
     // The two answers to the suggestion: its player from now on, or not to see it again until the
     // default changes. Choosing any player answers it too.
@@ -281,7 +278,7 @@ signals:
     void providersChanged();
     void dubbedChanged();
     void maxConcurrentChanged();
-    // The players found.
+    // The players found, and the system's default among them.
     void playersChanged();
     void speedLimitChanged();
     void playerChanged();

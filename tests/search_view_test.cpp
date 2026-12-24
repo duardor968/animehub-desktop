@@ -398,6 +398,9 @@ private slots:
         QCOMPARE(palette.at(0), QStringLiteral("Ajustes de red"));
         search.activate(0);
         QCOMPARE(action.takeFirst().first().toString(), QStringLiteral("settings.network"));
+        search.setQuery(QStringLiteral("reproductor")); // its own category, not General
+        search.activate(0);
+        QCOMPARE(action.takeFirst().first().toString(), QStringLiteral("settings.playback"));
     }
 
     // The library changes while it is open: a work that left it opens in the catalog.

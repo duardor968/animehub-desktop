@@ -270,7 +270,10 @@ void AppSettings::refreshPlayers() {
     emit playerChanged();
     util::inPool(this, player_source_.byDefault,
                  [this](const std::optional<platform::PlayerApp>& player) {
-                     default_player_ = player;
+                     if (default_player_ != player) {
+                         default_player_ = player;
+                         emit playersChanged(); // what the system's option does
+                     }
                      emit playerSuggestionChanged();
                  });
 }
@@ -303,53 +306,34 @@ void AppSettings::setPlayer(const QString& player) {
     write(kPlayer, player);
 }
 
-bool AppSettings::potPlayerFound() const {
-    return std::ranges::contains(installedPlayers(), platform::PlayerId::PotPlayer,
-                                 &platform::PlayerApp::id);
-}
-
 QVariantList AppSettings::playerOptions() const {
-    const auto option = [](const QString& key, const QString& name) {
-        return QVariantMap{{QStringLiteral("key"), key}, {QStringLiteral("name"), name}};
+    const auto option = [](const QString& key, const QString& name, const QString& detail) {
+        return QVariantMap{{QStringLiteral("key"), key},
+                           {QStringLiteral("name"), name},
+                           {QStringLiteral("detail"), detail}};
+    };
+    const auto does = [](platform::PlayerId id) {
+        return id == platform::PlayerId::Showtime
+                   ? QStringLiteral("Guarda el minuto, con un solo episodio cada vez")
+                   : QStringLiteral("Guarda el minuto y sigue con los siguientes episodios");
     };
 #ifdef Q_OS_WIN
-    QVariantList options{option(QStringLiteral("mpv"), QStringLiteral("Incluido (mpv)"))};
+    const auto mpv = QStringLiteral("Incluido (mpv)");
 #else
-    QVariantList options{option(QStringLiteral("mpv"), QStringLiteral("mpv"))};
+    const auto mpv = QStringLiteral("mpv");
 #endif
+    QVariantList options{option(QStringLiteral("mpv"), mpv, does(platform::PlayerId::Mpv))};
     for (const auto& app : installedPlayers()) {
-        options.append(option(platform::playerKey(app.id), platform::playerName(app.id)));
+        options.append(
+            option(platform::playerKey(app.id), platform::playerName(app.id), does(app.id)));
     }
-    options.append(option(QStringLiteral("system"), QStringLiteral("Aplicación predeterminada")));
+    // One AnimeHub can follow is followed there too.
+    options.append(option(QStringLiteral("system"), QStringLiteral("Aplicación predeterminada"),
+                          default_player_
+                              ? platform::playerName(default_player_->id) + QStringLiteral(" · ") +
+                                    does(default_player_->id)
+                              : QStringLiteral("Abrir un episodio lo marca como visto")));
     return options;
-}
-
-QString AppSettings::playerInfo() const {
-#ifdef Q_OS_WIN
-    QStringList names{QStringLiteral("El reproductor incluido")};
-#else
-    QStringList names{QStringLiteral("mpv")};
-#endif
-    bool showtime = false;
-    for (const auto& app : installedPlayers()) {
-        if (app.id == platform::PlayerId::Showtime) {
-            showtime = true;
-        } else {
-            names.append(platform::playerName(app.id));
-        }
-    }
-    const auto last = names.takeLast();
-    auto text = names.isEmpty()
-                    ? QStringLiteral("%1 guarda el minuto en el que te quedas y sigue con los "
-                                     "siguientes episodios descargados.")
-                          .arg(last)
-                    : QStringLiteral("%1 y %2 guardan el minuto en el que te quedas y siguen con "
-                                     "los siguientes episodios descargados.")
-                          .arg(names.join(QStringLiteral(", ")), last);
-    if (showtime) {
-        text += QStringLiteral(" Showtime guarda el minuto, con un solo episodio cada vez.");
-    }
-    return text + QStringLiteral(" Con otra aplicación, abrir un episodio lo marca como visto.");
 }
 
 QVariantMap AppSettings::playerSuggestion() const {
@@ -362,21 +346,16 @@ QVariantMap AppSettings::playerSuggestion() const {
         return {};
     }
     const auto name = platform::playerName(app->id);
-    auto text =
-        QStringLiteral("%1 es tu reproductor predeterminado. También puede guardar el minuto "
-                       "en el que te quedas y seguir con los siguientes episodios.");
+    auto text = QStringLiteral("%1 es tu reproductor predeterminado");
     if (app->id == platform::PlayerId::Mpv) {
 #ifdef Q_OS_WIN
         // The user's own mpv, apart from the bundled one.
-        text = QStringLiteral("Tu %1 es el reproductor predeterminado. También puede guardar el "
-                              "minuto en el que te quedas y seguir con los siguientes episodios, "
-                              "con tu configuración.");
+        text = QStringLiteral("Tu %1, con tu configuración, es el reproductor predeterminado");
 #else
         return {}; // the system's mpv is the one "mpv" uses
 #endif
     } else if (app->id == platform::PlayerId::Showtime) {
-        text = QStringLiteral("%1 es tu reproductor predeterminado. También puede guardar el "
-                              "minuto en el que te quedas.");
+        text = QStringLiteral("%1 es tu reproductor predeterminado, con un solo episodio cada vez");
     } else if (platform::playerKey(app->id) == current) {
         return {};
     }
@@ -900,6 +879,7 @@ QVariantList AppSettings::providerSwitches() const {
         switches.append(QVariantMap{
             {QStringLiteral("key"), api::providerKey(provider)},
             {QStringLiteral("name"), api::providerLabel(provider)},
+            {QStringLiteral("direct"), downloads::DownloadManager::isNative(provider)},
             {QStringLiteral("checked"), checked},
             {QStringLiteral("enabled"), usable(provider) && !last},
             {QStringLiteral("reason"), !usable(provider) ? QStringLiteral("Necesita JDownloader")

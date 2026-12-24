@@ -15,6 +15,7 @@ Item {
     signal applied()
 
     property bool syncing: false
+    property bool inMB: true
 
     function focusToggle(reason) {
         toggle.forceActiveFocus(reason !== undefined ? reason : Qt.TabFocusReason)
@@ -38,8 +39,7 @@ Item {
             return
         syncing = true
         const kbps = settings.nativeLimitKBps
-        const inMB = kbps >= 1000 && kbps % 10 === 0
-        unitBox.currentIndex = inMB ? 0 : 1
+        inMB = kbps >= 1000 && kbps % 10 === 0
         valueField.text = formatValue(kbps, inMB)
         syncing = false
     }
@@ -51,8 +51,15 @@ Item {
         const num = Number(raw)
         if (!Number.isFinite(num) || num <= 0)
             return -1
-        const kbps = unitBox.currentIndex === 0 ? Math.round(num * 1000) : Math.round(num)
+        const kbps = inMB ? Math.round(num * 1000) : Math.round(num)
         return Math.max(1, Math.min(1000000, kbps))
+    }
+
+    // The number stays as written and counts in the other unit.
+    function choose(mega) {
+        inMB = mega
+        if (!showApply)
+            commit()
     }
 
     function commit() {
@@ -104,7 +111,7 @@ Item {
             Layout.row: 0
             Layout.column: editor.showApply ? 2 : 0
             Layout.alignment: (editor.showApply ? Qt.AlignRight : Qt.AlignLeft) | Qt.AlignVCenter
-            Accessible.name: "Limitar velocidad de descarga"
+            Accessible.name: "Límite de velocidad"
             onToggled: editor.settings.nativeLimitEnabled = checked
         }
 
@@ -123,7 +130,7 @@ Item {
             validator: RegularExpressionValidator {
                 regularExpression: /[0-9]*([.,][0-9]{0,2})?/
             }
-            Accessible.name: "Límite de velocidad"
+            Accessible.name: "Velocidad máxima"
             onEditingFinished: {
                 if (!editor.showApply)
                     editor.commit()
@@ -135,18 +142,22 @@ Item {
             }
         }
 
-        ComboBox {
-            id: unitBox
+        SegmentedControl {
             Layout.row: editor.showApply ? 1 : 0
             Layout.column: editor.showApply ? 1 : 2
-            Layout.preferredWidth: 86
             Layout.alignment: Qt.AlignVCenter
             enabled: toggle.checked
-            model: ["MB/s", "KB/s"]
-            Accessible.name: "Unidad de límite de velocidad"
-            onActivated: {
-                if (!editor.showApply)
-                    editor.commit()
+            Accessible.name: "Unidad"
+
+            SegmentButton {
+                text: "MB/s"
+                selected: editor.inMB
+                onClicked: editor.choose(true)
+            }
+            SegmentButton {
+                text: "KB/s"
+                selected: !editor.inMB
+                onClicked: editor.choose(false)
             }
         }
 

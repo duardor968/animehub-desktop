@@ -672,36 +672,44 @@ private slots:
             }
             return std::pair(keys, names);
         };
+        // What the list says each one does, beside its name.
+        const auto details = [&settings] {
+            QStringList texts;
+            for (const auto& option : settings.playerOptions()) {
+                texts.append(option.toMap().value(QStringLiteral("detail")).toString());
+            }
+            return texts;
+        };
+        const auto follows =
+            QStringLiteral("Guarda el minuto y sigue con los siguientes episodios");
+        const auto opens = QStringLiteral("Abrir un episodio lo marca como visto");
 #ifdef Q_OS_WIN
         const auto bundled = QStringLiteral("Incluido (mpv)");
-        const auto subject = QStringLiteral("El reproductor incluido");
 #else
         const auto bundled = QStringLiteral("mpv");
-        const auto subject = QStringLiteral("mpv");
 #endif
         QCOMPARE(offered().first, (QStringList{QStringLiteral("mpv"), QStringLiteral("system")}));
         QCOMPARE(offered().second,
                  (QStringList{bundled, QStringLiteral("Aplicación predeterminada")}));
-        QCOMPARE(settings.playerInfo(),
-                 subject + QStringLiteral(" guarda el minuto en el que te quedas y sigue con los "
-                                          "siguientes episodios descargados. Con otra aplicación, "
-                                          "abrir un episodio lo marca como visto."));
+        QCOMPARE(details(), (QStringList{follows, opens}));
         settings.setPlayer(QStringLiteral("vlc")); // not there
         QCOMPARE(settings.player(), QStringLiteral("mpv"));
         QCOMPARE(settings.playerChoice().kind, PlayerKind::Bundled);
 
         // Installed since: seen once looked for again.
         installed = {{.id = PlayerId::PotPlayer, .program = QStringLiteral("p.exe")},
-                     {.id = PlayerId::Vlc, .program = QStringLiteral("v.exe")}};
+                     {.id = PlayerId::Vlc, .program = QStringLiteral("v.exe")},
+                     {.id = PlayerId::Showtime, .program = QStringLiteral("s")}};
         QSignalSpy players(&settings, &AppSettings::playersChanged);
         settings.refreshPlayers();
         QCOMPARE(players.size(), 1);
-        QVERIFY(settings.potPlayerFound());
         QCOMPARE(offered().first, (QStringList{QStringLiteral("mpv"), QStringLiteral("potplayer"),
-                                               QStringLiteral("vlc"), QStringLiteral("system")}));
-        QVERIFY(settings.playerInfo().startsWith(
-            subject + QStringLiteral(", PotPlayer y VLC guardan el minuto en el que te quedas y "
-                                     "siguen con")));
+                                               QStringLiteral("vlc"), QStringLiteral("showtime"),
+                                               QStringLiteral("system")}));
+        QCOMPARE(details(),
+                 (QStringList{follows, follows, follows,
+                              QStringLiteral("Guarda el minuto, con un solo episodio cada vez"),
+                              opens}));
         settings.setPlayer(QStringLiteral("vlc"));
         QCOMPARE(settings.player(), QStringLiteral("vlc"));
         const auto choice = settings.playerChoice();
@@ -754,9 +762,10 @@ private slots:
         by_default = vlc;
         QVERIFY(look(settings));
         QCOMPARE(suggested(QStringLiteral("text")),
-                 QStringLiteral("VLC es tu reproductor predeterminado. También puede guardar el "
-                                "minuto en el que te quedas y seguir con los siguientes "
-                                "episodios."));
+                 QStringLiteral("VLC es tu reproductor predeterminado"));
+        // The system's option is that player: it says what it does there.
+        QCOMPARE(settings.playerOptions().last().toMap().value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("VLC · Guarda el minuto y sigue con los siguientes episodios"));
         QCOMPARE(suggested(QStringLiteral("action")), QStringLiteral("Usar VLC"));
         QCOMPARE(suggested(QStringLiteral("dismiss")), QStringLiteral("No volver a mostrar"));
         settings.acceptPlayerSuggestion();
@@ -782,8 +791,8 @@ private slots:
         by_default = showtime;
         QVERIFY(look(settings));
         QCOMPARE(suggested(QStringLiteral("text")),
-                 QStringLiteral("Showtime es tu reproductor predeterminado. También puede guardar "
-                                "el minuto en el que te quedas."));
+                 QStringLiteral("Showtime es tu reproductor predeterminado, con un solo episodio "
+                                "cada vez"));
         settings.setPlayer(QStringLiteral("system"));
         QVERIFY(settings.playerSuggestion().isEmpty());
         QSettings(path, QSettings::IniFormat).remove(QStringLiteral("playback"));
@@ -798,10 +807,8 @@ private slots:
         by_default = PlayerApp{.id = PlayerId::Mpv, .program = QStringLiteral("mpv")};
         QVERIFY(look(dismissed));
 #ifdef Q_OS_WIN
-        QVERIFY(dismissed.playerSuggestion()
-                    .value(QStringLiteral("text"))
-                    .toString()
-                    .startsWith(QStringLiteral("Tu mpv es el reproductor predeterminado.")));
+        QCOMPARE(dismissed.playerSuggestion().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Tu mpv, con tu configuración, es el reproductor predeterminado"));
         dismissed.acceptPlayerSuggestion();
         QCOMPARE(dismissed.player(), QStringLiteral("system"));
 #else
