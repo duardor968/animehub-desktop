@@ -63,6 +63,7 @@ Item {
         app.library.filter = Number(app.settings.value("library/filter", 0)) || 0
         app.library.onDiskOnly = String(app.settings.value("library/onDiskOnly", false)) === "true"
         app.library.grouped = String(app.settings.value("library/grouped", true)) === "true"
+        app.library.order = Number(app.settings.value("library/order", 0)) || 0
     }
     Connections {
         target: page.app.library
@@ -73,8 +74,13 @@ Item {
             page.app.settings.setValue("library/onDiskOnly", page.app.library.onDiskOnly)
             page.app.settings.setValue("library/grouped", page.app.library.grouped)
         }
+        function onOrderChanged() {
+            page.app.settings.setValue("library/order", Number(page.app.library.order))
+        }
     }
 
+    // Something floats over the foot of the page.
+    readonly property bool selectionBarVisible: beside.pane === 3 && (gridPane.item as LibraryGrid)?.selecting === true
     readonly property AnimePage animePage: animePane.item as AnimePage
     readonly property FranchisePage franchisePage: franchisePane.item as FranchisePage
 
@@ -189,11 +195,7 @@ Item {
             onFranchiseActivated: (id, quiet) => page.openFranchise(id, quiet)
             onActionFailed: text => page.actionFailed(text)
             onRemoveRequested: (slug, title) => removal.show([slug], title, page.app.library.archivedOnly)
-            onCreateFranchiseRequested: (slug, title) => {
-                createGroup.slug = slug
-                groupTitle.text = title
-                createGroup.open()
-            }
+            onCreateFranchiseRequested: (slug, title) => createGroup.askFor([slug], title)
             onSearchCatalog: text => page.searchCatalog(text)
             onWidthChanged: if (width > 0) page.app.settings.setValue("library/listWidth", Math.round(width))
         }
@@ -229,27 +231,24 @@ Item {
                 id: franchisePane
                 shown: beside.pane === 2
                 sourceComponent: FranchisePage {
-                    model: page.app.library
+                    app: page.app
                     steps: [{ text: "Biblioteca", go: () => page.select("") }]
-                    onActionFailed: text => page.actionFailed(text)
                     onActivated: slug => page.select(slug)
                     onBack: page.back()
                     onRemoveRequested: (slugs, title) => removal.show(slugs, title, page.app.library.archivedOnly)
                 }
             }
             LazyPage {
+                id: gridPane
                 shown: beside.pane === 3
                 sourceComponent: LibraryGrid {
-                    library: page.app.library
+                    app: page.app
                     emptyText: page.emptyText
-                    emptyDetail: page.app.library.archivedOnly
-                                 ? "Al quitar un anime de la biblioteca puedes archivarlo: se guarda aquí "
-                                   + "tal como está, avisos incluidos."
-                                 : ""
-                    emptyAction: page.app.library.archivedOnly ? "Volver a la biblioteca" : ""
-                    onEmptyActed: page.app.library.archivedOnly = false
                     onActivated: slug => page.select(slug)
                     onFranchiseActivated: id => page.openFranchise(id)
+                    onBrowseCatalog: page.browseCatalog()
+                    onRemoveRequested: (slugs, title) => gridRemoval.show(slugs, title, page.app.library.archivedOnly)
+                    onCreateFranchiseRequested: (slugs, title) => createGroup.askFor(slugs, title)
                 }
             }
             LazyPage {
@@ -270,25 +269,33 @@ Item {
         model: page.app.library
         onCompleted: page.select("")
     }
+    // Asked from the grid, which stays where it is.
+    LibraryRemovalDialog {
+        id: gridRemoval
+        model: page.app.library
+    }
     ModalDialog {
         id: createGroup
         objectName: "createFranchiseDialog"
-        property string slug
+        property var slugs: []
         property string failure: ""
         width: 480
         title: "Crear franquicia"
+        function askFor(works, name) {
+            slugs = works
+            groupTitle.text = name
+            open()
+        }
         function submit() {
             if (!groupTitle.text.trim().length) return
-            if (page.app.library.createFranchise(groupTitle.text, slug)) {
-                page.showHistory = false
-                page.selected = ""
-                page.selectedGroup = page.app.library.franchise.id
+            if (page.app.library.createFranchise(groupTitle.text, slugs)) {
+                page.openFranchise(page.app.library.franchise.id)
                 close()
             } else {
                 failure = page.app.library.error
             }
         }
-        // The anime's title is a suggestion: typing replaces it.
+        // The title of a single anime is a suggestion: typing replaces it.
         onAboutToShow: {
             failure = ""
             groupTitle.forceActiveFocus(InputModality.reason)
@@ -315,15 +322,15 @@ Item {
                     Layout.topMargin: 2
                     glyph: Theme.icon.warning
                     size: 13
-                    color: Theme.danger
+                    color: Tokens.danger
                 }
 
                 Label {
                     Layout.fillWidth: true
                     text: createGroup.failure
                     wrapMode: Text.Wrap
-                    color: Theme.danger
-                    font.pixelSize: Theme.caption
+                    color: Tokens.danger
+                    font.pixelSize: Tokens.metaSize
                 }
             }
         }

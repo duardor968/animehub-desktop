@@ -15,7 +15,6 @@ Rectangle {
 
     required property AppController app
     readonly property var featured: app.library.featured
-    readonly property var posters: app.library.overview
     // The menu, the dialog and the notice, over the end of the sheet.
     property bool popups: true
 

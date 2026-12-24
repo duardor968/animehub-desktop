@@ -4,7 +4,8 @@ import AnimeHub.Controls
 
 // An anime as its poster, with its title on up to two lines and one caption under it; a cut title
 // shows whole in a tooltip. Its disc shows under the pointer or the keyboard, or always with
-// `quickAtRest`.
+// `quickAtRest`. Where several can be chosen (`selectable`) it is by its corner, or with Ctrl or
+// Mayús held.
 Card {
     id: root
 
@@ -17,6 +18,16 @@ Card {
     property bool quickAtRest: false
     // A franchise: its other works peek from behind the poster.
     property bool stacked: false
+    // Of the caption: "bad" for a download that failed.
+    property string mood: ""
+    // What the disc does, when there is more to say than its kind: «Continuar ep. 5».
+    property string quickName
+
+    property bool selectable: false
+    property bool selected: false
+    // Others are chosen: the whole card chooses, and its corner shows at half strength.
+    property bool selecting: false
+    signal chosen(bool extend)
 
     readonly property bool lit: hovered || disc.hovered || ribbonHover.hovered || focusShown
 
@@ -25,6 +36,8 @@ Card {
     Accessible.name: [text, caption, detail, fresh ? "nuevo" : "", owned ? "en tu biblioteca" : ""]
                      .filter(part => part !== "").join(", ")
     Accessible.description: quickAction !== "" ? disc.text + " (Mayús+Intro)" : ""
+    Accessible.checkable: selectable && selecting
+    Accessible.checked: selected
     ToolTip.visible: (hovered || focusShown) && !disc.hovered && !ribbonHover.hovered && title.truncated
     ToolTip.delay: Tokens.tooltipDelay
     ToolTip.timeout: Tokens.tooltipTimeout
@@ -51,6 +64,26 @@ Card {
             source: root.posterUrl
             marked: !disc.visible
 
+            Rectangle {
+                anchors.fill: parent
+                visible: root.selected
+                radius: frame.radius
+                color: "transparent"
+                border.width: 2
+                border.color: Tokens.accent
+            }
+            SelectionMark {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                visible: root.selectable
+                size: 38
+                radius: frame.radius
+                checked: root.selected
+                rowHovered: root.lit
+                selecting: root.selecting
+                Accessible.name: "Seleccionar " + root.text
+                onChosen: extend => root.chosen(extend)
+            }
             LibraryRibbon {
                 visible: root.owned
                 anchors.right: parent.right
@@ -66,8 +99,9 @@ Card {
             PlayDisc {
                 id: disc
                 anchors.centerIn: parent
-                visible: root.quickAction !== "" && (root.quickAtRest || root.lit)
+                visible: root.quickAction !== "" && !root.selecting && (root.quickAtRest || root.lit)
                 kind: root.quickAction || "play"
+                text: root.quickName || look.text
                 emphasized: root.lit
                 Accessible.name: text + ", " + root.text
                 onClicked: root.acted()
@@ -101,8 +135,11 @@ Card {
             anchors.topMargin: 3
             width: parent.width
             text: root.caption
+            // What failed is said whole, in the room a short title leaves.
+            wrapMode: Text.Wrap
+            maximumLineCount: root.mood === "bad" && title.lineCount < 2 ? 2 : 1
             elide: Text.ElideRight
-            color: Tokens.muted
+            color: root.mood === "bad" ? Tokens.danger : Tokens.muted
             font.pixelSize: Tokens.metaSize
             Accessible.ignored: true
         }
@@ -117,5 +154,13 @@ Card {
             font.pixelSize: Tokens.metaSize
             Accessible.ignored: true
         }
+    }
+
+    // A click that chooses, as in any list; the rest goes on to the card.
+    MouseArea {
+        anchors.fill: parent
+        enabled: root.selectable
+        onPressed: mouse => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+        onClicked: mouse => root.chosen(mouse.modifiers & Qt.ShiftModifier)
     }
 }
