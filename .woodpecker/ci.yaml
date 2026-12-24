@@ -27,7 +27,7 @@ steps:
         libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0
         libxcb-xinerama0 libxcb-xkb1 libxcb-xinput0 libx11-xcb1 libxrender1 libxi6 libsm6 libice6
         libssl-dev libsecret-1-dev mpv aria2 fonts-dejavu-core dbus dbus-x11 gnome-keyring ccache
-        clang-tidy-20
+        clang-tidy-20 xvfb
         >/tmp/apt.log && apt-get autoclean -qq -o Dir::Cache::Archives="$${APT_CACHE}"'
         || { cat /tmp/apt.log; exit 1; }
       - grep -E '^(Need to get|Fetched)' /tmp/apt.log || echo "apt downloaded nothing"
@@ -66,3 +66,6 @@ steps:
         XDG_DATA_HOME="$(mktemp -d)" dbus-run-session -- sh -c 'printf ci |
         gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
         ANIMEHUB_TEST_KEYRING=private ctest --preset linux-debug'
+      # Every page used as a person would, on a synthetic library and without network. Woodpecker keeps
+      # no artifacts: the capture of where a flow failed stays in the agent's cache until it fails again.
+      - python3 scripts/smoke.py --jobs 4 flows --out /ci-cache/artifacts/animehub-desktop/flows

@@ -66,3 +66,14 @@ jobs:
       - name: Test
         shell: pwsh
         run: ctest --preset windows-debug
+      # Every page used as a person would, on a synthetic library and without network.
+      - name: Flows
+        shell: pwsh
+        run: python scripts/smoke.py --jobs 4 flows
+      - name: Keep where the flows failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: flows
+          path: out/smoke/flows
+          if-no-files-found: ignore
