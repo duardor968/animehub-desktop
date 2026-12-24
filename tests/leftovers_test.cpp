@@ -17,6 +17,13 @@ using namespace Qt::StringLiterals;
 class LeftoversTest final : public QObject {
     Q_OBJECT
 
+    // Out of the queue, with the search for its partial files over: one made meanwhile would be
+    // taken for what it left.
+    void cancelled() {
+        f_.manager->cancelSeries(kFrieren);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.repository->abandoned()->isEmpty(), kDownloadTestTimeout);
+    }
+
     FakeDownloadFixture f_;
 
 private slots:
@@ -118,7 +125,7 @@ private slots:
         const auto link = f_.downloadsDir + u"/Sousou no Frieren"_s;
         QVERIFY(linkFolder(real, link));
         QVERIFY(f_.enqueueMany(kFrieren, {2}));
-        f_.manager->cancelSeries(kFrieren); // its record
+        cancelled(); // its record
         const auto partial = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s);
         file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part.aria2"_s);
         QCOMPARE(sweep(), 0);
@@ -137,7 +144,7 @@ private slots:
         const auto other = f_.root->filePath(u"Before"_s);
         const auto now = std::exchange(f_.downloadsDir, other);
         QVERIFY(f_.enqueueMany(kFrieren, {1}));
-        f_.manager->cancelSeries(kFrieren);
+        cancelled();
         const auto partial = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s);
         file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part.aria2"_s);
         f_.downloadsDir = now;
@@ -149,7 +156,7 @@ private slots:
     // with its record or aria2's control file, it is a transfer of ours.
     void aPartialWithoutATraceOfOursStays() {
         QVERIFY(f_.enqueueMany(kFrieren, {3}));
-        f_.manager->cancelSeries(kFrieren);
+        cancelled();
         const auto foreign = file(u"Sousou no Frieren/Sousou no Frieren - 01.mp4.part"_s);
         const auto other = file(u"Sousou no Frieren/Sousou no Frieren - 02.mp4.mega"_s);
         const auto recorded = file(u"Sousou no Frieren/Sousou no Frieren - 03.mp4.mega"_s);

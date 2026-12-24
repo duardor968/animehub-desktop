@@ -5,6 +5,7 @@ waiting for. Things are found by what a person reads or hears of them, never by 
 that a page can be laid out anew without touching its flow."""
 
 import contextlib
+import json
 import sqlite3
 import time
 import traceback
@@ -235,6 +236,10 @@ def downloads_order(app):
 def downloads_lead(app):
     """The series on top with the keyboard: its menu, an episode that goes and comes back, and what
     takes the focus once the series is not there."""
+    def held(what):
+        """Of what has the keyboard; the page hands it on once the rows are where they go."""
+        return (app.focus() or {}).get(what)
+
     queue_three(app)
 
     app.click(f"Episodios de {FIRST}")
@@ -264,7 +269,7 @@ def downloads_lead(app):
         else:
             app.js(f"app.downloads.cancelSeries('{slugify(FIRST)}')")
         app.until("nothing is left", lambda: not app.sees(f"Episodios de {FIRST}"))
-        expect(app.focus()["shown"], f"the keyboard on what is seen, not on {app.focus()}")
+        app.until("the keyboard goes to what is seen", lambda: held("shown"))
         app.click("Deshacer")
         app.until("it comes back", lambda: app.sees(f"Pausar, {FIRST}"))
 
@@ -272,10 +277,9 @@ def downloads_lead(app):
     app.click(f"Reanudar, {FIRST}")
     app.run.gate.set()
     app.until("it ends", lambda: line_of(app, "Completadas") == [FIRST], 60)
-    focus = app.focus()
-    first = next(button for button in app.find(role="Button", in_={"type": "PendingRow", "nth": 0})
-                 if not button["labels"][0].startswith("Descargar"))
-    expect(focus["box"] == first["box"], f"the keyboard on the first row left, not on {focus}")
+    app.until("the keyboard goes to the first row left", lambda: held("box") in [
+        button["box"] for button in app.find(role="Button", in_={"type": "PendingRow", "nth": 0})
+        if not button["labels"][0].startswith("Descargar")][:1])  # fmt: skip
 
 
 @flow("downloads-forced", transfers=True, prepare=slow_downloads,
@@ -844,12 +848,16 @@ def search(app):
         rows = [row for row in rows if row["box"][1] < int(SIZE.split("x")[1])]
         return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][1])]
 
+    def lists(what, holds):
+        """The list asked once for each look, until it holds what was typed."""
+        app.until(what, lambda: holds(listed()), 10)
+
     whole = listed()
     app.key("Tab", "Ctrl+F")
     app.type("tennis")
-    expect(listed() == ["Kumo no Shita no Tennis"], f"one work in the list, not {listed()}")
+    lists("one work in the list", lambda rows: rows == ["Kumo no Shita no Tennis"])
     app.key("Esc")
-    expect(listed() == whole, f"the whole list back, {whole}, not {listed()}")
+    lists("the whole list back", lambda rows: rows == whole)
     app.click("Inicio")  # the mouse, and then the keyboard at once
     app.key("Ctrl+F")
     for asked, title in {
@@ -859,10 +867,11 @@ def search(app):
         "segunda travesia": "Hoshikuzu Ferry",
     }.items():
         app.type(asked)
-        expect(title in listed()[:1], f"{title} first for «{asked}», not {listed()}")
-        expect(len(listed()) == (2 if title == "Hoshikuzu Ferry" else 1), "nothing else")
+        found = 2 if title == "Hoshikuzu Ferry" else 1
+        lists(f"{title} first for «{asked}», and nothing else",
+              lambda rows: rows[:1] == [title] and len(rows) == found)
         app.key("Ctrl+A", "Delete")
-    expect(listed() == whole, "the whole list back when nothing is asked")
+    lists("the whole list back when nothing is asked", lambda rows: rows == whole)
 
     app.type("mizu")
     app.click("Buscar en el catálogo", role="Button")
@@ -1980,10 +1989,12 @@ RESULTS = {"name": "searchResults"}
 
 def in_hand(app, when):
     """The title of the row that is lit, which is the one Return opens, and is on view."""
-    lit = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row))"
-                 ".filter(row => row?.highlighted).map(row => row.title).join(' | ')", **RESULTS)  # fmt: skip
-    opens = app.js("count ? itemAtIndex(root.search.current)?.title ?? 'one not in sight' : ''",
-                   **RESULTS)  # fmt: skip
+    # At once: an answer of the catalogue may come between two questions.
+    lit, opens = json.loads(app.js(
+        "JSON.stringify([Array.from({ length: count }, (_, row) => itemAtIndex(row))"
+        ".filter(row => row?.highlighted).map(row => row.title).join(' | '),"
+        " count ? itemAtIndex(root.search.current)?.title ?? 'one not in sight' : ''])",
+        **RESULTS))  # fmt: skip
     expect(lit == opens, f"the row that opens lit, {opens}, not «{lit}», at {when}")
     return lit
 
