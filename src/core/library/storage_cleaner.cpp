@@ -64,6 +64,7 @@ struct StorageCleaner::Job {
     Cleanup result;
     int restored = 0;
     int missing = 0;
+    bool stopped = false;
     QString error;
     QString touched; // the work whose files are being moved: announced once they all are
 };
@@ -88,6 +89,12 @@ void StorageCleaner::clean(const QStringList& paths, CleanupRules rules) {
     cleanNext();
 }
 
+void StorageCleaner::stop() {
+    if (job_) {
+        job_->stopped = true;
+    }
+}
+
 void StorageCleaner::announce() {
     if (const auto slug = std::exchange(job_->touched, {}); !slug.isEmpty()) {
         library_.announce(slug);
@@ -97,7 +104,7 @@ void StorageCleaner::announce() {
 void StorageCleaner::cleanNext() {
     auto& job = *job_;
     auto& repository = library_.repository();
-    while (job.next < job.paths.size() && job.result.error.isEmpty()) {
+    while (job.next < job.paths.size() && job.result.error.isEmpty() && !job.stopped) {
         const auto path = job.paths.at(job.next++);
         const auto stored = repository.storedFile(path);
         if (!stored) {
@@ -191,7 +198,7 @@ void StorageCleaner::restore(const QList<CleanedFile>& files) {
 
 void StorageCleaner::restoreNext() {
     auto& job = *job_;
-    while (job.next < job.files.size() && job.error.isEmpty()) {
+    while (job.next < job.files.size() && job.error.isEmpty() && !job.stopped) {
         const auto cleaned = job.files.at(job.next++);
         offThread(
             this,
@@ -225,7 +232,7 @@ void StorageCleaner::restoreNext() {
     }
     announce();
     const auto done = std::exchange(job_, nullptr);
-    emit restored(done->restored, done->missing, done->error);
+    emit restored(done->restored, done->missing, done->error, done->files.sliced(done->next));
 }
 
 } // namespace animehub::library

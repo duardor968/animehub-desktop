@@ -22,15 +22,14 @@ struct Page {
     std::unique_ptr<app::LibraryModel> model;
     std::unique_ptr<StorageView> view;
 
-    void show() {
+    void show(std::function<StorageView::Disk()> disk = [] {
+        return StorageView::Disk{.free = 25 * kGigabyte, .total = 100 * kGigabyte};
+    }) {
         model =
             std::make_unique<app::LibraryModel>(*fixture.service, *fixture.manager, *fixture.api);
         view = std::make_unique<StorageView>(
             *fixture.service, *model, *fixture.manager, [this] { return fixture.downloads; },
-            nullptr,
-            [](const QString&) {
-                return StorageView::Disk{.free = 25 * kGigabyte, .total = 100 * kGigabyte};
-            });
+            nullptr, [disk = std::move(disk)](const QString&) { return disk(); });
         view->setActive(true);
     }
     [[nodiscard]] QStringList order() const {
@@ -65,6 +64,7 @@ private slots:
                  QStringLiteral("2 episodios · 1 visto"));
         QCOMPARE(page.at(0, StorageView::RecoverableCountRole).toInt(), 1);
         QCOMPARE(page.at(0, StorageView::ShareRole).toDouble(), 1.0);
+        QCOMPARE(page.at(0, StorageView::RecoverableShareRole).toDouble(), 1000.0 / 6000.0);
         QCOMPARE(page.at(1, StorageView::ShareRole).toDouble(), 4000.0 / 6000.0);
         QCOMPARE(page.view->totalText(), app::display::bytes(10'000));
         QCOMPARE(page.view->episodesText(), QStringLiteral("3 episodios en disco"));
@@ -80,6 +80,128 @@ private slots:
                                             QStringLiteral(" libres de ") +
                                             app::display::bytes(100 * kGigabyte));
         QCOMPARE_LT(std::abs(page.view->diskOtherShare() + page.view->diskShare() - 0.75), 1e-9);
+        QCOMPARE(page.view->diskOwnText(), app::display::bytes(10'000));
+        QCOMPARE(page.view->diskOtherText(), app::display::bytes((75 * kGigabyte) - 10'000));
+        QCOMPARE(page.view->elsewhereText(), QString());
+        QVERIFY(!page.view->diskGone());
+    }
+
+    // The bar is of one disk: what is on another one is in the total and not in the bar.
+    void tellsDisksApart() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 0));
+        fixture.keep(kA, 1, {}, 6'000'000);
+        fixture.keep(kA, 2, fixture.root.filePath(QStringLiteral("Other")), 4'000'000);
+        page.show([&fixture] {
+            return StorageView::Disk{
+                .free = 50'000'000, .total = 100'000'000, .root = fixture.downloads};
+        });
+        QTRY_VERIFY(!page.view->diskText().isEmpty());
+        QCOMPARE(page.view->totalText(), app::display::bytes(10'000'000));
+        QCOMPARE(page.view->diskOwnText(), app::display::bytes(6'000'000));
+        QCOMPARE(page.view->diskOtherText(), app::display::bytes(44'000'000));
+        QCOMPARE(page.view->elsewhereText(), QStringLiteral("4,0 MB en otros discos"));
+        QCOMPARE(page.view->diskShare(), 0.06);
+    }
+
+    // The disk was taken out: no figures of another one, and nothing moves.
+    void saysThatTheDiskIsGone() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        fixture.keep(kA, 1);
+        QVERIFY(QDir().rename(fixture.downloads, fixture.downloads + u'x'));
+        page.show();
+        QTRY_VERIFY(page.view->diskGone());
+        QVERIFY(page.view->diskText().isEmpty() && page.view->diskOwnText().isEmpty());
+        QCOMPARE(page.view->diskShare() + page.view->diskOtherShare(), 0.0);
+        QSignalSpy said(page.view.get(), &StorageView::message);
+        page.view->clean({kA});
+        page.view->confirm();
+        QVERIFY(said.wait());
+        QCOMPARE(said.first().first().toString(),
+                 QStringLiteral("No se movió nada a la Papelera: los archivos no están en su "
+                                "carpeta."));
+        QVERIFY(QDir().rename(fixture.downloads + u'x', fixture.downloads));
+        page.view->readDisk();
+        QTRY_VERIFY(!page.view->diskGone());
+        QVERIFY(!page.view->diskText().isEmpty());
+    }
+
+    // Deleted or moved by hand: only what is on the disk counts, until it is back.
+    void countsWhatIsThere() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 2, 2));
+        QVERIFY(fixture.add(kB, QStringLiteral("Bnime"), 1, 1));
+        const auto a1 = fixture.keep(kA, 1, {}, 1000);
+        fixture.keep(kA, 2, {}, 2000);
+        const auto b1 = fixture.keep(kB, 1, {}, 4000);
+        QVERIFY(QFile::rename(a1, a1 + u'x') && QFile::rename(b1, b1 + u'x'));
+        page.show();
+        QTRY_COMPARE(page.order(), QStringList{kA});
+        QCOMPARE(page.view->totalText(), app::display::bytes(2000));
+        QCOMPARE(page.view->episodesText(), QStringLiteral("1 episodio en disco"));
+        QCOMPARE(page.view->recoverableCount(), 1);
+        QTRY_COMPARE(page.view->diskOwnText(), app::display::bytes(2000));
+        page.view->cleanAll();
+        QCOMPARE(page.view->pending().value(QStringLiteral("items")).toList().size(), 1);
+        page.view->dismiss();
+        QVERIFY(QFile::rename(a1 + u'x', a1) && QFile::rename(b1 + u'x', b1));
+        page.view->readDisk();
+        QTRY_COMPARE(page.order(), (QStringList{kB, kA}));
+        QCOMPARE(page.view->totalText(), app::display::bytes(7000));
+    }
+
+    // Stopped, going or coming back: what moved stays moved, and the rest is still to be undone.
+    void stopsHalfway() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 4, 4));
+        QStringList files;
+        for (int number = 1; number <= 4; ++number) {
+            files.append(fixture.keep(kA, number, {}, 2000));
+        }
+        const auto there = [&files] {
+            return std::ranges::count_if(files,
+                                         [](const auto& file) { return QFile::exists(file); });
+        };
+        page.show();
+        page.view->clean({kA});
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        page.view->confirm();
+        QCOMPARE(page.view->activityText(), QStringLiteral("Moviendo a la Papelera…"));
+        QCOMPARE(page.view->progress(), 0.0);
+        const auto half = QObject::connect(page.view.get(), &StorageView::busyChanged, [&page] {
+            if (page.view->busyText() == QStringLiteral("2 de 4")) {
+                page.view->stop();
+            }
+        });
+        QVERIFY(undoable.wait());
+        QCOMPARE(there(), 2);
+        QVERIFY(
+            undoable.first().first().toString().startsWith(QStringLiteral("2 episodios en la")));
+        QCOMPARE(page.view->activityText(), QString());
+        QObject::disconnect(half);
+
+        QObject::connect(page.view.get(), &StorageView::busyChanged, [&page] {
+            if (page.view->busyText() == QStringLiteral("1 de 2")) {
+                page.view->stop();
+            }
+        });
+        QSignalSpy said(page.view.get(), &StorageView::message);
+        page.view->undo();
+        QCOMPARE(page.view->activityText(), QStringLiteral("Recuperando de la Papelera…"));
+        QVERIFY(said.wait());
+        QCOMPARE(said.first().first().toString(), QStringLiteral("1 episodio recuperado"));
+        QCOMPARE(there(), 3);
+        QCOMPARE(page.view->undoText(),
+                 QStringLiteral("1 episodio en la Papelera · ") + app::display::bytes(2000));
+        page.view->undo();
+        QVERIFY(said.wait());
+        QCOMPARE(there(), 4);
+        QCOMPARE(page.view->undoText(), QString());
     }
 
     // Asks with what goes and what stays, moves exactly that, and undoes it.
@@ -97,6 +219,8 @@ private slots:
         QCOMPARE(page.view->pending().value(QStringLiteral("question")).toString(),
                  QStringLiteral("¿Mover a la Papelera el episodio visto de Anime?"));
         QCOMPARE(page.view->pending().value(QStringLiteral("kept")).toString(), QString());
+        QCOMPARE(page.view->keptText(),
+                 QStringLiteral("Se quedan en disco: 1 fuera de la carpeta de descargas."));
         page.view->dismiss();
         QVERIFY(page.view->pending().isEmpty());
         page.view->confirm(); // nothing was asked: nothing goes

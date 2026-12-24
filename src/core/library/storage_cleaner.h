@@ -53,11 +53,15 @@ public:
     void clean(const QStringList& paths, CleanupRules rules);
     // Brings back the files the bin still has.
     void restore(const QList<CleanedFile>& files);
+    // Ends after the file being moved; what was done stays done.
+    void stop();
 
 signals:
     void progress(int done, int total);
     void cleaned(const animehub::library::Cleanup& result);
-    void restored(int count, int missing, const QString& error);
+    // `left`: the ones not tried, stopped or after an error.
+    void restored(int count, int missing, const QString& error,
+                  const QList<animehub::library::CleanedFile>& left);
 
 private:
     struct Job;
