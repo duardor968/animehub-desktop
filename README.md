@@ -65,9 +65,9 @@ Compilada aquí, la carpeta `out/build/windows-release` es la aplicación y `.\s
 | :-- | :-- | :-- |
 | mpv | Su IPC | |
 | Celluloid | El IPC de mpv; con una ventana suya ya abierta, MPRIS2 | |
-| VLC | Su interfaz HTTP, solo en `127.0.0.1`, con un puerto libre y una contraseña de un solo uso | El minuto se guarda en segundos enteros. Si no responde: en Linux, MPRIS2; en Windows, AnimeHub avisa y no lo sigue |
-| PotPlayer | Lo que muestra su ventana | |
-| MPC-HC, MPC-BE | La API que ofrecen a quien los abre con `/slave` | |
+| VLC | Su interfaz HTTP, solo en `127.0.0.1`, con un puerto libre y una contraseña de un solo uso | El minuto se guarda en segundos enteros. Si no responde: en Linux, MPRIS2; en Windows, AnimeHub avisa y no lo sigue. En Linux, otro usuario del equipo puede leer la contraseña mientras VLC está abierto |
+| PotPlayer | Lo que muestra su ventana | Solo dice el nombre del archivo: si dos episodios de sus carpetas se llaman igual, no cuenta para ninguno, y otro archivo con ese nombre que abras tú cuenta como el episodio |
+| MPC-HC, MPC-BE | La API que ofrecen a quien los abre con `/slave` | MPC-BE solo dice el nombre del archivo, como PotPlayer |
 | Haruna, SMPlayer, Clapper | MPRIS2 | Salta al minuto guardado al abrirse: el principio puede verse un instante. SMPlayer y Clapper usan la ventana que ya tuvieran abierta; Haruna no se sigue si había otra suya |
 | Showtime | MPRIS2 | Un solo episodio cada vez, sin lista |
 
