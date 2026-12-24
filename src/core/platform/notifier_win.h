@@ -28,6 +28,9 @@ struct Identity {
 // Writes under `classes` (HKEY_CURRENT_USER\Software\Classes) what an app without a package
 // needs to show toasts and to answer them. Only what differs is written.
 bool writeIdentity(HKEY classes, const Identity& identity);
+// Whether what is written there starts this executable, and not another copy.
+[[nodiscard]] bool ownsIdentity(HKEY classes, const QString& executable);
+void removeIdentity(HKEY classes);
 
 [[nodiscard]] QString xml(const Notice& notice);
 

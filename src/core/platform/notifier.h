@@ -33,8 +33,8 @@ class Notifier : public QObject {
 public:
     using QObject::QObject;
 
-    // False when the system could not take it; one the person silenced in the system counts as
-    // taken.
+    // False when the system could not take it; one the person silenced in the system, or that
+    // waits for the system to be ready, counts as taken.
     virtual bool show(const Notice& notice) = 0;
     // Takes the notice with this tag off the screen and out of the system's list.
     virtual void withdraw(const QString& tag) = 0;
@@ -51,6 +51,9 @@ struct NotifierSetup {
 // Windows' toasts or the desktop's org.freedesktop.Notifications; nothing when this copy of
 // AnimeHub cannot use them.
 [[nodiscard]] std::unique_ptr<Notifier> systemNotifier(const NotifierSetup& setup);
+// Undoes what systemNotifier() left in the system for this copy of AnimeHub, once the person turns
+// notices off.
+void forgetSystemNotifier(const NotifierSetup& setup);
 
 } // namespace animehub::platform
 

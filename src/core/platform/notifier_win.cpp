@@ -174,17 +174,41 @@ private:
 } // namespace
 
 namespace toast {
+namespace {
+
+std::wstring appKey() {
+    return std::wstring(LR"(AppUserModelId\)") + kAppId;
+}
+
+std::wstring classKey() {
+    return QStringLiteral(R"(CLSID\%1)").arg(guidText(kActivator)).toStdWString();
+}
+
+std::wstring serverKey() {
+    return classKey() + LR"(\LocalServer32)";
+}
+
+QString command(const QString& executable) {
+    return QStringLiteral("\"%1\" --notification").arg(QDir::toNativeSeparators(executable));
+}
+
+} // namespace
 
 bool writeIdentity(HKEY classes, const Identity& identity) {
-    const std::wstring app = std::wstring(LR"(AppUserModelId\)") + kAppId;
-    const auto activator = guidText(kActivator);
-    const auto server = QStringLiteral(R"(CLSID\%1\LocalServer32)").arg(activator).toStdWString();
-    const auto command =
-        QStringLiteral("\"%1\" --notification").arg(QDir::toNativeSeparators(identity.executable));
-    return setText(classes, server, nullptr, command) &&
+    const auto app = appKey();
+    return setText(classes, serverKey(), nullptr, command(identity.executable)) &&
            setText(classes, app, L"DisplayName", QStringLiteral("AnimeHub")) &&
            setText(classes, app, L"IconUri", QDir::toNativeSeparators(identity.icon)) &&
-           setText(classes, app, L"CustomActivator", activator);
+           setText(classes, app, L"CustomActivator", guidText(kActivator));
+}
+
+bool ownsIdentity(HKEY classes, const QString& executable) {
+    return holds(classes, serverKey(), nullptr, command(executable).toStdWString());
+}
+
+void removeIdentity(HKEY classes) {
+    RegDeleteTreeW(classes, classKey().c_str());
+    RegDeleteTreeW(classes, appKey().c_str());
 }
 
 QString xml(const Notice& notice) {
@@ -247,14 +271,44 @@ ActivationServer::~ActivationServer() {
 
 } // namespace toast
 
-std::unique_ptr<Notifier> systemNotifier(const NotifierSetup& setup) {
-    const auto executable = launcherPath();
-    if (setup.isolated || isDevOrTempPath(executable)) {
+namespace {
+
+// The person's classes, for a copy of AnimeHub that may sign itself up there; null for a test's
+// profile or a build.
+HKEY openClasses(const NotifierSetup& setup, const QString& executable) {
+    HKEY classes = nullptr;
+    if (setup.isolated || isDevOrTempPath(executable) ||
+        RegOpenKeyExW(HKEY_CURRENT_USER, LR"(Software\Classes)", 0, KEY_READ | KEY_WRITE | DELETE,
+                      &classes) != ERROR_SUCCESS) {
         return nullptr;
     }
-    HKEY classes = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, LR"(Software\Classes)", 0, KEY_READ | KEY_WRITE,
-                      &classes) != ERROR_SUCCESS) {
+    return classes;
+}
+
+} // namespace
+
+void forgetSystemNotifier(const NotifierSetup& setup) {
+    const auto executable = launcherPath();
+    const auto classes = openClasses(setup, executable);
+    if (!classes) {
+        return;
+    }
+    if (toast::ownsIdentity(classes, executable)) {
+        try {
+            // The ones still in the action centre could not start anything any more.
+            notifications::ToastNotificationManager::History().Clear(toast::kAppId);
+        } catch (const winrt::hresult_error&) {
+            // None was shown.
+        }
+        toast::removeIdentity(classes);
+    }
+    RegCloseKey(classes);
+}
+
+std::unique_ptr<Notifier> systemNotifier(const NotifierSetup& setup) {
+    const auto executable = launcherPath();
+    const auto classes = openClasses(setup, executable);
+    if (!classes) {
         return nullptr;
     }
     const bool written =

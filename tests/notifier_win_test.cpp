@@ -98,6 +98,26 @@ private slots:
         QCOMPARE(registry.value(kServerKey, nullptr), portable);
     }
 
+    // Turning notices off takes away what this copy wrote, never what another one did.
+    void theIdentityGoesWithTheCopyThatWroteIt() {
+        PrivateRegistry registry;
+        const auto portable = QStringLiteral("D:/Apps/AnimeHub.exe");
+        const auto installed = QStringLiteral("C:/Program Files/AnimeHub/AnimeHub.exe");
+        QVERIFY(!toast::ownsIdentity(registry.root, portable));
+        QVERIFY(toast::writeIdentity(
+            registry.root, {.icon = QStringLiteral("C:/icon.png"), .executable = portable}));
+        QVERIFY(!toast::ownsIdentity(registry.root, installed));
+        QVERIFY(toast::ownsIdentity(registry.root, portable));
+
+        toast::removeIdentity(registry.root);
+        QVERIFY(!toast::ownsIdentity(registry.root, portable));
+        for (const auto& key : {kAppKey, QStringLiteral("CLSID\\") + kActivatorText}) {
+            HKEY left = nullptr;
+            QCOMPARE(RegOpenKeyExW(registry.root, key.toStdWString().c_str(), 0, KEY_READ, &left),
+                     ERROR_FILE_NOT_FOUND);
+        }
+    }
+
     void identityThatCannotBeWrittenIsReported() {
         PrivateRegistry registry;
         HKEY classes = nullptr;

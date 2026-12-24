@@ -102,8 +102,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
   ValueName: "AnimeHub"; ValueData: """{app}\AnimeHub.exe"" --tray"; Check: ShouldInstallStartupEntry
 ; Who sends Windows' notifications and what their clicks start: the same entries AnimeHub writes
 ; when it starts (src/core/platform/notifier_win.cpp), which covers the portable copy and in-app
-; updates. The shortcuts carry no AppUserModelID: the window would leave the taskbar button that
-; people pinned with an earlier version.
+; updates, and takes away while its notices are off. The shortcuts carry no AppUserModelID: the
+; window would leave the taskbar button that people pinned with an earlier version.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#NotificationAppId}"; ValueType: string; \
   ValueName: "DisplayName"; ValueData: "AnimeHub"
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#NotificationAppId}"; ValueType: string; \
