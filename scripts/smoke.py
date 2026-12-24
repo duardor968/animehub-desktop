@@ -89,19 +89,19 @@ class Stand:
                     return folder
         raise SystemExit("No free folder for the profiles.")
 
-    def library(self, count=None):
-        if count not in self.libraries:
-            self.libraries[count] = fixture.Library(count)
-        return self.libraries[count]
+    def library(self, count=None, queue=False):
+        if (count, queue) not in self.libraries:
+            self.libraries[count, queue] = fixture.Library(count, queue)
+        return self.libraries[count, queue]
 
     def now(self):
         return fixture.iso(self.library().now)
 
     def profile(self, name, variant="full", transfers=False, settings=None, prepare=None):
         """A folder of its own for the app: its path, its run in the server and the API it asks.
-        `variant` is full, empty, one, many, offline or errors; `prepare(run, profile)` arranges
+        `variant` is full, empty, one, many, queue, offline or errors; `prepare(run, profile)` arranges
         the network and the files before the app starts."""
-        library = self.library({"one": 1, "many": 1000}.get(variant))
+        library = self.library({"one": 1, "many": 1000, "queue": 300}.get(variant), variant == "queue")
         run = self.server.run(name, library)
         run.broken = variant == "errors"
         profile = self.folder / name

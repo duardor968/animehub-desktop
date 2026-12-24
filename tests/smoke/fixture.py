@@ -49,7 +49,7 @@ def label(number):
 class Library:
     """library.json with everything it leaves to its defaults worked out."""
 
-    def __init__(self, count=None):
+    def __init__(self, count=None, queue=False):
         data = json.loads((HERE / "library.json").read_text(encoding="utf-8"))
         self.now = datetime.fromisoformat(data["now"])
         self.genres = data["genres"]
@@ -63,6 +63,8 @@ class Library:
             self.downloads = []
             self._grow(count)
             self.history += self._years()
+            if queue:
+                self._fill_queue()
         self.by_title = {work["title"]: work for work in self.works}
         self.by_slug = {work["slug"]: work for work in self.works}
 
@@ -161,6 +163,22 @@ class Library:
                     )  # fmt: skip
                 )
         return sorted(rows, key=lambda row: row[4])
+
+    def _fill_queue(self):
+        """A thousand episodes: one series of 180 on top, 40 more in line and 60 finished."""
+        works = [work for work in self.works if work["library"] and len(work["episodes"]) >= 10]
+        longest = max(works, key=lambda work: len(work["episodes"]))
+        rest = [work for work in works if work is not longest][:100]
+
+        def add(work, episodes, state, **more):
+            self.downloads.append({"work": work["title"], "episodes": episodes, "state": state, **more})
+
+        add(longest, "1", "downloading", provider="MEGA", size=310, done=0.4)
+        add(longest, f"2-{min(180, len(longest['episodes']))}", "queued")
+        for work in rest[:40]:
+            add(work, "1-10", "queued")
+        for index, work in enumerate(rest[40:]):
+            add(work, "1-10", "completed", provider="PIXELDRAIN", size=320, finished=index + 2)
 
     def related(self, work):
         """The other works of its franchise with how each relates to it."""

@@ -71,51 +71,59 @@ def files(app, title):
 FIRST, SECOND, THIRD = "Paper Moon Highway", "Umi no Mieru Zashiki", "Garasu no Mori"
 
 
+def series_of(section):
+    """For `in_`: a section of Descargas."""
+    return {"label": section, "role": "List"}
+
+
+def line_of(app, section="A continuación"):
+    """The series of a section of Descargas, from above."""
+    rows = [(row["box"][1], title) for title in (FIRST, SECOND, THIRD)
+            for row in app.find(like=f"{title},", role="Button", in_=series_of(section))]  # fmt: skip
+    return [title for _, title in sorted(rows)]
+
+
 def slow_downloads(run, profile):
     run.gate.clear()  # what starts stays half way until the flow opens the gate
+
+
+def queue_three(app):
+    """The first one transfers and the others wait, on Descargas."""
+    # Watched in part or whole: downloading that again is in the menus, not on the button.
+    for title, menu, entry in (
+        (FIRST, "Elegir qué descargar", "Descargar también los vistos (8)"),
+        (SECOND, "Más opciones", "Descargar vistos (4)"),
+        (THIRD, "Más opciones", "Descargar vistos (12)"),
+    ):
+        app.anime(title)
+        app.click(menu)
+        app.choose(entry)
+    app.page("Descargas")
+    app.until("the first series transfers", lambda: "downloading" in states(app, FIRST).values())
+    app.until("the other two are in line", lambda: line_of(app) == [SECOND, THIRD])
 
 
 @flow("downloads", transfers=True, prepare=slow_downloads,
       settings={"downloads/concurrent": "1"})  # fmt: skip
 def downloads(app):
-    def queue(*wanted):
-        # Watched in part or whole: downloading that again is in the menus, not on the button.
-        for title, menu, entry in wanted:
-            app.anime(title)
-            app.click(menu)
-            app.choose(entry)
-
-    def line(section="A continuación"):
-        """The series of a section, from above."""
-        rows = [(row["box"][1], title) for title in (FIRST, SECOND, THIRD)
-                for row in app.find(like=f"{title},", role="Button", in_=rows_of(section))]  # fmt: skip
-        return [title for _, title in sorted(rows)]
-
-    queue(
-        (FIRST, "Elegir qué descargar", "Descargar también los vistos (8)"),
-        (SECOND, "Más opciones", "Descargar vistos (4)"),
-        (THIRD, "Más opciones", "Descargar vistos (12)"),
-    )
-    app.page("Descargas")
-    app.until("the first series transfers", lambda: "downloading" in states(app, FIRST).values())
-    app.until("the other two are in line", lambda: line() == [SECOND, THIRD])
+    queue_three(app)
 
     app.click("Pausar cola")
     app.until("the whole queue stops", lambda: "downloading" not in states(app, FIRST).values())
     app.click("Reanudar cola")
     app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
 
-    app.click(f"Pausar {FIRST}")
+    app.click(f"Pausar, {FIRST}")
     app.until("the first series pauses", lambda: set(states(app, FIRST).values()) == {"paused"})
     app.until("the next one starts", lambda: "downloading" in states(app, SECOND).values())
-    app.click(f"Reanudar — {FIRST}")
+    app.click(f"Reanudar, {FIRST}")
     app.until("it waits its turn again", lambda: set(states(app, FIRST).values()) == {"queued"})
 
-    app.until("in the place it had", lambda: line() == [FIRST, THIRD])
+    app.until("in the place it had", lambda: line_of(app) == [FIRST, THIRD])
     for _ in range(2):  # unfolded and folded again, so that the rows below stay in sight
-        app.click(like=f"{THIRD},", role="Button", in_=rows_of("A continuación"))
+        app.click(like=f"{THIRD},", role="Button", in_=series_of("A continuación"))
     app.key("Alt+Up")
-    app.until("Alt+↑ takes it one place up", lambda: line() == [THIRD, FIRST])
+    app.until("Alt+↑ takes it one place up", lambda: line_of(app) == [THIRD, FIRST])
 
     app.click(f"Más opciones de {THIRD}")
     app.choose("Cancelar 12 episodios")
@@ -128,13 +136,15 @@ def downloads(app):
     app.until("the first series arrives", lambda: len(files(app, FIRST)) == 8, 60)
     app.until("the missing file fails", lambda: states(app, SECOND).get(3) == "failed", 60)
     del app.run.files[gone]
-    app.click(like="Reintentar", in_={"name": "downloadsPage"}, role="Button")
+    expect(app.sees(f"Quitar de la lista, {SECOND}"), "the way out of a file taken down")
+    app.click(f"Más opciones de {SECOND}")
+    app.choose("Reintentar")
     app.until("the retry brings it", lambda: len(files(app, SECOND)) == 4, 60)
     for title in (FIRST, SECOND):
         app.until(f"{title} is completed", lambda: set(states(app, title).values()) == {"completed"})
         sizes = set(files(app, title).values())
         expect(sizes == {CLIP.stat().st_size}, f"whole files of {title}, not {sizes}")
-    app.until("both are under Completadas", lambda: set(line("Completadas")) == {FIRST, SECOND})
+    app.until("both are under Completadas", lambda: set(line_of(app, "Completadas")) == {FIRST, SECOND})
 
     app.click(f"Más opciones de {SECOND}")
     app.choose("Quitar…")
@@ -143,6 +153,72 @@ def downloads(app):
     expect(len(list((app.profile / "trash").rglob("*.mp4"))) == 4, "four files in the bin")
     app.click("Deshacer")
     app.until("Deshacer brings them back", lambda: len(files(app, SECOND)) == 4)
+
+    app.click("Vaciar la lista de completadas")
+    app.until("the list is empty", lambda: not app.sees("Completadas", role="Heading"))
+    expect(len(files(app, FIRST)) == 8, "the videos where they were")
+    app.click("Deshacer")
+    app.until("Deshacer fills it again", lambda: set(line_of(app, "Completadas")) == {FIRST, SECOND})
+
+
+@flow("downloads-order", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def downloads_order(app):
+    """The queue's order by its menu, by keyboard and by dragging, and its hours."""
+    def episodes():
+        """The first ones of the series unfolded, as they will be downloaded."""
+        rows = app.find(like="Episodio ", role="ListItem")
+        return [row["labels"][0].split(",")[0].split()[-1] for row in sorted(rows, key=lambda row: row["box"][1])]
+
+    def held():
+        return "downloading" not in states(app, FIRST).values()
+
+    def head(title):
+        return {"like": f"{title},", "role": "Button", "in_": series_of("A continuación")}
+
+    queue_three(app)
+
+    app.click(f"Más opciones de {THIRD}")
+    app.choose("Mover al principio")
+    app.until("the menu takes it to the front", lambda: line_of(app) == [THIRD, SECOND])
+    app.click(**head(THIRD), right=True)
+    expect(not app.sees("Mover al principio", role="MenuItem"), "nowhere further to go")
+    app.choose("Mover al final")
+    app.until("and to the end", lambda: line_of(app) == [SECOND, THIRD])
+
+    app.drag(**head(THIRD), by=-90)
+    app.until("dragged above the other", lambda: line_of(app) == [THIRD, SECOND])
+    app.drag(**head(THIRD), by=90)
+    app.until("and back under it", lambda: line_of(app) == [SECOND, THIRD])
+
+    app.click(**head(SECOND))
+    app.until("it unfolds", lambda: episodes()[:4] == ["1", "2", "3", "4"])
+    app.key("Down", "Down")
+    expect(app.focus()["labels"][0].startswith("Episodio 2"), "↓ on the second episode")
+    app.key("Alt+Up")
+    app.until("Alt+↑ takes the episode one place up", lambda: episodes()[:4] == ["2", "1", "3", "4"])
+    expect(app.focus()["labels"][0].startswith("Episodio 2"), "the keyboard still on it")
+    app.key("Up")
+    expect(app.focus()["labels"][0].startswith(SECOND), "↑ back on the series")
+    app.key("Down", "Down", "Down", "Down")
+    expect(app.focus()["labels"][0].startswith("Episodio 4"), "↓ down to the last episode")
+    app.key("Down")
+    expect(app.focus()["labels"][0].startswith(THIRD), "and past it, on the next series")
+    app.click("Compacta")
+    app.until("the episodes in a table", lambda: app.sees("Ep. 1"))
+    app.click(**head(SECOND))
+
+    app.click(name="scheduleTriggerButton")
+    app.click("Franja horaria")
+    app.click("Aplicar horario de descargas")
+    app.until("out of its hours nothing transfers", held)
+    app.click("Iniciar ahora")
+    app.until("it starts all the same", lambda: not held())
+    app.click("Volver al horario")
+    app.until("back to its hours", held)
+    app.click("Más opciones de Descargas")
+    app.choose("Pausar cola")
+    app.until("the queue is paused", lambda: app.sees("Reanudar cola"))
 
 
 # ---- An anime

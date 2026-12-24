@@ -34,6 +34,15 @@ YEAR = {"type": "YearPane"}
 DOWNLOADS = {"type": "QQuickFlickable", "in": {"name": "downloadsPage"}, "nth": 0}
 
 
+# Its hours are over for today's clock; one download is forced and goes on.
+SCHEDULED = {
+    "downloads/scheduleMode": 1,
+    "downloads/scheduleStartMinute": 23 * 60,
+    "downloads/scheduleEndMinute": 7 * 60,
+    "downloads/scheduleDaysMask": 127,
+}
+
+
 class Shots:
     """Saves the captures of one run, and only those asked for; says which look different from
     those of the folder `before`."""
@@ -373,12 +382,54 @@ def downloads(app, shot):
     app.key("Esc")
     app.click(name="heroEpisodesToggle")
     shot(app, "first-unfolded")
+    app.js("toggle('kaze-no-kokai')", name="downloadsPage")
+    app.settle()
+    shot(app, "episodes")
+    app.click(like="Episodio 193,", role="ListItem", right=True)
+    shot(app, "episode-menu")
+    app.key("Esc")
+    app.click(like="Tatami to Uchūsen,", role="Button", right=True)
+    shot(app, "pointer-menu")
+    app.key("Esc")
+    app.click("Compacta")
+    shot(app, "compact-episodes")
+    app.js("toggle('kaze-no-kokai')", name="downloadsPage")
+    app.click(name="heroEpisodesToggle")
+    shot(app, "compact")
+    for part, name in ((0.5, "compact-middle"), (1, "compact-end")):
+        app.scroll(DOWNLOADS, part)
+        shot(app, name)
 
 
 @group("downloads-paused", settings={"downloads/queueRunning": "false"})
 def downloads_paused(app, shot):
     shot(app, "bar")
     app.page("Descargas")
+    shot(app, "page")
+    app.scroll(DOWNLOADS, 0.35)
+    shot(app, "middle")
+
+
+@group("downloads-scheduled", settings=SCHEDULED)
+def downloads_scheduled(app, shot):
+    app.page("Descargas")
+    shot(app, "page")
+    app.click(name="scheduleTriggerButton")
+    shot(app, "window")
+
+
+@group("downloads-skipped", transfers=True, settings=SCHEDULED)
+def downloads_skipped(app, shot):
+    app.page("Descargas")
+    app.click("Iniciar ahora")
+    shot(app, "page")
+
+
+@group("downloads-offline", variant="offline", transfers=True)
+def downloads_offline(app, shot):
+    app.page("Descargas")
+    app.click("Descargar, Nagisa no Orchestra")
+    app.until("it waits for the connection", lambda: app.sees(like="Sin conexión"))
     shot(app, "page")
 
 
@@ -388,6 +439,14 @@ def downloads_none(app, shot):
     shot(app, "page")
     app.click(like="Descargar 3")
     shot(app, "confirm")
+
+
+@group("downloads-long", variant="queue")
+def downloads_long(app, shot):
+    app.page("Descargas")
+    shot(app, "page")
+    app.scroll(DOWNLOADS)
+    shot(app, "end")
 
 
 @group("downloads-series")
@@ -412,9 +471,6 @@ def downloads_series(app, shot):
     app.key("Esc")
     app.click("Más opciones de Suna no Tokei")
     shot(app, "files-gone-menu")
-    app.key("Esc")
-    app.click("Quitar todas")
-    shot(app, "completed-clear")
 
 
 @group("settings")
@@ -607,7 +663,7 @@ def hover(app, shot):
     app.hover(like="Asagao no Rakugo, episodio", role="Button")
     shot(app, "schedule", hover=True)
     app.page("Descargas")
-    app.hover(like="Tatami to Uchūsen,", role="Button", in_=rows_of("A continuación"))
+    app.hover(like="Tatami to Uchūsen,", role="Button")
     shot(app, "downloads", hover=True)
     app.anime("Lemon Soda Detectives")
     app.hover(like="Episodio 2,")

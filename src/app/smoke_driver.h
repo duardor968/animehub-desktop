@@ -140,6 +140,8 @@ private:
                          request.value(QStringLiteral("button")).toString() == u"right"
                              ? Qt::RightButton
                              : Qt::LeftButton);
+        if (name == u"drag")
+            return drag(selector, request.value(QStringLiteral("by")).toDouble());
         if (name == u"key")
             return press(text, request.value(QStringLiteral("quick")).toBool());
         if (name == u"type") {
@@ -483,6 +485,25 @@ private:
                     menu->setProperty("x", corner.x());
                     menu->setProperty("y", corner.y());
                 }
+        return settle();
+    }
+
+    // Taken and moved down by so many pixels, up if negative, a little at a time; then let go.
+    QJsonValue drag(const QJsonObject& selector, double by) {
+        point(selector, false, Qt::LeftButton);
+        if (!error_.isEmpty())
+            return {};
+        const auto* item = qobject_cast<QQuickItem*>(find(selector).first());
+        const auto from = item->mapToScene(item->boundingRect().center());
+        pointer(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        constexpr int kSteps = 12;
+        auto at = from;
+        for (int step = 1; step <= kSteps; ++step) {
+            at = from + QPointF(0, by * step / kSteps);
+            pointer(QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
+            stage_.draw();
+        }
+        pointer(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
         return settle();
     }
 

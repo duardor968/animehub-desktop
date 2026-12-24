@@ -168,6 +168,10 @@ class App:
     def hover(self, label=None, **on):
         self.send("hover", on=selector(label, on))
 
+    def drag(self, label=None, by=0, **on):
+        """Takes a thing and lets it go `by` pixels further down, or up."""
+        self.send("drag", on=selector(label, on), by=by)
+
     def page(self, name):
         """One of the tabs above: Biblioteca, Catálogo, Horario or Descargas."""
         self.click(name, role="PageTab")
