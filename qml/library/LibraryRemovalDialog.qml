@@ -25,8 +25,9 @@ ModalDialog {
     function finish(done) {
         if (!done)
             return
-        close()
+        // Told first: without animations it is closed, and its Loader empty, at once.
         completed()
+        close()
     }
 
     width: 480
