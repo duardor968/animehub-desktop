@@ -278,7 +278,6 @@ private slots:
             ctx.currentVersion = SemVer{0, 7, 0};
             ctx.installMode = InstallMode::WindowsPortable;
             ctx.releaseNotesResourcePath = json_path;
-            ctx.hooks.signalHealthyEvent = [](const QString&) { return true; };
 
             UpdateService svc(network, ctx);
             QCOMPARE(svc.lastSeenReleaseVersion(), QStringLiteral("0.6.0"));
@@ -286,7 +285,7 @@ private slots:
                 countUnreadReleases(entries, svc.lastSeenReleaseVersion(), svc.currentVersion()),
                 3);
 
-            QVERIFY(svc.confirmPostUpdateHealthy(QStringLiteral("tok")));
+            svc.confirmPostUpdateHealthy();
             QCOMPARE(svc.lastAppliedVersion(), QStringLiteral("0.7.0"));
             QCOMPARE(svc.lastSeenReleaseVersion(), QStringLiteral("0.6.0"));
 

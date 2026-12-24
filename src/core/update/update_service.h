@@ -35,8 +35,6 @@ struct UpdateHooks {
     std::function<std::expected<void, UpdateError>(const QString& helper_path,
                                                    const QStringList& args)>
         launchUpdater;
-    // Signals the helper that the newly launched app booted cleanly.
-    std::function<bool(const QString& verify_token)> signalHealthyEvent;
     // Requests graceful shutdown of the current app after launching the updater helper.
     std::function<void()> requestAppQuit;
     // Returns current process PID (default: QCoreApplication::applicationPid()).
@@ -80,8 +78,23 @@ public:
     [[nodiscard]] static QString platformIdForMode(InstallMode mode);
     [[nodiscard]] static QUrl defaultGitHubFallbackUrl(const QString& platform);
     [[nodiscard]] static bool isExecutableRunningAtPath(const QString& exe_path);
-    // Another AnimeHub.exe started from this folder, also one the updater has moved aside.
-    [[nodiscard]] static bool isAnotherCopyRunning(const QString& install_dir);
+
+    // What a start of AnimeHub looks at, with no UpdateService yet. Only Windows has an updater:
+    // on Linux nothing is ever found.
+    // An AnimeHub.exe opened while this folder was updated, which the updater moved aside: it is
+    // the version before, and goes on running.
+    [[nodiscard]] static bool isEarlierCopyRunning(const QString& install_dir);
+    // Removes what the updater could not take away while that one ran.
+    static void removeEarlierCopy(const QString& install_dir);
+    // The update that the updater is applying to this folder at this moment.
+    struct RunningUpdate {
+        QString newVersion;
+        QString verifyToken;
+    };
+    [[nodiscard]] static std::optional<RunningUpdate> runningUpdate(const QString& install_dir);
+    // Tells the updater that the new version can run here, so that it keeps it: without a word in
+    // 15 s, it puts back the version before and the library as it was. False when nobody waits.
+    static bool signalHealthy(const QString& verify_token);
 
     // Persisted preferences & configuration.
     [[nodiscard]] UpdateMode updateMode() const {
@@ -195,9 +208,8 @@ public:
     // Startup maintenance: swaps any deferred `engines/mpv/*` staged while mpv.exe was running.
     bool consumePendingEnginesOnStartup();
 
-    // Called once the updated app has opened its DB and initialized cleanly
-    // (`--post-update-verify`).
-    bool confirmPostUpdateHealthy(const QString& token);
+    // Called once the updated app has opened its library and started: what it leaves noted.
+    void confirmPostUpdateHealthy();
 
     // Reads any `.update/rollback.json` written by the helper after an automatic rollback.
     void ingestRollbackMarkerIfPresent();
