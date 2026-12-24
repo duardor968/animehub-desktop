@@ -69,7 +69,7 @@ T.SearchField {
             text: control.placeholderText
             textFormat: Text.PlainText
             font: control.font
-            color: control.enabled ? Tokens.muted : Tokens.inkAt(0.30)
+            color: !control.enabled ? Tokens.inkAt(0.30) : control.hovered ? Tokens.secondary : Tokens.muted
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             Accessible.ignored: true
