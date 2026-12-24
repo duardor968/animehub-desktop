@@ -169,8 +169,9 @@ private:
 
     storage::Database& database_;
     Known known_;
-    QSet<QString> saved_; // the rows the database has
-    Seen seen_;           // since lookAgain()
+    QSet<QString> saved_;  // the rows the database has
+    bool unsaved_ = false; // there is more to write
+    Seen seen_;            // since lookAgain()
     bool loaded_ = false;
     bool started_ = false;
     bool surveying_ = false;

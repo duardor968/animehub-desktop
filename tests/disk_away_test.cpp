@@ -641,6 +641,54 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(refused(), skipped({1}), kDownloadTestTimeout);
     }
 
+    // The same, with one more downloaded meanwhile: the old disk does not have it, and is as much
+    // its own as the other.
+    void aDiskThatWasNotThereTheFirstTimeLacksWhatCameLater() {
+        stop();
+        forgetDisks();
+        disk_->unplug(u"another disk"_s);
+        start();
+        app_->pages[kBebop]->download(3);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(inLine().isEmpty(), kDownloadTestTimeout);
+        disk_->plug();
+        for (const auto& [slug, number] : all_) {
+            QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(slug, number)), Absence::None,
+                                      kDownloadTestTimeout);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(volumes(), (QStringList{u"disk"_s, u"other"_s}),
+                                  kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(kBebop, 3)), Absence::Lost,
+                                  kDownloadTestTimeout);
+        QCOMPARE(refused(), QStringList{});
+    }
+
+    // The same with a link to the disk in its place, which leads nowhere meanwhile.
+    void aLinkedDiskThatWasNotThereTheFirstTime() {
+        const auto old = filesNow();
+        stop();
+        forgetDisks();
+        const auto real = f_.root->filePath(u"real"_s);
+        const auto aside = f_.root->filePath(u"aside"_s);
+        QVERIFY(QDir().rename(disk_->place(), real));
+        QVERIFY(linkFolder(real, disk_->place()));
+        QVERIFY(QDir().rename(real, aside));
+        start();
+        for (const auto& [slug, number] : all_) {
+            QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(slug, number)), Absence::Away,
+                                      kDownloadTestTimeout);
+        }
+        QVERIFY(inLine().isEmpty());
+        QVERIFY(QDir().rename(aside, real));
+        for (const auto& [slug, number] : all_) {
+            QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(slug, number)), Absence::None,
+                                      kDownloadTestTimeout);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(volumes(), QStringList{u"disk"_s}, kDownloadTestTimeout);
+        QCOMPARE(filesNow(), old);
+        QCOMPARE(refused(), QStringList{});
+    }
+
     // The same letter, empty, and another serial: nobody can tell it from a disk that is not his,
     // so it says so where the disk is looked for, and one action ends it.
     void aFormattedDiskIsTakenWithOneAction() {

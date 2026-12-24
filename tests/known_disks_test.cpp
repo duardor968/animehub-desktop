@@ -204,10 +204,25 @@ private slots:
         };
         QCOMPARE(now(), FileState::Here);
 
+        // Its disk goes while a round of questions is under way.
+        const auto aside = f_.root->filePath(u"aside.mp4"_s);
+        QVERIFY(QFile::rename(path, aside));
+        (*volumes)[0] = (*volumes)[1] = 2;
+        QCOMPARE(disks.file(path), FileState::Away);
+        (*volumes)[0] = (*volumes)[1] = 0;
+        QVERIFY(QFile::rename(aside, path));
+
         // The same name on another disk is another file.
         (*volumes)[0] = (*volumes)[1] = 2;
         QCOMPARE(now(), FileState::Away);
         (*volumes)[0] = (*volumes)[1] = 0;
+        {
+            // Windows says what is in a folder it does not list.
+            const ClosedFolder closed(series);
+            if (closed.isClosed()) {
+                QCOMPARE(now(), QFile::exists(path) ? FileState::Here : FileState::Unknown);
+            }
+        }
         QVERIFY(QFile::remove(path));
         QCOMPARE(now(), FileState::Deleted);
         // Only the series' folder is on another one: it was mounted there a moment ago.
@@ -215,13 +230,6 @@ private slots:
         QCOMPARE(now(), FileState::Unknown);
         (*volumes)[1] = 0;
 
-        {
-            const ClosedFolder closed(series);
-            if (closed.isClosed()) {
-                QCOMPARE(now(), FileState::Unknown);
-            }
-        }
-        QCOMPARE(now(), FileState::Deleted);
         // A link to a video that is not there.
         std::error_code refused;
         std::filesystem::create_symlink(f_.root->filePath(u"none.mp4"_s).toStdU16String(),

@@ -324,8 +324,10 @@ void KnownDisks::forgetAll() {
                                          "name LIKE 'video/%'"));
         !gone) {
         qWarning("known disks: %s", qPrintable(gone.error().message));
+        unsaved_ = true;
     } else {
         saved_.clear();
+        unsaved_ = false;
     }
     if (started_) {
         survey(); // what one that is running finds, it finds with what is forgotten now
@@ -396,9 +398,6 @@ FileState KnownDisks::file(const QString& path) {
         (state != FileState::Here && state != FileState::Deleted) ||
         (place && place->volumes.size() > 1)) {
         ask(at, known_.folder(at, seen_), state == FileState::Lost);
-    }
-    if (state == FileState::Here && known_.neverSaw(path)) {
-        learn({path});
     }
     return state;
 }
@@ -606,11 +605,12 @@ bool KnownDisks::put(const Memory& memory) {
     if (memory != known_.memory) {
         known_.memory = memory;
         again_ = surveying_;
+        unsaved_ = true;
     }
-    const auto now = memory.rows();
-    if (now == saved_) {
+    if (!unsaved_) {
         return true;
     }
+    const auto now = memory.rows();
     const auto saved = database_.transaction([&]() -> storage::Stored<void> {
         for (const auto& name : saved_ - now) {
             if (auto gone =
@@ -636,6 +636,7 @@ bool KnownDisks::put(const Memory& memory) {
         return false;
     }
     saved_ = now;
+    unsaved_ = false;
     return true;
 }
 
