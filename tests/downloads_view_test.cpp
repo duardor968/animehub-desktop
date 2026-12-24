@@ -408,8 +408,8 @@ private slots:
         QCOMPARE(view.barNotice(), said);
         QCOMPARE(view.current()->rows().first().notice, said);
         QCOMPARE(view.current()->rows().first().episodes.first().detail, said);
-        // Under the bar, the episode without a second time: the notice above says it.
-        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 1 · En espera"));
+        // In the bar, the episode without a second time: the notice says it.
+        QCOMPARE(view.barText(), QStringLiteral("A · Ep. 1 · En espera"));
         // Waiting, it can try now, from its row and from its episode.
         QVERIFY(view.current()->rows().first().canRetryNow);
         QVERIFY(view.current()->rows().first().episodes.first().canRetryNow);
@@ -449,8 +449,11 @@ private slots:
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.headerSlug(), QStringLiteral("a"));
         QCOMPARE(view.current()->rows().first().notice, QString());
-        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 1 · Se reintenta a las ") +
-                                          app::display::time(own->retryAt));
+        const auto said = view.current()->rows().first().episodes.first().detail;
+        QVERIFY2(
+            said.endsWith(
+                QStringLiteral("Se reintenta a las %1.").arg(app::display::time(own->retryAt))),
+            qPrintable(said));
         // The page's bar still says what holds MEGA back.
         QVERIFY(view.barNotice().startsWith(QStringLiteral("MEGA llegó a su límite")));
         QCOMPARE(f.manager->task(gone->id)->state, downloads::TaskState::Queued);
@@ -484,8 +487,6 @@ private slots:
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.headerSlug(), QStringLiteral("a"));
         QCOMPARE(view.current()->rows().first().notice, QString());
-        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 1 · Se reintenta a las ") +
-                                          app::display::time(transfer_it->retryAt));
         const auto shown = view.current()->rows();
         QCOMPARE(shown.first().episodes.first().detail,
                  QStringLiteral("transfer.it llegó a su límite. Se reintenta a las %1.")
@@ -534,9 +535,9 @@ private slots:
         QCOMPARE(on_view.summary, QStringLiteral("Descargando ep. 2"));
         QVERIFY2(on_view.amountText.startsWith(QStringLiteral("1 de 3 descargados")),
                  qPrintable(on_view.amountText));
-        QCOMPARE(view.headerDetail(), QStringLiteral("Episodio 2 · 45 MB de 100 MB"));
+        QVERIFY2(view.headerActiveSummary().contains(QStringLiteral("45 MB de 100 MB")),
+                 qPrintable(view.headerActiveSummary()));
         QCOMPARE(view.barProblem(), QStringLiteral("1 con error"));
-        QCOMPARE(view.barPoster(), f.anime.posterUrl);
     }
 
     // Only what is still paused counts: one paused all together and then cancelled does not
@@ -796,14 +797,12 @@ private slots:
         QCOMPARE(notify_name("nativeSpeedText"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("jdSpeedText"), QByteArray("speedChanged"));
         QCOMPARE(notify_name("jdActive"), QByteArray("jdActiveChanged"));
-        QCOMPARE(notify_name("headerSingleEpisode"), QByteArray("headerChanged"));
         QCOMPARE(notify_name("barProgress"), QByteArray("barChanged"));
         QCOMPARE(notify_name("canPauseAll"), QByteArray("controlsChanged"));
 
         QCOMPARE(view.speedSamples().size(), 60);
         QCOMPARE(view.nativeSpeedSamples().size(), 60);
         QVERIFY(!view.jdActive());
-        QVERIFY(!view.headerSingleEpisode());
 
         QSignalSpy speed_spy(&view, &app::DownloadsView::speedChanged);
         QSignalSpy total_spy(&view, &app::DownloadsView::totalChanged);
@@ -895,14 +894,13 @@ private slots:
         QVERIFY(looked.size() <= 2); // its file and its folder
     }
 
-    void headerSingleEpisodeAndJdActiveFromTasks() {
+    void jdActiveFromTasks() {
         Fixture single;
         QVERIFY(single.open());
         QVERIFY(single.add(1, downloads::TaskState::Downloading));
         single.manager->start(false);
         app::DownloadsView single_view(*single.manager, *single.library, *single.player,
                                        *single.settings);
-        QVERIFY(single_view.headerSingleEpisode());
         QVERIFY(!single_view.jdActive());
 
         Fixture mixed;
@@ -913,7 +911,6 @@ private slots:
         mixed.manager->start(false);
         app::DownloadsView mixed_view(*mixed.manager, *mixed.library, *mixed.player,
                                       *mixed.settings);
-        QVERIFY(!mixed_view.headerSingleEpisode());
         QVERIFY(mixed_view.jdActive());
     }
 
@@ -1091,7 +1088,7 @@ private slots:
             using ERole = app::DownloadEpisodesModel::Role;
             const auto active_idx = view.active()->index(0);
             QCOMPARE(view.active()->rows().first().episodes.size(), 2);
-            QCOMPARE(view.active()->data(active_idx, SRole::ActiveCountRole).toInt(), 1);
+            QCOMPARE(view.active()->rows().first().activeCount, 1);
             auto* active_tasks = view.active()
                                      ->data(active_idx, SRole::TasksRole)
                                      .value<app::DownloadEpisodesModel*>();
@@ -1623,9 +1620,9 @@ private slots:
         QCOMPARE(row.progress, 0.0);
         QCOMPARE(row.cancelText, QString()); // nothing worth asking about
         QVERIFY(view.headerActiveSummary().endsWith(QStringLiteral("300 MB")));
-        QStringList said{row.amountText, row.summary, view.headerActiveSummary(),
-                         view.headerDetail(), view.barText()};
+        QStringList said{row.amountText, row.summary, view.headerActiveSummary(), view.barText()};
         for (const auto& episode : row.episodes) {
+            QVERIFY2(!episode.detail.contains(QStringLiteral("0 KB de")), qPrintable(episode.detail));
             QCOMPARE(episode.sizeText, QStringLiteral("300 MB"));
             said.append(episode.percentText);
         }

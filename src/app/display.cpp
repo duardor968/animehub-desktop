@@ -44,6 +44,14 @@ QString bytes(qint64 value) {
     return spanish().toString(static_cast<double>(value) / 1e9, 'f', 1) + QStringLiteral(" GB");
 }
 
+bool begun(qint64 bytes) {
+    return bytes >= 1000;
+}
+
+QString amount(qint64 done, qint64 total) {
+    return (begun(done) ? bytes(done) + QStringLiteral(" de ") : QString()) + bytes(total);
+}
+
 QString speed(qint64 bytes_per_second) {
     if (bytes_per_second < 1000 * 1000) {
         return spanish().toString(bytes_per_second / 1000) + QStringLiteral(" KB/s");
@@ -468,9 +476,7 @@ QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile) 
 
 QString download(const downloads::Task& task) {
     using downloads::TaskState;
-    const auto size = task.bytesTotal > 0
-                          ? bytes(task.bytesDone) + QStringLiteral(" de ") + bytes(task.bytesTotal)
-                          : QString();
+    const auto size = task.bytesTotal > 0 ? amount(task.bytesDone, task.bytesTotal) : QString();
     switch (task.state) {
     case TaskState::Queued:
         return QStringLiteral("En cola");

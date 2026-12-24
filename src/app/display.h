@@ -18,6 +18,10 @@ namespace animehub::app::display {
 [[nodiscard]] QString episode(double number);       // "Episodio 12"
 [[nodiscard]] QString shortEpisode(double number);  // "Ep. 12"
 [[nodiscard]] QString bytes(qint64 value);          // "350 MB", "1,2 GB"
+// Enough of a file to be said: less than this reads "0 KB".
+[[nodiscard]] bool begun(qint64 bytes);
+// "76 MB de 183 MB"; only the total while nothing has arrived.
+[[nodiscard]] QString amount(qint64 done, qint64 total);
 [[nodiscard]] QString speed(qint64 bytes_per_second);
 [[nodiscard]] QString clock(qint64 ms);          // "8:12", "1:02:03"
 [[nodiscard]] QString remaining(qint64 seconds); // "4 min", "1 h", "1 h 5 min"

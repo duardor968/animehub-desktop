@@ -434,7 +434,7 @@ private slots:
                                 .arg(resumed_from)));
     }
 
-    void prioritizingTakesTheSlotAndTheOthersKeepTheirBytes() {
+    void anotherTakesTheSlotOfAPausedOneThatKeepsItsBytes() {
         max_concurrent_ = 1;
         resolveTo(resolution({{"MEGA", megaUrl()}}));
         serveMega();
@@ -454,11 +454,15 @@ private slots:
         const auto kept = taskOf(frieren)->bytesDone;
         const auto before = server_->requests().size();
 
-        manager_->prioritize(kBebop);
-        QCOMPARE(taskOf(frieren)->state, TaskState::Queued);
+        // A new order alone stops nothing.
+        manager_->reorder({kBebop, kFrieren});
         QCOMPARE(listed().first(), (Episode{kBebop, 1}));
+        QCOMPARE(taskOf(frieren)->state, TaskState::Downloading);
+        QCOMPARE(taskOf(bebop)->state, TaskState::Queued);
+        manager_->pause(frieren);
         server_->file("/files/episode", megaEncrypted());
         QTRY_COMPARE_WITH_TIMEOUT(taskOf(bebop)->state, TaskState::Completed, kAria2Timeout);
+        manager_->resume(frieren);
         QTRY_COMPARE_WITH_TIMEOUT(taskOf(frieren)->state, TaskState::Completed, kAria2Timeout);
         QCOMPARE(sha256File(taskOf(frieren)->targetPath),
                  megaVectors().value(u"plainSha256").toString());

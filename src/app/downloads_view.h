@@ -60,7 +60,6 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(Mode headerMode READ headerMode NOTIFY headerChanged)
     Q_PROPERTY(QString headerSlug READ headerSlug NOTIFY headerChanged)
     Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY headerChanged)
-    Q_PROPERTY(QString headerDetail READ headerDetail NOTIFY headerChanged)
     // The figures of what the series on view transfers: "42 % · 3,2 MB/s · 77 MB de 183 MB · quedan
     // 33 s", or each episode's percentage when there are several. Empty when nothing of it runs.
     Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
@@ -69,8 +68,6 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(QString headerBackdrop READ headerBackdrop NOTIFY headerChanged)
     // The series' poster, beside its title: the art behind is only ambience.
     Q_PROPERTY(QUrl headerPoster READ headerPoster NOTIFY headerChanged)
-    // True when the series shown in the header has only 1 unfinished episode.
-    Q_PROPERTY(bool headerSingleEpisode READ headerSingleEpisode NOTIFY headerChanged)
     // Total episodes listed in the hero series expansion.
     Q_PROPERTY(int headerTaskCount READ headerTaskCount NOTIFY headerChanged)
     // True when a JDownloader task is transferring or contributed to the latest speed sample.
@@ -93,7 +90,6 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(QString barPercent READ barPercent NOTIFY barChanged) // "45 %"; empty when none
     Q_PROPERTY(QString barPercentText READ barPercentText NOTIFY barChanged)
     Q_PROPERTY(QString barSpeedText READ barSpeedText NOTIFY speedChanged)
-    Q_PROPERTY(QUrl barPoster READ barPoster NOTIFY barChanged)
     Q_PROPERTY(int activeSeriesCount READ activeSeriesCount NOTIFY barChanged)
     Q_PROPERTY(int activeTaskCount READ activeTaskCount NOTIFY barChanged)
     Q_PROPERTY(int pendingTaskCount READ pendingTaskCount NOTIFY barChanged)
@@ -217,9 +213,6 @@ public:
     [[nodiscard]] QString headerTitle() const {
         return header_.title;
     }
-    [[nodiscard]] QString headerDetail() const {
-        return header_.detail;
-    }
     [[nodiscard]] QString headerActiveSummary() const {
         return header_.activeSummary;
     }
@@ -231,9 +224,6 @@ public:
     }
     [[nodiscard]] QUrl headerPoster() const {
         return header_.poster;
-    }
-    [[nodiscard]] bool headerSingleEpisode() const {
-        return header_.singleEpisode;
     }
     [[nodiscard]] int headerTaskCount() const {
         return header_.taskCount;
@@ -284,9 +274,6 @@ public:
         return bar_.percent;
     }
     [[nodiscard]] QString barSpeedText() const;
-    [[nodiscard]] QUrl barPoster() const {
-        return bar_.poster;
-    }
     [[nodiscard]] int activeSeriesCount() const {
         return bar_.activeSeriesCount;
     }
@@ -420,12 +407,10 @@ private:
         Mode mode = Mode::Idle;
         QString slug;
         QString title;
-        QString detail;
         QString activeSummary;
         double progress = 0;
         QString backdrop;
         QUrl poster;
-        bool singleEpisode = false;
         int taskCount = 0;
 
         bool operator==(const Header&) const = default;
@@ -441,7 +426,6 @@ private:
         QString notice;
         double progress = 0;
         QString percent;
-        QUrl poster;
         int activeSeriesCount = 0;
         int activeTaskCount = 0;
         int pendingTaskCount = 0;

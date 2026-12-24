@@ -189,7 +189,6 @@ public:
         HasFolderRole,
         NoticeRole,
         RunningRole,
-        ActiveCountRole,
         ForcedCountRole,
         HasForceableRole,
         RunningSpeedTextRole,

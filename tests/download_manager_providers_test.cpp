@@ -407,7 +407,7 @@ private slots:
 
         time_left = 600;
         QSignalSpy quota(f_.manager.get(), &DownloadManager::megaQuotaChanged);
-        f_.manager->retryMegaQuota();
+        f_.manager->retry(*id);
         QVERIFY(f_.taskOf(*id)->state != TaskState::Waiting);
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Waiting, kDownloadTestTimeout);
         QCOMPARE(f_.megaCalls, 2);

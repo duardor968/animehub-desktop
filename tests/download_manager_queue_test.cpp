@@ -88,7 +88,7 @@ private slots:
         f_.manager->retry(seed->id);
         f_.manager->removeAll({seed->id});
         f_.manager->cancel(seed->id);
-        f_.manager->prioritize(kFrieren);
+        f_.manager->reorder({kFrieren});
         QVERIFY(!f_.manager->enqueue(kFrieren, 2, titleOf(kFrieren), TaskOrigin::Manual));
         QCoreApplication::processEvents();
         QVERIFY(!f_.engine->isReady());
@@ -364,7 +364,8 @@ private slots:
         QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
         QVERIFY(f_.enqueueMany(kBebop, {1}));
         QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->bytesDone > 0, kDownloadTestTimeout);
-        f_.manager->prioritize(kBebop);
+        f_.manager->reorder({kBebop, kFrieren});
+        f_.manager->pause(f_.taskFor(kFrieren, 1)->id);
         QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->bytesDone > 0, kDownloadTestTimeout);
         const auto frieren_folder = QDir(f_.downloadsDir).filePath(titleOf(kFrieren));
         QVERIFY(!leftovers(frieren_folder).isEmpty());
@@ -1539,8 +1540,9 @@ private slots:
                  Cost(1, 0, 0));
         f_.manager->pauseSeries(kFrieren);
         // The order of the other series changes too.
-        QCOMPARE(cost("prioritize paused", [&] { f_.manager->prioritize(kFrieren); }),
+        QCOMPARE(cost("move first", [&] { f_.manager->reorder({kFrieren, kBebop}); }),
                  Cost(1, 101, 0));
+        QCOMPARE(cost("resume", [&] { f_.manager->resumeSeries(kFrieren); }), Cost(1, 100, 0));
         QCOMPARE(f_.taskFor(kFrieren, 100)->state, TaskState::Queued);
         f_.manager->pauseSeries(kFrieren);
         QCOMPARE(cost("ask again for paused",

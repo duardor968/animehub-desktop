@@ -2243,9 +2243,6 @@ void DownloadManager::apply(const Plan& plan) {
         if (plan.resumed.contains(task.id) && !engine_ready) {
             live_[task.id].gid.clear();
         }
-        if (plan.stopped.contains(task.id)) {
-            dropTransfer(task.id);
-        }
         auto& current = tasks_[task.id];
         current = task;
         current.jdUnreachable = current.jdUnreachable && !plan.liftsQuotas;
@@ -3088,17 +3085,6 @@ void DownloadManager::retryWaiting(const QString& slug) {
     retryAll(ids);
 }
 
-void DownloadManager::retryMegaQuota() {
-    if (!transfers_enabled_)
-        return;
-    act([this](bool) {
-        Plan plan;
-        planQuotaLift(plan);
-        return plan;
-    });
-    pump();
-}
-
 QList<qint64> DownloadManager::completedOf(const QString& slug,
                                            const QList<double>& numbers) const {
     QList<qint64> ids;
@@ -3216,78 +3202,6 @@ void DownloadManager::reorderEpisodes(const QString& slug, const QList<qint64>& 
         });
         return plan;
     });
-}
-
-void DownloadManager::prioritize(const QString& slug) {
-    if (!transfers_enabled_)
-        return;
-    auto order = seriesOrder();
-    if (!order.removeOne(slug)) {
-        return;
-    }
-    order.prepend(slug);
-    act([this, &order, &slug](bool resume) {
-        Plan plan;
-        planOrder(plan, order);
-        if (resume) {
-            for (const auto id : idsOf(slug)) {
-                planResume(plan, id);
-            }
-        }
-        planRoom(plan, slug);
-        return plan;
-    });
-    pump();
-}
-
-void DownloadManager::planRoom(Plan& plan, const QString& slug) const {
-    // It takes the native slots it can fill. A MEGA file being decrypted keeps its slot: that is
-    // local work about to end. JDownloader's tasks hold none and give none.
-    const int limit = std::max(1, settings_().maxConcurrent);
-    int own_running = 0;
-    int own_queued = 0;
-    int verifying = 0;
-    int other_forced = 0;
-    QList<Task> others;
-    for (const auto& task : tasks_) {
-        if (task.engine != DownloadEngine::Native) {
-            continue;
-        }
-        const bool own = task.slug == slug;
-        switch (plan.resumed.contains(task.id) ? TaskState::Queued : task.state) {
-        case TaskState::Queued:
-            own_queued += own ? 1 : 0;
-            break;
-        case TaskState::Resolving:
-        case TaskState::Downloading:
-            if (own) {
-                ++own_running;
-            } else if (task.forced) {
-                ++other_forced;
-            } else {
-                others.append(task);
-            }
-            break;
-        case TaskState::Verifying:
-            ++(own ? own_running : verifying);
-            break;
-        default:
-            break;
-        }
-    }
-    const int usable =
-        std::min(own_queued, std::max(0, limit - own_running - verifying - other_forced));
-    int to_free = usable - std::max(0, limit - running(true));
-    sortByQueue(others);
-    // The last in line gives way first. aria2 keeps the partial file and its control file, so the
-    // transfer later continues where it stopped.
-    while (to_free-- > 0 && !others.isEmpty()) {
-        const auto id = others.takeLast().id;
-        auto& task = edit(plan, id);
-        task.state = TaskState::Queued;
-        task.bytesPerSecond = 0;
-        plan.stopped.insert(id);
-    }
 }
 
 } // namespace animehub::downloads

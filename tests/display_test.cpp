@@ -70,6 +70,21 @@ private slots:
         QCOMPARE(display::download(task), QStringLiteral("Abriendo JDownloader…"));
     }
 
+    // Under a kilobyte nothing has arrived: only the size is said.
+    void whatHasNotBegunOnlySaysItsSize() {
+        QCOMPARE(display::amount(999, 30'000'000), QStringLiteral("30 MB"));
+        QCOMPARE(display::amount(1'000, 30'000'000), QStringLiteral("1 KB de 30 MB"));
+        downloads::Task task;
+        task.bytesTotal = 30'000'000;
+        for (const qint64 done : {0, 400}) {
+            task.bytesDone = done;
+            task.state = downloads::TaskState::Paused;
+            QCOMPARE(display::download(task), QStringLiteral("En pausa · 30 MB"));
+            task.state = downloads::TaskState::Downloading;
+            QVERIFY(display::download(task).startsWith(QStringLiteral("30 MB · ")));
+        }
+    }
+
     // The agenda's day headings and lines, by the same rule.
     void whyAFewEpisodesDoNotGoReadsAfterTheirCount() {
         using downloads::TaskIssue;

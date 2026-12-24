@@ -308,8 +308,6 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
         return row.notice;
     case RunningRole:
         return row.running;
-    case ActiveCountRole:
-        return row.activeCount;
     case ForcedCountRole:
         return row.forcedCount;
     case HasForceableRole:
@@ -373,7 +371,6 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {HasFolderRole, "hasFolder"},
                                                {NoticeRole, "notice"},
                                                {RunningRole, "running"},
-                                               {ActiveCountRole, "activeCount"},
                                                {ForcedCountRole, "forcedCount"},
                                                {HasForceableRole, "hasForceable"},
                                                {RunningSpeedTextRole, "runningSpeedText"},

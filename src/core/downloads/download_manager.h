@@ -60,8 +60,8 @@ struct Enqueued {
 // neither MEGA nor Pixeldrain has goes, as the same task, to the JDownloader the settings name.
 //
 // The queue keeps each series together: series go in the order they arrived, or the one set by
-// prioritize() and reorder(), and each series goes by episode number, or in the order set by
-// reorderEpisodes(). Queueing never stops a running transfer; only prioritize() does.
+// reorder(), and each series goes by episode number, or in the order set by
+// reorderEpisodes(). Neither queueing nor a new order stops a running transfer.
 class DownloadManager final : public QObject {
     Q_OBJECT
 
@@ -178,13 +178,8 @@ public:
     // changed IP: every episode waiting for MEGA goes, and if MEGA still refuses they wait again
     // until the time it gives.
     void retryWaiting(const QString& slug);
-    void retryMegaQuota();
     // Every task not finished; partial files go.
     void cancelSeries(const QString& slug);
-    // "Descargar ahora": the series goes first, its paused tasks go on, and it takes the running
-    // slots it can use from the series last in line; those continue later from their partial
-    // files.
-    void prioritize(const QString& slug);
     // New order of the series in the queue; series left out follow in their current order.
     void reorder(const QStringList& slugs);
     // New order of the series' unfinished episodes; the ones left out follow in their current
@@ -246,7 +241,6 @@ private:
         QMap<qint64, Task> tasks; // as they end
         QSet<qint64> resumed;     // go on only if the plan can be saved
         QSet<qint64> refreshed;   // ask the API to look again
-        QSet<qint64> stopped;     // give up their transfer
         bool liftsQuotas = false;
     };
     // A video on disk, for the library.
@@ -405,8 +399,6 @@ private:
     // Once queued, `added` go behind the episodes of their series that someone put in an order of
     // their own.
     void placeNew(const QString& slug, const QList<Task>& added);
-    // The series' queued tasks take slots from the series last in line.
-    void planRoom(Plan& plan, const QString& slug) const;
 
     [[nodiscard]] QDateTime currentLocalTime() const;
     [[nodiscard]] QDateTime currentUtcTime() const;
