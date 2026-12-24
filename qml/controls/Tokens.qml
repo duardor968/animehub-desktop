@@ -63,7 +63,8 @@ QtObject {
 
     // The body of a control or of a bar of them: the same over the canvas and over any picture.
     readonly property color body: contrast ? contrastBase : dark ? Qt.rgba(0.107, 0.107, 0.123, 0.95) : Qt.rgba(1, 1, 1, 0.95)
-    readonly property color bodyEdge: edge(0.12)
+    readonly property color bodyEdge: contrast ? contrastInk
+                                      : Qt.tint(body, dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.22))
     readonly property color division: contrast ? contrastInk : layer(0.15)
     // What is drawn on a picture is the same in both themes, for the picture under it is.
     readonly property color artInk: "#ffffff"

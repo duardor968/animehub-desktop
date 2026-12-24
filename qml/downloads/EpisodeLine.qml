@@ -228,7 +228,7 @@ FocusScope {
 
     component Action: Button {
         anchors.verticalCenter: parent?.verticalCenter
-        height: root.compact ? 30 : Tokens.controlHeight
+        height: root.compact ? 30 : Tokens.quietHeight
         flat: true
         icon.width: 13
         icon.height: 13
@@ -237,7 +237,7 @@ FocusScope {
     }
     component Tool: ToolButton {
         anchors.verticalCenter: parent?.verticalCenter
-        height: root.compact ? 30 : Tokens.controlHeight
+        height: root.compact ? 30 : Tokens.quietHeight
         display: AbstractButton.IconOnly
         icon.width: 14
         icon.height: 14

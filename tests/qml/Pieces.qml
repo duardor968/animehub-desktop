@@ -77,7 +77,7 @@ Rectangle {
             Line {
                 Button { text: "Continuar ep. 5"; highlighted: true; icon.source: Theme.source(Theme.icon.play) }
                 Button { text: "Ver ficha" }
-                Button { text: "Ver ficha"; onArt: true }
+                Button { text: "Programar"; checked: true; icon.source: Theme.source(Theme.icon.clock) }
                 Button { text: "Ver horario"; flat: true }
                 Button { text: "Reanudar"; enabled: false }
                 Button { text: "Principal"; enabled: false; highlighted: true }
@@ -87,7 +87,6 @@ Rectangle {
                 BackLink { text: "Horario" }
                 LinkText { text: "Fantasía" }
                 ViewSwitch {
-                    onArt: true
                     options: [{ text: "Todos", value: 0 }, { text: "Solo los que sigo", value: 1 }]
                     value: 1
                 }
@@ -95,6 +94,44 @@ Rectangle {
                     enabled: false
                     options: [{ text: "Portadas", value: 0 }, { text: "Detalles", value: 1 }]
                     value: 0
+                }
+            }
+
+            Heading { text: "Barras" }
+            Line {
+                Bar {
+                    Button { text: "Continuar ep. 5"; highlighted: true; icon.source: Theme.source(Theme.icon.play) }
+                    SplitButton { text: "Descargar restantes (19)"; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                    Button { text: "Abrir la carpeta"; icon.source: Theme.source("e838") }
+                    ToolButton { icon.source: Theme.source(Theme.icon.starFilled); display: AbstractButton.IconOnly; text: "Quitar de favoritos"; checked: true }
+                    ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
+                }
+                Bar {
+                    Button { text: "Mostrar los 4 vistos"; flat: true }
+                    SearchField { placeholderText: "Buscar un episodio" }
+                    ComboBox { model: ["Título", "Última actividad"] }
+                    ViewSwitch {
+                        options: [{ text: "Lista", value: 0 }, { text: "Portadas", value: 1 }]
+                        value: 1
+                    }
+                    ToolButton { icon.source: Theme.source(Theme.icon.multiSelect); display: AbstractButton.IconOnly; text: "Seleccionar episodios" }
+                }
+                Bar {
+                    Button { text: "Pausar cola"; icon.source: Theme.source(Theme.icon.pause) }
+                    Label { height: parent.height; leftPadding: 18; text: "Paralelas"; verticalAlignment: Text.AlignVCenter; font.weight: Font.DemiBold }
+                    SpinBox { value: 2; from: 1; to: 6 }
+                    Switch { text: "Avisos"; checked: true }
+                    Button { text: "Principal"; highlighted: true; enabled: false }
+                }
+                // Where it does not fit: «Abrir la carpeta» has left, and downloading is its icon.
+                Bar {
+                    available: 330
+                    yields: [leaving, narrowed]
+                    overflow: others
+                    Button { text: "Continuar ep. 5"; highlighted: true; icon.source: Theme.source(Theme.icon.play) }
+                    SplitButton { id: narrowed; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                    Button { id: leaving; text: "Abrir la carpeta" }
+                    ToolButton { id: others; wanted: false; icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
                 }
             }
 
@@ -147,8 +184,7 @@ Rectangle {
                     shown: true
                     title: sheet.featured.title ?? "Un anime"
                     posterUrl: sheet.featured.posterUrl ?? ""
-                    actions: Row {
-                        spacing: 8
+                    actions: Bar {
                         SplitButton { text: "Descargar todo (12)"; highlighted: true; iconSource: Theme.source(Theme.icon.download); menu: menu }
                         ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
                     }

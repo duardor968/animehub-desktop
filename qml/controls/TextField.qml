@@ -12,7 +12,7 @@ T.TextField {
     font.family: Tokens.text
     font.pixelSize: Tokens.bodySize
     color: enabled ? Tokens.ink : Tokens.inkAt(0.34)
-    placeholderTextColor: enabled ? Tokens.muted : Tokens.inkAt(0.30)
+    placeholderTextColor: !enabled ? Tokens.inkAt(0.30) : hovered ? Tokens.secondary : Tokens.muted
     selectionColor: Tokens.accentFill
     selectedTextColor: Tokens.accentInk
     verticalAlignment: TextInput.AlignVCenter
