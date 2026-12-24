@@ -151,8 +151,8 @@ Item {
             tryVerify(() => combo.popup.opened)
             keyClick(Qt.Key_Down)
             const options = combo.popup.contentItem
-            verify(options.itemAtIndex(0).marked && !options.itemAtIndex(0).highlighted)
-            verify(!options.itemAtIndex(1).marked && options.itemAtIndex(1).highlighted)
+            verify(options.itemAtIndex(0).ticked && !options.itemAtIndex(0).highlighted)
+            verify(!options.itemAtIndex(1).ticked && options.itemAtIndex(1).highlighted)
             keyClick(Qt.Key_Escape)
             tryVerify(() => !combo.popup.visible)
         }

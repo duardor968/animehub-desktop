@@ -666,9 +666,9 @@ def history(app):
     title = app.js("currentItem.title", **HISTORY)
     app.key("Return")
     expect(app.sees(title, name="pageTitle"), f"the page of {title}")
-    app.click("Historial", role="Link")
+    app.click("Volver a Historial")
     expect(top() == before, f"the line it was opened from, {before}, not {top()}")
-    app.key("Alt+Left", "Alt+Left")
+    app.key("Alt+Right", "Alt+Left")
     expect(top() == before, "the same with Alt+←")
     held = app.js("currentItem.title + currentItem.text", **HISTORY)
     expect(held == line, f"{line} still in hand, not {held}")
@@ -727,7 +727,7 @@ def statistics(app):
 
     work = app.find(type="PosterCard")[0]["labels"][0]
     app.click(work, type="PosterCard")
-    app.click("Historial", role="Link")
+    app.click("Volver a Historial")
     expect(app.js("app.stats.active") and title() == "2026", "the statistics of the year again")
 
 
@@ -879,7 +879,7 @@ def keyboard(app):
     def on(label):
         return label in (app.focus() or {"labels": []})["labels"]
 
-    app.key("Ctrl+1", "Esc")
+    app.click("Inicio", role="ListItem")
     app.anime(SERIES)
     for _ in range(40):
         if on("Añadir a favoritos"):

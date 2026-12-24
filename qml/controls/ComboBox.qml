@@ -22,7 +22,7 @@ T.ComboBox {
         width: ListView.view.width
         text: model[control.textRole]
         highlighted: control.highlightedIndex === index
-        marked: control.currentIndex === index
+        ticked: control.currentIndex === index
         hoverEnabled: control.hoverEnabled
     }
 
