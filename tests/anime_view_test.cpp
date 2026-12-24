@@ -1489,7 +1489,8 @@ private slots:
         QSignalSpy undoable(f.view.get(), &AnimeView::undoable);
         QSignalSpy binned(&keep, &downloads::KeepAhead::binned);
         f.view->markWatched(1);
-        QCOMPARE(undoable.last().first().toString(), QStringLiteral("Episodio 1 marcado como visto"));
+        QCOMPARE(undoable.last().first().toString(),
+                 QStringLiteral("Episodio 1 marcado como visto"));
         f.view->setBinWatched(true);
 
         f.view->markWatched(2);
