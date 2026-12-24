@@ -87,6 +87,8 @@ jobs:
             "engines\mpv-profile\fonts\modernz-icons.ttf",
             "engines\mpv-profile\scripts\animehub\main.lua",
             "engines\mpv-profile\scripts\animehub\thumbfast.lua",
+            "engines\mpv-profile\scripts\animehub\anime4k.lua",
+            "engines\mpv-profile\scripts\animehub\anime4k\Anime4K_Clamp_Highlights.glsl",
             "engines\mpv-profile\scripts\animehub\modernz\main.lua",
             "engines\mpv-profile\scripts\animehub\modernz\modernz.lua",
             "engines\mpv-profile\scripts\animehub\modernz\modernz-locale.json")

@@ -95,4 +95,4 @@ Al reproducir otro episodio se cierra el reproductor que abrió AnimeHub, con su
 
 ## Licencia
 
-[GNU GPL v3 o posterior](LICENSE). aria2 (GPL-2.0-or-later), mpv (GPL-2.0-or-later) y, para los controles de mpv, ModernZ (LGPL-2.1) y thumbfast (MPL-2.0) se descargan en la compilación y se incluyen con sus licencias en `engines/`; en Linux, solo ModernZ y thumbfast.
+[GNU GPL v3 o posterior](LICENSE). aria2 (GPL-2.0-or-later), mpv (GPL-2.0-or-later) y, para mpv, ModernZ (LGPL-2.1), thumbfast (MPL-2.0) y Anime4K (MIT) se descargan en la compilación y se incluyen con sus licencias en `engines/`; en Linux, solo los tres últimos.
