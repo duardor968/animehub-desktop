@@ -8,8 +8,12 @@
 #include "downloads_view.h"
 #include "jdownloader_view.h"
 #include "library_model.h"
+#include "notice_posters.h"
+#include "notices.h"
+#include "platform/notifier.h"
 #include "proxy_view.h"
 #include "remote_view.h"
+#include "tray_notifier.h"
 #include "update/update_service.h"
 #include "update_view.h"
 
@@ -17,19 +21,15 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QSystemTrayIcon>
-#include <QTimer>
 #include <QWindow>
 #include <QtQmlIntegration>
 
+#include <expected>
 #include <memory>
 
 class QMenu;
 
 namespace animehub::app {
-
-#ifdef Q_OS_LINUX
-class Notifications;
-#endif
 
 struct AppPaths {
     QString data;      // library, settings, caches
@@ -42,6 +42,8 @@ struct AppPaths {
     // A capture of JDownloader's setup as on a PC without it.
     bool detectJDownloader = true;
     QString postUpdateVerifyToken;
+    // Windows started it for a notice that was clicked: it opens what that notice says.
+    bool fromNotice = false;
 };
 
 // Builds and owns everything the window shows, and the app's life outside it: tray icon,
@@ -74,6 +76,9 @@ class AppController final : public QObject {
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     // The desktop shows tray icons: GNOME without its extension does not.
     Q_PROPERTY(bool tray READ hasTray CONSTANT)
+    // What the window shows, set by it: "library" for its home, "anime/<slug>", "downloads", or
+    // empty for the rest. No notice repeats it.
+    Q_PROPERTY(QString place READ place WRITE setPlace NOTIFY placeChanged FINAL)
 
 public:
     // Fails (empty `problem()`, false return of `ready()`) when the library cannot be opened.
@@ -144,6 +149,11 @@ public:
         return paths_.data;
     }
 
+    [[nodiscard]] QString place() const {
+        return place_;
+    }
+    void setPlace(const QString& place);
+
     void start();
     void reportBrokenMediaUrl(const QUrl& url);
 
@@ -168,25 +178,27 @@ signals:
     void closeDecisionNeeded();
     void quittingChanged();
     void postUpdateReady(const QString& version);
-    // A notification was clicked: the window shows this anime in the library.
+    // A notice was clicked: the window shows this anime, or this one of its tabs.
     void animeRequested(const QString& slug);
+    void pageRequested(int page);
+    void placeChanged();
     void message(const QString& text, bool problem);
 
 private:
-#ifndef Q_OS_LINUX
-    struct PendingTrayNotice {
-        QString title;
-        QString text;
-        QString slug;
-    };
-#endif
-
     void setupTray();
+    void setupNotices();
     void notifyNewEpisodes(const QString& slug, const QList<double>& numbers);
-    void notify(const QString& title, const QString& text, const QString& slug);
-#ifndef Q_OS_LINUX
-    void flushNextTrayNotice();
-#endif
+    void notifyUpdate();
+    void show(const platform::Notice& notice);
+    // Takes away the notices of what the window has in front.
+    void withdrawSeen();
+    void openNotice(const QString& target);
+    // From a notice: plays the episode, or opens its anime when it cannot.
+    void playFromNotice(const QString& slug, double number);
+    void downloadFromNotice(const QList<NoticeTarget::Episodes>& items);
+    std::expected<void, QString> play(const library::LibraryEntry& anime,
+                                      const library::EpisodeRecord& episode);
+    void applyUpdate();
     void hideToTray();
     void publishRemoteProfiles();
 
@@ -217,17 +229,15 @@ private:
     std::unique_ptr<UpdateView> update_view_;
     std::unique_ptr<QMenu> tray_menu_;
     std::unique_ptr<QSystemTrayIcon> tray_;
-#ifdef Q_OS_LINUX
-    std::unique_ptr<Notifications> notifications_; // shown with or without a tray
-#endif
+    std::unique_ptr<NoticePosters> posters_;
+    std::unique_ptr<Notices> notices_;
+    std::unique_ptr<platform::Notifier> notifier_; // the system's, with or without a tray
+    std::unique_ptr<TrayNotifier> tray_notifier_;  // where there is none
     QLocalServer instance_server_;
     QString sqlite_version_;
-    QString notified_slug_;
+    QString place_;
     QString problem_;
-#ifndef Q_OS_LINUX
-    QTimer tray_notify_timer_;
-    QList<PendingTrayNotice> tray_notify_queue_;
-#endif
+    bool notice_opened_ = false;
     int last_max_concurrent_ = 0;
     bool last_include_spinoffs_ = false;
     bool last_include_alternatives_ = false;

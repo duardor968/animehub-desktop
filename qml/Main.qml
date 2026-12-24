@@ -234,9 +234,11 @@ ApplicationWindow {
         }
         function onHideRequested() { window.hide() }
         function onCloseDecisionNeeded() { closeDialog.open() }
-        function onAnimeRequested(slug) {
-            window.showPage(0)
-            libraryPage.select(slug)
+        function onAnimeRequested(slug) { window.openAnime(slug) }
+        function onPageRequested(page) {
+            window.showPage(page)
+            if (page === 0)
+                libraryPage.select("")
         }
     }
 
@@ -562,6 +564,20 @@ ApplicationWindow {
         target: window.app.library
         property: "windowShown"
         value: window.visible && window.visibility !== Window.Minimized
+    }
+    // What is on view, so that no notice repeats it.
+    Binding {
+        target: window.app
+        property: "place"
+        value: {
+            if (tabs.currentIndex === 3)
+                return "downloads"
+            if (tabs.currentIndex === 1 && catalogPage.depth > 1)
+                return "anime/" + window.app.catalogAnime.slug
+            if (tabs.currentIndex !== 0 || libraryPage.selectedGroup || libraryPage.showGrid)
+                return ""
+            return libraryPage.selected ? "anime/" + libraryPage.selected : "library"
+        }
     }
     DownloadOffer {
         id: downloadOffer

@@ -294,7 +294,17 @@ int main(int argc, char* argv[]) {
         QStringLiteral("post-update-verify"),
         QStringLiteral("Confirmar el arranque tras una actualización."), QStringLiteral("token"));
     parser.addOption(post_update_verify);
-    parser.process(app);
+    // How Windows starts it when a notice is clicked while it is closed.
+    const QCommandLineOption notification(
+        QStringLiteral("notification"),
+        QStringLiteral("Abrir lo que pide el aviso que se acaba de pulsar."));
+    parser.addOption(notification);
+    // COM adds this one by itself, in a form the parser would reject.
+    auto arguments = QCoreApplication::arguments();
+    arguments.removeIf([](const QString& argument) {
+        return argument.compare(u"-Embedding", Qt::CaseInsensitive) == 0;
+    });
+    parser.process(arguments);
     const bool smoke = parser.isSet(smoke_image);
     const bool smokeHidden = parser.isSet(smoke_hidden_native);
     if (parser.isSet(smoke_flow) &&
@@ -386,7 +396,10 @@ int main(int argc, char* argv[]) {
                 log.write(QByteArray::number(type) + ": " + text.toUtf8() + '\n');
         });
     }
-    const bool hidden = parser.isSet(tray) && QSystemTrayIcon::isSystemTrayAvailable();
+    // A notice's button may need no window: the click it was started for says.
+    const bool from_notice = parser.isSet(notification) && !smoke;
+    const bool hidden =
+        (parser.isSet(tray) || from_notice) && QSystemTrayIcon::isSystemTrayAvailable();
 
     animehub::app::AppPaths paths;
     paths.data = parser.isSet(data_dir)
@@ -416,6 +429,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     paths.smoke = smoke;
+    paths.fromNotice = from_notice;
     paths.postUpdateVerifyToken = parser.value(post_update_verify);
     paths.detectJDownloader = parser.value(smoke_dialog) != u"setup-install";
     paths.transfers = !smoke && (!paths.isolated || parser.isSet(profile_transfers));
@@ -428,7 +442,8 @@ int main(int argc, char* argv[]) {
             return 2;
     }
 
-    if (animehub::app::AppController::handOffToRunningInstance(paths.data, !hidden && !smoke)) {
+    const bool ask_to_show = (!hidden || from_notice) && !smoke;
+    if (animehub::app::AppController::handOffToRunningInstance(paths.data, ask_to_show)) {
         return smoke ? 6 : 0;
     }
 

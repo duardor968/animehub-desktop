@@ -114,6 +114,10 @@ qt_add_executable(animehub-desktop WIN32
   src/app/remote_view.cpp
   src/app/remote_view.h
   src/app/main.cpp
+  src/app/notice_posters.cpp
+  src/app/notice_posters.h
+  src/app/notices.cpp
+  src/app/notices.h
   src/app/notify_snapshot.h
   src/app/schedule.cpp
   src/app/schedule.h
@@ -121,6 +125,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/shell.h
   src/app/speed_graph_item.cpp
   src/app/speed_graph_item.h
+  src/app/tray_notifier.cpp
+  src/app/tray_notifier.h
   src/app/update_view.cpp
   src/app/update_view.h
 )
@@ -232,8 +238,6 @@ add_dependencies(animehub-desktop animehub-mpv-profile)
 if(WIN32)
   target_link_libraries(animehub-desktop PRIVATE dwmapi)
 elseif(LINUX)
-  target_sources(animehub-desktop PRIVATE src/app/notifications_linux.cpp
-                                          src/app/notifications_linux.h)
   include(cmake/IconFont.cmake)
   animehub_add_icon_font(animehub-desktop)
   target_link_libraries(animehub-desktop PRIVATE Qt6::DBus)
