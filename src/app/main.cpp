@@ -196,7 +196,9 @@ bool offerNewestCopy(const QString& data, const QString& problem) {
     const auto copies = backup::isDamaged(backup::libraryPath(data)) ? backup::copiesIn(data)
                                                                      : QList<backup::BackupCopy>();
     const auto whole = std::ranges::find_if(copies, [](const backup::BackupCopy& copy) {
-        return backup::checkCopy(copy.path).has_value();
+        // One a restore put aside is in pieces: that is for the person to choose, from Ajustes.
+        return copy.manifest.kind != backup::BackupKind::Damaged &&
+               backup::checkCopy(copy.path).has_value();
     });
     if (whole == copies.end()) {
         box.exec();
@@ -596,8 +598,11 @@ int main(int argc, char* argv[]) {
     if (!smoke)
         paths.restore = animehub::backup::applyPendingRestore(paths.data);
     if (portable) {
-        if (const auto moved = animehub::backup::followPortable(*portable); !moved)
+        if (const auto moved = animehub::backup::followPortable(*portable); !moved) {
+            paths.staleFiles = true;
             qWarning("portable folder: %s", qPrintable(moved.error().detail));
+        }
+        paths.account = animehub::backup::portableId(paths.data);
     }
 
     RestartAtExit restart; // outlives the controller, which has the library open

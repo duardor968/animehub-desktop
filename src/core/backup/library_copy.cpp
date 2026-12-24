@@ -8,6 +8,8 @@
 #include <QThread>
 #include <QtEndian>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 
 namespace animehub::backup {
@@ -58,12 +60,109 @@ storage::Stored<int> count(const Database& library, const QString& sql) {
     return rows->next() ? rows->value(0).toInt() : 0;
 }
 
+// Never in a copy: each table whole, or only those columns of it.
+struct Stays {
+    QString table;
+    QStringList columns;
+};
+const QList<Stays>& whatStays() {
+    static const QList<Stays> kStays{
+        {QStringLiteral("download"), {}},
+        {QStringLiteral("download_request_receipt"), {}},
+        {QStringLiteral("anilist_account"), {}},
+        {QStringLiteral("anilist_pending"), {}},
+        {QStringLiteral("anilist_match"),
+         {QStringLiteral("sent_progress"), QStringLiteral("sent_score")}},
+    };
+    return kStays;
+}
+
+// SQLite's extended result codes: https://sqlite.org/rescode.html
+constexpr int kFull = 13;
+constexpr int kReadOnly = 8;
+constexpr std::array kReadFailures{266, 522};                     // IOERR_READ, IOERR_SHORT_READ
+constexpr std::array kWriteFailures{778, 1034, 1290, 1546, 4874}; // _WRITE, _FSYNC, _DIR_FSYNC,
+                                                                  // _TRUNCATE, _SHMSIZE
+
+// The rows of `schema`.sqlite_master, without what SQLite makes by itself.
+storage::Stored<QStringList> objectsOf(const Database& library, const QString& schema) {
+    auto rows = library.run(
+        QStringLiteral("SELECT type, name, tbl_name, sql FROM %1.sqlite_master WHERE NOT (type = "
+                       "'index' AND sql IS NULL AND name GLOB 'sqlite_autoindex_*') AND NOT (type "
+                       "= 'table' AND name IN ('sqlite_sequence', 'sqlite_stat1', "
+                       "'sqlite_stat4')) ORDER BY type, name")
+            .arg(schema));
+    if (!rows)
+        return std::unexpected(rows.error());
+    QStringList objects;
+    while (rows->next()) {
+        objects << rows->value(0).toString() + u' ' + rows->value(1).toString() + u' ' +
+                       rows->value(2).toString() + u' ' + rows->value(3).toString().simplified();
+    }
+    if (rows->lastError().isValid())
+        return std::unexpected(storage::failure(rows->lastError()));
+    return objects;
+}
+
 } // namespace
 
 const QStringList& queueTables() {
     static const QStringList kTables{QStringLiteral("download"),
                                      QStringLiteral("download_request_receipt")};
     return kTables;
+}
+
+storage::Stored<void> leaveOutWhatStays(const Database& library) {
+    for (const auto& [table, columns] : whatStays()) {
+        auto found = library.run(QStringLiteral("SELECT name FROM pragma_table_info(?)"), {table});
+        if (!found)
+            return std::unexpected(found.error());
+        QStringList there;
+        while (found->next())
+            there << found->value(0).toString();
+        if (there.isEmpty())
+            continue;
+        if (columns.isEmpty()) {
+            if (auto cleared = library.run(QStringLiteral("DELETE FROM %1").arg(table)); !cleared)
+                return std::unexpected(cleared.error());
+        }
+        for (const auto& column : columns) {
+            if (!there.contains(column))
+                continue;
+            if (auto cleared =
+                    library.run(QStringLiteral("UPDATE %1 SET %2 = NULL").arg(table, column));
+                !cleared)
+                return std::unexpected(cleared.error());
+        }
+    }
+    return {};
+}
+
+BackupIssue issueOf(const storage::StorageError& error) {
+    if (error.corrupt())
+        return BackupIssue::LibraryDamaged;
+    if (error.busy())
+        return BackupIssue::LibraryBusy;
+    if ((error.code & 0xff) == kFull || (error.code & 0xff) == kReadOnly ||
+        std::ranges::contains(kWriteFailures, error.code))
+        return BackupIssue::CannotWrite;
+    return BackupIssue::LibraryUnavailable;
+}
+
+Backed<std::unique_ptr<Database>> openLibrary(const QString& library,
+                                              std::chrono::milliseconds patience) {
+    using namespace std::chrono_literals;
+    const QDeadlineTimer limit(patience);
+    while (true) {
+        auto opened = Database::open(library);
+        if (opened)
+            return std::move(*opened);
+        const auto issue = issueOf(opened.error());
+        // Without a code it is not SQLite's: a newer library stays so.
+        if (issue == BackupIssue::LibraryDamaged || opened.error().code == 0 || limit.hasExpired())
+            return failed(issue, opened.error().message);
+        QThread::sleep(100ms);
+    }
 }
 
 int currentSchema() {
@@ -87,62 +186,82 @@ std::optional<int> schemaOf(const QString& library) {
     return static_cast<int>(qFromBigEndian<quint32>(header.constData() + 60));
 }
 
+Backed<bool> hasOurTables(const QString& library, int schema) {
+    // Attached, nothing of it runs: only its list of objects is read.
+    const auto ours = Database::create(QStringLiteral(":memory:"), schema);
+    if (!ours)
+        return failed(BackupIssue::CannotRead, ours.error().message);
+    if (auto attached = (*ours)->run(QStringLiteral("ATTACH DATABASE ? AS theirs"), {library});
+        !attached)
+        return failed(BackupIssue::CannotRead, attached.error().message);
+    const auto wanted = objectsOf(**ours, QStringLiteral("main"));
+    const auto there = objectsOf(**ours, QStringLiteral("theirs"));
+    if (!wanted)
+        return failed(BackupIssue::CannotRead, wanted.error().message);
+    if (!there && !there.error().corrupt())
+        return failed(BackupIssue::CannotRead, there.error().message);
+    return there && *there == *wanted;
+}
+
 bool isDamaged(const QString& library) {
     if (!QFile::exists(library))
         return false;
     const auto opened = Database::open(library);
-    if (opened)
-        return false;
-    // SQLITE_NOTADB and SQLITE_CORRUPT in SQLite's words.
-    const auto& reason = opened.error().message;
-    return reason.contains(u"not a database") || reason.contains(u"malformed");
+    return !opened && opened.error().corrupt();
 }
 
-Backed<BackupManifest> copyLibrary(const Database& library, const QString& target) {
-    const auto unreadable = [](const storage::StorageError& error) {
-        return failed(BackupIssue::LibraryDamaged, error.message);
-    };
-    const auto unwritable = [](const storage::StorageError& error) {
-        return failed(BackupIssue::CannotWrite, error.message);
-    };
-    QFile::remove(target); // left by one that was cut short; VACUUM INTO wants no file there
-    if (auto copied = library.run(QStringLiteral("VACUUM INTO ?"), {target}); !copied) {
-        // About where the copy goes, not about the library.
-        const auto text = copied.error().message.toLower();
-        return text.contains(u"full") || text.contains(u"unable to open") ||
-                       text.contains(u"already exists") || text.contains(u"readonly")
-                   ? unwritable(copied.error())
-                   : unreadable(copied.error());
-    }
-    const auto copy = Database::open(target);
-    if (!copy)
-        return unreadable(copy.error());
-    for (const auto& table : queueTables()) {
-        if (auto cleared = (*copy)->run(QStringLiteral("DELETE FROM %1").arg(table)); !cleared)
-            return unwritable(cleared.error());
-    }
-    // What was deleted leaves the file too.
-    if (auto packed = (*copy)->run(QStringLiteral("VACUUM")); !packed)
-        return unwritable(packed.error());
-
+storage::Stored<BackupManifest> describeLibrary(const Database& library) {
+    const auto works =
+        count(library, QStringLiteral("SELECT COUNT(*) FROM anime WHERE in_library = 1"));
+    const auto seen =
+        count(library, QStringLiteral("SELECT COUNT(*) FROM episode JOIN anime USING (slug) WHERE "
+                                      "episode.state = 2 AND anime.in_library = 1"));
+    const auto digest = digestOf(library);
+    if (!works)
+        return std::unexpected(works.error());
+    if (!seen)
+        return std::unexpected(seen.error());
+    if (!digest)
+        return std::unexpected(digest.error());
     BackupManifest manifest;
     manifest.appVersion = QStringLiteral(ANIMEHUB_VERSION);
-    manifest.schema = (*copy)->schemaVersion();
+    manifest.schema = library.schemaVersion();
     manifest.createdAt = QDateTime::currentDateTimeUtc();
-    const auto works =
-        count(**copy, QStringLiteral("SELECT COUNT(*) FROM anime WHERE in_library = 1"));
-    const auto seen =
-        count(**copy, QStringLiteral("SELECT COUNT(*) FROM episode JOIN anime USING (slug) WHERE "
-                                     "episode.state = 2 AND anime.in_library = 1"));
-    const auto digest = digestOf(**copy);
-    if (!works || !seen || !digest)
-        return failed(BackupIssue::LibraryDamaged, QStringLiteral("cannot read the copy"));
     manifest.works = *works;
     manifest.episodesSeen = *seen;
     manifest.digest = *digest;
-    if (auto closed = closeJournal(**copy); !closed)
-        return std::unexpected(closed.error());
     return manifest;
+}
+
+Backed<BackupManifest> copyLibrary(const Database& library, const QString& target) {
+    QFile::remove(target); // left by one that was cut short; VACUUM INTO wants no file there
+    if (auto copied = library.run(QStringLiteral("VACUUM INTO ?"), {target}); !copied) {
+        const auto& error = copied.error();
+        const bool about_library = error.corrupt() || error.busy();
+        const bool unreadable = std::ranges::contains(kReadFailures, error.code);
+        return failed(about_library ? issueOf(error)
+                      : unreadable  ? BackupIssue::LibraryUnavailable
+                                    : BackupIssue::CannotWrite,
+                      error.message);
+    }
+    // From here on the library is read, whole: what fails is the copy.
+    const auto unwritable = [](const storage::StorageError& error) {
+        return failed(BackupIssue::CannotWrite, error.message);
+    };
+    const auto copy = Database::open(target);
+    if (!copy)
+        return unwritable(copy.error());
+    if (auto cleared = leaveOutWhatStays(**copy); !cleared)
+        return unwritable(cleared.error());
+    // What was deleted leaves the file too.
+    if (auto packed = (*copy)->run(QStringLiteral("VACUUM")); !packed)
+        return unwritable(packed.error());
+    const auto manifest = describeLibrary(**copy);
+    if (!manifest)
+        return unwritable(manifest.error());
+    if (const auto closed = closeJournal(**copy); !closed)
+        return failed(BackupIssue::CannotWrite, closed.error().detail);
+    return *manifest;
 }
 
 Backed<void> closeJournal(const Database& library) {
@@ -153,8 +272,8 @@ Backed<void> closeJournal(const Database& library) {
         // Refused, it answers with an error or with the mode it stays in.
         if (mode && mode->next() && mode->value(0).toString() == u"delete")
             return {};
-        if (!mode && !mode.error().message.contains(u"locked", Qt::CaseInsensitive))
-            return failed(BackupIssue::LibraryDamaged, mode.error().message);
+        if (!mode && !mode.error().busy())
+            return failed(issueOf(mode.error()), mode.error().message);
         if (limit.hasExpired())
             return failed(BackupIssue::LibraryBusy, QStringLiteral("open somewhere else"));
         QThread::sleep(100ms);

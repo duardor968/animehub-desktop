@@ -14,7 +14,8 @@ struct KnownFile {
     QString slug;
     double number = 0;
     QString path;
-    qint64 size = 0; // 0 when it was not known
+    qint64 size = 0;        // 0 when it was not known
+    bool dismissed = false; // missing, and the person does not want to be told
 };
 
 // The files the library links to now.
@@ -23,9 +24,17 @@ struct KnownFile {
 // At every start the library forgets the files it no longer finds, and with them the names and
 // sizes that tell them somewhere else. This keeps those in `<data>/missing-files.json`: `linked`
 // is what the library had before forgetting. Files the person deletes from AnimeHub never get
-// here. Returns how many episodes miss their file.
+// here. Returns how many episodes miss their file, those the person dismissed apart.
 Backed<int> rememberMissing(const QString& data, const QList<KnownFile>& linked,
                             std::stop_token stop = {});
+// Links again the ones that are back where they were, as when their disk was not connected.
+// Returns the works it touched.
+Backed<QStringList> relinkReturned(const QString& data, std::stop_token stop = {});
+// The ones missing now are not counted any more; they can still be found.
+Backed<void> dismissMissing(const QString& data);
+
+// Portable mode: `from` is now at `to`, also for what this file keeps about videos.
+Backed<void> relocateRecords(const QString& data, const QString& from, const QString& to);
 
 struct FoundEpisode {
     QString slug;
@@ -64,10 +73,35 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder,
                                   std::stop_token stop = {},
                                   const std::function<void(int)>& looked = {});
 
+// Where a set of links comes from, to undo it later.
+struct LinkOrigin {
+    QString folder;
+    QString downloads; // the download folder there was, when linking also changes it
+};
+
 // Links the episodes found to their files, one by one while the library is in use, leaving out
 // files that changed since. Returns the works it touched; `done` gets how many it has gone through.
+// Stopped or failing half way it leaves the library as it was. What it does is written first in
+// `<data>/last-link.json`, for undoLink().
 Backed<QStringList> linkFound(const QString& data, const QList<FoundEpisode>& found,
-                              std::stop_token stop = {}, const std::function<void(int)>& done = {});
+                              std::stop_token stop = {}, const std::function<void(int)>& done = {},
+                              const LinkOrigin& origin = {});
+
+struct LastLink {
+    QString folder;
+    int episodes = 0; // of the ones it linked, those that still are; 0: nothing to undo
+};
+[[nodiscard]] Backed<LastLink> lastLink(const QString& data);
+
+struct UndoneLink {
+    QStringList works;
+    LinkOrigin origin;
+};
+// Leaves the episodes of the last linkFound() as they were before it, except those whose file
+// changed since.
+Backed<UndoneLink> undoLink(const QString& data);
+// Keeps the last links for good.
+void forgetLastLink(const QString& data);
 
 } // namespace animehub::backup
 

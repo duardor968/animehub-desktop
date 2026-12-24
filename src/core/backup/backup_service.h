@@ -13,11 +13,19 @@
 
 namespace animehub::backup {
 
-// A copy in the data folder.
+// A copy in the data folder, or a damaged library a restore put aside there (BackupKind::Damaged):
+// what it holds is known when it is checked.
 struct BackupCopy {
     QString path;
     qint64 size = 0;
     BackupManifest manifest;
+};
+
+// How the files of the library are, compared with what it had.
+struct FilesNow {
+    QStringList returned; // works with files that are back where they were, linked again
+    int missing = 0;      // episodes without their file, those the person dismissed apart
+    LastLink lastLink;
 };
 
 // How many copies stay in the data folder.
@@ -58,9 +66,13 @@ public:
     void stage(const QString& path, Done<BackupManifest> done);
     void search(const QString& folder, std::function<void(int)> looked, Done<SearchResult> done);
     void link(const QList<FoundEpisode>& found, std::function<void(int)> gone_through,
-              Done<QStringList> done);
+              Done<QStringList> done, const LinkOrigin& origin = {});
+    void undoLink(Done<UndoneLink> done);
+    // The last links stay for good.
+    void keepLink();
     // Reads the library's files at once, so that what it forgets right after is remembered.
-    void rememberMissing(Done<int> done);
+    void watchFiles(Done<FilesNow> done);
+    void dismissMissing();
     // Ends what the person started; its answer is BackupIssue::Cancelled.
     void cancel();
 

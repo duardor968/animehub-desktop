@@ -22,6 +22,7 @@ enum class BackupIssue {
     LibraryDamaged, // the library in use cannot be read
     LibraryBusy,    // another AnimeHub has it open
     FolderMissing,
+    LibraryUnavailable, // the library or its settings cannot be opened now; nothing says damage
 };
 
 struct BackupError {
@@ -37,7 +38,13 @@ template <class T> using Backed = std::expected<T, BackupError>;
     return std::unexpected(BackupError{issue, std::move(detail), std::move(version)});
 }
 
-enum class BackupKind { Manual, Automatic, BeforeRestore };
+enum class BackupKind {
+    Manual,
+    Automatic,
+    BeforeRestore,
+    // Not a `.ahbackup`: a damaged library a restore put aside, as it was (recover.h).
+    Damaged,
+};
 
 // What a copy says about itself, readable without unpacking it.
 struct BackupManifest {
@@ -50,6 +57,8 @@ struct BackupManifest {
     // Equal digests: nothing a person did or sees changed between two copies.
     QByteArray digest;
     QJsonObject settings;
+    bool hasSettings = true; // false: not known, so the ones in use stay
+    QString folder;          // portable mode: where AnimeHub was, to follow what is inside it
     qint64 librarySize = 0;
     QByteArray librarySha256; // hex
 };

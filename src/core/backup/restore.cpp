@@ -1,14 +1,19 @@
 #include "restore.h"
 
 #include "library_copy.h"
+#include "portable.h"
+#include "recover.h"
 #include "settings_copy.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QSettings>
+#include <QThread>
 #include <QTimeZone>
 
 #include <algorithm>
@@ -20,6 +25,9 @@ namespace {
 using storage::Database;
 using storage::Stored;
 
+// How long a start waits for a library that another program holds.
+constexpr std::chrono::seconds kPatience{5};
+
 QString stagingFolder(const QString& data) {
     return QDir(data).filePath(QStringLiteral("restore"));
 }
@@ -30,10 +38,25 @@ QString markerPath(const QString& data) {
     return QDir(stagingFolder(data)).filePath(QStringLiteral("restore.json"));
 }
 
+// The restore that was seen to its end last: were its marker to stay, it is not done again.
+const auto kDone = QStringLiteral("restore/done");
+
+// Tries `attempt` for a moment: an antivirus or a sync program may hold a file just written.
+bool insist(const std::function<bool()>& attempt) {
+    using namespace std::chrono_literals;
+    const QDeadlineTimer limit(3s);
+    while (!attempt()) {
+        if (limit.hasExpired())
+            return false;
+        QThread::sleep(50ms);
+    }
+    return true;
+}
+
 // The marker first: without it the rest is rubbish that the next start removes.
 bool discard(const QString& data) {
     QFile marker(markerPath(data));
-    if (marker.exists() && !marker.remove())
+    if (!insist([&marker] { return !marker.exists() || marker.remove(); }))
         return false;
     QDir(stagingFolder(data)).removeRecursively();
     return true;
@@ -78,7 +101,26 @@ Stored<void> keepQueue(Database& staged, const QString& current) {
     return kept;
 }
 
+// Waits up to a minute for another start that is restoring. Its lock counts for as long as that
+// process lives, whatever a slow disk takes. One that says no process was left by a start that was
+// cut short as it made it.
+bool lockAlone(QLockFile& lock) {
+    using namespace std::chrono_literals;
+    const QDeadlineTimer limit(60s);
+    while (true) {
+        qint64 process = 0;
+        QString host;
+        QString app;
+        lock.setStaleLockTime(lock.getLockInfo(&process, &host, &app) ? 0s : 2s);
+        if (lock.tryLock(100ms))
+            return true;
+        if (lock.error() != QLockFile::LockFailedError || limit.hasExpired())
+            return false;
+    }
+}
+
 struct Pending {
+    QString id;
     BackupManifest manifest;
     QString previousCopy;
     QString asideLibrary;
@@ -86,7 +128,7 @@ struct Pending {
 
 Backed<Pending> readMarker(const QString& data) {
     QFile marker(markerPath(data));
-    if (!marker.open(QIODevice::ReadOnly))
+    if (!insist([&marker] { return marker.open(QIODevice::ReadOnly); }))
         return failed(BackupIssue::CannotRead, marker.errorString());
     const auto object = QJsonDocument::fromJson(marker.readAll()).object();
     const auto id = object.value(QStringLiteral("id")).toString();
@@ -94,16 +136,22 @@ Backed<Pending> readMarker(const QString& data) {
         return failed(BackupIssue::Damaged, markerPath(data));
     const QDir copies(copiesFolder(data));
     Pending pending;
+    pending.id = id;
     pending.manifest.appVersion = object.value(QStringLiteral("appVersion")).toString();
     pending.manifest.createdAt = QDateTime::fromMSecsSinceEpoch(
         object.value(QStringLiteral("createdAt")).toInteger(), QTimeZone::UTC);
     pending.manifest.works = object.value(QStringLiteral("works")).toInt();
     pending.manifest.episodesSeen = object.value(QStringLiteral("episodesSeen")).toInt();
+    pending.manifest.hasSettings = object.contains(QStringLiteral("settings"));
     pending.manifest.settings = object.value(QStringLiteral("settings")).toObject();
     pending.previousCopy = copies.filePath(QStringLiteral("before-restore-%1.ahbackup").arg(id));
-    pending.asideLibrary =
-        copies.filePath(QStringLiteral("library-before-restore-%1.sqlite3").arg(id));
+    pending.asideLibrary = asideLibrary(data, id);
     return pending;
+}
+
+QString asideSettings(const QString& aside) {
+    const QFileInfo file(aside);
+    return file.dir().filePath(file.completeBaseName() + QStringLiteral(".json"));
 }
 
 // Everything before the rename that puts the staged library in place.
@@ -114,33 +162,41 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
     if (!QDir().mkpath(copiesFolder(data)))
         return failed(BackupIssue::CannotWrite, copiesFolder(data));
     const auto unpacked = QDir(stagingFolder(data)).filePath(QStringLiteral("previous.sqlite3"));
-    Backed<BackupManifest> saved = failed(BackupIssue::LibraryDamaged);
-    if (const auto library = Database::open(current)) {
+    const auto settings = readSettings(settingsPath(data));
+    if (!settings)
+        return std::unexpected(settings.error());
+    Backed<BackupManifest> saved;
+    {
+        const auto library = openLibrary(current, kPatience);
         // Alone with it from here on: what the copy holds is the last thing written to it.
-        const auto closed = closeJournal(**library);
+        const auto closed = library ? closeJournal(**library) : std::unexpected(library.error());
         saved = closed ? copyLibrary(**library, unpacked) : std::unexpected(closed.error());
-    } else if (library.error().message.contains(u"locked", Qt::CaseInsensitive)) {
-        return failed(BackupIssue::LibraryBusy, library.error().message);
     }
     if (saved) {
         saved->kind = BackupKind::BeforeRestore;
-        saved->settings = readSettings(settingsPath(data));
+        saved->settings = *settings;
+        saved->folder = portableFolder(data);
         if (auto written = writeArchive(pending.previousCopy, *saved, unpacked); !written)
             return written;
         QFile::remove(unpacked);
         reached("saved");
         const auto staged = Database::open(stagedLibrary(data));
         if (!staged)
-            return failed(BackupIssue::Damaged, staged.error().message);
+            return failed(BackupIssue::CannotWrite, staged.error().message);
         if (auto kept = keepQueue(**staged, current); !kept)
             return failed(BackupIssue::CannotWrite, kept.error().message);
-        if (auto closed = closeJournal(**staged); !closed)
-            return closed;
+        if (const auto closed = closeJournal(**staged); !closed)
+            return failed(BackupIssue::CannotWrite, closed.error().detail);
         reached("queue");
         return {};
     }
     if (saved.error().issue != BackupIssue::LibraryDamaged)
         return std::unexpected(saved.error());
+    QSaveFile beside(asideSettings(pending.asideLibrary));
+    if (!beside.open(QIODevice::WriteOnly) ||
+        beside.write(QJsonDocument(*settings).toJson(QJsonDocument::Compact)) < 0 ||
+        !beside.commit())
+        return failed(BackupIssue::CannotWrite, beside.errorString());
     // It cannot be copied nor its queue read: it is set aside as it is, its journal first, since
     // SQLite would replay one left behind over the restored library.
     for (const auto* suffix : {"-wal", "-shm", ""}) {
@@ -188,7 +244,8 @@ Backed<BackupManifest> stageRestore(const QString& data, const QString& copy, st
         return std::unexpected(std::move(error));
     };
     const auto library = stagedLibrary(data);
-    auto manifest = readArchive(copy, library, stop);
+    auto manifest =
+        isAside(copy) ? recoverLibrary(copy, library, stop) : readArchive(copy, library, stop);
     if (!manifest)
         return give_up(manifest.error());
     step("unpacked");
@@ -199,32 +256,49 @@ Backed<BackupManifest> stageRestore(const QString& data, const QString& copy, st
     if (*schema > currentSchema())
         return give_up({BackupIssue::NewerVersion, QStringLiteral("schema %1").arg(*schema),
                         manifest->appVersion});
+    // Before anything of it runs.
+    const auto ours = hasOurTables(library, *schema);
+    if (!ours)
+        return give_up(ours.error());
+    if (!*ours)
+        return give_up({BackupIssue::Damaged, QStringLiteral("other tables")});
     {
+        // The file is whole, so what it says is damage is; the rest, no room to work on it.
+        const auto wrong = [](const storage::StorageError& error) {
+            return BackupError{error.corrupt() ? BackupIssue::Damaged : BackupIssue::CannotWrite,
+                               error.message};
+        };
         const auto staged = Database::open(library); // migrates an older one
         if (!staged)
-            return give_up({BackupIssue::Damaged, staged.error().message});
+            return give_up(wrong(staged.error()));
         auto check = (*staged)->run(QStringLiteral("PRAGMA integrity_check"));
-        if (!check || !check->next() || check->value(0).toString() != u"ok")
+        if (!check)
+            return give_up(wrong(check.error()));
+        if (!check->next() || check->value(0).toString() != u"ok")
             return give_up({BackupIssue::Damaged, QStringLiteral("integrity check")});
         check->finish();
-        for (const auto& table : queueTables()) {
-            if (auto cleared = (*staged)->run(QStringLiteral("DELETE FROM %1").arg(table));
-                !cleared)
-                return give_up({BackupIssue::CannotWrite, cleared.error().message});
+        if (const auto cleared = leaveOutWhatStays(**staged); !cleared)
+            return give_up(wrong(cleared.error()));
+        // A copy made where the portable folder was before.
+        const auto folder = portableFolder(data);
+        if (!folder.isEmpty() && !manifest->folder.isEmpty() && manifest->folder != folder) {
+            if (const auto moved = relocateLibrary(**staged, manifest->folder, folder); !moved)
+                return give_up(wrong(moved.error()));
         }
-        if (auto closed = closeJournal(**staged); !closed)
-            return give_up(closed.error());
+        if (const auto closed = closeJournal(**staged); !closed)
+            return give_up({BackupIssue::CannotWrite, closed.error().detail});
     }
     if (stop.stop_requested())
         return give_up({BackupIssue::Cancelled});
     step("staged");
-    const QJsonObject marker{{QStringLiteral("id"), QDateTime::currentDateTime().toString(
-                                                        QStringLiteral("yyyyMMdd-HHmmss"))},
-                             {QStringLiteral("appVersion"), manifest->appVersion},
-                             {QStringLiteral("createdAt"), manifest->createdAt.toMSecsSinceEpoch()},
-                             {QStringLiteral("works"), manifest->works},
-                             {QStringLiteral("episodesSeen"), manifest->episodesSeen},
-                             {QStringLiteral("settings"), manifest->settings}};
+    QJsonObject marker{{QStringLiteral("id"), QDateTime::currentDateTime().toString(
+                                                  QStringLiteral("yyyyMMdd-HHmmss-zzz"))},
+                       {QStringLiteral("appVersion"), manifest->appVersion},
+                       {QStringLiteral("createdAt"), manifest->createdAt.toMSecsSinceEpoch()},
+                       {QStringLiteral("works"), manifest->works},
+                       {QStringLiteral("episodesSeen"), manifest->episodesSeen}};
+    if (manifest->hasSettings)
+        marker.insert(QStringLiteral("settings"), manifest->settings);
     QSaveFile file(markerPath(data));
     if (!file.open(QIODevice::WriteOnly) ||
         file.write(QJsonDocument(marker).toJson(QJsonDocument::Compact)) < 0 || !file.commit())
@@ -249,18 +323,34 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
     };
     // Two AnimeHub started at once: the second waits, and finds nothing left to do.
     QLockFile lock(QDir(data).filePath(QStringLiteral("restore.lock")));
-    if (!lock.tryLock(std::chrono::seconds(60)))
-        return {};
+    if (!lockAlone(lock)) {
+        // Without room for the lock there is none for the rest; and left pending, it would come by
+        // surprise some other day. With the library in place, a later start ends it.
+        const bool pending =
+            QFileInfo::exists(markerPath(data)) && QFileInfo::exists(stagedLibrary(data));
+        return lock.error() == QLockFile::LockFailedError || !pending
+                   ? outcome
+                   : fail({BackupIssue::CannotWrite, lock.fileName()});
+    }
     if (!QFileInfo::exists(markerPath(data))) {
         discard(data);
         return outcome;
     }
-    const auto pending = readMarker(data);
-    if (!pending)
-        return fail(pending.error());
-    outcome.restored = pending->manifest;
     // The staged library is gone from its folder once it is in place.
     const auto staged = stagedLibrary(data);
+    const auto pending = readMarker(data);
+    if (!pending) {
+        // With the library in place there is something left to do, for a start that can read it.
+        return pending.error().issue == BackupIssue::CannotRead && !QFileInfo::exists(staged)
+                   ? outcome
+                   : fail(pending.error());
+    }
+    if (QSettings(settingsPath(data), QSettings::IniFormat).value(kDone).toString() ==
+        pending->id) {
+        discard(data);
+        return outcome;
+    }
+    outcome.restored = pending->manifest;
     const auto current = libraryPath(data);
     if (QFileInfo::exists(staged)) {
         auto saved = saveCurrent(data, *pending, step);
@@ -274,6 +364,10 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
                 if (QFileInfo::exists(file) && !QFileInfo::exists(place))
                     (void)replaceFile(file, place);
             }
+            // The library is the one there was: a copy of it would push out one worth more.
+            QFile::remove(pending->previousCopy);
+            if (!QFileInfo::exists(pending->asideLibrary))
+                QFile::remove(asideSettings(pending->asideLibrary));
             return fail(saved.error());
         }
         step("replaced");
@@ -282,8 +376,10 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
         outcome.previousCopy = pending->previousCopy;
     if (QFileInfo::exists(pending->asideLibrary))
         outcome.damagedLibrary = pending->asideLibrary;
-    outcome.settingsRestored = writeSettings(settingsPath(data), pending->manifest.settings);
+    outcome.settingsRestored = !pending->manifest.hasSettings ||
+                               writeSettings(settingsPath(data), pending->manifest.settings);
     step("settings");
+    QSettings(settingsPath(data), QSettings::IniFormat).setValue(kDone, pending->id);
     discard(data);
     outcome.state = RestoreOutcome::State::Restored;
     return outcome;

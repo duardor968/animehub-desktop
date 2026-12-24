@@ -1,6 +1,7 @@
 #include "backup/backup_service.h"
 #include "backup/library_copy.h"
 #include "backup/portable.h"
+#include "backup/recover.h"
 #include "backup/restore.h"
 #include "backup/settings_copy.h"
 #include "downloads/download_repository.h"
@@ -16,6 +17,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -26,6 +28,8 @@
 #include <Windows.h>
 #else
 #include <csignal>
+
+#include <sys/resource.h>
 #endif
 
 using namespace animehub;
@@ -47,7 +51,22 @@ namespace {
 
 // `--stage <data> <copy> <step>` and `--apply <data> <step>`: one half of a restore, dying at a
 // step, or run to its end when the step is empty.
-int runHalf(const QStringList& arguments) {
+// `--limited <bytes>` before them: no file can grow past that, as on a full disk. `--copy <data>
+// <file>` makes a copy and answers 10 more than what went wrong.
+int runHalf(QStringList arguments) {
+#ifndef Q_OS_WIN
+    if (arguments.at(1) == u"--limited") {
+        std::signal(SIGXFSZ, SIG_IGN);
+        const auto bytes = static_cast<rlim_t>(arguments.at(2).toLongLong());
+        const rlimit limit{bytes, bytes};
+        setrlimit(RLIMIT_FSIZE, &limit);
+        arguments.remove(1, 2);
+    }
+#endif
+    if (arguments.at(1) == u"--copy") {
+        const auto made = createCopy(arguments.at(2), arguments.at(3), BackupKind::Automatic);
+        return made ? 0 : 10 + static_cast<int>(made.error().issue);
+    }
     const auto at = [step = arguments.last().toLatin1()](const char* reached) {
         if (step == reached)
             die();
@@ -165,6 +184,151 @@ class BackupTest : public QObject {
         if (!process.waitForFinished(60000))
             return -1;
         return process.exitStatus() == QProcess::CrashExit ? 9 : process.exitCode();
+    }
+
+    static QVariant ask(const QString& data, const QString& sql) {
+        const auto database = Database::open(libraryPath(data));
+        if (!database)
+            return u"<unreadable>"_s;
+        auto rows = (*database)->run(sql);
+        return rows && rows->next() ? rows->value(0) : QVariant(u"<none>"_s);
+    }
+    // A download of the first work of `fill`, half done.
+    static void queueOne(const QString& data, const QString& slug) {
+        const auto database = Database::open(libraryPath(data));
+        QVERIFY((*database)->run(
+            u"INSERT INTO download (slug, number, anime_title, state, target_path, bytes_done, "
+            "queue_order, created_at, updated_at) VALUES (?, 1, 'x', 'paused', 'x', 500, 1, 1, "
+            "1)"_s,
+            {slug}));
+    }
+    // Garbage in the middle of a library that still opens.
+    static void spoil(const QString& library) {
+        auto bytes = read(library);
+        QVERIFY(bytes.size() > 100000);
+        for (qsizetype at = 40960; at < 49152; ++at)
+            bytes[at] = 'x';
+        write(library, bytes);
+    }
+
+    // `library.sqlite3` in the hands of another program: nobody else can open it, or, where the
+    // system does not go that far, use it.
+    class Held {
+    public:
+        explicit Held(const QString& file) {
+#ifdef Q_OS_WIN
+            handle_ = CreateFileW(QDir::toNativeSeparators(file).toStdWString().c_str(),
+                                  GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+#else
+            database_ = std::move(*Database::open(file));
+            (void)database_->run(u"PRAGMA locking_mode = EXCLUSIVE"_s);
+            (void)database_->run(u"BEGIN EXCLUSIVE"_s);
+#endif
+        }
+        ~Held() {
+#ifdef Q_OS_WIN
+            CloseHandle(handle_);
+#endif
+        }
+        Held(const Held&) = delete;
+        Held& operator=(const Held&) = delete;
+
+    private:
+#ifdef Q_OS_WIN
+        HANDLE handle_ = nullptr;
+#else
+        std::unique_ptr<Database> database_;
+#endif
+    };
+
+    // A disk with little room, mounted in `folder` until the test ends. Only where that bothers
+    // nobody: the one ANIMEHUB_SMALL_DISK says, or a new one on GitHub's Windows.
+    class SmallDisk {
+    public:
+        explicit SmallDisk(const QTemporaryDir& temp)
+            : script_(temp.filePath(u"diskpart.txt"_s)),
+              disk_(QDir::toNativeSeparators(temp.filePath(u"small.vhdx"_s))),
+              folder_(qEnvironmentVariable("ANIMEHUB_SMALL_DISK")) {
+#ifdef Q_OS_WIN
+            if (folder_.isEmpty() && qEnvironmentVariableIsSet("GITHUB_ACTIONS")) {
+                folder_ = temp.filePath(u"small"_s);
+                QDir().mkpath(folder_);
+                made_ = true;
+                diskpart({u"create vdisk file=\"%1\" maximum=48 type=expandable"_s.arg(disk_),
+                          u"select vdisk file=\"%1\""_s.arg(disk_), u"attach vdisk"_s,
+                          u"convert mbr"_s, u"create partition primary"_s});
+                // diskpart cannot format there.
+                answer(u"powershell"_s,
+                       {u"-NoProfile"_s, u"-Command"_s,
+                        u"$ErrorActionPreference = 'Stop'; $p = Get-DiskImage '%1' | Get-Disk | "
+                        "Get-Partition; $null = $p | Format-Volume -FileSystem NTFS -Force; $p | "
+                        "Add-PartitionAccessPath -AccessPath '%2'"_s.arg(
+                            disk_, QDir::toNativeSeparators(folder_))});
+            }
+#endif
+            // Never the disk of the machine: it would be filled up.
+            const auto size = folder_.isEmpty() ? 0 : QStorageInfo(folder_).bytesTotal();
+            if (size <= 0 || size > 64LL * 1024 * 1024)
+                folder_.clear();
+        }
+        ~SmallDisk() {
+            if (made_)
+                diskpart({u"select vdisk file=\"%1\""_s.arg(disk_), u"detach vdisk"_s});
+        }
+        SmallDisk(const SmallDisk&) = delete;
+        SmallDisk& operator=(const SmallDisk&) = delete;
+
+        // Empty when there is none.
+        [[nodiscard]] QString folder() const {
+            return folder_;
+        }
+        // Fills it up to `left` free bytes.
+        void leave(qint64 left) const {
+            QFile filler(folder_ + u"/filler"_s);
+            QVERIFY(filler.open(QIODevice::WriteOnly));
+            QStorageInfo disk(folder_);
+            while (disk.bytesAvailable() > left) {
+                const auto size = std::clamp<qint64>(disk.bytesAvailable() - left, 1024, 65536);
+                if (filler.write(QByteArray(size, 'f')) != size || !filler.flush())
+                    break;
+                disk.refresh();
+            }
+        }
+        void empty() const {
+            QFile::remove(folder_ + u"/filler"_s);
+        }
+
+    private:
+        static void answer(const QString& program, const QStringList& arguments) {
+            QProcess process;
+            process.start(program, arguments);
+            if (!process.waitForFinished(120000) || process.exitCode() != 0)
+                qWarning("%s: %s %s", qPrintable(program),
+                         process.readAllStandardOutput().simplified().constData(),
+                         process.readAllStandardError().simplified().constData());
+        }
+        // From a file it stops at the first thing that fails.
+        void diskpart(const QStringList& lines) const {
+            write(script_, lines.join(u"\r\n"_s).toUtf8());
+            answer(u"diskpart"_s, {u"/s"_s, QDir::toNativeSeparators(script_)});
+        }
+
+        QString script_;
+        QString disk_;
+        QString folder_;
+        bool made_ = false;
+    };
+
+    // After a restore that found no room or a library in other hands: done whole, or nothing.
+    static void wholeOrNothing(const QString& data, bool restored) {
+        QCOMPARE(titles(data).first(), restored ? u"Copia 1"_s : u"Actual 1"_s);
+        QCOMPARE(ask(data, u"SELECT bytes_done FROM download"_s).toInt(), 500);
+        QCOMPARE(librariesAside(data).size(), 0);
+        QVERIFY(!QFileInfo::exists(data + u"/restore/restore.json"_s));
+        const auto copies = copiesIn(data);
+        QCOMPARE(copies.size(), restored ? 1 : 0); // to undo it, or nothing
+        if (restored)
+            QVERIFY(checkCopy(copies.first().path));
     }
 
     // Every file under `folder`, with its size and date.
@@ -590,6 +754,338 @@ private slots:
         QCOMPARE(titles(data_), QStringList{u"Actual 1"_s});
     }
 
+    // The disk is nearly full when AnimeHub starts to restore: nothing it cannot do is damage.
+    void fullDiskIsNoDamage() {
+        const auto copy = copyOf(u"Copia"_s, 30, 12);
+        const auto healthy = path(u"healthy"_s);
+        fill(healthy, u"Actual"_s, 60, 12);
+        queueOne(healthy, u"actual-1"_s);
+        const auto size = QFileInfo(libraryPath(healthy)).size();
+        const SmallDisk disk(*temp_);
+        const auto start = [&](const QString& data) {
+            QDir(data).removeRecursively();
+            QVERIFY(QDir().mkpath(copiesFolder(data)));
+            QVERIFY(QFile::copy(libraryPath(healthy), libraryPath(data)));
+        };
+        const auto harmless = [](int issue) {
+            return issue == int(BackupIssue::CannotWrite) ||
+                   issue == int(BackupIssue::LibraryUnavailable);
+        };
+        int restored = 0;
+        int refused = 0;
+#ifndef Q_OS_WIN
+        for (const qint64 most :
+             {qint64(0), qint64(16384), qint64(65536), size / 2, size, size + 65536, size * 2}) {
+            start(data_);
+            QVERIFY(stageRestore(data_, copy));
+            const auto limited = QStringList{u"--limited"_s, QString::number(most)};
+            const int code = run(limited + QStringList{u"--apply"_s, data_, u""_s});
+            QVERIFY(code == 0 || code == 1);
+            wholeOrNothing(data_, code == 0);
+            if (QTest::currentTestFailed())
+                return;
+            ++(code == 0 ? restored : refused);
+            start(data_);
+            const int made =
+                run(limited +
+                    QStringList{u"--copy"_s, data_, copiesFolder(data_) + u"/auto-x.ahbackup"_s});
+            QVERIFY2(made == 0 || harmless(made - 10), qPrintable(QString::number(made)));
+        }
+        QVERIFY(restored > 0 && refused > 0);
+#endif
+        if (disk.folder().isEmpty()) {
+#ifdef Q_OS_WIN
+            QVERIFY2(!qEnvironmentVariableIsSet("GITHUB_ACTIONS"), "no small disk");
+            QSKIP("Needs a small disk");
+#endif
+            return;
+        }
+        restored = refused = 0;
+        const auto data = disk.folder() + u"/data"_s;
+        for (const int left : {0, 16, 64, 256, 272, 1024, 4096}) {
+            QElapsedTimer round;
+            round.start();
+            start(data);
+            QVERIFY(stageRestore(data, copy));
+            disk.leave(left * 1024LL);
+            const auto outcome = applyPendingRestore(data);
+            disk.empty();
+            const bool done = outcome.state == RestoreOutcome::State::Restored;
+            QVERIFY(done || harmless(int(outcome.error.issue)));
+            wholeOrNothing(data, done);
+            if (QTest::currentTestFailed())
+                return;
+            ++(done ? restored : refused);
+            start(data);
+            {
+                const auto window = Database::open(libraryPath(data)); // AnimeHub is running
+                disk.leave(left * 1024LL);
+                const auto made = createCopy(data, copiesFolder(data) + u"/auto-x.ahbackup"_s,
+                                             BackupKind::Automatic);
+                disk.empty();
+                QVERIFY2(made || harmless(int(made.error().issue)),
+                         qPrintable(QString::number(left)));
+            }
+            qInfo("%d KiB free: %s, %lld ms", left, done ? "restored" : "refused", round.elapsed());
+        }
+        QVERIFY(restored > 0 && refused > 0);
+        QDir(data).removeRecursively();
+    }
+
+    // Another program has the library while AnimeHub starts.
+    void heldLibraryIsNoDamage() {
+        const auto copy = copyOf(u"Copia"_s);
+        fill(data_, u"Actual"_s, 3, 4);
+        queueOne(data_, u"actual-1"_s);
+        QVERIFY(stageRestore(data_, copy));
+        {
+            const Held held(libraryPath(data_));
+            const auto outcome = applyPendingRestore(data_);
+            QCOMPARE(outcome.state, RestoreOutcome::State::Failed);
+            QVERIFY(outcome.error.issue == BackupIssue::LibraryBusy ||
+                    outcome.error.issue == BackupIssue::LibraryUnavailable);
+            const auto made = createCopy(data_, path(u"x.ahbackup"_s), BackupKind::Automatic);
+            QVERIFY(!made && made.error().issue != BackupIssue::LibraryDamaged);
+        }
+        wholeOrNothing(data_, false);
+        // It lets go in a moment, as an antivirus or a sync program does: the restore waits for it.
+        QVERIFY(stageRestore(data_, copy));
+        auto held = std::make_unique<Held>(libraryPath(data_));
+        RestoreOutcome outcome;
+        std::thread start([&] { outcome = applyPendingRestore(data_); });
+        QTest::qWait(1500);
+        held.reset();
+        start.join();
+        QVERIFY2(outcome.state == RestoreOutcome::State::Restored,
+                 qPrintable(outcome.error.detail));
+        QVERIFY(outcome.damagedLibrary.isEmpty());
+        wholeOrNothing(data_, true);
+    }
+
+    // Without room even for the lock, and nothing to restore: no failure to tell.
+    void nothingPendingIsNoFailure() {
+#ifdef Q_OS_WIN
+        QSKIP("Needs a limit on the size of files");
+#else
+        fill(data_, u"Actual"_s, 1, 1);
+        write(data_ + u"/restore/rubbish"_s, "x");
+        QCOMPARE(run({u"--limited"_s, u"0"_s, u"--apply"_s, data_, u""_s}), 0);
+        QVERIFY(stageRestore(data_, copyOf(u"Copia"_s)));
+        QCOMPARE(run({u"--limited"_s, u"0"_s, u"--apply"_s, data_, u""_s}), 1);
+        QVERIFY(!QFileInfo::exists(data_ + u"/restore/restore.json"_s));
+        QCOMPARE(titles(data_), QStringList{u"Actual 1"_s});
+#endif
+    }
+
+    // A start that died as it made its lock left it empty: it stops nobody after it.
+    void emptyLockIsNobodys() {
+        fill(data_, u"Actual"_s, 1, 1);
+        QVERIFY(stageRestore(data_, copyOf(u"Copia"_s)));
+        write(data_ + u"/restore.lock"_s, "");
+        QElapsedTimer waited;
+        waited.start();
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QVERIFY(waited.elapsed() < 30000);
+    }
+
+    // Tried again and again, it does not push out the copies made before.
+    void failedRestoreLeavesNoCopy() {
+        fill(data_, u"Actual"_s, 1, 1);
+        QVERIFY(QDir().mkpath(copiesFolder(data_)));
+        const auto good = copiesFolder(data_) + u"/before-restore-1.ahbackup"_s;
+        QVERIFY(createCopy(data_, good, BackupKind::BeforeRestore));
+        QVERIFY(stageRestore(data_, copyOf(u"Copia"_s)));
+        // Its place is taken by what cannot be replaced.
+        QFile::remove(data_ + u"/restore/library.sqlite3"_s);
+        QVERIFY(QDir().mkpath(data_ + u"/restore/library.sqlite3/x"_s));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Failed);
+        QCOMPARE(copiesIn(data_).size(), 1);
+        QCOMPARE(copiesIn(data_).first().path, good);
+    }
+
+    // What a restore put aside is in the list, stays there, and gives back what can be read.
+    void damagedLibraryCanBeRecovered() {
+        fill(data_, u"Actual"_s, 60, 20);
+        {
+            QSettings settings(settingsPath(data_), QSettings::IniFormat);
+            settings.setValue(u"downloads/concurrent"_s, 5);
+        }
+        spoil(libraryPath(data_));
+        const auto copy = copyOf(u"Copia"_s);
+        QVERIFY(stageRestore(data_, copy));
+        const auto first = applyPendingRestore(data_);
+        QVERIFY(!first.damagedLibrary.isEmpty());
+        // Another one, wrecked whole, and a while of copies after it.
+        write(libraryPath(data_), QByteArray(20000, 'x'));
+        QVERIFY(stageRestore(data_, copy));
+        const auto second = applyPendingRestore(data_);
+        QVERIFY(!second.damagedLibrary.isEmpty());
+        pruneCopies(data_, {.daily = 0, .weekly = 0, .beforeRestore = 0, .bytes = 0});
+        QStringList damaged;
+        for (const auto& item : copiesIn(data_)) {
+            QCOMPARE(item.manifest.kind, BackupKind::Damaged);
+            QVERIFY(item.size > 0 && item.manifest.createdAt.isValid());
+            damaged << item.path;
+        }
+        QCOMPARE(damaged, (QStringList{second.damagedLibrary, first.damagedLibrary}));
+
+        QCOMPARE(checkCopy(second.damagedLibrary).error().issue, BackupIssue::LibraryDamaged);
+        QCOMPARE(stageRestore(data_, second.damagedLibrary).error().issue,
+                 BackupIssue::LibraryDamaged);
+        const auto before = read(first.damagedLibrary);
+        const auto readable = checkCopy(first.damagedLibrary);
+        QVERIFY2(readable, readable ? "" : qPrintable(readable.error().detail));
+        QVERIFY(readable->works > 20);
+        QVERIFY(readable->episodesSeen > 300);
+        QVERIFY(stageRestore(data_, first.damagedLibrary));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        const auto now = titles(data_);
+        QCOMPARE(now.size(), readable->works);
+        QVERIFY(now.first().startsWith(u"Actual"));
+        QCOMPARE(ask(data_, u"SELECT COUNT(*) FROM pragma_foreign_key_check"_s).toInt(), 0);
+        QCOMPARE(QSettings(settingsPath(data_), QSettings::IniFormat)
+                     .value(u"downloads/concurrent"_s)
+                     .toInt(),
+                 5);
+        QCOMPARE(read(first.damagedLibrary), before);
+        QCOMPARE(QDir(copiesFolder(data_))
+                     .entryList({u"check-*"_s, u"recover-*"_s}, QDir::Dirs | QDir::Files),
+                 QStringList());
+    }
+
+    // A whole copy whose library is not one AnimeHub made.
+    void foreignTablesAreRefused_data() {
+        QTest::addColumn<QStringList>("sql");
+        QTest::addColumn<bool>("own");
+        QTest::newRow("a trigger")
+            << QStringList{u"CREATE TRIGGER t AFTER INSERT ON download BEGIN DELETE FROM anime; "
+                           "END"_s}
+            << true;
+        QTest::newRow("a view for a table")
+            << QStringList{u"DROP TABLE viewing"_s,
+                           u"CREATE VIEW viewing AS SELECT 1 AS id, slug, number FROM episode"_s}
+            << true;
+        QTest::newRow("no episodes")
+            << QStringList{u"PRAGMA foreign_keys = OFF"_s, u"DROP TABLE episode"_s} << true;
+        QTest::newRow("a column less")
+            << QStringList{u"ALTER TABLE anime DROP COLUMN note"_s} << true;
+        QTest::newRow("a table more") << QStringList{u"CREATE TABLE cats (name TEXT)"_s} << true;
+        QTest::newRow("another program's")
+            << QStringList{u"CREATE TABLE cats (name TEXT)"_s, u"PRAGMA user_version = 11"_s}
+            << false;
+    }
+    void foreignTablesAreRefused() {
+        QFETCH(QStringList, sql);
+        QFETCH(bool, own);
+        const auto library = path(u"hostile.sqlite3"_s);
+        if (own) {
+            fill(path(u"base"_s), u"Hostil"_s, 3, 3);
+            const auto base = Database::open(libraryPath(path(u"base"_s)));
+            QVERIFY(copyLibrary(**base, library));
+        }
+        const auto name = QUuid::createUuid().toString();
+        {
+            auto database = QSqlDatabase::addDatabase(u"QSQLITE"_s, name);
+            database.setDatabaseName(library);
+            QVERIFY(database.open());
+            for (const auto& statement : std::as_const(sql)) {
+                QSqlQuery query(database);
+                QVERIFY2(query.exec(statement), qPrintable(statement));
+            }
+        }
+        QSqlDatabase::removeDatabase(name);
+        BackupManifest manifest;
+        manifest.schema = currentSchema();
+        manifest.createdAt = QDateTime::currentDateTimeUtc();
+        const auto copy = path(u"hostile.ahbackup"_s);
+        QVERIFY(writeArchive(copy, manifest, library));
+        for (const auto& data : {data_, path(u"nothing here yet"_s)}) {
+            if (data == data_)
+                fill(data, u"Actual"_s, 1, 1);
+            else
+                QVERIFY(QDir().mkpath(data));
+            QCOMPARE(stageRestore(data, copy).error().issue, BackupIssue::Damaged);
+            QCOMPARE(applyPendingRestore(data).state, RestoreOutcome::State::None);
+        }
+        QCOMPARE(titles(data_), QStringList{u"Actual 1"_s});
+        QVERIFY(!QFileInfo::exists(libraryPath(path(u"nothing here yet"_s))));
+    }
+
+    // AniList's tables arrive in a later schema: what was told there stays out of every copy.
+    void leavesOutWhatOtherServicesWereTold() {
+        fill(data_, u"Obra"_s, 2, 2);
+        {
+            const auto database = Database::open(libraryPath(data_));
+            for (const auto& sql :
+                 {u"CREATE TABLE anilist_match (slug TEXT PRIMARY KEY, state TEXT NOT NULL, "
+                  "sent_progress INTEGER, sent_score INTEGER) STRICT"_s,
+                  u"CREATE TABLE anilist_pending (slug TEXT PRIMARY KEY, wanted TEXT) STRICT"_s,
+                  u"CREATE TABLE anilist_account (id INTEGER PRIMARY KEY, name TEXT, compared "
+                  "INTEGER) STRICT"_s,
+                  u"INSERT INTO anilist_match VALUES ('obra-1', 'linked', 7, 9)"_s,
+                  u"INSERT INTO anilist_pending VALUES ('obra-1', 'SECRETWANTED')"_s,
+                  u"INSERT INTO anilist_account VALUES (1, 'SECRETNAME', 1)"_s})
+                QVERIFY((*database)->run(sql));
+        }
+        const auto copy = path(u"a.ahbackup"_s);
+        const auto library = path(u"a.sqlite3"_s);
+        QVERIFY(createCopy(data_, copy, BackupKind::Manual));
+        QVERIFY(readArchive(copy, library));
+        const auto bytes = read(library);
+        QVERIFY(!bytes.contains("SECRETWANTED") && !bytes.contains("SECRETNAME"));
+        // And out of a file that has them.
+        const auto database = Database::open(libraryPath(data_));
+        QVERIFY(leaveOutWhatStays(**database));
+        for (const auto* sql :
+             {"SELECT COUNT(*) FROM anilist_pending", "SELECT COUNT(*) FROM anilist_account",
+              "SELECT COUNT(sent_progress) + COUNT(sent_score) FROM "
+              "anilist_match"}) {
+            auto rows = (*database)->run(QString::fromLatin1(sql));
+            QVERIFY(rows && rows->next());
+            QCOMPARE(rows->value(0).toInt(), 0);
+        }
+        auto match = (*database)->run(u"SELECT state FROM anilist_match"_s);
+        QVERIFY(match && match->next());
+        QCOMPARE(match->value(0).toString(), u"linked"_s); // what the person confirmed travels
+    }
+
+    // A folder in the way stands for a file that another program holds.
+    void unreadableSettingsAreNoDefaults() {
+        fill(data_, u"Actual"_s, 1, 1);
+        QVERIFY(QDir().mkpath(settingsPath(data_)));
+        const auto made = createCopy(data_, path(u"x.ahbackup"_s), BackupKind::Manual);
+        QCOMPARE(made.error().issue, BackupIssue::LibraryUnavailable);
+        QVERIFY(stageRestore(data_, copyOf(u"Copia"_s)));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Failed);
+        QCOMPARE(titles(data_), QStringList{u"Actual 1"_s});
+    }
+
+    // Something keeps the marker of a restore already done: the next start leaves it at that.
+    void markerThatStaysDoesNothing() {
+        fill(data_, u"Actual"_s, 1, 1);
+        QVERIFY(stageRestore(data_, copyOf(u"Copia"_s)));
+        const auto marker = data_ + u"/restore/restore.json"_s;
+        const auto bytes = read(marker);
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        {
+            QSettings settings(settingsPath(data_), QSettings::IniFormat);
+            settings.setValue(u"downloads/concurrent"_s, 7);
+        }
+        write(marker, bytes);
+        {
+#ifdef Q_OS_WIN
+            const Held held(marker);
+            QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::None);
+#endif
+        }
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::None);
+        QVERIFY(!QFileInfo::exists(marker));
+        QCOMPARE(QSettings(settingsPath(data_), QSettings::IniFormat)
+                     .value(u"downloads/concurrent"_s)
+                     .toInt(),
+                 7);
+    }
+
     // Someone has just asked to restore: the window opens, whatever this one was started for.
     void startsAgainInSight() {
         QCOMPARE(restartArguments({u"--data-dir"_s, u"D:/perfil"_s, u"--tray"_s}),
@@ -775,6 +1271,35 @@ private slots:
         QVERIFY(turn());
         QCOMPARE(copiesIn(data_).size(), 3);
         QCOMPARE(failures.size(), 0);
+    }
+
+    // It was years ahead for a day and is right again: a day still makes one copy.
+    void clockThatWasAhead() {
+        fill(data_, u"Obra"_s, 2, 2);
+        QDateTime now(QDate(2031, 1, 1), QTime(9, 0));
+        BackupService service(data_, {.automaticDelay = std::chrono::milliseconds(0),
+                                      .automaticInterval = std::chrono::milliseconds(0),
+                                      .now = [&now] { return now; }});
+        QSignalSpy finished(&service, &BackupService::automaticFinished);
+        int made = 0;
+        connect(&service, &BackupService::automaticFinished, this,
+                [&made](bool copied) { made += copied ? 1 : 0; });
+        const auto change = [&](int position) {
+            const auto database = Database::open(libraryPath(data_));
+            QVERIFY((*database)->run(u"UPDATE episode SET position_ms = ?"_s, {position}));
+            finished.clear();
+            QVERIFY(QTest::qWaitFor([&] { return finished.size() >= 3; }, 60000));
+        };
+        service.startAutomatic();
+        change(1);
+        QCOMPARE(made, 1);
+        now = QDateTime(QDate(2026, 12, 23), QTime(9, 0));
+        for (int position = 2; position < 6; ++position)
+            change(position);
+        QCOMPARE(made, 2);
+        now = now.addDays(1);
+        change(6);
+        QCOMPARE(made, 3);
     }
 
     void keepsTheRightCopies() {
@@ -966,6 +1491,149 @@ private slots:
         QCOMPARE(links->first().path, path(u"moved/Obra 1/Obra 1 - 01.mp4"_s));
     }
 
+    // Linking is taken back whole: by the person, or by itself when it is stopped half way.
+    void linkingCanBeUndone() {
+        const auto old = path(u"old"_s);
+        const auto folder = path(u"new"_s);
+        fill(data_, u"Obra"_s, 30, 2);
+        {
+            const auto database = Database::open(libraryPath(data_));
+            library::LibraryRepository library(**database);
+            for (int index = 1; index <= 30; ++index) {
+                const auto name = u"/Obra %1/Obra %1 - 01.mp4"_s.arg(index);
+                QVERIFY(library.setEpisodeFile(u"obra-%1"_s.arg(index), 1, old + name, 5));
+                write(folder + name, "video");
+            }
+        }
+        QCOMPARE(*rememberMissing(data_, *linkedFiles(data_)), 30);
+        const auto state = [this] {
+            QStringList lines;
+            const auto links = linkedFiles(data_);
+            for (const auto& file : *links)
+                lines << file.slug + u' ' + file.path;
+            lines.sort();
+            return lines;
+        };
+        const auto before = state();
+        const auto found = searchFolder(data_, folder)->found;
+        QCOMPARE(found.size(), 30);
+        std::stop_source stop;
+        const auto stopped =
+            linkFound(data_, found, stop.get_token(), [&stop](int) { stop.request_stop(); });
+        QCOMPARE(stopped.error().issue, BackupIssue::Cancelled);
+        QCOMPARE(state(), before);
+        QCOMPARE(lastLink(data_)->episodes, 0);
+        QCOMPARE(*rememberMissing(data_, *linkedFiles(data_)), 30);
+
+        QCOMPARE(
+            linkFound(data_, found, {}, {}, {.folder = folder, .downloads = u"D:/x"_s})->size(),
+            30);
+        QCOMPARE(*rememberMissing(data_, *linkedFiles(data_)), 0);
+        QCOMPARE(lastLink(data_)->episodes, 30);
+        QCOMPARE(lastLink(data_)->folder, folder);
+        // One that the person changed since is theirs.
+        {
+            const auto database = Database::open(libraryPath(data_));
+            library::LibraryRepository library(**database);
+            QVERIFY(library.clearEpisodeFile(u"obra-7"_s, 1));
+        }
+        QCOMPARE(lastLink(data_)->episodes, 29);
+        const auto undone = undoLink(data_);
+        QCOMPARE(undone->works.size(), 29);
+        QCOMPARE(undone->origin.downloads, u"D:/x"_s);
+        QCOMPARE(state(), QStringList()); // where they were there is still nothing
+        QCOMPARE(*rememberMissing(data_, {}), 29);
+        QCOMPARE(searchFolder(data_, folder)->found.size(), 30);
+        QCOMPARE(lastLink(data_)->episodes, 0);
+        QVERIFY(undoLink(data_)->works.isEmpty());
+    }
+
+    // The disk with the videos was not connected, and then it was.
+    void filesThatReturnAreLinkedAgain() {
+        fill(data_, u"Obra"_s, 3, 2);
+        const auto disk = path(u"disk"_s);
+        {
+            const auto database = Database::open(libraryPath(data_));
+            library::LibraryRepository library(**database);
+            for (const auto* slug : {"obra-1", "obra-2", "obra-3"}) {
+                const auto file = disk + u'/' + QString::fromLatin1(slug) + u".mp4"_s;
+                write(file, "video");
+                QVERIFY(library.setEpisodeFile(QString::fromLatin1(slug), 1, file, 5));
+            }
+        }
+        const auto start = [this] {
+            const auto links = *linkedFiles(data_);
+            const auto returned = relinkReturned(data_);
+            const auto missing = rememberMissing(data_, links);
+            const auto database = Database::open(libraryPath(data_));
+            library::LibraryRepository library(**database);
+            for (const auto& file : links) {
+                if (!QFileInfo::exists(file.path))
+                    (void)library.removeEpisodeFile(file.slug, file.number, file.path);
+            }
+            return std::pair(returned->size(), *missing);
+        };
+        QVERIFY(QDir().rename(disk, path(u"unplugged"_s)));
+        const auto links = linkedFiles(data_);
+        QCOMPARE(start(), std::pair(qsizetype(0), 3));
+        QVERIFY(dismissMissing(data_));
+        QCOMPARE(*rememberMissing(data_, *links), 0); // not forgotten by the library yet
+        QCOMPARE(start(), std::pair(qsizetype(0), 0));
+        QVERIFY(QDir().rename(path(u"unplugged"_s), disk));
+        write(disk + u"/obra-2.mp4"_s, "another one");
+        QVERIFY(QFile::remove(disk + u"/obra-3.mp4"_s));
+        QCOMPARE(*rememberMissing(data_, *linkedFiles(data_)), 0);
+        QCOMPARE(start(), std::pair(qsizetype(1), 0));
+        QCOMPARE(linkedFiles(data_)->size(), 1);
+        QCOMPARE(linkedFiles(data_)->first().path, disk + u"/obra-1.mp4"_s);
+        // Lost again, it is news.
+        QVERIFY(QFile::remove(disk + u"/obra-1.mp4"_s));
+        QCOMPARE(start(), std::pair(qsizetype(0), 1));
+    }
+
+    // A copy made while the stick was E:, restored now that it is F:.
+    void portableCopyFollowsTheFolder() {
+        const auto app = path(u"E/AnimeHub"_s);
+        write(app + u"/portable"_s, "");
+        auto portable = findPortable(app + u"/AnimeHub.exe"_s);
+        QCOMPARE(*followPortable(*portable), false);
+        const auto id = portableId(portable->data);
+        QVERIFY(!id.isEmpty());
+        fill(portable->data, u"Obra"_s, 1, 2);
+        const auto video = u"/downloads/Obra 1/Obra 1 - 01.mp4"_s;
+        write(portable->data + video, "video");
+        {
+            const auto database = Database::open(libraryPath(portable->data));
+            library::LibraryRepository library(**database);
+            QVERIFY(library.setEpisodeFile(u"obra-1"_s, 1, portable->data + video, 5));
+            QVERIFY(library.setEpisodeFile(u"obra-1"_s, 2, app + u"/lost.mp4"_s, 5));
+        }
+        QCOMPARE(*rememberMissing(portable->data, *linkedFiles(portable->data)), 1);
+        const auto copy = path(u"e.ahbackup"_s);
+        QVERIFY(createCopy(portable->data, copy, BackupKind::Manual));
+        QVERIFY(QDir().rename(path(u"E"_s), path(u"F"_s)));
+        portable = findPortable(path(u"F/AnimeHub/AnimeHub.exe"_s));
+        QCOMPARE(*followPortable(*portable), true);
+        QCOMPARE(portableId(portable->data), id);
+        QVERIFY(read(portable->data + u"/missing-files.json"_s)
+                    .contains(path(u"F/AnimeHub/lost.mp4"_s).toUtf8()));
+        QVERIFY(stageRestore(portable->data, copy));
+        QCOMPARE(applyPendingRestore(portable->data).state, RestoreOutcome::State::Restored);
+        QCOMPARE(*followPortable(*portable), false);
+        QStringList links;
+        const auto linked = linkedFiles(portable->data);
+        for (const auto& file : *linked)
+            links << file.path;
+        QVERIFY(links.contains(portable->data + video));
+        QVERIFY(QFileInfo::exists(portable->data + video));
+        // In a normal install its files stay where the copy says.
+        fill(data_, u"Actual"_s, 1, 1);
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QVERIFY(
+            ask(data_, u"SELECT path FROM media_file ORDER BY id"_s).toString().startsWith(app));
+    }
+
     void portableFolder() {
         const auto app = path(u"USB E/AnimeHub"_s);
         write(app + u"/AnimeHub.exe"_s, "app");
@@ -1062,7 +1730,11 @@ private slots:
             pulse.stop();
             qInfo("%s: %lld ms; longest pause of the window %lld ms", what, total.elapsed(),
                   longest);
-            return finished && beats > 1;
+            // A quarter of a second is noticed. On a busy machine a pause can be its own; the work
+            // on the window's thread would be one as long as all of it.
+            const bool smooth =
+                longest <= 250 || (longest <= 1000 && longest * 3 < total.elapsed());
+            return finished && beats > 1 && smooth;
         };
         const auto copy = path(u"big.ahbackup"_s);
         QVERIFY(measure("create", [&](const auto& done) {
@@ -1128,7 +1800,8 @@ private slots:
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto arguments = QCoreApplication::arguments();
-    if (arguments.size() > 2 && (arguments.at(1) == u"--stage" || arguments.at(1) == u"--apply"))
+    if (arguments.size() > 2 &&
+        QStringList{u"--stage"_s, u"--apply"_s, u"--limited"_s}.contains(arguments.at(1)))
         return runHalf(arguments);
     BackupTest test;
     return QTest::qExec(&test, argc, argv);

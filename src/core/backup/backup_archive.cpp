@@ -33,6 +33,8 @@ QString kindKey(BackupKind kind) {
         return QStringLiteral("automatic");
     case BackupKind::BeforeRestore:
         return QStringLiteral("before-restore");
+    case BackupKind::Damaged:
+        break; // never written
     }
     return {};
 }
@@ -50,6 +52,7 @@ QByteArray manifestJson(const BackupManifest& manifest) {
                    {QStringLiteral("episodesSeen"), manifest.episodesSeen},
                    {QStringLiteral("digest"), QString::fromLatin1(manifest.digest)},
                    {QStringLiteral("settings"), manifest.settings},
+                   {QStringLiteral("folder"), manifest.folder},
                    {QStringLiteral("librarySize"), manifest.librarySize},
                    {QStringLiteral("librarySha256"), QString::fromLatin1(manifest.librarySha256)},
                })
@@ -75,6 +78,7 @@ Backed<BackupManifest> parseManifest(const QByteArray& json) {
     manifest.episodesSeen = object.value(QStringLiteral("episodesSeen")).toInt();
     manifest.digest = object.value(QStringLiteral("digest")).toString().toLatin1();
     manifest.settings = object.value(QStringLiteral("settings")).toObject();
+    manifest.folder = object.value(QStringLiteral("folder")).toString();
     manifest.librarySize = object.value(QStringLiteral("librarySize")).toInteger();
     manifest.librarySha256 = object.value(QStringLiteral("librarySha256")).toString().toLatin1();
     if (format < 1 || manifest.schema < 1 || !manifest.createdAt.isValid() ||

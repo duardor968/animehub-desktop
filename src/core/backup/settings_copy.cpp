@@ -1,7 +1,12 @@
 #include "settings_copy.h"
 
+#include <QDeadlineTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QSettings>
+#include <QThread>
+
+#include <chrono>
 
 namespace animehub::backup {
 
@@ -37,7 +42,10 @@ const QStringList& copiedSettings() {
     return kCopied;
 }
 
-QJsonObject readSettings(const QString& path) {
+Backed<QJsonObject> readSettings(const QString& path) {
+    // QSettings gives a file it cannot open back as an empty one: all of them at their defaults.
+    if (QFile file(path); file.exists() && !file.open(QIODevice::ReadOnly))
+        return failed(BackupIssue::LibraryUnavailable, file.errorString());
     const QSettings settings(path, QSettings::IniFormat);
     QJsonObject copied;
     for (const auto& key : copiedSettings()) {
@@ -56,18 +64,24 @@ QJsonObject readSettings(const QString& path) {
 }
 
 bool writeSettings(const QString& path, const QJsonObject& settings) {
-    QSettings file(path, QSettings::IniFormat);
-    for (const auto& key : copiedSettings()) {
-        const auto value = settings.value(key);
-        if (value.isArray())
-            file.setValue(key, value.toVariant().toStringList());
-        else if (value.isString())
-            file.setValue(key, value.toString());
-        else
-            file.remove(key);
+    using namespace std::chrono_literals;
+    const QDeadlineTimer limit(3s); // another program may hold the file for a moment
+    while (true) {
+        QSettings file(path, QSettings::IniFormat);
+        for (const auto& key : copiedSettings()) {
+            const auto value = settings.value(key);
+            if (value.isArray())
+                file.setValue(key, value.toVariant().toStringList());
+            else if (value.isString())
+                file.setValue(key, value.toString());
+            else
+                file.remove(key);
+        }
+        file.sync();
+        if (file.status() == QSettings::NoError || limit.hasExpired())
+            return file.status() == QSettings::NoError;
+        QThread::sleep(50ms);
     }
-    file.sync();
-    return file.status() == QSettings::NoError;
 }
 
 } // namespace animehub::backup

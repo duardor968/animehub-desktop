@@ -1,6 +1,8 @@
 #include "backup_service.h"
 
 #include "library_copy.h"
+#include "portable.h"
+#include "recover.h"
 #include "restore.h"
 #include "settings_copy.h"
 
@@ -11,13 +13,12 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QSet>
+#include <QTemporaryDir>
 
 #include <algorithm>
 
 namespace animehub::backup {
 namespace {
-
-using storage::Database;
 
 const auto kAutomaticPrefix = QStringLiteral("auto-");
 const auto kExtension = QStringLiteral(".ahbackup");
@@ -53,15 +54,19 @@ Backed<BackupManifest> prepare(const QString& data, const WorkFolder& work, Back
     if (!work.ready())
         return failed(BackupIssue::CannotWrite, copiesFolder(data));
     if (!QFileInfo::exists(libraryPath(data)))
-        return failed(BackupIssue::LibraryDamaged, QStringLiteral("no library"));
-    const auto library = Database::open(libraryPath(data));
+        return failed(BackupIssue::LibraryUnavailable, QStringLiteral("no library"));
+    const auto settings = readSettings(settingsPath(data));
+    if (!settings)
+        return std::unexpected(settings.error());
+    const auto library = openLibrary(libraryPath(data));
     if (!library)
-        return failed(BackupIssue::LibraryDamaged, library.error().message);
+        return std::unexpected(library.error());
     auto manifest = copyLibrary(**library, work.library());
     if (!manifest)
         return manifest;
     manifest->kind = kind;
-    manifest->settings = readSettings(settingsPath(data));
+    manifest->settings = *settings;
+    manifest->folder = portableFolder(data);
     manifest->digest =
         QCryptographicHash::hash(manifest->digest + QJsonDocument(manifest->settings).toJson(),
                                  QCryptographicHash::Sha256)
@@ -95,12 +100,23 @@ QList<BackupCopy> copiesIn(const QString& data) {
         if (const auto manifest = readManifest(file.absoluteFilePath()))
             copies.append({file.absoluteFilePath(), file.size(), *manifest});
     }
+    const auto aside = librariesAside(data);
+    for (const auto& library : aside) {
+        BackupManifest manifest;
+        manifest.kind = BackupKind::Damaged;
+        manifest.createdAt = library.at;
+        copies.append({library.path, library.size, manifest});
+    }
     std::ranges::stable_sort(copies, std::ranges::greater{},
                              [](const BackupCopy& copy) { return copy.manifest.createdAt; });
     return copies;
 }
 
 Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop) {
+    if (isAside(path)) {
+        const QTemporaryDir work(QFileInfo(path).dir().filePath(QStringLiteral("check-XXXXXX")));
+        return recoverLibrary(path, work.filePath(QStringLiteral("library.sqlite3")), stop);
+    }
     auto manifest = readArchive(path, {}, stop);
     if (manifest && manifest->schema > currentSchema())
         return failed(BackupIssue::NewerVersion, QStringLiteral("schema %1").arg(manifest->schema),
@@ -146,13 +162,6 @@ void pruneCopies(const QString& data, const Retention& retention) {
         }
         if (!keep)
             QFile::remove(copy.path);
-    }
-    // Damaged libraries a restore set aside: the last one, whole.
-    const auto aside = folder.entryInfoList({QStringLiteral("library-before-restore-*.sqlite3")},
-                                            QDir::Files, QDir::Name | QDir::Reversed);
-    for (qsizetype index = 1; index < aside.size(); ++index) {
-        for (const auto* suffix : {"", "-wal", "-shm"})
-            QFile::remove(aside[index].absoluteFilePath() + QLatin1StringView(suffix));
     }
 }
 
@@ -236,23 +245,51 @@ void BackupService::search(const QString& folder, std::function<void(int)> looke
 }
 
 void BackupService::link(const QList<FoundEpisode>& found, std::function<void(int)> gone_through,
-                         Done<QStringList> done) {
+                         Done<QStringList> done, const LinkOrigin& origin) {
     run<QStringList>(
         personal(),
-        [this, data = data_, found, gone_through = std::move(gone_through)](std::stop_token stop) {
-            return linkFound(data, found, stop, here(gone_through));
+        [this, data = data_, found, gone_through = std::move(gone_through),
+         origin](std::stop_token stop) {
+            return linkFound(data, found, stop, here(gone_through), origin);
         },
         std::move(done));
 }
 
-void BackupService::rememberMissing(Done<int> done) {
-    run<int>(
+void BackupService::undoLink(Done<UndoneLink> done) {
+    run<UndoneLink>(
+        closing_.get_token(), [data = data_](std::stop_token) { return backup::undoLink(data); },
+        std::move(done));
+}
+
+void BackupService::keepLink() {
+    pool_.start([data = data_] { forgetLastLink(data); });
+}
+
+void BackupService::watchFiles(Done<FilesNow> done) {
+    run<FilesNow>(
         closing_.get_token(),
-        [data = data_, linked = linkedFiles(data_)](std::stop_token stop) -> Backed<int> {
-            return linked ? backup::rememberMissing(data, *linked, stop)
-                          : std::unexpected(linked.error());
+        [data = data_, linked = linkedFiles(data_)](std::stop_token stop) -> Backed<FilesNow> {
+            if (!linked)
+                return std::unexpected(linked.error());
+            FilesNow now;
+            const auto returned = relinkReturned(data, stop);
+            const auto missing = rememberMissing(data, *linked, stop);
+            const auto last = lastLink(data);
+            if (!missing)
+                return std::unexpected(missing.error());
+            now.returned = returned.value_or(QStringList());
+            now.missing = *missing;
+            now.lastLink = last.value_or(LastLink{});
+            return now;
         },
         std::move(done));
+}
+
+void BackupService::dismissMissing() {
+    pool_.start([data = data_] {
+        if (const auto dismissed = backup::dismissMissing(data); !dismissed)
+            qWarning("missing files: %s", qPrintable(dismissed.error().detail));
+    });
 }
 
 void BackupService::startAutomatic() {
@@ -268,12 +305,18 @@ void BackupService::makeAutomatic() {
             pruneCopies(data_, options_.retention);
             const auto now = options_.now();
             const auto copies = copiesIn(data_);
+            const auto today = now.toLocalTime().date();
+            const auto name = kAutomaticPrefix + today.toString(Qt::ISODate) + kExtension;
+            // Any of today's, not the newest: while the clock was ahead it made later ones.
+            if (std::ranges::any_of(copies, [&](const BackupCopy& copy) {
+                    return copy.manifest.kind == BackupKind::Automatic &&
+                           (QFileInfo(copy.path).fileName() == name ||
+                            copy.manifest.createdAt.toLocalTime().date() == today);
+                }))
+                return false;
             const auto last = std::ranges::find_if(copies, [](const BackupCopy& copy) {
                 return copy.manifest.kind == BackupKind::Automatic;
             });
-            if (last != copies.end() &&
-                last->manifest.createdAt.toLocalTime().date() == now.toLocalTime().date())
-                return false;
             const Written written{writtenAt(libraryPath(data_)),
                                   writtenAt(libraryPath(data_) + QStringLiteral("-wal")),
                                   writtenAt(settingsPath(data_))};
@@ -288,8 +331,6 @@ void BackupService::makeAutomatic() {
                                (last == copies.end() || last->manifest.digest != manifest->digest);
             if (worth) {
                 manifest->createdAt = now.toUTC();
-                const auto name =
-                    kAutomaticPrefix + now.toLocalTime().date().toString(Qt::ISODate) + kExtension;
                 if (auto copied = writeArchive(QDir(copiesFolder(data_)).filePath(name), *manifest,
                                                work.library(), stop);
                     !copied)

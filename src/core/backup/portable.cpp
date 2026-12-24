@@ -1,22 +1,59 @@
 #include "portable.h"
 
 #include "downloads/download_repository.h"
+#include "file_search.h"
 #include "library/library_repository.h"
+#include "library_copy.h"
 #include "restore.h"
+#include "settings_copy.h"
 #include "util/file_names.h"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
 #include <QTemporaryFile>
+#include <QUuid>
+
+#include <chrono>
 
 namespace animehub::backup {
 namespace {
 
 const auto kFolder = QStringLiteral("portable/folder");
+const auto kId = QStringLiteral("portable/id");
 const auto kDownloads = QStringLiteral("downloads/directory");
 
+// At the root of a drive only its data folder is AnimeHub's.
+std::pair<QString, QString> moved(const QString& before, const QString& now) {
+    if (!QDir(before).isRoot() && !QDir(now).isRoot())
+        return {before, now};
+    return {QDir(before).filePath(QStringLiteral("data")),
+            QDir(now).filePath(QStringLiteral("data"))};
+}
+
 } // namespace
+
+QString portableFolder(const QString& data) {
+    return QSettings(settingsPath(data), QSettings::IniFormat).value(kFolder).toString();
+}
+
+QString portableId(const QString& data) {
+    return QSettings(settingsPath(data), QSettings::IniFormat).value(kId).toString();
+}
+
+storage::Stored<void> relocateLibrary(storage::Database& library, const QString& before,
+                                      const QString& now) {
+    const auto [from, to] = moved(before, now);
+    library::LibraryRepository files(library);
+    downloads::DownloadRepository queue(library);
+    return library.transaction([&]() -> storage::Stored<void> {
+        if (auto links = files.relocateFiles(from, to); !links)
+            return std::unexpected(links.error());
+        if (auto tasks = queue.relocate(from, to); !tasks)
+            return std::unexpected(tasks.error());
+        return {};
+    });
+}
 
 std::optional<Portable> findPortable(const QString& launcher) {
     const QDir folder = QFileInfo(launcher).absoluteDir();
@@ -34,31 +71,28 @@ std::optional<Portable> findPortable(const QString& launcher) {
 }
 
 Backed<bool> followPortable(const Portable& portable) {
+    using namespace std::chrono_literals;
+    // Held by another program, it would look like a first start.
+    if (const auto readable = readSettings(settingsPath(portable.data)); !readable)
+        return std::unexpected(readable.error());
     QSettings settings(settingsPath(portable.data), QSettings::IniFormat);
     const auto before = settings.value(kFolder).toString();
-    if (before == portable.folder)
+    if (before == portable.folder && settings.contains(kId))
         return false;
-    if (!before.isEmpty()) {
-        // At the root of a drive only its data folder is AnimeHub's.
-        const bool root = QDir(before).isRoot() || QDir(portable.folder).isRoot();
-        const auto from = root ? QDir(before).filePath(QStringLiteral("data")) : before;
-        const auto to = root ? portable.data : portable.folder;
+    if (!settings.contains(kId))
+        settings.setValue(kId, QUuid::createUuid().toString(QUuid::Id128));
+    const bool has_moved = !before.isEmpty() && before != portable.folder;
+    if (has_moved) {
+        const auto [from, to] = moved(before, portable.folder);
         if (QFileInfo::exists(libraryPath(portable.data))) {
-            const auto database = storage::Database::open(libraryPath(portable.data));
-            if (!database)
-                return failed(BackupIssue::LibraryDamaged, database.error().message);
-            library::LibraryRepository library(**database);
-            downloads::DownloadRepository queue(**database);
-            const auto moved = (*database)->transaction([&]() -> storage::Stored<void> {
-                if (auto files = library.relocateFiles(from, to); !files)
-                    return std::unexpected(files.error());
-                if (auto tasks = queue.relocate(from, to); !tasks)
-                    return std::unexpected(tasks.error());
-                return {};
-            });
-            if (!moved)
-                return failed(BackupIssue::CannotWrite, moved.error().message);
+            const auto library = openLibrary(libraryPath(portable.data), 5s);
+            if (!library)
+                return std::unexpected(library.error());
+            if (auto done = relocateLibrary(**library, before, portable.folder); !done)
+                return failed(issueOf(done.error()), done.error().message);
         }
+        if (auto done = relocateRecords(portable.data, from, to); !done)
+            return std::unexpected(done.error());
         const auto downloads = QDir::cleanPath(settings.value(kDownloads).toString());
         if (settings.contains(kDownloads) && util::isInside(downloads, from))
             settings.setValue(kDownloads, to + downloads.mid(from.size()));
@@ -68,7 +102,7 @@ Backed<bool> followPortable(const Portable& portable) {
     settings.sync();
     if (settings.status() != QSettings::NoError)
         return failed(BackupIssue::CannotWrite, settings.fileName());
-    return !before.isEmpty();
+    return has_moved;
 }
 
 } // namespace animehub::backup

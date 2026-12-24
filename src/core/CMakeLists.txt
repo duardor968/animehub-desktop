@@ -44,6 +44,8 @@ qt_add_library(animehub-core STATIC
   backup/library_copy.h
   backup/portable.cpp
   backup/portable.h
+  backup/recover.cpp
+  backup/recover.h
   backup/restore.cpp
   backup/restore.h
   backup/settings_copy.cpp

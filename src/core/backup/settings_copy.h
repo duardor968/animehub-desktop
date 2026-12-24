@@ -1,6 +1,8 @@
 #ifndef ANIMEHUB_CORE_BACKUP_SETTINGS_COPY_H
 #define ANIMEHUB_CORE_BACKUP_SETTINGS_COPY_H
 
+#include "backup_archive.h"
+
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -13,7 +15,9 @@ namespace animehub::backup {
 // accident; backup-test fails until each one is placed here or there.
 [[nodiscard]] const QStringList& copiedSettings();
 
-[[nodiscard]] QJsonObject readSettings(const QString& path);
+// Fails when the file is there and cannot be read: without it a copy would say that every setting
+// is at its default.
+[[nodiscard]] Backed<QJsonObject> readSettings(const QString& path);
 // Leaves the copied settings of the file at `path` as `settings` says: one it does not carry goes
 // back to its default.
 bool writeSettings(const QString& path, const QJsonObject& settings);
