@@ -652,11 +652,14 @@ private slots:
 
     // The library was never seen with its disk, and there is one with some of its names now.
     void aFileOfADiskNobodyKnowsStays_data() {
+        QTest::addColumn<QString>("volume");
         QTest::addColumn<QByteArray>("video"); // each of the library's takes 100 bytes
-        QTest::newRow("another video") << QByteArray("another video");
-        QTest::newRow("one as large") << QByteArray(100, 'x');
+        QTest::newRow("another video") << u"other"_s << QByteArray("another video");
+        QTest::newRow("one as large, on a disk that does not say which one it is")
+            << QString() << QByteArray(100, 'x');
     }
     void aFileOfADiskNobodyKnowsStays() {
+        QFETCH(const QString, volume);
         QFETCH(const QByteArray, video);
         FakeDisk disk(f_.root->path());
         onDisk(disk);
@@ -667,6 +670,7 @@ private slots:
         QVERIFY(f_.database->run(u"DELETE FROM maintenance WHERE name LIKE 'volume/%'"_s));
         const QStringList names{pathOf(1), pathOf(2)};
         disk.unplug(u"another disk"_s);
+        disk.set(volume);
         restart();
         QCOMPARE(volumes(), QStringList{});
         f_.manager->cancelSeries(kFrieren); // what is on its way stays anyway
