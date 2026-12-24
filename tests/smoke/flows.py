@@ -78,9 +78,11 @@ def slow_downloads(run, profile):
       settings={"downloads/concurrent": "1"})  # fmt: skip
 def downloads(app):
     def queue(*wanted):
-        for title in wanted:
+        # Watched in part or whole: downloading that again is in the menus, not on the button.
+        for title, menu, entry in wanted:
             app.anime(title)
-            app.click(like="Descargar todo")
+            app.click(id=menu)
+            app.choose(entry)
 
     def line():
         """The series that wait or have ended, from above."""
@@ -88,7 +90,11 @@ def downloads(app):
         names = [(row["box"][1], row["labels"][0].split(",")[0]) for row in rows]
         return [name for _, name in sorted(names)]
 
-    queue(FIRST, SECOND, THIRD)
+    queue(
+        (FIRST, "PrimaryActions.chevronBtn", "Descargar también los vistos (8)"),
+        (SECOND, "AnimePage.moreButton", "Descargar vistos (4)"),
+        (THIRD, "AnimePage.moreButton", "Descargar vistos (12)"),
+    )
     app.page("Descargas")
     app.until("the first series transfers", lambda: "downloading" in states(app, FIRST).values())
     app.until("the other two are in line", lambda: line() == [SECOND, THIRD])
@@ -141,6 +147,22 @@ def downloads(app):
 # ---- An anime
 
 SERIES = "Lemon Soda Detectives"  # 12 episodes: the first watched, 2 to 4 on the disk
+
+
+@flow("finished")
+def finished(app):
+    """A series seen to its end goes on with the next one, and never offers to download itself."""
+    app.anime("Shiroi Kiro")
+    expect(app.sees("Volver a ver"), "to watch it again")
+    expect(not app.find(like="Descargar todo"), "nothing about downloading what was watched")
+
+    app.anime("Hoshikuzu Ferry")
+    expect(app.sees("Volver a ver"), "to watch it again, beside its next season")
+    app.click("Seguir con Hoshikuzu Ferry: Segunda travesía")
+    app.until(
+        "its next season opens",
+        lambda: app.sees("Hoshikuzu Ferry: Segunda travesía", name="pageTitle"),
+    )
 
 
 @flow("anime", transfers=True)

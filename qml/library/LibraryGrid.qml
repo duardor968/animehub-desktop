@@ -21,7 +21,8 @@ Item {
         [LibraryModel.Airing]: "En emisión",
         [LibraryModel.NotStarted]: "Sin empezar",
         [LibraryModel.Watched]: "Vistos",
-        [LibraryModel.Favorites]: "Favoritos"
+        [LibraryModel.Favorites]: "Favoritos",
+        [LibraryModel.WatchLater]: "Ver más tarde"
     })[library.filter] ?? "Animes"
 
     signal activated(string slug)

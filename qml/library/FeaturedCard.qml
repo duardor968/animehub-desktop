@@ -306,6 +306,7 @@ Item {
 
                 Button {
                     id: detailsButton
+                    visible: root.featured.action !== "open" // what the main one does then
                     text: "Ver ficha"
                     onClicked: root.open(root.featured.slug)
                     Keys.onReturnPressed: event => { event.accepted = true; clicked() }

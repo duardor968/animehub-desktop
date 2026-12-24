@@ -2,6 +2,7 @@
 
 #include <QLocale>
 #include <QStringList>
+#include <QUrl>
 
 #include <cmath>
 
@@ -431,6 +432,11 @@ QString download(const downloads::Task& task) {
         return QStringLiteral("Cancelado");
     }
     return {};
+}
+
+QString webPage(const QString& slug) {
+    return QStringLiteral("https://animehub.duardo.dev/anime/") +
+           QString::fromLatin1(QUrl::toPercentEncoding(slug));
 }
 
 } // namespace animehub::app::display

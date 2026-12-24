@@ -441,6 +441,7 @@ private:
     [[nodiscard]] std::optional<double> nextToWatch(const QString& slug,
                                                     const QList<downloads::Task>& tasks);
     void playEpisode(const QString& slug, double number, const QString& title);
+    void follow(const QString& slug);
     [[nodiscard]] QList<downloads::Task> tasksOf(const QString& slug) const;
 
     // The failed episodes an offer of that kind is about, and the servers it names.

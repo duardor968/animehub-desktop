@@ -102,10 +102,13 @@ class AnimeView final : public QObject {
     // Its playbacks and marks; read while its `active` is set.
     Q_PROPERTY(animehub::app::HistoryView* history READ history CONSTANT FINAL)
 
-    // Dual-Role main action: Play/Rewatch when the target episode is on disk (paired with the
-    // secondary batch download SplitButton whenever others are missing); otherwise stays on global
-    // DownloadAll while unqueued episodes remain, switching to PauseAll/ResumeAll/Failed only once
-    // every missing episode is already in the queue. Single-episode works follow their one task.
+    // Dual-Role main action: Play when the target episode is on disk (paired with the secondary
+    // batch download SplitButton whenever others are missing); otherwise stays on global
+    // DownloadAll while unqueued unwatched episodes remain, switching to PauseAll/ResumeAll/Failed
+    // only once every one is already in the queue. Single-episode works follow their one task.
+    // With everything watched: NextSeason when a sequel can be watched, else its downloads if any,
+    // Upcoming while it airs, and Rewatch, which steps back (see primaryQuiet). What is watched is
+    // never offered for download by itself.
     Q_PROPERTY(PrimaryAction primaryAction READ primaryAction NOTIFY actionChanged)
     Q_PROPERTY(QString primaryText READ primaryText NOTIFY actionChanged)
     Q_PROPERTY(bool primaryEnabled READ primaryEnabled NOTIFY actionChanged)
@@ -114,7 +117,7 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QString primaryHint READ primaryHint NOTIFY actionChanged)
     // Share of that episode's file already transferred (Downloading, Paused, PauseAll, ResumeAll).
     Q_PROPERTY(double primaryProgress READ primaryProgress NOTIFY actionChanged)
-    // True when primaryAction is Play or Rewatch and unqueued episodes remain to download.
+    // True when primaryAction is Play and unqueued unwatched episodes remain to download.
     Q_PROPERTY(bool showSecondaryDownload READ showSecondaryDownload NOTIFY actionChanged)
     // Label for the batch download SplitButton: "Descargar ep. 5", "Descargar restantes (7)", or
     // "Descargar todo (8)".
@@ -124,6 +127,7 @@ class AnimeView final : public QObject {
     Q_PROPERTY(int missingCount READ missingCount NOTIFY actionChanged)
     Q_PROPERTY(QString missingText READ missingText NOTIFY actionChanged)
     Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY actionChanged)
+    Q_PROPERTY(QString unwatchedMissingText READ unwatchedMissingText NOTIFY actionChanged)
     Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
     Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
     Q_PROPERTY(double lastNumber READ lastNumber NOTIFY actionChanged)
@@ -140,6 +144,24 @@ class AnimeView final : public QObject {
     // The figures beside the main button, each only when it applies, in the order they give
     // way to a narrow window: [{caption, value, progress (< 0: no bar), problem}].
     Q_PROPERTY(QVariantList figures READ figures NOTIFY actionChanged)
+
+    // Seen to the end, what to watch next: {slug, title, posterUrl, state, text, when}. `state` is
+    // "available", with `text` "Seguir con *Título*" (the main button's), or "upcoming", with
+    // `when` "Próximamente · 7 ene" ("Próximamente" without a date). Empty without one, or while
+    // something of this anime is left to watch.
+    Q_PROPERTY(QVariantMap nextSeason READ nextSeason NOTIFY actionChanged)
+    // The main button is drawn as a secondary one: nothing here waits to be watched.
+    Q_PROPERTY(bool primaryQuiet READ primaryQuiet NOTIFY actionChanged)
+    // "Volver a ver", as a secondary button beside "Seguir con…": see rewatch().
+    Q_PROPERTY(bool canRewatch READ canRewatch NOTIFY actionChanged)
+    // Kept for some other time ("Ver más tarde"): `notify` and `autoDownload` read false meanwhile.
+    Q_PROPERTY(bool watchLater READ watchLater NOTIFY flagsChanged)
+    // What this anime's downloads ask for, and the choices as a list shows them, by Audio value:
+    // "Según Ajustes · Subtitulado", "Subtitulado", "Doblado".
+    Q_PROPERTY(Audio audio READ audio NOTIFY flagsChanged)
+    Q_PROPERTY(QStringList audioChoices READ audioChoices NOTIFY flagsChanged)
+    // Its public page on AnimeHub Web, for "Copiar enlace".
+    Q_PROPERTY(QString shareUrl READ shareUrl NOTIFY slugChanged)
 
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY loadingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY loadingChanged)
@@ -165,9 +187,13 @@ public:
         Rewatch,
         DownloadAll,
         PauseAll,
-        ResumeAll
+        ResumeAll,
+        NextSeason // go on with the sequel
     };
     Q_ENUM(PrimaryAction)
+
+    enum class Audio { FromSettings, Subtitled, Dubbed };
+    Q_ENUM(Audio)
 
     AnimeView(Services services, QObject* parent = nullptr);
 
@@ -233,6 +259,9 @@ public:
     [[nodiscard]] int unwatchedMissingCount() const {
         return static_cast<int>(summary_.unwatchedMissing.size());
     }
+    [[nodiscard]] QString unwatchedMissingText() const {
+        return EpisodeModel::countText(summary_.unwatchedMissing);
+    }
     [[nodiscard]] double firstMissing() const {
         return summary_.missing.isEmpty() ? firstNumber() : summary_.missing.first();
     }
@@ -261,6 +290,18 @@ public:
         return summary_.failed;
     }
     [[nodiscard]] QVariantList figures() const;
+
+    [[nodiscard]] QVariantMap nextSeason() const;
+    [[nodiscard]] bool primaryQuiet() const {
+        return summary_.primary == PrimaryAction::Rewatch;
+    }
+    [[nodiscard]] bool canRewatch() const {
+        return summary_.primary == PrimaryAction::NextSeason;
+    }
+    [[nodiscard]] bool watchLater() const;
+    [[nodiscard]] Audio audio() const;
+    [[nodiscard]] QStringList audioChoices() const;
+    [[nodiscard]] QString shareUrl() const;
 
     [[nodiscard]] bool refreshing() const;
     [[nodiscard]] QString problem() const {
@@ -329,6 +370,12 @@ public:
     // 1 to 10; 0 takes it away. A score or a note brings the anime into the library.
     Q_INVOKABLE void setOwnScore(int score);
     Q_INVOKABLE void setNote(const QString& note);
+    // Plays the first episode, or downloads it when it is no longer on disk.
+    Q_INVOKABLE void rewatch();
+    // Kept for some other time, joining the library if it is not there; false: followed again.
+    Q_INVOKABLE void setWatchLater(bool value);
+    // For the downloads asked for from now on.
+    Q_INVOKABLE void setAudio(animehub::app::AnimeView::Audio audio);
     Q_INVOKABLE void reload();
     // Reverts the change last announced with `undoable`.
     Q_INVOKABLE void undo();
@@ -346,6 +393,9 @@ signals:
     void actionChanged();
     void loadingChanged();
     void downloadFolderChanged();
+    // The main button goes on with another anime: `play` when its next episode is on disk;
+    // otherwise its page opens.
+    void nextSeasonRequested(const QString& slug, bool play);
     // A short outcome for the user; `problem` marks failures.
     void message(const QString& text, bool problem);
     // A change that did not ask first; `undo()` reverts it.
@@ -408,17 +458,31 @@ private:
     [[nodiscard]] const library::AnimeRecord& source() const;
     [[nodiscard]] QString folderPath() const;
     [[nodiscard]] Summary summarize() const;
+    // The main action once everything is watched.
+    void summarizeSeen(Summary& summary) const;
+    // It follows the download of the series, or of its one episode; false without any.
+    bool followDownloads(Summary& summary) const;
+    bool followFilm(Summary& summary) const;
+    [[nodiscard]] int queuedPlace(qint64 task_id) const;
+    // Seen to the end: what is left of it, if anything, comes later.
+    [[nodiscard]] bool seen() const;
+    // Looks again for what to watch next: by what the library knows and this page's relations,
+    // which it has also for an anime that is not followed.
+    void readNextSeason();
+    [[nodiscard]] QList<library::StoryWork> sequelsOf(const QString& slug) const;
     // Before the first episode, when it premieres.
     [[nodiscard]] QDateTime premiere() const;
     // The series' downloads, not one episode's: several of them are on their way.
     [[nodiscard]] bool batch() const;
-    // Joins the library when it is not there yet, saying so.
+    // Joins the library when it is not there yet, saying so; saved for later, it is followed.
     void joinLibrary();
+    [[nodiscard]] library::AnimeRecord snapshot() const;
     void rememberRelated();
     // The state and the history of the chosen episodes, to undo a mark.
     [[nodiscard]] library::WatchBackup
     backUp(const std::function<bool(const library::EpisodeRecord&)>& chosen);
-    void offerUndo(const QString& text, library::WatchBackup backup);
+    // `watch_later`: the mark took it out of "Ver más tarde"; undone, it goes back.
+    void offerUndo(const QString& text, library::WatchBackup backup, bool watch_later = false);
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
     // Says it when a change of the person's record (a mark, a score) brought it in.
     void announceJoined(bool was_in_library);
@@ -429,7 +493,8 @@ private:
     std::optional<library::LibraryEntry> record_;
     std::optional<api::AnimeDetail> detail_;
     std::optional<schedule::Next> next_airing_; // from the home's weekly schedule
-    QList<downloads::Task> tasks_;              // every task of this anime, finished ones too
+    std::optional<library::NextSeason> next_season_;
+    QList<downloads::Task> tasks_; // every task of this anime, finished ones too
     EpisodeModel episodes_;
     CardModel related_;
     HistoryView history_;

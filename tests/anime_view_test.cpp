@@ -218,10 +218,18 @@ private slots:
         QTest::newRow("all seen") << finished << QList<double>{1, 2, 3} << QList<double>{1} << -1
                                   << int(Action::Rewatch) << QStringLiteral("Volver a ver")
                                   << QString() << QString();
-        // Caught up on an airing series with missing files: still offers DownloadAll.
+        QTest::newRow("all seen, the first not on disk")
+            << finished << QList<double>{1, 2, 3} << QList<double>{3} << -1 << int(Action::Rewatch)
+            << QStringLiteral("Volver a ver") << QStringLiteral("Descargar el episodio 1")
+            << QString();
+        QTest::newRow("all seen, one on its way again")
+            << finished << QList<double>{1, 2, 3} << QList<double>{} << int(TaskState::Downloading)
+            << int(Action::PauseAll) << QStringLiteral("Pausar · 45 %")
+            << QStringLiteral("Pausar la descarga del episodio 2") << QString();
+        // Up to date with an airing series: what is seen is not offered for download.
         QTest::newRow("up to date, missing on disk")
-            << airing << QList<double>{1, 2, 3} << QList<double>{} << -1 << int(Action::DownloadAll)
-            << QStringLiteral("Descargar todo (3)") << QString() << QString();
+            << airing << QList<double>{1, 2, 3} << QList<double>{} << -1 << int(Action::Upcoming)
+            << QString() << QString() << QString();
         // Up to date with an airing series and all episodes on disk: Upcoming (no button).
         QTest::newRow("up to date")
             << airing << QList<double>{1, 2, 3} << QList<double>{1, 2, 3} << -1
@@ -262,40 +270,45 @@ private slots:
         }
     }
 
-    // Everything watched and nothing on disk or on its way: the button downloads the series as
-    // one not begun does, never an episode the user did not choose; a film, the film.
+    // Everything watched and nothing on disk or on its way: nothing waits here, and the button
+    // steps back to seeing it again. What is seen is never "Descargar todo".
     void everythingWatchedWithNothingOnDisk_data() {
         QTest::addColumn<int>("first");
         QTest::addColumn<int>("count");
         QTest::addColumn<QString>("category");
-        QTest::addColumn<int>("action");
-        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("hint");
         QTest::newRow("from episode 1")
-            << 1 << 3 << QStringLiteral("TV Anime") << int(Action::DownloadAll)
-            << QStringLiteral("Descargar todo (3)");
+            << 1 << 3 << QStringLiteral("TV Anime") << QStringLiteral("Descargar el episodio 1");
         QTest::newRow("with an episode 0")
-            << 0 << 23 << QStringLiteral("TV Anime") << int(Action::DownloadAll)
-            << QStringLiteral("Descargar todo (23)");
-        QTest::newRow("a film") << 1 << 1 << QStringLiteral("Película") << int(Action::Download)
-                                << QStringLiteral("Descargar película");
-        QTest::newRow("a single episode") << 1 << 1 << QStringLiteral("OVA")
-                                          << int(Action::Download) << QStringLiteral("Descargar");
+            << 0 << 23 << QStringLiteral("TV Anime") << QStringLiteral("Descargar el episodio 0");
+        QTest::newRow("a film") << 1 << 1 << QStringLiteral("Película")
+                                << QStringLiteral("Descargar de nuevo");
+        QTest::newRow("a single episode")
+            << 1 << 1 << QStringLiteral("OVA") << QStringLiteral("Descargar de nuevo");
     }
     void everythingWatchedWithNothingOnDisk() {
         QFETCH(int, first);
         QFETCH(int, count);
         QFETCH(QString, category);
-        QFETCH(int, action);
-        QFETCH(QString, text);
+        QFETCH(QString, hint);
         Fixture f;
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
         QVERIFY(f.open(api::AnimeStatus::Finished, first, count, category));
         for (int number = first; number < first + count; ++number) {
             QVERIFY(f.watch(number));
         }
-        f.show();
-        QCOMPARE(int(f.view->primaryAction()), action);
-        QCOMPARE(f.view->primaryText(), text);
+        f.show(QStringLiteral("a"), true);
+        QCOMPARE(f.view->primaryAction(), Action::Rewatch);
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Volver a ver"));
+        QCOMPARE(f.view->primaryHint(), hint);
         QVERIFY(f.view->primaryEnabled());
+        QVERIFY(f.view->primaryQuiet());
+        QVERIFY(!f.view->showSecondaryDownload());
+        QCOMPARE(f.view->batchDownloadText(), QString());
+        QCOMPARE(f.view->missingCount(), count); // the menu still brings them all back
+        f.view->primary(); // no longer on disk: that one episode, and no other
+        QCOMPARE(f.manager->tasks().size(), 1);
+        QCOMPARE(f.manager->tasks().first().number, double(first));
     }
 
     // A series between seasons says so as the web does, and its header shows only the semantic
@@ -533,15 +546,15 @@ private slots:
         one_left.show();
         QCOMPARE(one_left.view->primaryText(), QStringLiteral("Continuar ep. 2"));
 
-        // 7) Caught-up airing (8/8 watched) with missing files -> DownloadAll (not Upcoming).
+        // 7) Caught-up airing (8/8 watched) with missing files -> Upcoming: all of it is seen.
         Fixture caught_up_airing;
         QVERIFY(caught_up_airing.open(api::AnimeStatus::Airing, 1, 8));
         for (int n = 1; n <= 8; ++n) {
             QVERIFY(caught_up_airing.watch(n));
         }
         caught_up_airing.show();
-        QCOMPARE(caught_up_airing.view->primaryAction(), Action::DownloadAll);
-        QCOMPARE(caught_up_airing.view->primaryText(), QStringLiteral("Descargar todo (8)"));
+        QCOMPARE(caught_up_airing.view->primaryAction(), Action::Upcoming);
+        QCOMPARE(caught_up_airing.view->primaryText(), QString());
         QVERIFY(!caught_up_airing.view->showSecondaryDownload());
 
         // 8) Single-episode film preserves direct Download / Downloading / Paused / Failed / Play.

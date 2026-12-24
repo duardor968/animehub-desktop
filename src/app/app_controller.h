@@ -229,6 +229,8 @@ private:
     void openNotice(const QString& target);
     std::expected<void, QString> play(const library::LibraryEntry& anime,
                                       const library::EpisodeRecord& episode);
+    // Playing or downloading a work saved for later starts it.
+    void follow(const QString& slug);
     // False when none is ready.
     bool applyUpdate();
     void hideToTray();

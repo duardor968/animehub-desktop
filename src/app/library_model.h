@@ -48,14 +48,18 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(QVariantMap franchise READ franchise NOTIFY franchiseChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(QVariantList overview READ overview NOTIFY countChanged)
-    // The first of "Para ver", displayed in the full-width home Hero: slug, title, backdropUrl,
-    // posterUrl, detail, progress (< 0 hides the bar) and actionText. Empty when nothing is ready
-    // to watch.
+    // What the user was last watching, displayed in the full-width home Hero: slug, title,
+    // backdropUrl, posterUrl, detail, progress (< 0 hides the bar), actionText and action. "play":
+    // its episode is on disk, the first of "Para ver" when nothing was watched. "open": the sequel
+    // of what was just finished, not on disk ("Seguir con *Título*"). Empty with neither.
     Q_PROPERTY(QVariantMap featured READ featured NOTIFY featuredChanged)
     // What is followed, split by what it waits for: its next episode is on disk, or episodes
     // still have to be downloaded.
     Q_PROPERTY(animehub::app::CardModel* readyShelf READ readyShelf CONSTANT FINAL)
     Q_PROPERTY(animehub::app::CardModel* downloadShelf READ downloadShelf CONSTANT FINAL)
+    // The sequels of what is seen that are neither on those two nor in the queue, the one of the
+    // last finished first; the featured one apart. Their caption: "Secuela de *Título*".
+    Q_PROPERTY(animehub::app::CardModel* nextShelf READ nextShelf CONSTANT FINAL)
     // The episodes "Descargar todo" queues: every missing one of every anime on the shelf.
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY countChanged)
     // How many anime each shelf holds, the featured one counted with "Para ver".
@@ -80,8 +84,18 @@ class LibraryModel final : public QAbstractListModel {
 
 public:
     // Where the user is with an anime, or whether it airs; one at a time. ToWatch is the home's
-    // "Para ver": something unwatched is on disk. New values go last: the choice is saved.
-    enum class Filter { All, Watching, Airing, NotStarted, Watched, Favorites, ToWatch };
+    // "Para ver": something unwatched is on disk. WatchLater, "Ver más tarde". New values go last:
+    // the choice is saved.
+    enum class Filter {
+        All,
+        Watching,
+        Airing,
+        NotStarted,
+        Watched,
+        Favorites,
+        ToWatch,
+        WatchLater
+    };
     Q_ENUM(Filter)
 
     // New values go last: the choice is saved.
@@ -178,6 +192,17 @@ public:
     [[nodiscard]] CardModel* downloadShelf() {
         return &download_shelf_;
     }
+    [[nodiscard]] CardModel* nextShelf() {
+        return &next_shelf_;
+    }
+    // The whole library, the Archivo included.
+    [[nodiscard]] const QList<library::LibraryEntry>& entries() const {
+        return entries_;
+    }
+    // Where the user is with it, as its row says it.
+    [[nodiscard]] static QString captionOf(const library::LibraryEntry& entry);
+    // The works being followed as text, one a line with its link, to share it. Empty without any.
+    Q_INVOKABLE QString followedText() const;
     [[nodiscard]] QVariantMap featured() const {
         return featured_;
     }
@@ -265,6 +290,8 @@ signals:
     void errorChanged();
     // An anime entered or left the library.
     void membershipChanged();
+    // Some entry was read again.
+    void entriesChanged();
 
 private:
     // Reads the whole list again: works joined or left, franchises changed.
@@ -278,7 +305,15 @@ private:
     void tickClock();
     void updateClock(const QDateTime& now, bool notify);
     void rebuildSchedule(bool force_emit = false);
-    void updateFeatured();
+    // What a finished work goes on with, and when it was finished.
+    struct NextOffer {
+        library::StoryWork work;
+        QString after; // the title of the finished one
+        QDateTime at;
+    };
+    [[nodiscard]] QList<NextOffer> nextOffers() const;
+    void readSequels();
+    void updateFeatured(const std::optional<NextOffer>& next);
     void fetchSchedule();
     void rebuildFranchise();
     QVariantMap workMap(const library::LibraryEntry& entry) const;
@@ -293,7 +328,6 @@ private:
     [[nodiscard]] bool named(const QString& title) const;
     [[nodiscard]] const library::LibraryEntry* entryFor(const QString& slug) const;
     [[nodiscard]] const library::FranchiseRecord* franchiseFor(qint64 id) const;
-    [[nodiscard]] static QString captionOf(const library::LibraryEntry& entry);
     [[nodiscard]] static QString readyCaption(const library::LibraryEntry& entry);
     [[nodiscard]] static QString pendingCaption(const library::LibraryEntry& entry,
                                                 const QList<double>& pending);
@@ -312,6 +346,7 @@ private:
     api::ApiClient& api_;
     QList<library::LibraryEntry> entries_;
     QHash<QString, int> entry_index_;
+    library::SequelLinks sequels_;
     struct Row {
         QString slug;
         QString title;
@@ -354,6 +389,7 @@ private:
     QVariantMap featured_;
     CardModel ready_shelf_;
     CardModel download_shelf_;
+    CardModel next_shelf_;
     int pending_count_ = 0;
     int ready_count_ = 0;
     int download_count_ = 0;

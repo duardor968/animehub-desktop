@@ -153,6 +153,15 @@ endif()
 animehub_add_test(next-season-test next_season_test.cpp)
 animehub_add_test(storage-cleaner-test storage_cleaner_test.cpp)
 
+animehub_add_test(watch-next-test watch_next_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+target_include_directories(watch-next-test PRIVATE ../src)
+target_link_libraries(watch-next-test PRIVATE Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(watch-next-test PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(watch-next-test PRIVATE Qt6::DBus)
+endif()
+
 # Not a test: run by hand on a copy of a library to measure a background refresh (see its header).
 qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp

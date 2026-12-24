@@ -1871,6 +1871,7 @@ void DownloadsView::downloadAgain(const QString& slug) {
         emit message(display::storageError(queued.error()), true);
         return;
     }
+    follow(slug);
     emit message(count(numbers.size(), QStringLiteral("1 episodio en cola"),
                        QStringLiteral("%1 episodios en cola")),
                  false);
@@ -1955,6 +1956,15 @@ void DownloadsView::playEpisode(const QString& slug, double number, const QStrin
                       .startMs = record.positionMs});
     if (!started) {
         emit message(display::storageError(started.error()), true);
+        return;
+    }
+    follow(slug);
+}
+
+// Playing or downloading a work saved for later starts it.
+void DownloadsView::follow(const QString& slug) {
+    if (const auto followed = library_.follow(slug); !followed) {
+        qWarning("library change: %s", qPrintable(followed.error().message));
     }
 }
 

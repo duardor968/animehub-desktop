@@ -24,7 +24,7 @@ Row {
 
     readonly property int action: view.primaryAction
     readonly property bool mainIsAll: !view.single && action === AnimeView.DownloadAll
-                                      && view.missingCount > 0
+                                      && view.unwatchedMissingCount > 0
     readonly property bool offersAll: view.showSecondaryDownload
 
     // Not known yet (the anime or its episodes still load): the button holds its place, disabled,
@@ -300,18 +300,20 @@ Row {
 
         visible: !root.mainIsAll
         // Crisp #ffffff text & icon over #2f81f7; steps back to neutral while selecting episodes.
-        emphasized: !root.selecting && enabled
+        // So it does when nothing of the anime waits to be watched.
+        emphasized: !root.selecting && enabled && !root.view.primaryQuiet
         enabled: !root.pending && root.view.primaryEnabled
         implicitHeight: 34
         height: 34
         implicitWidth: Math.max(root.compact ? 112 : 132,
                                 implicitContentWidth + leftPadding + rightPadding)
-        text: root.pending ? "Cargando…" : root.view.primaryText
+        text: root.pending ? "Cargando…" : mainText.elidedText
         // The same as the text: what a press does. Waiting (the next airing, a file being
         // checked), a clock.
         glyphCode: !enabled ? Theme.icon.clock : ({
             [AnimeView.Play]: Theme.icon.play,
             [AnimeView.Rewatch]: Theme.icon.play,
+            [AnimeView.NextSeason]: Theme.icon.play,
             [AnimeView.Download]: Theme.icon.download,
             [AnimeView.DownloadAll]: Theme.icon.download,
             [AnimeView.PauseAll]: Theme.icon.pause,
@@ -323,13 +325,25 @@ Row {
             [AnimeView.Failed]: Theme.icon.retry
         })[root.action] ?? Theme.icon.play
         iconSize: 14
-        ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard))
-                         && root.view.primaryHint !== ""
+        readonly property string hint: mainText.elidedText !== root.view.primaryText
+                                       ? root.view.primaryText : root.view.primaryHint
+        ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard)) && hint !== ""
         ToolTip.delay: Theme.tooltipDelay
         ToolTip.timeout: Theme.tooltipTimeout
-        ToolTip.text: root.view.primaryHint
+        ToolTip.text: hint
+        Accessible.name: root.pending ? text : root.view.primaryText
         Accessible.description: root.view.primaryHint
         onClicked: root.view.primary()
+
+        // "Seguir con" and a title of any length.
+        TextMetrics {
+            id: mainText
+            text: root.view.primaryText
+            font.pixelSize: main.fontPixelSize
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+            elideWidth: root.compact ? 220 : 340
+        }
 
         // How much of the file is here, along the button's foot.
         Rectangle {
@@ -351,34 +365,43 @@ Row {
         }
     }
 
+    // A film or a series seen, beside what follows it.
+    AccentButton {
+        visible: root.view.canRewatch
+        emphasized: false
+        implicitHeight: 34
+        height: 34
+        text: "Volver a ver"
+        onClicked: root.view.rewatch()
+    }
+
     // Secondary batch download SplitButton when primary plays/continues an episode on disk while
     // other episodes remain unqueued. Compacts to "↓ (N) | ▾" on narrow panes.
     SplitAction {
         id: secondarySplit
         visible: root.offersAll
         highlighted: false
-        text: root.compact ? "(" + root.view.missingCount + ")" : root.view.batchDownloadText
+        text: root.compact ? "(" + root.view.unwatchedMissingCount + ")" : root.view.batchDownloadText
         iconGlyph: Theme.icon.download
         actionAccessibleName: root.view.batchDownloadText
-        hint: root.view.batchDownloadText + ": " + root.view.missingText
-        onActivated: root.view.downloadMissing()
+        hint: root.view.batchDownloadText + ": " + root.view.unwatchedMissingText
+        onActivated: root.view.downloadUnwatched()
         onMenuRequested: downloadMenu.show(secondarySplit)
     }
 
     ActionMenu {
         id: downloadMenu
 
-        entries: [unwatchedEntry, rangeEntry, chooseEntry,
+        entries: [watchedEntry, rangeEntry, chooseEntry,
                   activeSep, pauseEntry, resumeEntry, retryEntry, cancelEntry]
 
         MenuEntry {
-            id: unwatchedEntry
-            // Only when it is not all that is missing.
-            property bool wanted: root.view.unwatchedMissingCount > 0
-                                  && root.view.unwatchedMissingCount < root.view.missingCount
-            text: "Descargar no vistos (" + root.view.unwatchedMissingCount + ")"
+            id: watchedEntry
+            // The button leaves out what is watched.
+            property bool wanted: root.view.unwatchedMissingCount < root.view.missingCount
+            text: "Descargar también los vistos (" + root.view.missingCount + ")"
             glyph: Theme.icon.download
-            onTriggered: root.view.downloadUnwatched()
+            onTriggered: root.view.downloadMissing()
         }
         MenuEntry {
             id: rangeEntry

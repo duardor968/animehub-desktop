@@ -128,6 +128,7 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
             problem = display::storageError(queued.error());
             continue;
         }
+        host_.follow(item.slug);
         const auto moved = queued->added + queued->restarted;
         going += moved;
         waiting += moved == 0 ? 1 : 0;

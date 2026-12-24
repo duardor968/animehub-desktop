@@ -50,7 +50,7 @@ Item {
         const only = root.followingOnly
         for (let i = 0; i < all.length; ++i) {
             const item = all[i]
-            if (only && !item.inLibrary)
+            if (only && !item.followed)
                 continue
             const wd = item.weekday
             if (wd >= 0 && wd <= 6)
@@ -479,7 +479,7 @@ Item {
                         timeText: modelData.time ?? ""
                         status: modelData.state ?? ""
                         stateLabel: modelData.stateLabel ?? ""
-                        followed: Boolean(modelData.inLibrary)
+                        followed: Boolean(modelData.followed)
                         poster: modelData.posterUrl ?? ""
                         onActivated: root.openAnime(modelData.slug)
                     }

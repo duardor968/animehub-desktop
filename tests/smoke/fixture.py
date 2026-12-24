@@ -402,10 +402,13 @@ def write_profile(template, folder, library, answers, downloads=True, settings=N
             franchise = insert("franchise", title=name)
             for work in members:
                 insert("franchise_member", franchise_id=franchise, slug=work["slug"])
-                for _, other in library.related(work):
+                for kind, other in library.related(work):
                     if other["library"]:
                         insert(
-                            "anime_relation", source_slug=work["slug"], target_slug=other["slug"]
+                            "anime_relation",
+                            source_slug=work["slug"],
+                            target_slug=other["slug"],
+                            kind=kind,
                         )
 
         order = 0

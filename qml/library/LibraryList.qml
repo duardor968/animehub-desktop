@@ -32,7 +32,7 @@ Rectangle {
 
     // By LibraryModel.Filter.
     readonly property var filterNames: ["Todos", "Viendo", "En emisión", "Sin empezar", "Vistos",
-                                        "Favoritos", "Para ver"]
+                                        "Favoritos", "Para ver", "Ver más tarde"]
 
     function selectFilter(value) {
         root.model.archivedOnly = false

@@ -13,7 +13,7 @@ Item {
 
     readonly property LibraryModel library: app.library
     readonly property bool idle: library.readyCount === 0 && library.downloadCount === 0
-                                 && library.upcomingCount === 0
+                                 && library.upcomingCount === 0 && !library.featured.slug
     // Keep the Hoy right rail visible even when upcomingCount === 0 so Horario is always reachable.
     readonly property bool twoZone: (root.Window.window ? root.Window.window.width : width + 300) >= 1100
                                     && width >= 760
@@ -33,6 +33,14 @@ Item {
         const failure = library.downloadPendingOf(slug)
         if (failure)
             app.message(failure, true)
+    }
+
+    // The sequel of what was just finished may not be in the library: its page is the catalog's.
+    function openWork(slug) {
+        if (library.contains(slug))
+            activated(slug)
+        else if (ApplicationWindow.window)
+            ApplicationWindow.window.openAnime(slug)
     }
 
     // Large batches are confirmed first, as on the web; smaller ones go straight to the queue.
@@ -113,8 +121,13 @@ Item {
                 width: parent.width
                 visible: Boolean(root.library.featured.slug)
                 featured: root.library.featured
-                onOpen: slug => root.activated(slug)
-                onAct: slug => root.app.continueWatching(slug)
+                onOpen: slug => root.openWork(slug)
+                onAct: slug => {
+                    if (root.library.featured.action === "open")
+                        root.openWork(slug)
+                    else
+                        root.app.continueWatching(slug)
+                }
                 onNext: ready.focusRow()
             }
 

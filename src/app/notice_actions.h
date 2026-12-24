@@ -32,6 +32,8 @@ public:
         std::function<std::expected<void, QString>(const library::LibraryEntry& anime,
                                                    const library::EpisodeRecord& episode)>
             play;
+        // A work saved for later starts when it is downloaded; `play` does it by itself.
+        std::function<void(const QString& slug)> follow;
         std::function<void(const QString& file)> reveal;
         // These three say whether they could.
         std::function<bool()> openFolder;

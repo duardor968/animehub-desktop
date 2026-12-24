@@ -179,6 +179,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
         sqlite_version_ = ver->value(0).toString().trimmed();
     }
     library_repository_ = std::make_unique<library::LibraryRepository>(*database_);
+    if (const auto forgotten = library_repository_->forgetFalseStartsOnce(); !forgotten) {
+        qWarning("library: %s", qPrintable(forgotten.error().message));
+    }
     download_repository_ = std::make_unique<downloads::DownloadRepository>(*database_);
     if (paths_.isolated && paths_.transfers) {
         const auto tasks = download_repository_->all();
@@ -205,28 +208,33 @@ AppController::AppController(AppPaths paths, QObject* parent)
         std::make_unique<ProxyView>(*settings_, paths_.data, paths_.isolated, api_options.baseUrl);
     network::applyProxy(network_, proxy_view_->currentConfig(), proxy_view_->currentPassword());
     api_ = std::make_unique<api::ApiClient>(network_, api_options);
-    library_ = std::make_unique<library::LibraryService>(
-        *library_repository_, *api_, nullptr,
-        [this](const QString& path) -> std::optional<QString> {
+    // By value: the storage cleanup calls them on a worker.
+    library::LibraryService::MoveToTrash move_to_trash =
+        [isolated = paths_.isolated](const QString& path) -> std::optional<QString> {
+        if (isolated)
+            return std::nullopt;
+        return platform::moveToTrash(path);
+    };
+    library::LibraryService::RestoreFromTrash restore_from_trash =
+        [isolated = paths_.isolated](const QString& source, const QString& destination) {
+            return !isolated && platform::restoreFromTrash(source, destination);
+        };
 #ifndef QT_NO_DEBUG
-            if (!paths_.testTrash.isEmpty()) {
-                const auto moved = QDir(paths_.testTrash).filePath(QFileInfo(path).fileName());
-                return QDir().mkpath(paths_.testTrash) && QFile::rename(path, moved)
-                           ? std::optional(moved)
-                           : std::nullopt;
-            }
-#endif
-            if (paths_.isolated)
+    if (!paths_.testTrash.isEmpty()) {
+        move_to_trash = [trash = paths_.testTrash](const QString& path) -> std::optional<QString> {
+            const auto moved = QDir(trash).filePath(QFileInfo(path).fileName());
+            if (!QDir().mkpath(trash) || !QFile::rename(path, moved))
                 return std::nullopt;
-            return platform::moveToTrash(path);
-        },
-        [this](const QString& source, const QString& destination) {
-#ifndef QT_NO_DEBUG
-            if (!paths_.testTrash.isEmpty())
-                return QFile::rename(source, destination);
+            return moved;
+        };
+        restore_from_trash = [](const QString& source, const QString& destination) {
+            return QFile::rename(source, destination);
+        };
+    }
 #endif
-            return !paths_.isolated && platform::restoreFromTrash(source, destination);
-        });
+    library_ = std::make_unique<library::LibraryService>(*library_repository_, *api_, nullptr,
+                                                         std::move(move_to_trash),
+                                                         std::move(restore_from_trash));
     last_include_spinoffs_ = settings_->includeSpinOffs();
     last_include_alternatives_ = settings_->includeAlternatives();
     library_->setRelationPolicy({.includeSpinOffs = last_include_spinoffs_,
@@ -346,7 +354,8 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                          downloads::TaskOrigin::Manual, submission.requestId,
                                          fixed))
                 return false;
-            return (*anime)->inLibrary || library_->add(**anime).has_value();
+            return (*anime)->inLibrary ? library_->follow(submission.animeSlug).has_value()
+                                       : library_->add(**anime).has_value();
         });
     if (paths_.isolated)
         remote_service_->keepCredentialsInProfile();
@@ -962,6 +971,9 @@ void AppController::notifyNewEpisodes(const QString& slug, const QList<double>& 
         return;
     }
     const auto& anime = **entry;
+    if (!anime.followed()) {
+        return; // it stopped being followed while it refreshed
+    }
     bool automatic = anime.autoDownload;
     if (anime.autoDownload) {
         for (const auto number : numbers) {
@@ -1051,6 +1063,7 @@ void AppController::openNotice(const QString& target) {
          .say = [this](const QString& text, bool problem) { emit message(text, problem); },
          .play = [this](const library::LibraryEntry& anime,
                         const library::EpisodeRecord& episode) { return play(anime, episode); },
+         .follow = [this](const QString& slug) { follow(slug); },
          .reveal =
              [this](const QString& file) {
                  if (!paths_.isolated) {
@@ -1096,6 +1109,14 @@ void AppController::continueWatching(const QString& slug) {
             downloads_->enqueue(slug, number, anime.title, downloads::TaskOrigin::Manual);
         !queued) {
         emit message(display::storageError(queued.error()), true);
+        return;
+    }
+    follow(slug);
+}
+
+void AppController::follow(const QString& slug) {
+    if (const auto followed = library_->follow(slug); !followed) {
+        qWarning("library change: %s", qPrintable(followed.error().message));
     }
 }
 
@@ -1111,8 +1132,10 @@ std::expected<void, QString> AppController::play(const library::LibraryEntry& an
          .title = single ? anime.title
                          : anime.title + QStringLiteral(" · ") + display::episode(episode.number),
          .startMs = episode.positionMs});
-    if (!started && !QFile::exists(episode.filePath) &&
-        library_repository_->clearEpisodeFile(anime.slug, episode.number)) {
+    if (started) {
+        follow(anime.slug);
+    } else if (!QFile::exists(episode.filePath) &&
+               library_repository_->clearEpisodeFile(anime.slug, episode.number)) {
         library_->announce(anime.slug);
     }
     return started;

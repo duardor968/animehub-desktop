@@ -359,6 +359,7 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
     const Delegates list_rows(list);
     const Delegates ready_rows(*list.readyShelf());
     const Delegates missing_rows(*list.downloadShelf());
+    const Delegates next_rows(*list.nextShelf());
     AnimeView page({api, service, manager, player, settings, {}, nullptr});
     // What its request brings (the score, the trailer) is not stored: the page opens without it,
     // as offline, and what it says of that request is left out.
@@ -395,7 +396,8 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
         fresh_page.open(works[shown].slug);
         auto texts = list_shown.differences(fresh_list) + list_rows.differences(fresh_list) +
                      ready_rows.differences(*fresh_list.readyShelf()) +
-                     missing_rows.differences(*fresh_list.downloadShelf());
+                     missing_rows.differences(*fresh_list.downloadShelf()) +
+                     next_rows.differences(*fresh_list.nextShelf());
         // Outside the library a page shows what its own request brought: a related work's
         // refresh tells it nothing.
         if (list.contains(works[shown].slug)) {
@@ -462,7 +464,17 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
         const auto& slug = works[at].slug;
         const double number = 1 + any(works[at].episodes);
         const auto tasks = manager.tasks();
-        switch (any(12)) {
+        switch (any(14)) {
+        case 12:
+            done(QStringLiteral("later"), at);
+            return !repo.anime(slug).value() || !repo.anime(slug).value()->inLibrary ||
+                   (any(2) == 0 ? service.saveForLater(**repo.anime(slug)) : service.follow(slug))
+                       .has_value();
+        case 13:
+            done(QStringLiteral("audio"), at);
+            return service
+                .setAudio(slug, any(2) == 0 ? std::optional(api::Audio::Dub) : std::nullopt)
+                .has_value();
         case 0:
             done(QStringLiteral("watched"), at);
             return service.markWatched(slug, number).has_value();
@@ -561,7 +573,7 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
             return true;
         case 8:
             done(QStringLiteral("filter, not"), at);
-            list.setFilter(static_cast<LibraryModel::Filter>(any(7)));
+            list.setFilter(static_cast<LibraryModel::Filter>(any(8)));
             return true;
         default:
             done(QStringLiteral("search, view, not"), at);

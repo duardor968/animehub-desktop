@@ -470,6 +470,13 @@ Item {
             sideFlick.contentY = 0
             list.positionViewAtBeginning()
         }
+        function onNextSeasonRequested(slug, play) {
+            const window = ApplicationWindow.window
+            if (play && window && window.app)
+                window.app.continueWatching(slug)
+            else
+                page.openRelated(slug)
+        }
         function onDownloadConfirmationNeeded(numbers, question, detail, selection) {
             confirm.ask(question, detail, "Descargar", "Cancelar", () => {
                 page.view.downloadEpisodes(numbers)
@@ -898,7 +905,7 @@ Item {
         property bool folderExists: false
 
         entries: [watchedEntry, unwatchedEntry, positionEntry,
-                  downloadsSeparator, autoEntry, pauseEntry, resumeEntry, retryEntry,
+                  downloadsSeparator, downloadWatchedEntry, autoEntry, pauseEntry, resumeEntry, retryEntry,
                   otherSeparator, trailerEntry, sourceEntry, folderEntry,
                   removalSeparator, cancelEntry, trashWatchedEntry, trashFilmEntry, removeEntry]
 
@@ -926,6 +933,15 @@ Item {
         MenuSeparator {
             id: downloadsSeparator
             property bool separator: true
+        }
+        // Seen to the end, the bar has no download button: here it is, for having them again.
+        MenuEntry {
+            id: downloadWatchedEntry
+            property bool wanted: !page.view.single && page.view.missingCount > 0
+                                  && page.view.unwatchedMissingCount === 0
+            text: "Descargar vistos (" + page.view.missingCount + ")"
+            glyph: Theme.icon.download
+            onTriggered: page.view.downloadMissing()
         }
         // Its check says whether it is on. Only for anime in the library, the ones watched for
         // new episodes.

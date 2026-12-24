@@ -46,7 +46,8 @@ Item {
         [LibraryModel.Airing]: "Ningún anime en emisión",
         [LibraryModel.NotStarted]: "Ningún anime sin empezar",
         [LibraryModel.Watched]: "Ningún anime visto",
-        [LibraryModel.Favorites]: "Ningún favorito"
+        [LibraryModel.Favorites]: "Ningún favorito",
+        [LibraryModel.WatchLater]: "Nada en Ver más tarde"
     })[app.library.filter] ?? (app.library.onDiskOnly ? "Ningún anime en disco" : "")
 
     // The list comes back as it was left; the model corrects an unknown value. INI settings

@@ -19,13 +19,15 @@ class NoticeActionsTest final : public QObject {
 
 private:
     FakeDownloadFixture f_;
-    QStringList seen_; // what the person got to see, in order
+    QStringList seen_;     // what the person got to see, in order
+    QStringList followed_; // the works it started
     bool folder_there_ = true;
     bool update_ready_ = true;
     std::expected<void, QString> playback_;
 
     void click(Kind kind, const QList<NoticeTarget::Episodes>& items = {}) {
         seen_.clear();
+        followed_.clear();
         const auto see = [this](const QString& what) {
             return [this, what] { seen_.append(what); };
         };
@@ -45,6 +47,7 @@ private:
                      }
                      return playback_;
                  },
+             .follow = [this](const QString& slug) { followed_.append(slug); },
              .reveal = [this](const QString& file) { seen_.append(u"reveal "_s + file); },
              .openFolder =
                  [this] {
@@ -133,7 +136,8 @@ private slots:
     void downloadingGoesOnByItself() {
         click(Kind::Download, {{kFrieren, {11, 12}}, {kBebop, {1}}});
         QVERIFY(seen_.isEmpty());
-        QCOMPARE(f_.manager->tasks().size(), 3); // each end makes a notice
+        QCOMPARE(f_.manager->tasks().size(), 3);              // each end makes a notice
+        QCOMPARE(followed_, (QStringList{kFrieren, kBebop})); // downloading one starts it
 
         click(Kind::Download, {{kFrieren, {12}}});
         QCOMPARE(seen_, (QStringList{u"downloads"_s, u"El episodio ya está en la cola"_s}));

@@ -157,6 +157,11 @@ def anime(app, shot):
     shot(app, "episode-menu")
     app.choose("Indicar dónde te quedaste…")
     shot(app, "position")
+    app.key("Esc")
+    app.anime("Hoshikuzu Ferry")
+    shot(app, "next-season")
+    app.anime("Shiroi Kiro")
+    shot(app, "finished")
 
 
 @group("anime-kinds")
@@ -219,7 +224,8 @@ def anime_downloads(app, shot):
     shot(app, "automatic")
     app.key("Esc")
     app.anime("Aoi Rensa")
-    app.click("Descargar todo (25)")
+    app.click(id="AnimePage.moreButton")
+    app.choose("Descargar vistos (25)")
     shot(app, "confirm")
     app.key("Esc")
     app.anime("Kaze no Kōkai")
