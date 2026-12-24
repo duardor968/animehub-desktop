@@ -297,6 +297,81 @@ def search(app):
     app.until("it is in the library's list", lambda: "Mizu no Kioku" in listed())
 
 
+@flow("browse")
+def browse(app):
+    """The catalogue from deep in it: an anime and back, another width, a search, no network."""
+    grid = rows_of("Catálogo")
+
+    def place():
+        return app.js("contentY - originY", **grid)
+
+    app.page("Catálogo")
+    app.click("Orden", role="ComboBox")
+    app.key("Esc", "Tab", *["Down"] * 4)
+    here, work = place(), app.focus()["labels"]
+    expect(here > 600, f"the arrows to take the page along, not to {here}")
+    app.key("Return")
+    expect(app.sees(work[0], name="pageTitle"), f"the page of {work[0]}")
+    app.key("Esc")
+    expect((place(), app.focus()["labels"]) == (here, work), "the same place and work, back")
+
+    first = "indexAt(leftMargin + 10, contentY + topMargin + 90)"
+    before = app.js(first, **grid)
+    app.js("width = 840")
+    app.settle()
+    columns = app.js("Math.floor((width - leftMargin) / cellWidth)", **grid)
+    expect(0 <= before - app.js(first, **grid) < columns, "the same posters in a narrow window")
+    app.js(f"width = {SIZE.split('x')[0]}")
+    app.settle()
+    expect(app.js(first, **grid) == before, "and back in the wide one")
+
+    app.click("Buscar en el catálogo", role="EditableText")
+    app.type("yuki")
+    app.until("only its results", lambda: not app.sees("Buscando…"))
+    expect(app.sees("Yuki no Meikyū", role="Button"), "the result, from its top")
+    app.click("Quitar filtros", role="Button", nth=0)
+    app.until("the whole catalogue", lambda: app.sees("Episodios recientes"))
+
+    had = app.js("count", **grid)
+    app.run.broken = True
+    app.scroll(grid)
+    app.until("why no more came", lambda: app.sees(like="No se pudieron cargar más animes."))
+    app.run.broken = False
+    app.click("Reintentar")
+    app.until("the next page", lambda: app.js("count", **grid) > had)
+
+
+@flow("work-menu")
+def work_menu(app):
+    """A right click on a work: the same menu in the catalogue and in the schedule."""
+    schedule = {"name": "schedulePage"}
+
+    def entries():
+        found = app.find(role="MenuItem")
+        return [row["labels"][0] for row in sorted(found, key=lambda row: row["box"][1])]
+
+    def ask():
+        app.click(like="Asagao no Rakugo, episodio", role="Button", in_=schedule, right=True)
+
+    new = ["Ver ficha", "Descargar ep. 10", "Añadir a la biblioteca", "Copiar título"]
+    app.page("Catálogo")
+    app.click("Asagao no Rakugo", role="Button", nth=0, right=True)
+    expect(entries() == new, f"what can be done with a new work, not {entries()}")
+    app.key("Esc")
+    app.page("Horario")
+    ask()
+    expect(entries() == new, f"the same menu in the schedule, not {entries()}")
+    app.choose("Añadir a la biblioteca")
+    app.until("it says so", lambda: app.sees("Añadido a la biblioteca"))
+    ask()
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar")
+    ask()
+    expect("Restaurar a la biblioteca" in entries(), "the way back from the archive")
+    app.choose("Ver ficha")
+    expect(app.sees("Asagao no Rakugo", name="pageTitle"), "the page of the work")
+
+
 # ---- The keyboard
 
 
