@@ -1861,6 +1861,58 @@ def chosen(app):
     expect(not app.sees(like="Descargar", in_=CHOSEN), "nothing to download in one all seen")
 
 
+@flow("corner")
+def corner(app):
+    """The corner of a poster and of a row chooses it, and Esc lets go of it, with no other press."""
+    app.click("Animes", role="ListItem")
+    for view in ("Portadas", "Lista"):
+        app.click(view)
+        app.click("Seleccionar Fuyu no Denwa", in_=WORKS)
+        expect(app.sees("1 anime", in_=CHOSEN), f"one chosen by its corner in {view}")
+        app.key("Esc")
+        expect(not app.sees(in_=CHOSEN), f"Esc to let go of it in {view}")
+        app.click("Fuyu no Denwa" if view == "Portadas" else None, in_=WORKS, held="Ctrl",
+                  **({} if view == "Portadas" else {"like": "Fuyu no Denwa,"}))  # fmt: skip
+        expect(app.sees("1 anime", in_=CHOSEN), f"one chosen with Ctrl in {view}")
+        app.key("Space")
+        expect(not app.sees(in_=CHOSEN), f"the space bar to let go of the same one in {view}")
+
+
+@flow("franchise-posters")
+def franchise_posters(app):
+    """A franchise opens under the pointer or the keyboard, and each of its works is a press away, in
+    the way chosen in Ajustes."""
+    app.long_franchise("A media tarde")
+    title = "A media tarde"
+    for name, way in {"De lado": "side", "Tomos": "books"}.items():
+        app.key("Ctrl+,")
+        app.js("openAt('appearance')", name="settingsDialog")
+        app.settle()
+        app.click(name, in_={"type": "FranchisePosterChoice"})
+        expect(app.js("app.settings.franchisePosters") == way, f"{name} kept")
+        app.key("Esc")
+        app.click("Animes", role="ListItem")
+        works = app.js("inside.map(work => work.slug)", label=title, type="PosterCard")
+
+        app.hover(title, in_=WORKS)
+        app.wait("open", type="FranchiseStack", nth=0)
+        app.click(like=", 3 de 24", in_=WORKS)
+        expect(app.js("libraryPage.selected") == works[1], f"the third work by the pointer, {name}")
+        app.key("Alt+Left")
+        app.click(like=title, in_=WORKS)
+        expect(app.sees(title, name="pageTitle"), f"the franchise by its own poster, {name}")
+        app.key("Alt+Left")
+
+        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+        app.key("Right", "Left", "Ctrl+Right", "Ctrl+Right")
+        expect(", 3 de 24" in app.focus()["labels"][0], f"the third by the keyboard, not {app.focus()}")
+        app.key("Esc")
+        expect(app.focus()["labels"][0].startswith(title), "Esc back to the franchise")
+        app.key("Ctrl+Right", "Return")
+        expect(app.js("libraryPage.selected") == works[0], f"the second work with Intro, {name}")
+        app.key("Alt+Left")
+
+
 @flow("way-back")
 def way_back(app):
     """A franchise says where it was opened from and leads back there, to the same place; what is

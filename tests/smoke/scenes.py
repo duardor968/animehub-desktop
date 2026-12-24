@@ -350,6 +350,38 @@ def select(app, shot):
     shot(app, "list")
 
 
+@group("select-corner")
+def select_corner(app, shot):
+    """The corner that chooses, under the pointer, chosen and with others chosen: posters and list."""
+    app.click("Animes", role="ListItem")
+    app.hover("Seleccionar Fuyu no Denwa", in_=GRID)
+    shot(app, "poster", hover=True)
+    app.click("Seleccionar Fuyu no Denwa", in_=GRID)
+    shot(app, "poster-chosen", hover=True)
+    app.click("Lista")
+    app.hover("Seleccionar Garasu no Mori", in_=GRID)
+    shot(app, "list", hover=True)
+
+
+@group("franchise-posters")
+def franchise_posters(app, shot):
+    """The works behind the poster of a franchise, open and with one pointed at, in both ways."""
+    app.long_franchise("A media tarde")
+    app.click("Animes", role="ListItem")
+    for way in ("side", "books"):
+        app.js(f"app.settings.franchisePosters = '{way}'")
+        app.hover("A media tarde", in_=GRID)
+        app.wait("open", type="FranchiseStack", nth=0)
+        shot(app, way, hover=True)
+        app.hover(like=", 3 de 24", in_=GRID)
+        shot(app, f"{way}-pointed", hover=True)
+        app.send("away")
+        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **GRID)
+        app.key("Right", "Left", "Ctrl+Right")
+        shot(app, f"{way}-keyboard")
+        app.key("Esc")
+
+
 @group("franchise")
 def franchise(app, shot):
     app.click("Hoshikuzu Ferry", role="ListItem")

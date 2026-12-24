@@ -146,7 +146,7 @@ Item {
             CoverShadow {}
             Cover {
                 anchors.fill: parent
-                source: root.loads && (back.place <= 2 || root.wanted) ? root.works[back.at]?.posterUrl ?? "" : ""
+                source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.works[back.at]?.posterUrl ?? "" : ""
                 shade: root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, back.counts ? 0.58 : 0.05 * back.place)
             }
             Remaining {
@@ -184,7 +184,8 @@ Item {
                     from += (volumes.itemAt(i) as Item)?.taken ?? 0 // qmllint disable missing-property
                 return from
             }
-            width: Math.max(1, taken - 1)
+            // The last one ends where the shelf does, however far along each of the others is.
+            width: Math.max(1, index === root.shown - 1 ? root.end - 1 - x : taken - 1)
             height: root.height
 
             Cover {

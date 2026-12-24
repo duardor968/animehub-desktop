@@ -212,6 +212,11 @@ ListView {
         }
         Keys.onReturnPressed: event => open(event)
         Keys.onEnterPressed: event => open(event)
+        // With the pointer the keyboard comes along, for Esc and the space bar.
+        function choose(extend) {
+            forceActiveFocus(Qt.MouseFocusReason)
+            root.chosen(key, works, extend)
+        }
         Keys.onSpacePressed: event => root.chosen(key, works, event.modifiers & Qt.ShiftModifier)
         Keys.onLeftPressed: event => {
             event.accepted = isGroup && expanded
@@ -249,7 +254,7 @@ ListView {
                     focused: row.activeFocus && InputModality.keyboard
                     selecting: root.selecting
                     Accessible.name: "Seleccionar " + row.title
-                    onChosen: extend => root.chosen(row.key, row.works, extend)
+                    onChosen: extend => row.choose(extend)
                 }
             }
             Column {
@@ -372,7 +377,7 @@ ListView {
             onPressed: mouse => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
             onClicked: mouse => {
                 root.currentIndex = row.index
-                root.chosen(row.key, row.works, mouse.modifiers & Qt.ShiftModifier)
+                row.choose(mouse.modifiers & Qt.ShiftModifier)
             }
         }
     }
