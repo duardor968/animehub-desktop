@@ -134,6 +134,8 @@ class Stand:
         with App(self.exe, profile, window, scale, api, self.now(), run.base, transfers, self.theme) as app:
             app.run, app.profile = run, profile
             yield app
+            if wrong := app.wrong():
+                raise Failure("the interface complains:\n" + "\n".join(wrong))
 
     def app_flow(self, name, flow, shot, **needs):
         """A flow of the app's own, whole; returns what went wrong, if anything did."""

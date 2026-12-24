@@ -121,6 +121,14 @@ class App:
         self.log.seek(0)
         return self.log.read()
 
+    def wrong(self):
+        """What the interface said it could not do; a picture the server does not have is not it."""
+        return sorted({
+            line for line in self.output().splitlines()
+            if re.search(r"\.qml:\d+|QQuick|QQml|qt\.q(ml|uick)", line)
+            and "Error transferring" not in line
+        })  # fmt: skip
+
     def close(self):
         if self.socket:
             with contextlib.suppress(OSError):
