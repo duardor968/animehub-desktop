@@ -53,6 +53,12 @@ qt_add_library(animehub-core STATIC
   downloads/myjdownloader.h
   downloads/pixeldrain.cpp
   downloads/pixeldrain.h
+  integrations/discord_ipc.cpp
+  integrations/discord_ipc.h
+  integrations/discord_presence.cpp
+  integrations/discord_presence.h
+  integrations/now_playing.cpp
+  integrations/now_playing.h
   library/history.cpp
   library/history.h
   library/library_service.cpp

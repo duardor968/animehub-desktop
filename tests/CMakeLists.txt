@@ -53,6 +53,7 @@ elseif(LINUX)
 endif()
 animehub_add_test(remote-service-test remote_service_test.cpp)
 animehub_add_test(remote-api-integration-test remote_api_integration_test.cpp)
+animehub_add_test(discord-presence-test discord_presence_test.cpp)
 animehub_add_test(update-manifest-test update_manifest_test.cpp)
 target_link_libraries(update-manifest-test PRIVATE animehub-monocypher)
 animehub_add_test(release-notes-test release_notes_test.cpp)
@@ -180,7 +181,7 @@ if(ANIMEHUB_TEST_ARIA2)
   animehub_add_test(aria2-test aria2_test.cpp)
   animehub_add_test(download-manager-test download_manager_test.cpp)
   animehub_add_test(player-test player_test.cpp)
-  foreach(test IN ITEMS aria2-test download-manager-test player-test)
+  foreach(test IN ITEMS aria2-test discord-presence-test download-manager-test player-test)
     target_compile_definitions(${test} PRIVATE
       ANIMEHUB_ARIA2_EXECUTABLE="${ANIMEHUB_TEST_ARIA2}"
       ANIMEHUB_MPV_EXECUTABLE="${ANIMEHUB_TEST_MPV}"
