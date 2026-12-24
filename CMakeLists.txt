@@ -220,6 +220,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/PageHeading.qml
     qml/components/Picture.qml
     qml/components/PictureFrame.qml
+    qml/components/PinnedBar.qml
     qml/components/PlayDisc.qml
     qml/components/PosterCard.qml
     qml/components/SelectionMark.qml

@@ -143,6 +143,16 @@ Rectangle {
                 model: sheet.app.library.readyShelf
                 Button { text: "Descargar 26 episodios"; icon.source: Theme.source(Theme.icon.download) }
             }
+            PinnedBar {
+                shown: true
+                title: sheet.featured.title ?? "Un anime"
+                posterUrl: sheet.featured.posterUrl ?? ""
+                actions: Row {
+                    spacing: 8
+                    SplitButton { text: "Descargar todo (12)"; highlighted: true; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                    ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
+                }
+            }
 
             Heading { text: "Tarjetas" }
             Line {
