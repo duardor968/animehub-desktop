@@ -73,7 +73,7 @@ Rectangle {
                                         && (!root.pinned || figureFlow.needed <= availableFigureWidth)
 
     implicitHeight: root.pinned ? singleRowHeight : unpinnedHeight
-    color: root.pinned ? Theme.pane : Theme.canvas
+    color: root.pinned ? Tokens.canvas : Tokens.canvas
     Behavior on color { ColorAnimation { duration: 140 } }
     Accessible.role: Accessible.ToolBar
 
@@ -89,8 +89,8 @@ Rectangle {
 
         Label {
             text: figure.modelData.caption
-            color: Theme.muted
-            font.pixelSize: Theme.caption
+            color: Tokens.muted
+            font.pixelSize: Tokens.metaSize
         }
 
         RowLayout {
@@ -99,8 +99,8 @@ Rectangle {
             Label {
                 id: valueLabel
                 text: figure.modelData.value
-                color: figure.modelData.problem ? Theme.danger : Theme.ink
-                font.pixelSize: Theme.body
+                color: figure.modelData.problem ? Tokens.danger : Tokens.ink
+                font.pixelSize: Tokens.bodySize
                 font.weight: Font.DemiBold
             }
 
@@ -117,8 +117,8 @@ Rectangle {
                     display: AbstractButton.IconOnly
                     text: figure.modelData.action ?? ""
                     ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-                    ToolTip.delay: Theme.tooltipDelay
-                    ToolTip.timeout: Theme.tooltipTimeout
+                    ToolTip.delay: Tokens.tooltipDelay
+                    ToolTip.timeout: Tokens.tooltipTimeout
                     ToolTip.text: text
                     onClicked: root.figureAction(figure.modelData)
                 }
@@ -177,7 +177,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 1
-        color: Theme.stroke
+        color: Tokens.hairline
         opacity: root.pinned ? 1.0 : 0.65
         Behavior on opacity { NumberAnimation { duration: 140 } }
     }
@@ -219,8 +219,8 @@ Rectangle {
                     Layout.maximumWidth: Math.min(root.compact ? 120 : 200,
                                                   Math.max(0, root.identityRoom - 62))
                     text: root.title
-                    color: Theme.ink
-                    font.pixelSize: Theme.small
+                    color: Tokens.ink
+                    font.pixelSize: 13
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -294,13 +294,13 @@ Rectangle {
     FontMetrics {
         id: captionMetrics
         font.family: probe.font.family
-        font.pixelSize: Theme.caption
+        font.pixelSize: Tokens.metaSize
     }
 
     FontMetrics {
         id: valueMetrics
         font.family: probe.font.family
-        font.pixelSize: Theme.body
+        font.pixelSize: Tokens.bodySize
         font.weight: Font.DemiBold
     }
 
