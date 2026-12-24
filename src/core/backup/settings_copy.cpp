@@ -42,6 +42,9 @@ const QStringList& copiedSettings() {
         QStringLiteral("ui/scheduleViewMode"),
         QStringLiteral("ui/scheduleFollowingOnly"),
         QStringLiteral("ui/library/grouped"),
+        QStringLiteral("ui/library/order"),
+        QStringLiteral("ui/library/view"),
+        QStringLiteral("ui/library/firstStepsHidden"),
     };
     return kCopied;
 }
