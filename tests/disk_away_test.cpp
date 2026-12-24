@@ -792,12 +792,26 @@ private slots:
 
     // The download folder renamed, and a download by hand that makes it again: what was in it was
     // not deleted, and is there again with its name.
+    void aDownloadThatMakesTheFolderAgainForgetsNothing_data() {
+        QTest::addColumn<bool>("queued"); // before the folder went
+        QTest::newRow("asked for then") << false;
+        QTest::newRow("queued before") << true;
+    }
     void aDownloadThatMakesTheFolderAgainForgetsNothing() {
+        QFETCH(const bool, queued);
         const auto path = pathOf(kBebop, 1);
         const auto aside = f_.root->filePath(u"aside"_s);
         QVERIFY(app_->keep.setRule(kFrieren, {}));
+        if (queued) {
+            f_.manager->setQueueRunning(false);
+            app_->pages[kDandadan]->download(2);
+        }
         QVERIFY(QDir().rename(f_.downloadsDir, aside));
-        app_->pages[kDandadan]->download(2);
+        if (queued) {
+            f_.manager->setQueueRunning(true);
+        } else {
+            app_->pages[kDandadan]->download(2);
+        }
         QTRY_VERIFY_WITH_TIMEOUT(isThere(kDandadan, 2), kDownloadTestTimeout);
         app_->library.verifyFilesAsync();
         QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(path), Absence::Lost, kDownloadTestTimeout);

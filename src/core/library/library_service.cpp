@@ -1508,7 +1508,6 @@ void LibraryService::announce(const QString& slug) {
 
 void LibraryService::arrived(const QString& slug, const QString& file) {
     const bool back = absent_.remove(file);
-    verify_again_ = verifying_files_; // which may have missed it
     announce(slug);
     if (back) {
         emit absencesChanged();
