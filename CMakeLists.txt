@@ -124,6 +124,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/jdownloader_view.h
   src/app/library_model.cpp
   src/app/library_model.h
+  src/app/library_turn.cpp
+  src/app/library_turn.h
   src/app/proxy_view.cpp
   src/app/proxy_view.h
   src/app/remote_view.cpp

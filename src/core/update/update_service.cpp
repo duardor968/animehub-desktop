@@ -1,6 +1,7 @@
 #include "update_service.h"
 
 #include "release_notes.h"
+#include "util/file_names.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -33,6 +34,18 @@ namespace animehub::update {
 namespace {
 
 constexpr int kKeepPreUpdateBackups = 3;
+
+// The updater, and the copy of it that runs from the work folder, so that it can change itself too.
+const auto kHelper = QStringLiteral("AnimeHubUpdater.exe");
+const auto kRunningHelper = QStringLiteral("AnimeHubUpdater-run.exe");
+
+QString workFolder(const QString& install_dir) {
+    return QDir(install_dir).filePath(QStringLiteral(".update"));
+}
+// Where the updater puts the files it changes until the new version says it is well.
+QString asideFolder(const QString& install_dir) {
+    return QDir(workFolder(install_dir)).filePath(QStringLiteral("backup"));
+}
 
 std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
                                                          const QString& backup_path) {
@@ -69,25 +82,6 @@ std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
     }
     QSqlDatabase::removeDatabase(conn_name);
     return result;
-}
-
-bool defaultSignalHealthyEvent(const QString& token) {
-    if (token.isEmpty()) {
-        return false;
-    }
-#ifdef Q_OS_WIN
-    const std::wstring name =
-        (QStringLiteral("Local\\AnimeHubUpdateHealthy_") + token).toStdWString();
-    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str());
-    if (ev == nullptr) {
-        return false;
-    }
-    const bool ok = SetEvent(ev) != FALSE;
-    CloseHandle(ev);
-    return ok;
-#else
-    return true;
-#endif
 }
 
 std::expected<void, UpdateError> defaultLaunchUpdater(const QString& helper_path,
@@ -223,18 +217,66 @@ bool UpdateService::isExecutableRunningAtPath(const QString& exe_path) {
 #endif
 }
 
-bool UpdateService::isAnotherCopyRunning(const QString& install_dir) {
+bool UpdateService::isEarlierCopyRunning(const QString& install_dir) {
 #ifdef Q_OS_WIN
-    const QFileInfo folder(install_dir);
-    const QString root = QDir::toNativeSeparators(folder.canonicalFilePath().isEmpty()
-                                                      ? folder.absoluteFilePath()
-                                                      : folder.canonicalFilePath()) +
-                         QLatin1Char('\\');
-    return anyProcess(QStringLiteral("AnimeHub.exe"), [&](DWORD pid, const QString& running) {
-        return pid != GetCurrentProcessId() && running.startsWith(root, Qt::CaseInsensitive);
+    const auto aside = asideFolder(install_dir);
+    if (!QFileInfo::exists(aside)) {
+        return false;
+    }
+    const auto folder = QFileInfo(aside).canonicalFilePath();
+    return anyProcess(QStringLiteral("AnimeHub.exe"), [&](DWORD process, const QString& running) {
+        return process != GetCurrentProcessId() && util::isInside(running, folder);
     });
 #else
     Q_UNUSED(install_dir);
+    return false;
+#endif
+}
+
+void UpdateService::removeEarlierCopy(const QString& install_dir) {
+    QDir(asideFolder(install_dir)).removeRecursively();
+}
+
+std::optional<UpdateService::RunningUpdate>
+UpdateService::runningUpdate(const QString& install_dir) {
+#ifdef Q_OS_WIN
+    const auto work = workFolder(install_dir);
+    // The updater takes the plan away as the last thing it does.
+    QFile file(QDir(work).filePath(QStringLiteral("plan.json")));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return std::nullopt;
+    }
+    const auto plan = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    // A plan alone is of an update that was cut short.
+    const auto folder = QFileInfo(install_dir).canonicalFilePath();
+    const auto here = [&](DWORD, const QString& running) {
+        return util::isInside(running, folder);
+    };
+    if (!anyProcess(kRunningHelper, here) && !anyProcess(kHelper, here)) {
+        return std::nullopt;
+    }
+    return RunningUpdate{.newVersion = plan.value(QStringLiteral("newVersion")).toString(),
+                         .verifyToken = plan.value(QStringLiteral("verifyToken")).toString()};
+#else
+    Q_UNUSED(install_dir);
+    return std::nullopt;
+#endif
+}
+
+bool UpdateService::signalHealthy(const QString& verify_token) {
+#ifdef Q_OS_WIN
+    const auto name =
+        (QStringLiteral("Local\\AnimeHubUpdateHealthy_") + verify_token).toStdWString();
+    const HANDLE event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str());
+    if (event == nullptr) {
+        return false;
+    }
+    const bool told = SetEvent(event) != FALSE;
+    CloseHandle(event);
+    return told;
+#else
+    Q_UNUSED(verify_token);
     return false;
 #endif
 }
@@ -250,8 +292,7 @@ UpdateService::UpdateService(QNetworkAccessManager& network, InstallContext cont
         context_.githubFallbackUrl = defaultGitHubFallbackUrl(platformId());
     }
     if (context_.updaterHelperPath.isEmpty() && !context_.installDir.isEmpty()) {
-        context_.updaterHelperPath =
-            QDir(context_.installDir).filePath(QStringLiteral("AnimeHubUpdater.exe"));
+        context_.updaterHelperPath = QDir(context_.installDir).filePath(kHelper);
     }
 
     initial_timer_->setSingleShot(true);
@@ -304,7 +345,7 @@ UpdateService::UpdateService(QNetworkAccessManager& network, InstallContext cont
             plan.installDir = context_.installDir;
             plan.dataDir = context_.dataDir;
             plan.stagingDir = staging_dir;
-            plan.backupDir = QDir(updateWorkDir()).filePath(QStringLiteral("backup"));
+            plan.backupDir = asideFolder(context_.installDir);
             plan.pendingEnginesDir =
                 QDir(updateWorkDir()).filePath(QStringLiteral("pending-engines"));
             plan.oldVersion = context_.currentVersion.toString();
@@ -557,10 +598,7 @@ bool UpdateService::consumePendingEnginesOnStartup() {
     return moved_any && all_ok;
 }
 
-bool UpdateService::confirmPostUpdateHealthy(const QString& token) {
-    const bool signaled = context_.hooks.signalHealthyEvent
-                              ? context_.hooks.signalHealthyEvent(token)
-                              : defaultSignalHealthyEvent(token);
+void UpdateService::confirmPostUpdateHealthy() {
     last_applied_version_ = context_.currentVersion.toString();
     // Advance persisted anti-downgrade floor ONLY once the new version has booted healthy.
     const std::uint64_t verified_seq = std::max(
@@ -577,10 +615,9 @@ bool UpdateService::confirmPostUpdateHealthy(const QString& token) {
         QFile::remove(context_.executablePath + QStringLiteral(".prev"));
     }
     // Remove temporary helper copy if left behind.
-    QFile::remove(QDir(updateWorkDir()).filePath(QStringLiteral("AnimeHubUpdater-run.exe")));
+    QFile::remove(QDir(updateWorkDir()).filePath(kRunningHelper));
     savePersistentState();
     emit changed();
-    return signaled;
 }
 
 void UpdateService::ingestRollbackMarkerIfPresent() {
@@ -1194,8 +1231,7 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
     // Copy helper outside the install root so the helper can even update AnimeHubUpdater.exe.
     QString helper_to_run = context_.updaterHelperPath;
     if (QFileInfo::exists(context_.updaterHelperPath)) {
-        const QString copied_helper =
-            QDir(updateWorkDir()).filePath(QStringLiteral("AnimeHubUpdater-run.exe"));
+        const QString copied_helper = QDir(updateWorkDir()).filePath(kRunningHelper);
         QFile::remove(copied_helper);
         if (QFile::copy(context_.updaterHelperPath, copied_helper)) {
             helper_to_run = copied_helper;
@@ -1314,7 +1350,7 @@ bool UpdateService::applyLinuxAppImageUpdate(const QStringList& relaunch_args, b
 }
 
 QString UpdateService::updateWorkDir() const {
-    return QDir(context_.installDir).filePath(QStringLiteral(".update"));
+    return workFolder(context_.installDir);
 }
 
 QString UpdateService::stateFilePath() const {

@@ -55,7 +55,7 @@ struct AppPaths {
     bool smoke = false;
     // A capture of JDownloader's setup as on a PC without it.
     bool detectJDownloader = true;
-    QString postUpdateVerifyToken;
+    bool updated = false; // the first start of a new version, after its update
     // Windows started it for a notice that was clicked: it opens what that notice says.
     bool fromNotice = false;
 #ifndef QT_NO_DEBUG
@@ -130,15 +130,7 @@ public:
     [[nodiscard]] QNetworkAccessManager& network() {
         return network_;
     }
-    // Another AnimeHub with this library already runs: it shows its window, if asked to.
-    [[nodiscard]] static bool handOffToRunningInstance(const QString& data_directory, bool show);
-    // Asks a running AnimeHub instance for this library to quit cleanly; false if none runs.
-    [[nodiscard]] static bool handOffQuitToRunningInstance(const QString& data_directory);
-    // After an update, an AnimeHub opened while it was applied is still the version before: it
-    // quits, and this start waits until the library is free.
-    static void replaceEarlierVersion(const QString& data_directory);
-    // The address the browser came back with; false when no AnimeHub waits for it.
-    [[nodiscard]] static bool handOffSignIn(const QString& data_directory, const QString& address);
+    // Answers the next starts with this library (library_turn.h).
     void listenForOtherInstances(const QString& data_directory);
 
     [[nodiscard]] AppSettings* settings() {

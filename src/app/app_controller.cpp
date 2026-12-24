@@ -2,6 +2,7 @@
 
 #include "display.h"
 #include "library/work_folders.h"
+#include "library_turn.h"
 #include "network/proxy_config.h"
 #include "notice_actions.h"
 #include "platform/autostart.h"
@@ -16,7 +17,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCryptographicHash>
-#include <QDeadlineTimer>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -28,7 +28,6 @@
 #include <QMenu>
 #include <QProcess>
 #include <QSysInfo>
-#include <QThread>
 #include <QTimer>
 
 #ifdef Q_OS_LINUX
@@ -58,13 +57,6 @@ QString mpvExecutable(const QString& engines) {
 #endif
 }
 
-QString instanceName(const QString& data_directory) {
-    const auto key = QDir::cleanPath(QDir(data_directory).absolutePath()).toLower().toUtf8();
-    return QStringLiteral("animehub-") +
-           QString::fromLatin1(
-               QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(16));
-}
-
 // What names the accounts of this library in the system's store.
 QString accountOf(const AppPaths& paths) {
     return paths.account.isEmpty() ? instanceName(paths.data) : paths.account;
@@ -83,7 +75,6 @@ QString homepageString() {
 #endif
 }
 
-const QByteArray kSignInMessage = "sign-in ";
 const auto kAniListNotice = QStringLiteral("anilist");
 
 // The public identifier of an integration: the build's, or the one a test gives.
@@ -709,8 +700,8 @@ void AppController::start() {
         }
     }
     if (!paths_.smoke && update_service_) {
-        if (!paths_.postUpdateVerifyToken.isEmpty()) {
-            update_service_->confirmPostUpdateHealthy(paths_.postUpdateVerifyToken);
+        if (paths_.updated) {
+            update_service_->confirmPostUpdateHealthy();
         }
         if (update_service_->lastAppliedVersion() == version()) {
             const QString applied = version();
@@ -843,55 +834,6 @@ void AppController::publishRemoteProfiles() {
                                  {{QStringLiteral("default"), label,
                                    jd ? QStringLiteral("jdownloader") : QStringLiteral("direct"),
                                    config.directory, connection, device, true, audio}});
-}
-
-bool AppController::handOffToRunningInstance(const QString& data_directory, bool show) {
-    QLocalSocket socket;
-    socket.connectToServer(instanceName(data_directory));
-    if (!socket.waitForConnected(500)) {
-        return false;
-    }
-    if (show) {
-        socket.write("show\n");
-        socket.waitForBytesWritten(500);
-    }
-    return true;
-}
-
-bool AppController::handOffQuitToRunningInstance(const QString& data_directory) {
-    QLocalSocket socket;
-    socket.connectToServer(instanceName(data_directory));
-    if (!socket.waitForConnected(500)) {
-        return false;
-    }
-    socket.write("quit\n");
-    socket.waitForBytesWritten(500);
-    socket.waitForDisconnected(1000);
-    return true;
-}
-
-void AppController::replaceEarlierVersion(const QString& data_directory) {
-    // Within the 15 s the updater gives the new version. One still starting does not listen yet,
-    // so it is asked again.
-    const QDeadlineTimer deadline(std::chrono::seconds(8));
-    do {
-        if (!handOffQuitToRunningInstance(data_directory) &&
-            !update::UpdateService::isAnotherCopyRunning(QCoreApplication::applicationDirPath())) {
-            return;
-        }
-        QThread::msleep(100);
-    } while (!deadline.hasExpired());
-}
-
-bool AppController::handOffSignIn(const QString& data_directory, const QString& address) {
-    QLocalSocket socket;
-    socket.connectToServer(instanceName(data_directory));
-    if (!socket.waitForConnected(500)) {
-        return false;
-    }
-    socket.write(kSignInMessage + address.toUtf8() + '\n');
-    socket.waitForBytesWritten(500);
-    return true;
 }
 
 void AppController::listenForOtherInstances(const QString& data_directory) {

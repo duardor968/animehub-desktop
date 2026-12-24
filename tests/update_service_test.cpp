@@ -674,7 +674,7 @@ private slots:
         }
     }
 
-    void anotherCopyIsFoundWhereverTheUpdaterPutIt() {
+    void theCopyTheUpdaterMovedAsideIsTheEarlierOne() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const auto folder = temp.filePath(QStringLiteral("install"));
@@ -683,19 +683,23 @@ private slots:
         QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
                             folder + QStringLiteral("/AnimeHub.exe")));
         writeFileBytes(folder + QStringLiteral("/stub-behavior.txt"), QByteArray("stay"));
-        QVERIFY(!UpdateService::isAnotherCopyRunning(folder));
+        QVERIFY(!UpdateService::isEarlierCopyRunning(folder));
         QProcess copy;
         copy.start(folder + QStringLiteral("/AnimeHub.exe"),
                    {QStringLiteral("--post-update-verify"), QStringLiteral("token")});
         QVERIFY(copy.waitForStarted());
-        QVERIFY(UpdateService::isAnotherCopyRunning(folder));
-        QVERIFY(!UpdateService::isAnotherCopyRunning(temp.filePath(QStringLiteral("other"))));
+        // It is the version of the folder: a second start of the new one is no earlier one.
+        QVERIFY(!UpdateService::isEarlierCopyRunning(folder));
         QVERIFY(QFile::rename(folder + QStringLiteral("/AnimeHub.exe"),
                               aside + QStringLiteral("/AnimeHub.exe")));
-        QVERIFY(UpdateService::isAnotherCopyRunning(folder));
+        QVERIFY(UpdateService::isEarlierCopyRunning(folder));
+        QVERIFY(!UpdateService::isEarlierCopyRunning(temp.filePath(QStringLiteral("other"))));
         copy.closeWriteChannel();
         QVERIFY(copy.waitForFinished());
-        QVERIFY(!UpdateService::isAnotherCopyRunning(folder));
+        QVERIFY(!UpdateService::isEarlierCopyRunning(folder));
+        UpdateService::removeEarlierCopy(folder);
+        QVERIFY(!QFileInfo::exists(aside));
+        QVERIFY(QFileInfo::exists(folder + QStringLiteral("/stub-behavior.txt")));
     }
 #endif
 
@@ -899,9 +903,8 @@ private slots:
                               install_dir + QStringLiteral("/installed-manifest.json")));
         InstallContext ctx_v2 = ctx;
         ctx_v2.currentVersion = SemVer{0, 5, 0};
-        ctx_v2.hooks.signalHealthyEvent = [](const QString&) { return true; };
         UpdateService healthy_v2(network, ctx_v2);
-        QVERIFY(healthy_v2.confirmPostUpdateHealthy(QStringLiteral("tok")));
+        healthy_v2.confirmPostUpdateHealthy();
         const QJsonObject final_state =
             QJsonDocument::fromJson(readFileBytes(data_dir + QStringLiteral("/update-state.json")))
                 .object();

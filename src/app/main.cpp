@@ -4,9 +4,11 @@
 #include "backup/library_copy.h"
 #include "backup/portable.h"
 #include "backup/restore.h"
+#include "display.h"
 #include "focus_path.h"
 #include "glyph_provider.h"
 #include "input_modality.h"
+#include "library_turn.h"
 #include "network/proxy_config.h"
 #include "platform/autostart.h"
 #include "smoke_clock.h"
@@ -517,6 +519,10 @@ int main(int argc, char* argv[]) {
                 log.write(QByteArray::number(type) + ": " + text.toUtf8() + '\n');
         });
     }
+    // Before anything that may take long: a slow computer is no reason to go back to the version
+    // before. What comes after, the change of the library first, has its own way back.
+    if (parser.isSet(post_update_verify))
+        animehub::update::UpdateService::signalHealthy(parser.value(post_update_verify));
     // A notice's button may need no window: the click it was started for says.
     const bool from_notice = parser.isSet(notification) && !smoke;
     const bool hidden =
@@ -555,13 +561,12 @@ int main(int argc, char* argv[]) {
     }
     if (paths.isolated && !selectedCanonical.isEmpty())
         paths.data = selectedCanonical;
+    RestartAtExit restart; // outlives the lock, and the controller, which has the library open
+    animehub::platform::FileLock library(animehub::app::lockPath(paths.data));
     if (parser.isSet(quit_opt)) {
-        (void)animehub::app::AppController::handOffQuitToRunningInstance(paths.data);
-        return 0;
-    }
-    // Without an AnimeHub waiting for it, it is a start like any other.
-    if (parser.isSet(sign_in) &&
-        animehub::app::AppController::handOffSignIn(paths.data, parser.value(sign_in))) {
+        animehub::app::StartRequest quitting{.data = paths.data,
+                                             .message = animehub::app::kQuitMessage};
+        (void)animehub::app::takeLibrary(library, quitting);
         return 0;
     }
     if (portable && !portable->writable) {
@@ -576,7 +581,6 @@ int main(int argc, char* argv[]) {
     }
     paths.smoke = smoke;
     paths.fromNotice = from_notice;
-    paths.postUpdateVerifyToken = parser.value(post_update_verify);
     paths.detectJDownloader = parser.value(smoke_dialog) != u"setup-install";
     paths.transfers = (!smoke || driven) && (!paths.isolated || parser.isSet(profile_transfers));
 #ifndef QT_NO_DEBUG
@@ -603,13 +607,36 @@ int main(int argc, char* argv[]) {
             return 2;
     }
 
-    if (!smoke && !paths.postUpdateVerifyToken.isEmpty()) {
-        animehub::app::AppController::replaceEarlierVersion(paths.data);
-    }
-    const bool ask_to_show = (!hidden || from_notice) && !smoke;
-    if (animehub::app::AppController::handOffToRunningInstance(paths.data, ask_to_show)) {
+    const bool shows = (!hidden || from_notice) && !smoke;
+    animehub::app::StartRequest start{
+        .data = paths.data,
+        .installFolder = paths.isolated ? QString() : QCoreApplication::applicationDirPath(),
+        .message = parser.isSet(sign_in)
+                       ? animehub::app::kSignInMessage + parser.value(sign_in).toUtf8() + '\n'
+                   : shows ? animehub::app::kShowMessage
+                           : QByteArray(),
+        .updated = parser.isSet(post_update_verify) && !smoke,
+        .asks = shows};
+    const bool made = QDir().mkpath(paths.data);
+    switch (animehub::app::takeLibrary(library, start)) {
+    case animehub::app::Turn::Mine:
+        break;
+    case animehub::app::Turn::Elsewhere:
         return smoke ? 6 : 0;
+    case animehub::app::Turn::Again:
+        restart.wanted = true;
+        return 0;
+    case animehub::app::Turn::Failed: {
+        const auto problem = QStringLiteral("No se pudo abrir la biblioteca: ") +
+                             animehub::app::display::storageError(
+                                 made ? library.error() : QStringLiteral("permission denied"));
+        qCritical("%s", qPrintable(problem));
+        if (!smoke)
+            QMessageBox::critical(nullptr, QStringLiteral("AnimeHub"), problem);
+        return 1;
     }
+    }
+    paths.updated = start.updated;
 
     QQuickStyle::setStyle(QStringLiteral("AnimeHub.Controls"));
 
@@ -623,7 +650,6 @@ int main(int argc, char* argv[]) {
         paths.account = animehub::backup::portableId(paths.data);
     }
 
-    RestartAtExit restart; // outlives the controller, which has the library open
     animehub::app::AppController controller(paths);
     if (!controller.ready()) {
         if (smoke) {
