@@ -140,6 +140,10 @@ Item {
                 text: root.view.statusText
                 onArt: root.overArt && Tokens.dark
             }
+            StateChip {
+                text: root.view.archived ? "Archivado" : ""
+                onArt: root.overArt && Tokens.dark
+            }
             // Kept for some other time: said while it is so, for it is not followed.
             StateChip {
                 text: root.view.watchLater ? "Ver más tarde" : ""

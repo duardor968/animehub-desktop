@@ -499,6 +499,32 @@ def anime(app):
     app.until("and its card plays it", lambda: app.sees("Ver episodio 3"))
 
 
+@flow("anime-archived")
+def anime_archived(app):
+    """Put away in Archivo, its page says so and takes it back."""
+    app.anime("Origami Senki")
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar", role="Button")
+    expect(app.sees("Movido a Archivo") and app.sees("Deshacer"), "it says so, with the way back")
+    app.until("its page says it is there", lambda: app.sees("Archivado"))
+    app.click("Más opciones")
+    expect(app.sees("Eliminar…", role="MenuItem"), "from there, it can only be deleted")
+    expect(not app.sees("Quitar de la biblioteca…"), "and not taken out again")
+    app.key("Esc")
+    app.click("Deshacer")
+    app.until("Deshacer brings it back", lambda: not app.sees("Archivado"))
+
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    app.click("Archivar", role="Button")
+    app.until("put away again", lambda: app.sees("Archivado"))
+    app.click("Restaurar a la biblioteca", role="Button")
+    app.until("its own button takes it back", lambda: not app.sees("Archivado"))
+    expect(app.sees("De vuelta en la biblioteca"), "and it says so")
+    expect(not app.sees("Restaurar a la biblioteca"), "the button gone with its reason")
+
+
 @flow("anime-queue", transfers=True, prepare=slow_downloads)
 def anime_queue(app):
     """Choosing episodes and asking for them; a card's download is let go of again."""

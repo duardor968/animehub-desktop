@@ -470,7 +470,12 @@ Item {
             })
         onEditSettings: settings.open()
         onAskPosition: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
-        onAskRemoval: removal.show([page.view.slug], page.view.title, false)
+        onAskRemoval: removal.show([page.view.slug], page.view.title, page.view.archived)
+        onRestoreAsked: {
+            const app = page.ApplicationWindow.window.app
+            if (!app.library.archive([page.view.slug], false))
+                app.message(app.library.error, true)
+        }
         onCopied: (text, outcome) => {
             const app = page.ApplicationWindow.window.app
             app.copyToClipboard(text)

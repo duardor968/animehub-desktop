@@ -950,6 +950,10 @@ bool AnimeView::inLibrary() const {
     return record_ && record_->inLibrary;
 }
 
+bool AnimeView::archived() const {
+    return record_ && record_->archived;
+}
+
 bool AnimeView::favorite() const {
     return record_ && record_->favorite;
 }

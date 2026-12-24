@@ -35,16 +35,19 @@ Flow {
     signal editSettings()
     signal askPosition()
     signal askRemoval()
+    signal restoreAsked()
     signal copied(string text, string outcome)
 
     readonly property int action: view.primaryAction
+    // Put away: what there is to do first is to take it back, and the rest steps back.
+    readonly property bool archived: view.archived
     // Not known yet (the anime or its episodes still load): the button holds its place.
     readonly property bool pending: action === AnimeView.None && view.problem === "" && (!view.loaded || view.refreshing)
     readonly property bool leads: pending || (action !== AnimeView.None && action !== AnimeView.Upcoming)
     readonly property bool downloadLeads: !view.single && action === AnimeView.DownloadAll
     readonly property bool transferring: [AnimeView.Downloading, AnimeView.Paused, AnimeView.PauseAll,
                                           AnimeView.ResumeAll].includes(action)
-    readonly property bool splits: downloadLeads || (view.showSecondaryDownload && !brief)
+    readonly property bool splits: brief ? downloadLeads && !archived : downloadLeads || view.showSecondaryDownload
 
     // The keyboard on the main one, or on what there is first.
     function enter(reason) {
@@ -93,14 +96,25 @@ Flow {
         width: Math.min(root.width, worded + tools.width + (folder.visible ? folder.width + spacing : 0) + 1)
         spacing: 8
 
+        Quiet {
+            id: restore
+            visible: root.archived
+            width: Math.min(implicitWidth, root.most)
+            highlighted: !root.selecting
+            topInset: highlighted ? 0 : 2
+            bottomInset: topInset
+            text: "Restaurar a la biblioteca"
+            icon.source: Theme.source(Theme.icon.undo)
+            onClicked: root.restoreAsked()
+        }
         Button {
             id: main
-            visible: root.leads && !root.downloadLeads
+            visible: root.leads && !root.downloadLeads && !(root.archived && root.brief)
             width: Math.min(implicitWidth, root.most)
             height: Tokens.primaryHeight
             topInset: highlighted ? 0 : 2
             bottomInset: topInset
-            highlighted: !root.selecting && !root.view.primaryQuiet
+            highlighted: !root.selecting && !root.view.primaryQuiet && !root.archived
             onArt: root.onArt
             enabled: !root.pending && root.view.primaryEnabled
             text: root.pending ? "Cargando…" : root.view.primaryText
@@ -136,7 +150,7 @@ Flow {
         // The one button to download, with the rest of what can be asked for behind its arrow.
         SplitButton {
             visible: root.splits
-            readonly property bool loud: root.downloadLeads && !root.selecting
+            readonly property bool loud: root.downloadLeads && !root.selecting && !root.archived
             width: Math.min(implicitWidth, root.most)
             height: Tokens.primaryHeight
             topPadding: loud ? 0 : 2
@@ -524,7 +538,7 @@ Flow {
         MenuEntry {
             id: removeEntry
             wanted: root.view.inLibrary
-            text: "Quitar de la biblioteca…"
+            text: root.archived ? "Eliminar…" : "Quitar de la biblioteca…"
             onTriggered: root.askRemoval()
         }
     }

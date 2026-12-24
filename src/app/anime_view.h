@@ -79,6 +79,8 @@ class AnimeView final : public QObject {
     // Airing or upcoming: new episodes can still arrive.
     Q_PROPERTY(bool airing READ airing NOTIFY headerChanged)
     Q_PROPERTY(bool inLibrary READ inLibrary NOTIFY flagsChanged)
+    // In the library, but put away in its Archivo.
+    Q_PROPERTY(bool archived READ archived NOTIFY flagsChanged FINAL)
     Q_PROPERTY(bool favorite READ favorite NOTIFY flagsChanged)
     Q_PROPERTY(bool notify READ notify NOTIFY flagsChanged)
     Q_PROPERTY(bool autoDownload READ autoDownload NOTIFY flagsChanged)
@@ -229,6 +231,7 @@ public:
     [[nodiscard]] bool single() const;
     [[nodiscard]] bool airing() const;
     [[nodiscard]] bool inLibrary() const;
+    [[nodiscard]] bool archived() const;
     [[nodiscard]] bool favorite() const;
     [[nodiscard]] bool notify() const;
     [[nodiscard]] bool autoDownload() const;
