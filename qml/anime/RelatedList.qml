@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // The works related to this one, beside its episodes: a small cover, the title and what it is of
 // this one ("Precuela · 2020"). Long families show the first few until asked for the rest.
@@ -63,16 +63,13 @@ ColumnLayout {
                 radius: Theme.radius
                 color: row.down ? Theme.pressSubtle : row.hovered ? Theme.hoverSubtle : "transparent"
 
-                FocusFrame {
-                    radiusInside: Theme.radius
-                    visible: row.activeFocus && InputModality.keyboard
-                }
+                FocusRing { target: row; radiusInside: Theme.radius }
             }
 
             contentItem: RowLayout {
                 spacing: 12
 
-                Poster {
+                Picture {
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 56
                     Layout.alignment: Qt.AlignVCenter
@@ -123,9 +120,6 @@ ColumnLayout {
         // Hugs its label, as "Mostrar más" does.
         implicitWidth: Math.ceil(implicitContentWidth) + leftPadding + rightPadding
         text: root.expanded ? "Mostrar menos" : "Ver los " + root.works.count + " relacionados"
-        Accessible.onPressAction: click()
-        Keys.onReturnPressed: event => { event.accepted = true; click() }
-        Keys.onEnterPressed: event => { event.accepted = true; click() }
         onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                   root.keyboardFocused(toggle)
         onClicked: root.expanded = !root.expanded

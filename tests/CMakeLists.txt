@@ -103,7 +103,7 @@ animehub_add_test(input-modality-test input_modality_test.cpp ../src/app/input_m
 target_include_directories(input-modality-test PRIVATE ../src)
 target_link_libraries(input-modality-test PRIVATE Qt6::Quick)
 set_tests_properties(input-modality-test PROPERTIES ENVIRONMENT
-  "${ANIMEHUB_TEST_ENVIRONMENT};QT_QUICK_CONTROLS_STYLE=FluentWinUI3"
+  "${ANIMEHUB_TEST_ENVIRONMENT}"
 )
 animehub_add_test(ambient-palette-test ambient_palette_test.cpp ../src/app/ambient_palette.cpp)
 target_include_directories(ambient-palette-test PRIVATE ../src)
@@ -192,10 +192,10 @@ endif()
 animehub_configure_target(library-refresh-probe)
 set_target_properties(library-refresh-probe PROPERTIES WIN32_EXECUTABLE FALSE)
 
-# QML components on their own, as Qt Quick Test cases, in the style the app uses.
+# The controls and QML components on their own, as Qt Quick Test cases.
 find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest)
 qt_add_executable(qml-components-test qml_components_test.cpp support/noninteractive_guard.cpp)
-target_link_libraries(qml-components-test PRIVATE Qt6::QuickTest)
+target_link_libraries(qml-components-test PRIVATE Qt6::Qml Qt6::QuickTest animehub-controls animehub-controlsplugin)
 target_compile_definitions(qml-components-test PRIVATE
   QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
 )
@@ -203,11 +203,10 @@ animehub_configure_target(qml-components-test)
 set_target_properties(qml-components-test PROPERTIES WIN32_EXECUTABLE FALSE)
 add_test(NAME qml-components-test COMMAND qml-components-test -o -,tap)
 set_tests_properties(qml-components-test PROPERTIES ENVIRONMENT
-  "${ANIMEHUB_TEST_ENVIRONMENT};QT_QUICK_CONTROLS_STYLE=FluentWinUI3"
+  "${ANIMEHUB_TEST_ENVIRONMENT}"
 )
-qt_add_executable(controls-test controls_test.cpp ../src/app/tool_tip.cpp ../src/app/tool_tip.h support/noninteractive_guard.cpp)
-target_include_directories(controls-test PRIVATE ../src)
-target_link_libraries(controls-test PRIVATE Qt6::Qml Qt6::QuickTest animehub-controls animehub-controlsplugin)
+qt_add_executable(controls-test controls_test.cpp support/noninteractive_guard.cpp)
+target_link_libraries(controls-test PRIVATE Qt6::Qml Qt6::QuickTest Qt6::QuickControls2 animehub-controls animehub-controlsplugin)
 target_compile_definitions(controls-test PRIVATE
   QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/controls"
 )
@@ -215,7 +214,7 @@ animehub_configure_target(controls-test)
 set_target_properties(controls-test PROPERTIES WIN32_EXECUTABLE FALSE)
 add_test(NAME controls-test COMMAND controls-test -o -,tap)
 set_tests_properties(controls-test PROPERTIES ENVIRONMENT
-  "${ANIMEHUB_TEST_ENVIRONMENT};QT_QUICK_CONTROLS_STYLE=FluentWinUI3"
+  "${ANIMEHUB_TEST_ENVIRONMENT}"
 )
 # The real engines: the bundled ones on Windows, the system's on Linux.
 if(WIN32 AND ANIMEHUB_BUNDLE_ENGINES)

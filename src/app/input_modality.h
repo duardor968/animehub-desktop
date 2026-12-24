@@ -10,9 +10,9 @@ namespace animehub::app {
 
 // Whether the user is moving through the app with the keyboard, as a browser's :focus-visible
 // decides it: a key press (not a shortcut) says yes, a press of the pointer says no. The focus
-// frame shows only while it is yes, whoever drew it: ours (`FocusFrame`) or Fluent's, which stays
-// around the control that last had keyboard focus until another one takes it. So after a press
-// that leaves that control focused, it keeps its focus but no longer as keyboard focus.
+// ring (`FocusRing`) shows only while it is yes; Qt's `visualFocus` stays on the control that last
+// had keyboard focus until another one takes it, so after a press that leaves that control focused
+// it keeps its focus but no longer as keyboard focus.
 // One per QML engine, like Theme: no global state.
 // Must NOT be `final`: QML_ELEMENT / QML_SINGLETON instantiates QQmlElement<InputModality> which
 // inherits from this class (MSVC C3246).
@@ -23,7 +23,7 @@ class InputModality : public QObject {
     Q_PROPERTY(bool keyboard READ keyboard NOTIFY changed)
     // The focus reason for a move the app makes itself (a page opening on its title, a popup
     // focusing its first control): Tab while the keyboard is in use, so the frame follows; Mouse
-    // after the pointer, so FluentWinUI3 keeps its focus frame hidden.
+    // after the pointer, so the ring stays hidden.
     Q_PROPERTY(int reason READ reason NOTIFY changed)
 
 public:

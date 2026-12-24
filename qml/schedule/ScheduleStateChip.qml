@@ -1,6 +1,6 @@
 import QtQuick
-import QtQuick.Controls
 import AnimeHub
+import AnimeHub.Controls
 
 // Strictly 4 harmonized schedule states: Emitido, Final, Retrasado, Próximo (never "Ahora").
 // Aligned with Theme.success / Theme.warning / Theme.accentText; "Final" shares Theme.success with "Emitido".

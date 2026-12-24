@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Steam-style library: the list on the left; on the right, the home by task when nothing is
 // selected, the list as a grid, or the selected anime or franchise.
@@ -290,10 +290,11 @@ Item {
             }
         }
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: createButton
+            Button {
+                id: createButton
                 objectName: "createFranchiseConfirm"
                 text: "Crear franquicia"
-                implicitHeight: 32
                 enabled: groupTitle.text.trim().length > 0
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: createGroup.submit()
@@ -301,15 +302,6 @@ Item {
             Button {
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: createGroup.reject()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    createGroup.reject()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    createGroup.reject()
-                }
             }
         }
     }

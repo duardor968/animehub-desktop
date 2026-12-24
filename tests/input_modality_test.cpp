@@ -125,7 +125,7 @@ private slots:
     }
 
     // Opening a popup or moving focus on mouse release with OtherFocusReason must settle to
-    // MouseFocusReason in pointer mode so FluentWinUI3 does not draw a keyboard focus frame,
+    // MouseFocusReason in pointer mode so that no focus ring is drawn,
     // while subsequent Tab navigation keeps working normally.
     void otherFocusReasonSettlesToMouseOnReleaseWithoutBreakingTab() {
         QQmlEngine engine;

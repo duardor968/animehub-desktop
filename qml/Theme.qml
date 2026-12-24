@@ -1,70 +1,62 @@
 pragma Singleton
 import QtQuick
+import AnimeHub.Controls
 
-// Design tokens: one dark palette, one spacing scale, one type scale.
+// The app's icons and measures. Its colours are the style's (Tokens, in AnimeHub.Controls): these
+// names only serve the pages still to be redesigned, and go with them.
 QtObject {
-    readonly property color canvas: "#111317"
-    readonly property color pane: "#16191e"
-    readonly property color surface: "#151922"
-    readonly property color raised: "#1d2127"
-    readonly property color hover: "#232830"
-    readonly property color stroke: "#2a2f37"
-    readonly property color ink: "#e9ebee"
-    readonly property color muted: "#9aa1ab"
-    readonly property color faint: "#6c737e"
-    readonly property color accent: "#2f81f7"
-    // Higher-luminance blue for readable text/chips on dark surfaces (WCAG AA >= 6.8:1).
-    readonly property color accentText: "#6ea8ff"
-    readonly property color accentInk: "#ffffff"
-    // Fluent's own accent for a disabled control (AccentFillColorDisabled): the brand accent
-    // replaces Fluent's in every state, so this one is given back.
-    readonly property color accentDisabled: "#28ffffff"
-    // Disabled neutral control fill (distinct from accentDisabled for emphasized accent buttons).
-    readonly property color controlDisabled: "#1b1f26"
-    readonly property color hoverSubtle: Qt.rgba(1, 1, 1, 0.05)
-    readonly property color pressSubtle: Qt.rgba(1, 1, 1, 0.08)
-    readonly property color success: "#4cb782"
-    readonly property color warning: "#d8a23a"
-    readonly property color danger: "#e5534b"
-    readonly property color limitLine: "#ff9d8f"
+    readonly property color canvas: Tokens.canvas
+    readonly property color pane: Tokens.canvas
+    readonly property color surface: Tokens.base
+    readonly property color raised: Tokens.contrast ? Tokens.canvas : Tokens.dark ? "#1b1b1e" : "#ebebef"
+    readonly property color hover: Tokens.contrast ? Tokens.canvas : Tokens.dark ? "#26262a" : "#e0e0e5"
+    readonly property color stroke: Tokens.hairline
+    readonly property color ink: Tokens.ink
+    readonly property color muted: Tokens.muted
+    readonly property color accent: Tokens.accent
+    readonly property color accentText: Tokens.accentText
+    readonly property color accentInk: Tokens.accentInk
+    readonly property color hoverSubtle: Tokens.layer(0.06)
+    readonly property color pressSubtle: Tokens.layer(0.035)
+    readonly property color success: Tokens.success
+    readonly property color warning: Tokens.warning
+    readonly property color danger: Tokens.danger
+    readonly property color limitLine: Tokens.danger
 
     readonly property int pad: 16
     readonly property int section: 32
-    readonly property int radiusSm: 4
-    readonly property int radius: 6
-    readonly property int radiusLg: 8
+    readonly property int radiusSm: 6
+    readonly property int radius: Tokens.fieldRadius
+    readonly property int radiusLg: Tokens.pictureRadius
 
     // Posters keep near one width in every row and grid: the columns change, not the size.
     readonly property int posterWidth: 150
-    readonly property int posterGap: 16
+    readonly property int posterGap: 20
     function posterColumns(width) {
         return Math.max(1, Math.round((width + posterGap) / (posterWidth + posterGap)))
     }
-    // A poster card: the cover, its title, a caption and the gap under them.
-    // The poster, two lines of title and the caption under them.
-    function posterCardHeight(cardWidth) { return Math.round(cardWidth * 1.42) + 90 }
+    // A poster card: the cover, up to two lines of title and the caption under them, in whichever
+    // font the system has.
+    readonly property int posterTextHeight: 12 + Math.ceil(2 * bodyMetrics.height + metaMetrics.height)
+    readonly property FontMetrics bodyMetrics: FontMetrics { font.family: Tokens.text; font.pixelSize: Tokens.bodySize }
+    readonly property FontMetrics metaMetrics: FontMetrics { font.family: Tokens.text; font.pixelSize: Tokens.metaSize }
+    function posterCardHeight(cardWidth) { return Math.round(cardWidth * 1.42) + posterTextHeight }
 
     readonly property int micro: 11
-    readonly property int caption: 12
+    readonly property int caption: Tokens.metaSize
     readonly property int small: 13
-    readonly property int body: 14
+    readonly property int body: Tokens.bodySize
     readonly property int subheading: 15
     readonly property int subtitle: 18
-    readonly property int heading: 20
-    readonly property int title: 28
+    readonly property int heading: Tokens.sectionSize
+    readonly property int title: Tokens.titleSize
 
-    readonly property int tooltipDelay: 450
-    readonly property int tooltipTimeout: 5000
+    readonly property int tooltipDelay: Tokens.tooltipDelay
+    readonly property int tooltipTimeout: Tokens.tooltipTimeout
 
-    // Segoe Fluent Icons is Windows' own; elsewhere Uno Fluent Icons (family "Symbols") draws the
-    // same codes.
-    readonly property string iconFont: Qt.platform.os === "windows" ? "Segoe Fluent Icons"
-                                                                    : "Symbols"
-
-    // A Segoe Fluent Icons glyph (the system icon font of Windows 11) as text, or as an image
-    // for a control's `icon.source`.
-    function glyph(code) { return String.fromCharCode(parseInt(code, 16)) }
-    function source(code) { return "image://glyph/" + code }
+    // An icon of the app's font (Segoe Fluent Icons, or the one with the same codes on Linux) or of
+    // its own drawing, for a control's `icon.source`.
+    function source(code) { return code ? "image://glyph/" + code : "" }
 
     // Codes of the glyphs AnimeHub uses. Transport glyphs (play/pause) and the vertical
     // bookmark ribbon are crisp anti-aliased QPainterPath vectors served by GlyphProvider so
@@ -112,6 +104,7 @@ QtObject {
         readonly property string expandAll: "e70d"
         readonly property string update: "e777"
         readonly property string force: "e945"
+        readonly property string offline: "f384"
     }
     readonly property IconCodes icon: IconCodes {}
 }

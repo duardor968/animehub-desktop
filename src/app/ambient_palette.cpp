@@ -1,8 +1,11 @@
 #include "ambient_palette.h"
 
+#include <QBuffer>
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,7 +21,7 @@
 #include <array>
 #include <cmath>
 #include <mutex>
-#include <numbers>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -46,25 +49,15 @@ AmbientPalette::ImageLoader& AmbientPalette::imageLoader() {
 
 namespace {
 
-constexpr int kSampleWidth = 32;
-constexpr int kSampleHeight = 45;
-constexpr int kHueBuckets = 12;
+// Decoded no larger than this: only averages are taken.
+constexpr int kDecodeSide = 160;
+constexpr int kWashWidth = 160;
+constexpr int kWashHeight = 90;
 constexpr int kMaxCacheEntries = 500;
 constexpr int kSaveDebounceMs = 500;
 constexpr int kNetworkTimeoutMs = 15000;
 // Marks the requests the colours make through the image loader.
 constexpr auto kOwnRequest = QNetworkRequest::User;
-
-constexpr float kNeutralHueDeg = 215.0f;
-constexpr float kNeutralSat = 0.14f;
-constexpr float kSatMin = 0.25f;
-constexpr float kSatMax = 0.43f;
-constexpr float kPrimaryValMin = 87.0f / 255.0f;    // >= 0.34 after 8-bit quantization
-constexpr float kPrimaryValMax = 117.0f / 255.0f;   // <= 0.46 after 8-bit quantization
-constexpr float kSecondaryValMin = 72.0f / 255.0f;  // >= 0.28 after 8-bit quantization
-constexpr float kSecondaryValMax = 102.0f / 255.0f; // <= 0.40 after 8-bit quantization
-constexpr float kTertiaryValMin = 57.0f / 255.0f;   // >= 0.22 after 8-bit quantization
-constexpr float kTertiaryValMax = 86.0f / 255.0f;   // <= 0.34 after 8-bit quantization
 
 struct SharedConfig {
     QString cache_file;
@@ -76,77 +69,71 @@ SharedConfig& sharedConfig() {
     return config;
 }
 
-AmbientPalette::Palette fallbackPalette() {
-    return {
-        .primary = QColor(0x27, 0x35, 0x49),
-        .secondary = QColor(0x1f, 0x29, 0x3a),
-        .tertiary = QColor(0x18, 0x1f, 0x2c),
-    };
-}
-
-QVariantMap paletteToMap(const AmbientPalette::Palette& palette, bool ready) {
-    return {
-        {QStringLiteral("primary"), palette.primary.name(QColor::HexRgb)},
-        {QStringLiteral("secondary"), palette.secondary.name(QColor::HexRgb)},
-        {QStringLiteral("tertiary"), palette.tertiary.name(QColor::HexRgb)},
-        {QStringLiteral("ready"), ready},
-    };
-}
-
-float wrapHue(float degrees) {
-    float wrapped = std::fmod(degrees, 360.0f);
-    if (wrapped < 0.0f) {
-        wrapped += 360.0f;
+QImage decodeSmall(QImageReader& reader) {
+    reader.setAutoTransform(true);
+    if (const auto size = reader.size();
+        size.isValid() && std::max(size.width(), size.height()) > kDecodeSide) {
+        reader.setScaledSize(size.scaled(kDecodeSide, kDecodeSide, Qt::KeepAspectRatio));
     }
-    return wrapped;
+    return reader.read();
 }
 
-float hueDistance(float a, float b) {
-    const float diff = std::fabs(wrapHue(a) - wrapHue(b));
-    return std::min(diff, 360.0f - diff);
+QString toHex(const AmbientPalette::Grid& grid) {
+    QString hex;
+    hex.reserve(static_cast<qsizetype>(grid.size()) * 6);
+    for (const QRgb color : grid) {
+        hex += QColor(color).name(QColor::HexRgb).sliced(1);
+    }
+    return hex;
 }
 
-QColor makeQuantizedHsv(float hue_deg, float sat, float val) {
-    const QColor raw = QColor::fromHsvF(wrapHue(hue_deg) / 360.0f, std::clamp(sat, 0.0f, 1.0f),
-                                        std::clamp(val, 0.0f, 1.0f));
-    return QColor(raw.red(), raw.green(), raw.blue());
+std::optional<AmbientPalette::Grid> fromHex(QStringView hex) {
+    AmbientPalette::Grid grid{};
+    if (hex.size() != static_cast<qsizetype>(grid.size()) * 6) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        bool ok = false;
+        grid.at(i) = qRgb(0, 0, 0) | hex.sliced(static_cast<qsizetype>(i) * 6, 6).toUInt(&ok, 16);
+        if (!ok) {
+            return std::nullopt;
+        }
+    }
+    return grid;
 }
 
-QColor clampChromaticTone(float hue_deg, float sat, float val, float val_min, float val_max) {
-    return makeQuantizedHsv(hue_deg, std::clamp(sat, kSatMin, kSatMax),
-                            std::clamp(val, val_min, val_max));
-}
-
-AmbientPalette::Palette neutralSlatePalette(float avg_val) {
-    const float base = std::clamp(avg_val * 0.55f + 0.14f, kPrimaryValMin, kPrimaryValMax);
-    const float mid = std::clamp(base - 0.06f, kSecondaryValMin, kSecondaryValMax);
-    const float low = std::clamp(base - 0.12f, kTertiaryValMin, kTertiaryValMax);
-    return {
-        .primary = makeQuantizedHsv(kNeutralHueDeg, kNeutralSat, base),
-        .secondary = makeQuantizedHsv(kNeutralHueDeg + 6.0f, kNeutralSat, mid),
-        .tertiary = makeQuantizedHsv(kNeutralHueDeg - 4.0f, kNeutralSat, low),
-    };
-}
-
-struct HueBucket {
-    float weight = 0.0f;
-    float cos_sum = 0.0f;
-    float sin_sum = 0.0f;
-    float sat_sum = 0.0f;
-    float val_sum = 0.0f;
+struct Tone {
+    float r = 0;
+    float g = 0;
+    float b = 0;
 };
 
-struct BucketSummary {
-    float weight = 0.0f;
-    float hue_deg = 0.0f;
-    float sat = 0.0f;
-    float val = 0.0f;
-};
+// Richer than the plain average, which greys out. In the dark theme never too dark to see nor too
+// light for white text; in the light one, a pastel that dark text reads on.
+Tone toned(QRgb average, bool dark) {
+    float h = 0;
+    float s = 0;
+    float l = 0;
+    QColor(average).getHslF(&h, &s, &l);
+    const float saturation = dark ? std::min(0.62F, s * 1.45F) : std::min(0.80F, s * 1.5F);
+    const float lightness =
+        dark ? std::clamp(l * 0.78F, 0.15F, 0.38F) : std::clamp(0.74F + l * 0.18F, 0.76F, 0.88F);
+    const auto tone = QColor::fromHslF(std::max(h, 0.0F), saturation, lightness);
+    return {.r = tone.redF(), .g = tone.greenF(), .b = tone.blueF()};
+}
+
+// Uniform cubic B-spline weights: a smooth field, without the creases of a linear stretch.
+std::array<float, 4> weights(float t) {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return {(1 - 3 * t + 3 * t2 - t3) / 6, (4 - 6 * t2 + 3 * t3) / 6,
+            (1 + 3 * t + 3 * t2 - 3 * t3) / 6, t3 / 6};
+}
 
 } // namespace
 
 void AmbientPalette::postResult(const std::shared_ptr<DispatchState>& state, const QString& key,
-                                const Palette& palette, bool ok) {
+                                const Grid& grid, bool ok) {
     std::lock_guard lock(state->mutex);
     if (!state->owner) {
         return;
@@ -154,9 +141,9 @@ void AmbientPalette::postResult(const std::shared_ptr<DispatchState>& state, con
     QPointer<AmbientPalette> owner = state->owner;
     QMetaObject::invokeMethod(
         owner.data(),
-        [owner, key, palette, ok]() {
+        [owner, key, grid, ok]() {
             if (owner) {
-                owner->finishExtraction(key, palette, ok);
+                owner->finishExtraction(key, grid, ok);
             }
         },
         Qt::QueuedConnection);
@@ -306,7 +293,7 @@ void AmbientPalette::loaderAnswered(const QString& key, QByteArray bytes) {
         return;
     }
     if (bytes.isEmpty()) {
-        finishExtraction(key, fallbackPalette(), false);
+        finishExtraction(key, {}, false);
     } else {
         dispatchExtractBytes(key, std::move(bytes));
     }
@@ -334,229 +321,88 @@ void AmbientPalette::applyConfiguration(const QString& cache_file) {
     }
 }
 
-QVariantMap AmbientPalette::colorsFor(const QUrl& posterUrl) {
-    if (!posterUrl.isValid() || posterUrl.isEmpty()) {
-        return paletteToMap(fallbackPalette(), false);
+QUrl AmbientPalette::wash(const QUrl& picture, bool dark) {
+    if (!picture.isValid() || picture.isEmpty()) {
+        return {};
     }
-
-    const QString key = posterUrl.toString();
+    const QString key = picture.toString();
     if (const auto it = cache_.constFind(key); it != cache_.constEnd()) {
-        return paletteToMap(it.value(), true);
+        return QUrl(QStringLiteral("image://wash/%1/%2")
+                        .arg(dark ? QStringLiteral("dark") : QStringLiteral("light"), toHex(*it)));
     }
 
     if (!pending_.contains(key) && !failed_.contains(key)) {
-        if (posterUrl.isLocalFile()) {
-            const QString file_path = posterUrl.toLocalFile();
+        if (picture.isLocalFile()) {
+            const QString file_path = picture.toLocalFile();
             if (!file_path.isEmpty()) {
                 pending_.insert(key);
                 dispatchExtractFile(key, file_path);
             }
-        } else if (posterUrl.scheme() == u"http" || posterUrl.scheme() == u"https") {
+        } else if (picture.scheme() == u"http" || picture.scheme() == u"https") {
             pending_.insert(key);
             // A turn later: the page's image, shown by the same change, has asked first and its
             // answer serves both.
-            QTimer::singleShot(0, this, [this, posterUrl] { askImageLoader(posterUrl); });
+            QTimer::singleShot(0, this, [this, picture] { askImageLoader(picture); });
         }
     }
-
-    return paletteToMap(fallbackPalette(), false);
+    return {};
 }
 
-AmbientPalette::Palette AmbientPalette::extractFromImage(const QImage& image) {
-    if (image.isNull() || image.width() <= 0 || image.height() <= 0) {
-        return neutralSlatePalette(0.4f);
+bool AmbientPalette::pending(const QUrl& picture) const {
+    return pending_.contains(picture.toString());
+}
+
+AmbientPalette::Grid AmbientPalette::averages(const QImage& image) {
+    Grid grid{};
+    grid.fill(qRgb(0, 0, 0));
+    if (image.isNull()) {
+        return grid;
     }
-
-    QImage scaled =
-        image.scaled(kSampleWidth, kSampleHeight, Qt::IgnoreAspectRatio, Qt::FastTransformation);
-    if (scaled.isNull()) {
-        return neutralSlatePalette(0.4f);
-    }
-    if (scaled.format() != QImage::Format_RGBA8888) {
-        scaled = std::move(scaled).convertToFormat(QImage::Format_RGBA8888);
-    }
-
-    std::array<HueBucket, kHueBuckets> buckets{};
-    float chromatic_weight = 0.0f;
-    float neutral_weight = 0.0f;
-    float neutral_val_sum = 0.0f;
-
-    const float half_w = static_cast<float>(scaled.width()) * 0.5f;
-    const float half_h = static_cast<float>(scaled.height()) * 0.5f;
-    const float center_x = static_cast<float>(scaled.width() - 1) * 0.5f;
-    const float center_y = static_cast<float>(scaled.height() - 1) * 0.5f;
-    constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
-    constexpr float kRadToDeg = 180.0f / std::numbers::pi_v<float>;
-    constexpr float kInvSqrt2 = 1.0f / std::numbers::sqrt2_v<float>;
-
-    for (int y = 0; y < scaled.height(); ++y) {
-        const uchar* row = scaled.constScanLine(y);
-        const float dy = (static_cast<float>(y) - center_y) / half_h;
-        for (int x = 0; x < scaled.width(); ++x) {
-            const uchar* px = row + (x * 4);
-            const uchar alpha = px[3];
-            if (alpha < 128) {
-                continue;
-            }
-
-            const float r = static_cast<float>(px[0]) / 255.0f;
-            const float g = static_cast<float>(px[1]) / 255.0f;
-            const float b = static_cast<float>(px[2]) / 255.0f;
-            const float max_c = std::max({r, g, b});
-            const float min_c = std::min({r, g, b});
-            const float delta = max_c - min_c;
-            const float v = max_c;
-            const float s = max_c > 0.0f ? (delta / max_c) : 0.0f;
-
-            if (v < 0.12f || (v > 0.94f && s < 0.15f)) {
-                continue;
-            }
-
-            const float dx = (static_cast<float>(x) - center_x) / half_w;
-            const float dist = std::min(1.0f, std::hypot(dx, dy) * kInvSqrt2);
-            const float center_weight = 1.0f - dist;
-            const float weight = (0.35f + s) * (0.5f + 0.5f * center_weight);
-
-            if (s < 0.08f || delta <= 0.0f) {
-                neutral_weight += weight;
-                neutral_val_sum += v * weight;
-                continue;
-            }
-
-            float hue = 0.0f;
-            if (max_c == r) {
-                hue = 60.0f * std::fmod((g - b) / delta, 6.0f);
-            } else if (max_c == g) {
-                hue = 60.0f * (((b - r) / delta) + 2.0f);
-            } else {
-                hue = 60.0f * (((r - g) / delta) + 4.0f);
-            }
-            hue = wrapHue(hue);
-
-            const int bucket_index = static_cast<int>(wrapHue(hue + 15.0f) / 30.0f) % kHueBuckets;
-            auto& bucket = buckets[static_cast<std::size_t>(bucket_index)];
-            const float rad = hue * kDegToRad;
-            bucket.weight += weight;
-            bucket.cos_sum += std::cos(rad) * weight;
-            bucket.sin_sum += std::sin(rad) * weight;
-            bucket.sat_sum += s * weight;
-            bucket.val_sum += v * weight;
-            chromatic_weight += weight;
+    const auto small =
+        image.convertToFormat(QImage::Format_RGB32)
+            .scaled(kColumns, kRows, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    for (int y = 0; y < kRows; ++y) {
+        for (int x = 0; x < kColumns; ++x) {
+            grid.at(static_cast<std::size_t>(y * kColumns + x)) = small.pixel(x, y);
         }
     }
-
-    const float total_weight = chromatic_weight + neutral_weight;
-    if (chromatic_weight <= 0.0f || chromatic_weight < 0.04f * total_weight) {
-        const float avg_neutral_val =
-            neutral_weight > 0.0f ? (neutral_val_sum / neutral_weight) : 0.4f;
-        return neutralSlatePalette(avg_neutral_val);
-    }
-
-    std::vector<BucketSummary> ranked;
-    ranked.reserve(kHueBuckets);
-    for (int i = 0; i < kHueBuckets; ++i) {
-        const auto& bucket = buckets[static_cast<std::size_t>(i)];
-        if (bucket.weight <= 0.0f) {
-            continue;
-        }
-        float mean_hue = static_cast<float>(i * 30);
-        if (std::fabs(bucket.cos_sum) > 1e-6f || std::fabs(bucket.sin_sum) > 1e-6f) {
-            mean_hue = wrapHue(std::atan2(bucket.sin_sum, bucket.cos_sum) * kRadToDeg);
-        }
-        ranked.push_back({
-            .weight = bucket.weight,
-            .hue_deg = mean_hue,
-            .sat = bucket.sat_sum / bucket.weight,
-            .val = bucket.val_sum / bucket.weight,
-        });
-    }
-
-    if (ranked.empty()) {
-        return neutralSlatePalette(0.4f);
-    }
-
-    std::ranges::sort(
-        ranked, [](const BucketSummary& a, const BucketSummary& b) { return a.weight > b.weight; });
-
-    const BucketSummary primary_src = ranked.front();
-    BucketSummary secondary_src{
-        .weight = 0.0f,
-        .hue_deg = wrapHue(primary_src.hue_deg + 28.0f),
-        .sat = primary_src.sat * 0.90f,
-        .val = primary_src.val * 0.85f,
-    };
-    for (std::size_t i = 1; i < ranked.size(); ++i) {
-        if (ranked[i].weight < primary_src.weight * 0.08f) {
-            break;
-        }
-        if (hueDistance(ranked[i].hue_deg, primary_src.hue_deg) >= 45.0f) {
-            secondary_src = ranked[i];
-            break;
-        }
-    }
-
-    BucketSummary tertiary_src{
-        .weight = 0.0f,
-        .hue_deg = wrapHue(primary_src.hue_deg + 180.0f),
-        .sat = primary_src.sat * 0.72f,
-        .val = primary_src.val * 0.70f,
-    };
-    for (std::size_t i = 1; i < ranked.size(); ++i) {
-        if (ranked[i].weight < primary_src.weight * 0.05f) {
-            break;
-        }
-        if (hueDistance(ranked[i].hue_deg, primary_src.hue_deg) >= 45.0f &&
-            hueDistance(ranked[i].hue_deg, secondary_src.hue_deg) >= 45.0f) {
-            tertiary_src = ranked[i];
-            break;
-        }
-    }
-
-    return {
-        .primary = clampChromaticTone(primary_src.hue_deg, primary_src.sat, primary_src.val,
-                                      kPrimaryValMin, kPrimaryValMax),
-        .secondary = clampChromaticTone(secondary_src.hue_deg, secondary_src.sat, secondary_src.val,
-                                        kSecondaryValMin, kSecondaryValMax),
-        .tertiary = clampChromaticTone(tertiary_src.hue_deg, tertiary_src.sat, tertiary_src.val,
-                                       kTertiaryValMin, kTertiaryValMax),
-    };
+    return grid;
 }
 
 void AmbientPalette::dispatchExtractFile(const QString& key, const QString& file_path) {
     const auto state = state_;
     QThreadPool::globalInstance()->start([state, key, file_path]() {
-        const QImage image(file_path);
-        const bool ok = !image.isNull();
-        const Palette palette = ok ? extractFromImage(image) : fallbackPalette();
-        postResult(state, key, palette, ok);
+        QImageReader reader(file_path);
+        const QImage image = decodeSmall(reader);
+        postResult(state, key, averages(image), !image.isNull());
     });
 }
 
 void AmbientPalette::dispatchExtractBytes(const QString& key, QByteArray data) {
     const auto state = state_;
-    QThreadPool::globalInstance()->start([state, key, bytes = std::move(data)]() {
-        const QImage image = QImage::fromData(bytes);
-        const bool ok = !image.isNull();
-        const Palette palette = ok ? extractFromImage(image) : fallbackPalette();
-        postResult(state, key, palette, ok);
+    QThreadPool::globalInstance()->start([state, key, bytes = std::move(data)]() mutable {
+        QBuffer buffer(&bytes);
+        QImageReader reader(&buffer);
+        const QImage image = decodeSmall(reader);
+        postResult(state, key, averages(image), !image.isNull());
     });
 }
 
-void AmbientPalette::finishExtraction(const QString& key, const Palette& palette, bool ok) {
+void AmbientPalette::finishExtraction(const QString& key, const Grid& grid, bool ok) {
     pending_.remove(key);
-    if (!ok) {
+    if (ok) {
+        failed_.remove(key);
+        insertCached(key, grid, true);
+    } else {
         failed_.insert(key);
-        return;
     }
-    failed_.remove(key);
-    insertCached(key, palette, true);
     ++revision_;
     emit revisionChanged();
 }
 
-void AmbientPalette::insertCached(const QString& key, const Palette& palette, bool mark_dirty) {
+void AmbientPalette::insertCached(const QString& key, const Grid& grid, bool mark_dirty) {
     const bool already_cached = cache_.contains(key);
-    cache_.insert(key, palette);
+    cache_.insert(key, grid);
     if (!already_cached) {
         order_.push_back(key);
         while (cache_.size() > kMaxCacheEntries && !order_.empty()) {
@@ -591,21 +437,14 @@ bool AmbientPalette::loadCache() {
     for (const QJsonValue& value : entries) {
         const QJsonObject obj = value.toObject();
         const QString url = obj.value(QStringLiteral("url")).toString();
-        const QJsonArray colors = obj.value(QStringLiteral("colors")).toArray();
-        if (url.isEmpty() || colors.size() != 3) {
-            continue;
-        }
-        const QColor primary = QColor::fromString(colors.at(0).toString());
-        const QColor secondary = QColor::fromString(colors.at(1).toString());
-        const QColor tertiary = QColor::fromString(colors.at(2).toString());
-        if (!primary.isValid() || !secondary.isValid() || !tertiary.isValid()) {
-            continue;
+        const auto grid = fromHex(obj.value(QStringLiteral("grid")).toString());
+        if (url.isEmpty() || !grid) {
+            continue; // the three colours of version 1, or damaged
         }
         if (!cache_.contains(url)) {
             loaded_any = true;
         }
-        insertCached(url, {.primary = primary, .secondary = secondary, .tertiary = tertiary},
-                     false);
+        insertCached(url, *grid, false);
     }
     return loaded_any;
 }
@@ -624,19 +463,14 @@ void AmbientPalette::saveCache() {
         if (it == cache_.constEnd()) {
             continue;
         }
-        const Palette& palette = it.value();
-        QJsonArray colors;
-        colors.append(palette.primary.name(QColor::HexRgb));
-        colors.append(palette.secondary.name(QColor::HexRgb));
-        colors.append(palette.tertiary.name(QColor::HexRgb));
         QJsonObject entry;
         entry.insert(QStringLiteral("url"), key);
-        entry.insert(QStringLiteral("colors"), colors);
+        entry.insert(QStringLiteral("grid"), toHex(it.value()));
         entries.append(entry);
     }
 
     QJsonObject root;
-    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("version"), 2);
     root.insert(QStringLiteral("entries"), entries);
 
     QSaveFile file(cache_file_);
@@ -645,6 +479,55 @@ void AmbientPalette::saveCache() {
     }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
     file.commit();
+}
+
+QImage WashProvider::requestImage(const QString& id, QSize* size, const QSize& /*requested*/) {
+    const auto grid = fromHex(QStringView(id).sliced(id.indexOf(u'/') + 1));
+    if (!grid) {
+        return {};
+    }
+    constexpr int kColumns = AmbientPalette::kColumns;
+    constexpr int kRows = AmbientPalette::kRows;
+    const bool dark = id.startsWith(u"dark/");
+    std::array<Tone, std::tuple_size_v<AmbientPalette::Grid>> tones{};
+    std::ranges::transform(*grid, tones.begin(),
+                           [dark](QRgb average) { return toned(average, dark); });
+    const auto at = [&tones](int x, int y) -> const Tone& {
+        return tones.at(static_cast<std::size_t>(std::clamp(y, 0, kRows - 1) * kColumns +
+                                                 std::clamp(x, 0, kColumns - 1)));
+    };
+
+    QImage wash(kWashWidth, kWashHeight, QImage::Format_RGB32);
+    for (int py = 0; py < kWashHeight; ++py) {
+        const float gy = static_cast<float>(py) / (kWashHeight - 1) * (kRows - 1);
+        const int iy = static_cast<int>(gy);
+        const auto wy = weights(gy - static_cast<float>(iy));
+        auto* line = reinterpret_cast<QRgb*>(wash.scanLine(py));
+        for (int px = 0; px < kWashWidth; ++px) {
+            const float gx = static_cast<float>(px) / (kWashWidth - 1) * (kColumns - 1);
+            const int ix = static_cast<int>(gx);
+            const auto wx = weights(gx - static_cast<float>(ix));
+            Tone sum;
+            for (int j = 0; j < 4; ++j) {
+                for (int i = 0; i < 4; ++i) {
+                    const auto& tone = at(ix + i - 1, iy + j - 1);
+                    const float w =
+                        wx.at(static_cast<std::size_t>(i)) * wy.at(static_cast<std::size_t>(j));
+                    sum.r += tone.r * w;
+                    sum.g += tone.g * w;
+                    sum.b += tone.b * w;
+                }
+            }
+            // The weights add up to one.
+            line[px] = QColor::fromRgbF(std::min(sum.r, 1.0F), std::min(sum.g, 1.0F),
+                                        std::min(sum.b, 1.0F))
+                           .rgb();
+        }
+    }
+    if (size) {
+        *size = wash.size();
+    }
+    return wash;
 }
 
 } // namespace animehub::app

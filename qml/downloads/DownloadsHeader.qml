@@ -1,8 +1,7 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Unified Downloads header: always-visible 46 px Queue Control Strip (global Start/Pause, inline
 // concurrency 1..6, Schedule popover, "Encolar e iniciar" switch, Speed limit trigger, folder menu),
@@ -26,8 +25,6 @@ Rectangle {
     readonly property bool busy: mode === DownloadsView.Active && downloads.headerProgress === 0
     readonly property bool wide: width >= 1280
     readonly property bool narrow: width < 940
-    readonly property bool hasBackdrop: !idle && downloads.headerBackdrop !== ""
-                                        && backdropImage.status !== Image.Error
     readonly property bool queuePaused: !downloads.queueRunning
     readonly property bool showStateBanner: !downloads.queueRunning
                                             || downloads.scheduleBlocked
@@ -133,10 +130,7 @@ Rectangle {
             border.color: Qt.rgba(Theme.limitLine.r, Theme.limitLine.g, Theme.limitLine.b,
                                   control.hovered || control.down ? 0.38 : 0.22)
 
-            FocusFrame {
-                visible: control.activeFocus && InputModality.keyboard
-                radiusInside: Theme.radius
-            }
+            FocusRing { target: control; radiusInside: Theme.radius }
         }
 
         contentItem: RowLayout {
@@ -188,17 +182,12 @@ Rectangle {
                 anchors.rightMargin: root.narrow ? 16 : 32
                 spacing: root.narrow ? 8 : 10
 
-                AccentButton {
+                Button {
                     id: queueToggleButton
                     objectName: "queueToggleButton"
                     Layout.alignment: Qt.AlignVCenter
-                    implicitHeight: 28
-                    fontPixelSize: Theme.caption
-                    iconSize: 11
-                    leftPadding: 10
-                    rightPadding: 10
-                    emphasized: root.queuePaused
-                    glyphCode: root.queuePaused ? Theme.icon.play : Theme.icon.pause
+                    highlighted: root.queuePaused
+                    icon.source: Theme.source(root.queuePaused ? Theme.icon.play : Theme.icon.pause)
                     text: root.queuePaused ? "Reanudar cola" : "Pausar cola"
                     Accessible.name: root.queuePaused ? "Reanudar cola de descargas"
                                                       : "Pausar cola de descargas"
@@ -282,10 +271,7 @@ Rectangle {
                                            : concDecButton.down ? Theme.raised
                                            : concDecButton.hovered ? Theme.hover : "transparent"
 
-                                    FocusFrame {
-                                        visible: concDecButton.activeFocus && InputModality.keyboard
-                                        radiusInside: Theme.radiusSm
-                                    }
+                                    FocusRing { target: concDecButton; radiusInside: Theme.radiusSm }
                                 }
 
                                 contentItem: Item {
@@ -293,7 +279,7 @@ Rectangle {
                                         anchors.centerIn: parent
                                         glyph: Theme.icon.remove
                                         size: 10
-                                        color: concDecButton.enabled ? Theme.ink : Theme.faint
+                                        color: concDecButton.enabled ? Theme.ink : Theme.muted
                                     }
                                 }
                             }
@@ -364,10 +350,7 @@ Rectangle {
                                            : concIncButton.down ? Theme.raised
                                            : concIncButton.hovered ? Theme.hover : "transparent"
 
-                                    FocusFrame {
-                                        visible: concIncButton.activeFocus && InputModality.keyboard
-                                        radiusInside: Theme.radiusSm
-                                    }
+                                    FocusRing { target: concIncButton; radiusInside: Theme.radiusSm }
                                 }
 
                                 contentItem: Item {
@@ -375,7 +358,7 @@ Rectangle {
                                         anchors.centerIn: parent
                                         glyph: Theme.icon.add
                                         size: 10
-                                        color: concIncButton.enabled ? Theme.ink : Theme.faint
+                                        color: concIncButton.enabled ? Theme.ink : Theme.muted
                                     }
                                 }
                             }
@@ -441,10 +424,7 @@ Rectangle {
                                       : Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b,
                                                 scheduleTrigger.hovered ? 0.45 : 0.30)
 
-                        FocusFrame {
-                            visible: scheduleTrigger.activeFocus && InputModality.keyboard
-                            radiusInside: Theme.radius
-                        }
+                        FocusRing { target: scheduleTrigger; radiusInside: Theme.radius }
                     }
 
                     contentItem: RowLayout {
@@ -519,15 +499,6 @@ Rectangle {
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: "Más opciones"
                     Accessible.name: text
-                    Accessible.onPressAction: stripMoreButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        stripMoreButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        stripMoreButton.click()
-                    }
                     onClicked: pageMenu.show(stripMoreButton, true)
                 }
             }
@@ -610,26 +581,14 @@ Rectangle {
                         leftPadding: 10
                         rightPadding: 10
                         Accessible.name: "Cambiar horario de descargas"
-                        Accessible.onPressAction: bannerChangeScheduleButton.click()
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            bannerChangeScheduleButton.click()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            bannerChangeScheduleButton.click()
-                        }
                         onClicked: scheduleEditor.toggleFor(scheduleTrigger)
                     }
 
-                    AccentButton {
+                    Button {
                         id: bannerStartNowButton
+                        highlighted: true
                         Layout.alignment: Qt.AlignVCenter
                         visible: root.downloads.queueRunning && root.downloads.scheduleBlocked
-                        implicitHeight: 26
-                        fontPixelSize: Theme.caption
-                        leftPadding: 10
-                        rightPadding: 10
                         text: "Iniciar ahora"
                         Accessible.name: "Iniciar descargas omitiendo el horario temporalmente"
                         onClicked: root.downloads.toggleQueueRunning()
@@ -646,15 +605,6 @@ Rectangle {
                         leftPadding: 10
                         rightPadding: 10
                         Accessible.name: "Volver al horario programado"
-                        Accessible.onPressAction: bannerReturnScheduleButton.click()
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            bannerReturnScheduleButton.click()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            bannerReturnScheduleButton.click()
-                        }
                         onClicked: root.downloads.clearScheduleOverride()
                     }
                 }
@@ -670,76 +620,12 @@ Rectangle {
             color: Theme.canvas
             clip: true
 
-            // Layer 0: smooth dominant-color ambient glow into Theme.canvas.
-            AmbientBackdrop {
+            Backdrop {
                 anchors.fill: parent
-                visible: !root.idle
-                backdropUrl: ""
-                posterUrl: root.idle ? "" : root.downloads.headerPoster
-                surfaceColor: Theme.canvas
-                leftScrim: false
-            }
-
-            // Layer 1A: Real anime backdrop when available.
-            Image {
-                id: backdropImage
-                anchors.fill: parent
-                visible: !root.idle && root.downloads.headerBackdrop !== ""
-                source: visible ? root.downloads.headerBackdrop : ""
-                fillMode: Image.PreserveAspectCrop
-                verticalAlignment: Image.AlignVCenter
-                asynchronous: true
-                cache: true
-                sourceSize.width: Math.min(1920, Math.max(640, Math.ceil(width * Screen.devicePixelRatio)))
-                opacity: status === Image.Ready ? 0.56 : 0
-                Behavior on opacity { NumberAnimation { duration: 220 } }
-            }
-
-            // Layer 1B: GPU MultiEffect blur of the poster when the anime has no dedicated backdrop.
-            Image {
-                id: posterBlurSource
-                anchors.fill: parent
-                visible: false
-                source: !root.idle && !root.hasBackdrop ? root.downloads.headerPoster : ""
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-                sourceSize.width: 240
-                sourceSize.height: 340
-            }
-
-            MultiEffect {
-                id: posterBlurEffect
-                anchors.fill: parent
-                visible: !root.idle && !root.hasBackdrop && posterBlurSource.status === Image.Ready
-                source: posterBlurSource
-                blurEnabled: true
-                blur: 1.0
-                blurMax: 64
-                saturation: 0.15
-                autoPaddingEnabled: false
-                opacity: visible ? 0.34 : 0
-                Behavior on opacity { NumberAnimation { duration: 220 } }
-            }
-
-            // Layer 2: Clean dark readability gradients dissolving smoothly into Theme.canvas.
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.28) }
-                    GradientStop { position: 0.62; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.68) }
-                    GradientStop { position: 1.0; color: Theme.canvas }
-                }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.72) }
-                    GradientStop { position: 0.52; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.36) }
-                    GradientStop { position: 1.0; color: Qt.rgba(Theme.canvas.r, Theme.canvas.g, Theme.canvas.b, 0.48) }
-                }
+                source: root.downloads.headerBackdrop
+                fallback: root.downloads.headerPoster
+                // The figures at the right read on its colours.
+                rightZone: root.narrow ? 0 : 380
             }
 
             RowLayout {
@@ -751,15 +637,13 @@ Rectangle {
                 anchors.rightMargin: root.narrow ? 16 : 32
                 spacing: 18
 
-                Poster {
+                Picture {
                     id: poster
                     Layout.preferredWidth: 76
                     Layout.preferredHeight: 108
                     Layout.alignment: Qt.AlignVCenter
                     visible: root.downloads.headerPoster.toString() !== ""
                     source: root.downloads.headerPoster
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.14)
                     Accessible.ignored: true
 
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -803,16 +687,13 @@ Rectangle {
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
 
                         background: Item {
-                            FocusFrame {
-                                visible: titleButton.activeFocus && InputModality.keyboard
-                                radiusInside: 2
-                            }
+                            FocusRing { target: titleButton; radiusInside: 2 }
                         }
 
                         contentItem: Label {
                             id: titleLabel
                             text: root.downloads.headerTitle
-                            color: titleButton.hovered ? Theme.accentInk : Theme.ink
+                            color: Theme.ink
                             font.pixelSize: root.narrow ? Theme.subtitle : Theme.heading
                             font.weight: Font.DemiBold
                             font.underline: titleButton.hovered
@@ -892,15 +773,6 @@ Rectangle {
                                                       ? "Reintentar episodio fallido de "
                                                       : "Reintentar episodios fallidos de ")
                                                      + root.downloads.headerTitle
-                                    Accessible.onPressAction: heroRetryFailedButton.click()
-                                    Keys.onReturnPressed: event => {
-                                        event.accepted = true
-                                        heroRetryFailedButton.click()
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        event.accepted = true
-                                        heroRetryFailedButton.click()
-                                    }
                                     onClicked: root.downloads.retryFailed(currentMeta.slug)
                                 }
                             }
@@ -935,28 +807,19 @@ Rectangle {
                             topPadding: 3
                             bottomPadding: 3
                             Accessible.name: "Reintentar ahora las descargas en espera"
-                            Accessible.onPressAction: retryNow.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                retryNow.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                retryNow.click()
-                            }
                             onClicked: root.downloads.retryMegaQuota()
                         }
 
                         Item { Layout.fillWidth: true }
                     }
 
-                    TransferBar {
+                    ProgressBar {
                         Layout.fillWidth: true
                         Layout.maximumWidth: 480
                         Layout.topMargin: 4
                         visible: root.mode !== DownloadsView.Failed || root.downloads.headerProgress > 0
                         value: root.downloads.headerProgress
-                        busy: root.busy
+                        indeterminate: root.busy
                         tone: root.mode === DownloadsView.Failed ? Theme.danger
                               : (root.mode === DownloadsView.Paused
                                  || (root.mode === DownloadsView.Waiting
@@ -965,7 +828,7 @@ Rectangle {
                         Accessible.name: root.heroSubtitle
                     }
 
-                    // Hero actions: neutral Fluent expand/collapse toggle + series menu.
+                    // Hero actions: neutral expand/collapse toggle + series menu.
                     RowLayout {
                         Layout.topMargin: 4
                         spacing: 8
@@ -987,15 +850,6 @@ Rectangle {
                                              + root.downloads.headerTaskCount + ")"
                             Accessible.checkable: true
                             Accessible.checked: root.expanded
-                            Accessible.onPressAction: heroExpandButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                heroExpandButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                heroExpandButton.click()
-                            }
                             onClicked: root.toggled(root.downloads.headerSlug)
 
                             contentItem: RowLayout {
@@ -1054,15 +908,6 @@ Rectangle {
                                     ToolTip.timeout: Theme.tooltipTimeout
                                     ToolTip.text: text
                                     Accessible.name: text + " " + actions.title
-                                    Accessible.onPressAction: transport.click()
-                                    Keys.onReturnPressed: event => {
-                                        event.accepted = true
-                                        transport.click()
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        event.accepted = true
-                                        transport.click()
-                                    }
                                     onClicked: pauses ? root.downloads.pauseSeries(actions.slug)
                                                       : root.downloads.resumeSeries(actions.slug)
                                 }
@@ -1077,15 +922,6 @@ Rectangle {
                                     ToolTip.timeout: Theme.tooltipTimeout
                                     ToolTip.text: text
                                     Accessible.name: "Más opciones de " + actions.title
-                                    Accessible.onPressAction: more.click()
-                                    Keys.onReturnPressed: event => {
-                                        event.accepted = true
-                                        more.click()
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        event.accepted = true
-                                        more.click()
-                                    }
                                     onClicked: root.menuRequested(actions, more)
                                 }
                             }
@@ -1102,15 +938,6 @@ Rectangle {
                             ToolTip.timeout: Theme.tooltipTimeout
                             ToolTip.text: "Más opciones"
                             Accessible.name: text
-                            Accessible.onPressAction: activeFallbackMore.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                activeFallbackMore.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                activeFallbackMore.click()
-                            }
                             onClicked: pageMenu.show(activeFallbackMore, true)
                         }
                     }
@@ -1290,7 +1117,6 @@ Rectangle {
 
         MenuEntry {
             text: "Abrir la carpeta de descargas"
-            glyph: Theme.icon.folder
             onTriggered: root.folderRequested()
         }
     }
@@ -1649,10 +1475,7 @@ Rectangle {
                                 color: Theme.accent
                             }
 
-                            FocusFrame {
-                                visible: seg.activeFocus && InputModality.keyboard
-                                radiusInside: Theme.radiusSm
-                            }
+                            FocusRing { target: seg; radiusInside: Theme.radiusSm }
                         }
 
                         contentItem: Label {
@@ -1889,12 +1712,9 @@ Rectangle {
                                 border.color: dayPill.selected
                                               ? Qt.rgba(Theme.accentText.r, Theme.accentText.g,
                                                         Theme.accentText.b, 0.55)
-                                              : dayPill.hovered ? "#464e5c" : Theme.stroke
+                                              : dayPill.hovered ? Tokens.edge(0.24) : Theme.stroke
 
-                                FocusFrame {
-                                    visible: dayPill.activeFocus && InputModality.keyboard
-                                    radiusInside: Theme.radiusSm
-                                }
+                                FocusRing { target: dayPill; radiusInside: Theme.radiusSm }
                             }
 
                             contentItem: Label {
@@ -2027,12 +1847,9 @@ Rectangle {
                                 color: chipBtn.down ? Theme.raised
                                        : chipBtn.hovered ? Theme.hover : Theme.canvas
                                 border.width: 1
-                                border.color: chipBtn.hovered ? "#424a57" : Theme.stroke
+                                border.color: chipBtn.hovered ? Tokens.edge(0.24) : Theme.stroke
 
-                                FocusFrame {
-                                    visible: chipBtn.activeFocus && InputModality.keyboard
-                                    radiusInside: Theme.radiusSm
-                                }
+                                FocusRing { target: chipBtn; radiusInside: Theme.radiusSm }
                             }
 
                             contentItem: Label {
@@ -2076,25 +1893,13 @@ Rectangle {
                     bottomPadding: 4
                     leftPadding: 12
                     rightPadding: 12
-                    Accessible.onPressAction: scheduleCancelButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        scheduleCancelButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        scheduleCancelButton.click()
-                    }
                     onClicked: scheduleEditor.close()
                 }
 
-                AccentButton {
+                Button {
                     id: scheduleApplyButton
+                    highlighted: true
                     objectName: "scheduleApplyButton"
-                    implicitHeight: 28
-                    fontPixelSize: Theme.caption
-                    leftPadding: 12
-                    rightPadding: 12
                     text: "Aplicar"
                     Accessible.name: "Aplicar horario de descargas"
                     onClicked: scheduleEditor.applyDraft()

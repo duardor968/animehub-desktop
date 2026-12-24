@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // A section of the Downloads page as in Steam: its name, how many it holds, and a hairline to
 // the edge, with the section's own actions at the end. A click anywhere on the line folds the
@@ -49,10 +49,7 @@ Item {
                    : toggleButton.hovered ? Theme.hover : "transparent"
 
             // The keyboard's frame, as every control's.
-            FocusFrame {
-                visible: toggleButton.activeFocus && InputModality.keyboard
-                radiusInside: Theme.radius
-            }
+            FocusRing { target: toggleButton; radiusInside: Theme.radius }
         }
 
         contentItem: Item {}

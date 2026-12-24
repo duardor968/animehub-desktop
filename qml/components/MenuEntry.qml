@@ -1,26 +1,24 @@
 import QtQuick
-import QtQuick.Controls
-import AnimeHub
+import AnimeHub.Controls
 
-// A menu item laid out like WinUI's MenuFlyout: its icon, or its check mark, in one column and
-// every text in the next, whatever the item carries.
+// A line of an ActionMenu, there only while it is `wanted`. One that stays on (`ticks`) shows its
+// check at the end while it is `on`; the model says when, never the click.
 MenuItem {
     id: entry
 
-    // Segoe Fluent Icons code of its icon, if any.
-    property string glyph
+    property bool wanted: true
+    property bool ticks: false
+    property bool on: false
 
-    // Qt aligns the text of a menu's items to the widest padding; this one leaves the icon column.
-    implicitTextPadding: 16 + spacing
-    Accessible.onPressAction: entry.click()
+    rightPadding: ticks ? 38 : 12
+    Accessible.checkable: ticks
+    Accessible.checked: on
 
-    indicator: Glyph {
-        x: entry.mirrored ? entry.width - width - entry.rightPadding : entry.leftPadding
-        y: entry.topPadding + (entry.availableHeight - height) / 2
-        width: 16
-        height: 16
-        visible: entry.checkable ? entry.checked : entry.glyph !== ""
-        glyph: entry.checkable ? Theme.icon.check : entry.glyph
-        color: entry.palette.text
+    Icon {
+        visible: entry.ticks && entry.on
+        x: entry.width - width - 14
+        y: (entry.height - height) / 2
+        size: 13
+        source: "image://glyph/e73e"
     }
 }

@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // A series row on the Downloads page ("También descargando", "A continuación" or "Completadas").
 // Unfolds into its episodes using the configured downloadEpisodesStyle:
@@ -173,10 +173,7 @@ Item {
                 border.width: root.dragging ? 1 : 0
                 border.color: Theme.stroke
 
-                FocusFrame {
-                    visible: headerTrigger.activeFocus && InputModality.keyboard
-                    radiusInside: Theme.radius
-                }
+                FocusRing { target: headerTrigger; radiusInside: Theme.radius }
             }
 
             contentItem: Item {}
@@ -193,13 +190,11 @@ Item {
             anchors.rightMargin: 32
             spacing: 16
 
-            Poster {
+            Picture {
                 Layout.preferredWidth: 54
                 Layout.preferredHeight: 76
                 Layout.alignment: Qt.AlignVCenter
                 source: root.poster
-                border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.12)
                 Accessible.ignored: true
             }
 
@@ -299,15 +294,6 @@ Item {
                         ToolTip.timeout: Theme.tooltipTimeout
                         ToolTip.text: text
                         Accessible.name: "Reintentar episodios fallidos de " + root.title
-                        Accessible.onPressAction: activeRetryButton.click()
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            activeRetryButton.click()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            activeRetryButton.click()
-                        }
                         onClicked: root.downloads.retryFailed(root.slug)
                     }
 
@@ -342,18 +328,18 @@ Item {
                     HoverHandler { id: activeEngineHover }
                 }
 
-                TransferBar {
+                ProgressBar {
                     Layout.fillWidth: true
                     Layout.maximumWidth: 400
                     Layout.topMargin: 3
                     value: root.progress
-                    busy: root.running && root.progress === 0
+                    indeterminate: root.running && root.progress === 0
                     tone: root.barTone
                     Accessible.name: root.activeSummaryLine
                 }
             }
 
-            // Strictly NEUTRAL secondary Fluent button in both collapsed and expanded states.
+            // Strictly neutral secondary button in both collapsed and expanded states.
             Button {
                 id: activeExpandButton
                 visible: root.taskCount > 0
@@ -368,15 +354,6 @@ Item {
                                  + root.title + " (" + root.taskCount + ")"
                 Accessible.checkable: true
                 Accessible.checked: root.expanded
-                Accessible.onPressAction: activeExpandButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    activeExpandButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    activeExpandButton.click()
-                }
                 onClicked: root.toggled()
 
                 contentItem: RowLayout {
@@ -419,15 +396,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: text + " " + root.title
-                Accessible.onPressAction: activeTransport.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    activeTransport.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    activeTransport.click()
-                }
                 onClicked: {
                     if (kind === "pause")
                         root.downloads.pauseSeries(root.slug)
@@ -449,15 +417,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: "Más opciones de " + root.title
-                Accessible.onPressAction: activeMore.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    activeMore.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    activeMore.click()
-                }
                 onClicked: root.menuRequested(activeMore)
             }
         }
@@ -469,7 +428,7 @@ Item {
             anchors.fill: parent
             spacing: 0
 
-            Poster {
+            Picture {
                 Layout.leftMargin: 32
                 Layout.preferredWidth: 48
                 Layout.preferredHeight: 68
@@ -557,15 +516,6 @@ Item {
                             ToolTip.timeout: Theme.tooltipTimeout
                             ToolTip.text: text
                             Accessible.name: "Reintentar episodios fallidos de " + root.title
-                            Accessible.onPressAction: retry.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                retry.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                retry.click()
-                            }
                             onClicked: root.downloads.retryFailed(root.slug)
                         }
                     }
@@ -607,12 +557,12 @@ Item {
                 Layout.leftMargin: 24
                 Layout.fillHeight: true
 
-                TransferBar {
+                ProgressBar {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
                     visible: root.queued
                     value: root.progress
-                    busy: root.running && root.progress === 0
+                    indeterminate: root.running && root.progress === 0
                     tone: root.barTone
                     Accessible.name: root.summary
                 }
@@ -625,15 +575,6 @@ Item {
                     text: root.filesGone ? "Volver a descargar" : root.watchText
                     icon.source: Theme.source(root.filesGone ? Theme.icon.download : Theme.icon.play)
                     Accessible.name: text + " — " + root.title
-                    Accessible.onPressAction: completedPrimaryButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        completedPrimaryButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        completedPrimaryButton.click()
-                    }
                     onClicked: root.filesGone ? root.downloads.downloadAgain(root.slug)
                                               : root.downloads.watchNext(root.slug)
                 }
@@ -651,15 +592,6 @@ Item {
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: text
                     Accessible.name: text + " — " + root.title
-                    Accessible.onPressAction: completedCompactButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        completedCompactButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        completedCompactButton.click()
-                    }
                     onClicked: root.filesGone ? root.downloads.downloadAgain(root.slug)
                                               : root.downloads.watchNext(root.slug)
                 }
@@ -684,15 +616,6 @@ Item {
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: text
                     Accessible.name: "Más opciones de " + root.title
-                    Accessible.onPressAction: more.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        more.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        more.click()
-                    }
                     onClicked: root.menuRequested(more)
                 }
 
@@ -722,15 +645,6 @@ Item {
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: text
                     Accessible.name: text + " — " + root.title
-                    Accessible.onPressAction: rowActionButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        rowActionButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        rowActionButton.click()
-                    }
                     onClicked: {
                         if (kind === "pause")
                             root.downloads.pauseSeries(root.slug)
@@ -767,15 +681,6 @@ Item {
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: "Iniciar ahora saltando pausa, horario y límite"
                     Accessible.name: "Forzar descarga de " + root.title
-                    Accessible.onPressAction: seriesForceButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        seriesForceButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        seriesForceButton.click()
-                    }
                     onClicked: root.downloads.forceSeries(root.slug)
                 }
 
@@ -793,15 +698,6 @@ Item {
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: "Forzar descarga"
                     Accessible.name: "Forzar descarga de " + root.title
-                    Accessible.onPressAction: seriesForceCompactButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        seriesForceCompactButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        seriesForceCompactButton.click()
-                    }
                     onClicked: root.downloads.forceSeries(root.slug)
                 }
             }
@@ -917,7 +813,7 @@ Item {
                             Layout.minimumWidth: 68
                             Layout.maximumWidth: 68
                             text: "EP."
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.micro
                             font.weight: Font.Bold
                         }
@@ -927,7 +823,7 @@ Item {
                             Layout.minimumWidth: root.narrow ? 132 : 210
                             Layout.maximumWidth: root.narrow ? 132 : 210
                             text: "PROGRESO"
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.micro
                             font.weight: Font.Bold
                         }
@@ -937,7 +833,7 @@ Item {
                             Layout.minimumWidth: root.narrow ? 92 : 120
                             Layout.maximumWidth: root.narrow ? 92 : 120
                             text: "ESTADO"
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.micro
                             font.weight: Font.Bold
                         }
@@ -948,7 +844,7 @@ Item {
                             Layout.minimumWidth: 96
                             Layout.maximumWidth: 96
                             text: "VELOCIDAD"
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.micro
                             font.weight: Font.Bold
                         }
@@ -956,7 +852,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             text: "TAMAÑO · RESTANTE"
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.micro
                             font.weight: Font.Bold
                             elide: Text.ElideRight

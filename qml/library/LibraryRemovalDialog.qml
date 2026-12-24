@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 ModalDialog {
     id: dialog
@@ -69,11 +69,12 @@ ModalDialog {
         }
     }
     footer: DialogButtonBox {
-        AccentButton {
+        defaultButton: archiveButton
+        Button {
             id: archiveButton
+            highlighted: true
             visible: !dialog.archived
             text: "Archivar"
-            implicitHeight: 32
             DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: {
                 if (dialog.model.archive(dialog.slugs, true)) {
@@ -92,29 +93,11 @@ ModalDialog {
                     dialog.completed()
                 }
             }
-            Accessible.onPressAction: removeButton.click()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                removeButton.click()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                removeButton.click()
-            }
         }
         Button {
             id: cancelButton
             text: "Cancelar"
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Accessible.onPressAction: dialog.reject()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
         }
     }
 }

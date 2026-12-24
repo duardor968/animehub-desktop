@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Today's airing episodes among followed library anime ("Hoy · <Día>"), with a direct
 // "Ver horario" jump to the top-level Horario tab. Stays visible with a compact dignified
@@ -97,11 +97,7 @@ Column {
                 color: staleHover.hovered ? Theme.ink : Theme.muted
             }
 
-            FocusFrame {
-                target: staleInfo
-                radiusInside: 3
-                visible: staleInfo.activeFocus && InputModality.keyboard
-            }
+            FocusRing { target: staleInfo; anchors.fill: staleInfo; radiusInside: 3 }
         }
 
         // Stacked mode extends a hairline across the section, matching Shelf headers.
@@ -165,10 +161,7 @@ Column {
                 }
             }
 
-            FocusFrame {
-                radiusInside: Theme.radiusSm
-                visible: scheduleLink.activeFocus && InputModality.keyboard
-            }
+            FocusRing { target: scheduleLink; radiusInside: Theme.radiusSm }
         }
     }
 
@@ -191,7 +184,7 @@ Column {
         font.pixelSize: Theme.small
     }
 
-    // Clean AbstractButton row (replaces ItemDelegate to eliminate FluentWinUI3's stray left bar).
+    // Clean AbstractButton row.
     component AgendaEntryRow: AbstractButton {
         id: entry
 
@@ -239,7 +232,7 @@ Column {
             id: rowLayout
             spacing: 10
 
-            Poster {
+            Picture {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 51
                 Layout.alignment: Qt.AlignVCenter
@@ -256,7 +249,7 @@ Column {
                     id: name
                     Layout.fillWidth: true
                     text: entry.modelData.title ?? ""
-                    color: entry.hovered ? Theme.accentInk : Theme.ink
+                    color: Theme.ink
                     font.pixelSize: root.rail ? Theme.small : Theme.body
                     font.weight: Font.Medium
                     wrapMode: Text.NoWrap
@@ -289,10 +282,7 @@ Column {
             }
         }
 
-        FocusFrame {
-            radiusInside: Theme.radius
-            visible: entry.activeFocus && InputModality.keyboard
-        }
+        FocusRing { target: entry; radiusInside: Theme.radius }
     }
 
     // Rail mode: single-column vertical list.

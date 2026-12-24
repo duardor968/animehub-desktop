@@ -144,9 +144,8 @@ void InputModality::settle() {
     if (!visual_focus && !other_focus_reason) {
         return;
     }
-    // Fluent draws its focus frame on keyboard focus and OtherFocusReason, not on
-    // MouseFocusReason; giving the same focus back with the pointer's reason hides the frame
-    // while keeping active focus intact.
+    // A control shows its ring on keyboard focus, not on MouseFocusReason: giving the same focus
+    // back with the pointer's reason hides the ring while keeping active focus intact.
     item->setFocus(false, Qt::OtherFocusReason);
     item->forceActiveFocus(Qt::MouseFocusReason);
 }

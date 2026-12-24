@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Pages of fifty episodes, as on the web: the span in a drop-down, with ‹ › beside it.
 RowLayout {
@@ -28,9 +28,6 @@ RowLayout {
         ToolTip.delay: Theme.tooltipDelay
         ToolTip.timeout: Theme.tooltipTimeout
         ToolTip.text: text
-        Accessible.onPressAction: click()
-        Keys.onReturnPressed: event => { event.accepted = true; click() }
-        Keys.onEnterPressed: event => { event.accepted = true; click() }
         onClicked: root.go(root.episodes.page - 1)
     }
 
@@ -58,9 +55,6 @@ RowLayout {
         ToolTip.delay: Theme.tooltipDelay
         ToolTip.timeout: Theme.tooltipTimeout
         ToolTip.text: text
-        Accessible.onPressAction: click()
-        Keys.onReturnPressed: event => { event.accepted = true; click() }
-        Keys.onEnterPressed: event => { event.accepted = true; click() }
         onClicked: root.go(root.episodes.page + 1)
     }
 }

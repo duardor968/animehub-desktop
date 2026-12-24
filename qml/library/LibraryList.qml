@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // The library as a list, as Steam's: the way home and to the grid, a search, one filter, and a
 // line per anime, bright with something unwatched on disk and dim with nothing to watch.
@@ -131,11 +131,11 @@ Rectangle {
 
         background: Rectangle {
             radius: Theme.radius
-            color: viewBtn.active ? "#232b38"
+            color: viewBtn.active ? Tokens.layer(0.12)
                    : viewBtn.down ? Theme.pressSubtle
                    : viewBtn.hovered ? Theme.hoverSubtle : "transparent"
             border.width: viewBtn.active ? 1 : 0
-            border.color: "#333f52"
+            border.color: Tokens.hairline
             Behavior on color { ColorAnimation { duration: 110 } }
 
             Rectangle {
@@ -160,7 +160,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignVCenter
                     glyph: viewBtn.glyphCode
                     size: 14
-                    color: viewBtn.active ? Theme.accentInk : Theme.muted
+                    color: viewBtn.active ? Theme.ink : Theme.muted
                 }
 
                 Label {
@@ -168,7 +168,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: viewBtn.text
-                    color: viewBtn.active ? Theme.accentInk
+                    color: viewBtn.active ? Theme.ink
                            : viewBtn.hovered ? Theme.ink : Theme.muted
                     font.pixelSize: Theme.small
                     font.weight: viewBtn.active ? Font.DemiBold : Font.Normal
@@ -178,10 +178,7 @@ Rectangle {
             }
         }
 
-        FocusFrame {
-            radiusInside: Theme.radius
-            visible: viewBtn.activeFocus && InputModality.keyboard
-        }
+        FocusRing { target: viewBtn; radiusInside: Theme.radius }
     }
 
     color: Theme.pane
@@ -218,7 +215,7 @@ Rectangle {
             }
         }
 
-        SearchBox {
+        SearchField {
             id: search
             Layout.fillWidth: true
             Layout.leftMargin: 12
@@ -246,7 +243,6 @@ Rectangle {
                 text: label
                 onClicked: filterMenu.show(filterButton)
                 Accessible.name: "Mostrar: " + label
-                Accessible.onPressAction: click()
 
                 contentItem: RowLayout {
                     spacing: 8
@@ -279,9 +275,8 @@ Rectangle {
                         id: filterAll
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.All
                         text: root.filterNames[LibraryModel.All] + " (" + root.model.filterCounts[LibraryModel.All] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.All)
                     }
 
@@ -289,9 +284,8 @@ Rectangle {
                         id: filterToWatch
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.ToWatch
                         text: root.filterNames[LibraryModel.ToWatch] + " (" + root.model.filterCounts[LibraryModel.ToWatch] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.ToWatch)
                     }
 
@@ -299,9 +293,8 @@ Rectangle {
                         id: filterWatching
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Watching
                         text: root.filterNames[LibraryModel.Watching] + " (" + root.model.filterCounts[LibraryModel.Watching] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.Watching)
                     }
 
@@ -309,9 +302,8 @@ Rectangle {
                         id: filterAiring
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Airing
                         text: root.filterNames[LibraryModel.Airing] + " (" + root.model.filterCounts[LibraryModel.Airing] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.Airing)
                     }
 
@@ -319,9 +311,8 @@ Rectangle {
                         id: filterNotStarted
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.NotStarted
                         text: root.filterNames[LibraryModel.NotStarted] + " (" + root.model.filterCounts[LibraryModel.NotStarted] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.NotStarted)
                     }
 
@@ -329,9 +320,8 @@ Rectangle {
                         id: filterWatched
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Watched
                         text: root.filterNames[LibraryModel.Watched] + " (" + root.model.filterCounts[LibraryModel.Watched] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.Watched)
                     }
 
@@ -339,20 +329,18 @@ Rectangle {
                         id: filterFavorites
                         readonly property bool active: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
                         text: root.filterNames[LibraryModel.Favorites] + " (" + root.model.filterCounts[LibraryModel.Favorites] + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.selectFilter(LibraryModel.Favorites)
                     }
 
                     MenuEntry {
                         id: filterArchived
-                        property bool wanted: root.model.archivedCount > 0
+                        wanted: root.model.archivedCount > 0
                         readonly property bool active: root.model.archivedOnly
                         text: "Archivo (" + root.model.archivedCount + ")"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.archiveRequested()
                     }
 
@@ -365,9 +353,8 @@ Rectangle {
                         id: filterOnDisk
                         readonly property bool active: root.model.onDiskOnly
                         text: "Solo en disco"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.model.onDiskOnly = !root.model.onDiskOnly
                     }
 
@@ -375,9 +362,8 @@ Rectangle {
                         id: filterGrouped
                         readonly property bool active: root.model.grouped
                         text: "Agrupar por franquicia"
-                        glyph: active ? Theme.icon.check : ""
-                        Accessible.checkable: true
-                        Accessible.checked: active
+                        ticks: true
+                        on: active
                         onTriggered: root.model.grouped = !root.model.grouped
                     }
                 }
@@ -395,7 +381,6 @@ Rectangle {
                 text: root.model.allExpanded ? "Contraer todas las franquicias"
                                              : "Expandir todas las franquicias"
                 Accessible.name: text
-                Accessible.onPressAction: click()
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
@@ -535,9 +520,7 @@ Rectangle {
 
                 // Fluent frames the row reached with Tab; the arrows move the keyboard without
                 // that, so the same frame is drawn here.
-                FocusFrame {
-                    visible: row.activeFocus && !row.visualFocus && InputModality.keyboard
-                }
+                FocusRing { target: row }
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
@@ -590,7 +573,7 @@ Rectangle {
                         }
                     }
 
-                    Poster {
+                    Picture {
                         Layout.preferredWidth: 20
                         Layout.preferredHeight: 28
                         Layout.alignment: Qt.AlignVCenter
@@ -605,7 +588,7 @@ Rectangle {
                         elide: Text.ElideRight
                         font.pixelSize: Theme.body
                         font.weight: row.highlighted ? Font.DemiBold : Font.Normal
-                        color: row.highlighted ? Theme.accentInk : (row.ready ? Theme.ink : Theme.muted)
+                        color: row.highlighted ? Theme.ink : (row.ready ? Theme.ink : Theme.muted)
                     }
 
                     Rectangle {
@@ -642,15 +625,6 @@ Rectangle {
                 Button {
                     Layout.alignment: Qt.AlignHCenter
                     text: parent.searching ? "Buscar en el catálogo" : "Mostrar todos"
-                    Accessible.onPressAction: click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        clicked()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        clicked()
-                    }
                     onClicked: {
                         if (parent.searching) {
                             root.searchCatalog(root.model.search)
@@ -699,15 +673,13 @@ Rectangle {
 
         MenuEntry {
             id: openRow
-            glyph: Theme.icon.openExternal
             text: rowMenu.rowIsGroup ? "Abrir franquicia" : "Abrir anime"
             onTriggered: root.activateRow(rowMenu.rowIndex, false)
         }
 
         MenuEntry {
             id: createRow
-            property bool wanted: !rowMenu.rowIsGroup
-            glyph: Theme.icon.add
+            wanted: !rowMenu.rowIsGroup
             text: "Crear franquicia…"
             onTriggered: root.createFranchiseRequested(rowMenu.rowSlug, rowMenu.rowTitle)
         }
@@ -719,8 +691,7 @@ Rectangle {
 
         MenuEntry {
             id: toggleAllGroupsRow
-            property bool wanted: root.model.grouped && root.model.hasGroups
-            glyph: root.model.allExpanded ? Theme.icon.collapseAll : Theme.icon.expandAll
+            wanted: root.model.grouped && root.model.hasGroups
             text: root.model.allExpanded ? "Contraer todas las franquicias"
                                          : "Expandir todas las franquicias"
             onTriggered: root.model.allExpanded ? root.model.collapseAll() : root.model.expandAll()
@@ -734,8 +705,7 @@ Rectangle {
         MenuEntry {
             id: restoreRow
             objectName: "restoreArchivedEntry"
-            property bool wanted: !rowMenu.rowIsGroup && root.model.archivedOnly
-            glyph: Theme.icon.undo
+            wanted: !rowMenu.rowIsGroup && root.model.archivedOnly
             text: "Restaurar a la biblioteca"
             onTriggered: {
                 if (!root.model.archive([rowMenu.rowSlug], false))
@@ -745,8 +715,7 @@ Rectangle {
 
         MenuEntry {
             id: removeRow
-            property bool wanted: !rowMenu.rowIsGroup
-            glyph: root.model.archivedOnly ? Theme.icon.trash : Theme.icon.remove
+            wanted: !rowMenu.rowIsGroup
             text: root.model.archivedOnly ? "Eliminar…" : "Quitar de la biblioteca…"
             onTriggered: root.removeRequested(rowMenu.rowSlug, rowMenu.rowTitle)
         }

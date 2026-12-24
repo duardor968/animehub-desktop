@@ -1,6 +1,6 @@
 import QtQuick
-import QtQuick.Controls
 import AnimeHub
+import AnimeHub.Controls
 
 // Confirmation dialog shown ONLY when applying a ready update while active downloads are running.
 ModalDialog {
@@ -17,7 +17,7 @@ ModalDialog {
     onOpened: confirmButton.forceActiveFocus(InputModality.reason)
     onAccepted: dialog.updater.applyAndRestart()
 
-    // Fixed width: Fluent's Dialog loops when its content follows availableWidth.
+    // Fixed width: a Dialog loops when its content follows availableWidth.
     Label {
         width: 412
         wrapMode: Text.Wrap
@@ -34,15 +34,13 @@ ModalDialog {
 
     // Windows order: primary action on the left, secondary on the right.
     footer: DialogButtonBox {
-        AccentButton {
+        defaultButton: confirmButton
+        Button {
             id: confirmButton
+            highlighted: true
             objectName: "updateRestartConfirmButton"
             text: "Actualizar y reiniciar"
-            glyphCode: Theme.icon.update
-            fontPixelSize: Theme.small
-            implicitHeight: 32
-            leftPadding: 13
-            rightPadding: 13
+            icon.source: Theme.source(Theme.icon.update)
             DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
         }
 
@@ -50,16 +48,7 @@ ModalDialog {
             id: laterButton
             text: "Más tarde"
             Accessible.name: "Más tarde"
-            Accessible.onPressAction: laterButton.click()
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                laterButton.click()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                laterButton.click()
-            }
         }
     }
 }

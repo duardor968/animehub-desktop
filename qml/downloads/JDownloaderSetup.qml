@@ -1,8 +1,8 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // JDownloader for the servers AnimeHub does not download: installing it (only when this PC
 // has none), how it is reached, and a test that turns it on and sends the waiting episodes to
@@ -122,18 +122,9 @@ ModalDialog {
     // Enter acts on a button inside the steps, not on the footer's main one.
     component StepButton: Button {
         id: stepBtn
-        Accessible.onPressAction: stepBtn.click()
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            stepBtn.click()
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            stepBtn.click()
-        }
     }
 
-    // Fixed widths: Fluent's Dialog loops when its content follows it. Only the step on view
+    // Fixed widths: a Dialog loops when its content follows it. Only the step on view
     // takes room: the dialog is as tall as it.
     ColumnLayout {
         width: dialog.columnWidth
@@ -302,25 +293,18 @@ ModalDialog {
 
     // Windows' wizard order: Atrás, the main action, Cancelar.
     footer: DialogButtonBox {
+        defaultButton: primary
         Button {
             id: backButton
             visible: dialog.step > dialog.first
             text: "Atrás"
             enabled: !dialog.jd.testing
             DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-            Accessible.onPressAction: backButton.click()
             onClicked: dialog.step -= 1
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                backButton.click()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                backButton.click()
-            }
         }
-        AccentButton {
+        Button {
             id: primary
+            highlighted: true
             text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
             enabled: dialog.canGoOn && !dialog.jd.testing
             DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
@@ -330,15 +314,6 @@ ModalDialog {
             id: cancelButton
             text: "Cancelar"
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Accessible.onPressAction: dialog.reject()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
         }
     }
 

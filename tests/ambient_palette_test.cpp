@@ -3,10 +3,12 @@
 
 #include <QBuffer>
 #include <QColor>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -25,36 +27,27 @@
 #include <vector>
 
 using animehub::app::AmbientPalette;
+using animehub::app::WashProvider;
 using animehub::testing::HttpTestServer;
 
 namespace {
 
+using Grid = AmbientPalette::Grid;
+
+QRgb cell(const Grid& grid, int column, int row) {
+    return grid.at(static_cast<std::size_t>(row * AmbientPalette::kColumns + column));
+}
+
+// The wash of a grid, as the image loader asks for it.
+QImage paint(AmbientPalette& palette, const QUrl& picture, bool dark) {
+    const auto source = palette.wash(picture, dark);
+    WashProvider provider;
+    return provider.requestImage(source.path().sliced(1), nullptr, {});
+}
+
 float circularHueDistance(float a, float b) {
     const float diff = std::fabs(a - b);
     return std::min(diff, 360.0f - diff);
-}
-
-void verifyDarkSafeChromaticBounds(const AmbientPalette::Palette& palette) {
-    QVERIFY(palette.primary.isValid());
-    QVERIFY(palette.secondary.isValid());
-    QVERIFY(palette.tertiary.isValid());
-
-    for (const QColor& tone : {palette.primary, palette.secondary, palette.tertiary}) {
-        QVERIFY2(tone.hsvSaturationF() >= 0.24f && tone.hsvSaturationF() <= 0.44f,
-                 qPrintable(QStringLiteral("saturation %1 out of [0.24, 0.44] for %2")
-                                .arg(tone.hsvSaturationF())
-                                .arg(tone.name())));
-    }
-    QVERIFY2(
-        palette.primary.valueF() >= 0.34f && palette.primary.valueF() <= 0.46f,
-        qPrintable(
-            QStringLiteral("primary value %1 out of [0.34, 0.46]").arg(palette.primary.valueF())));
-    QVERIFY2(palette.secondary.valueF() >= 0.28f && palette.secondary.valueF() <= 0.40f,
-             qPrintable(QStringLiteral("secondary value %1 out of [0.28, 0.40]")
-                            .arg(palette.secondary.valueF())));
-    QVERIFY2(palette.tertiary.valueF() >= 0.22f && palette.tertiary.valueF() <= 0.34f,
-             qPrintable(QStringLiteral("tertiary value %1 out of [0.22, 0.34]")
-                            .arg(palette.tertiary.valueF())));
 }
 
 QImage makeTwoTonePoster() {
@@ -107,110 +100,105 @@ private slots:
         AmbientPalette::configure(QString());
     }
 
-    void solidColorsClampToDarkSafeBounds_data() {
+    // Whatever the picture, white text reads on the dark theme's wash and dark text on the light
+    // one's, and its hue is the picture's.
+    void textReadsOnTheWash_data() {
         QTest::addColumn<QColor>("source");
         QTest::newRow("red") << QColor(0xff, 0x20, 0x20);
         QTest::newRow("green") << QColor(0x20, 0xe0, 0x30);
         QTest::newRow("blue") << QColor(0x18, 0x70, 0xff);
         QTest::newRow("gold") << QColor(0xf0, 0xc0, 0x20);
         QTest::newRow("purple") << QColor(0x90, 0x30, 0xe0);
+        QTest::newRow("grey") << QColor(0x80, 0x80, 0x80);
+        QTest::newRow("black") << QColor(0, 0, 0);
+        QTest::newRow("white") << QColor(0xff, 0xff, 0xff);
     }
 
-    void solidColorsClampToDarkSafeBounds() {
+    void textReadsOnTheWash() {
         QFETCH(QColor, source);
-        QImage image(64, 90, QImage::Format_RGBA8888);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(640, 90, QImage::Format_RGBA8888);
         image.fill(source);
+        const auto path = dir.filePath(QStringLiteral("picture.png"));
+        QVERIFY(image.save(path));
+        const auto url = QUrl::fromLocalFile(path);
+        AmbientPalette palette;
+        (void)palette.wash(url, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!palette.pending(url), 5000);
 
-        const auto palette = AmbientPalette::extractFromImage(image);
-        verifyDarkSafeChromaticBounds(palette);
-
-        const float expected_hue = source.hsvHueF() * 360.0f;
-        const float actual_hue = palette.primary.hsvHueF() * 360.0f;
-        QVERIFY2(circularHueDistance(expected_hue, actual_hue) <= 20.0f,
-                 qPrintable(QStringLiteral("expected hue near %1, got %2 (%3)")
-                                .arg(expected_hue)
-                                .arg(actual_hue)
-                                .arg(palette.primary.name())));
-    }
-
-    void neutralAndDegenerateImagesProduceCoolSlate() {
-        const QList<QImage> cases = {
-            QImage(),
-            [] {
-                QImage img(64, 90, QImage::Format_RGBA8888);
-                img.fill(Qt::transparent);
-                return img;
-            }(),
-            [] {
-                QImage img(64, 90, QImage::Format_RGBA8888);
-                img.fill(QColor(0, 0, 0));
-                return img;
-            }(),
-            [] {
-                QImage img(64, 90, QImage::Format_RGBA8888);
-                img.fill(QColor(255, 255, 255));
-                return img;
-            }(),
-            [] {
-                QImage img(64, 90, QImage::Format_RGBA8888);
-                img.fill(QColor(128, 128, 128));
-                return img;
-            }(),
-        };
-
-        for (const QImage& image : cases) {
-            const auto palette = AmbientPalette::extractFromImage(image);
-            QVERIFY(palette.primary.isValid());
-            QVERIFY(palette.secondary.isValid());
-            QVERIFY(palette.tertiary.isValid());
-            for (const QColor& tone : {palette.primary, palette.secondary, palette.tertiary}) {
-                QVERIFY(tone.hsvSaturationF() <= 0.20f);
-                const float hue = tone.hsvHueF() * 360.0f;
-                QVERIFY2(hue >= 195.0f && hue <= 235.0f,
-                         qPrintable(QStringLiteral("cool slate hue out of range: %1").arg(hue)));
+        for (const bool dark : {true, false}) {
+            const auto wash = paint(palette, url, dark);
+            QVERIFY(!wash.isNull());
+            for (const auto point : {QPoint(0, 0), QPoint(wash.width() / 2, wash.height() / 2),
+                                     QPoint(wash.width() - 1, wash.height() - 1)}) {
+                const auto tone = wash.pixelColor(point);
+                const float lightness = tone.lightnessF();
+                QVERIFY2(dark ? lightness >= 0.14F && lightness <= 0.39F
+                              : lightness >= 0.75F && lightness <= 0.89F,
+                         qPrintable(QStringLiteral("%1 in the %2 theme")
+                                        .arg(tone.name(), dark ? QStringLiteral("dark")
+                                                               : QStringLiteral("light"))));
+                if (source.hslSaturationF() > 0) {
+                    QVERIFY(circularHueDistance(source.hslHueF() * 360.0F,
+                                                tone.hslHueF() * 360.0F) <= 8.0F);
+                } else {
+                    QVERIFY(tone.hslSaturationF() <= 0.02F);
+                }
             }
-            QVERIFY(palette.primary.valueF() >= 0.34f && palette.primary.valueF() <= 0.46f);
-            QVERIFY(palette.secondary.valueF() >= 0.28f && palette.secondary.valueF() <= 0.40f);
-            QVERIFY(palette.tertiary.valueF() >= 0.22f && palette.tertiary.valueF() <= 0.34f);
         }
     }
 
-    void twoTonePosterWithWhiteLogoExtractsDistinctTones() {
-        const QImage poster = makeTwoTonePoster();
-        const auto palette = AmbientPalette::extractFromImage(poster);
-        verifyDarkSafeChromaticBounds(palette);
+    // The colours stay where the picture has them, and melt into each other without a step.
+    void theWashKeepsThePicturesLayout() {
+        const auto grid = AmbientPalette::averages(makeTwoTonePoster());
+        QVERIFY(circularHueDistance(QColor(cell(grid, 0, 1)).hslHueF() * 360.0F, 205.0F) <= 12.0F);
+        QVERIFY(circularHueDistance(QColor(cell(grid, 4, 1)).hslHueF() * 360.0F, 11.0F) <= 12.0F);
 
-        const float primary_hue = palette.primary.hsvHueF() * 360.0f;
-        const float secondary_hue = palette.secondary.hsvHueF() * 360.0f;
-        QVERIFY2(
-            circularHueDistance(primary_hue, secondary_hue) >= 45.0f,
-            qPrintable(QStringLiteral("primary %1 (%2 deg) and secondary %3 (%4 deg) too close")
-                           .arg(palette.primary.name())
-                           .arg(primary_hue)
-                           .arg(palette.secondary.name())
-                           .arg(secondary_hue)));
-        // Dominant area is steel-cyan blue (~205 deg); secondary block is warm crimson (~11 deg).
-        QVERIFY(circularHueDistance(primary_hue, 205.0f) <= 25.0f);
-        QVERIFY(circularHueDistance(secondary_hue, 11.0f) <= 25.0f);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("poster.png"));
+        QVERIFY(makeTwoTonePoster().save(path));
+        const auto url = QUrl::fromLocalFile(path);
+        AmbientPalette palette;
+        (void)palette.wash(url, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!palette.pending(url), 5000);
+        const auto wash = paint(palette, url, true);
+        const int middle = wash.height() / 2;
+        QVERIFY(wash.pixelColor(0, middle).blue() > wash.pixelColor(0, middle).red());
+        QVERIFY(wash.pixelColor(wash.width() - 1, middle).red() >
+                wash.pixelColor(wash.width() - 1, middle).blue());
+        for (int x = 1; x < wash.width(); ++x) {
+            const auto a = wash.pixelColor(x - 1, middle);
+            const auto b = wash.pixelColor(x, middle);
+            QVERIFY(std::max({std::abs(a.red() - b.red()), std::abs(a.green() - b.green()),
+                              std::abs(a.blue() - b.blue())}) <= 6);
+        }
     }
 
-    void invalidAndEmptyUrlsReturnFallbackImmediately() {
+    void nothingToPaint() {
         AmbientPalette palette;
-        const QList<QUrl> invalid_urls = {
-            QUrl(),
-            QUrl(QStringLiteral("not-a-valid-scheme-url")),
-            QUrl(QStringLiteral("ftp://example.com/poster.png")),
-        };
-        for (const QUrl& url : invalid_urls) {
-            const QVariantMap result = palette.colorsFor(url);
-            QCOMPARE(result.value(QStringLiteral("primary")).toString(), QStringLiteral("#273549"));
-            QCOMPARE(result.value(QStringLiteral("secondary")).toString(),
-                     QStringLiteral("#1f293a"));
-            QCOMPARE(result.value(QStringLiteral("tertiary")).toString(),
-                     QStringLiteral("#181f2c"));
-            QCOMPARE(result.value(QStringLiteral("ready")).toBool(), false);
+        for (const QUrl& url : {QUrl(), QUrl(QStringLiteral("not-a-valid-scheme-url")),
+                                QUrl(QStringLiteral("ftp://example.com/poster.png"))}) {
+            QVERIFY(palette.wash(url, true).isEmpty());
+            QVERIFY(!palette.pending(url));
         }
         QCOMPARE(palette.revision(), 0);
+
+        // One that cannot be read: said once, so that whoever waits goes on without it.
+        const auto missing = QUrl::fromLocalFile(QStringLiteral("/no/such/poster.png"));
+        QVERIFY(palette.wash(missing, true).isEmpty());
+        QVERIFY(palette.pending(missing));
+        QTRY_VERIFY_WITH_TIMEOUT(!palette.pending(missing), 5000);
+        QCOMPARE(palette.revision(), 1);
+        QVERIFY(palette.wash(missing, true).isEmpty());
+        QVERIFY(!palette.pending(missing));
+
+        WashProvider provider;
+        for (const auto& id : {QStringLiteral("dark/"), QStringLiteral("dark/zz"), QString(),
+                               QStringLiteral("dark/") + QString(90, u'z')}) {
+            QVERIFY(provider.requestImage(id, nullptr, {}).isNull());
+        }
     }
 
     void localFileAsyncExtractionCachesAndReloads() {
@@ -221,26 +209,35 @@ private slots:
 
         const QImage poster = makeTwoTonePoster();
         QVERIFY(poster.save(poster_path, "PNG"));
-        const auto expected = AmbientPalette::extractFromImage(poster);
         const QUrl poster_url = QUrl::fromLocalFile(poster_path);
 
+        // Version 1 kept three tones per picture: they are taken again, not misread.
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("cache")));
+        {
+            QFile old(cache_path);
+            QVERIFY(old.open(QIODevice::WriteOnly));
+            old.write(QJsonDocument(QJsonObject{{QStringLiteral("version"), 1},
+                                                {QStringLiteral("entries"),
+                                                 QJsonArray{QJsonObject{
+                                                     {QStringLiteral("url"), poster_url.toString()},
+                                                     {QStringLiteral("colors"),
+                                                      QJsonArray{QStringLiteral("#273549"),
+                                                                 QStringLiteral("#1f293a"),
+                                                                 QStringLiteral("#181f2c")}}}}}})
+                          .toJson());
+        }
+
         AmbientPalette::configure(cache_path);
+        QUrl extracted;
         {
             AmbientPalette first;
-            const QVariantMap initial = first.colorsFor(poster_url);
-            QCOMPARE(initial.value(QStringLiteral("ready")).toBool(), false);
-            QCOMPARE(initial.value(QStringLiteral("primary")).toString(),
-                     QStringLiteral("#273549"));
+            QVERIFY(first.wash(poster_url, true).isEmpty());
+            QVERIFY(first.pending(poster_url));
 
             QTRY_VERIFY_WITH_TIMEOUT(first.revision() > 0, 5000);
-            const QVariantMap extracted = first.colorsFor(poster_url);
-            QCOMPARE(extracted.value(QStringLiteral("ready")).toBool(), true);
-            QCOMPARE(extracted.value(QStringLiteral("primary")).toString(),
-                     expected.primary.name());
-            QCOMPARE(extracted.value(QStringLiteral("secondary")).toString(),
-                     expected.secondary.name());
-            QCOMPARE(extracted.value(QStringLiteral("tertiary")).toString(),
-                     expected.tertiary.name());
+            extracted = first.wash(poster_url, true);
+            QVERIFY(extracted.toString().startsWith(u"image://wash/dark/"));
+            QVERIFY(first.wash(poster_url, false).toString().startsWith(u"image://wash/light/"));
         } // Destructor flushes pending debounced save.
 
         QVERIFY(QFileInfo::exists(cache_path));
@@ -250,11 +247,8 @@ private slots:
         QVERIFY(doc.isObject());
 
         AmbientPalette second;
-        const QVariantMap reloaded = second.colorsFor(poster_url);
-        QCOMPARE(reloaded.value(QStringLiteral("ready")).toBool(), true);
-        QCOMPARE(reloaded.value(QStringLiteral("primary")).toString(), expected.primary.name());
-        QCOMPARE(reloaded.value(QStringLiteral("secondary")).toString(), expected.secondary.name());
-        QCOMPARE(reloaded.value(QStringLiteral("tertiary")).toString(), expected.tertiary.name());
+        QCOMPARE(second.wash(poster_url, true), extracted);
+        QVERIFY(!second.pending(poster_url));
     }
 
     void httpAsyncExtractionAndCorruptCacheResilience() {
@@ -276,7 +270,6 @@ private slots:
             QVERIFY(buffer.open(QIODevice::WriteOnly));
             QVERIFY(poster.save(&buffer, "PNG"));
         }
-        const auto expected = AmbientPalette::extractFromImage(poster);
 
         HttpTestServer server;
         QVERIFY(server.listen());
@@ -294,16 +287,18 @@ private slots:
 
         AmbientPalette palette;
         const QUrl url = server.url(QStringLiteral("/poster.png"));
-        const QVariantMap initial = palette.colorsFor(url);
-        QCOMPARE(initial.value(QStringLiteral("ready")).toBool(), false);
+        QVERIFY(palette.wash(url, true).isEmpty());
 
         QTRY_VERIFY_WITH_TIMEOUT(palette.revision() > 0, 5000);
-        const QVariantMap extracted = palette.colorsFor(url);
-        QCOMPARE(extracted.value(QStringLiteral("ready")).toBool(), true);
-        QCOMPARE(extracted.value(QStringLiteral("primary")).toString(), expected.primary.name());
-        QCOMPARE(extracted.value(QStringLiteral("secondary")).toString(),
-                 expected.secondary.name());
-        QCOMPARE(extracted.value(QStringLiteral("tertiary")).toString(), expected.tertiary.name());
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const auto copy = local.filePath(QStringLiteral("poster.png"));
+        QVERIFY(poster.save(copy, "PNG"));
+        const auto copy_url = QUrl::fromLocalFile(copy);
+        (void)palette.wash(copy_url, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!palette.pending(copy_url), 5000);
+        QVERIFY(!palette.wash(url, true).isEmpty());
+        QCOMPARE(palette.wash(url, true), palette.wash(copy_url, true));
 
         // Debounced timer flushes valid JSON over the corrupt file without destroying `palette`.
         QTRY_VERIFY_WITH_TIMEOUT(
@@ -370,7 +365,7 @@ private slots:
             return images.back()->property("status").toInt() == 1; // Image.Ready
         };
         const auto ready = [&palette](const QUrl& url) {
-            return palette.colorsFor(url).value(QStringLiteral("ready")).toBool();
+            return !palette.wash(url, true).isEmpty();
         };
 
         // Shown first: the colours read the loader's cache, without a second download.

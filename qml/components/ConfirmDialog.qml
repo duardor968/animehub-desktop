@@ -1,8 +1,9 @@
 import QtQuick
-import QtQuick.Controls
 import AnimeHub
+import AnimeHub.Controls
 
-// A question before something that cannot be undone, with its consequence and two answers.
+// A question before something large or that cannot be undone: what happens, the action by its name
+// and the way back. `ask` opens it.
 ModalDialog {
     id: dialog
 
@@ -20,21 +21,21 @@ ModalDialog {
         open()
     }
 
-    width: 480
+    width: 460
     onOpened: acceptButton.forceActiveFocus(InputModality.reason)
     onAccepted: if (action) action()
 
-    // Fixed widths on both sides: Fluent's Dialog loops when its content follows it.
     Label {
-        width: 432
+        width: dialog.availableWidth
         wrapMode: Text.Wrap
-        color: Theme.ink
+        color: Tokens.secondary
+        lineHeight: 1.2
         text: dialog.detail
     }
 
-    // Windows order: primary action on the left, Cancel on the right.
     footer: DialogButtonBox {
-        AccentButton {
+        defaultButton: acceptButton
+        Button {
             id: acceptButton
             text: dialog.acceptText
             DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
@@ -42,9 +43,6 @@ ModalDialog {
         Button {
             text: dialog.rejectText
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
         }
     }
 }

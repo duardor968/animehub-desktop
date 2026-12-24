@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // The library's home, by task: an atmospheric hero for what to continue watching, "Para ver"
 // posters below it, adaptive "Para descargar" tiles or shelf, and "Hoy" pinned in a fixed right
@@ -138,7 +138,6 @@ Item {
                 title: "Para ver"
                 count: root.library.readyShelf.count
                 model: root.library.readyShelf
-                lead: null
                 onActivated: slug => root.activated(slug)
                 onActed: (slug, episode, action) => root.act(slug, action)
                 onReachedStart: if (hero.visible) hero.forceFocus(Qt.BacktabFocusReason)
@@ -174,9 +173,6 @@ Item {
                         Layout.leftMargin: 12
                         text: "Descargar " + root.library.pendingCount + " episodios"
                         icon.source: Theme.source(Theme.icon.download)
-                        Accessible.onPressAction: click()
-                        Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-                        Keys.onEnterPressed: event => { event.accepted = true; clicked() }
                         onClicked: root.downloadAll()
                     }
 
@@ -236,14 +232,14 @@ Item {
                                     radius: Theme.radius
                                     color: tileCard.hovered || tileAction.hovered ? Theme.hover : Theme.raised
                                     border.width: 1
-                                    border.color: tileCard.hovered || tileAction.hovered ? "#383f4a" : Theme.stroke
+                                    border.color: tileCard.hovered || tileAction.hovered ? Tokens.edge(0.18) : Theme.stroke
                                     Behavior on color { ColorAnimation { duration: 120 } }
                                 }
 
                                 contentItem: RowLayout {
                                     spacing: 12
 
-                                    Poster {
+                                    Picture {
                                         Layout.preferredWidth: 46
                                         Layout.preferredHeight: 64
                                         Layout.alignment: Qt.AlignVCenter
@@ -280,11 +276,7 @@ Item {
                                     }
                                 }
 
-                                FocusFrame {
-                                    target: tileCard
-                                    radiusInside: Theme.radius
-                                    visible: tileCard.activeFocus && InputModality.keyboard
-                                }
+                                FocusRing { target: tileCard; anchors.fill: tileCard; radiusInside: Theme.radius }
                             }
 
                             Button {
@@ -295,10 +287,7 @@ Item {
                                 text: "Descargar"
                                 icon.source: Theme.source(Theme.icon.download)
                                 onClicked: root.act(tile.model.slug, "download")
-                                Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-                                Keys.onEnterPressed: event => { event.accepted = true; clicked() }
                                 Accessible.name: "Descargar " + tile.model.title
-                                Accessible.onPressAction: click()
                             }
                         }
                     }
@@ -321,9 +310,6 @@ Item {
                     visible: root.library.pendingCount > 1
                     text: "Descargar " + root.library.pendingCount + " episodios"
                     icon.source: Theme.source(Theme.icon.download)
-                    Accessible.onPressAction: click()
-                    Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-                    Keys.onEnterPressed: event => { event.accepted = true; clicked() }
                     onClicked: root.downloadAll()
                 }
             }
@@ -415,7 +401,8 @@ Item {
             Layout.alignment: Qt.AlignHCenter
             spacing: 10
 
-            AccentButton {
+            Button {
+                highlighted: true
                 text: "Explorar el catálogo"
                 onClicked: root.browseCatalog()
             }
@@ -423,9 +410,6 @@ Item {
             Button {
                 visible: root.library.total > 0
                 text: "Ver horario"
-                Accessible.onPressAction: click()
-                Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-                Keys.onEnterPressed: event => { event.accepted = true; clicked() }
                 onClicked: root.openSchedule()
             }
         }

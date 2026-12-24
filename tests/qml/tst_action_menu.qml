@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import AnimeHub.Controls
 import QtTest
 import "../../qml/components"
 

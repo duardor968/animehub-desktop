@@ -11,7 +11,6 @@
 #include "smoke_clock.h"
 #include "smoke_driver.h"
 #include "smoke_flow.h"
-#include "tool_tip.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -27,8 +26,10 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlExtensionPlugin>
 #include <QQmlNetworkAccessManagerFactory>
+#include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
@@ -278,7 +279,7 @@ int main(int argc, char* argv[]) {
 #ifdef Q_OS_LINUX
     // The desktop finds AnimeHub's name and icon in the desktop entry of this name.
     QGuiApplication::setDesktopFileName(QStringLiteral(ANIMEHUB_APP_ID));
-    // Theme.iconFont: Segoe Fluent Icons is only on Windows.
+    // Tokens.iconFont: Segoe Fluent Icons is only on Windows.
     QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/uno-fluentui-assets.ttf"));
 #endif
 
@@ -304,6 +305,11 @@ int main(int argc, char* argv[]) {
         QStringLiteral("smoke-page"),
         QStringLiteral("Página: library, catalog, schedule, downloads, settings o linked-devices."),
         QStringLiteral("página"), QStringLiteral("library"));
+    const QCommandLineOption smoke_sheet(
+        QStringLiteral("smoke-sheet"),
+        QStringLiteral("Archivo QML que cubre la ventana en la captura (tests/qml/Pieces.qml)."),
+        QStringLiteral("archivo"));
+    parser.addOption(smoke_sheet);
     const QCommandLineOption smoke_settings(
         QStringLiteral("smoke-settings-page"),
         QStringLiteral("Categoría de Ajustes: downloads, general, network, linked-devices o about "
@@ -480,7 +486,7 @@ int main(int argc, char* argv[]) {
                                   QStringLiteral("system")};
     if (parser.isSet(smoke_theme) && (!smoke || !smokeThemes.contains(parser.value(smoke_theme))))
         return 2;
-    if (parser.isSet(quit_opt) && smoke)
+    if ((parser.isSet(quit_opt) && smoke) || (parser.isSet(smoke_sheet) && !smoke))
         return 2;
     bool waitValid = false;
     const int smokeWait = parser.value(smoke_wait).toInt(&waitValid);
@@ -605,7 +611,7 @@ int main(int argc, char* argv[]) {
         return smoke ? 6 : 0;
     }
 
-    QQuickStyle::setStyle(QStringLiteral("FluentWinUI3"));
+    QQuickStyle::setStyle(QStringLiteral("AnimeHub.Controls"));
     const auto themeName = parser.value(smoke_theme);
     const auto theme = themeName == u"light"    ? Qt::ColorScheme::Light
                        : themeName == u"system" ? Qt::ColorScheme::Unknown
@@ -657,6 +663,7 @@ int main(int argc, char* argv[]) {
     QQmlApplicationEngine engine;
     engine.setNetworkAccessManagerFactory(&images);
     engine.addImageProvider(QStringLiteral("glyph"), new animehub::app::GlyphProvider);
+    engine.addImageProvider(QStringLiteral("wash"), new animehub::app::WashProvider);
     engine.setInitialProperties({{QStringLiteral("app"), QVariant::fromValue(&controller)},
                                  {QStringLiteral("smokeHidden"), smokeHidden},
                                  {QStringLiteral("visible"), !hidden && !smokeHidden}});
@@ -664,7 +671,7 @@ int main(int argc, char* argv[]) {
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
         [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     auto* tokens = engine.singletonInstance<QObject*>("AnimeHub.Controls", "Tokens");
-    if (!tokens || !animehub::app::shareToolTip(engine))
+    if (!tokens)
         return 1;
     tokens->setProperty("scheme", QVariant::fromValue(theme));
     engine.loadFromModule("AnimeHub", "Main");
@@ -716,6 +723,22 @@ int main(int argc, char* argv[]) {
             controller.updater()->previewState(updateStateName);
         }
         QMetaObject::invokeMethod(window, "showPage", Q_ARG(QVariant, QVariant(pageIndex)));
+        if (parser.isSet(smoke_sheet)) {
+            QQmlComponent component(
+                &engine,
+                QUrl::fromLocalFile(QFileInfo(parser.value(smoke_sheet)).absoluteFilePath()));
+            auto* sheet = qobject_cast<QQuickItem*>(component.createWithInitialProperties(
+                {{QStringLiteral("app"), QVariant::fromValue(&controller)},
+                 {QStringLiteral("parent"), QVariant::fromValue(window->contentItem())},
+                 {QStringLiteral("z"), 100},
+                 {QStringLiteral("width"), window->width()},
+                 {QStringLiteral("height"), window->height()}}));
+            if (!sheet) {
+                qCritical("%s", qPrintable(component.errorString()));
+                return 5;
+            }
+            sheet->QObject::setParent(window);
+        }
         if (parser.value(smoke_page).startsWith(u"library")) {
             if (parser.isSet(smoke_view))
                 controller.library()->setGrouped(parser.value(smoke_view) == u"grouped");
@@ -745,8 +768,7 @@ int main(int argc, char* argv[]) {
             auto* dialog = window->findChild<QObject*>(QStringLiteral("settingsDialog"));
             if (!dialog)
                 return 5;
-            // Qt 6.11 Fluent Dialog inherits Popup.Item (enum value 0). Refuse a
-            // separate/native popup rather than altering the product's style for QA.
+            // Popup.Item: a window of its own would show on screen.
             const auto popupType = dialog->property("popupType");
             if (smokeHidden && (!popupType.isValid() || popupType.toInt() != 0))
                 return 5;

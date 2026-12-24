@@ -1,18 +1,16 @@
-#include "app/tool_tip.h"
-
-#include <QQmlEngine>
 #include <QQmlExtensionPlugin>
+#include <QQuickStyle>
 #include <QtQuickTest>
 
 Q_IMPORT_QML_PLUGIN(AnimeHub_ControlsPlugin)
 
-// As main() leaves the engine: the pages of both styles share AnimeHub's tooltip.
+// As main() does: what Qt draws itself wears AnimeHub's style too.
 class Setup : public QObject {
     Q_OBJECT
 
 public slots:
-    void qmlEngineAvailable(QQmlEngine* engine) {
-        QVERIFY(animehub::app::shareToolTip(*engine));
+    void applicationAvailable() {
+        QQuickStyle::setStyle(QStringLiteral("AnimeHub.Controls"));
     }
 };
 

@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // The options of one episode, only those that apply to it; a single menu shared by every row.
 Item {
@@ -44,21 +44,18 @@ Item {
         MenuEntry {
             id: watchedEntry
             text: root.watched ? "Marcar como no visto" : "Marcar como visto"
-            glyph: root.watched ? Theme.icon.undo : Theme.icon.check
             onTriggered: root.watched ? root.view.markUnwatched(root.number)
                                       : root.view.markWatched(root.number)
         }
         MenuEntry {
             id: throughEntry
-            property bool wanted: !root.first
+            wanted: !root.first
             text: "Marcar como visto hasta aquí"
-            glyph: Theme.icon.check
             onTriggered: root.view.markWatchedThrough(root.number)
         }
         MenuEntry {
             id: positionEntry
             text: "Indicar dónde te quedaste…"
-            glyph: Theme.icon.clock
             onTriggered: continueDialog.open()
         }
         MenuSeparator {
@@ -67,9 +64,8 @@ Item {
         }
         MenuEntry {
             id: revealEntry
-            property bool wanted: root.hasFile
+            wanted: root.hasFile
             text: "Mostrar en la carpeta"
-            glyph: Theme.icon.folder
             onTriggered: root.view.showFile(root.number)
         }
         MenuSeparator {
@@ -78,16 +74,14 @@ Item {
         }
         MenuEntry {
             id: cancelEntry
-            property bool wanted: root.downloadState !== ""
+            wanted: root.downloadState !== ""
             text: "Cancelar la descarga"
-            glyph: Theme.icon.cancel
             onTriggered: root.view.cancelDownload(root.number, false)
         }
         MenuEntry {
             id: trashEntry
-            property bool wanted: root.hasFile
+            wanted: root.hasFile
             text: "Mover a la Papelera"
-            glyph: Theme.icon.trash
             onTriggered: root.view.trashFile(root.number)
         }
     }
@@ -102,7 +96,9 @@ Item {
 
         // Windows order: primary action on the left, Cancel on the right.
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: saveButton
+            Button {
+                id: saveButton
                 text: "Guardar"
                 enabled: continueDialog.valid
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
@@ -110,9 +106,6 @@ Item {
             Button {
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: click()
-                Keys.onReturnPressed: event => { event.accepted = true; click() }
-                Keys.onEnterPressed: event => { event.accepted = true; click() }
             }
         }
         onOpened: {
@@ -121,7 +114,7 @@ Item {
         }
         onAccepted: root.view.continueFrom(root.number, minute.text)
 
-        // Fixed widths: Fluent's Dialog loops when its content follows it.
+        // Fixed widths: a Dialog loops when its content follows it.
         ColumnLayout {
             width: 312
             spacing: 8

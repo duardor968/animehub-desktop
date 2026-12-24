@@ -1,37 +1,45 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
-// A titled row of whole posters; the arrows page through the rest. Items declared inside it
-// (a button acting on the whole row) go beside the title. A `lead` card may open the row, two
-// posters wide, as Steam's recent games do with the last one played. For the keyboard the row
-// is one stop: ← and → walk its posters and page with them (← from the first reaches the lead),
-// Enter opens one.
+// A titled row of whole cards; the arrows page through the rest. What is declared inside it (a
+// button acting on the whole row) goes beside the title. For the keyboard the row is one stop: ←
+// and → walk its cards and page with them, Enter opens one.
+//
+// The cards are posters of a CardModel. Others (EpisodeCard) come in `card`, a component with
+// `required property var model` and `required property int index` that sets `width: ListView.view.cardWidth`
+// and `focusPolicy: Qt.ClickFocus`; say their `itemTarget`, `ratio` and `textHeight` too. With fewer
+// than `tileBelow` items, and than its columns, the row becomes `tile`s: WideTile components with the
+// same two properties.
 Item {
     id: root
 
-    property alias model: list.model
+    property var model: null
     property string title
-    // Shown after the title, muted; below 0, nothing.
+    // After the title, muted; below 0, nothing.
     property int count: -1
+    property Component card: posterCard
+    property Component tile: null
+    property int tileBelow: 0
+    // The width a card aims at, its picture's height per width, and the room for its text.
+    property real itemTarget: Theme.posterWidth
+    property real ratio: 1.42
+    property real textHeight: Theme.posterTextHeight
     default property alias actions: actionsRow.data
-    property Component lead
-    readonly property bool hasLead: lead !== null
 
     signal activated(string slug, real episode)
-    // A poster's own button: play the episode or download what it lists.
+    // A card's disc: play the episode or download what it lists.
     signal acted(string slug, real episode, string action)
-    // ← pressed on the first poster when no inline lead card is set.
+    // ← pressed on the first card.
     signal reachedStart()
 
     readonly property int gap: Theme.posterGap
-    // Columns as if every card were a poster; the lead takes two of them.
-    readonly property int allColumns: Theme.posterColumns(width)
-    readonly property real cardWidth: (width - (allColumns - 1) * gap) / allColumns
-    readonly property int columns: Math.max(1, allColumns - (hasLead ? 2 : 0))
-    readonly property real leadWidth: hasLead ? 2 * cardWidth + gap : 0
-    // The first whole poster on view; kept across resizes so the row never stops mid-poster.
+    readonly property int columns: Math.max(1, Math.round((width + gap) / (itemTarget + gap)))
+    readonly property real cardWidth: (width - (columns - 1) * gap) / columns
+    readonly property bool tiled: tile !== null && list.count > 0 && list.count < Math.min(tileBelow, columns)
+    // The first whole card on view; kept across resizes so the row never stops mid-card.
     property int first: 0
     property bool paging: false
 
@@ -43,144 +51,166 @@ Item {
         paging = false
     }
     function page(step) { show(first + step * columns, true) }
-    // The keyboard on the row of posters, from the lead.
+    // The keyboard on the row.
     function focusRow() {
         if (list.count > 0)
-            list.forceActiveFocus(InputModality.reason)
+            (tiled ? tiles : list).forceActiveFocus(InputModality.reason)
     }
 
     onCardWidthChanged: show(first, false)
 
-    // The posters 12 px under the title; the frame's margin around them takes no room.
-    implicitHeight: heading.height + 12 + list.height
-    visible: list.count > 0 || hasLead
+    implicitHeight: heading.height + 14 + (tiled ? tiles.height : list.height)
+    visible: list.count > 0
+
+    Component {
+        id: posterCard
+
+        PosterCard {
+            required property var model
+            required property int index
+
+            width: ListView.view.cardWidth
+            text: model.title
+            posterUrl: model.posterUrl
+            caption: model.caption
+            progress: model.progress
+            fresh: model.fresh
+            quickAction: model.action ?? ""
+            owned: model.owned ?? false
+            // The row is the keyboard's stop, not each card.
+            focusPolicy: Qt.ClickFocus
+            onClicked: {
+                ListView.view.currentIndex = index
+                root.activated(model.slug, model.episode)
+            }
+            onActed: root.acted(model.slug, model.episode, model.action)
+        }
+    }
 
     RowLayout {
         id: heading
         width: root.width
-        spacing: 8
+        height: Math.max(implicitHeight, Tokens.controlHeight)
+        spacing: 10
 
         Label {
             id: titleLabel
             Layout.fillWidth: true
-            // Pad DemiBold fractional implicitWidth slightly so Qt never falsely elides titles
-            // like "Relacionados" -> "Relacionad..." while plenty of horizontal space exists.
-            Layout.preferredWidth: Math.ceil(implicitWidth) + 2
-            Layout.maximumWidth: Math.ceil(implicitWidth) + 2
+            Layout.preferredWidth: Math.ceil(implicitWidth) + 1
+            Layout.maximumWidth: Math.ceil(implicitWidth) + 1
             Layout.minimumWidth: 0
             text: root.title
-            color: Theme.ink
-            font.pixelSize: Theme.subtitle
+            font.family: Tokens.display
+            font.pixelSize: Tokens.sectionSize
             font.weight: Font.DemiBold
             elide: Text.ElideRight
             Accessible.role: Accessible.Heading
+            Accessible.name: root.count >= 0 ? root.title + ", " + root.count : root.title
             ToolTip.visible: titleHover.hovered && truncated
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
+            ToolTip.delay: Tokens.tooltipDelay
+            ToolTip.timeout: Tokens.tooltipTimeout
             ToolTip.text: text
 
             HoverHandler { id: titleHover }
         }
-
         Label {
             visible: root.count >= 0
-            text: "(" + root.count + ")"
-            color: Theme.muted
-            font.pixelSize: Theme.subtitle
+            text: root.count
+            color: Tokens.muted
+            font.family: Tokens.display
+            font.pixelSize: Tokens.sectionSize
+            Accessible.ignored: true
         }
-
-        // A nested layout would fill the row by default and push the hairline away.
+        // A nested layout would fill the row by default.
         RowLayout {
             id: actionsRow
             visible: children.length > 0
             Layout.fillWidth: false
-            Layout.minimumWidth: 0
-            Layout.maximumWidth: Math.max(0, root.width - 180)
-            Layout.leftMargin: implicitWidth > 0 ? 4 : 0
+            Layout.leftMargin: implicitWidth > 0 ? 8 : 0
             spacing: 8
-            clip: true
         }
-
-        // As Steam's shelves: a hairline to the edge, or to the arrows.
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredWidth: 0
-            Layout.minimumWidth: 0
-            Layout.preferredHeight: 1
-            opacity: width >= 12 ? 1 : 0
-            color: Theme.stroke
-        }
-
+        Item { Layout.fillWidth: true }
         ToolButton {
-            visible: list.count > root.columns
+            visible: !root.tiled && list.count > root.columns
             enabled: root.first > 0
             icon.source: Theme.source(Theme.icon.chevronLeft)
             display: AbstractButton.IconOnly
             text: "Anteriores"
-            ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-            Accessible.onPressAction: click()
             onClicked: root.page(-1)
         }
-
         ToolButton {
-            visible: list.count > root.columns
+            visible: !root.tiled && list.count > root.columns
             enabled: root.first + root.columns < list.count
             icon.source: Theme.source(Theme.icon.chevronRight)
             display: AbstractButton.IconOnly
             text: "Siguientes"
-            ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: Theme.tooltipDelay
-            ToolTip.timeout: Theme.tooltipTimeout
-            ToolTip.text: text
-            Accessible.onPressAction: click()
             onClicked: root.page(1)
         }
     }
 
-    Loader {
-        id: leadLoader
-        y: heading.height + 12
-        active: root.hasLead
-        visible: active
-        width: root.leadWidth
-        height: list.height
-        sourceComponent: root.lead
+    FocusScope {
+        id: tiles
+        y: heading.height + 14
+        width: root.width
+        height: flow.height
+        visible: root.tiled
+
+        Flow {
+            id: flow
+            width: parent.width
+            spacing: root.gap
+
+            Repeater {
+                model: root.tiled ? root.model : null
+                delegate: root.tile
+                // Two across; one alone, or the last of three, takes the whole row.
+                onItemAdded: (index, item) => {
+                    item.focus = index === 0
+                    item.width = Qt.binding(() =>
+                        list.count > 1 && root.width >= 640 && !(index === list.count - 1 && list.count % 2 === 1)
+                        ? Math.floor((root.width - root.gap) / 2) : root.width)
+                }
+            }
+        }
     }
 
-    // Clips the posters of other pages, a little outside the row: the keyboard's frame stays whole
-    // and the gap keeps the neighbours out.
+    // Clips the cards of other pages, a little outside the row: the keyboard's ring and a lifted
+    // card stay whole, and the gap keeps the neighbours out.
     Item {
-        x: (root.hasLead ? root.leadWidth + root.gap : 0) - 4
-        y: heading.height + 12 - 4
-        width: Math.max(0, root.width - (root.hasLead ? root.leadWidth + root.gap : 0)) + 8
-        height: list.height + 8
+        x: -8
+        y: heading.height + 14 - 8
+        width: root.width + 16
+        height: list.height + 12
         clip: true
+        visible: !root.tiled
 
         ListView {
             id: list
-            x: 4
-            y: 4
-            width: Math.max(0, root.width - (root.hasLead ? root.leadWidth + root.gap : 0))
-            // Fixed so the row exists before its delegates; nothing while the row has no width.
-            height: root.cardWidth > 0 ? Theme.posterCardHeight(root.cardWidth) : 0
+
+            readonly property real cardWidth: root.cardWidth
+
+            x: 8
+            y: 8
+            width: root.width
+            // Fixed so the row exists before its cards; nothing while the row has no width.
+            height: root.cardWidth > 0 ? Math.round(root.cardWidth * root.ratio) + root.textHeight : 0
+            model: root.model
             orientation: ListView.Horizontal
             spacing: root.gap
             interactive: false
             highlightRangeMode: ListView.NoHighlightRange
-            // The row pages itself; it never stops between two posters.
+            // The row pages itself; it never stops between two cards.
             highlightFollowsCurrentItem: false
             keyNavigationEnabled: true
             activeFocusOnTab: true
             Accessible.name: root.title
+            delegate: root.card
             Behavior on contentX {
                 enabled: root.paging
-                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic }
             }
 
-            // The poster with the keyboard stays on view: the row pages to it.
+            // The card with the keyboard stays on view: the row pages to it.
             onCurrentIndexChanged: {
                 if (currentIndex < 0)
                     return
@@ -189,66 +219,34 @@ Item {
                 else if (currentIndex >= root.first + root.columns)
                     root.show(currentIndex - root.columns + 1, true)
             }
-            // ← from the first poster goes to the lead card, or tells the caller we hit the start.
             Keys.onLeftPressed: event => {
-                if (currentIndex <= 0) {
-                    if (leadLoader.item !== null) {
-                        event.accepted = true
-                        leadLoader.item.forceFocus(Qt.BacktabFocusReason)
-                    } else {
-                        event.accepted = true
-                        root.reachedStart()
-                    }
-                } else {
-                    event.accepted = false
-                }
+                event.accepted = currentIndex <= 0
+                if (event.accepted)
+                    root.reachedStart()
             }
-            // A row reached by keyboard starts at the first poster on view.
+            // A row reached by keyboard starts at the first card on view.
             onActiveFocusChanged: {
                 if (activeFocus && (currentIndex < root.first || currentIndex >= root.first + root.columns))
                     currentIndex = root.first
             }
 
-            // Keep the current page across card updates, clamping cleanly if the shelf shrinks
-            // (which resets to 0 when emptied for a different anime or query).
+            // Keep the current page across card updates, clamping if the row shrinks (it resets to
+            // 0 when emptied for a different anime or query).
             Connections {
                 target: list.model
+                ignoreUnknownSignals: true
                 function onModelReset() { root.show(root.first, false) }
                 function onRowsRemoved() { root.show(root.first, false) }
                 function onRowsInserted() { if (root.first > 0) root.show(root.first, false) }
             }
 
-            delegate: PosterCard {
-                required property var model
-                required property int index
-
-                width: root.cardWidth
-                text: model.title
-                posterUrl: model.posterUrl
-                caption: model.caption
-                progress: model.progress
-                fresh: model.fresh
-                quickAction: model.action ?? ""
-                owned: model.owned ?? false
-                // The row is the keyboard's stop, not each poster.
-                focusPolicy: Qt.ClickFocus
-                onClicked: {
-                    list.currentIndex = index
-                    root.activated(model.slug, model.episode)
-                }
-                onAct: root.acted(model.slug, model.episode, model.action)
-            }
-
-            // Wheel and touchpad scroll sideways, a page at a time.
             WheelHandler {
-                // Sideways gestures only: vertical wheel keeps scrolling the page.
+                // Sideways gestures page the row; the vertical wheel keeps scrolling the page.
                 orientation: Qt.Horizontal
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 onWheel: event => {
-                    const delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
-                    if (delta === 0 || list.count <= root.columns)
-                        return
-                    root.page(delta < 0 ? 1 : -1)
+                    if (event.angleDelta.x !== 0 && list.count > root.columns)
+                        root.page(event.angleDelta.x < 0 ? 1 : -1)
                 }
             }
         }

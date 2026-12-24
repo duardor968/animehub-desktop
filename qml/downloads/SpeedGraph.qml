@@ -1,5 +1,6 @@
 import QtQuick
 import AnimeHub
+import AnimeHub.Controls
 
 // Thin QML wrapper over the native C++ Scene Graph SpeedGraphItem: renders stacked native and
 // JDownloader bars, the bottom hairline, and the dashed coral speed-limit threshold in a single

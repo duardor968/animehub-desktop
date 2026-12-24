@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // A franchise laid out as an anime's page: the same header and bar, the main button going on
 // with the work under way, then its works as posters, one stop for the keyboard.
@@ -154,11 +154,12 @@ Item {
                     font.pixelSize: Theme.body
                 }
 
-                AccentButton {
+                Button {
+                    highlighted: true
                     Layout.alignment: Qt.AlignHCenter
                     visible: !root.model.archivedOnly
                     text: "Añadir anime…"
-                    glyphCode: Theme.icon.add
+                    icon.source: Theme.source(Theme.icon.add)
                     onClicked: root.openAddDialog()
                 }
             }
@@ -204,7 +205,7 @@ Item {
                     works.currentIndex = work.index
                     root.activated(work.modelData.slug)
                 }
-                onAct: root.continueWith(work.modelData.slug)
+                onActed: root.continueWith(work.modelData.slug)
                 Accessible.name: work.modelData.title + ", " + work.modelData.facts + ", "
                                  + work.modelData.state + (work.disk !== "" ? ", " + work.disk : "")
                 Keys.onMenuPressed: workMenu.openFor(work.modelData, card)
@@ -226,13 +227,11 @@ Item {
         }
         MenuEntry {
             id: open
-            glyph: Theme.icon.openExternal
             text: "Abrir anime"
             onTriggered: root.activated(workMenu.workData.slug)
         }
         MenuEntry {
             id: detach
-            glyph: Theme.icon.remove
             text: "Quitar de esta franquicia"
             onTriggered: {
                 if (!root.model.setFranchiseMember(root.franchise.id, workMenu.workData.slug, false))
@@ -245,8 +244,7 @@ Item {
         }
         MenuEntry {
             id: restore
-            property bool wanted: root.model.archivedOnly
-            glyph: Theme.icon.undo
+            wanted: root.model.archivedOnly
             text: "Restaurar a la biblioteca"
             onTriggered: {
                 if (!root.model.archive([workMenu.workData.slug], false))
@@ -255,7 +253,6 @@ Item {
         }
         MenuEntry {
             id: remove
-            glyph: root.model.archivedOnly ? Theme.icon.trash : Theme.icon.remove
             text: root.model.archivedOnly ? "Eliminar registro personal…" : "Quitar de la biblioteca…"
             onTriggered: root.removeRequested([workMenu.workData.slug], workMenu.workData.title)
         }
@@ -278,21 +275,16 @@ Item {
         figures: root.franchise.figures || []
         // Goes on with the work under way ("Ver ep. 6", "Descargar ep. 6"), named beside it; with
         // everything seen, there is none.
-        AccentButton {
+        Button {
             readonly property string step: root.franchise.nextAction || ""
             visible: (root.franchise.nextSlug || "") !== ""
-            // Its download on its way: nothing to press until it is on disk.
             enabled: step !== "busy"
-            emphasized: enabled
-            implicitHeight: 36
+            highlighted: true
             height: 36
-            // As wide as an anime's main button, in every state.
-            implicitWidth: Math.max(200, implicitContentWidth + leftPadding + rightPadding)
             text: root.franchise.nextText || ""
-            glyphCode: step === "play" ? Theme.icon.play
+            icon.source: Theme.source(step === "play" ? Theme.icon.play
                        : step === "retry" ? Theme.icon.retry
-                       : Theme.icon.download
-            iconSize: 14
+                       : Theme.icon.download)
             onClicked: root.continueWith(root.franchise.nextSlug)
         }
         trailing: [
@@ -301,7 +293,6 @@ Item {
                 text: "Más opciones"
                 icon.source: Theme.source(Theme.icon.more)
                 display: AbstractButton.IconOnly
-                Accessible.onPressAction: click()
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
@@ -315,7 +306,6 @@ Item {
         entries: [addWork, groupMenuSeparator, restoreGroup, removeGroup]
         MenuEntry {
             id: addWork
-            glyph: Theme.icon.add
             text: "Añadir anime…"
             onTriggered: root.openAddDialog()
         }
@@ -325,8 +315,7 @@ Item {
         }
         MenuEntry {
             id: restoreGroup
-            property bool wanted: root.model.archivedOnly && root.slugCount > 0
-            glyph: Theme.icon.undo
+            wanted: root.model.archivedOnly && root.slugCount > 0
             text: "Restaurar a la biblioteca"
             onTriggered: {
                 if (!root.model.archive(root.franchise.slugs, false))
@@ -335,8 +324,7 @@ Item {
         }
         MenuEntry {
             id: removeGroup
-            property bool wanted: root.slugCount > 0
-            glyph: root.model.archivedOnly ? Theme.icon.trash : Theme.icon.remove
+            wanted: root.slugCount > 0
             text: root.model.archivedOnly
                   ? (root.slugCount === 1 ? "Eliminar registro personal…" : "Eliminar registros personales…")
                   : "Quitar de la biblioteca…"
@@ -390,9 +378,10 @@ Item {
             }
         }
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: addButton
+            Button {
+                id: addButton
                 text: "Añadir anime"
-                implicitHeight: 32
                 enabled: choices.currentIndex >= 0
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: {
@@ -406,15 +395,6 @@ Item {
                 id: addCancelButton
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: addDialog.reject()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    addDialog.reject()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    addDialog.reject()
-                }
             }
         }
     }

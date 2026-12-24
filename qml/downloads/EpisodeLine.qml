@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // An episode inside an expanded series (Hero, También descargando, A continuación or Completadas).
 // Supports two settings-driven presentations:
@@ -159,14 +159,12 @@ Item {
         anchors.rightMargin: 12
         spacing: 14
 
-        Poster {
+        Picture {
             Layout.preferredWidth: 92
             Layout.preferredHeight: 52
             Layout.alignment: Qt.AlignVCenter
             source: root.stillUrl
             opacity: root.completed ? 0.72 : 1.0
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.08)
             Accessible.ignored: true
         }
 
@@ -258,7 +256,7 @@ Item {
                 }
             }
 
-            TransferBar {
+            ProgressBar {
                 visible: root.running
                          || ((root.paused || root.waitingSchedule || root.waitingPausedQueue)
                              && root.progress > 0)
@@ -266,7 +264,7 @@ Item {
                 Layout.maximumWidth: 280
                 Layout.topMargin: 4
                 value: root.progress
-                busy: root.running && root.progress === 0
+                indeterminate: root.running && root.progress === 0
                 tone: root.running ? Theme.accent : Theme.warning
                 Accessible.name: root.cardsSubtitle
             }
@@ -290,15 +288,6 @@ Item {
                 leftPadding: 10
                 rightPadding: 10
                 Accessible.name: "Ver " + root.label
-                Accessible.onPressAction: cardPlayButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    cardPlayButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    cardPlayButton.click()
-                }
                 onClicked: root.downloads.play(root.taskId)
             }
 
@@ -315,15 +304,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: "Mostrar " + root.label + " en la carpeta"
-                Accessible.onPressAction: cardFolderButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    cardFolderButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    cardFolderButton.click()
-                }
                 onClicked: root.downloads.showFile(root.taskId)
             }
 
@@ -347,15 +327,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: "Iniciar ahora saltando pausa, horario y límite"
                 Accessible.name: "Forzar descarga de " + root.label
-                Accessible.onPressAction: cardForceButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    cardForceButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    cardForceButton.click()
-                }
                 onClicked: root.downloads.forceTask(root.taskId)
             }
 
@@ -372,15 +343,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: root.transportTooltip + " " + root.label
-                Accessible.onPressAction: cardTransportButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    cardTransportButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    cardTransportButton.click()
-                }
                 onClicked: root.triggerTransport()
             }
 
@@ -397,15 +359,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: root.cancelTooltip + " (" + root.label + ")"
-                Accessible.onPressAction: cardCancelButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    cardCancelButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    cardCancelButton.click()
-                }
                 onClicked: root.triggerCancel()
             }
         }
@@ -444,11 +397,11 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             spacing: 8
 
-            TransferBar {
+            ProgressBar {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
                 value: root.progress
-                busy: root.running && root.progress === 0
+                indeterminate: root.running && root.progress === 0
                 tone: root.completed ? Theme.success
                       : root.failed ? Theme.danger
                       : root.paused ? Theme.warning
@@ -560,15 +513,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: "Mostrar " + root.label + " en la carpeta"
-                Accessible.onPressAction: compactFolderButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    compactFolderButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    compactFolderButton.click()
-                }
                 onClicked: root.downloads.showFile(root.taskId)
             }
 
@@ -587,15 +531,6 @@ Item {
                 icon.height: 13
                 font.pixelSize: Theme.caption
                 Accessible.name: "Ver " + root.label
-                Accessible.onPressAction: compactPlayButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    compactPlayButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    compactPlayButton.click()
-                }
                 onClicked: root.downloads.play(root.taskId)
             }
 
@@ -617,15 +552,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: root.cancelTooltip + " (" + root.label + ")"
-                Accessible.onPressAction: compactCancelButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    compactCancelButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    compactCancelButton.click()
-                }
                 onClicked: root.triggerCancel()
             }
 
@@ -647,15 +573,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
                 Accessible.name: root.transportTooltip + " " + root.label
-                Accessible.onPressAction: compactTransportButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    compactTransportButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    compactTransportButton.click()
-                }
                 onClicked: root.triggerTransport()
             }
 
@@ -677,15 +594,6 @@ Item {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: "Forzar descarga"
                 Accessible.name: "Forzar descarga de " + root.label
-                Accessible.onPressAction: compactForceButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    compactForceButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    compactForceButton.click()
-                }
                 onClicked: root.downloads.forceTask(root.taskId)
             }
         }

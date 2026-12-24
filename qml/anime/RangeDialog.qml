@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // "Elegir un rango…": the episodes from one number to another, specials in between included. It
 // already shows how many and where, so it is the only question asked.
@@ -27,7 +27,7 @@ ModalDialog {
     onOpened: start.contentItem.forceActiveFocus(InputModality.reason)
     onAccepted: if (!inverted && count > 0) view.downloadRange(start.value, end.value)
 
-    // Fixed widths: Fluent's Dialog loops when its content follows it.
+    // Fixed widths: a Dialog loops when its content follows it.
     ColumnLayout {
         width: 372
         spacing: 16
@@ -90,7 +90,9 @@ ModalDialog {
 
     // Windows order: primary action on the left, Cancel on the right.
     footer: DialogButtonBox {
-        AccentButton {
+        defaultButton: downloadButton
+        Button {
+            id: downloadButton
             text: "Descargar"
             enabled: !dialog.inverted && dialog.count > 0
             DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
@@ -98,9 +100,6 @@ ModalDialog {
         Button {
             text: "Cancelar"
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
         }
     }
 }

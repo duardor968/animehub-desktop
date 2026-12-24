@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // The head of the episode list: its title and count, the pages and, while episodes are being
 // chosen, the page's check box. Stays one 48 px line whenever everything fits; on narrow panes
@@ -38,9 +38,6 @@ ColumnLayout {
         // A click selects the whole page unless all of it already is.
         nextCheckState: () => root.episodes.pageSelection === Qt.Checked ? Qt.Unchecked
                                                                           : Qt.Checked
-        Accessible.onPressAction: click()
-        Keys.onReturnPressed: event => { event.accepted = true; click() }
-        Keys.onEnterPressed: event => { event.accepted = true; click() }
         onClicked: {
             root.episodes.selectPage(checkState === Qt.Checked)
             checkState = Qt.binding(() => root.episodes.pageSelection)

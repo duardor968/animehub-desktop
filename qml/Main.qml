@@ -1,8 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
-import AnimeHub.Controls as Style
+import AnimeHub.Controls
 
 ApplicationWindow {
     id: window
@@ -85,7 +84,7 @@ ApplicationWindow {
             catalogPage.home()
     }
     // How a place is being opened, and what had the keyboard: the new page shows its focus frame
-    // only while the keyboard is in use (InputModality), as Fluent's controls show none for a click.
+    // only while the keyboard is in use (InputModality).
     function openingReason() {
         const item = activeFocusItem
         if (!travelling && item)
@@ -144,15 +143,6 @@ ApplicationWindow {
     // main() supplies visibility; construction itself never exposes a native window.
     visible: false
     title: "AnimeHub"
-    color: Theme.canvas
-    // The brand accent where a control can be used; Fluent's own where it cannot.
-    palette.active.accent: Theme.accent
-    palette.inactive.accent: Theme.accent
-    palette.disabled.accent: Theme.accentDisabled
-    palette.highlight: Theme.accent
-    palette.window: Theme.canvas
-    // What dims the window under a dialog and shades popups; Linux's own is light.
-    palette.shadow: "#000000"
 
     // Post-update version deferred while started hidden in the tray so the toast/dialog is seen.
     property string pendingPostUpdateVersion: ""
@@ -174,21 +164,17 @@ ApplicationWindow {
         }
     }
 
-    // Open modal dialogs. Their dimming covers the content, not the native title bar, which
-    // is darkened by the same amount: Fluent dims with 30 % black per dialog, and the dialogs in
-    // AnimeHub's own style (AppDialog, also counted apart) with their veil.
+    // Open modal dialogs. Their veil covers the content, not the native title bar, which is
+    // darkened by the same amount.
     property int modalLayers: 0
-    property int styledLayers: 0
     onModalLayersChanged: tintTitleBar()
     function tintTitleBar() {
-        const light = Math.pow(1 - Style.Tokens.veil.a, styledLayers)
-                      * Math.pow(0.7, modalLayers - styledLayers)
-        const dimming = Qt.rgba(0, 0, 0, 1 - light)
-        app.tintTitleBar(window, Qt.tint(Theme.pane, dimming), Qt.tint(Theme.ink, dimming))
+        const dimming = Qt.rgba(0, 0, 0, 1 - Math.pow(1 - Tokens.veil.a, modalLayers))
+        app.tintTitleBar(window, Qt.tint(Tokens.canvas, dimming), Qt.tint(Tokens.ink, dimming))
     }
 
     Binding {
-        target: Style.Tokens
+        target: Tokens
         property: "keyboardInUse"
         value: InputModality.keyboard
     }
@@ -248,6 +234,14 @@ ApplicationWindow {
         }
     }
 
+    // The tab of the page on view takes that page back to its start, as in Steam.
+    component PageTab: TabButton {
+        property bool wasChecked: false
+        signal reselected()
+        onPressed: wasChecked = checked
+        onClicked: if (wasChecked) reselected()
+    }
+
     header: Rectangle {
         implicitHeight: 48
         color: Theme.pane
@@ -266,7 +260,6 @@ ApplicationWindow {
                     window.app.settings.setValue("window/page", currentIndex)
                     rememberLater.restart()
                 }
-                // The tab of the page on view takes that page back to its start, as in Steam.
                 PageTab {
                     text: "Biblioteca"
                     onReselected: libraryPage.select("")
@@ -348,10 +341,7 @@ ApplicationWindow {
                     }
                 }
 
-                FocusFrame {
-                    visible: updateHeaderPill.activeFocus && InputModality.keyboard
-                    radiusInside: 14
-                }
+                FocusRing { target: updateHeaderPill; radiusInside: 14 }
             }
 
             ToolButton {
@@ -359,7 +349,6 @@ ApplicationWindow {
                 icon.source: Theme.source(Theme.icon.settings)
                 display: AbstractButton.IconOnly
                 text: "Ajustes"
-                Accessible.onPressAction: settingsButton.click()
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout

@@ -1,9 +1,9 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Offline-first in-app Changelog viewer showing bundled version history up to the installed
 // version. Unread badges stay visible while reading and clear only when the dialog closes.
@@ -118,15 +118,6 @@ ModalDialog {
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: "Cerrar (Esc)"
                 Accessible.name: "Cerrar novedades"
-                Accessible.onPressAction: closeHeaderButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    closeHeaderButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    closeHeaderButton.click()
-                }
                 onClicked: dialog.close()
             }
         }
@@ -281,7 +272,7 @@ ModalDialog {
                     Layout.alignment: Qt.AlignHCenter
                     glyph: Theme.icon.info
                     size: 28
-                    color: Theme.faint
+                    color: Theme.muted
                 }
 
                 Label {
@@ -303,15 +294,6 @@ ModalDialog {
                     icon.width: 13
                     icon.height: 13
                     Accessible.name: "Ver historial de versiones en GitHub"
-                    Accessible.onPressAction: emptyGithubButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        emptyGithubButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        emptyGithubButton.click()
-                    }
                     onClicked: dialog.openExternalRequested(dialog.releasesUrl)
                 }
             }
@@ -325,7 +307,7 @@ ModalDialog {
             color: Theme.stroke
         }
 
-        // Footer bar on Fluent's lower dialog band.
+        // Footer bar.
         Rectangle {
             id: footerBar
             Layout.fillWidth: true
@@ -363,15 +345,6 @@ ModalDialog {
                         icon.height: 12
                         icon.color: hovered ? Theme.ink : Theme.muted
                         Accessible.name: "Ver historial de versiones en GitHub"
-                        Accessible.onPressAction: githubButton.click()
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            githubButton.click()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            githubButton.click()
-                        }
                         onClicked: dialog.openExternalRequested(dialog.releasesUrl)
                     }
 
@@ -418,15 +391,6 @@ ModalDialog {
                             syncChecked()
                         }
                         Accessible.name: text
-                        Accessible.onPressAction: autoOpenCheck.click()
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            autoOpenCheck.click()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            autoOpenCheck.click()
-                        }
                     }
 
                     Item {
@@ -435,15 +399,12 @@ ModalDialog {
                     }
                 }
 
-                AccentButton {
+                Button {
                     id: closeButton
+                    highlighted: true
                     objectName: "changelogCloseButton"
                     Layout.alignment: dialog.compactFooter ? Qt.AlignRight : Qt.AlignVCenter
                     text: "Cerrar"
-                    fontPixelSize: Theme.small
-                    implicitHeight: 32
-                    leftPadding: 16
-                    rightPadding: 16
                     Accessible.name: "Cerrar novedades"
                     onClicked: dialog.close()
                 }

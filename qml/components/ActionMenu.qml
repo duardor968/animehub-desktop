@@ -1,33 +1,29 @@
 import QtQuick
-import QtQuick.Controls
+import AnimeHub.Controls
 
-// A Fluent menu as wide as its widest entry; Qt sizes every menu to 200 px. With `entries`, it
-// lists, each time it opens, only those that apply: Fluent spaces items 4 px apart, so a hidden
-// entry would still leave a gap. Entries say whether they apply in a `wanted` property;
-// separators (`separator: true`) stay only between kept entries.
+// A menu that lists, each time it opens, only the `entries` that apply: those whose `wanted` is not
+// false, with a separator (`separator: true`) only between kept ones.
 Menu {
     id: menu
 
     // Every entry, in order.
     property list<QtObject> entries
 
-    // Never against the window's edges.
-    margins: 12
-
-    // Opens under `anchor`, left edges aligned, or right edges with `alignRight`.
+    // Under `anchor`, left edges aligned, or right edges with `alignRight`; over it where it does
+    // not fit under.
     function show(anchor, alignRight) {
         if (entries.length > 0)
             rebuild()
-        fit()
-        // Fluent draws the menu past its box by its (negative) inset: the drawn edges align.
-        popup(anchor, alignRight ? anchor.width - width + rightInset : 0, anchor.height)
+        const top = anchor.mapToItem(null, 0, 0).y
+        const above = top + anchor.height + 4 + implicitHeight + bottomMargin > anchor.Window.height
+                      && top - 4 - implicitHeight >= topMargin
+        popup(anchor, alignRight ? anchor.width - width : 0, above ? -implicitHeight - 4 : anchor.height + 4)
     }
 
-    // Opens at the pointer, as a right click's menu does.
+    // At the pointer, for a right click.
     function showAtPointer() {
         if (entries.length > 0)
             rebuild()
-        fit()
         popup()
     }
 
@@ -54,16 +50,4 @@ Menu {
                 insertItem(index, entry)
         })
     }
-
-    function fit() {
-        let widest = implicitWidth - leftPadding - rightPadding
-        for (let i = 0; i < count; ++i) {
-            const item = itemAt(i)
-            if (item && item.visible)
-                widest = Math.max(widest, item.implicitWidth)
-        }
-        width = widest + leftPadding + rightPadding
-    }
-
-    onAboutToShow: fit()
 }

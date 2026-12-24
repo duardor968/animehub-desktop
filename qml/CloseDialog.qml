@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Asked when the window closes until a choice is saved: keep running in the tray, quit, or
 // leave the window open (Esc).
@@ -51,11 +51,11 @@ ModalDialog {
 
     // Windows order: the main action, the other one, then Cancelar.
     footer: DialogButtonBox {
-        AccentButton {
+        defaultButton: stay
+        Button {
             id: stay
+            highlighted: true
             text: "Seguir en la bandeja"
-            fontPixelSize: Theme.small
-            implicitHeight: 32
             DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: dialog.choose(AppSettings.Tray)
         }
@@ -63,30 +63,12 @@ ModalDialog {
             id: quitButton
             text: "Salir"
             DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
-            Accessible.onPressAction: quitButton.click()
             onClicked: dialog.choose(AppSettings.Quit)
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                quitButton.click()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                quitButton.click()
-            }
         }
         Button {
             id: cancelButton
             text: "Cancelar"
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Accessible.onPressAction: cancelButton.click()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
         }
     }
 }

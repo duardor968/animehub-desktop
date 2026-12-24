@@ -1,6 +1,6 @@
 import QtQuick
-import QtQuick.Controls
 import AnimeHub
+import AnimeHub.Controls
 
 // What can be done with the chosen episodes; floats over the list, above the download bar.
 // Where it does not fit, the marking actions move to a ⋯ menu, as in a WinUI CommandBar.
@@ -52,9 +52,6 @@ Rectangle {
             ToolTip.delay: Theme.tooltipDelay
             ToolTip.timeout: Theme.tooltipTimeout
             ToolTip.text: text
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
             onClicked: root.cleared()
         }
 
@@ -77,9 +74,6 @@ Rectangle {
             flat: true
             enabled: root.count > 0
             text: "Marcar como visto"
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
             onClicked: root.view.markSelection(true)
         }
 
@@ -90,20 +84,16 @@ Rectangle {
             flat: true
             enabled: root.count > 0
             text: "Marcar como no visto"
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
             onClicked: root.view.markSelection(false)
         }
 
-        AccentButton {
+        Button {
             id: download
             anchors.verticalCenter: parent.verticalCenter
-            emphasized: enabled
+            highlighted: true
             enabled: root.view.episodes.selectedMissing > 0
-            // What it queues, which the selection may not all be: "Descargar 5 episodios".
             text: enabled ? "Descargar " + root.view.episodes.selectedMissingText : "Descargar"
-            glyphCode: Theme.icon.download
+            icon.source: Theme.source(Theme.icon.download)
             onClicked: root.view.downloadSelection()
         }
 
@@ -119,9 +109,6 @@ Rectangle {
             ToolTip.delay: Theme.tooltipDelay
             ToolTip.timeout: Theme.tooltipTimeout
             ToolTip.text: text
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
             onClicked: {
                 overflowMenu.rebuild()
                 overflowMenu.fit()
@@ -138,16 +125,14 @@ Rectangle {
 
         MenuEntry {
             id: markWatchedEntry
-            property bool wanted: root.count > 0
+            wanted: root.count > 0
             text: "Marcar como visto"
-            glyph: Theme.icon.check
             onTriggered: root.view.markSelection(true)
         }
         MenuEntry {
             id: markUnwatchedEntry
-            property bool wanted: root.count > 0
+            wanted: root.count > 0
             text: "Marcar como no visto"
-            glyph: Theme.icon.undo
             onTriggered: root.view.markSelection(false)
         }
     }

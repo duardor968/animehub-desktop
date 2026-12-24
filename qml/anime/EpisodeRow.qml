@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // One episode, as a streaming app lists them: its still, then on two lines what it is and where
 // it stands (when it came out, how far it was watched, on disk, its download), and one action
@@ -187,9 +187,9 @@ FocusScope {
         contentItem: null
 
         // Keyboard focus frame only while navigating by keyboard.
-        FocusFrame {
-            target: rowButton.background
-            visible: rowButton.activeFocus && InputModality.keyboard
+        FocusRing {
+            target: rowButton
+            anchors.fill: rowButton.background
             radiusInside: Theme.radius
         }
     }
@@ -219,20 +219,19 @@ FocusScope {
             Layout.preferredHeight: 72
             clip: true
 
-            Poster {
+            Picture {
                 anchors.fill: parent
                 source: row.imageUrl
                 opacity: row.watched ? 0.5 : 1
             }
 
             // How far it was watched, along the still's foot.
-            ProgressLine {
+            ProgressBar {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 visible: row.progress >= 0
                 value: row.progress
-                radius: 0
             }
 
             // On disk (and not selecting), a press on the still plays it; otherwise it falls to the row.
@@ -247,7 +246,7 @@ FocusScope {
 
             Rectangle {
                 anchors.fill: parent
-                color: Qt.rgba(0, 0, 0, 0.5)
+                color: Qt.alpha(Tokens.artScrim, 0.5)
                 opacity: still.enabled && still.containsMouse ? 1 : 0
                 visible: opacity > 0
                 Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -381,14 +380,14 @@ FocusScope {
             }
 
             // While it transfers, no longer than a glance needs.
-            TransferBar {
+            ProgressBar {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.maximumWidth: 260
                 Layout.topMargin: 2
                 visible: row.transferring
                 value: row.downloadProgress
-                busy: row.downloadState === "resolving"
+                indeterminate: row.downloadState === "resolving"
                 tone: row.downloadState === "paused" ? Theme.warning : Theme.accent
                 Accessible.name: row.downloadText
             }
@@ -414,10 +413,6 @@ FocusScope {
                     id: actionButton
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    // Hug content so short labels ("Ver") do not get centered inside Fluent's
-                    // wider default minimum width and drift right of "Descargar" / "Pausar".
-                    width: contentItem ? Math.ceil(contentItem.implicitWidth) + leftPadding + rightPadding
-                                       : implicitWidth
                     visible: row.step !== ""
                     flat: true
                     leftPadding: row.compact ? 6 : 10
@@ -432,9 +427,6 @@ FocusScope {
                                         download: "Descargar " + row.label.toLowerCase(),
                                         pause: "Pausar la descarga", resume: "Reanudar la descarga",
                                         retry: "Reintentar la descarga" })[row.step] ?? ""
-                    Accessible.onPressAction: click()
-                    Keys.onReturnPressed: event => { event.accepted = true; click() }
-                    Keys.onEnterPressed: event => { event.accepted = true; click() }
                     onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                               row.keyboardFocused(row)
                     onClicked: row.act()
@@ -453,9 +445,6 @@ FocusScope {
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: "Más opciones"
-                Accessible.onPressAction: click()
-                Keys.onReturnPressed: event => { event.accepted = true; click() }
-                Keys.onEnterPressed: event => { event.accepted = true; click() }
                 onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                           row.keyboardFocused(row)
                 onClicked: row.menu.show(row, more)

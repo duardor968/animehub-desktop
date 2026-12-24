@@ -111,12 +111,13 @@ export PATH="$(dirname "$qt_plugin"):$PATH"
   --exclude-library 'libcrypto.so*' --exclude-library 'libssl.so*' \
   --plugin qt
 
-# The Controls styles other than FluentWinUI3 and the Fusion and Basic it builds on, as on
-# Windows, and the libcrypto the Qt plugin copies regardless of the exclusion.
+# Qt's Controls styles but Basic, behind the file dialogs, as on Windows, and the libcrypto the Qt
+# plugin copies regardless of the exclusion.
 usr="$appdir/usr"
-rm -rf "$usr/qml/QtQuick/Controls/Imagine" "$usr/qml/QtQuick/Controls/Material" \
+rm -rf "$usr/qml/QtQuick/Controls/FluentWinUI3" "$usr/qml/QtQuick/Controls/Fusion" \
+  "$usr/qml/QtQuick/Controls/Imagine" "$usr/qml/QtQuick/Controls/Material" \
   "$usr/qml/QtQuick/Controls/Universal" "$usr/qml/QtQuick/NativeStyle" \
-  "$usr"/lib/libQt6QuickControls2{Imagine,Material,Universal}{,StyleImpl}.so* \
+  "$usr"/lib/libQt6QuickControls2{FluentWinUI3,Fusion,Imagine,Material,Universal}{,StyleImpl}.so* \
   "$usr"/lib/libcrypto.so* "$usr"/lib/libssl.so*
 
 # The Ubuntu package each library came from, or nothing for Qt's own.

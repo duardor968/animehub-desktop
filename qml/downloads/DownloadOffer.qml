@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // After an episode no enabled server has: JDownloader for the servers only it downloads, or
 // turning on the servers that have it. Its own button opens the next step; closing it (Esc
@@ -48,7 +48,7 @@ ModalDialog {
         }
     }
 
-    // Fixed widths: Fluent's Dialog loops when its content follows it.
+    // Fixed widths: a Dialog loops when its content follows it.
     ColumnLayout {
         width: 432
         spacing: 16
@@ -76,8 +76,10 @@ ModalDialog {
     }
 
     footer: DialogButtonBox {
-        AccentButton {
+        defaultButton: acceptButton
+        Button {
             id: acceptButton
+            highlighted: true
             text: dialog.jdownloader ? "Usar JDownloader" : "Activar y reintentar"
             DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
         }
@@ -85,15 +87,6 @@ ModalDialog {
             id: closeButton
             text: "Cerrar"
             DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            Accessible.onPressAction: dialog.reject()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                dialog.reject()
-            }
         }
     }
 }

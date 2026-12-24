@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Top-level Horario tab:
 // - Strict Monday..Sunday (0..6) order in BOTH Por día and Toda la semana (never reordering Today first)
@@ -181,7 +181,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             glyph: Theme.icon.clock
                             size: 12
-                            color: Theme.faint
+                            color: Theme.muted
                         }
 
                         Label {
@@ -194,7 +194,7 @@ Item {
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
                             text: "·"
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.small
                         }
 
@@ -206,7 +206,7 @@ Item {
                                   ? (root.totalFilteredCount
                                      + (root.totalFilteredCount === 1 ? " seguido" : " seguidos"))
                                   : (root.totalFilteredCount + " en emisión")
-                            color: Theme.faint
+                            color: Theme.muted
                             font.pixelSize: Theme.small
 
                             TextMetrics {
@@ -257,13 +257,13 @@ Item {
                         background: Rectangle {
                             radius: Theme.radius
                             color: followFilterBtn.active
-                                   ? (followFilterBtn.down ? "#246bd1"
-                                      : followFilterBtn.hovered ? "#3d8bfd" : Theme.accent)
+                                   ? (followFilterBtn.down ? Tokens.accentFillPressed
+                                      : followFilterBtn.hovered ? Tokens.accentFillHover : Tokens.accentFill)
                                    : (followFilterBtn.down ? Theme.pressSubtle
                                       : followFilterBtn.hovered ? Theme.hover : Theme.surface)
                             border.width: 1
                             border.color: followFilterBtn.active ? "transparent"
-                                          : followFilterBtn.hovered ? "#3b4351" : Theme.stroke
+                                          : followFilterBtn.hovered ? Tokens.edge(0.22) : Theme.stroke
                             Behavior on color { ColorAnimation { duration: 110 } }
                         }
 
@@ -312,10 +312,7 @@ Item {
                             text: followFilterBtn.text
                         }
 
-                        FocusFrame {
-                            radiusInside: Theme.radius
-                            visible: followFilterBtn.activeFocus && InputModality.keyboard
-                        }
+                        FocusRing { target: followFilterBtn; radiusInside: Theme.radius }
                     }
                 }
 
@@ -414,15 +411,6 @@ Item {
                     Button {
                         id: retryButton
                         text: "Reintentar"
-                        Accessible.onPressAction: retryButton.click()
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true
-                            retryButton.click()
-                        }
-                        Keys.onEnterPressed: event => {
-                            event.accepted = true
-                            retryButton.click()
-                        }
                         onClicked: root.library.refreshSchedule()
                     }
                 }
@@ -508,7 +496,6 @@ Item {
                     id: showAllDayButton
                     visible: root.followingOnly && root.activeDayUnfilteredCount > 0
                     text: "Mostrar todos"
-                    Accessible.onPressAction: showAllDayButton.click()
                     onClicked: root.app.settings.scheduleFollowingOnly = false
                 }
             }
@@ -571,7 +558,7 @@ Item {
                                 Layout.alignment: Qt.AlignVCenter
                                 text: daySec.dayItems.length
                                       + (daySec.dayItems.length === 1 ? " emisión" : " emisiones")
-                                color: Theme.faint
+                                color: Theme.muted
                                 font.pixelSize: Theme.caption
                             }
 
@@ -665,7 +652,7 @@ Item {
                                         Layout.preferredWidth: 40
                                         Layout.preferredHeight: 56
 
-                                        Poster {
+                                        Picture {
                                             anchors.fill: parent
                                             source: rowBtn.modelData.posterUrl ?? ""
                                         }
@@ -696,7 +683,7 @@ Item {
                                             id: rowTitle
                                             Layout.fillWidth: true
                                             text: rowBtn.modelData.title ?? ""
-                                            color: rowBtn.hovered ? Theme.accentInk : Theme.ink
+                                            color: Theme.ink
                                             font.pixelSize: Theme.body
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
@@ -721,10 +708,7 @@ Item {
                                     }
                                 }
 
-                                FocusFrame {
-                                    radiusInside: Theme.radius
-                                    visible: rowBtn.activeFocus && InputModality.keyboard
-                                }
+                                FocusRing { target: rowBtn; radiusInside: Theme.radius }
                             }
                         }
                     }
@@ -753,7 +737,6 @@ Item {
                     id: showAllWeekButton
                     visible: root.followingOnly && root.totalUnfilteredCount > 0
                     text: "Mostrar todos"
-                    Accessible.onPressAction: showAllWeekButton.click()
                     onClicked: root.app.settings.scheduleFollowingOnly = false
                 }
             }

@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Effects
 import AnimeHub
+import AnimeHub.Controls
 
 // Cohesive elevated poster card for the Horario day grid:
 // - Rounded 8 px card on Theme.surface (#151922) with subtle 1 px hairline border & hover lift
@@ -110,7 +110,7 @@ AbstractButton {
                     autoPaddingEnabled: false
                 }
 
-                Poster {
+                Picture {
                     anchors.fill: parent
                     source: root.poster
                     scale: root.cardHovered ? 1.035 : 1.0
@@ -253,7 +253,7 @@ AbstractButton {
                 y: 9
                 width: parent.width - 24
                 text: root.title
-                color: root.cardHovered ? Theme.accentInk : Theme.ink
+                color: Theme.ink
                 font.pixelSize: Theme.body
                 font.weight: Font.DemiBold
                 lineHeight: 1.18
@@ -279,13 +279,10 @@ AbstractButton {
             radius: Theme.radiusLg
             color: "transparent"
             border.width: 1
-            border.color: root.cardHovered ? Qt.rgba(1, 1, 1, 0.20) : Theme.pressSubtle
+            border.color: root.cardHovered ? Tokens.edge(0.20) : Theme.pressSubtle
             Behavior on border.color { ColorAnimation { duration: 120 } }
         }
 
-        FocusFrame {
-            radiusInside: Theme.radiusLg
-            visible: root.activeFocus && InputModality.keyboard
-        }
+        FocusRing { target: root; radiusInside: Theme.radiusLg }
     }
 }

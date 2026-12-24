@@ -7,7 +7,7 @@ import AnimeHub.Controls
 
 // Ajustes by category, as in Steam's and Windows' settings: the categories on the left, one page
 // on the right. Every change applies at once; Esc or the close button leave.
-AppDialog {
+ModalDialog {
     id: dialog
     objectName: "settingsDialog"
 
@@ -1058,7 +1058,7 @@ AppDialog {
 
                                     Repeater {
                                         model: [
-                                            "Qt Quick / FluentWinUI3", dialog.app.qtVersion,
+                                            "Qt Quick", dialog.app.qtVersion,
                                             "aria2 (descargas)", dialog.windows && dialog.app.aria2Version !== ""
                                                                  ? dialog.app.aria2Version : "Del sistema",
                                             "mpv (reproducción)", dialog.windows && dialog.app.mpvVersion !== ""

@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Flush horizontal underline pivot: strict chronological Mon..Sun days + "Toda la semana".
 Item {
@@ -129,7 +129,7 @@ Item {
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
                             text: String(tabBtn.cnt)
-                            color: tabBtn.active ? Theme.accentText : Theme.faint
+                            color: tabBtn.active ? Theme.accentText : Theme.muted
                             font.pixelSize: Theme.caption
                             font.weight: tabBtn.active ? Font.DemiBold : Font.Normal
                             Accessible.ignored: true
@@ -137,10 +137,7 @@ Item {
                     }
                 }
 
-                FocusFrame {
-                    radiusInside: Theme.radiusSm
-                    visible: tabBtn.activeFocus && InputModality.keyboard
-                }
+                FocusRing { target: tabBtn; radiusInside: Theme.radiusSm }
             }
         }
 
@@ -237,7 +234,7 @@ Item {
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         text: String(root.totalCount)
-                        color: weekTab.active ? Theme.accentText : Theme.faint
+                        color: weekTab.active ? Theme.accentText : Theme.muted
                         font.pixelSize: Theme.caption
                         font.weight: weekTab.active ? Font.DemiBold : Font.Normal
                         Accessible.ignored: true
@@ -245,10 +242,7 @@ Item {
                 }
             }
 
-            FocusFrame {
-                radiusInside: Theme.radiusSm
-                visible: weekTab.activeFocus && InputModality.keyboard
-            }
+            FocusRing { target: weekTab; radiusInside: Theme.radiusSm }
         }
 
         Item { Layout.fillWidth: true }

@@ -1,9 +1,9 @@
 import QtQuick
-import QtQuick.Controls as Fluent
+import QtQuick.Controls as Qt6
 import QtTest
 import AnimeHub.Controls
 
-// AnimeHub's own controls, beside FluentWinUI3's as in the app while its pages move over.
+// AnimeHub's own controls, and what Qt draws itself in the application's style.
 Item {
     id: root
     width: 640
@@ -20,7 +20,7 @@ Item {
         SpinBox { id: spin; from: 1; to: 6; value: 2 }
     }
     ComboBox { id: low; y: 440; model: ["Uno", "Dos", "Tres", "Cuatro"] }
-    Fluent.Button { id: foreign; y: 400; x: 300; text: "Fluent" }
+    Qt6.Button { id: foreign; y: 400; x: 300; text: "Qt" }
 
     // Built while hidden, as the pages of a dialog are.
     Item {
@@ -107,12 +107,14 @@ Item {
             compare(button.height, height)
         }
 
-        // Qt builds the shared tooltip from the application's style: here it must be ours, for
-        // both styles, or the pages of each show a different one.
-        function test_oneTooltipForBothStyles() {
+        // Qt builds the shared tooltip, and the controls of its own dialogs, from the application's
+        // style: they must be ours.
+        function test_qtWearsTheStyle() {
+            compare(foreign.height, button.height)
+            verify(ring(foreign))
             const ours = button.ToolTip.toolTip
             verify(ours)
-            compare(foreign.Fluent.ToolTip.toolTip, ours)
+            compare(foreign.Qt6.ToolTip.toolTip, ours)
             compare(ours.background.radius, 6)
             verify(Qt.colorEqual(ours.contentItem.color, Tokens.ink))
         }

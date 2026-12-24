@@ -612,14 +612,6 @@ ColumnLayout {
                 objectName: "proxyAuthCheck"
                 text: "Requiere autenticación"
                 Accessible.name: authCheck.text
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    authCheck.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    authCheck.click()
-                }
                 onToggled: {
                     root.draftAuthEnabled = authCheck.checked
                     if (!root.syncing)

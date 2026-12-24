@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // What AnimeHub has: the episodes added last, then the whole catalog with search, filters and
 // its own order. Opening an anime pushes its page; Esc, the breadcrumb or the back button returns
@@ -24,7 +24,7 @@ StackView {
     signal showDownloads()
     signal showSchedule()
 
-    // Crisp fast transitions avoid Fluent's long default push/pop slide that can leave a blank
+    // Crisp fast transitions avoid the long default push/pop slide that can leave a blank
     // frame on rapid back-and-reopen sequences.
     pushEnter: Transition {
         PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: 120; easing.type: Easing.OutCubic }
@@ -182,7 +182,7 @@ StackView {
             anchors.leftMargin: Theme.section
             spacing: 8
 
-            SearchBox {
+            SearchField {
                 id: search
                 Layout.fillWidth: true
                 Layout.minimumWidth: 160
@@ -221,7 +221,6 @@ StackView {
                 visible: stack.catalog.browsing
                 flat: true
                 text: "Quitar filtros"
-                Accessible.onPressAction: clearFiltersButton.click()
                 onClicked: stack.catalog.clearFilters()
             }
 
@@ -230,7 +229,7 @@ StackView {
 
         GridView {
             id: grid
-            // 4 px left room inside the clip lets FocusFrame on column 0 and Shelf draw whole
+            // 4 px left room inside the clip lets the focus ring on column 0 and Shelf draw whole
             // while keeping the visual left edge aligned at Theme.section.
             readonly property int focusPad: 4
 
@@ -269,7 +268,7 @@ StackView {
             readonly property bool empty: count === 0 && !stack.catalog.loading
                                           && !stack.catalog.refreshing && stack.catalog.problem === ""
             cellWidth: (span + Theme.posterGap) / columns
-            cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap)
+            cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap) + Theme.posterGap
             onAtYEndChanged: if (atYEnd) stack.catalog.loadMore()
 
             // Padded, not placed: a GridView sets its header's x itself.
@@ -438,7 +437,6 @@ StackView {
                             Button {
                                 id: retryFailedButton
                                 text: "Reintentar"
-                                Accessible.onPressAction: retryFailedButton.click()
                                 onClicked: stack.catalog.reload()
                             }
                         }
@@ -466,7 +464,6 @@ StackView {
                             id: retryEmptyButton
                             visible: !stack.catalog.browsing
                             text: "Reintentar"
-                            Accessible.onPressAction: retryEmptyButton.click()
                             onClicked: stack.catalog.reload()
                         }
                     }
@@ -567,7 +564,6 @@ StackView {
                         id: retryMoreButton
                         Layout.alignment: Qt.AlignHCenter
                         text: "Reintentar"
-                        Accessible.onPressAction: retryMoreButton.click()
                         onClicked: stack.catalog.loadMore()
                     }
                 }

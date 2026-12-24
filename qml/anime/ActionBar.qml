@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // The band under a page's header, as Steam's under a game: the main action on the left with the
 // page's own buttons beside it (favourite, alerts, more), then the figures. Once pinned to the top
@@ -120,15 +120,12 @@ Rectangle {
                     ToolTip.delay: Theme.tooltipDelay
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: text
-                    Accessible.onPressAction: click()
-                    Keys.onReturnPressed: event => { event.accepted = true; click() }
-                    Keys.onEnterPressed: event => { event.accepted = true; click() }
                     onClicked: root.figureAction(figure.modelData)
                 }
             }
         }
 
-        ProgressLine {
+        ProgressBar {
             Layout.fillWidth: true
             Layout.topMargin: 3
             // Wide enough to read as a share next to a short value like "12/13".
@@ -211,7 +208,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 10
 
-                Poster {
+                Picture {
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 40
                     source: root.posterUrl

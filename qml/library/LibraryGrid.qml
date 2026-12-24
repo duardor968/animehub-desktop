@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // What the list shows, as posters: the same filter, grouping and order, to browse by sight, and
 // counted as the list's filter counts them. GridView draws only the rows on view, so a long
@@ -32,7 +33,7 @@ Item {
     GridView {
         id: grid
         anchors.fill: parent
-        // Extra 4 px on the left inside the clip rect keeps column 0's 3 px FocusFrame unclipped
+        // Extra 4 px on the left inside the clip rect keeps column 0's focus ring unclipped
         // while content stays aligned at Theme.section.
         anchors.leftMargin: Theme.section - 4
         anchors.rightMargin: Theme.pad
@@ -51,7 +52,7 @@ Item {
         // The same posters as the shelves: their width, their gap, left of the scroll bar.
         readonly property real span: width - 4 - Theme.pad
         cellWidth: (span + Theme.posterGap) / Theme.posterColumns(span)
-        cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap)
+        cellHeight: Theme.posterCardHeight(cellWidth - Theme.posterGap) + Theme.posterGap
 
         // Inset by its first label: a GridView sets its header's x itself.
         header: RowLayout {
@@ -142,16 +143,7 @@ Item {
             Layout.alignment: Qt.AlignHCenter
             visible: root.emptyAction !== ""
             text: root.emptyAction
-            Accessible.onPressAction: click()
             onClicked: root.emptyActed()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                clicked()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                clicked()
-            }
         }
     }
 }

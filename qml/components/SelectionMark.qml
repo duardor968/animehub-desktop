@@ -1,9 +1,11 @@
 import QtQuick
+import QtQuick.Shapes
 import AnimeHub
+import AnimeHub.Controls
 
 // The selection corner of AnimeHub Web's episode cards: completely invisible at rest, a soft
 // translucent corner triangle with a faint diagonal edge and check silhouette on hover (no square
-// checkbox), and a solid #2f81f7 corner triangle with a crisp white checkmark once selected.
+// checkbox), and a solid accent corner triangle with a crisp white checkmark once selected.
 Item {
     id: root
     objectName: "selectionMark"
@@ -15,6 +17,8 @@ Item {
     property bool selecting: false
     // The triangle's sides; sits flush in the top-right corner of the thumbnail.
     property real size: 42
+    // The picture's rounded corner, which the triangle follows.
+    property real radius: 0
     readonly property bool hovered: area.containsMouse
     readonly property bool activeHover: hovered || rowHovered
 
@@ -33,32 +37,37 @@ Item {
     Item {
         id: visual
         anchors.fill: parent
-        clip: true
         opacity: root.checked ? 1.0
                  : root.activeHover ? 0.95
                  : root.selecting ? 0.38 : 0.0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 120 } }
+        Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
 
-        // A square rotated 45° about the top-right corner, clipped by `visual`, leaves the exact
-        // upper-right triangle with a crisp diagonal edge.
-        Rectangle {
-            width: root.size * Math.SQRT2
-            height: width
-            x: root.size - width / 2
-            y: -height / 2
-            rotation: 45
-            antialiasing: true
-            color: root.checked
-                   ? Theme.accent
-                   : (root.hovered ? Qt.rgba(15 / 255, 22 / 255, 34 / 255, 0.86)
-                      : root.rowHovered ? Qt.rgba(15 / 255, 22 / 255, 34 / 255, 0.76)
-                      : Qt.rgba(15 / 255, 22 / 255, 34 / 255, 0.45))
-            border.width: root.checked ? 0 : 1
-            border.color: root.hovered ? Qt.rgba(1, 1, 1, 0.34)
-                          : root.rowHovered ? Qt.rgba(1, 1, 1, 0.26)
-                          : Qt.rgba(1, 1, 1, 0.16)
-            Behavior on color { ColorAnimation { duration: 120 } }
+        // The upper-right triangle, with the picture's round corner and a crisp diagonal.
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+
+            ShapePath {
+                fillColor: root.checked ? Tokens.accent
+                           : Qt.alpha(Tokens.artScrim, root.hovered ? 0.86 : root.rowHovered ? 0.76 : 0.45)
+                strokeWidth: -1
+                PathLine { x: root.size - root.radius; y: 0 }
+                PathArc {
+                    x: root.size
+                    y: root.radius
+                    radiusX: root.radius
+                    radiusY: root.radius
+                }
+                PathLine { x: root.size; y: root.size }
+                PathLine { x: 0; y: 0 }
+            }
+            ShapePath {
+                fillColor: "transparent"
+                strokeWidth: root.checked ? -1 : 1
+                strokeColor: Qt.alpha(Tokens.artInk, root.hovered ? 0.34 : root.rowHovered ? 0.26 : 0.16)
+                PathLine { x: root.size; y: root.size }
+            }
         }
 
         // Crisp white check when selected, subtle check silhouette on hover (no square box).
@@ -70,8 +79,8 @@ Item {
             glyph: Theme.icon.check
             size: 12
             color: root.checked
-                   ? Theme.accentInk
-                   : (root.hovered ? Qt.rgba(1, 1, 1, 0.84) : Qt.rgba(1, 1, 1, 0.60))
+                   ? Tokens.accentInk
+                   : (root.hovered ? Qt.alpha(Tokens.artInk, 0.84) : Qt.alpha(Tokens.artInk, 0.60))
         }
     }
 

@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // One anime, as Steam shows a game: the compact hero header, the sticky single-row action bar,
 // the episodes in pages of fifty beside a sticky right detail column (Sinopsis, Contenido sensible,
@@ -42,7 +42,7 @@ Item {
                                                 + sideContent.implicitHeight
                                               : 0
 
-    // System font probe for selectable TextEdits so Windows and Linux match Fluent's UI font.
+    // System font probe for selectable TextEdits so Windows and Linux match the controls' font.
     Label {
         id: fontProbe
         visible: false
@@ -140,17 +140,11 @@ Item {
             visible: about.canExpand
             flat: true
             // Align label flush with synopsis text; sideViewport's leftBleed keeps the -10 px
-            // hover overhang and FocusFrame 100% unclipped.
+            // hover overhang and focus ring whole.
             x: -leftPadding
             leftPadding: 10
             rightPadding: 10
-            // Hug label width cleanly (bypassing Fluent's wider default minimum width) so left
-            // and right padding are symmetric.
-            implicitWidth: Math.ceil(implicitContentWidth) + leftPadding + rightPadding
             text: about.expanded ? "Mostrar menos" : "Mostrar más"
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
             onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                       page.ensureVisibleIn(about.scroller, expandButton,
                                                            about.topClearance, 16)
@@ -351,16 +345,11 @@ Item {
                 visible: page.hasLinks
                 spacing: 8
 
-                AccentButton {
+                Button {
                     id: trailerButton
                     visible: page.view.trailerUrl.toString() !== ""
-                    emphasized: false
-                    glyphCode: Theme.icon.video
-                    iconSize: 14
-                    fontPixelSize: Theme.small
-                    implicitHeight: 30
-                    leftPadding: 12
-                    rightPadding: 12
+                    highlighted: false
+                    icon.source: Theme.source(Theme.icon.video)
                     text: "Ver tráiler"
                     onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                               page.ensureVisibleIn(detailsRoot.scroller, trailerButton,
@@ -368,16 +357,11 @@ Item {
                     onClicked: page.view.openTrailer()
                 }
 
-                AccentButton {
+                Button {
                     id: sourceButton
                     visible: page.view.sourceUrl !== ""
-                    emphasized: false
-                    glyphCode: Theme.icon.openExternal
-                    iconSize: 14
-                    fontPixelSize: Theme.small
-                    implicitHeight: 30
-                    leftPadding: 12
-                    rightPadding: 12
+                    highlighted: false
+                    icon.source: Theme.source(Theme.icon.openExternal)
                     text: "Ver en AnimeAV1"
                     onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                               page.ensureVisibleIn(detailsRoot.scroller, sourceButton,
@@ -618,9 +602,6 @@ Item {
                     Button {
                         id: retryButton
                         text: "Reintentar"
-                        Accessible.onPressAction: click()
-                        Keys.onReturnPressed: event => { event.accepted = true; click() }
-                        Keys.onEnterPressed: event => { event.accepted = true; click() }
                         onActiveFocusChanged: if (activeFocus && InputModality.keyboard)
                                                   page.ensureVisibleIn(list, retryButton,
                                                                        actionBar.singleRowHeight + 12, 16)
@@ -750,8 +731,8 @@ Item {
     // the viewport.
     Item {
         id: sideViewport
-        // Left bleed (14 px) keeps expandButton's -10 px hover overhang + FocusFrame unclipped,
-        // while focusPad (4 px) covers top/right/bottom FocusFrame; sideContent stays aligned
+        // Left bleed (14 px) keeps expandButton's -10 px hover overhang and focus ring whole,
+        // while focusPad (4 px) covers the ring's other sides; sideContent stays aligned
         // exactly at Theme.section + mainWidth + sideGap.
         readonly property int leftBleed: 14
         readonly property int focusPad: 4
@@ -834,9 +815,6 @@ Item {
             visible: page.view.loaded && !page.view.inLibrary
             text: "Añadir a la biblioteca"
             icon.source: Theme.source(Theme.icon.add)
-            Accessible.onPressAction: click()
-            Keys.onReturnPressed: event => { event.accepted = true; click() }
-            Keys.onEnterPressed: event => { event.accepted = true; click() }
             onClicked: page.view.setInLibrary(true)
         }
 
@@ -849,13 +827,10 @@ Item {
                 text: page.view.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
                 Accessible.checkable: true
                 Accessible.checked: page.view.favorite
-                Accessible.onPressAction: click()
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
-                Keys.onReturnPressed: event => { event.accepted = true; click() }
-                Keys.onEnterPressed: event => { event.accepted = true; click() }
                 onClicked: page.view.setFavorite(!page.view.favorite)
             },
             ToolButton {
@@ -866,13 +841,10 @@ Item {
                                        : "Avisar de episodios nuevos"
                 Accessible.checkable: true
                 Accessible.checked: page.view.notify
-                Accessible.onPressAction: click()
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
-                Keys.onReturnPressed: event => { event.accepted = true; click() }
-                Keys.onEnterPressed: event => { event.accepted = true; click() }
                 onClicked: page.view.setNotify(!page.view.notify)
             },
             ToolButton {
@@ -881,13 +853,10 @@ Item {
                 icon.source: Theme.source(Theme.icon.more)
                 display: AbstractButton.IconOnly
                 text: "Más opciones"
-                Accessible.onPressAction: click()
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
                 ToolTip.text: text
-                Keys.onReturnPressed: event => { event.accepted = true; click() }
-                Keys.onEnterPressed: event => { event.accepted = true; click() }
                 onClicked: {
                     moreMenu.folderExists = page.view.hasFolder()
                     moreMenu.show(moreButton, true)
@@ -911,23 +880,20 @@ Item {
 
         MenuEntry {
             id: watchedEntry
-            property bool wanted: page.view.watchedProgress < 1
+            wanted: page.view.watchedProgress < 1
             text: page.view.single ? "Marcar como visto" : "Marcar todo como visto"
-            glyph: Theme.icon.check
             onTriggered: page.view.markAllWatched()
         }
         MenuEntry {
             id: unwatchedEntry
-            property bool wanted: page.view.started
+            wanted: page.view.started
             text: page.view.single ? "Marcar como no visto" : "Marcar todo como no visto"
-            glyph: Theme.icon.undo
             onTriggered: page.view.markAllUnwatched()
         }
         MenuEntry {
             id: positionEntry
-            property bool wanted: page.view.single
+            wanted: page.view.single
             text: "Indicar dónde te quedaste…"
-            glyph: Theme.icon.clock
             onTriggered: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
         }
         MenuSeparator {
@@ -937,22 +903,20 @@ Item {
         // Seen to the end, the bar has no download button: here it is, for having them again.
         MenuEntry {
             id: downloadWatchedEntry
-            property bool wanted: !page.view.single && page.view.missingCount > 0
-                                  && page.view.unwatchedMissingCount === 0
+            wanted: !page.view.single && page.view.missingCount > 0
+                    && page.view.unwatchedMissingCount === 0
             text: "Descargar vistos (" + page.view.missingCount + ")"
-            glyph: Theme.icon.download
             onTriggered: page.view.downloadMissing()
         }
         // Its check says whether it is on. Only for anime in the library, the ones watched for
         // new episodes.
         MenuEntry {
             id: autoEntry
-            property bool wanted: page.view.airing && page.view.inLibrary
+            wanted: page.view.airing && page.view.inLibrary
             text: "Descargar los episodios nuevos"
             checkable: false
-            glyph: page.view.autoDownload ? Theme.icon.check : ""
-            Accessible.checkable: true
-            Accessible.checked: page.view.autoDownload
+            ticks: true
+            on: page.view.autoDownload
             onTriggered: {
                 if (page.view.autoDownload)
                     page.view.setAutoDownload(false)
@@ -963,28 +927,24 @@ Item {
         // The series' downloads, when the main button does not already pause or resume them.
         MenuEntry {
             id: pauseEntry
-            property bool wanted: !page.view.single && page.view.downloadRunning
+            wanted: !page.view.single && page.view.downloadRunning
                                   && page.view.primaryAction !== AnimeView.PauseAll
             text: "Pausar descargas"
-            glyph: Theme.icon.pause
             onTriggered: page.view.pauseSeries()
         }
         MenuEntry {
             id: resumeEntry
-            property bool wanted: !page.view.single && page.view.downloadPaused
+            wanted: !page.view.single && page.view.downloadPaused
                                   && page.view.primaryAction !== AnimeView.ResumeAll
             text: "Reanudar descargas"
-            // Play is for watching: resuming a download keeps the download glyph.
-            glyph: Theme.icon.download
             onTriggered: page.view.resumeSeries()
         }
         MenuEntry {
             id: retryEntry
             // Beyond the next episode's, which the main button retries.
-            property bool wanted: !page.view.single && page.view.failedCount
+            wanted: !page.view.single && page.view.failedCount
                                   > (page.view.primaryAction === AnimeView.Failed ? 1 : 0)
             text: "Reintentar fallidos"
-            glyph: Theme.icon.retry
             onTriggered: page.view.retryFailed()
         }
         MenuSeparator {
@@ -993,23 +953,20 @@ Item {
         }
         MenuEntry {
             id: trailerEntry
-            property bool wanted: page.view.trailerUrl.toString() !== ""
+            wanted: page.view.trailerUrl.toString() !== ""
             text: "Ver tráiler"
-            glyph: Theme.icon.video
             onTriggered: page.view.openTrailer()
         }
         MenuEntry {
             id: sourceEntry
-            property bool wanted: page.view.sourceUrl !== ""
+            wanted: page.view.sourceUrl !== ""
             text: "Ver en AnimeAV1"
-            glyph: Theme.icon.openExternal
             onTriggered: page.view.openSource()
         }
         MenuEntry {
             id: folderEntry
-            property bool wanted: moreMenu.folderExists
+            wanted: moreMenu.folderExists
             text: "Abrir la carpeta"
-            glyph: Theme.icon.folder
             onTriggered: page.view.openFolder()
         }
         MenuSeparator {
@@ -1018,30 +975,26 @@ Item {
         }
         MenuEntry {
             id: cancelEntry
-            property bool wanted: page.view.hasDownloads
+            wanted: page.view.hasDownloads
             text: page.view.single ? "Cancelar la descarga" : "Cancelar descargas"
-            glyph: Theme.icon.cancel
             onTriggered: page.view.cancelSeries(false)
         }
         MenuEntry {
             id: trashWatchedEntry
-            property bool wanted: page.view.watchedOnDisk && !page.view.single
+            wanted: page.view.watchedOnDisk && !page.view.single
             text: "Mover los vistos a la Papelera"
-            glyph: Theme.icon.trash
             onTriggered: page.view.trashWatched()
         }
         MenuEntry {
             id: trashFilmEntry
-            property bool wanted: page.view.single && page.view.onDiskCount > 0
+            wanted: page.view.single && page.view.onDiskCount > 0
             text: "Mover a la Papelera"
-            glyph: Theme.icon.trash
             onTriggered: page.view.trashFile(page.view.firstNumber)
         }
         MenuEntry {
             id: removeEntry
-            property bool wanted: page.view.inLibrary
+            wanted: page.view.inLibrary
             text: "Quitar de la biblioteca…"
-            glyph: Theme.icon.remove
             onTriggered: removalDialog.show([page.view.slug], page.view.title, false)
         }
     }
@@ -1057,7 +1010,7 @@ Item {
         title: "Descargar episodios nuevos"
         onOpened: autoAcceptButton.forceActiveFocus(InputModality.reason)
 
-        // Fixed widths on both sides: Fluent's Dialog loops when its content follows it.
+        // Fixed widths on both sides: a Dialog loops when its content follows it.
         Label {
             width: 432
             wrapMode: Text.Wrap
@@ -1069,17 +1022,16 @@ Item {
 
         // Windows order: primary action on the left, Cancel on the right.
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: autoAcceptButton
+            Button {
                 id: autoAcceptButton
+                highlighted: true
                 text: "Activar"
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
             Button {
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: click()
-                Keys.onReturnPressed: event => { event.accepted = true; click() }
-                Keys.onEnterPressed: event => { event.accepted = true; click() }
             }
         }
         onAccepted: page.view.setAutoDownload(true)

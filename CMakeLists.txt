@@ -149,8 +149,6 @@ qt_add_executable(animehub-desktop WIN32
   src/app/storage_view.h
   src/app/tray_notifier.cpp
   src/app/tray_notifier.h
-  src/app/tool_tip.cpp
-  src/app/tool_tip.h
   src/app/update_view.cpp
   src/app/update_view.h
 )
@@ -173,7 +171,6 @@ qt_add_qml_module(animehub-desktop
     qml/anime/ActionBar.qml
     qml/anime/AnimeHeader.qml
     qml/anime/AnimePage.qml
-    qml/anime/ConfirmDialog.qml
     qml/anime/EpisodeMenu.qml
     qml/anime/EpisodeRow.qml
     qml/anime/EpisodesBar.qml
@@ -183,23 +180,36 @@ qt_add_qml_module(animehub-desktop
     qml/anime/RelatedList.qml
     qml/anime/SelectionBar.qml
     qml/catalog/CatalogPage.qml
-    qml/components/AccentButton.qml
     qml/components/ActionMenu.qml
-    qml/components/AmbientBackdrop.qml
-    qml/components/AppDialog.qml
+    qml/components/BackLink.qml
+    qml/components/Backdrop.qml
+    qml/components/Bone.qml
     qml/components/Breadcrumb.qml
-    qml/components/FocusFrame.qml
+    qml/components/Card.qml
+    qml/components/CardBones.qml
+    qml/components/ConfirmDialog.qml
+    qml/components/EdgeProgress.qml
+    qml/components/EmptyState.qml
+    qml/components/EpisodeCard.qml
     qml/components/Glyph.qml
+    qml/components/LibraryRibbon.qml
+    qml/components/LinkText.qml
     qml/components/MenuEntry.qml
     qml/components/ModalDialog.qml
-    qml/components/PageTab.qml
-    qml/components/Poster.qml
+    qml/components/NewBadge.qml
+    qml/components/Notice.qml
+    qml/components/OfflineNotice.qml
+    qml/components/PageHeading.qml
+    qml/components/Picture.qml
+    qml/components/PictureFrame.qml
+    qml/components/PlayDisc.qml
     qml/components/PosterCard.qml
-    qml/components/ProgressLine.qml
-    qml/components/TransferBar.qml
     qml/components/SelectionMark.qml
     qml/components/Shelf.qml
+    qml/components/StateChip.qml
     qml/components/Toast.qml
+    qml/components/ViewSwitch.qml
+    qml/components/WideTile.qml
     qml/downloads/DownloadBar.qml
     qml/downloads/DownloadOffer.qml
     qml/downloads/DownloadsHeader.qml
@@ -216,7 +226,6 @@ qt_add_qml_module(animehub-desktop
     qml/library/LibraryHome.qml
     qml/library/LibraryList.qml
     qml/library/LibraryPage.qml
-    qml/library/SearchBox.qml
     qml/library/UpcomingAgenda.qml
     qml/schedule/DayUnderlinePivot.qml
     qml/schedule/SchedulePage.qml
@@ -230,6 +239,8 @@ qt_add_qml_module(animehub-desktop
     qml/settings/UpdateSection.qml
   RESOURCES
     assets/animehub.png
+    qml/components/shaders/backdrop.frag.qsb
+    qml/components/shaders/picture.frag.qsb
 )
 
 # Offline-first release notes bundled from annotated `v*` git tags into `:/AnimeHub/releases.json`.

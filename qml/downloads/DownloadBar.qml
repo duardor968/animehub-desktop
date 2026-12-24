@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Ultra-slim 36 px bottom download status bar (Steam / VS Code style) shown on every page
 // except Descargas while any download is unfinished, paused, or failed. A full-bleed 2 px
@@ -116,18 +116,14 @@ Item {
                 }
             }
 
-            // Inset target keeps all four edges of FocusFrame visible inside the window border.
+            // Inset target keeps all four edges of the focus ring visible inside the window border.
             Item {
                 id: focusTarget
                 anchors.fill: parent
                 anchors.margins: 3
             }
 
-            FocusFrame {
-                target: focusTarget
-                visible: barButton.activeFocus && InputModality.keyboard
-                radiusInside: 0
-            }
+            FocusRing { target: barButton; anchors.fill: focusTarget; radiusInside: 0 }
         }
 
         contentItem: Item {}
@@ -250,15 +246,6 @@ Item {
             ToolTip.timeout: Theme.tooltipTimeout
             ToolTip.text: text
             Accessible.name: text
-            Accessible.onPressAction: transportButton.click()
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                transportButton.click()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                transportButton.click()
-            }
             onClicked: {
                 if (isRetry)
                     root.downloads.retryAllFailed()

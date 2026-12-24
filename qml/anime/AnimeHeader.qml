@@ -1,14 +1,10 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
-// Compact hero header (~255–270 px) for an anime or franchise page: crisp backdrop artwork when
-// available, or GPU MultiEffect poster blur (fading cleanly into Theme.canvas, with AmbientBackdrop
-// fallback while decoding or missing), full breadcrumb on the top edge, selectable title and
-// alternative title with a hover copy button, semantic status badge, inline AnimeAV1 score, and
-// clickable genre chips.
+// The header of an anime or franchise page: its art, the breadcrumb on the top edge, selectable title
+// and alternative title with a hover copy button, status, score and clickable genre chips.
 Item {
     id: root
 
@@ -34,7 +30,6 @@ Item {
     property url posterUrl
     property url backdropUrl
     // Surface colour the bottom edge fades seamlessly into.
-    property color surfaceColor: Theme.canvas
     // The places above the page, for the breadcrumb over the title: [{text, go}].
     property var steps: []
     // Where Tab goes after the header's interactive controls: the page's ActionBar.
@@ -49,11 +44,6 @@ Item {
 
     readonly property bool compact: width < 680
     readonly property bool hasStructuredMeta: statusText !== "" || metaLine !== ""
-    readonly property bool hasBackdrop: backdropUrl.toString() !== ""
-                                        && backdropImg.status !== Image.Error
-    readonly property bool hasBlurPoster: !hasBackdrop && posterUrl.toString() !== ""
-                                          && blurPosterSrc.status === Image.Ready
-                                          && width > 0 && height > 0
     readonly property string inlineScore: scoreText !== ""
                                           ? (scoreSource !== "" ? scoreText + " · " + scoreSource : scoreText)
                                           : score
@@ -70,7 +60,7 @@ Item {
     readonly property real titleWidth: Math.max(0, contentWidth - posterWidth - block.spacing - 40)
 
     // A page that opens takes the keyboard on its title, as a screen reader expects. The frame
-    // shows only while the keyboard is in use, as Fluent's controls show none for a click.
+    // shows only while the keyboard is in use.
     function focusTitle(reason) {
         titleControl.forceActiveFocus(reason !== undefined ? reason : InputModality.reason)
     }
@@ -127,7 +117,7 @@ Item {
         return smallSize
     }
 
-    // System font probe so selectable TextEdits match Fluent's exact platform UI font.
+    // System font probe so selectable TextEdits match the controls' font.
     Label {
         id: fontProbe
         visible: false
@@ -155,113 +145,10 @@ Item {
         text: root.metaLine
     }
 
-    // Clipped background container: real backdrop, GPU MultiEffect poster blur, or AmbientBackdrop.
-    Item {
+    Backdrop {
         anchors.fill: parent
-        clip: true
-
-        Rectangle {
-            anchors.fill: parent
-            color: root.surfaceColor
-        }
-
-        // Fallback ambient glow while images decode or when both backdrop and poster are absent.
-        AmbientBackdrop {
-            anchors.fill: parent
-            visible: (!root.hasBackdrop || backdropImg.status !== Image.Ready) && !root.hasBlurPoster
-            backdropUrl: ""
-            posterUrl: root.posterUrl
-            surfaceColor: root.surfaceColor
-            leftScrim: false
-        }
-
-        // Crisp backdrop artwork with smooth horizontal & bottom readability scrims.
-        Item {
-            anchors.fill: parent
-            visible: root.hasBackdrop
-
-            Image {
-                id: backdropImg
-                anchors.fill: parent
-                source: root.backdropUrl.toString() !== "" ? root.backdropUrl : ""
-                fillMode: Image.PreserveAspectCrop
-                verticalAlignment: Image.AlignTop
-                asynchronous: true
-                cache: true
-                sourceSize.width: Math.min(1920, Math.max(640, Math.ceil(width * Screen.devicePixelRatio)))
-                opacity: status === Image.Ready ? 0.78 : 0
-                Behavior on opacity { NumberAnimation { duration: 220 } }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.84) }
-                    GradientStop { position: 0.45; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.50) }
-                    GradientStop { position: 0.82; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.14) }
-                    GradientStop { position: 1.0; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.04) }
-                }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.12) }
-                    GradientStop { position: 0.58; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.52) }
-                    GradientStop { position: 0.90; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.94) }
-                    GradientStop { position: 1.0; color: root.surfaceColor }
-                }
-            }
-        }
-
-        // Winning Hero Background A: GPU MultiEffect cinematic poster blur when backdrop is absent.
-        Image {
-            id: blurPosterSrc
-            anchors.fill: parent
-            source: !root.hasBackdrop ? root.posterUrl : ""
-            fillMode: Image.PreserveAspectCrop
-            verticalAlignment: Image.AlignVCenter
-            asynchronous: true
-            cache: true
-            sourceSize.width: 480
-            visible: false
-        }
-
-        MultiEffect {
-            anchors.fill: parent
-            source: blurPosterSrc
-            visible: root.hasBlurPoster
-            blurEnabled: true
-            blur: 1.0
-            blurMax: 64
-            saturation: 0.15
-            autoPaddingEnabled: false
-            opacity: root.hasBlurPoster ? 0.36 : 0
-            Behavior on opacity { NumberAnimation { duration: 220 } }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            visible: root.hasBlurPoster
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.62) }
-                GradientStop { position: 0.52; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.28) }
-                GradientStop { position: 1.0; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.44) }
-            }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            visible: root.hasBlurPoster
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.08) }
-                GradientStop { position: 0.55; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.42) }
-                GradientStop { position: 0.88; color: Qt.rgba(root.surfaceColor.r, root.surfaceColor.g, root.surfaceColor.b, 0.92) }
-                GradientStop { position: 1.0; color: root.surfaceColor }
-            }
-        }
+        source: root.backdropUrl
+        fallback: root.posterUrl
     }
 
     Breadcrumb {
@@ -281,13 +168,11 @@ Item {
         anchors.bottomMargin: 20
         spacing: root.compact ? 18 : 24
 
-        Poster {
+        Picture {
             Layout.preferredWidth: root.posterWidth
             Layout.preferredHeight: root.posterHeight
             Layout.alignment: Qt.AlignBottom
             source: root.posterUrl
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.14)
         }
 
         ColumnLayout {
@@ -343,13 +228,13 @@ Item {
                     }
 
                     // Around the words, not the column they sit in.
-                    FocusFrame {
+                    FocusRing {
+                        target: titleControl
                         anchors.fill: undefined
                         x: -3
                         y: -3
                         width: Math.min(titleControl.width, Math.ceil(titleEdit.contentWidth)) + 6
                         height: Math.ceil(titleEdit.contentHeight) + 6
-                        visible: titleControl.activeFocus && InputModality.keyboard
                         radiusInside: 2
                     }
                 }
@@ -369,13 +254,10 @@ Item {
                     display: AbstractButton.IconOnly
                     text: "Copiar título"
                     Accessible.name: "Copiar título"
-                    Accessible.onPressAction: click()
                     ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                     ToolTip.delay: Theme.tooltipDelay
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: root.copiedJustNow ? "Título copiado" : "Copiar título"
-                    Keys.onReturnPressed: event => { event.accepted = true; click() }
-                    Keys.onEnterPressed: event => { event.accepted = true; click() }
                     onClicked: root.copyTitle()
                 }
 
@@ -406,9 +288,9 @@ Item {
 
             // Franchise fallback (no statusText/metaLine): one clean wrapping line of facts.
             Label {
-                readonly property string star: "<span style=\"font-family:'" + Theme.iconFont
+                readonly property string star: "<span style=\"font-family:'" + Tokens.iconFont
                                                 + "'; font-size:" + Theme.small + "px; color:" + Theme.warning + "\">"
-                                                + Theme.glyph(Theme.icon.starFilled) + "</span>"
+                                                + String.fromCharCode(parseInt(Theme.icon.starFilled, 16)) + "</span>"
                 readonly property string escapedScore: root.inlineScore
                                                        .replace(/&/g, "&amp;")
                                                        .replace(/</g, "&lt;")
@@ -450,14 +332,14 @@ Item {
                                                       ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
                                                     : root.statusTone === "paused"
                                                       ? Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.16)
-                                                    : Qt.rgba(1, 1, 1, 0.07)
+                                                    : Tokens.layer(0.07)
                     readonly property color toneBorder: root.statusTone === "airing"
                                                         ? Qt.rgba(Theme.success.r, Theme.success.g, Theme.success.b, 0.30)
                                                       : root.statusTone === "upcoming"
                                                         ? Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.32)
                                                       : root.statusTone === "paused"
                                                         ? Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.30)
-                                                      : Qt.rgba(1, 1, 1, 0.12)
+                                                      : Tokens.edge(0.12)
 
                     visible: root.statusText !== ""
                     implicitWidth: statusLabel.implicitWidth + 16
@@ -578,11 +460,11 @@ Item {
                                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.30)
                                    : chip.hovered
                                      ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
-                                     : Qt.rgba(1, 1, 1, 0.08)
+                                     : Tokens.layer(0.08)
                             border.width: 1
                             border.color: chip.hovered
                                           ? Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.45)
-                                          : Qt.rgba(1, 1, 1, 0.12)
+                                          : Tokens.edge(0.12)
                             Behavior on color { ColorAnimation { duration: 110 } }
                         }
 
@@ -597,10 +479,7 @@ Item {
                             Accessible.ignored: true
                         }
 
-                        FocusFrame {
-                            visible: chip.activeFocus && InputModality.keyboard
-                            radiusInside: 12
-                        }
+                        FocusRing { target: chip; radiusInside: 12 }
                     }
                 }
             }

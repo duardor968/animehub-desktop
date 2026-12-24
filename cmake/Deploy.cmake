@@ -19,8 +19,11 @@ function(animehub_deploy_runtime target)
                tls/qcertonlybackend.dll tls/qopensslbackend.dll
                imageformats/qicns.dll imageformats/qtga.dll imageformats/qtiff.dll
                imageformats/qwbmp.dll
+               qml/QtQuick/Controls/FluentWinUI3 qml/QtQuick/Controls/Fusion
                qml/QtQuick/Controls/Imagine qml/QtQuick/Controls/Material
                qml/QtQuick/Controls/Universal qml/QtQuick/Controls/Windows qml/QtQuick/NativeStyle
+               Qt6QuickControls2FluentWinUI3.dll Qt6QuickControls2FluentWinUI3StyleImpl.dll
+               Qt6QuickControls2Fusion.dll Qt6QuickControls2FusionStyleImpl.dll
                Qt6QuickControls2Imagine.dll Qt6QuickControls2ImagineStyleImpl.dll
                Qt6QuickControls2Material.dll Qt6QuickControls2MaterialStyleImpl.dll
                Qt6QuickControls2Universal.dll Qt6QuickControls2UniversalStyleImpl.dll
@@ -65,9 +68,9 @@ function(animehub_deploy_runtime target)
             "$<TARGET_FILE_DIR:${target}>"
     ${deploy_mpv_crt_cmd}
     # windeployqt ignores --skip-plugin-types and --exclude-plugins: drop what AnimeHub does
-    # not use (QML debugging, touch, reachability, other databases, OpenSSL, unused images, the
-    # Controls styles other than FluentWinUI3 and the Fusion and Basic it builds on, and the parts
-    # of the MSVC runtime nothing links).
+    # not use (QML debugging, touch, reachability, other databases, OpenSSL, unused images, Qt's
+    # Controls styles but Basic, behind the file dialogs, and the parts of the MSVC runtime nothing
+    # links).
     COMMAND "${CMAKE_COMMAND}" -E rm -rf ${unused}
     COMMENT "Deploying the Qt and MSVC runtime next to AnimeHub.exe"
     VERBATIM

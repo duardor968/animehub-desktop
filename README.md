@@ -85,7 +85,7 @@ Al reproducir otro episodio se cierra el reproductor que abrió AnimeHub, con su
 
 - `src/core`: dominio sin interfaz (API, biblioteca SQLite, descargas, reproducción y lo específico de Windows tras interfaces pequeñas).
 - `src/app`: modelos que ve QML, bandeja, avisos y arranque.
-- `qml`: la interfaz (Qt Quick con el estilo Fluent de Qt).
+- `qml`: la interfaz (Qt Quick con el estilo propio de `qml/controls`).
 - `tests`: Qt Test, con fixtures reales de la API.
 
 ## Relación con el resto de AnimeHub

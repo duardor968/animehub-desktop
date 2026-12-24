@@ -1,8 +1,7 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Full-width atmospheric Hero spotlight at the top of LibraryHome: dominant-color ambient glow
 // (or real backdrop) behind a crisp poster and clean typography, with primary play and secondary
@@ -13,7 +12,6 @@ Item {
     // LibraryModel.featured
     required property var featured
     property bool compact: width > 0 && width < 560
-    property color canvasColor: Theme.canvas
 
     signal open(string slug)
     signal act(string slug)
@@ -21,7 +19,6 @@ Item {
     signal next()
 
     readonly property int pad: compact ? 16 : 22
-    readonly property bool hasBackdrop: (featured && featured.backdropUrl ? featured.backdropUrl.toString() : "") !== ""
 
     readonly property string kickerPrimary: (featured && featured.actionText === "Empezar")
                                             ? "Empezar a ver" : "Continuar viendo"
@@ -67,125 +64,10 @@ Item {
 
     implicitHeight: Math.max(compact ? 186 : 216, layout.implicitHeight + 2 * pad)
 
-    // Clipped rounded card backdrop so focus rings in the foreground are never cut off.
-    Item {
+    Backdrop {
         anchors.fill: parent
-        clip: true
-
-        // Real backdrop when available.
-        AmbientBackdrop {
-            anchors.fill: parent
-            anchors.margins: 1
-            visible: root.hasBackdrop
-            backdropUrl: root.featured ? (root.featured.backdropUrl ?? "") : ""
-            posterUrl: root.featured ? (root.featured.posterUrl ?? "") : ""
-            surfaceColor: Theme.pane
-            leftScrim: true
-            glowStrength: 1.15
-        }
-
-        // Extra readability scrim over real backdrops so eyebrow, title and secondary button keep
-        // crisp AA contrast even against bright upper-center artwork highlights at narrow widths.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: 1
-            visible: root.hasBackdrop
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.72) }
-                GradientStop { position: 0.58; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.56) }
-                GradientStop { position: 0.85; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.24) }
-                GradientStop { position: 1.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.06) }
-            }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: 1
-            visible: root.hasBackdrop
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.42) }
-                GradientStop { position: 0.45; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.10) }
-                GradientStop { position: 1.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.0) }
-            }
-        }
-
-        // Approved Hero Bg A fallback when backdropUrl is absent: GPU MultiEffect subtle poster blur.
-        Item {
-            anchors.fill: parent
-            anchors.margins: 1
-            visible: !root.hasBackdrop
-
-            Rectangle {
-                anchors.fill: parent
-                color: Theme.pane
-            }
-
-            Image {
-                id: blurPosterSrc
-                anchors.fill: parent
-                source: (!root.hasBackdrop && root.featured) ? (root.featured.posterUrl ?? "") : ""
-                fillMode: Image.PreserveAspectCrop
-                verticalAlignment: Image.AlignVCenter
-                asynchronous: true
-                cache: true
-                sourceSize.width: 320
-                visible: false
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                visible: blurPosterSrc.status === Image.Ready && width > 0 && height > 0
-                source: blurPosterSrc
-                blurEnabled: true
-                blur: 1.0
-                blurMax: 64
-                saturation: 0.15
-                autoPaddingEnabled: false
-                opacity: blurPosterSrc.status === Image.Ready ? 0.40 : 0.0
-                Behavior on opacity { NumberAnimation { duration: 220 } }
-            }
-
-            // Soft horizontal readability scrim.
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.62) }
-                    GradientStop { position: 0.52; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.28) }
-                    GradientStop { position: 1.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.44) }
-                }
-            }
-
-            // Soft vertical grounding scrim into Theme.pane.
-            Rectangle {
-                anchors.fill: parent
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.08) }
-                    GradientStop { position: 0.55; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.42) }
-                    GradientStop { position: 0.88; color: Qt.rgba(Theme.pane.r, Theme.pane.g, Theme.pane.b, 0.92) }
-                    GradientStop { position: 1.0; color: Theme.pane }
-                }
-            }
-        }
-
-        // Anti-aliased inner radius-8 corner trim against the surrounding canvas.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: -4
-            radius: 12
-            color: "transparent"
-            border.width: 4
-            border.color: root.canvasColor
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusLg
-            color: "transparent"
-            border.width: 1
-            border.color: Theme.stroke
-        }
+        source: root.featured?.backdropUrl ?? ""
+        fallback: root.featured?.posterUrl ?? ""
     }
 
     RowLayout {
@@ -198,14 +80,12 @@ Item {
         spacing: root.pad
 
         // Crisp poster beside the copy, completely clean of overlaid controls.
-        Poster {
+        Picture {
             id: heroPoster
             Layout.preferredWidth: root.compact ? 102 : 122
             Layout.preferredHeight: root.compact ? 144 : 172
             Layout.alignment: Qt.AlignVCenter
             source: root.featured.posterUrl ?? ""
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.12)
 
             TapHandler { onTapped: root.open(root.featured.slug) }
         }
@@ -262,7 +142,7 @@ Item {
                 contentItem: Label {
                     id: titleLabel
                     text: heroTitleBtn.text
-                    color: heroTitleBtn.hovered ? Theme.accentInk : Theme.ink
+                    color: Theme.ink
                     font.pixelSize: root.compact ? Theme.heading : 23
                     font.weight: Font.DemiBold
                     wrapMode: Text.Wrap
@@ -282,7 +162,7 @@ Item {
                 elide: Text.ElideRight
             }
 
-            ProgressLine {
+            ProgressBar {
                 Layout.fillWidth: true
                 Layout.maximumWidth: 320
                 Layout.topMargin: 2
@@ -294,11 +174,11 @@ Item {
                 Layout.topMargin: 6
                 spacing: 8
 
-                AccentButton {
+                Button {
                     id: playButton
+                    highlighted: true
                     text: root.primaryActionText
-                    glyphCode: Theme.icon.play
-                    iconSize: 13
+                    icon.source: Theme.source(Theme.icon.play)
                     onClicked: root.act(root.featured.slug)
                     Keys.onRightPressed: root.next()
                     Accessible.name: text + ", " + (root.featured.title ?? "")
@@ -309,20 +189,13 @@ Item {
                     visible: root.featured.action !== "open" // what the main one does then
                     text: "Ver ficha"
                     onClicked: root.open(root.featured.slug)
-                    Keys.onReturnPressed: event => { event.accepted = true; clicked() }
-                    Keys.onEnterPressed: event => { event.accepted = true; clicked() }
                     Keys.onRightPressed: root.next()
                     Accessible.name: "Ver ficha de " + (root.featured.title ?? "")
-                    Accessible.onPressAction: click()
                 }
             }
         }
     }
 
     // Card-level keyboard focus frame matching PosterCard, never boxing only the headline text.
-    FocusFrame {
-        anchors.fill: parent
-        radiusInside: Theme.radiusLg
-        visible: heroTitleBtn.activeFocus && InputModality.keyboard
-    }
+    FocusRing { target: heroTitleBtn; radiusInside: Theme.radiusLg }
 }

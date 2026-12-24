@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Downloads, by series as in Steam: compact free-scrolling Hero at the top (scrolling cleanly out
 // of view inside the Flickable), configurable episode expansion ("cards" / "compact") for the Hero
@@ -317,7 +317,7 @@ Item {
                                     Layout.minimumWidth: 68
                                     Layout.maximumWidth: 68
                                     text: "EP."
-                                    color: Theme.faint
+                                    color: Theme.muted
                                     font.pixelSize: Theme.micro
                                     font.weight: Font.Bold
                                 }
@@ -327,7 +327,7 @@ Item {
                                     Layout.minimumWidth: page.narrow ? 132 : 210
                                     Layout.maximumWidth: page.narrow ? 132 : 210
                                     text: "PROGRESO"
-                                    color: Theme.faint
+                                    color: Theme.muted
                                     font.pixelSize: Theme.micro
                                     font.weight: Font.Bold
                                 }
@@ -337,7 +337,7 @@ Item {
                                     Layout.minimumWidth: page.narrow ? 92 : 120
                                     Layout.maximumWidth: page.narrow ? 92 : 120
                                     text: "ESTADO"
-                                    color: Theme.faint
+                                    color: Theme.muted
                                     font.pixelSize: Theme.micro
                                     font.weight: Font.Bold
                                 }
@@ -348,7 +348,7 @@ Item {
                                     Layout.minimumWidth: 96
                                     Layout.maximumWidth: 96
                                     text: "VELOCIDAD"
-                                    color: Theme.faint
+                                    color: Theme.muted
                                     font.pixelSize: Theme.micro
                                     font.weight: Font.Bold
                                 }
@@ -356,7 +356,7 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     text: "TAMAÑO · RESTANTE"
-                                    color: Theme.faint
+                                    color: Theme.muted
                                     font.pixelSize: Theme.micro
                                     font.weight: Font.Bold
                                     elide: Text.ElideRight
@@ -459,10 +459,11 @@ Item {
                 folded: page.pendingFolded
                 onClicked: page.pendingFolded = !page.pendingFolded
 
-                AccentButton {
+                Button {
+                    highlighted: true
                     visible: page.library.pendingCount > 1
                     text: "Descargar " + page.library.pendingCount + " episodios"
-                    glyphCode: Theme.icon.download
+                    icon.source: Theme.source(Theme.icon.download)
                     onClicked: page.downloadPending()
                 }
             }
@@ -491,7 +492,7 @@ Item {
 
                         HoverHandler { id: pendingHover }
 
-                        // Row open trigger kept as a sibling of AccentButton (zero nested buttons).
+                        // Row open trigger kept as a sibling of the button (zero nested buttons).
                         AbstractButton {
                             id: pendingRow
                             anchors.fill: parent
@@ -517,10 +518,7 @@ Item {
                                 color: pendingRow.down ? Theme.raised
                                        : (pendingRow.hovered || pendingHover.hovered)
                                          ? Theme.hover : "transparent"
-                                FocusFrame {
-                                    visible: pendingRow.activeFocus && InputModality.keyboard
-                                    radiusInside: Theme.radius
-                                }
+                                FocusRing { target: pendingRow; radiusInside: Theme.radius }
                             }
 
                             contentItem: Item {}
@@ -532,7 +530,7 @@ Item {
                             anchors.rightMargin: 32
                             spacing: 16
 
-                            Poster {
+                            Picture {
                                 Layout.preferredWidth: 48
                                 Layout.preferredHeight: 68
                                 Layout.alignment: Qt.AlignVCenter
@@ -563,11 +561,11 @@ Item {
                                 }
                             }
 
-                            AccentButton {
+                            Button {
                                 Layout.alignment: Qt.AlignVCenter
                                 text: "Descargar"
-                                emphasized: page.empty && page.library.pendingCount === 1
-                                glyphCode: Theme.icon.download
+                                highlighted: page.empty && page.library.pendingCount === 1
+                                icon.source: Theme.source(Theme.icon.download)
                                 Accessible.name: "Descargar " + pendingItem.title
                                 onClicked: {
                                     const failure = page.library.downloadPendingOf(pendingItem.slug)
@@ -623,7 +621,8 @@ Item {
                         font.pixelSize: Theme.body
                     }
 
-                    AccentButton {
+                    Button {
+                        highlighted: true
                         text: "Explorar el catálogo"
                         onClicked: page.browseCatalog()
                     }
@@ -681,15 +680,6 @@ Item {
                     visible: page.downloads.completed.count > 0
                     text: "Quitar todas"
                     Accessible.name: "Quitar todas las descargas completadas de la lista"
-                    Accessible.onPressAction: clearCompletedButton.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        clearCompletedButton.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        clearCompletedButton.click()
-                    }
                     onClicked: clearCompletedDialog.open()
                 }
             }
@@ -762,43 +752,37 @@ Item {
 
         MenuEntry {
             id: retryNowEntry
-            property bool wanted: queueMenu.canRetryNow
+            wanted: queueMenu.canRetryNow
             text: "Reintentar ahora"
-            glyph: Theme.icon.retry
             onTriggered: page.downloads.retryWaiting(queueMenu.slug)
         }
         MenuEntry {
             id: forceEntry
-            property bool wanted: queueMenu.hasForceable
+            wanted: queueMenu.hasForceable
             text: "Forzar descarga"
-            glyph: Theme.icon.force
             onTriggered: page.downloads.forceSeries(queueMenu.slug)
         }
         MenuEntry {
             id: nowEntry
-            property bool wanted: !queueMenu.first
+            wanted: !queueMenu.first
             text: "Descargar ahora"
-            glyph: Theme.icon.download
             onTriggered: page.downloads.prioritize(queueMenu.slug)
         }
         MenuEntry {
             id: holdEntry
-            property bool wanted: queueMenu.holdable
+            wanted: queueMenu.holdable
             text: "Pausar"
-            glyph: Theme.icon.pause
             onTriggered: page.downloads.pauseSeries(queueMenu.slug)
         }
         MenuEntry {
             id: folderEntry
             text: "Abrir la carpeta"
             enabled: queueMenu.hasFolder
-            glyph: Theme.icon.folder
             onTriggered: page.downloads.openSeriesFolder(queueMenu.slug)
         }
         MenuEntry {
             id: animeEntry
             text: "Ir al anime"
-            glyph: Theme.icon.library
             onTriggered: page.openAnime(queueMenu.slug)
         }
         MenuSeparator {
@@ -808,7 +792,6 @@ Item {
         MenuEntry {
             id: cancelEntry
             text: page.cancelScope(queueMenu.cancelCount) + (queueMenu.consequence !== "" ? "…" : "")
-            glyph: Theme.icon.cancel
             onTriggered: page.askCancel(queueMenu.slug, queueMenu.name, queueMenu.consequence,
                                         queueMenu.cancelCount)
         }
@@ -818,9 +801,8 @@ Item {
         }
         MenuEntry {
             id: downloadsFolderEntry
-            property bool wanted: queueMenu.withPage
+            wanted: queueMenu.withPage
             text: "Abrir la carpeta de descargas"
-            glyph: Theme.icon.folder
             onTriggered: page.app.openDownloadFolder()
         }
     }
@@ -848,21 +830,18 @@ Item {
 
         MenuEntry {
             id: againEntry
-            property bool wanted: completedMenu.filesGone
+            wanted: completedMenu.filesGone
             text: "Volver a descargar"
-            glyph: Theme.icon.download
             onTriggered: page.downloads.downloadAgain(completedMenu.slug)
         }
         MenuEntry {
             id: completedAnimeEntry
             text: "Ir al anime"
-            glyph: Theme.icon.library
             onTriggered: page.openAnime(completedMenu.slug)
         }
         MenuEntry {
             id: completedRemoveEntry
             text: completedMenu.files > 0 ? "Quitar…" : "Quitar de la lista"
-            glyph: Theme.icon.remove
             onTriggered: page.askRemove(completedMenu.slug, completedMenu.name, completedMenu.files,
                                         completedMenu.diskText)
         }
@@ -890,8 +869,10 @@ Item {
         }
 
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: cancelPrimary
+            Button {
                 id: cancelPrimary
+                highlighted: true
                 text: cancelDialog.action
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
@@ -899,15 +880,6 @@ Item {
                 id: keepDownloadingButton
                 text: "Seguir descargando"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: keepDownloadingButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    keepDownloadingButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    keepDownloadingButton.click()
-                }
             }
         }
 
@@ -932,8 +904,10 @@ Item {
         }
 
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: removePrimary
+            Button {
                 id: removePrimary
+                highlighted: true
                 text: "Quitar de la lista"
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
@@ -941,15 +915,6 @@ Item {
                 id: trashSeriesButton
                 text: "Mover a la Papelera"
                 DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
-                Accessible.onPressAction: trashSeriesButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    trashSeriesButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    trashSeriesButton.click()
-                }
                 onClicked: {
                     removeDialog.close()
                     page.downloads.trashSeries(removeDialog.slug)
@@ -959,15 +924,6 @@ Item {
                 id: removeCancelButton
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: removeCancelButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    removeCancelButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    removeCancelButton.click()
-                }
             }
         }
 
@@ -993,8 +949,10 @@ Item {
         }
 
         footer: DialogButtonBox {
-            AccentButton {
+            defaultButton: clearCompletedPrimary
+            Button {
                 id: clearCompletedPrimary
+                highlighted: true
                 text: "Quitar todas"
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
@@ -1002,15 +960,6 @@ Item {
                 id: clearCompletedCancelButton
                 text: "Cancelar"
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Accessible.onPressAction: clearCompletedCancelButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    clearCompletedCancelButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    clearCompletedCancelButton.click()
-                }
             }
         }
 
