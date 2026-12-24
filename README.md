@@ -44,6 +44,8 @@ Cada versión está en [Releases](https://github.com/duardor968/animehub-desktop
 - `AnimeHub-<versión>-setup.exe`: instalador para tu usuario, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\AnimeHub`. Añade AnimeHub al menú Inicio y se desinstala desde Configuración → Aplicaciones; desinstalar pregunta antes de borrar la biblioteca y nunca toca los vídeos descargados.
 - `AnimeHub-<versión>-win64.zip`: la misma carpeta para usar desde cualquier sitio, sin instalar.
 
+Para llevarla en un USB, crea un archivo llamado `portable` junto a `AnimeHub.exe` (o junto al AppImage): la biblioteca, los ajustes, las cachés y las descargas por defecto quedan en `data`, en esa misma carpeta, y siguen funcionando si cambia de letra o de sitio. Las cuentas y contraseñas se quedan en el almacén de cada sistema.
+
 Al no estar firmadas, Windows avisa la primera vez que se abren.
 
 **Linux** x86-64:
@@ -52,6 +54,8 @@ Al no estar firmadas, Windows avisa la primera vez que se abren.
 - `AnimeHub-<versión>-x86_64.AppImage`, para cualquier distribución con glibc 2.39 o posterior: `chmod +x` y ábrelo. Usa el mpv y el aria2 del sistema; si falta alguno, AnimeHub dice qué paquete instalar.
 
 Los datos (biblioteca, ajustes y cachés) van en `%LOCALAPPDATA%\AnimeHub` en Windows y en `~/.local/share/AnimeHub` en Linux; las descargas, por defecto, en `Descargas/AnimeHub`. Con *Ajustes → General → Al iniciar Windows* (*Al iniciar sesión* en Linux), AnimeHub se abre al iniciar sesión, en la bandeja si el escritorio tiene una.
+
+AnimeHub guarda una copia de la biblioteca al día como mucho, cuando algo ha cambiado, en `backups` dentro de esa carpeta (las siete últimas y una por semana de las cuatro anteriores). Una copia (`.ahbackup`) lleva la biblioteca, los episodios vistos y los ajustes, nunca vídeos, credenciales ni la cola de descargas; al restaurarla se guarda antes la biblioteca que había.
 
 Compilada aquí, la carpeta `out/build/windows-release` es la aplicación y `.\scripts\package.ps1` la empaqueta como una release. Para probar sin tocar tu biblioteca:
 
