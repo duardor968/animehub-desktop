@@ -121,7 +121,7 @@ Item {
         }
         select(slug, "history")
         if (episode >= 0)
-            animePage["showEpisode"]?.(episode)
+            animePage.showEpisode(episode)
     }
 
     // The title of the page on view, if it has one: where → takes the keyboard.

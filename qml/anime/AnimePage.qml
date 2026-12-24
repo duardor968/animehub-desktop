@@ -64,7 +64,8 @@ Item {
                 const franchise = ApplicationWindow.window.app.library.franchise
                 return franchise.id === place.library.group ? franchise.title : ""
             }
-            return place.library.slug ? view.titleOf(place.library.slug) : place.library.grid ? "Animes" : "Inicio"
+            return place.library.slug ? view.titleOf(place.library.slug)
+                 : place.library.history ? "Historial" : place.library.grid ? "Animes" : "Inicio"
         case 1:
             return place.catalog ? view.titleOf(place.catalog) : "Catálogo"
         case 2:
