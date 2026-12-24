@@ -300,21 +300,25 @@ private slots:
     // Red zone: AnimeHub starts without the disk of its downloads. That deletes nothing and
     // refuses nothing; back, the files are the library's and the watched ones may go.
     void aDiskThatIsNotThereChangesNothing_data() {
-        QTest::addColumn<bool>("linked"); // the series alone, behind a link
+        QTest::addColumn<QString>("link"); // what leads to another disk
         QTest::addColumn<bool>("restarted");
-        QTest::newRow("the download folder") << false << true;
-        QTest::newRow("a series on another disk") << true << true;
-        QTest::newRow("while AnimeHub runs") << false << false;
+        QTest::newRow("the download folder") << QString() << true;
+        QTest::newRow("a download folder on another disk") << u"downloads"_s << true;
+        QTest::newRow("a series on another disk") << u"series"_s << true;
+        QTest::newRow("while AnimeHub runs") << QString() << false;
     }
     void aDiskThatIsNotThereChangesNothing() {
-        QFETCH(bool, linked);
+        QFETCH(QString, link);
         QFETCH(bool, restarted);
         auto disk = f_.downloadsDir;
-        if (linked) {
+        if (!link.isEmpty()) {
             disk = f_.root->filePath(u"Other disk"_s);
+            const auto from =
+                link == u"series" ? QFileInfo(pathOf(1)).absolutePath() : f_.downloadsDir;
             QVERIFY(QDir().mkpath(disk));
-            QVERIFY(QDir().mkpath(f_.downloadsDir));
-            QVERIFY(linkFolder(disk, QFileInfo(pathOf(1)).absolutePath()));
+            QVERIFY(QDir().mkpath(QFileInfo(from).absolutePath()));
+            QDir().rmdir(from);
+            QVERIFY(linkFolder(disk, from));
         }
         for (const double number : {1, 2, 3}) {
             store(number);

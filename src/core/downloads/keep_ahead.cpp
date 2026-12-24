@@ -11,6 +11,8 @@
 #include <QStorageInfo>
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <utility>
 
 namespace animehub::downloads {
@@ -78,6 +80,12 @@ qint64 roomAt(const QString& directory) {
     }
     const QStorageInfo storage(place.absoluteFilePath());
     return storage.isValid() ? storage.bytesAvailable() : 0;
+}
+
+// Whether a folder can be reached. Qt says a junction is there though its disk is not.
+bool isThere(const QString& folder) {
+    std::error_code error;
+    return std::filesystem::exists(QFileInfo(folder).filesystemFilePath(), error);
 }
 
 bool watched(const EpisodeRecord& episode) {
@@ -450,14 +458,14 @@ void KeepAhead::refuse(const QString& slug, Work& work, double number) {
 
 bool KeepAhead::isAway(const QString& path) const {
     const auto folder = QFileInfo(path).absolutePath();
-    if (isLink(folder) && !QFileInfo::exists(folder)) {
+    if (isLink(folder) && !isThere(folder)) {
         return true; // a series that is on another disk
     }
     // An emptied folder is deleted; its disk goes with everything around it.
     const auto directory = services_.settings().directory;
-    return !QFileInfo::exists(!directory.isEmpty() && util::isInside(path, directory)
-                                  ? directory
-                                  : QFileInfo(folder).absolutePath());
+    return !isThere(!directory.isEmpty() && util::isInside(path, directory)
+                        ? directory
+                        : QFileInfo(folder).absolutePath());
 }
 
 void KeepAhead::missGone(const QString& slug, Work& work, const Episodes& episodes) {
@@ -619,7 +627,7 @@ void KeepAhead::fill(const QString& slug, const QString& title, Work& work,
     }
     const auto from = *entry ? (*entry)->resumeNumber : std::nullopt;
     const auto settings = services_.settings();
-    if (!work.away.isEmpty() && !QFileInfo::exists(settings.directory)) {
+    if (!work.away.isEmpty() && !isThere(settings.directory)) {
         return; // once the disk is back
     }
     const auto tasks = downloads.tasks();
