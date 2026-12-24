@@ -1,0 +1,406 @@
+#include "app/search_view.h"
+
+#include "http_test_server.h"
+#include "library_test_support.h"
+
+#include <QAbstractItemModelTester>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPersistentModelIndex>
+#include <QSignalSpy>
+#include <QTest>
+#include <QUrlQuery>
+
+using namespace animehub;
+using app::SearchView;
+using testing::HttpTestServer;
+using testing::LibraryFixture;
+
+namespace {
+
+constexpr auto kSuggestions = "/api/v1/catalog/suggestions";
+
+QByteArray works(const QStringList& titles) {
+    QFile file(QStringLiteral(ANIMEHUB_FIXTURES_DIR "/api/suggestions.json"));
+    if (!file.open(QIODevice::ReadOnly)) {
+        qFatal("missing fixture suggestions.json");
+    }
+    auto root = QJsonDocument::fromJson(file.readAll()).object();
+    const auto shape = root.value(u"data").toArray().first().toObject();
+    QJsonArray data;
+    for (const auto& title : titles) {
+        auto anime = shape;
+        anime.insert(QStringLiteral("title"), title);
+        anime.insert(QStringLiteral("slug"), title.toLower().replace(u' ', u'-'));
+        data.append(anime);
+    }
+    root.insert(QStringLiteral("data"), data);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+struct Palette {
+    HttpTestServer server;
+    QHash<QString, QStringList> answers; // by what is asked
+    QStringList asked;
+    int delayMs = 0;
+    int status = 200;
+    std::unique_ptr<LibraryFixture> fixture;
+    std::unique_ptr<app::LibraryModel> model;
+    std::unique_ptr<SearchView> search;
+
+    Palette() {
+        if (!server.listen()) {
+            qFatal("no server");
+        }
+        server.route("GET", kSuggestions, [this](const HttpTestServer::Request& request) {
+            const auto text = QUrlQuery(QString::fromUtf8(request.query))
+                                  .queryItemValue(QStringLiteral("q"), QUrl::FullyDecoded);
+            asked.append(text);
+            HttpTestServer::Response response{.status = status,
+                                              .body = status == 200 ? works(answers.value(text))
+                                                                    : QByteArray("{}"),
+                                              .headers = {{"Content-Type", "application/json"}},
+                                              .delayMs = delayMs};
+            if (status == 429) {
+                response.headers.emplace_back("Retry-After", "1");
+            }
+            return response;
+        });
+        fixture = std::make_unique<LibraryFixture>(server.url(QStringLiteral("/api/v1/")));
+    }
+    void show() {
+        model = std::make_unique<app::LibraryModel>(*fixture->service, *fixture->manager,
+                                                    *fixture->api);
+        search = std::make_unique<SearchView>(*fixture->api, *model, [] { return true; });
+        new QAbstractItemModelTester(
+            search.get(), QAbstractItemModelTester::FailureReportingMode::Fatal, search.get());
+        search->open();
+    }
+    [[nodiscard]] QString at(int row, int role = SearchView::TitleRole) const {
+        return search->data(search->index(row), role).toString();
+    }
+    // "Section: title" of every row.
+    [[nodiscard]] QStringList rows() const {
+        QStringList rows;
+        for (int row = 0; row < search->rowCount(); ++row) {
+            rows.append(at(row, SearchView::SectionRole) + QStringLiteral(": ") + at(row));
+        }
+        return rows;
+    }
+    [[nodiscard]] QStringList titles(const QString& section) const {
+        QStringList titles;
+        for (int row = 0; row < search->rowCount(); ++row) {
+            if (at(row, SearchView::SectionRole) == section) {
+                titles.append(at(row));
+            }
+        }
+        return titles;
+    }
+};
+
+const auto kLibrary = QStringLiteral("Biblioteca");
+const auto kCatalog = QStringLiteral("Catálogo");
+const auto kActions = QStringLiteral("Acciones");
+const auto kBest = QStringLiteral("Mejor resultado");
+
+} // namespace
+
+class SearchViewTest : public QObject {
+    Q_OBJECT
+private slots:
+    void findsByAnyOfItsNames_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("title");
+        const auto frieren = QStringLiteral("Sousou no Frieren");
+        const auto zero = QStringLiteral("Re:Zero kara Hajimeru Isekai Seikatsu");
+        const auto souma = QStringLiteral("Shokugeki no Sōma");
+        const auto titan = QStringLiteral("Shingeki no Kyojin");
+        QTest::newRow("a word of it") << QStringLiteral("frieren") << frieren;
+        QTest::newRow("being typed") << QStringLiteral("fri") << frieren;
+        QTest::newRow("words in any order") << QStringLiteral("frieren sousou") << frieren;
+        QTest::newRow("the other title") << QStringLiteral("beyond journey") << frieren;
+        QTest::newRow("no colon") << QStringLiteral("rezero") << zero;
+        QTest::newRow("a space for the colon") << QStringLiteral("re zero") << zero;
+        QTest::newRow("no accent") << QStringLiteral("soma") << souma;
+        QTest::newRow("an accent it lacks") << QStringLiteral("fríeren") << frieren;
+        QTest::newRow("capitals") << QStringLiteral("SHINGEKI") << titan;
+        QTest::newRow("letters swapped") << QStringLiteral("freiren") << frieren;
+        QTest::newRow("a letter missing") << QStringLiteral("shingki") << titan;
+        QTest::newRow("a letter more") << QStringLiteral("kyojjin") << titan;
+        QTest::newRow("two typos in a long word") << QStringLiteral("shokugegy") << souma;
+    }
+    void findsByAnyOfItsNames() {
+        QFETCH(QString, text);
+        QFETCH(QString, title);
+        Palette palette;
+        auto& fixture = *palette.fixture;
+        const auto done = api::AnimeStatus::Finished;
+        QVERIFY(fixture.add(QStringLiteral("frieren"), QStringLiteral("Sousou no Frieren"), 1, 0,
+                            done, QStringLiteral("Frieren: Beyond Journey's End")));
+        QVERIFY(fixture.add(QStringLiteral("zero"),
+                            QStringLiteral("Re:Zero kara Hajimeru Isekai Seikatsu")));
+        QVERIFY(fixture.add(QStringLiteral("soma"), QStringLiteral("Shokugeki no Sōma")));
+        QVERIFY(fixture.add(QStringLiteral("titan"), QStringLiteral("Shingeki no Kyojin")));
+        QVERIFY(fixture.add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop")));
+        palette.show();
+        palette.search->setQuery(text);
+        QCOMPARE(palette.at(0), title);
+        QCOMPARE(palette.at(0, SearchView::KindRole), QStringLiteral("work"));
+    }
+
+    void shortWordsAskForThemselves() {
+        Palette palette;
+        QVERIFY(palette.fixture->add(QStringLiteral("k-on"), QStringLiteral("K-On!")));
+        QVERIFY(palette.fixture->add(QStringLiteral("bleach"), QStringLiteral("Bleach")));
+        palette.show();
+        palette.search->setQuery(QStringLiteral("kon"));
+        QCOMPARE(palette.titles(kBest), QStringList{QStringLiteral("K-On!")});
+        palette.search->setQuery(QStringLiteral("xon")); // three letters forgive nothing
+        QCOMPARE(palette.titles(kLibrary), QStringList{});
+    }
+
+    // The exact title, the library, the catalog and the actions, one after another; what is in
+    // the library is not repeated from the catalog.
+    void ordersByWhereItIs() {
+        Palette palette;
+        QVERIFY(palette.fixture->add(QStringLiteral("colas-2"), QStringLiteral("Cola 2")));
+        QVERIFY(palette.fixture->add(QStringLiteral("cola"), QStringLiteral("Cola")));
+        palette.answers.insert(QStringLiteral("cola"),
+                               {QStringLiteral("Cola"), QStringLiteral("Cola Wars")});
+        palette.show();
+        palette.search->setQuery(QStringLiteral("cola"));
+        QVERIFY(palette.search->searching());
+        QTRY_VERIFY(!palette.search->searching());
+        QCOMPARE(
+            palette.rows(),
+            (QStringList{kBest + QStringLiteral(": Cola"), kLibrary + QStringLiteral(": Cola 2"),
+                         kCatalog + QStringLiteral(": Cola Wars"),
+                         kActions + QStringLiteral(": Pausar cola"),
+                         kActions + QStringLiteral(": Descargas"),
+                         kActions + QStringLiteral(": Buscar «cola» en el catálogo")}));
+        QCOMPARE(palette.search->current(), 0);
+    }
+
+    // One request once typing stops, none for a text already answered, and the one that is no
+    // longer wanted is cancelled.
+    void asksTheCatalogOnce() {
+        Palette palette;
+        palette.answers.insert(QStringLiteral("dan"), {QStringLiteral("Dandadan")});
+        palette.answers.insert(QStringLiteral("dand"), {QStringLiteral("Dandadan")});
+        palette.show();
+        for (const auto& text : {"d", "da", "dan"}) {
+            palette.search->setQuery(QString::fromLatin1(text));
+        }
+        QTRY_VERIFY(!palette.search->searching());
+        QCOMPARE(palette.asked, QStringList{QStringLiteral("dan")});
+        QCOMPARE(palette.titles(kCatalog), QStringList{QStringLiteral("Dandadan")});
+        palette.search->setQuery(QStringLiteral("dan ")); // the same
+        QVERIFY(!palette.search->searching());
+        palette.delayMs = 400;
+        palette.search->setQuery(QStringLiteral("dand"));
+        // Shown meanwhile: it still has the name.
+        QCOMPARE(palette.titles(kCatalog), QStringList{QStringLiteral("Dandadan")});
+        QTRY_COMPARE(palette.asked.size(), 2);
+        palette.search->setQuery(QStringLiteral("DAN")); // answered before
+        QVERIFY(!palette.search->searching());
+        QCOMPARE(palette.titles(kCatalog), QStringList{QStringLiteral("Dandadan")});
+        QTest::qWait(700); // past the delay and the answer that nobody waits for
+        QCOMPARE(palette.asked.size(), 2);
+        QCOMPARE(palette.at(palette.search->rowCount() - 1),
+                 QStringLiteral("Buscar «DAN» en el catálogo"));
+    }
+
+    // The row the user is on is the same one, in the same place, when the catalog answers.
+    void nothingMovesUnderTheCursor() {
+        Palette palette;
+        for (const auto& title : {"Naruto Shippuuden", "Naruto Movie", "Naruto Special"}) {
+            const auto name = QString::fromLatin1(title);
+            QVERIFY(palette.fixture->add(name.toLower().replace(u' ', u'-'), name));
+        }
+        palette.answers.insert(QStringLiteral("naruto"),
+                               {QStringLiteral("Naruto"), QStringLiteral("Naruto SD")});
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("naruto"));
+        search.moveCurrent(1);
+        const auto before = palette.rows();
+        const auto held = palette.at(1);
+        const QPersistentModelIndex row(search.index(1));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(search.current(), 1);
+        QCOMPARE(palette.at(1), held);
+        QCOMPARE(row.row(), 1); // the view's own row, not another with its text
+        QCOMPARE(palette.rows().first(3), before.first(3));
+        QCOMPARE(palette.titles(kCatalog),
+                 (QStringList{QStringLiteral("Naruto"), QStringLiteral("Naruto SD")}));
+
+        // Not touched, the one called just so goes first; Intro still opens what it would have.
+        search.open();
+        search.setQuery(QStringLiteral("naruto"));
+        QCOMPARE(palette.at(0), QStringLiteral("Naruto")); // answered: there from the start
+        QCOMPARE(search.current(), 0);
+    }
+
+    void anExactTitleFoundLateGoesFirst() {
+        Palette palette;
+        QVERIFY(palette.fixture->add(QStringLiteral("shippuuden"),
+                                     QStringLiteral("Naruto Shippuuden")));
+        palette.answers.insert(QStringLiteral("naruto"), {QStringLiteral("Naruto")});
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("naruto"));
+        QCOMPARE(palette.at(search.current()), QStringLiteral("Naruto Shippuuden"));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.at(0), QStringLiteral("Naruto"));
+        QCOMPARE(palette.at(search.current()), QStringLiteral("Naruto Shippuuden"));
+    }
+
+    // On an action, the catalog goes below; on "search the catalog", its answer takes its place.
+    void theCatalogGoesBelowAnActionInHand() {
+        Palette palette;
+        palette.answers.insert(QStringLiteral("horario"), {QStringLiteral("Horario Zero")});
+        palette.answers.insert(QStringLiteral("zzgundam"), {QStringLiteral("Gundam ZZ")});
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("horario"));
+        QCOMPARE(palette.at(0), QStringLiteral("Horario"));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.at(0), QStringLiteral("Horario"));
+        QCOMPARE(search.current(), 0);
+        QCOMPARE(palette.titles(kCatalog), QStringList{QStringLiteral("Horario Zero")});
+        search.setQuery(QStringLiteral("zzgundam"));
+        QCOMPARE(palette.at(0), QStringLiteral("Buscar «zzgundam» en el catálogo"));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.at(search.current()), QStringLiteral("Gundam ZZ"));
+    }
+
+    void saysWhenTheCatalogCannotAnswer() {
+        Palette palette;
+        QVERIFY(palette.fixture->add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop")));
+        palette.status = 503;
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("cowboy"));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(search.problem(),
+                 QStringLiteral("El catálogo no responde: solo se busca en tu biblioteca."));
+        QCOMPARE(palette.at(0), QStringLiteral("Cowboy Bebop"));
+        QVERIFY(palette.titles(kActions).isEmpty()); // no "search the catalog" to a closed door
+        palette.status = 200;
+        search.setQuery(QStringLiteral("cowboy b"));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(search.problem(), QString());
+        search.setQuery(QStringLiteral("qwxyz"));
+        QCOMPARE(search.emptyText(), QString()); // it may still be in the catalog
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(search.rowCount(), 0);
+        QCOMPARE(search.current(), -1);
+        QCOMPARE(search.emptyText(), QStringLiteral("No hay resultados de «qwxyz»"));
+        search.activate(search.current());
+    }
+
+    // The API asks to wait: it is asked once more after that, and not on every letter.
+    void waitsWhenTheApiSaysSo() {
+        Palette palette;
+        palette.answers.insert(QStringLiteral("dand"), {QStringLiteral("Dandadan")});
+        palette.status = 429;
+        palette.show();
+        palette.search->setQuery(QStringLiteral("dan"));
+        QTRY_COMPARE(palette.asked.size(), 1);
+        QTest::qWait(50);
+        palette.status = 200;
+        QElapsedTimer clock;
+        clock.start();
+        palette.search->setQuery(QStringLiteral("dand"));
+        QTRY_VERIFY(!palette.search->searching());
+        QCOMPARE_GE(clock.elapsed(), 700);
+        QCOMPARE(palette.asked, (QStringList{QStringLiteral("dan"), QStringLiteral("dand")}));
+        QCOMPARE(palette.titles(kCatalog), QStringList{QStringLiteral("Dandadan")});
+    }
+
+    void opensWhatIsChosen() {
+        Palette palette;
+        QVERIFY(
+            palette.fixture->add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop"), 2, 1));
+        palette.answers.insert(QStringLiteral("cowboy"), {QStringLiteral("Cowboy Other")});
+        palette.show();
+        auto& search = *palette.search;
+        // Empty: what was last watched, then where to go.
+        QCOMPARE(palette.rows().first(2), (QStringList{QStringLiteral("Recientes: Cowboy Bebop"),
+                                                       kActions + QStringLiteral(": Biblioteca")}));
+        QSignalSpy work(&search, &SearchView::workRequested);
+        QSignalSpy action(&search, &SearchView::actionRequested);
+        search.setQuery(QStringLiteral("cowboy"));
+        QTRY_VERIFY(!search.searching());
+        search.activate(0);
+        QCOMPARE(work.takeFirst(), (QVariantList{QStringLiteral("bebop"), true}));
+        search.moveCurrent(1);
+        search.activate(search.current());
+        QCOMPARE(work.takeFirst(), (QVariantList{QStringLiteral("cowboy-other"), false}));
+        QCOMPARE(search.hint(QStringLiteral("cowboy-other")).title, QStringLiteral("Cowboy Other"));
+        search.moveCurrent(-2); // around the top
+        QCOMPARE(palette.at(search.current()), QStringLiteral("Buscar «cowboy» en el catálogo"));
+        search.activate(search.current());
+        QCOMPARE(action.takeFirst(),
+                 (QVariantList{QStringLiteral("catalog.search"), QStringLiteral("cowboy")}));
+        search.setQuery(QStringLiteral("proxy")); // a word for Ajustes de red
+        QCOMPARE(palette.at(0), QStringLiteral("Ajustes de red"));
+        search.activate(0);
+        QCOMPARE(action.takeFirst().first().toString(), QStringLiteral("settings.network"));
+    }
+
+    // The library changes while it is open: a work that left it opens in the catalog.
+    void followsTheLibrary() {
+        Palette palette;
+        QVERIFY(palette.fixture->add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop")));
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("cow"));
+        QCOMPARE(palette.at(0), QStringLiteral("Cowboy Bebop"));
+        QVERIFY(palette.fixture->add(QStringLiteral("cowgirl"), QStringLiteral("Cowgirl")));
+        palette.fixture->service->announce(QStringLiteral("cowgirl"));
+        QTRY_VERIFY(palette.model->contains(QStringLiteral("cowgirl")));
+        search.setQuery(QStringLiteral("cowg"));
+        QCOMPARE(palette.at(0), QStringLiteral("Cowgirl"));
+    }
+
+    void aThousandAnime() {
+        Palette palette;
+        auto& fixture = *palette.fixture;
+        const QStringList words{QStringLiteral("shingeki"),   QStringLiteral("kyojin"),
+                                QStringLiteral("isekai"),     QStringLiteral("seikatsu"),
+                                QStringLiteral("monogatari"), QStringLiteral("academia"),
+                                QStringLiteral("hunter"),     QStringLiteral("frieren"),
+                                QStringLiteral("densetsu"),   QStringLiteral("no")};
+        QVERIFY(fixture.db->run(QStringLiteral("PRAGMA synchronous = OFF")));
+        for (int i = 0; i < 1000; ++i) {
+            const auto title = QStringLiteral("%1 %2 %3 %4")
+                                   .arg(words[i % 10], words[(i / 10) % 10], words[(i / 100) % 10],
+                                        QString::number(i));
+            QVERIFY(fixture.add(QStringLiteral("a%1").arg(i), title, 1, 0,
+                                api::AnimeStatus::Finished, title + QStringLiteral(" the other")));
+        }
+        palette.show();
+        double worst = 0;
+        QString slowest;
+        for (const auto& text :
+             {QStringLiteral("f"), QStringLiteral("fr"), QStringLiteral("frie"),
+              QStringLiteral("frieren"), QStringLiteral("freiren monogatri"),
+              QStringLiteral("shingeki no kyojin seikatsu"), QStringLiteral("nothing like it here"),
+              QStringLiteral("isekai seikatsu 5")}) {
+            QElapsedTimer clock;
+            clock.start();
+            palette.search->setQuery(text);
+            if (const double ms = clock.nsecsElapsed() / 1e6; ms > worst) {
+                worst = ms;
+                slowest = text;
+            }
+        }
+        qInfo("1000 anime: worst query %.1f ms («%s»)", worst, qPrintable(slowest));
+    }
+};
+
+QTEST_GUILESS_MAIN(SearchViewTest)
+#include "search_view_test.moc"

@@ -1,0 +1,644 @@
+#include "search_view.h"
+
+#include "catalog_view.h"
+#include "row_reconcile.h"
+
+#include <QVarLengthArray>
+
+#include <algorithm>
+
+namespace animehub::app {
+namespace {
+
+constexpr int kLibraryRows = 6;
+constexpr int kCatalogRows = 8;
+constexpr int kActionRows = 5;
+constexpr int kRecentRows = 6;
+// With this many matches as written, nobody is looking for a typo's.
+constexpr int kEnough = 5;
+constexpr int kAskFrom = 2; // letters, as the API takes them
+constexpr auto kTypingPause = std::chrono::milliseconds(250);
+constexpr qint64 kAnswerLifeMs = 10 * 60'000;
+constexpr qsizetype kAnswersKept = 64;
+constexpr int kExact = 1000;
+constexpr int kLooseTop = 300;
+
+const auto kSearchCatalog = QStringLiteral("catalog.search");
+
+// Edits between two words, a swap of neighbours being one; stops counting past `limit`.
+int distance(QStringView a, QStringView b, int limit) {
+    const auto columns = b.size() + 1;
+    if (std::abs(a.size() - b.size()) > limit) {
+        return limit + 1;
+    }
+    // On the stack for any word: this runs thousands of times a letter typed.
+    QVarLengthArray<int, 128> cells(3 * columns);
+    int* before = cells.data();
+    int* previous = before + columns;
+    int* row = previous + columns;
+    for (qsizetype j = 0; j < columns; ++j) {
+        previous[j] = static_cast<int>(j);
+    }
+    for (qsizetype i = 1; i <= a.size(); ++i) {
+        row[0] = static_cast<int>(i);
+        int best = row[0];
+        for (qsizetype j = 1; j < columns; ++j) {
+            const bool same = a[i - 1] == b[j - 1];
+            row[j] = std::min({previous[j] + 1, row[j - 1] + 1, previous[j - 1] + !same});
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                row[j] = std::min(row[j], before[j - 2] + 1);
+            }
+            best = std::min(best, row[j]);
+        }
+        if (best > limit) {
+            return limit + 1;
+        }
+        std::swap(before, previous);
+        std::swap(previous, row);
+    }
+    return previous[columns - 1];
+}
+
+int typosAllowed(qsizetype letters) {
+    return letters >= 8 ? 2 : letters >= 4 ? 1 : 0;
+}
+
+// The typos in `asked` for it to be, or to begin, one of `words`; none when it cannot be.
+std::optional<int> typos(const QString& asked, const QStringList& words) {
+    const int limit = typosAllowed(asked.size());
+    std::optional<int> fewest;
+    for (const auto& word : words) {
+        if (word.startsWith(asked)) {
+            return 0;
+        }
+        if (limit == 0) {
+            continue;
+        }
+        int found = distance(asked, word, limit);
+        if (word.size() > asked.size()) { // still being typed
+            found = std::min(found, distance(asked, QStringView(word).first(asked.size()), limit));
+        }
+        if (found <= limit && (!fewest || found < *fewest)) {
+            fewest = found;
+        }
+    }
+    return fewest;
+}
+
+} // namespace
+
+SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
+                       std::function<bool()> queue_running, QObject* parent)
+    : QAbstractListModel(parent), api_(api), library_(library),
+      queue_running_(std::move(queue_running)) {
+    debounce_.setSingleShot(true);
+    connect(&debounce_, &QTimer::timeout, this, &SearchView::askCatalog);
+    connect(&library_, &LibraryModel::entriesChanged, this, [this] { index_stale_ = true; });
+}
+
+SearchView::Name SearchView::nameOf(const QString& text) {
+    Name name;
+    const auto decomposed = text.normalized(QString::NormalizationForm_KD).toCaseFolded();
+    name.text.reserve(decomposed.size());
+    for (const auto c : decomposed) {
+        if (c.isLetterOrNumber() || c.isSurrogate()) {
+            name.text.append(c);
+        } else if (!c.isMark() && !name.text.isEmpty() && !name.text.endsWith(u' ')) {
+            name.text.append(u' ');
+        }
+    }
+    if (name.text.endsWith(u' ')) {
+        name.text.chop(1);
+    }
+    name.tokens = name.text.split(u' ', Qt::SkipEmptyParts);
+    name.compact = name.tokens.join(QString());
+    return name;
+}
+
+int SearchView::score(const Name& asked, const Name& name, bool loose) {
+    if (asked.text.isEmpty() || name.text.isEmpty()) {
+        return 0;
+    }
+    if (name.compact == asked.compact) {
+        return kExact;
+    }
+    // Between two equally good, the shorter one says less besides what was asked.
+    const int length = static_cast<int>(std::min<qsizetype>(name.text.size(), 90)) / 2;
+    if (name.text.startsWith(asked.text)) {
+        return 900 - length;
+    }
+    if (name.compact.startsWith(asked.compact)) { // "rezero" is "Re:Zero"
+        return 800 - length;
+    }
+    for (auto at = name.text.indexOf(asked.text); at > 0;
+         at = name.text.indexOf(asked.text, at + 1)) {
+        if (name.text[at - 1] == u' ') {
+            return 700 - length;
+        }
+    }
+    const auto begins = [&name](const QString& word) {
+        return std::ranges::any_of(
+            name.tokens, [&word](const QString& token) { return token.startsWith(word); });
+    };
+    if (std::ranges::all_of(asked.tokens, begins)) {
+        return 600 - length;
+    }
+    if (asked.compact.size() >= 3 && name.compact.contains(asked.compact)) {
+        return 500 - length;
+    }
+    if (!loose) {
+        return 0;
+    }
+    int all = 0;
+    for (const auto& word : asked.tokens) {
+        const auto found = typos(word, name.tokens);
+        if (!found) {
+            // Two words written as one, or one as two.
+            const int limit = typosAllowed(asked.compact.size());
+            const int whole = limit == 0 ? 1 : distance(asked.compact, name.compact, limit);
+            return whole <= limit ? kLooseTop - 40 * whole - length : 0;
+        }
+        all += *found;
+    }
+    return std::max(1, kLooseTop - 40 * all - length);
+}
+
+void SearchView::readTitles() {
+    if (!std::exchange(index_stale_, false)) {
+        return;
+    }
+    const auto& entries = library_.entries();
+    works_.clear();
+    works_.reserve(entries.size());
+    for (int i = 0; i < entries.size(); ++i) {
+        works_.append({.entry = i,
+                       .title = nameOf(entries[i].title),
+                       .alternative = nameOf(entries[i].alternativeTitle)});
+    }
+}
+
+SearchView::Row SearchView::rowOf(const library::LibraryEntry& entry, Section section) const {
+    return {.section = section,
+            .id = entry.slug,
+            .title = entry.title,
+            .detail = entry.archived ? QStringLiteral("Archivo") : LibraryModel::captionOf(entry),
+            .posterUrl = entry.posterUrl,
+            .owned = true};
+}
+
+SearchView::Row SearchView::rowOf(const api::AnimeSummary& anime) const {
+    return {.section = Section::Catalog,
+            .id = anime.slug,
+            .title = anime.title,
+            .detail = CatalogView::captionOf(anime),
+            .posterUrl = anime.posterUrl};
+}
+
+QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
+    readTitles();
+    struct Found {
+        int score = 0;
+        const library::LibraryEntry* entry = nullptr;
+        bool alternative = false;
+    };
+    const auto& entries = library_.entries();
+    QList<Found> found;
+    const auto look = [&](bool loose) {
+        for (const auto& work : works_) {
+            const auto& entry = entries[work.entry];
+            const int title = score(asked, work.title, loose);
+            const int alternative = score(asked, work.alternative, loose);
+            const int best = std::max(title, alternative - (alternative < kExact ? 10 : 0));
+            if (best > 0 && (!loose || best <= kLooseTop)) {
+                found.append({.score = best,
+                              .entry = &entry,
+                              .alternative = alternative > title && title < kExact});
+            }
+        }
+    };
+    look(false);
+    if (found.size() < kEnough) {
+        look(true);
+    }
+    std::ranges::sort(found, [](const Found& a, const Found& b) {
+        if (a.score != b.score) {
+            return a.score > b.score;
+        }
+        if (a.entry->archived != b.entry->archived) {
+            return b.entry->archived;
+        }
+        if (a.entry->lastActivityAt != b.entry->lastActivityAt) {
+            return a.entry->lastActivityAt > b.entry->lastActivityAt;
+        }
+        return QString::localeAwareCompare(a.entry->title, b.entry->title) < 0;
+    });
+    QList<Row> rows;
+    for (const auto& match : found) {
+        if (rows.size() == kLibraryRows) {
+            break;
+        }
+        auto row = rowOf(*match.entry, match.score == kExact ? Section::Best : Section::Library);
+        if (match.alternative) {
+            row.detail = match.entry->alternativeTitle; // why it is here
+        }
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<SearchView::Row> SearchView::recentRows() const {
+    QList<const library::LibraryEntry*> recent;
+    for (const auto& entry : library_.entries()) {
+        if (!entry.archived && entry.lastActivityAt.isValid()) {
+            recent.append(&entry);
+        }
+    }
+    const auto shown = std::min<qsizetype>(recent.size(), kRecentRows);
+    std::ranges::partial_sort(recent, recent.begin() + shown, std::ranges::greater(),
+                              &library::LibraryEntry::lastActivityAt);
+    QList<Row> rows;
+    for (const auto* entry : recent.first(shown)) {
+        rows.append(rowOf(*entry, Section::Library));
+    }
+    return rows;
+}
+
+QList<SearchView::Action> SearchView::actions() const {
+    const bool running = !queue_running_ || queue_running_();
+    // The names the app gives them; the words, others they are looked for by.
+    return {
+        {.id = QStringLiteral("page.library"),
+         .title = QStringLiteral("Biblioteca"),
+         .words = QStringLiteral("inicio mis anime")},
+        {.id = QStringLiteral("page.catalog"),
+         .title = QStringLiteral("Catálogo"),
+         .words = QStringLiteral("explorar buscar")},
+        {.id = QStringLiteral("page.schedule"),
+         .title = QStringLiteral("Horario"),
+         .words = QStringLiteral("calendario agenda emisión semana")},
+        {.id = QStringLiteral("page.downloads"),
+         .title = QStringLiteral("Descargas"),
+         .words = QStringLiteral("cola")},
+        {.id = QStringLiteral("page.storage"),
+         .title = QStringLiteral("Almacenamiento"),
+         .words = QStringLiteral("disco espacio limpiar papelera vistos")},
+        {.id = QStringLiteral("filter.towatch"),
+         .title = QStringLiteral("Para ver"),
+         .words = QStringLiteral("en disco")},
+        {.id = QStringLiteral("filter.watchlater"),
+         .title = QStringLiteral("Ver más tarde"),
+         .words = QStringLiteral("pendientes guardados")},
+        {.id = QStringLiteral("filter.archive"),
+         .title = QStringLiteral("Archivo"),
+         .words = QStringLiteral("archivados")},
+        {.id = QStringLiteral("queue.toggle"),
+         .title = running ? QStringLiteral("Pausar cola") : QStringLiteral("Reanudar cola"),
+         .words = QStringLiteral("descargas detener continuar")},
+        {.id = QStringLiteral("downloads.folder"),
+         .title = QStringLiteral("Abrir la carpeta de descargas"),
+         .words = QStringLiteral("archivos vídeos")},
+        {.id = QStringLiteral("settings.general"),
+         .title = QStringLiteral("Ajustes"),
+         .words = QStringLiteral("general configuración opciones preferencias reproductor")},
+        {.id = QStringLiteral("settings.downloads"),
+         .title = QStringLiteral("Ajustes de descargas"),
+         .words = QStringLiteral("audio doblado subtitulado servidores jdownloader límite")},
+        {.id = QStringLiteral("settings.network"),
+         .title = QStringLiteral("Ajustes de red"),
+         .words = QStringLiteral("proxy conexión")},
+        {.id = QStringLiteral("settings.linked-devices"),
+         .title = QStringLiteral("Dispositivos vinculados"),
+         .words = QStringLiteral("ajustes navegador web vincular")},
+        {.id = QStringLiteral("settings.about"),
+         .title = QStringLiteral("Acerca de"),
+         .words = QStringLiteral("ajustes versión actualizar novedades")},
+    };
+}
+
+QList<SearchView::Row> SearchView::actionRows(const Name& asked) const {
+    const auto row = [](const Action& action) {
+        return Row{
+            .section = Section::Actions, .id = action.id, .title = action.title, .action = true};
+    };
+    QList<std::pair<int, Row>> found;
+    for (const auto& action : actions()) {
+        if (asked.text.isEmpty()) {
+            if (found.size() < kActionRows) {
+                found.append({0, row(action)});
+            }
+            continue;
+        }
+        const int title = score(asked, nameOf(action.title), true);
+        const int words = asked.compact.size() < 3 ? 0 : score(asked, nameOf(action.words), false);
+        if (const int best = std::max(title, words / 2); best > 0) {
+            found.append({best, row(action)});
+        }
+    }
+    std::ranges::stable_sort(found, std::ranges::greater(), &std::pair<int, Row>::first);
+    QList<Row> rows;
+    for (const auto& [score, action] :
+         found.first(std::min<qsizetype>(found.size(), kActionRows))) {
+        rows.append(action);
+    }
+    return rows;
+}
+
+void SearchView::open() {
+    query_.clear();
+    emit queryChanged();
+    debounce_.stop();
+    request_.reset();
+    shown_works_.clear();
+    known_.clear();
+    touched_ = false;
+    readTitles(); // now, not on the first letter
+    searching_ = false;
+    problem_.clear();
+    setRows(recentRows() + actionRows({}), 0);
+    emit stateChanged();
+}
+
+void SearchView::setQuery(const QString& query) {
+    if (query == query_) {
+        return;
+    }
+    const auto before = query_.simplified();
+    query_ = query;
+    emit queryChanged();
+    const auto text = query.simplified();
+    if (text == before) {
+        return; // a space while typing asks for the same
+    }
+    touched_ = false;
+    debounce_.stop();
+    request_.reset();
+    searching_ = false;
+    const auto known = answers_.constFind(text.toCaseFolded());
+    if (text.isEmpty()) {
+        problem_.clear();
+        shown_works_.clear();
+        setRows(recentRows() + actionRows({}), 0);
+    } else if (text.size() < kAskFrom) {
+        problem_.clear();
+        setRows(compose({}), 0);
+    } else if (known != answers_.cend() &&
+               known->at.msecsTo(QDateTime::currentDateTimeUtc()) < kAnswerLifeMs) {
+        problem_.clear();
+        setRows(compose(known->works), 0);
+    } else {
+        // Until its own answer, those of the text before it that also have this name.
+        const auto asked = nameOf(text);
+        auto still = shown_works_;
+        still.removeIf([&asked](const api::AnimeSummary& anime) {
+            return score(asked, nameOf(anime.title), true) == 0;
+        });
+        searching_ = true;
+        setRows(compose(still), 0);
+        const auto pause =
+            paused_until_.isValid() ? QDateTime::currentDateTimeUtc().msecsTo(paused_until_) : 0;
+        debounce_.start(std::max(kTypingPause, std::chrono::milliseconds(pause)));
+    }
+    emit stateChanged();
+}
+
+void SearchView::askCatalog() {
+    const auto asked = query_.simplified();
+    // The request lives as long as its context: a new text drops both.
+    request_ = std::make_unique<QObject>();
+    api_.suggestions(asked, request_.get(),
+                     [this, asked](const api::Result<QList<api::AnimeSummary>>& result) {
+                         receive(asked, result);
+                     });
+}
+
+void SearchView::receive(const QString& asked,
+                         const api::Result<QList<api::AnimeSummary>>& result) {
+    request_.release()->deleteLater(); // it is answering through it
+    if (!result) {
+        using Kind = api::ApiError::Kind;
+        const auto& error = result.error();
+        if (error.kind == Kind::RateLimited) {
+            const auto wait = std::max(error.retryAfter, std::chrono::seconds(1));
+            paused_until_ = QDateTime::currentDateTimeUtc().addSecs(wait.count());
+            debounce_.start(wait);
+            return;
+        }
+        searching_ = false;
+        problem_ = error.kind == Kind::Offline || error.kind == Kind::Timeout
+                       ? QStringLiteral("Sin conexión: solo se busca en tu biblioteca.")
+                       : QStringLiteral("El catálogo no responde: solo se busca en tu biblioteca.");
+        merge(shown_works_);
+        emit stateChanged();
+        return;
+    }
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (answers_.size() >= kAnswersKept) {
+        auto oldest = answers_.cbegin();
+        for (auto it = answers_.cbegin(); it != answers_.cend(); ++it) {
+            if (it->at < oldest->at) {
+                oldest = it;
+            }
+        }
+        answers_.erase(oldest);
+    }
+    answers_.insert(asked.toCaseFolded(), {.works = result->value, .at = now});
+    searching_ = false;
+    problem_.clear();
+    merge(result->value);
+    emit stateChanged();
+}
+
+QList<SearchView::Row> SearchView::compose(const QList<api::AnimeSummary>& works) {
+    const auto asked = nameOf(query_);
+    shown_works_ = works;
+    auto library = libraryRows(asked);
+    QList<Row> catalog;
+    for (const auto& anime : works) {
+        known_.insert(anime.slug, anime);
+        if (catalog.size() == kCatalogRows || library_.contains(anime.slug) ||
+            std::ranges::contains(catalog, anime.slug, &Row::id)) {
+            continue; // in the library it goes there, by its name
+        }
+        auto row = rowOf(anime);
+        if (nameOf(anime.title).compact == asked.compact) {
+            row.section = Section::Best;
+        }
+        catalog.append(row);
+    }
+    // The one called just so first, wherever it is.
+    const auto best = [](const Row& row) { return row.section == Section::Best; };
+    auto rows = library + catalog;
+    std::ranges::stable_partition(rows, best);
+    rows += actionRows(asked);
+    const bool nothing = !searching_ && works.isEmpty();
+    if (query_.simplified().size() >= kAskFrom && problem_.isEmpty() && !nothing) {
+        rows.append({.section = Section::Actions,
+                     .id = kSearchCatalog,
+                     .title = QStringLiteral("Buscar «%1» en el catálogo").arg(query_.simplified()),
+                     .action = true});
+    }
+    return rows;
+}
+
+void SearchView::merge(const QList<api::AnimeSummary>& works) {
+    auto rows = compose(works);
+    // On nothing, or on "search the catalog", which this answers: the first one.
+    if (rows_.isEmpty() || (!touched_ && rows_[current_].id == kSearchCatalog)) {
+        setRows(rows, 0);
+        return;
+    }
+    const auto held = rows_[current_];
+    const auto now = std::ranges::find(rows, held.id, &Row::id) - rows.begin();
+    // Untouched, the first row may get above it the one called just so.
+    if (!touched_ && now < rows.size() &&
+        std::ranges::all_of(
+            rows.first(now), [](const Row& row) { return row.section == Section::Best; })) {
+        setRows(rows, static_cast<int>(now));
+        return;
+    }
+    // Everything down to the current row stays as it was: first what is left of its section, then
+    // the sections not begun yet.
+    auto fixed = rows_.first(current_ + 1);
+    for (auto& row : rows) {
+        if (row.section == Section::Best && held.section != Section::Best) {
+            row.section = row.owned ? Section::Library : Section::Catalog;
+        }
+    }
+    rows.removeIf([&](const Row& row) {
+        return std::ranges::contains(fixed, row.id, &Row::id) ||
+               (row.section != held.section &&
+                std::ranges::contains(fixed, row.section, &Row::section));
+    });
+    std::ranges::stable_partition(rows,
+                                  [&held](const Row& row) { return row.section == held.section; });
+    setRows(fixed + rows, current_);
+}
+
+void SearchView::setRows(const QList<Row>& rows, int current) {
+    const auto count = rows_.size();
+    RowReconcile::apply(
+        *this, rows_, rows, [](const Row& row) { return row.id; },
+        [](const Row& a, const Row& b) {
+            QList<int> roles;
+            if (a.section != b.section) {
+                roles.append(SectionRole);
+            }
+            if (a.title != b.title) {
+                roles.append({TitleRole, Qt::DisplayRole});
+            }
+            if (a.detail != b.detail) {
+                roles.append(DetailRole);
+            }
+            if (a.posterUrl != b.posterUrl) {
+                roles.append(PosterRole);
+            }
+            if (a.owned != b.owned) {
+                roles.append(OwnedRole);
+            }
+            return roles;
+        });
+    if (rows_.size() != count) {
+        emit countChanged();
+    }
+    if (const int next = rows_.isEmpty() ? -1 : current; next != current_) {
+        current_ = next;
+        emit currentChanged();
+    }
+}
+
+void SearchView::setCurrent(int row) {
+    if (row < 0 || row >= rows_.size()) {
+        return;
+    }
+    touched_ = true;
+    if (row != current_) {
+        current_ = row;
+        emit currentChanged();
+    }
+}
+
+void SearchView::moveCurrent(int by) {
+    if (!rows_.isEmpty()) {
+        const auto count = static_cast<int>(rows_.size());
+        setCurrent(((current_ + by) % count + count) % count);
+    }
+}
+
+void SearchView::activate(int row) {
+    if (row < 0 || row >= rows_.size()) {
+        return;
+    }
+    const auto chosen = rows_[row];
+    if (chosen.action) {
+        emit actionRequested(chosen.id,
+                             chosen.id == kSearchCatalog ? query_.simplified() : QString());
+    } else {
+        emit workRequested(chosen.id, library_.contains(chosen.id));
+    }
+}
+
+QString SearchView::emptyText() const {
+    const auto text = query_.simplified();
+    return text.isEmpty() || searching_ || !rows_.isEmpty()
+               ? QString()
+               : QStringLiteral("No hay resultados de «%1»").arg(text);
+}
+
+library::AnimeRecord SearchView::hint(const QString& slug) const {
+    const auto known = known_.constFind(slug);
+    return known == known_.cend() ? library::AnimeRecord{} : library::snapshotOf(*known);
+}
+
+int SearchView::rowCount(const QModelIndex& parent) const {
+    return parent.isValid() ? 0 : static_cast<int>(rows_.size());
+}
+
+QVariant SearchView::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() >= rows_.size()) {
+        return {};
+    }
+    const auto& row = rows_[index.row()];
+    switch (role) {
+    case SectionRole:
+        if (query_.simplified().isEmpty() && row.section == Section::Library) {
+            return QStringLiteral("Recientes");
+        }
+        switch (row.section) {
+        case Section::Best:
+            return QStringLiteral("Mejor resultado");
+        case Section::Library:
+            return QStringLiteral("Biblioteca");
+        case Section::Catalog:
+            return QStringLiteral("Catálogo");
+        case Section::Actions:
+            return QStringLiteral("Acciones");
+        }
+        return {};
+    case KindRole:
+        return row.action ? QStringLiteral("action") : QStringLiteral("work");
+    case IdRole:
+        return row.id;
+    case TitleRole:
+    case Qt::DisplayRole:
+        return row.title;
+    case DetailRole:
+        return row.detail;
+    case PosterRole:
+        return row.posterUrl;
+    case OwnedRole:
+        return row.owned;
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> SearchView::roleNames() const {
+    static const QHash<int, QByteArray> kRoles{
+        {SectionRole, "section"}, {KindRole, "kind"},     {IdRole, "resultId"},
+        {TitleRole, "title"},     {DetailRole, "detail"}, {PosterRole, "posterUrl"},
+        {OwnedRole, "owned"},
+    };
+    return kRoles;
+}
+
+} // namespace animehub::app

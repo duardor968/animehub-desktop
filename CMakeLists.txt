@@ -133,6 +133,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/row_reconcile.h
   src/app/schedule.cpp
   src/app/schedule.h
+  src/app/search_view.cpp
+  src/app/search_view.h
   src/app/shell.cpp
   src/app/shell.h
   src/app/speed_graph_item.cpp

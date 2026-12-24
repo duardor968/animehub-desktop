@@ -444,6 +444,16 @@ AppController::AppController(AppPaths paths, QObject* parent)
     year_view_ = std::make_unique<YearView>(
         *library_, QDir(paths_.data).filePath(QStringLiteral("cache/images")),
         [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
+    search_view_ = std::make_unique<SearchView>(*api_, *library_model_,
+                                                [this] { return downloads_view_->queueRunning(); });
+    // The pages are the window's; these are done here.
+    connect(search_view_.get(), &SearchView::actionRequested, this, [this](const QString& id) {
+        if (id == u"queue.toggle") {
+            toggleQueue();
+        } else if (id == u"downloads.folder") {
+            openDownloadFolder();
+        }
+    });
     storage_view_ = std::make_unique<StorageView>(
         *library_, *library_model_, *downloads_, [this] { return settings_->downloadDirectory(); });
 
@@ -835,13 +845,7 @@ void AppController::setupTray() {
     auto* pause = tray_menu_->addAction(initially_running ? QStringLiteral("Pausar cola")
                                                           : QStringLiteral("Reanudar cola"));
     pause->setEnabled(paths_.transfers);
-    connect(pause, &QAction::triggered, this, [this] {
-        if (downloads_view_->queueRunning()) {
-            downloads_view_->pauseQueue();
-        } else {
-            downloads_view_->toggleQueueRunning();
-        }
-    });
+    connect(pause, &QAction::triggered, this, &AppController::toggleQueue);
     auto* update_action = tray_menu_->addAction(QString());
     update_action->setVisible(false);
     connect(update_action, &QAction::triggered, this, &AppController::applyUpdate);
@@ -1085,12 +1089,21 @@ void AppController::openNotice(const QString& target) {
         .run(target);
 }
 
+void AppController::toggleQueue() {
+    if (downloads_view_->queueRunning()) {
+        downloads_view_->pauseQueue();
+    } else {
+        downloads_view_->toggleQueueRunning();
+    }
+}
+
 void AppController::openLibraryAnime(const QString& slug) {
     library_anime_->open(slug);
 }
 
 void AppController::openCatalogAnime(const QString& slug) {
-    catalog_anime_->open(slug, catalog_view_->hint(slug));
+    const auto hint = catalog_view_->hint(slug);
+    catalog_anime_->open(slug, hint.slug.isEmpty() ? search_view_->hint(slug) : hint);
 }
 
 void AppController::continueWatching(const QString& slug) {
