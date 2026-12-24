@@ -1,6 +1,5 @@
 #include "speed_graph_item.h"
 
-#include <QLinearGradient>
 #include <QPainter>
 #include <QQuickWindow>
 #include <QSGGeometry>
@@ -16,14 +15,15 @@
 namespace animehub::app {
 namespace {
 
-constexpr qreal kPitch = 4.0;
-constexpr qreal kBarWidth = 3.0;
+// A bar and the gap after it, where the whole history does not fit wider.
+constexpr qreal kMinPitch = 4.0;
+constexpr qreal kGap = 1.0;
 constexpr qreal kDashLength = 6.0;
 constexpr qreal kDashGap = 3.0;
 constexpr qreal kLimitHeight = 1.5;
 constexpr qreal kJdAlpha = 0.75;
-constexpr qreal kNativeTopAlpha = 0.65;
-constexpr qreal kNativeBottomAlpha = 1.0;
+// The oldest bar; the newest one has the whole colour.
+constexpr qreal kOldestAlpha = 0.40;
 
 struct PremultipliedRgba {
     uchar r = 0;
@@ -37,8 +37,7 @@ struct ColoredQuad {
     float y = 0.0f;
     float w = 0.0f;
     float h = 0.0f;
-    QColor top;
-    QColor bottom;
+    QColor color;
 };
 
 [[nodiscard]] QColor withScaledAlpha(const QColor& color, qreal alpha_scale = 1.0) {
@@ -57,21 +56,16 @@ struct ColoredQuad {
     return {r, g, b, a};
 }
 
-void appendVerticalGradientRect(QSGGeometry::ColoredPoint2D*& out, float x, float y, float w,
-                                float h, PremultipliedRgba top, PremultipliedRgba bottom) {
-    const float x2 = x + w;
-    const float y2 = y + h;
-    out++->set(x, y, top.r, top.g, top.b, top.a);
-    out++->set(x2, y, top.r, top.g, top.b, top.a);
-    out++->set(x, y2, bottom.r, bottom.g, bottom.b, bottom.a);
-    out++->set(x2, y, top.r, top.g, top.b, top.a);
-    out++->set(x2, y2, bottom.r, bottom.g, bottom.b, bottom.a);
-    out++->set(x, y2, bottom.r, bottom.g, bottom.b, bottom.a);
-}
-
-void appendRect(QSGGeometry::ColoredPoint2D*& out, float x, float y, float w, float h,
-                PremultipliedRgba color) {
-    appendVerticalGradientRect(out, x, y, w, h, color, color);
+void appendRect(QSGGeometry::ColoredPoint2D*& out, const ColoredQuad& quad) {
+    const auto color = premultiply(quad.color);
+    const float x2 = quad.x + quad.w;
+    const float y2 = quad.y + quad.h;
+    out++->set(quad.x, quad.y, color.r, color.g, color.b, color.a);
+    out++->set(x2, quad.y, color.r, color.g, color.b, color.a);
+    out++->set(quad.x, y2, color.r, color.g, color.b, color.a);
+    out++->set(x2, quad.y, color.r, color.g, color.b, color.a);
+    out++->set(x2, y2, color.r, color.g, color.b, color.a);
+    out++->set(quad.x, y2, color.r, color.g, color.b, color.a);
 }
 
 // QSGSoftwareRenderer skips custom QSGGeometryNode + QSGVertexColorMaterial, so software/offscreen
@@ -115,15 +109,7 @@ public:
         painter->setOpacity(painter->opacity() * inheritedOpacity());
         painter->setPen(Qt::NoPen);
         for (const ColoredQuad& quad : quads_) {
-            const QRectF r(quad.x, quad.y, quad.w, quad.h);
-            if (quad.top == quad.bottom) {
-                painter->fillRect(r, quad.top);
-            } else {
-                QLinearGradient grad(quad.x, quad.y, quad.x, quad.y + quad.h);
-                grad.setColorAt(0.0, quad.top);
-                grad.setColorAt(1.0, quad.bottom);
-                painter->fillRect(r, grad);
-            }
+            painter->fillRect(QRectF(quad.x, quad.y, quad.w, quad.h), quad.color);
         }
         painter->restore();
     }
@@ -211,7 +197,7 @@ qsizetype SpeedGraphItem::visibleBarCount(qreal item_width) const {
         return 0;
     }
     const auto slots_fit =
-        std::max<qsizetype>(0, static_cast<qsizetype>(std::floor((item_width + 1.0) / kPitch)));
+        std::max<qsizetype>(0, static_cast<qsizetype>(std::floor((item_width + kGap) / kMinPitch)));
     return std::min(samples_.size(), slots_fit);
 }
 
@@ -267,9 +253,10 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
         const qreal base_max = std::max(limit_, max_visible);
         const qreal highest = base_max > 0.0 ? base_max * 1.05 : 0.0;
 
-        const QColor native_top = withScaledAlpha(accent_color_, kNativeTopAlpha);
-        const QColor native_bottom = withScaledAlpha(accent_color_, kNativeBottomAlpha);
-        const QColor jd_fill = withScaledAlpha(jd_color_, kJdAlpha);
+        // From edge to edge, whatever the width, each bar on whole pixels of the screen.
+        const qreal pitch = bars > 0 ? (w + kGap) / static_cast<qreal>(bars) : kMinPitch;
+        const qreal ratio = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+        const auto snapped = [ratio](qreal value) { return std::round(value * ratio) / ratio; };
         const QColor axis_fill = withScaledAlpha(axis_color_);
         const QColor limit_fill = withScaledAlpha(limit_color_);
 
@@ -287,7 +274,14 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
                 if (value <= 0.0) {
                     continue;
                 }
-                const qreal bar_x = w - static_cast<qreal>(bars - i) * kPitch + 1.0;
+                const qreal bar_x = snapped(static_cast<qreal>(i) * pitch);
+                const qreal bar_w =
+                    std::max<qreal>(1.0, snapped(static_cast<qreal>(i + 1) * pitch) - bar_x - kGap);
+                const qreal age =
+                    bars > 1 ? static_cast<qreal>(i) / static_cast<qreal>(bars - 1) : 1.0;
+                const qreal alpha = kOldestAlpha + (1.0 - kOldestAlpha) * age;
+                const QColor native_fill = withScaledAlpha(accent_color_, alpha);
+                const QColor jd_fill = withScaledAlpha(jd_color_, kJdAlpha * alpha);
                 const qreal total_h =
                     std::clamp(std::max<qreal>(2.0, std::round((value / highest) * plot_height)),
                                qreal{0.0}, plot_height);
@@ -297,10 +291,9 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
                     quads.push_back({
                         .x = static_cast<float>(bar_x),
                         .y = static_cast<float>(plot_height - total_h),
-                        .w = static_cast<float>(kBarWidth),
+                        .w = static_cast<float>(bar_w),
                         .h = static_cast<float>(total_h),
-                        .top = native_top,
-                        .bottom = native_bottom,
+                        .color = native_fill,
                     });
                 } else {
                     const qreal native_h =
@@ -310,20 +303,18 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
                         quads.push_back({
                             .x = static_cast<float>(bar_x),
                             .y = static_cast<float>(plot_height - total_h),
-                            .w = static_cast<float>(kBarWidth),
+                            .w = static_cast<float>(bar_w),
                             .h = static_cast<float>(jd_h),
-                            .top = jd_fill,
-                            .bottom = jd_fill,
+                            .color = jd_fill,
                         });
                     }
                     if (native_h > 0.0) {
                         quads.push_back({
                             .x = static_cast<float>(bar_x),
                             .y = static_cast<float>(plot_height - native_h),
-                            .w = static_cast<float>(kBarWidth),
+                            .w = static_cast<float>(bar_w),
                             .h = static_cast<float>(native_h),
-                            .top = native_top,
-                            .bottom = native_bottom,
+                            .color = native_fill,
                         });
                     }
                 }
@@ -336,8 +327,7 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
             .y = static_cast<float>(h - 1.0),
             .w = static_cast<float>(w),
             .h = 1.0f,
-            .top = axis_fill,
-            .bottom = axis_fill,
+            .color = axis_fill,
         });
 
         // 3. Optional horizontal dashed speed-limit line.
@@ -352,8 +342,7 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
                         .y = static_cast<float>(limit_y),
                         .w = static_cast<float>(dash_w),
                         .h = static_cast<float>(kLimitHeight),
-                        .top = limit_fill,
-                        .bottom = limit_fill,
+                        .color = limit_fill,
                     });
                 }
             }
@@ -393,12 +382,7 @@ QSGNode* SpeedGraphItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*
     geometry->allocate(static_cast<int>(quads.size() * 6));
     auto* vertices = geometry->vertexDataAsColoredPoint2D();
     for (const ColoredQuad& quad : quads) {
-        if (quad.top == quad.bottom) {
-            appendRect(vertices, quad.x, quad.y, quad.w, quad.h, premultiply(quad.top));
-        } else {
-            appendVerticalGradientRect(vertices, quad.x, quad.y, quad.w, quad.h,
-                                       premultiply(quad.top), premultiply(quad.bottom));
-        }
+        appendRect(vertices, quad);
     }
 
     node->markDirty(QSGNode::DirtyGeometry);
