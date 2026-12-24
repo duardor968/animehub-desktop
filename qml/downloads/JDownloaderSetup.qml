@@ -96,7 +96,7 @@ ModalDialog {
         Label {
             Layout.leftMargin: dialog.padding
             Layout.rightMargin: dialog.padding
-            Layout.bottomMargin: 12
+            Layout.bottomMargin: 20
             text: "Paso " + (dialog.step - dialog.first + 1) + " de " + (3 - dialog.first) + " · "
                   + dialog.names[dialog.step]
             color: Tokens.muted
