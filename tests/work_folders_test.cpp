@@ -121,6 +121,45 @@ private slots:
         QCOMPARE(folderOf(u"dandadan"_s, u"Dandadan"_s), u"Dandadan (2024)"_s);
     }
 
+    // A copy restored on top of the videos may know none of them: the folder with the work's name
+    // and its episodes is its own, unless another work of the library goes by that name.
+    void theFolderWithItsEpisodesIsTheWorks_data() {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("twin");
+        QTest::addColumn<QString>("folder");
+        QTest::newRow("its episode") << u"Dandadan - 05.mkv"_s << false << u"Dandadan"_s;
+        QTest::newRow("half an episode") << u"Dandadan - 05.5.mp4"_s << false << u"Dandadan"_s;
+        QTest::newRow("another name") << u"Dandadan 05.mp4"_s << false << u"Dandadan (2024)"_s;
+        QTest::newRow("another work's")
+            << u"Dan Da Dan - 05.mp4"_s << false << u"Dandadan (2024)"_s;
+        QTest::newRow("not a video") << u"Dandadan - 05.srt"_s << false << u"Dandadan (2024)"_s;
+        QTest::newRow("two of that name") << u"Dandadan - 05.mp4"_s << true << u"Dandadan (2024)"_s;
+    }
+    void theFolderWithItsEpisodesIsTheWorks() {
+        QFETCH(const QString, file);
+        QFETCH(const bool, twin);
+        QFETCH(const QString, folder);
+        addWork(u"dandadan"_s, u"Dandadan"_s, 2024);
+        if (twin) {
+            addWork(u"dandadan-1998"_s, u"Dandadan"_s, 1998);
+        }
+        QVERIFY(QDir(root_).mkpath(u"Dandadan"_s));
+        QFile video(root_ + u"/Dandadan/"_s + file);
+        QVERIFY(video.open(QIODevice::WriteOnly));
+        video.close();
+        QCOMPARE(folderOf(u"dandadan"_s, u"Dandadan"_s), folder);
+    }
+
+    // With its disk away nobody sees the folders: the one the library says is still the work's.
+    void withoutItsDiskTheLibrarySays() {
+        addWork(u"frieren"_s, u"Sousou no Frieren"_s);
+        QVERIFY(!addFile(u"frieren"_s, u"Sousou no Frieren"_s, 1).isEmpty());
+        QVERIFY(QDir(root_).removeRecursively());
+        QCOMPARE(
+            QFileInfo(*library_->workFolder(root_, u"frieren"_s, u"Frieren"_s, false)).fileName(),
+            u"Sousou no Frieren"_s);
+    }
+
     // AnimeAV1 retitles works: new episodes still go where the earlier ones are.
     void retitleKeepsTheExistingFolder() {
         addWork(u"frieren"_s, u"Sousou no Frieren"_s);
