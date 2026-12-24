@@ -54,9 +54,11 @@ bool InputModality::eventFilter(QObject* watched, QEvent* event) {
     switch (event->type()) {
     case QEvent::KeyPress: {
         const auto* key = static_cast<QKeyEvent*>(event);
-        // A shortcut (Ctrl+F) is not moving through the app; Shift+Tab is.
+        // A shortcut (Ctrl+F) is not moving through the app; Shift+Tab and Ctrl with an arrow are.
+        const bool arrow = key->key() >= Qt::Key_Left && key->key() <= Qt::Key_Down;
         const auto shortcut =
-            key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+            key->modifiers() & (arrow ? Qt::AltModifier | Qt::MetaModifier
+                                      : Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
         if (!modifierOnly(key->key()) && !shortcut) {
             setKeyboard(true);
         }

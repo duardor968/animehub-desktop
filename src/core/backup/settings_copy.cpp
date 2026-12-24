@@ -44,7 +44,7 @@ const QStringList& copiedSettings() {
         QStringLiteral("ui/library/grouped"),
         QStringLiteral("ui/library/order"),
         QStringLiteral("ui/library/view"),
-        QStringLiteral("ui/library/franchisePosters"),
+        QStringLiteral("ui/franchisePosters"),
         QStringLiteral("ui/library/firstStepsHidden"),
     };
     return kCopied;

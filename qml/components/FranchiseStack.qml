@@ -39,7 +39,7 @@ Item {
     readonly property int remaining: total - 1 - shown
     readonly property bool hovered: area.containsMouse
     // The one that comes forward, by the pointer or the keyboard: its place in `works`, or -1.
-    readonly property int pointed: !open || selecting ? -1 : focused >= 0 && InputModality.keyboard ? focused : area.under
+    readonly property int pointed: !open || selecting ? -1 : focused >= 0 ? focused : area.under
     property int focused: -1
     readonly property var pointedWork: works[pointed] ?? null
 
@@ -72,13 +72,13 @@ Item {
     function walk(event) {
         const step = (event.key === Qt.Key_Right) !== (opensLeft && !books) ? 1 : -1
         const next = focused + step
-        if (!(event.modifiers & Qt.ControlModifier) || selecting || next >= shown || (focused < 0 && step < 0))
+        if (!(event.modifiers & Qt.ControlModifier) || selecting || shown === 0 || next < -1)
             return
         event.accepted = true
         open = true
         if (next < 0)
             leave()
-        else
+        else if (next < shown)
             stops.itemAt(next).forceActiveFocus(Qt.TabFocusReason)
     }
 
@@ -267,7 +267,7 @@ Item {
             id: stop
 
             required property int index
-            readonly property Item volume: root.books ? volumes.itemAt(index) : null
+            readonly property Item volume: root.books && volumes.count > index ? volumes.itemAt(index) : null
 
             z: 2
             visible: root.open
@@ -309,6 +309,8 @@ Item {
         height: root.height
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
+        // The last of the two that moves is the one that points.
+        onPositionChanged: if (root.focused >= 0) root.leave()
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
                 root.menuRequested(root.selecting ? -1 : under, null)

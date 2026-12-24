@@ -55,9 +55,13 @@ private slots:
         QVERIFY(!modality.keyboard());
         QTRY_VERIFY(!button->property("visualFocus").toBool());
         QVERIFY(button->hasActiveFocus());
-        // A shortcut, or a modifier alone, is not moving through the app; Shift+Tab is.
+        // A shortcut, or a modifier alone, is not moving through the app; Shift+Tab, or Ctrl
+        // with an arrow, is.
         QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
         QVERIFY(!modality.keyboard());
+        QTest::keyClick(window, Qt::Key_Right, Qt::ControlModifier);
+        QVERIFY(modality.keyboard());
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(250, 150));
         QTest::keyClick(window, Qt::Key_Shift);
         QVERIFY(!modality.keyboard());
         QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
