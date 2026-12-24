@@ -141,8 +141,10 @@ ApiClient::RawCallback ApiClient::decodeWith(Decoder decoder, Callback<T> done) 
                 ApiError{.kind = ApiError::Kind::Contract, .message = decoded.error()}));
             return;
         }
-        done(Fetched<T>{
-            .value = std::move(*decoded), .origin = raw->origin, .savedAt = raw->savedAt});
+        done(Fetched<T>{.value = std::move(*decoded),
+                        .origin = raw->origin,
+                        .savedAt = raw->savedAt,
+                        .offline = raw->offline});
     };
 }
 
@@ -271,7 +273,8 @@ void ApiClient::send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, 
                     if (auto entry = cache_.read(url)) {
                         done(Fetched<QByteArray>{.value = std::move(entry->body),
                                                  .origin = Origin::Cache,
-                                                 .savedAt = entry->savedAt});
+                                                 .savedAt = entry->savedAt,
+                                                 .offline = error.offline()});
                         return;
                     }
                 }

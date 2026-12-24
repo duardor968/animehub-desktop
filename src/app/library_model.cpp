@@ -234,9 +234,10 @@ void LibraryModel::fetchSchedule() {
             }
             if (!result) {
                 schedule_problem_ = reasonOf(result.error());
-                if (schedule_loaded_ && (!schedule_stale_ || !schedule_offline_)) {
+                const bool offline = result.error().offline();
+                if (schedule_loaded_ && (!schedule_stale_ || schedule_offline_ != offline)) {
                     schedule_stale_ = true;
-                    schedule_offline_ = true;
+                    schedule_offline_ = offline;
                     schedule_unconfirmed_ = false;
                     rebuildSchedule(true);
                 } else if (!schedule_loaded_ && !schedule_failed_) {
@@ -249,7 +250,7 @@ void LibraryModel::fetchSchedule() {
             schedule_as_of_ = result->origin == api::Origin::Cache
                                   ? result->savedAt
                                   : QDateTime::currentDateTimeUtc();
-            const bool offline = !optimistic_cache && result->origin == api::Origin::Cache;
+            const bool offline = result->offline;
             const bool stale =
                 optimistic_cache ? false
                                  : ((result->origin == api::Origin::Cache) || result->value.stale);

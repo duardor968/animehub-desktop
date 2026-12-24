@@ -1403,7 +1403,7 @@ private slots:
     }
 
     // Warm-cache boot and online refresh never flash scheduleStale=true while the API answers 200;
-    // an actual network failure marks the cached schedule stale.
+    // a request that fails marks the cached schedule stale, and since when only without connection.
     void warmCacheScheduleNeverFlashesStaleOnlineAndMarksStaleOffline() {
         QFile fixture(QStringLiteral(ANIMEHUB_FIXTURES_DIR "/api/schedule.json"));
         QVERIFY(fixture.open(QIODevice::ReadOnly));
@@ -1420,10 +1420,11 @@ private slots:
         animehub::testing::HttpTestServer server;
         QVERIFY(server.listen());
         bool fail_schedule = false;
-        server.route("GET", "/api/v1/schedule", [&fail_schedule, body](const auto&) {
+        bool no_connection = false;
+        server.route("GET", "/api/v1/schedule", [&, body](const auto&) {
             if (fail_schedule) {
-                return animehub::testing::HttpTestServer::Response{.status = 503,
-                                                                   .body = "{\"error\":\"down\"}"};
+                return animehub::testing::HttpTestServer::Response{
+                    .status = 503, .body = "{\"error\":\"down\"}", .drop = no_connection};
             }
             return animehub::testing::HttpTestServer::Response{
                 .status = 200, .body = body, .headers = {{"Content-Type", "application/json"}}};
@@ -1477,8 +1478,8 @@ private slots:
         QVERIFY(!saw_stale_online);
         QVERIFY(!online_model.scheduleStale());
 
-        // Offline/503 boot with warm disk cache: paints cached schedule, then marks stale once
-        // the network request actually fails.
+        // A boot with warm disk cache and a server that fails: paints cached schedule, then marks
+        // stale once the network request actually fails. There is connection, so no since when.
         fail_schedule = true;
         LibraryModel offline_model(service, downloads, api);
         QSignalSpy refreshing(&offline_model, &LibraryModel::scheduleRefreshingChanged);
@@ -1497,14 +1498,33 @@ private slots:
         QTRY_COMPARE(server.count("/api/v1/schedule"), before + 3);
         QTRY_VERIFY(offline_model.scheduleStale());
         QCOMPARE(numbers(offline_model), numbers(online_model));
-        QVERIFY(offline_model.scheduleSince().startsWith(QStringLiteral("la")));
+        QCOMPARE(offline_model.scheduleSince(), QString());
         QVERIFY(!offline_model.scheduleRefreshing());
         QCOMPARE(refreshing.size(), 2);
 
+        // The connection lost after that says since when, and so does opening the app without it.
+        no_connection = true;
+        offline_model.retrySchedule();
+        QTRY_VERIFY(!offline_model.scheduleRefreshing());
+        QVERIFY(offline_model.scheduleStale());
+        QVERIFY(offline_model.scheduleSince().startsWith(QStringLiteral("la")));
+        LibraryModel alone_model(service, downloads, api);
+        alone_model.start();
+        QTRY_VERIFY(alone_model.scheduleStale());
+        QVERIFY(alone_model.scheduleSince().startsWith(QStringLiteral("la")));
+        QCOMPARE(numbers(alone_model), numbers(online_model));
+        // The server is back, but answers badly.
+        no_connection = false;
+        alone_model.retrySchedule();
+        QTRY_VERIFY(!alone_model.scheduleRefreshing());
+        QVERIFY(alone_model.scheduleStale());
+        QCOMPARE(alone_model.scheduleSince(), QString());
+
         // "Reintentar" asks at once, however recent the last request.
         fail_schedule = false;
+        const int asked = server.count("/api/v1/schedule");
         offline_model.refreshSchedule();
-        QCOMPARE(server.count("/api/v1/schedule"), before + 3);
+        QCOMPARE(server.count("/api/v1/schedule"), asked);
         offline_model.retrySchedule();
         QVERIFY(offline_model.scheduleRefreshing());
         QTRY_VERIFY(!offline_model.scheduleStale());

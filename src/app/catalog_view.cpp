@@ -174,8 +174,9 @@ void CatalogView::showRecent() {
 }
 
 QString CatalogView::since() const {
-    return saved_at_.isValid() ? LibraryModel::since(saved_at_, QDateTime::currentDateTimeUtc())
-                               : QString();
+    return saved_at_.isValid() && offline_
+               ? LibraryModel::since(saved_at_, QDateTime::currentDateTimeUtc())
+               : QString();
 }
 
 bool CatalogView::upToDate() const {
@@ -323,11 +324,13 @@ void CatalogView::fetch(int page) {
                 refreshing_ = false;
                 shown_ = query_;
                 saved_at_ = {};
+                offline_ = false;
             }
             if (result->origin == api::Origin::Cache &&
                 (!saved_at_.isValid() || result->savedAt < saved_at_)) {
                 saved_at_ = result->savedAt;
             }
+            offline_ |= result->offline;
             const auto& value = result->value;
             // An anime added meanwhile pushes the rest on: the last ones of a page come again at
             // the start of the next.

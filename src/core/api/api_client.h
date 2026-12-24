@@ -32,6 +32,11 @@ struct ApiError {
     int httpStatus = 0;
     QString message;
     std::chrono::seconds retryAfter{0};
+
+    // The server could not be reached, rather than answering that it cannot.
+    [[nodiscard]] bool offline() const {
+        return kind == Kind::Offline || kind == Kind::Timeout;
+    }
 };
 
 enum class Origin { Network, Cache };
@@ -40,6 +45,7 @@ template <class T> struct Fetched {
     T value;
     Origin origin = Origin::Network;
     QDateTime savedAt;
+    bool offline = false; // a saved copy, because the server could not be reached
 };
 
 template <class T> using Result = std::expected<Fetched<T>, ApiError>;

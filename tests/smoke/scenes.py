@@ -957,6 +957,22 @@ def offline(app, shot):
     shot(app, "anime")
 
 
+@group("stale")
+def stale(app, shot):
+    """What was saved, while the server answers badly."""
+    app.page("Catálogo")
+    app.wait("!app.catalog.loading && !app.library.scheduleRefreshing")
+    app.run.broken = True
+    app.js("app.catalog.reload()")
+    app.js("app.library.retrySchedule()")
+    app.wait("!app.catalog.loading && !app.library.scheduleRefreshing")
+    shot(app, "catalog")
+    app.page("Horario")
+    shot(app, "schedule")
+    app.page("Biblioteca")
+    shot(app, "library")
+
+
 @group("errors", variant="errors")
 def errors(app, shot):
     pages(app, shot)

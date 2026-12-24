@@ -295,19 +295,34 @@ private slots:
         Fixture f;
         QVERIFY(f.open(QStringLiteral("someone")));
         bool down = false;
-        f.server.route("GET", "/api/v1/catalog", [&down](const HttpTestServer::Request&) {
+        int status = 200;
+        f.server.route("GET", "/api/v1/catalog", [&](const HttpTestServer::Request&) {
             auto response = catalogPage(1, 1, 1, 5);
             response.drop = down;
+            response.status = status;
             return response;
         });
         app::CatalogView view(*f.api, *f.library);
         view.start();
         QTRY_COMPARE(view.results()->rowCount(), 5);
         QCOMPARE(view.since(), QString());
+        QVERIFY(!view.stale());
+        // A server that answers badly is not a lost connection.
+        for (const int refused : {500, 503, 429}) {
+            status = refused;
+            view.reload();
+            QTRY_VERIFY(!view.loading());
+            QCOMPARE(view.since(), QString());
+            QVERIFY(view.stale());
+            QVERIFY(view.problem().isEmpty());
+            QCOMPARE(view.results()->rowCount(), 5);
+        }
+        status = 200;
         down = true;
         view.reload();
         QTRY_VERIFY(!view.loading());
         QVERIFY(view.since().startsWith(QStringLiteral("la")));
+        QVERIFY(!view.stale());
         QVERIFY(view.problem().isEmpty());
         QCOMPARE(view.results()->rowCount(), 5);
         view.setGenre(QStringLiteral("drama"));
@@ -317,6 +332,7 @@ private slots:
         view.reload();
         QTRY_VERIFY(!view.loading());
         QCOMPARE(view.since(), QString());
+        QVERIFY(!view.stale());
         QVERIFY(view.problem().isEmpty());
     }
 };

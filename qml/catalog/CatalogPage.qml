@@ -333,6 +333,15 @@ StackView {
                     busy: stack.catalog.loading
                     onActed: stack.catalog.reload()
                 }
+                // There is connection, but AnimeHub itself could not bring it up to date.
+                Notice {
+                    width: parent.width
+                    visible: stack.catalog.stale
+                    text: "El catálogo no está al día: puede faltar lo más reciente."
+                    action: "Reintentar"
+                    busy: stack.catalog.loading
+                    onActed: stack.catalog.reload()
+                }
 
                 Shelf {
                     width: parent.width

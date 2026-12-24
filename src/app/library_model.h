@@ -89,7 +89,7 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(bool scheduleFailed READ scheduleFailed NOTIFY scheduleChanged)
     // Why it failed, for the person: "Revisa la conexión."
     Q_PROPERTY(QString scheduleProblem READ scheduleProblem NOTIFY scheduleChanged)
-    // When what is on view was brought ("las 10:41", "ayer") while the network does not answer.
+    // When what is on view was brought ("las 10:41", "ayer") while there is no connection.
     Q_PROPERTY(QString scheduleSince READ scheduleSince NOTIFY scheduleChanged)
     Q_PROPERTY(bool scheduleRefreshing READ scheduleRefreshing NOTIFY scheduleRefreshingChanged)
     Q_PROPERTY(QString localTimeText READ localTimeText NOTIFY clockChanged)
@@ -548,7 +548,7 @@ private:
     bool schedule_unconfirmed_ = false; // initial cache copy painted while network is in flight
     bool schedule_loaded_ = false;
     bool schedule_failed_ = false;
-    bool schedule_offline_ = false;    // the last request failed: a saved copy is on view
+    bool schedule_offline_ = false;    // the last request did not reach the server
     bool schedule_refreshing_ = false; // a request is on its way
     QDateTime schedule_as_of_;         // when `schedule_` was brought
     QString schedule_since_;

@@ -58,8 +58,10 @@ class CatalogView final : public QObject {
     Q_PROPERTY(QString problem READ problem NOTIFY stateChanged)
     // The problem came with a later page: it belongs where the list stops, not above it.
     Q_PROPERTY(bool problemBelow READ problemBelow NOTIFY stateChanged)
-    // When what is on view was saved ("las 10:41", "ayer") while the network does not answer.
+    // When what is on view was saved ("las 10:41", "ayer") while there is no connection.
     Q_PROPERTY(QString since READ since NOTIFY stateChanged)
+    // It was saved too, but there is connection: AnimeHub's server did not answer well.
+    Q_PROPERTY(bool stale READ stale NOTIFY stateChanged)
     // The recent episodes have not arrived yet.
     Q_PROPERTY(bool homeLoading READ homeLoading NOTIFY stateChanged)
     Q_PROPERTY(animehub::app::CardModel* results READ results CONSTANT FINAL)
@@ -107,6 +109,9 @@ public:
         return problem_below_;
     }
     [[nodiscard]] QString since() const;
+    [[nodiscard]] bool stale() const {
+        return saved_at_.isValid() && !offline_;
+    }
     [[nodiscard]] bool homeLoading() const {
         return home_loading_;
     }
@@ -170,7 +175,8 @@ private:
     bool home_failed_ = false;
     QString problem_;
     bool problem_below_ = false;
-    QDateTime saved_at_; // of the oldest page on view that came from the cache
+    QDateTime saved_at_;   // of the oldest page on view that came from the cache
+    bool offline_ = false; // and one of them for want of connection
     quint64 generation_ = 0;
 };
 

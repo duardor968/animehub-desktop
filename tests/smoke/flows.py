@@ -655,6 +655,31 @@ def schedule(app):
     expect("Hibari Station" in works(), "the way back to the same day")
 
 
+@flow("server-down")
+def server_down(app):
+    """A server that answers badly is not a lost connection: what was saved says it is not up to
+    date, on every page, until it answers."""
+    behind = {"Catálogo": "El catálogo no está al día", "Horario": "El horario no está al día",
+              "Biblioteca": "El horario no está al día"}  # fmt: skip
+    asked = {"Catálogo": "app.catalog.reload()", "Horario": "app.library.retrySchedule()"}
+    waiting = "app.catalog.loading || app.library.scheduleRefreshing"
+    app.page("Catálogo")
+    app.wait(f"!({waiting})")
+    app.run.broken = True
+    for ask in asked.values():
+        app.js(ask)
+    app.wait(f"!({waiting})")
+    for page, text in behind.items():
+        app.page(page)
+        expect(app.sees(like=text), f"{text}, in {page}")
+        expect(not app.sees(like="Sin conexión"), f"no lost connection in {page}")
+    app.run.broken = False
+    for page in asked:
+        app.page(page)
+        app.click("Reintentar")
+        app.until("it is up to date", lambda: not app.sees(like=behind[page]))
+
+
 @flow("search")
 def search(app):
     """The library's own search, and the one over everything (Ctrl+K), as a person types."""
