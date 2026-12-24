@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_CORE_LIBRARY_REPOSITORY_H
 #define ANIMEHUB_CORE_LIBRARY_REPOSITORY_H
 
+#include "history.h"
 #include "library_types.h"
 #include "storage/database.h"
 
@@ -40,6 +41,20 @@ struct GroupLinkedResult {
     QStringList createdMembers; // all members across newly created franchises
 };
 
+// What some episodes had before a mark by hand, their place in the history included, to undo it.
+struct WatchBackup {
+    struct Episode {
+        double number = 0;
+        WatchState state = WatchState::Unwatched;
+        qint64 positionMs = 0;
+        qint64 durationMs = 0;
+        std::optional<qint64> stateAt;
+    };
+    QString slug;
+    QList<Episode> episodes;
+    QList<Viewing> marks;
+};
+
 // SQLite access for anime snapshots, the user's flags and per-episode state.
 class LibraryRepository {
 public:
@@ -58,6 +73,9 @@ public:
     [[nodiscard]] Stored<QByteArray> franchiseStamp() const;
     Stored<void> setInLibrary(const QString& slug, bool in_library);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
+    // The person's own: 1 to 10, or none; and a text, empty for none.
+    Stored<void> setScore(const QString& slug, std::optional<int> score);
+    Stored<void> setNote(const QString& slug, const QString& note);
 
     [[nodiscard]] Stored<std::optional<AnimeRecord>> anime(const QString& slug) const;
     [[nodiscard]] Stored<QList<LibraryEntry>> entries(bool include_archived = false) const;
@@ -108,11 +126,26 @@ public:
     [[nodiscard]] Stored<std::optional<EpisodeRecord>> episode(const QString& slug,
                                                                double number) const;
 
+    // Where the player, or the position a person typed, leaves an episode. Marks by hand are the
+    // ones below: those are part of the history too.
     Stored<void> setWatchState(const QString& slug, double number, WatchState state,
                                qint64 position_ms = 0, qint64 duration_ms = 0);
+    Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
     // Watched up to `number` included; later episodes stay as they are.
     Stored<void> setWatchedThrough(const QString& slug, double number);
     Stored<void> setAllUnwatched(const QString& slug);
+    [[nodiscard]] Stored<WatchBackup> backUpWatch(const QString& slug,
+                                                  const QList<double>& numbers) const;
+    Stored<void> restoreWatch(const WatchBackup& backup);
+
+    // Every report of a player, for the history: how long the episode is really played.
+    Stored<void> recordPlayback(const PlaybackReport& report, Moment at = Moment::now()) {
+        return history_.record(report, at);
+    }
+    [[nodiscard]] History& history() {
+        return history_;
+    }
+
     Stored<void> setEpisodeFile(const QString& slug, double number, const QString& path,
                                 qint64 size);
     Stored<void> clearEpisodeFile(const QString& slug, double number);
@@ -146,6 +179,9 @@ private:
     Stored<void> writeFranchiseMember(qint64 id, const QString& slug, bool included);
     Stored<void> syncAutoFranchiseTitle(qint64 franchise_id);
     Stored<void> ensureEpisode(const QString& slug, double number);
+    // setWatchState(), within the caller's transaction.
+    Stored<void> writeWatchState(const QString& slug, double number, WatchState state,
+                                 qint64 position_ms, qint64 duration_ms);
     Stored<void> touch(const QString& slug);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;
@@ -156,6 +192,7 @@ private:
     Stored<void> selectBestFile(const QString& slug, EpisodeRecord& episode) const;
 
     storage::Database& database_;
+    History history_;
 };
 
 } // namespace animehub::library

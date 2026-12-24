@@ -120,6 +120,28 @@ class PlayerTest final : public QObject {
         return episode && *episode ? (*episode)->positionMs : -1;
     }
 
+    // The history, oldest first: "3.5 finished", "4 left".
+    QStringList viewings() const {
+        QStringList rows;
+        auto query = database_->run(QStringLiteral(
+            "SELECT number, finished FROM viewing WHERE source = 'player' ORDER BY id"));
+        while (query && query->next()) {
+            rows.append(
+                QString::number(query->value(0).toDouble()) +
+                (query->value(1).toBool() ? QStringLiteral(" finished") : QStringLiteral(" left")));
+        }
+        return rows;
+    }
+
+    // Of all of them: how long it was played, and from the first to the last moment.
+    std::pair<qint64, qint64> timed() const {
+        auto query = database_->run(
+            QStringLiteral("SELECT SUM(watched_ms), MAX(ended_at) - MIN(started_at) FROM viewing"));
+        return query && query->next()
+                   ? std::pair(query->value(0).toLongLong(), query->value(1).toLongLong())
+                   : std::pair(-1LL, -1LL);
+    }
+
     // The clip on disk as episode `number` of the library's "clip".
     QString addEpisode(double number) {
         const auto path = dir_->filePath(QStringLiteral("clip %1.mp4").arg(number));
@@ -252,6 +274,10 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(1), library::WatchState::Watched, 20'000);
         QVERIFY(progress.size() >= 1);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000); // mpv quit at the end
+        QCOMPARE(viewings(), QStringList{QStringLiteral("1 finished")});
+        const auto [watched, lasted] = timed(); // four seconds of clip
+        QVERIFY2(watched >= 3000 && watched <= 4500, qPrintable(QString::number(watched)));
+        QVERIFY2(lasted >= 3000 && lasted <= 6000, qPrintable(QString::number(lasted)));
     }
 
     void marksTheEpisodeWatchedWhenMpvEmitsEofBeforeTimePos() {
@@ -307,6 +333,70 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(2), library::WatchState::Watched, 5000);
         QVERIFY(progress.size() >= 1);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000);
+        QCOMPARE(viewings(), QStringList{QStringLiteral("2 finished")});
+        QCOMPARE(timed().first, 0); // nothing was seen to play
+    }
+
+    // What counts is what was played: not a pause, nor what a jump skips, and at ×2 half of it.
+    void aPlaybackLeavesOneViewingWithWhatWasPlayed_data() {
+        QTest::addColumn<QJsonArray>("command");
+        QTest::addColumn<int>("resumeAfter");
+        QTest::addColumn<qint64>("least");
+        QTest::addColumn<qint64>("most");
+        QTest::newRow("a pause of three seconds")
+            << QJsonArray{QStringLiteral("set_property"), QStringLiteral("pause"), true} << 3000
+            << 3000LL << 4600LL;
+        QTest::newRow("a jump to the last second")
+            << QJsonArray{QStringLiteral("seek"), 3, QStringLiteral("absolute+exact")} << 0
+            << 1200LL << 2700LL;
+        QTest::newRow("twice as fast")
+            << QJsonArray{QStringLiteral("set_property"), QStringLiteral("speed"), 2.0} << 0
+            << 1700LL << 3200LL;
+    }
+
+    void aPlaybackLeavesOneViewingWithWhatWasPlayed() {
+        QFETCH(QJsonArray, command);
+        QFETCH(int, resumeAfter);
+        QFETCH(qint64, least);
+        QFETCH(qint64, most);
+        const auto config = headlessConfig();
+        QString server;
+        QStringList arguments;
+        Player player(*library_,
+                      [&] {
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .startMpv = launcher(server, arguments)};
+                      },
+                      {});
+        QVERIFY(player.play({.slug = QStringLiteral("clip"),
+                             .number = 1,
+                             .filePath = clip_,
+                             .title = QStringLiteral("Clip")}));
+        MpvClient client;
+        bool sent = false;
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (!sent && name == u"time-pos" && value.toDouble() >= 1) {
+                sent = true;
+                client.send(command);
+                if (resumeAfter > 0) {
+                    QTimer::singleShot(resumeAfter, &player, [&client] {
+                        client.send(
+                            {QStringLiteral("set_property"), QStringLiteral("pause"), false});
+                    });
+                }
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
+        client.observe(1, QStringLiteral("time-pos"));
+        QTRY_VERIFY_WITH_TIMEOUT(sent && !player.isTracking(), 20'000);
+        QCOMPARE(viewings(), QStringList{QStringLiteral("1 finished")});
+        const auto [watched, lasted] = timed();
+        QVERIFY2(watched >= least && watched <= most, qPrintable(QString::number(watched)));
+        QVERIFY2(lasted >= watched + (resumeAfter > 0 ? 2000 : -200),
+                 qPrintable(QString::number(lasted)));
     }
 
     void savesTheMinuteWhenPlaybackStopsEarly() {
@@ -336,6 +426,7 @@ private slots:
         QVERIFY2((*first)->positionMs >= 1000, qPrintable(QString::number((*first)->positionMs)));
         QVERIFY((*first)->durationMs >= 3900);
         QTRY_COMPARE_WITH_TIMEOUT(stateOf(2), library::WatchState::Watching, 20'000);
+        QCOMPARE(viewings(), (QStringList{QStringLiteral("1 left"), QStringLiteral("2 left")}));
     }
 
     void theSystemPlayerMarksTheEpisodeWatchedWhenItOpens() {
@@ -349,12 +440,16 @@ private slots:
         QVERIFY(player.play({.slug = QStringLiteral("clip"), .number = 3, .filePath = clip_}));
         QCOMPARE(opened, clip_);
         QCOMPARE(stateOf(3), library::WatchState::Watched);
+        // Seen on that day, and nobody knows for how long.
+        QCOMPARE(viewings(), QStringList{QStringLiteral("3 finished")});
+        QCOMPARE(timed().first, 0);
 
         Player refusing(
             *library_, [] { return PlayerSettings{.kind = PlayerKind::System}; },
             [](const QString&) { return false; });
         QVERIFY(!refusing.play({.slug = QStringLiteral("clip"), .number = 4, .filePath = clip_}));
         QCOMPARE(stateOf(4), library::WatchState::Unwatched);
+        QCOMPARE(viewings().size(), 1);
     }
 
     void refusesAMissingFile() {
@@ -587,6 +682,9 @@ private slots:
         QCOMPARE(stateOf(1), library::WatchState::Watched);
         QCOMPARE(stateOf(3.5), library::WatchState::Watched);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 5000); // mpv quit after the last one
+        QCOMPARE(viewings(),
+                 (QStringList{QStringLiteral("1 finished"), QStringLiteral("3.5 finished"),
+                              QStringLiteral("4 finished")}));
         QVERIFY2(firstPosition.value(native(first)) >= 0.9,
                  qPrintable(QString::number(firstPosition.value(native(first)))));
         QVERIFY2(firstPosition.contains(native(half)) && firstPosition.value(native(half)) < 0.9,
@@ -728,6 +826,7 @@ private slots:
         QVERIFY2(positionOf(2) >= 1000 && positionOf(2) < 3000,
                  qPrintable(QString::number(positionOf(2))));
         QCOMPARE(stateOf(3), library::WatchState::Unwatched);
+        QCOMPARE(viewings(), (QStringList{QStringLiteral("1 left"), QStringLiteral("2 left")}));
     }
 
     // Going back to an episode goes on where it was left, not at the minute the player was opened

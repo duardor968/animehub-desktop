@@ -109,8 +109,20 @@ void PlaylistTracker::save(bool final_save) {
     if (!c.episode || c.positionMs < 0) {
         return;
     }
+    const bool watched = countsAsWatched(c.positionMs, c.durationMs);
+    if (const auto recorded = library_.recordPlayback({.slug = c.episode->slug,
+                                                       .number = c.episode->number,
+                                                       .positionMs = c.positionMs,
+                                                       .finished = watched,
+                                                       .closed = final_save});
+        !recorded) {
+        qWarning("playback: %s", qPrintable(recorded.error().message));
+    }
     const QString key = episodeKey(c.episode->slug, c.episode->number);
     if (watched_.contains(key)) {
+        if (final_save) {
+            emit progressChanged(c.episode->slug, c.episode->number); // how long it was watched
+        }
         return;
     }
     const auto now = QDateTime::currentDateTimeUtc();
@@ -118,7 +130,6 @@ void PlaylistTracker::save(bool final_save) {
         return;
     }
     c.savedAt = now;
-    const bool watched = countsAsWatched(c.positionMs, c.durationMs);
     const auto stored =
         watched ? library_.setWatchState(c.episode->slug, c.episode->number,
                                          library::WatchState::Watched)

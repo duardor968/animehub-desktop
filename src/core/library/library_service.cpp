@@ -162,26 +162,52 @@ Stored<void> LibraryService::archive(const QString& slug, bool archived) {
     return changed(repository_.setArchived(slug, archived), slug, true);
 }
 
-Stored<void> LibraryService::setFlag(const QString& slug, Flag flag, bool value) {
+Stored<bool> LibraryService::keep(const QString& slug) {
     auto record = repository_.anime(slug);
     if (!record) {
         return std::unexpected(record.error());
     }
-    const bool joins = value && *record && !(*record)->inLibrary;
-    if (joins) { // marking something is a way of keeping it
+    const bool joins = *record && !(*record)->inLibrary;
+    if (joins) {
         if (auto added = repository_.setInLibrary(slug, true); !added) {
-            return added;
+            return std::unexpected(added.error());
         }
     }
-    return changed(repository_.setFlag(slug, flag, value), slug, joins);
+    return joins;
+}
+
+Stored<void> LibraryService::setFlag(const QString& slug, Flag flag, bool value) {
+    // Marking something is a way of keeping it.
+    const auto joined = value ? keep(slug) : Stored<bool>(false);
+    if (!joined) {
+        return std::unexpected(joined.error());
+    }
+    return changed(repository_.setFlag(slug, flag, value), slug, *joined);
+}
+
+Stored<void> LibraryService::setScore(const QString& slug, std::optional<int> score) {
+    const auto joined = score ? keep(slug) : Stored<bool>(false);
+    if (!joined) {
+        return std::unexpected(joined.error());
+    }
+    return changed(repository_.setScore(slug, score), slug, *joined);
+}
+
+Stored<void> LibraryService::setNote(const QString& slug, const QString& note) {
+    const auto text = note.trimmed();
+    const auto joined = !text.isEmpty() ? keep(slug) : Stored<bool>(false);
+    if (!joined) {
+        return std::unexpected(joined.error());
+    }
+    return changed(repository_.setNote(slug, text), slug, *joined);
 }
 
 Stored<void> LibraryService::markWatched(const QString& slug, double number) {
-    return changed(repository_.setWatchState(slug, number, WatchState::Watched), slug);
+    return markEpisodes(slug, {number}, true);
 }
 
 Stored<void> LibraryService::markUnwatched(const QString& slug, double number) {
-    return changed(repository_.setWatchState(slug, number, WatchState::Unwatched), slug);
+    return markEpisodes(slug, {number}, false);
 }
 
 Stored<void> LibraryService::markWatching(const QString& slug, double number, qint64 position_ms) {
@@ -199,8 +225,41 @@ Stored<void> LibraryService::markAllUnwatched(const QString& slug) {
     return changed(repository_.setAllUnwatched(slug), slug);
 }
 
+Stored<void> LibraryService::markEpisodes(const QString& slug, const QList<double>& numbers,
+                                          bool watched) {
+    return changed(repository_.markEpisodes(slug, numbers, watched), slug);
+}
+
+Stored<void> LibraryService::restoreWatch(const WatchBackup& backup) {
+    return changed(repository_.restoreWatch(backup), backup.slug);
+}
+
 Stored<void> LibraryService::seen(const QString& slug) {
     return changed(repository_.clearNew(slug), slug);
+}
+
+Stored<int> LibraryService::removeHistory(const QList<qint64>& ids) {
+    auto removal = repository_.history().remove(ids);
+    if (removal) {
+        emit historyChanged();
+    }
+    return removal;
+}
+
+Stored<int> LibraryService::clearHistory() {
+    auto removal = repository_.history().clear();
+    if (removal) {
+        emit historyChanged();
+    }
+    return removal;
+}
+
+Stored<void> LibraryService::undoHistory(int removal) {
+    auto undone = repository_.history().undo(removal);
+    if (undone) {
+        emit historyChanged();
+    }
+    return undone;
 }
 
 Stored<Trashed> LibraryService::trashWatched(const QString& slug) {

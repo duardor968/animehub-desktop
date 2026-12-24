@@ -664,6 +664,52 @@ private slots:
         QCOMPARE(files->value(0).toInt(), 0);
     }
 
+    void keepsTheScoreAndTheNoteThroughARefresh() {
+        auto record = frieren();
+        const auto slug = record.slug;
+        QVERIFY(repository_->setInLibrary(slug, true));
+        const auto digest = [&] { return repository_->contentStamp(slug)->digest; };
+        const auto before = digest();
+        QVERIFY(repository_->setScore(slug, 10));
+        const auto scored = digest();
+        QVERIFY(scored != before); // the list and the page notice
+        QVERIFY(repository_->setNote(slug, QStringLiteral("Con «comillas» y 'comillas'")));
+        QVERIFY(digest() != scored);
+        for (const int wrong : {-1, 0, 11}) {
+            QVERIFY(!repository_->setScore(slug, wrong));
+        }
+        QVERIFY(!repository_->setScore(QStringLiteral("nobody"), 5));
+        QVERIFY(!repository_->setNote(QStringLiteral("nobody"), QStringLiteral("x")));
+        record.title = QStringLiteral("Frieren");
+        QVERIFY(repository_->saveSnapshot(record)); // what a refresh writes
+        auto saved = repository_->anime(slug);
+        QVERIFY(saved && *saved);
+        QCOMPARE((*saved)->score, std::optional(10));
+        QCOMPARE((*saved)->note, QStringLiteral("Con «comillas» y 'comillas'"));
+        QVERIFY(repository_->setScore(slug, std::nullopt));
+        QVERIFY(repository_->setNote(slug, {}));
+        saved = repository_->anime(slug);
+        QVERIFY(!(*saved)->score);
+        QCOMPARE((*saved)->note, QString());
+    }
+
+    // What leaves the library takes its history with it, the removed lines an undo could bring
+    // back included.
+    void removingAWorkTakesItsHistory() {
+        const auto slug = frieren().slug;
+        QVERIFY(repository_->setInLibrary(slug, true));
+        QVERIFY(repository_->markEpisodes(slug, {1, 2}, true));
+        QVERIFY(repository_->recordPlayback({.slug = slug, .number = 3, .positionMs = 0}));
+        const auto removal = repository_->history().clear();
+        QVERIFY(removal);
+        QVERIFY(repository_->markEpisodes(slug, {4}, true));
+        QVERIFY(repository_->removePersonalRecord(slug));
+        QVERIFY(repository_->history().undo(*removal));
+        auto left = database_->run(QStringLiteral("SELECT COUNT(*) FROM viewing"));
+        QVERIFY(left && left->next());
+        QCOMPARE(left->value(0).toInt(), 0);
+    }
+
     void removedRecordStartsOverWhenAddedAgain() {
         const auto slug = frieren().slug;
         QVERIFY(repository_->setInLibrary(slug, true));

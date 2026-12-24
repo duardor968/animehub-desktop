@@ -193,6 +193,11 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
 #endif
     }
     // Without a way to follow the system player, opening the episode counts as watching it.
+    if (auto recorded = library_.recordPlayback(
+            {.slug = request.slug, .number = request.number, .finished = true, .closed = true});
+        !recorded) {
+        qWarning("playback: %s", qPrintable(recorded.error().message));
+    }
     if (auto stored =
             library_.setWatchState(request.slug, request.number, library::WatchState::Watched);
         !stored) {
@@ -587,7 +592,23 @@ void Player::followFile(const QString& path) {
 
 void Player::save(bool final_save) {
     auto& s = *session_;
-    if (s.current < 0 || s.watched.contains(s.current) || (!s.reachedEnd && s.positionMs < 0)) {
+    if (s.current < 0 || (!s.reachedEnd && s.positionMs < 0)) {
+        return;
+    }
+    const auto number = s.items.at(s.current).number;
+    const bool watched = s.reachedEnd || countsAsWatched(s.positionMs, s.durationMs);
+    if (const auto recorded = library_.recordPlayback({.slug = s.request.slug,
+                                                       .number = number,
+                                                       .positionMs = s.positionMs,
+                                                       .finished = watched,
+                                                       .closed = final_save});
+        !recorded) {
+        qWarning("playback: %s", qPrintable(recorded.error().message));
+    }
+    if (s.watched.contains(s.current)) {
+        if (final_save) {
+            emit progressChanged(s.request.slug, number); // how long it was watched
+        }
         return;
     }
     const auto now = QDateTime::currentDateTimeUtc();
@@ -597,8 +618,6 @@ void Player::save(bool final_save) {
     }
     s.savedAt = now;
     s.savedPositionMs = s.positionMs;
-    const auto number = s.items.at(s.current).number;
-    const bool watched = s.reachedEnd || countsAsWatched(s.positionMs, s.durationMs);
     const auto stored =
         watched ? library_.setWatchState(s.request.slug, number, library::WatchState::Watched)
                 : library_.setWatchState(s.request.slug, number, library::WatchState::Watching,

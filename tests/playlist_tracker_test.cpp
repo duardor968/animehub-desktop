@@ -64,6 +64,19 @@ class PlaylistTrackerTest final : public QObject {
         return **library_->episode(kSlug, number);
     }
 
+    // The history, oldest first: "1 finished", "2 left".
+    QStringList viewings() const {
+        QStringList rows;
+        auto query = database_->run(QStringLiteral(
+            "SELECT number, finished FROM viewing WHERE source = 'player' ORDER BY id"));
+        while (query && query->next()) {
+            rows.append(
+                QString::number(query->value(0).toDouble()) +
+                (query->value(1).toBool() ? QStringLiteral(" finished") : QStringLiteral(" left")));
+        }
+        return rows;
+    }
+
 private slots:
     void init() {
         root_ = std::make_unique<QTemporaryDir>();
@@ -127,6 +140,10 @@ private slots:
         for (const auto& signal : changed) {
             QCOMPARE(signal.at(0).toString(), kSlug);
         }
+        // Episode 2, left for a moment, goes on in its viewing; episode 1 was over: back in it,
+        // it is watched again.
+        QCOMPARE(viewings(), (QStringList{QStringLiteral("1 finished"), QStringLiteral("2 left"),
+                                          QStringLiteral("1 left")}));
 
         // Finished, it no longer looks at the window.
         const int after = window.looks();
@@ -149,6 +166,7 @@ private slots:
         for (const int number : {1, 2, 3}) {
             QCOMPARE(episode(number).state, library::WatchState::Unwatched);
         }
+        QVERIFY(viewings().isEmpty());
     }
 
     // A new playback replaces the PotPlayer AnimeHub started: where it was is saved first, then

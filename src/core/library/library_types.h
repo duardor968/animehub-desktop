@@ -34,6 +34,8 @@ struct AnimeRecord {
     bool favorite = false;
     bool notify = true;
     bool autoDownload = false;
+    std::optional<int> score; // the person's own, 1 to 10
+    QString note;             // the person's own
     QDateTime addedAt;
     QDateTime lastActivityAt;
     QDateTime refreshedAt;

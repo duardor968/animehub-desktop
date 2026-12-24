@@ -58,6 +58,10 @@ public:
     Stored<void> remove(const QString& slug);
     Stored<void> archive(const QString& slug, bool archived);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
+    // The person's own score, 1 to 10 or none, and note. Scoring or writing about an anime is a
+    // way of keeping it, as marking it is.
+    Stored<void> setScore(const QString& slug, std::optional<int> score);
+    Stored<void> setNote(const QString& slug, const QString& note);
     // Remembers the metadata of an anime seen in the catalog without adding it.
     Stored<void> remember(const AnimeRecord& snapshot);
     // Remembers the anime not stored yet (a page's related works), all at once; none of them is
@@ -69,7 +73,15 @@ public:
     Stored<void> markWatching(const QString& slug, double number, qint64 position_ms);
     Stored<void> markWatchedThrough(const QString& slug, double number);
     Stored<void> markAllUnwatched(const QString& slug);
+    Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
+    // Undoes a mark: the episodes and their history are as `backup` says.
+    Stored<void> restoreWatch(const WatchBackup& backup);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
+
+    // Viewings that leave the history, and back; what is watched does not change. See History.
+    Stored<int> removeHistory(const QList<qint64>& ids);
+    Stored<int> clearHistory();
+    Stored<void> undoHistory(int removal);
 
     // Moves the files of the watched episodes, or of `numbers`, to the Recycle Bin; their
     // episodes no longer have a file. Files already gone only lose their path.
@@ -141,6 +153,8 @@ signals:
     // The library's shape changed: works joined or left it, were archived, or franchises and their
     // titles changed. A batch of changes (files checked at startup) says it once.
     void listChanged();
+    // Something left the history, or came back to it, and nothing else changed.
+    void historyChanged();
     // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, without saying
     // so with `animeChanged` (nothing changed, or the anime is not in the library): a page
     // showing it reads it on either signal, once per event.
@@ -210,6 +224,8 @@ private:
                            std::optional<api::ApiError::Kind> error_kind,
                            std::chrono::seconds retry_after);
     void tripMediaRepairBreaker(std::chrono::milliseconds duration);
+    // Joins the library if it is not there yet; whether it did.
+    Stored<bool> keep(const QString& slug);
     Stored<void> changed(Stored<void> result, const QString& slug, bool list = false);
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,

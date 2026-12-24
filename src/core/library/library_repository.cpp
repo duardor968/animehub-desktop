@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace animehub::library {
 namespace {
@@ -41,7 +42,7 @@ std::optional<int> optionalInt(const QVariant& value) {
 constexpr auto kAnimeColumns =
     "slug, title, alternative_title, synopsis, poster_url, backdrop_url, category, status, "
     "episode_count, genres, start_year, in_library, added_at, favorite, notify, auto_download, "
-    "last_activity_at, refreshed_at, episodes_synced_at, archived";
+    "last_activity_at, refreshed_at, episodes_synced_at, archived, score, note";
 
 AnimeRecord readAnime(const QSqlQuery& query) {
     AnimeRecord record;
@@ -65,6 +66,8 @@ AnimeRecord readAnime(const QSqlQuery& query) {
     record.refreshedAt = timeAt(query.value(17));
     record.episodesSyncedAt = timeAt(query.value(18));
     record.archived = query.value(19).toBool();
+    record.score = optionalInt(query.value(20));
+    record.note = query.value(21).toString();
     return record;
 }
 
@@ -211,7 +214,8 @@ void applyBestLocation(const QList<EpisodeLocation>& locations, EpisodeRecord& e
 
 } // namespace
 
-LibraryRepository::LibraryRepository(storage::Database& database) : database_(database) {}
+LibraryRepository::LibraryRepository(storage::Database& database)
+    : database_(database), history_(database) {}
 
 Stored<void> LibraryRepository::saveSnapshot(const AnimeRecord& snapshot, bool mark_refreshed) {
     if (auto written = writeSnapshot(snapshot, mark_refreshed); !written) {
@@ -316,7 +320,8 @@ Stored<ContentStamp> LibraryRepository::contentStamp(const QString& slug) const 
     auto anime = database_.run(
         QStringLiteral("SELECT title, alternative_title, synopsis, poster_url, backdrop_url, "
                        "category, status, episode_count, genres, start_year, in_library, added_at, "
-                       "favorite, notify, auto_download, last_activity_at, archived FROM anime "
+                       "favorite, notify, auto_download, last_activity_at, archived, score, note "
+                       "FROM anime "
                        "WHERE slug = ?"),
         {slug});
     if (!anime) {
@@ -397,6 +402,34 @@ Stored<void> LibraryRepository::setFlag(const QString& slug, Flag flag, bool val
     const auto result =
         database_.run(QStringLiteral("UPDATE anime SET %1 = ? WHERE slug = ?").arg(columnFor(flag)),
                       {value ? 1 : 0, slug});
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    if (result->numRowsAffected() == 0) {
+        return std::unexpected(StorageError{QStringLiteral("unknown anime %1").arg(slug)});
+    }
+    return {};
+}
+
+Stored<void> LibraryRepository::setScore(const QString& slug, std::optional<int> score) {
+    if (score && (*score < 1 || *score > 10)) {
+        return std::unexpected(StorageError{QStringLiteral("invalid score %1").arg(*score)});
+    }
+    const auto result = database_.run(QStringLiteral("UPDATE anime SET score = ? WHERE slug = ?"),
+                                      {nullable(score), slug});
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    if (result->numRowsAffected() == 0) {
+        return std::unexpected(StorageError{QStringLiteral("unknown anime %1").arg(slug)});
+    }
+    return {};
+}
+
+Stored<void> LibraryRepository::setNote(const QString& slug, const QString& note) {
+    // A null QString would be stored as NULL, which the column does not take.
+    const auto result = database_.run(
+        QStringLiteral("UPDATE anime SET note = COALESCE(?, '') WHERE slug = ?"), {note, slug});
     if (!result) {
         return std::unexpected(result.error());
     }
@@ -882,30 +915,126 @@ Stored<void> LibraryRepository::touch(const QString& slug) {
 Stored<void> LibraryRepository::setWatchState(const QString& slug, double number, WatchState state,
                                               qint64 position_ms, qint64 duration_ms) {
     return database_.transaction([&]() -> Stored<void> {
-        if (auto ensured = ensureEpisode(slug, number); !ensured) {
-            return ensured;
+        if (auto written = writeWatchState(slug, number, state, position_ms, duration_ms);
+            !written) {
+            return written;
         }
-        const bool watching = state == WatchState::Watching;
-        auto result = database_.run(
-            QStringLiteral("UPDATE episode SET state = ?, position_ms = ?, duration_ms = "
-                           "CASE WHEN ? > 0 THEN ? ELSE duration_ms END, state_at = ?, is_new = 0 "
-                           "WHERE slug = ? AND number = ?"),
-            {static_cast<int>(state), watching ? std::max<qint64>(position_ms, 0) : 0, duration_ms,
-             duration_ms, nowMs(), slug, number});
-        if (!result) {
-            return std::unexpected(result.error());
+        return touch(slug);
+    });
+}
+
+Stored<void> LibraryRepository::writeWatchState(const QString& slug, double number,
+                                                WatchState state, qint64 position_ms,
+                                                qint64 duration_ms) {
+    if (auto ensured = ensureEpisode(slug, number); !ensured) {
+        return ensured;
+    }
+    const bool watching = state == WatchState::Watching;
+    auto result = database_.run(
+        QStringLiteral("UPDATE episode SET state = ?, position_ms = ?, duration_ms = "
+                       "CASE WHEN ? > 0 THEN ? ELSE duration_ms END, state_at = ?, is_new = 0 "
+                       "WHERE slug = ? AND number = ?"),
+        {static_cast<int>(state), watching ? std::max<qint64>(position_ms, 0) : 0, duration_ms,
+         duration_ms, nowMs(), slug, number});
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    if (watching) {
+        // Only one episode of an anime is "in progress" at a time.
+        auto others =
+            database_.run(QStringLiteral("UPDATE episode SET state = 0, position_ms = 0 WHERE "
+                                         "slug = ? AND state = 1 AND number <> ?"),
+                          {slug, number});
+        if (!others) {
+            return std::unexpected(others.error());
         }
-        if (state == WatchState::Watching) {
-            // Only one episode of an anime is "in progress" at a time.
-            auto others = database_.run(
-                QStringLiteral("UPDATE episode SET state = 0, position_ms = 0 WHERE slug = ? "
-                               "AND state = 1 AND number <> ?"),
-                {slug, number});
-            if (!others) {
-                return std::unexpected(others.error());
+    }
+    return {};
+}
+
+Stored<void> LibraryRepository::markEpisodes(const QString& slug, const QList<double>& numbers,
+                                             bool watched) {
+    return database_.transaction([&]() -> Stored<void> {
+        const auto now = nowMs();
+        for (const auto number : numbers) {
+            if (auto ensured = ensureEpisode(slug, number); !ensured) {
+                return ensured;
+            }
+            if (auto kept = watched ? history_.mark(slug, number, number, now)
+                                    : history_.unmark(slug, number, number);
+                !kept) {
+                return kept;
+            }
+            if (auto written = writeWatchState(
+                    slug, number, watched ? WatchState::Watched : WatchState::Unwatched, 0, 0);
+                !written) {
+                return written;
             }
         }
         return touch(slug);
+    });
+}
+
+Stored<WatchBackup> LibraryRepository::backUpWatch(const QString& slug,
+                                                   const QList<double>& numbers) const {
+    auto query = database_.run(QStringLiteral("SELECT number, state, position_ms, duration_ms, "
+                                              "state_at FROM episode WHERE slug = ?"),
+                               {slug});
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    const QSet<double> wanted(numbers.begin(), numbers.end());
+    WatchBackup backup{.slug = slug};
+    while (query->next()) {
+        const auto number = query->value(0).toDouble();
+        if (!wanted.contains(number)) {
+            continue;
+        }
+        const auto state_at = query->value(4);
+        backup.episodes.append(
+            {.number = number,
+             .state = static_cast<WatchState>(query->value(1).toInt()),
+             .positionMs = query->value(2).toLongLong(),
+             .durationMs = query->value(3).toLongLong(),
+             .stateAt = state_at.isNull() ? std::nullopt : std::optional(state_at.toLongLong())});
+    }
+    query->finish();
+    auto marks = history_.marks(slug, numbers);
+    if (!marks) {
+        return std::unexpected(marks.error());
+    }
+    backup.marks = std::move(*marks);
+    return backup;
+}
+
+Stored<void> LibraryRepository::restoreWatch(const WatchBackup& backup) {
+    return database_.transaction([&]() -> Stored<void> {
+        // Only one episode is in progress at a time: it goes last, after the others are back.
+        auto episodes = backup.episodes;
+        std::ranges::stable_partition(episodes, [](const WatchBackup::Episode& episode) {
+            return episode.state != WatchState::Watching;
+        });
+        QList<double> numbers;
+        for (const auto& episode : std::as_const(episodes)) {
+            numbers.append(episode.number);
+            if (auto written = writeWatchState(backup.slug, episode.number, episode.state,
+                                               episode.positionMs, episode.durationMs);
+                !written) {
+                return written;
+            }
+            auto dated = database_.run(
+                QStringLiteral("UPDATE episode SET state_at = ? WHERE slug = ? AND number = ?"),
+                {episode.stateAt ? QVariant(*episode.stateAt)
+                                 : QVariant(QMetaType::fromType<qint64>()),
+                 backup.slug, episode.number});
+            if (!dated) {
+                return std::unexpected(dated.error());
+            }
+        }
+        if (auto marked = history_.restoreMarks(backup.slug, numbers, backup.marks); !marked) {
+            return marked;
+        }
+        return touch(backup.slug);
     });
 }
 
@@ -914,10 +1043,15 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
         if (auto ensured = ensureEpisode(slug, number); !ensured) {
             return ensured;
         }
+        const auto now = nowMs();
+        if (auto marked = history_.mark(slug, std::numeric_limits<double>::lowest(), number, now);
+            !marked) {
+            return marked;
+        }
         auto result = database_.run(
             QStringLiteral("UPDATE episode SET state = 2, position_ms = 0, state_at = ?, "
                            "is_new = 0 WHERE slug = ? AND number <= ? AND state <> 2"),
-            {nowMs(), slug, number});
+            {now, slug, number});
         if (!result) {
             return std::unexpected(result.error());
         }
@@ -927,6 +1061,11 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
 
 Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
     return database_.transaction([&]() -> Stored<void> {
+        if (auto unmarked = history_.unmark(slug, std::numeric_limits<double>::lowest(),
+                                            std::numeric_limits<double>::max());
+            !unmarked) {
+            return unmarked;
+        }
         auto result = database_.run(QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, "
                                                    "state_at = ? WHERE slug = ?"),
                                     {nowMs(), slug});
@@ -1039,7 +1178,7 @@ Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
                                          "episode_file WHERE file_id = media_file.id)"));
         if (!cleaned)
             return std::unexpected(cleaned.error());
-        return {};
+        return history_.forget(slug);
     });
 }
 
