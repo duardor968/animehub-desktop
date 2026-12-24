@@ -219,8 +219,7 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                                            [&](qsizetype column) {
                                                return now->anime[column] != after.anime[column];
                                            })) ||
-             now->files > after.files ||
-             now->upNext.chosen.size() > after.upNext.chosen.size() ||
+             now->files > after.files || now->upNext.chosen.size() > after.upNext.chosen.size() ||
              std::ranges::any_of(now->episodes.keys(), played));
 
         QStringList columns;
