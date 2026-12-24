@@ -422,6 +422,11 @@ private:
         }
     }
 
+    bool inWindow(const QQuickItem* item) const {
+        return QRectF(QPointF(), stage_.window()->size())
+            .contains(item->mapToScene(item->boundingRect().center()));
+    }
+
     QJsonValue point(const QJsonObject& selector, bool click, Qt::MouseButton button) {
         const auto first = [&]() -> QQuickItem* {
             const auto found = find(selector);
@@ -441,9 +446,10 @@ private:
             if (!click || item->isEnabled())
                 reveal(item);
             settle();
-            return item && first() == item;
+            // How long a list is gets known on the way: what was in view may have left it.
+            return item && first() == item && (!item->isEnabled() || inWindow(item));
         };
-        if (!stage_.waitFor(still, std::chrono::seconds(5)) || !item)
+        if (!stage_.waitFor(still, std::chrono::seconds(5)) && (!item || inWindow(item)))
             return fail(QStringLiteral("nothing on screen is ") + what);
         if (click && !item->isEnabled())
             return fail(QStringLiteral("disabled: ") + what);
@@ -453,7 +459,7 @@ private:
             settle();
             at = item->mapToScene(item->boundingRect().center());
         }
-        if (!QRectF(QPointF(), stage_.window()->size()).contains(at))
+        if (!inWindow(item))
             return fail(QStringLiteral("outside the window: ") + what);
         const auto open = openPopups();
         for (const auto* popup : open)
@@ -570,7 +576,9 @@ private:
                 }
                 scope = found.first();
             }
-            QQmlExpression expression(qmlContext(scope), scope, code);
+            // What Qt makes itself, as the Flickable of a ScrollView, has no context.
+            auto* context = qmlContext(scope);
+            QQmlExpression expression(context ? context : qmlContext(stage_.window()), scope, code);
             bool undefined = false;
             const auto value = expression.evaluate(&undefined);
             if (expression.hasError()) {
