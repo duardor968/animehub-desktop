@@ -421,13 +421,15 @@ ApplicationWindow {
     // What a model tells the user: how something went, with the way to undo it, to start what was
     // left in the queue or to open what was added (watched, downloaded, starred).
     component Voice: Connections {
-        id: voice
         required property var model
 
         target: model
         ignoreUnknownSignals: true
         function onMessage(text, problem) { toast.show(text, problem) }
-        function onUndoable(text) { toast.show(text, false, "Deshacer", () => voice.model.undo()) }
+        function onUndoable(text) {
+            const asked = model // the action runs later, out of this scope
+            toast.show(text, false, "Deshacer", () => asked.undo())
+        }
         function onQueuedHeld(slug, count) {
             toast.show(count === 1 ? "Episodio añadido a la cola"
                                    : count + " episodios añadidos a la cola",

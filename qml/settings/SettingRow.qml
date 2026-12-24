@@ -66,10 +66,9 @@ Item {
             onActiveFocusChanged: if (!activeFocus) toggledOpen = false
             onClicked: toggledOpen = !toggledOpen
             Keys.onEscapePressed: event => {
-                if (mark.toggledOpen) {
-                    mark.toggledOpen = false
-                    event.accepted = true
-                }
+                // Closed, the key goes on to the dialog.
+                event.accepted = mark.toggledOpen
+                mark.toggledOpen = false
             }
             Accessible.name: "Más información sobre " + row.label
             Accessible.description: row.info

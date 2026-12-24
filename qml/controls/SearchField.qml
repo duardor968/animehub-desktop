@@ -1,4 +1,3 @@
-pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Templates as T
 
@@ -51,6 +50,8 @@ T.SearchField {
 
     contentItem: T.TextField {
         id: field
+        // Whoever gives the control the keyboard gives it to the text, whatever the reason.
+        focus: true
         text: control.text
         font: control.font
         color: control.enabled ? Tokens.ink : Tokens.inkAt(0.34)
@@ -84,34 +85,5 @@ T.SearchField {
         border.color: control.editing ? (Tokens.contrast ? Tokens.accent : Qt.alpha(Tokens.accent, 0.85))
                       : Tokens.contrast ? Tokens.outlineOf(control.enabled) : "transparent"
         Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
-    }
-
-    // What the field suggests, for a page that gives it a model.
-    popup: T.Popup {
-        y: control.height + 6
-        width: control.width
-        height: Math.min(implicitContentHeight + topPadding + bottomPadding,
-                         control.Window.height - topMargin - bottomMargin)
-        margins: 8
-        padding: 6
-
-        contentItem: ListView {
-            clip: true
-            implicitHeight: contentHeight
-            model: control.delegateModel
-            currentIndex: control.highlightedIndex
-            highlightMoveDuration: 0
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-        }
-        background: Surface {}
-    }
-    delegate: ItemDelegate {
-        required property var model
-        required property int index
-
-        width: ListView.view.width
-        text: model[control.textRole]
-        highlighted: control.highlightedIndex === index
     }
 }
