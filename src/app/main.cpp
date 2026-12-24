@@ -323,6 +323,12 @@ int main(int argc, char* argv[]) {
         QStringLiteral("post-update-verify"),
         QStringLiteral("Confirmar el arranque tras una actualización."), QStringLiteral("token"));
     parser.addOption(post_update_verify);
+    // How the system starts it as the browser comes back from signing in (platform/link_scheme.h).
+    const QCommandLineOption sign_in(
+        QStringLiteral("sign-in"),
+        QStringLiteral("Terminar el inicio de sesión que espera AnimeHub."),
+        QStringLiteral("dirección"));
+    parser.addOption(sign_in);
     // How Windows starts it when a notice is clicked while it is closed.
     const QCommandLineOption notification(
         QStringLiteral("notification"),
@@ -465,6 +471,11 @@ int main(int argc, char* argv[]) {
         paths.data = selectedCanonical;
     if (parser.isSet(quit_opt)) {
         (void)animehub::app::AppController::handOffQuitToRunningInstance(paths.data);
+        return 0;
+    }
+    // Without an AnimeHub waiting for it, it is a start like any other.
+    if (parser.isSet(sign_in) &&
+        animehub::app::AppController::handOffSignIn(paths.data, parser.value(sign_in))) {
         return 0;
     }
     paths.smoke = smoke;

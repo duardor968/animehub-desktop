@@ -7,6 +7,7 @@
 #include "anilist_sign_in.h"
 #include "library/library_service.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -19,10 +20,10 @@
 namespace animehub::integrations::anilist {
 
 // The person's AniList list, kept up with what they watch here. It asks only about the works of
-// their library, with their session. Nothing is written there before the person has seen what
-// would change; from then on, what is watched here goes up by itself, through a queue that
-// survives a cut or a closed app. It never lowers nor deletes anything there, and what is there
-// comes down only when the person asks.
+// their library, with their session. Nothing of a work is written there before the person has seen
+// what would change, be it on the first day or for one found later; from then on, what they watch
+// of it here goes up by itself, through a queue that survives a cut or a closed app. It never
+// lowers nor deletes anything there, and what is there comes down only when the person asks.
 class Service final : public QObject {
     Q_OBJECT
 
@@ -32,14 +33,22 @@ public:
         SigningIn, // the browser is at AniList's page, or the account is being read
         Expired,   // its session ended: the queue waits for the person to sign in again
         Off,       // connected, and turned off
+        Review,    // changes() wait for the person's yes; the works they agreed on go on
         Matching,  // looking for the library's works there
         Comparing, // reading the list
-        Review,    // changes() wait for the person's yes
         Sending,
         Waiting, // no connection, or AniList is down: it tries again by itself
         Synced,
     };
-    enum class SignInFailure { Denied, TimedOut, Network, NotSaved, NotAToken };
+    enum class SignInFailure {
+        NoWayBack, // the browser could not come back to AnimeHub: it was not opened
+        Denied,
+        TimedOut,
+        Network,
+        NotSaved,
+        NotAToken, // what was pasted
+        Refused,   // AniList does not take the session it gave
+    };
 
     // The system's secret store.
     struct Store {
@@ -85,9 +94,7 @@ public:
     void setEnabled(bool enabled);
 
     [[nodiscard]] State state() const;
-    [[nodiscard]] const std::optional<Account>& account() const {
-        return account_;
-    }
+    [[nodiscard]] const std::optional<Account>& account() const;
     // Works waiting to go up, and those AniList refused.
     [[nodiscard]] int pendingCount() const;
     [[nodiscard]] QStringList refused() const;
@@ -103,20 +110,25 @@ public:
         return client_.isHeld();
     }
 
-    // The address where the person signs in, which the caller opens in the browser.
+    // The address where the person signs in, which the caller opens in the browser; empty when it
+    // must not.
     QUrl signIn();
+    // The address the browser came back with (SignIn::returned()).
+    void returned(const QString& address) {
+        sign_in_.returned(address);
+    }
     void cancelSignIn();
     // With what the person pasted: the address the browser ended at, or the token.
     void finishSignIn(const QString& text);
     // Forgets the session and what waited to go up. The matches stay.
     void signOut();
 
-    // Only while Review.
+    // What the person has not agreed to yet.
     [[nodiscard]] const QList<Change>& changes() const {
         return changes_;
     }
     void applyChanges();
-    // Tries now what waits for a connection, and what AniList refused.
+    // Tries now what waits for a connection or for AniList, and what it refused.
     void retry();
 
     // Every work of the library with its answer, for the person to correct.
@@ -161,6 +173,8 @@ private:
         return enabled_ && account_ && !token_.isEmpty();
     }
     void begin();
+    // Queues what changed here and was not: as AnimeHub closed, or without its database.
+    void catchUp();
     void resume();
     void halt();
     void expire();
@@ -173,14 +187,16 @@ private:
     };
     void readChunk(int chunk, List list);
     void listDone(List list);
-    // What the person would have to see now; with nothing, it goes on alone.
-    void review();
+    // Finds the works whose telling the person has not seen, and what it would change: changes_,
+    // reading the list first when what is known of it is old.
+    void compare();
 
     void lookFor(const QStringList& slugs);
     void lookForNext();
     void lookForWith(const LocalWork& work, const QStringList& searches, QList<Media> found);
     void answer(const LocalWork& work, const Decision& decision);
-    void lookingDone();
+    // Replaces what `work` was there; another one is told nothing before the person sees it.
+    bool settle(Match match, const std::optional<Match>& old);
     void tellMatches();
     // From the works already on the person's list, which spares most searches.
     [[nodiscard]] Decision decideFromList(const LocalWork& work) const;
@@ -188,8 +204,12 @@ private:
     void libraryChanged(const QString& slug);
     void reconcile(const QString& slug);
     void send();
-    void sendBatch(QList<Pending> batch, const QSet<int>& asked, const QSet<int>& gone);
-    void sendWrites(const Pending& pending, QList<Write> writes, std::function<void()> next);
+    // One write at a time, planned from what is there right before it and never sent late:
+    // `written`, the works of AniList `pending` already changed.
+    void readAndWrite(const Pending& pending, const QSet<int>& written);
+    void write(const Pending& pending, const QList<int>& ids, const Write& write, bool last,
+               QSet<int> written);
+    void told(const Pending& pending, const QList<int>& ids);
     [[nodiscard]] bool wants(const LocalWork& work, const Match& match) const;
     void waitAndRetry();
     void worked();
@@ -203,10 +223,12 @@ private:
     Client client_;
     SignIn sign_in_;
     QByteArray token_;
-    std::optional<Account> account_;
+    // Read when it is first needed: turned off, not even that.
+    mutable std::optional<Account> account_;
+    mutable bool account_known_ = false;
     bool enabled_ = false;
     bool checking_ = false;  // the account of a token just received
-    bool comparing_ = false; // the list first, then the works, then the person's yes
+    bool comparing_ = false; // the list is needed, before anything else is looked for
     bool reading_ = false;
     bool sending_ = false;
     bool waiting_ = false;
@@ -216,6 +238,7 @@ private:
     QTimer tell_;  // several matches, said once
 
     bool list_known_ = false;
+    QElapsedTimer list_read_;
     Entries entries_;
     QHash<int, Media> listed_;
     QHash<QString, QList<int>> listed_by_base_;

@@ -64,7 +64,7 @@ class AniListView final : public QObject {
     Q_PROPERTY(QString account READ account NOTIFY changed FINAL)
     // The switch; it means something once there is an account.
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY changed FINAL)
-    // Where it is, or what it waits for: "Actualizando AniList · quedan 3".
+    // Where it is, or what it waits for: "Actualizando AniList · 3 cambios pendientes".
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed FINAL)
     // The status is something the person has to deal with.
     Q_PROPERTY(bool attention READ attention NOTIFY changed FINAL)

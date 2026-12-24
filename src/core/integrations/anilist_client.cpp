@@ -64,6 +64,10 @@ Client::~Client() {
 }
 
 void Client::send(const QString& query, const QJsonObject& variables, Order order, Callback done) {
+    if (order == Order::AtOnce && (reply_ || held_)) {
+        done(std::unexpected(Failure::Held));
+        return;
+    }
     Request request{.body = QJsonDocument(QJsonObject{{QStringLiteral("query"), query},
                                                       {QStringLiteral("variables"), variables}})
                                 .toJson(QJsonDocument::Compact),
@@ -72,6 +76,8 @@ void Client::send(const QString& query, const QJsonObject& variables, Order orde
     auto place = waiting_.end();
     if (order == Order::Now) {
         place = std::ranges::find(waiting_, Order::InTurn, &Request::order);
+    } else if (order == Order::AtOnce) {
+        place = waiting_.begin();
     }
     waiting_.insert(place, std::move(request));
     next();
@@ -92,16 +98,21 @@ void Client::cancel() {
     }
 }
 
+void Client::goOn() {
+    if (std::exchange(held_, false)) {
+        timer_.stop();
+        emit heldChanged();
+        next();
+    }
+}
+
 void Client::next() {
     if (reply_ || held_ || waiting_.isEmpty()) {
         return;
     }
-    if (waiting_.first().order == Order::InTurn && started_.isValid()) {
-        const auto left = pace_ - std::chrono::milliseconds(started_.elapsed());
-        if (left.count() > 0) {
-            timer_.start(left);
-            return;
-        }
+    if (waiting_.first().order == Order::InTurn && !turn_.hasExpired()) {
+        timer_.start(std::chrono::ceil<std::chrono::milliseconds>(turn_.remainingTimeAsDuration()));
+        return;
     }
     timer_.stop();
     current_ = waiting_.takeFirst();
@@ -123,7 +134,10 @@ void Client::start() {
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-    started_.start();
+    turn_ = QDeadlineTimer((turn_.hasExpired() ? std::chrono::milliseconds(0)
+                                               : std::chrono::ceil<std::chrono::milliseconds>(
+                                                     turn_.remainingTimeAsDuration())) +
+                           pace_);
     auto* reply = network_.post(request, current_.body);
     reply_ = reply;
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
@@ -142,19 +156,26 @@ void Client::finish(QNetworkReply* reply) {
         pace_ = paceOf(options_.window, limit);
     }
     if (status == kTooManyRequests) {
-        // The same request again, once AniList says so.
-        auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(options_.window);
+        // Once AniList says so, the same request again.
+        auto wait = options_.window;
         bool told = false;
         if (const auto seconds = reply->rawHeader("Retry-After").toInt(&told);
             told && seconds >= 0) {
             wait = std::chrono::seconds(std::max(1, seconds));
         } else if (const auto reset = reply->rawHeader("X-RateLimit-Reset").toLongLong(&told);
                    told) {
-            wait = std::chrono::milliseconds(
-                std::max<qint64>(1000, (reset * 1000) - QDateTime::currentMSecsSinceEpoch()));
+            // By this computer's clock, which may be wrong: never longer than the window.
+            wait = std::clamp<std::chrono::milliseconds>(
+                std::chrono::milliseconds((reset * 1000) - QDateTime::currentMSecsSinceEpoch()),
+                std::min<std::chrono::milliseconds>(std::chrono::seconds(1), wait), wait);
         }
-        waiting_.prepend(std::exchange(current_, {}));
-        hold(wait);
+        hold(std::min(wait, options_.longestWait));
+        auto refused = std::exchange(current_, {});
+        if (refused.order == Order::AtOnce) {
+            refused.done(std::unexpected(Failure::Held));
+        } else {
+            waiting_.prepend(std::move(refused));
+        }
         return;
     }
     Answer answer = std::unexpected(Failure::Network);

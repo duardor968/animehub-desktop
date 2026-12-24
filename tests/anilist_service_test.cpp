@@ -74,7 +74,6 @@ class AniListServiceTest final : public QObject {
     void make(const QString& client = u"4321"_s) {
         Service::Options options;
         options.signIn.clientId = client;
-        options.signIn.port = 0;
         options.client.endpoint = anilist_->url();
         options.client.window = 600ms;
         options.client.timeout = 5s;
@@ -136,7 +135,7 @@ class AniListServiceTest final : public QObject {
     void signIn() {
         const auto page = service_->signIn();
         QVERIFY(page.toString().endsWith(u"?client_id=4321&response_type=token"_s));
-        service_->finishSignIn(u"http://127.0.0.1:38917/anilist#access_token="_s +
+        service_->finishSignIn(u"animehub://anilist#access_token="_s +
                                QString::fromLatin1(anilist_->token) +
                                u"&token_type=Bearer&expires_in=31536000"_s);
     }
@@ -247,6 +246,18 @@ private slots:
         QCOMPARE(anilist_->list.value(1).progress, 7);
     }
 
+    // Turned off, it does not even read whose account it was.
+    void offItReadsNothing() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        const auto before = database_->statementCount();
+        service_.reset();
+        make();
+        library_->announce(u"frieren"_s);
+        emit library_->listChanged();
+        QTest::qWait(50);
+        QCOMPARE(database_->statementCount(), before);
+    }
+
     void withoutIdentifier() {
         service_.reset();
         make({});
@@ -257,69 +268,6 @@ private slots:
     }
 
     // --- The session
-
-    // The whole way of the browser, page included.
-    void browserComesBack() {
-        SignIn sign_in({.clientId = u"4321"_s, .port = 0});
-        QSignalSpy authorized(&sign_in, &SignIn::authorized);
-        QVERIFY(sign_in.start());
-        QCOMPARE(sign_in.page(), QUrl(u"https://anilist.co/api/v2/oauth/authorize?client_id=4321&"
-                                      "response_type=token"_s));
-        const QUrl address(u"http://127.0.0.1:%1/anilist"_s.arg(sign_in.port()));
-        const auto ask = [&](const QByteArray& method, const QUrl& url, const QByteArray& body,
-                             const QByteArray& secret, const QByteArray& host = {}) {
-            QNetworkRequest request(url);
-            request.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_s);
-            if (!secret.isEmpty()) {
-                request.setRawHeader("X-AnimeHub", secret);
-            }
-            if (!host.isEmpty()) {
-                request.setRawHeader("Host", host);
-            }
-            std::unique_ptr<QNetworkReply> reply(
-                network_->sendCustomRequest(request, method, body));
-            QSignalSpy finished(reply.get(), &QNetworkReply::finished);
-            [&] { QVERIFY(finished.wait()); }();
-            return std::pair(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
-                             reply->readAll());
-        };
-        const auto [status, page] = ask("GET", address, {}, {});
-        QCOMPARE(status, 200);
-        const auto at = page.indexOf("nonce=\"") + 7;
-        const auto secret = page.mid(at, page.indexOf('"', at) - at);
-        QCOMPARE(secret.size(), 48);
-        QVERIFY(!page.contains("%SECRET%"));
-        // Neither another page, nor another name for this computer, nor another path.
-        const QByteArray answer = "access_token=" + anilist_->token + "&token_type=Bearer";
-        QCOMPARE(ask("POST", address, answer, {}).first, 403);
-        QCOMPARE(ask("POST", address, answer, "guess").first, 403);
-        QCOMPARE(ask("GET", address, {}, {}, "evil.example").first, 404);
-        QCOMPARE(ask("GET", address.resolved(QUrl(u"/other"_s)), {}, {}).first, 404);
-        QCOMPARE(ask("POST", address, "access_token=nonsense", secret).first, 400);
-        QVERIFY(sign_in.isActive());
-        QCOMPARE(authorized.count(), 0);
-        QCOMPARE(ask("POST", address, answer, secret).first, 204);
-        QCOMPARE(authorized.count(), 1);
-        QCOMPARE(authorized.first().first().toByteArray(), anilist_->token);
-        QVERIFY(!sign_in.isActive()); // nobody listens any more
-
-        QSignalSpy denied(&sign_in, &SignIn::denied);
-        QVERIFY(sign_in.start());
-        const QUrl again(u"http://127.0.0.1:%1/anilist"_s.arg(sign_in.port()));
-        const auto second = ask("GET", again, {}, {}).second;
-        const auto next = second.mid(second.indexOf("nonce=\"") + 7, 48);
-        QVERIFY(next != secret);
-        QCOMPARE(ask("POST", again, "error=access_denied", next).first, 400);
-        QCOMPARE(denied.count(), 1);
-    }
-
-    void nobodyComesBack() {
-        SignIn sign_in({.clientId = u"1"_s, .port = 0, .patience = 30ms});
-        QSignalSpy expired(&sign_in, &SignIn::expired);
-        QVERIFY(sign_in.start());
-        QTRY_COMPARE(expired.count(), 1);
-        QVERIFY(!sign_in.isActive());
-    }
 
     void signsInAndOut() {
         addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
@@ -412,20 +360,32 @@ private slots:
         QVERIFY(stored_.isEmpty());
     }
 
-    void expiredByItsOwnDate() {
+    // Past its date by this computer's clock: it is AniList that says whether it still works.
+    void pastItsDate() {
         connected();
         const auto payload =
             "{\"exp\":" + QByteArray::number(QDateTime::currentSecsSinceEpoch() - 10) + "}";
-        stored_ = "head." + payload.toBase64(QByteArray::Base64UrlEncoding) + ".signature";
+        const auto past = "head." + payload.toBase64(QByteArray::Base64UrlEncoding) + ".signature";
+        stored_ = anilist_->token = past;
         service_.reset();
         make();
         QSignalSpy expired(service_.get(), &Service::sessionExpired);
-        const auto asked = anilist_->kinds.size();
+        auto asked = anilist_->count(u"viewer"_s);
         service_->setEnabled(true);
-        QCOMPARE(expired.count(), 1);
-        QCOMPARE(service_->state(), State::Expired);
+        QTRY_COMPARE(anilist_->count(u"viewer"_s), asked + 1);
         QTest::qWait(100);
-        QCOMPARE(anilist_->kinds.size(), asked);
+        QCOMPARE(service_->state(), State::Synced);
+        QCOMPARE(stored_, past);
+        QCOMPARE(expired.count(), 0);
+
+        anilist_->token = "head.other.signature";
+        service_.reset();
+        make();
+        QSignalSpy ended(service_.get(), &Service::sessionExpired);
+        service_->setEnabled(true);
+        QTRY_COMPARE(ended.count(), 1);
+        QCOMPARE(service_->state(), State::Expired);
+        QVERIFY(stored_.isEmpty());
     }
 
     // What waited for one person never goes to another's list.
@@ -523,6 +483,21 @@ private slots:
         QVERIFY(anilist_->saves.isEmpty());
     }
 
+    // Not started here, and with a score: it is for the entry they already have there.
+    void scoreOfOneNotStarted() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 0);
+        addAnime(u"stone"_s, u"Dr. Stone"_s, 2019, 24, 0);
+        setScore(u"frieren"_s, 8);
+        setScore(u"stone"_s, 8);
+        anilist_->list = {{1, {u"PLANNING"_s, 0, 0}}};
+        signIn();
+        QTRY_COMPARE(service_->state(), State::Review);
+        QCOMPARE(service_->changes().size(), 1);
+        service_->applyChanges();
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list, (QMap<int, FakeAniList::Entry>{{1, {u"PLANNING"_s, 0, 80}}}));
+    }
+
     // The only change left out while reviewing: there is nothing to say yes to.
     void nothingLeftToReview() {
         addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
@@ -543,7 +518,7 @@ private slots:
         signIn();
         QTRY_COMPARE(service_->state(), State::Review);
         QVERIFY(database_->run(u"ALTER TABLE anilist_part RENAME TO away"_s));
-        service_->applyChanges();
+        library_->announce(u"frieren"_s);
         QCOMPARE(service_->state(), State::Waiting);
         QVERIFY(database_->run(u"ALTER TABLE away RENAME TO anilist_part"_s));
         QTRY_COMPARE(service_->state(), State::Review);
@@ -596,7 +571,9 @@ private slots:
             << Entry{u"DROPPED"_s, 9, 40} << Entry{u"DROPPED"_s, 9, 40};
         QTest::newRow("planned") << Entry{u"PLANNING"_s, 0, 0} << Entry{u"CURRENT"_s, 6, 0};
         QTest::newRow("watched again")
-            << Entry{u"REPEATING"_s, 2, 90} << Entry{u"REPEATING"_s, 6, 90};
+            << Entry{u"REPEATING"_s, 2, 90} << Entry{u"REPEATING"_s, 2, 90};
+        QTest::newRow("completed further")
+            << Entry{u"COMPLETED"_s, 28, 0} << Entry{u"COMPLETED"_s, 28, 0};
     }
 
     void neverLowers() {
@@ -625,15 +602,214 @@ private slots:
     void newInTheLibrary() {
         connected();
         addAnime(u"stone"_s, u"Dr. Stone"_s, 2019, 24, 2);
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 0);
         library_->announce(u"stone"_s);
+        library_->announce(u"frieren"_s);
+        // Watched before it was found: the person sees it first. Not started: nothing to see.
+        QTRY_COMPARE(service_->state(), State::Review);
+        QCOMPARE(service_->changes().size(), 1);
+        QCOMPARE(service_->changes().first().work.slug, u"stone"_s);
+        QTRY_COMPARE(matchState(u"frieren"_s), MatchState::Linked);
+        // The rest does not wait for that yes.
+        QVERIFY(library_->markWatched(u"frieren"_s, 1));
+        QTRY_COMPARE(anilist_->list.value(1), (FakeAniList::Entry{u"CURRENT"_s, 1, 0}));
+        QVERIFY(!anilist_->list.contains(2));
+        QCOMPARE(service_->state(), State::Review);
+        service_->applyChanges();
         QTRY_COMPARE(anilist_->list.value(2), (FakeAniList::Entry{u"CURRENT"_s, 2, 0}));
         // Out of the library: nothing of it is kept.
         QVERIFY(library_->markWatched(u"stone"_s, 3));
         QVERIFY(library_->remove(u"stone"_s));
         QTRY_COMPARE(service_->pendingCount(), 0);
-        QVERIFY(service_->matches().isEmpty());
+        QCOMPARE(service_->matches().size(), 1);
         QTest::qWait(50);
         QVERIFY(anilist_->list.contains(2));
+    }
+
+    // Read long before being written, what is there is another thing: of several works agreed on
+    // at once, each is read when its turn comes.
+    void eachIsReadRightBefore() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        addAnime(u"stone"_s, u"Dr. Stone"_s, 2019, 24, 4);
+        signIn();
+        QTRY_COMPARE(service_->state(), State::Review);
+        QCOMPARE(service_->changes().size(), 2);
+        anilist_->instead = [&](const QString& kind,
+                                const QJsonObject&) -> std::optional<HttpTestServer::Response> {
+            if (kind == u"save") {
+                anilist_->list.insert(2, {u"COMPLETED"_s, 24, 0}); // on the phone, meanwhile
+            }
+            return std::nullopt;
+        };
+        service_->applyChanges();
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list.value(1).progress, 5);
+        QCOMPARE(anilist_->list.value(2), (FakeAniList::Entry{u"COMPLETED"_s, 24, 0}));
+        QCOMPARE(anilist_->saves.size(), 1);
+    }
+
+    // The same between the two halves of a season.
+    void eachHalfIsReadRightBefore() {
+        addAnime(u"mushoku"_s, u"Mushoku Tensei"_s, 2021, 23, 5);
+        connected();
+        bool first = true;
+        anilist_->instead = [&](const QString& kind,
+                                const QJsonObject&) -> std::optional<HttpTestServer::Response> {
+            if (kind == u"save" && std::exchange(first, false)) {
+                anilist_->list.insert(4, {u"COMPLETED"_s, 12, 0});
+            }
+            return std::nullopt;
+        };
+        QVERIFY(library_->markWatchedThrough(u"mushoku"_s, 13));
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list.value(3), (FakeAniList::Entry{u"COMPLETED"_s, 11, 0}));
+        QCOMPARE(anilist_->list.value(4), (FakeAniList::Entry{u"COMPLETED"_s, 12, 0}));
+    }
+
+    // Told to wait, what was going to be written may no longer be so.
+    void afterAWaitItIsPlannedAgain() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 4);
+        connected();
+        bool refuse = true;
+        anilist_->instead = [&](const QString& kind,
+                                const QJsonObject&) -> std::optional<HttpTestServer::Response> {
+            if (kind != u"save" || !std::exchange(refuse, false)) {
+                return std::nullopt;
+            }
+            anilist_->list.insert(1, {u"COMPLETED"_s, 28, 0});
+            auto response = FakeAniList::error(429, u"Too Many Requests."_s);
+            response.headers.append(std::pair<QByteArray, QByteArray>("Retry-After", "1"));
+            return response;
+        };
+        anilist_->saves.clear();
+        QVERIFY(library_->markWatched(u"frieren"_s, 5));
+        QTRY_VERIFY(!refuse);
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list.value(1), (FakeAniList::Entry{u"COMPLETED"_s, 28, 0}));
+        QVERIFY(anilist_->saves.isEmpty());
+    }
+
+    // Being watched again there, the count is of that time, whatever is watched here.
+    void watchedAgainThere() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 28);
+        anilist_->list = {{1, {u"REPEATING"_s, 3, 90}}};
+        signIn();
+        QTRY_COMPARE(matchState(u"frieren"_s), MatchState::Linked);
+        QTRY_COMPARE(service_->state(), State::Synced);
+        QVERIFY(service_->changes().isEmpty());
+        QVERIFY(anilist_->saves.isEmpty());
+        QCOMPARE(anilist_->list.value(1).progress, 3);
+    }
+
+    // Only what the person did here goes up: a new score is not a reason to touch the progress
+    // they lowered there, nor an episode to bring back the score they took off.
+    void onlyWhatChangedHere() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 10);
+        setScore(u"frieren"_s, 8);
+        connected();
+        anilist_->list.insert(1, {u"CURRENT"_s, 2, 0});
+        setScore(u"frieren"_s, 9);
+        QTRY_COMPARE(anilist_->list.value(1).score, 90);
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list.value(1).progress, 2);
+        anilist_->list.insert(1, {u"CURRENT"_s, 2, 0});
+        QVERIFY(library_->markWatched(u"frieren"_s, 11));
+        QTRY_COMPARE(anilist_->list.value(1).progress, 11);
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list.value(1).score, 0);
+    }
+
+    // One episode watched never completes a season, however it is numbered here.
+    void numberedFromAnother_data() {
+        QTest::addColumn<int>("first");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<bool>("airing");
+        QTest::newRow("goes on from the first season, airing") << 13 << 4 << true;
+        QTest::newRow("one more than there") << 25 << 13 << false;
+        QTest::newRow("just begun") << 13 << 1 << true;
+    }
+
+    void numberedFromAnother() {
+        QFETCH(int, first);
+        QFETCH(int, count);
+        QFETCH(bool, airing);
+        anilist_->add({.id = 6, .title = u"Kingdom"_s, .year = 2024, .episodes = 12});
+        addAnime(u"kingdom"_s, u"Kingdom"_s, 2024, count, 1, first);
+        if (airing) {
+            QVERIFY(database_->run(u"UPDATE anime SET status = 'AIRING'"_s));
+        }
+        signIn();
+        QTRY_COMPARE(service_->state(), State::Review);
+        service_->applyChanges();
+        QTRY_COMPARE(service_->pendingCount(), 0);
+        QCOMPARE(anilist_->list.value(6), (FakeAniList::Entry{u"CURRENT"_s, 1, 0}));
+    }
+
+    // Not found the day of the yes, and found later: what it writes was not seen.
+    void foundLater() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        addAnime(u"kingdom"_s, u"Kingdom"_s, 2024, 12, 9);
+        connected();
+        QCOMPARE(matchState(u"kingdom"_s), MatchState::Missing);
+        anilist_->saves.clear();
+        anilist_->add({.id = 6, .title = u"Kingdom"_s, .year = 2024, .episodes = 12});
+        QTest::qWait(5); // past the time not to look for it again
+        service_->readList();
+        QTRY_COMPARE(matchState(u"kingdom"_s), MatchState::Linked);
+        QTRY_COMPARE(service_->state(), State::Review);
+        QCOMPARE(service_->changes().size(), 1);
+        QTest::qWait(100);
+        QVERIFY(anilist_->saves.isEmpty());
+        // Nor by watching one more, nor by starting again.
+        QVERIFY(library_->markWatched(u"kingdom"_s, 10));
+        QTest::qWait(100);
+        QVERIFY(anilist_->saves.isEmpty());
+        restart();
+        QTRY_COMPARE(service_->state(), State::Review);
+        QVERIFY(anilist_->saves.isEmpty());
+        service_->applyChanges();
+        QTRY_COMPARE(anilist_->list.value(6), (FakeAniList::Entry{u"CURRENT"_s, 10, 0}));
+        QTRY_COMPARE(service_->state(), State::Synced);
+    }
+
+    // Agreed for one, and changed for another before going up: that one was not seen.
+    void changedBeforeGoingUp() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        connected();
+        bool offline = true;
+        anilist_->instead = [&](const QString& kind, const QJsonObject&) {
+            return offline && kind == u"read"
+                       ? std::optional(HttpTestServer::Response{.drop = true})
+                       : std::nullopt;
+        };
+        QVERIFY(library_->markWatched(u"frieren"_s, 6));
+        QTRY_COMPARE(service_->state(), State::Waiting);
+        QSignalSpy searched(service_.get(), &Service::searched);
+        service_->search(u"stone"_s);
+        QTRY_COMPARE(searched.count(), 1);
+        anilist_->saves.clear();
+        service_->link(u"frieren"_s, {2});
+        offline = false;
+        QTRY_COMPARE(service_->state(), State::Review);
+        QTest::qWait(100);
+        QVERIFY(anilist_->saves.isEmpty());
+    }
+
+    // A copy of the library brought back: whose list was told what is not in it.
+    void matchesWithoutTheirAccount() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        connected();
+        QVERIFY(database_->run(u"DELETE FROM anilist_account"_s));
+        QVERIFY(repository_->setWatchedThrough(u"frieren"_s, 9));
+        anilist_->saves.clear();
+        stored_.clear();
+        restart();
+        QCOMPARE(service_->state(), State::SignedOut);
+        signIn();
+        QTRY_COMPARE(service_->state(), State::Review);
+        QTest::qWait(100);
+        QVERIFY(anilist_->saves.isEmpty());
+        QCOMPARE(service_->changes().first().writes.first().progress, 9);
     }
 
     // --- The queue
@@ -732,16 +908,18 @@ private slots:
         QVERIFY(clock.elapsed() >= 950);
         QTRY_COMPARE(anilist_->count(u"search"_s), searches + 1);
         QVERIFY(!service_->isHeld());
-        QCOMPARE(anilist_->kinds.size(), asked + 4); // read, save refused, save, search
+        // Read, refused, the search that waited, and what is there then read and written.
+        QCOMPARE(anilist_->kinds.size(), asked + 5);
     }
 
     // The last one of the minute: the next waits without being refused.
     void lastRequestOfTheMinute() {
         addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
         connected();
+        bool last = true;
         anilist_->instead = [&](const QString& kind,
                                 const QJsonObject&) -> std::optional<HttpTestServer::Response> {
-            if (kind != u"read") {
+            if (kind != u"read" || !std::exchange(last, false)) {
                 return std::nullopt;
             }
             HttpTestServer::Response response;
@@ -754,6 +932,46 @@ private slots:
         QTRY_VERIFY(service_->isHeld());
         QCOMPARE(anilist_->list.value(1).progress, 5);
         QTRY_COMPARE(anilist_->list.value(1).progress, 6);
+    }
+
+    // Told by a clock that is not this one, the wait has an end, and the person can cut it.
+    void waitByAnotherClock() {
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        connected();
+        int refusals = 0;
+        anilist_->instead = [&](const QString&,
+                                const QJsonObject&) -> std::optional<HttpTestServer::Response> {
+            if (++refusals > 1) {
+                return std::nullopt;
+            }
+            auto response = FakeAniList::error(429, u"Too Many Requests."_s);
+            response.headers.append(std::pair<QByteArray, QByteArray>(
+                "X-RateLimit-Reset",
+                QByteArray::number(QDateTime::currentSecsSinceEpoch() + (24 * 86'400))));
+            return response;
+        };
+        QVERIFY(library_->markWatched(u"frieren"_s, 6));
+        QTRY_VERIFY(service_->isHeld());
+        QTRY_COMPARE(anilist_->list.value(1).progress, 6);
+        QVERIFY(!service_->isHeld());
+        QTRY_COMPARE(service_->pendingCount(), 0);
+
+        // A long one it asked for itself.
+        refusals = 0;
+        anilist_->instead = [&](const QString&,
+                                const QJsonObject&) -> std::optional<HttpTestServer::Response> {
+            if (++refusals > 1) {
+                return std::nullopt;
+            }
+            auto response = FakeAniList::error(429, u"Too Many Requests."_s);
+            response.headers.append(std::pair<QByteArray, QByteArray>("Retry-After", "200"));
+            return response;
+        };
+        QVERIFY(library_->markWatched(u"frieren"_s, 7));
+        QTRY_VERIFY(service_->isHeld());
+        service_->retry();
+        QVERIFY(!service_->isHeld());
+        QTRY_COMPARE(anilist_->list.value(1).progress, 7);
     }
 
     void aniListDown_data() {
@@ -825,6 +1043,10 @@ private slots:
         QCOMPARE(matchState(u"frieren"_s), MatchState::Doubtful);
         service_->link(u"frieren"_s, {5});
         QCOMPARE(matchState(u"frieren"_s), MatchState::Linked);
+        // Which one it is was asked; what it changes there was not seen yet.
+        QTRY_COMPARE(service_->state(), State::Review);
+        QVERIFY(anilist_->saves.isEmpty());
+        service_->applyChanges();
         QTRY_COMPARE(anilist_->list.value(5), (FakeAniList::Entry{u"CURRENT"_s, 5, 0}));
         QVERIFY(!anilist_->list.contains(1));
 
@@ -834,6 +1056,8 @@ private slots:
         QTRY_COMPARE(searched.count(), 1);
         QCOMPARE(searched.first().at(1).value<QList<Media>>().size(), 1);
         service_->link(u"frieren"_s, {2});
+        QTRY_COMPARE(service_->state(), State::Review);
+        service_->applyChanges();
         QTRY_COMPARE(anilist_->list.value(2).progress, 5);
         // Not to be there: what it was told stays, and nothing else goes.
         service_->exclude(u"frieren"_s);
@@ -869,43 +1093,12 @@ private slots:
         QCOMPARE(anilist_->list.value(3).status, u"COMPLETED"_s);
         addAnime(u"mushoku"_s, u"Mushoku Tensei"_s, 2021, 23, 13);
         library_->announce(u"mushoku"_s);
+        QTRY_COMPARE(service_->state(), State::Review);
+        QCOMPARE(service_->changes().first().writes.size(), 1);
+        QVERIFY(!anilist_->list.contains(4));
+        service_->applyChanges();
         QTRY_COMPARE(anilist_->list.value(4), (FakeAniList::Entry{u"CURRENT"_s, 2, 0}));
         QCOMPARE(anilist_->list.value(3).progress, 11);
-    }
-
-    // --- How it counts
-
-    void episodesAsAniListCountsThem_data() {
-        QTest::addColumn<int>("first");
-        QTest::addColumn<int>("last");
-        QTest::addColumn<int>("watched"); // -1: none
-        QTest::addColumn<int>("there");   // its episodes; 0: not known
-        QTest::addColumn<int>("progress");
-        QTest::newRow("plain") << 1 << 12 << 5 << 12 << 5;
-        QTest::newRow("none") << 1 << 12 << -1 << 12 << 0;
-        QTest::newRow("prologue apart") << 0 << 12 << 5 << 12 << 5;
-        QTest::newRow("prologue counted") << 0 << 12 << 5 << 13 << 6;
-        QTest::newRow("only the prologue") << 0 << 12 << 0 << 12 << 0;
-        QTest::newRow("a film numbered 0") << 0 << 0 << 0 << 1 << 1;
-        QTest::newRow("goes on from the first season") << 13 << 24 << 15 << 12 << 3;
-        QTest::newRow("more here than there") << 1 << 14 << 14 << 13 << 13;
-        QTest::newRow("not known there") << 1 << 14 << 14 << 0 << 14;
-    }
-
-    void episodesAsAniListCountsThem() {
-        QFETCH(int, first);
-        QFETCH(int, last);
-        QFETCH(int, watched);
-        QFETCH(int, there);
-        QFETCH(int, progress);
-        LocalWork work;
-        work.title.finished = true;
-        work.firstNumber = first;
-        work.lastNumber = last;
-        if (watched >= 0) {
-            work.watchedThrough = watched;
-        }
-        QCOMPARE(reachOf(work, {{.id = 1, .episodes = there}}).progress, progress);
     }
 
     // --- From there to here
@@ -1003,7 +1196,7 @@ private slots:
         network_->setProxy({QNetworkProxy::HttpProxy, u"127.0.0.1"_s, proxy.serverPort()});
         service_.reset();
         Service::Options options;
-        options.signIn = {.clientId = u"4321"_s, .port = 0};
+        options.signIn.clientId = u"4321"_s;
         options.client.endpoint = QUrl(u"http://anilist.example/"_s);
         service_ =
             std::make_unique<Service>(*library_, *database_, *network_,

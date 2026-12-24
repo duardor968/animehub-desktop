@@ -19,48 +19,51 @@ int totalOf(const Candidate& parts) {
     return total;
 }
 
-// What to add to an episode's number here to get its number there.
+// What to add to an episode's number here to get its number there. In doubt, the lowest: what is
+// there can only be raised later.
 int shiftOf(const LocalWork& work, int total) {
     if (!work.firstNumber || !work.lastNumber) {
         return 0;
     }
     const int first = *work.firstNumber;
-    const int last = *work.lastNumber;
-    const int count = last - first + 1;
-    // Only once it ended: until then, what has aired says nothing of how it is numbered.
-    const bool whole = work.title.finished && count == total;
+    const int count = *work.lastNumber - first + 1;
     if (first == 0) {
-        // From 0 to 11 are its twelve episodes; from 0 to 12, twelve and a prologue. A film may
-        // be its episode 0.
-        return whole || count == 1 ? 1 : 0;
+        // From 0 to 11 are its twelve episodes; from 0 to 12, twelve and a prologue. Until it ends,
+        // what has aired says nothing of which. A film may be its episode 0.
+        const bool film = count == 1 && total <= 1;
+        return film || (work.title.finished && count == total) ? 1 : 0;
     }
-    return first > 1 && whole ? 1 - first : 0;
+    return 1 - first;
 }
 
-int progressOf(const LocalWork& work, int total) {
+int countedThere(const LocalWork& work, int total) {
     return work.watchedThrough ? std::max(0, *work.watchedThrough + shiftOf(work, total)) : 0;
 }
 
 } // namespace
 
-Reach reachOf(const LocalWork& work, const Candidate& parts) {
+std::optional<int> progressOf(const LocalWork& work, const Candidate& parts) {
     const int total = totalOf(parts);
-    const int progress = progressOf(work, total);
-    return {.progress = total > 0 ? std::min(progress, total) : progress,
-            .score = work.score.value_or(0)};
+    const int progress = countedThere(work, total);
+    if (total == 0 || progress <= total) {
+        return progress;
+    }
+    const bool everything = work.title.finished && work.watchedThrough == work.lastNumber;
+    return everything ? std::optional(total) : std::nullopt;
 }
 
 bool goesPast(const LocalWork& work, const Candidate& parts) {
     const int total = totalOf(parts);
     // One more is a special counted apart.
-    return total > 0 && progressOf(work, total) > total + 1;
+    return total > 0 && countedThere(work, total) > total + 1;
 }
 
 QList<Write> planWrites(const LocalWork& work, const Match& match, const Entries& entries) {
-    const auto reach = reachOf(work, match.parts);
-    const bool rescored = match.sent && match.sent->score != reach.score;
+    const auto here = reachOf(work);
+    const bool watched = !match.sent || here.watched > match.sent->watched;
+    const bool scored = here.score > 0 && (!match.sent || here.score != match.sent->score);
     QList<Write> writes;
-    int left = reach.progress;
+    int left = progressOf(work, match.parts).value_or(0);
     for (const auto& media : match.parts) {
         const int progress = media.episodes > 0 ? std::min(left, media.episodes) : left;
         left -= progress;
@@ -73,21 +76,17 @@ QList<Write> planWrites(const LocalWork& work, const Match& match, const Entries
         }
         const auto before = write.before.value_or(Entry{});
         const bool whole = media.episodes > 0 && progress >= media.episodes;
-        if (before.status != u"COMPLETED") {
+        if (watched && before.status != u"COMPLETED" && before.status != u"REPEATING") {
             if (progress > before.progress) {
                 write.progress = progress;
-                // Watched again there: its status says so, and stays.
-                if (before.status != u"REPEATING") {
-                    const auto status =
-                        whole ? QStringLiteral("COMPLETED") : QStringLiteral("CURRENT");
-                    write.status = status == before.status ? QString() : status;
-                }
+                const auto status = whole ? QStringLiteral("COMPLETED") : QStringLiteral("CURRENT");
+                write.status = status == before.status ? QString() : status;
             } else if (whole && progress == before.progress && before.status == u"CURRENT") {
                 write.status = QStringLiteral("COMPLETED");
             }
         }
-        const int score = reach.score * kScoreScale;
-        if (score > 0 && score != before.score && (before.score == 0 || rescored)) {
+        const int score = here.score * kScoreScale;
+        if (scored && score != before.score && (before.score == 0 || match.sent)) {
             write.score = score;
         }
         if (write.progress || !write.status.isEmpty() || write.score) {
@@ -113,7 +112,7 @@ std::optional<int> planBring(const LocalWork& work, const Candidate& parts,
         }
     }
     const int total = totalOf(parts);
-    if (progress <= progressOf(work, total) || !work.lastNumber || !work.firstNumber) {
+    if (progress <= countedThere(work, total) || !work.lastNumber || !work.firstNumber) {
         return std::nullopt;
     }
     const int number = progress - shiftOf(work, total);

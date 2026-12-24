@@ -35,12 +35,17 @@ enum class MatchState {
     Excluded, // the person says it is not on AniList, or does not want it there
 };
 
-// How far a work goes for AniList: episodes watched, counted as it does, and score, 0 for none.
+// What the person did with a work here: the last episode watched, as it is numbered here, and
+// the score, 0 for none.
 struct Reach {
-    int progress = 0;
+    int watched = -1; // -1: none
     int score = 0;
     bool operator==(const Reach&) const = default;
 };
+
+[[nodiscard]] inline Reach reachOf(const LocalWork& work) {
+    return {.watched = work.watchedThrough.value_or(-1), .score = work.score.value_or(0)};
+}
 
 struct Match {
     QString slug;
@@ -48,8 +53,9 @@ struct Match {
     bool manual = false; // the person chose it: never looked for again
     Candidate parts;     // the works it is there, in order; only when linked
     QList<Candidate> candidates;
-    // What was here when AniList was last told, or compared; nothing when it never was. Only what
-    // changes here from then on goes up: what the person edits there stays as they left it.
+    // What was here when AniList was last told, or compared; nothing while the person has not
+    // seen what telling it would change there. Only what they do here from then on goes up by
+    // itself: what they edit there stays as they left it.
     std::optional<Reach> sent;
     qint64 checkedAt = 0;
 };
@@ -57,8 +63,7 @@ struct Match {
 struct Account {
     qint64 userId = 0;
     QString name;
-    bool compared = false; // the person saw what would change, and agreed
-    bool expired = false;  // its session ended: the person signs in again
+    bool expired = false; // its session ended: the person signs in again
 };
 
 struct Pending {
@@ -98,7 +103,10 @@ public:
     // The queue: works whose progress or score AniList does not have yet, one row each, so their
     // changes never cross. What is sent is read from the library when its turn comes.
     Stored<void> enqueue(const Pending& pending);
-    [[nodiscard]] Stored<QList<Pending>> pending(int limit) const;
+    // The one that waited longest, without the refused ones.
+    [[nodiscard]] Stored<std::optional<Pending>> nextPending() const;
+    // Those waiting, refused or not.
+    [[nodiscard]] Stored<QSet<QString>> pendingSlugs() const;
     [[nodiscard]] Stored<int> pendingCount() const;
     // Works AniList refused, waiting for the person.
     [[nodiscard]] Stored<QStringList> refused() const;
@@ -107,11 +115,12 @@ public:
     // Sent; it stays when it changed meanwhile.
     Stored<void> dequeue(const Pending& pending);
     Stored<void> dropPending(const QString& slug);
-    Stored<void> clearPending();
 
     [[nodiscard]] Stored<std::optional<Account>> account() const;
     Stored<void> saveAccount(const Account& account);
-    // The person's: what is waiting and what their list was told. The matches stay.
+    // What waits to go up and what the list was told: everything is to be compared again.
+    Stored<void> startOver();
+    // The person's, with what startOver() forgets. The matches stay.
     Stored<void> forgetAccount();
 
     // Marks as watched every episode of `slug` up to `number`. When is not known, so the history
@@ -121,6 +130,7 @@ public:
     Stored<void> undoProgress(const QList<EpisodeBefore>& before);
 
 private:
+    Stored<void> runAll(const QStringList& statements); // or none of them
     [[nodiscard]] Stored<QList<LocalWork>> queryWorks(const QString& condition,
                                                       const QVariantList& bindings) const;
     [[nodiscard]] Stored<QHash<QString, Match>> queryMatches(const QString& condition,

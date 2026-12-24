@@ -178,6 +178,13 @@ AniListView::AniListView(AppSettings& settings, anilist::Service* service,
             [this](anilist::Service::SignInFailure failure) {
                 using Failure = anilist::Service::SignInFailure;
                 switch (failure) {
+                case Failure::NoWayBack:
+                    setSignInProblem(
+                        QStringLiteral("El sistema no permite volver del navegador a AnimeHub"));
+                    return;
+                case Failure::Refused:
+                    setSignInProblem(QStringLiteral("AniList no aceptó la sesión"));
+                    return;
                 case Failure::Denied:
                     setSignInProblem(QStringLiteral("AniList no dio permiso a AnimeHub"));
                     return;
@@ -320,6 +327,11 @@ QString AniListView::statusText() const {
         if (const auto count = refused().size(); count > 0) {
             return counted(static_cast<int>(count), QStringLiteral("cambio rechazado por AniList"),
                            QStringLiteral("cambios rechazados por AniList"));
+        }
+        if (const int count = doubtfulCount(); count > 0) {
+            return joined(
+                {QStringLiteral("Al día"), counted(count, QStringLiteral("anime por confirmar"),
+                                                   QStringLiteral("animes por confirmar"))});
         }
         return QStringLiteral("Al día");
     }

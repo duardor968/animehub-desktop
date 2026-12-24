@@ -4,21 +4,20 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
-#include <QTcpServer>
 #include <QTimer>
 #include <QUrl>
 
 #include <chrono>
+#include <functional>
 #include <optional>
-
-class QTcpSocket;
 
 namespace animehub::integrations::anilist {
 
 // Signing in to AniList from the person's browser. A desktop app keeps no secret, so it is the
-// implicit grant (docs.anilist.co, guide/auth/implicit): AniList sends the browser back to this
-// computer with the token in the address, after the "#", which only the page there can read. That
-// page is served here, for as long as the sign-in lasts and to this computer only.
+// implicit grant (docs.anilist.co, guide/auth/implicit): AniList sends the browser to the redirect
+// URL registered with the client, animehub://anilist, with the token after the "#". The system
+// gives that address to AnimeHub (platform/link_scheme.h) only while a sign-in lasts; the browser
+// opens no page with it, so it does not stay in its history.
 class SignIn final : public QObject {
     Q_OBJECT
 
@@ -26,14 +25,16 @@ public:
     struct Options {
         QUrl authorize{QStringLiteral("https://anilist.co/api/v2/oauth/authorize")};
         QString clientId;
-        // The redirect URL registered with the client: http://127.0.0.1:38917/anilist
-        quint16 port = 38917;
         std::chrono::milliseconds patience{std::chrono::minutes(10)};
+        // Has the system give this AnimeHub those addresses; whether it could.
+        std::function<bool()> claim = [] { return true; };
+        std::function<void()> release = [] {};
     };
 
     explicit SignIn(Options options, QObject* parent = nullptr);
+    ~SignIn() override;
 
-    // Whether the browser can come back by itself; if not, tokenIn() still finishes it.
+    // False when the browser could not come back: it must not be opened.
     bool start();
     void stop();
     [[nodiscard]] bool isActive() const {
@@ -41,9 +42,9 @@ public:
     }
     // Where the person signs in.
     [[nodiscard]] QUrl page() const;
-    [[nodiscard]] quint16 port() const {
-        return server_.serverPort();
-    }
+    // The address the browser came back with. Without a sign-in under way, or with nothing in it,
+    // nothing happens.
+    void returned(const QString& address);
     // By hand: the address the browser ended at, or the token alone.
     [[nodiscard]] static std::optional<QByteArray> tokenIn(const QString& text);
 
@@ -54,13 +55,8 @@ signals:
     void expired();
 
 private:
-    void accept();
-    void answer(QTcpSocket* socket, const QByteArray& head, const QByteArray& body);
-
     Options options_;
-    QTcpServer server_;
     QTimer patience_;
-    QByteArray secret_; // of the page served, so that no other page can answer for it
 };
 
 } // namespace animehub::integrations::anilist

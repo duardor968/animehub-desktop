@@ -32,6 +32,7 @@ class IntegrationsViewTest final : public QObject {
     std::unique_ptr<AniListView> view_;
     QByteArray stored_;
     QList<QUrl> opened_;
+    bool can_come_back_ = true;
 
     void addAnime(const QString& slug, const QString& title, int year, int episodes, int watched) {
         library::AnimeRecord record;
@@ -79,8 +80,10 @@ private slots:
         anilist_->add({.id = 4, .title = u"Mushoku Tensei Part 2"_s, .year = 2021, .episodes = 12});
         stored_.clear();
         opened_.clear();
+        can_come_back_ = true;
         Service::Options options;
-        options.signIn = {.clientId = u"4321"_s, .port = 0};
+        options.signIn.clientId = u"4321"_s;
+        options.signIn.claim = [this] { return can_come_back_; };
         options.client.endpoint = anilist_->url();
         options.client.window = 600ms;
         options.retry = 50ms;
@@ -169,7 +172,7 @@ private slots:
         QCOMPARE(view_->signInPage(), opened_.first());
         QCOMPARE(view_->statusText(), u"Inicia sesión en el navegador"_s);
         view_->finishSignIn(u"https://example.com"_s);
-        QVERIFY(!view_->signInProblem().isEmpty());
+        QCOMPARE(view_->signInProblem(), u"Esa dirección no contiene una sesión válida"_s);
         QCOMPARE(view_->state(), State::SigningIn);
         view_->finishSignIn(QString::fromLatin1(anilist_->token));
         QTRY_COMPARE(view_->state(), State::Synced);
@@ -185,6 +188,29 @@ private slots:
         view_->signOut();
         QCOMPARE(view_->state(), State::SignedOut);
         QVERIFY(stored_.isEmpty() && !view_->enabled());
+    }
+
+    // A browser that could not come back is not opened: it would give the session to nobody.
+    void browserThatCannotComeBack() {
+        can_come_back_ = false;
+        view_->signIn();
+        QVERIFY(opened_.isEmpty() && view_->signInPage().isEmpty());
+        QCOMPARE(view_->state(), State::SignedOut);
+        QCOMPARE(view_->signInProblem(),
+                 u"El sistema no permite volver del navegador a AnimeHub"_s);
+    }
+
+    // Nothing was pasted: the session AniList itself gave is not taken.
+    void sessionNotTaken() {
+        view_->signIn();
+        service_->returned(u"animehub://anilist#access_token=head.other.signature"_s);
+        QTRY_COMPARE(view_->state(), State::SignedOut);
+        QCOMPARE(view_->signInProblem(), u"AniList no aceptó la sesión"_s);
+        view_->signIn();
+        service_->returned(u"animehub://anilist#access_token="_s +
+                           QString::fromLatin1(anilist_->token));
+        QTRY_COMPARE(view_->state(), State::Synced);
+        QVERIFY(view_->signInProblem().isEmpty());
     }
 
     void changesToReview() {
@@ -220,6 +246,7 @@ private slots:
         QTRY_COMPARE(view_->state(), State::Synced);
         QTRY_VERIFY(told.count() > 0);
         QCOMPARE(view_->doubtfulCount(), 1);
+        QCOMPARE(view_->statusText(), u"Al día · 1 anime por confirmar"_s);
         const auto rows = view_->matches();
         QCOMPARE(rows.size(), 3);
         QCOMPARE(text(rows.at(0), u"slug"_s), u"stone"_s); // the one to confirm, first
@@ -232,6 +259,7 @@ private slots:
         QCOMPARE(text(candidates.first(), u"detail"_s), u"TV · 2019 · 24 episodios"_s);
         view_->link(u"stone"_s, candidates.first().toMap().value(u"ids"_s).toList());
         QCOMPARE(view_->doubtfulCount(), 0);
+        QCOMPARE(view_->statusText(), u"Al día"_s);
 
         view_->search(u"frieren"_s);
         QVERIFY(view_->searching());

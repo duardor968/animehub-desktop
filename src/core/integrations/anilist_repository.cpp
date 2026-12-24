@@ -16,6 +16,10 @@ constexpr std::array kStates{
     std::pair{MatchState::Linked, "linked"}, std::pair{MatchState::Doubtful, "doubtful"},
     std::pair{MatchState::Missing, "missing"}, std::pair{MatchState::Excluded, "excluded"}};
 
+const QStringList kStartOver{
+    QStringLiteral("DELETE FROM anilist_pending"),
+    QStringLiteral("UPDATE anilist_match SET sent_progress = NULL, sent_score = NULL")};
+
 QString nameOf(MatchState state) {
     for (const auto& [value, name] : kStates) {
         if (value == state) {
@@ -75,9 +79,9 @@ QList<Candidate> readCandidates(const QString& text) {
     return candidates;
 }
 
-// "12/8": twelve episodes and an 8.
+// "12/8": watched up to the twelfth, and an 8.
 QString write(const Reach& reach) {
-    return QStringLiteral("%1/%2").arg(reach.progress).arg(reach.score);
+    return QStringLiteral("%1/%2").arg(reach.watched).arg(reach.score);
 }
 
 template <class T> std::optional<T> optional(const QVariant& value) {
@@ -161,7 +165,7 @@ Stored<QHash<QString, Match>> Repository::queryMatches(const QString& condition,
                     .candidates = readCandidates(rows->value(3).toString()),
                     .checkedAt = rows->value(4).toLongLong()};
         if (!rows->value(5).isNull()) {
-            match.sent = Reach{.progress = rows->value(5).toInt(), .score = rows->value(6).toInt()};
+            match.sent = Reach{.watched = rows->value(5).toInt(), .score = rows->value(6).toInt()};
         }
         matches.insert(match.slug, match);
     }
@@ -210,7 +214,7 @@ Stored<void> Repository::saveMatch(const Match& match) {
                                "sent_progress, sent_score, checked_at) VALUES (?, ?, ?, ?, ?, ?, "
                                "?)"),
                 {match.slug, nameOf(match.state), match.manual ? 1 : 0, write(match.candidates),
-                 match.sent ? QVariant(sent.progress) : QVariant(),
+                 match.sent ? QVariant(sent.watched) : QVariant(),
                  match.sent ? QVariant(sent.score) : QVariant(), match.checkedAt});
             !row) {
             return std::unexpected(row.error());
@@ -235,7 +239,7 @@ Stored<void> Repository::saveSent(const QHash<QString, Reach>& sent) {
         for (const auto& [slug, reach] : sent.asKeyValueRange()) {
             auto saved = database_.run(QStringLiteral("UPDATE anilist_match SET sent_progress = ?, "
                                                       "sent_score = ? WHERE slug = ?"),
-                                       {reach.progress, reach.score, slug});
+                                       {reach.watched, reach.score, slug});
             if (!saved) {
                 return std::unexpected(saved.error());
             }
@@ -287,22 +291,32 @@ Stored<void> Repository::enqueue(const Pending& pending) {
         {pending.slug, write(pending.wanted), nowMs()}));
 }
 
-Stored<QList<Pending>> Repository::pending(int limit) const {
+Stored<std::optional<Pending>> Repository::nextPending() const {
     auto query =
         database_.run(QStringLiteral("SELECT slug, wanted FROM anilist_pending WHERE refused = 0 "
-                                     "ORDER BY queued_at, slug LIMIT ?"),
-                      {limit});
+                                     "ORDER BY queued_at, slug LIMIT 1"));
     if (!query) {
         return std::unexpected(query.error());
     }
-    QList<Pending> list;
-    while (query->next()) {
-        const auto wanted = query->value(1).toString().split(u'/');
-        list.append(
-            {.slug = query->value(0).toString(),
-             .wanted = {.progress = wanted.value(0).toInt(), .score = wanted.value(1).toInt()}});
+    if (!query->next()) {
+        return std::optional<Pending>();
     }
-    return list;
+    const auto wanted = query->value(1).toString().split(u'/');
+    return std::optional(
+        Pending{.slug = query->value(0).toString(),
+                .wanted = {.watched = wanted.value(0).toInt(), .score = wanted.value(1).toInt()}});
+}
+
+Stored<QSet<QString>> Repository::pendingSlugs() const {
+    auto query = database_.run(QStringLiteral("SELECT slug FROM anilist_pending"));
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QSet<QString> slugs;
+    while (query->next()) {
+        slugs.insert(query->value(0).toString());
+    }
+    return slugs;
 }
 
 Stored<int> Repository::pendingCount() const {
@@ -348,13 +362,9 @@ Stored<void> Repository::dropPending(const QString& slug) {
         database_.run(QStringLiteral("DELETE FROM anilist_pending WHERE slug = ?"), {slug}));
 }
 
-Stored<void> Repository::clearPending() {
-    return done(database_.run(QStringLiteral("DELETE FROM anilist_pending")));
-}
-
 Stored<std::optional<Account>> Repository::account() const {
-    auto query = database_.run(
-        QStringLiteral("SELECT user_id, name, compared, expired FROM anilist_account"));
+    auto query =
+        database_.run(QStringLiteral("SELECT user_id, name, expired FROM anilist_account"));
     if (!query) {
         return std::unexpected(query.error());
     }
@@ -363,30 +373,33 @@ Stored<std::optional<Account>> Repository::account() const {
     }
     return std::optional(Account{.userId = query->value(0).toLongLong(),
                                  .name = query->value(1).toString(),
-                                 .compared = query->value(2).toBool(),
-                                 .expired = query->value(3).toBool()});
+                                 .expired = query->value(2).toBool()});
 }
 
 Stored<void> Repository::saveAccount(const Account& account) {
     return done(database_.run(
-        QStringLiteral("INSERT OR REPLACE INTO anilist_account (id, user_id, name, compared, "
-                       "expired) VALUES (1, ?, ?, ?, ?)"),
-        {account.userId, account.name, account.compared ? 1 : 0, account.expired ? 1 : 0}));
+        QStringLiteral("INSERT OR REPLACE INTO anilist_account (id, user_id, name, expired) "
+                       "VALUES (1, ?, ?, ?)"),
+        {account.userId, account.name, account.expired ? 1 : 0}));
 }
 
-Stored<void> Repository::forgetAccount() {
+Stored<void> Repository::runAll(const QStringList& statements) {
     return database_.transaction([&]() -> Stored<void> {
-        for (const auto& sql :
-             {QStringLiteral("DELETE FROM anilist_account"),
-              QStringLiteral("DELETE FROM anilist_pending"),
-              QStringLiteral("UPDATE anilist_match SET sent_progress = NULL, sent_score = "
-                             "NULL")}) {
+        for (const auto& sql : statements) {
             if (auto result = database_.run(sql); !result) {
                 return std::unexpected(result.error());
             }
         }
         return {};
     });
+}
+
+Stored<void> Repository::startOver() {
+    return runAll(kStartOver);
+}
+
+Stored<void> Repository::forgetAccount() {
+    return runAll(kStartOver + QStringList{QStringLiteral("DELETE FROM anilist_account")});
 }
 
 Stored<QList<EpisodeBefore>> Repository::bringProgress(const QHash<QString, int>& through) {

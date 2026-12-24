@@ -4,8 +4,10 @@
 #include "library/work_folders.h"
 #include "network/proxy_config.h"
 #include "notice_actions.h"
+#include "platform/autostart.h"
 #include "platform/credentials.h"
 #include "platform/installed_apps.h"
+#include "platform/link_scheme.h"
 #include "platform/trash.h"
 #include "shell.h"
 #include "util/file_names.h"
@@ -73,6 +75,7 @@ QString homepageString() {
 #endif
 }
 
+const QByteArray kSignInMessage = "sign-in ";
 const auto kAniListNotice = QStringLiteral("anilist");
 
 // The public identifier of an integration: the build's, or the one a test gives.
@@ -593,6 +596,10 @@ void AppController::start() {
             });
         }
     }
+    if (!paths_.smoke && !paths_.isolated) {
+        // Left by a sign-in that was cut with AnimeHub.
+        platform::releaseLinkScheme(platform::launcherPath());
+    }
     if (!paths_.smoke) {
         if (discord_) {
             discord_->setEnabled(settings_->discordActivity());
@@ -640,6 +647,8 @@ void AppController::setupIntegrations(const QByteArray& user_agent) {
             integrations::DiscordPresence::Options{.applicationId = id});
         connect(player_.get(), &playback::Player::progressChanged, discord_.get(),
                 &integrations::DiscordPresence::heard);
+        // Player::playbackChanged(slug, number, paused), once the player says it, goes to
+        // DiscordPresence::playbackChanged: until then a pause is the player's silence.
     }
     discord_view_ = std::make_unique<DiscordView>(*settings_, discord_.get());
 
@@ -648,6 +657,13 @@ void AppController::setupIntegrations(const QByteArray& user_agent) {
         !id.isEmpty()) {
         anilist::Service::Options options;
         options.signIn.clientId = id;
+        // A test profile opens no browser: nobody has to come back.
+        if (!paths_.isolated && !paths_.smoke) {
+            options.signIn.claim = [] {
+                return platform::claimLinkScheme(platform::launcherPath());
+            };
+            options.signIn.release = [] { platform::releaseLinkScheme(platform::launcherPath()); };
+        }
         options.client.userAgent = user_agent;
         // A stand-in for AniList, for tests.
         if (const auto stand_in = qEnvironmentVariable("ANIMEHUB_ANILIST_URL");
@@ -690,6 +706,13 @@ void AppController::setupIntegrations(const QByteArray& user_agent) {
     if (anilist_) {
         connect(anilist_.get(), &anilist::Service::signedIn, this,
                 [this] { withdraw(kAniListNotice); });
+    }
+}
+
+void AppController::finishSignIn(const QString& address) {
+    emit showRequested();
+    if (anilist_) {
+        anilist_->returned(address);
     }
 }
 
@@ -743,6 +766,17 @@ bool AppController::handOffQuitToRunningInstance(const QString& data_directory) 
     return true;
 }
 
+bool AppController::handOffSignIn(const QString& data_directory, const QString& address) {
+    QLocalSocket socket;
+    socket.connectToServer(instanceName(data_directory));
+    if (!socket.waitForConnected(500)) {
+        return false;
+    }
+    socket.write(kSignInMessage + address.toUtf8() + '\n');
+    socket.waitForBytesWritten(500);
+    return true;
+}
+
 void AppController::listenForOtherInstances(const QString& data_directory) {
     const auto name = instanceName(data_directory);
     QLocalServer::removeServer(name); // a crashed instance may have left its name behind
@@ -750,10 +784,18 @@ void AppController::listenForOtherInstances(const QString& data_directory) {
     if (!instance_server_.listen(name)) {
         return;
     }
-    // Another start says "show"; `--quit` says "quit"; a tray start only checks this one is here.
+    // Another start says "show"; `--quit` says "quit"; a tray start only checks this one is here;
+    // the one the system starts as the browser comes back brings the address, up to its line end.
     connect(&instance_server_, &QLocalServer::newConnection, this, [this] {
         while (auto* socket = instance_server_.nextPendingConnection()) {
             const auto read = [this, socket] {
+                if (socket->peek(kSignInMessage.size()) == kSignInMessage) {
+                    if (socket->canReadLine()) {
+                        finishSignIn(QString::fromUtf8(
+                            socket->readLine().sliced(kSignInMessage.size()).trimmed()));
+                    }
+                    return;
+                }
                 const auto payload = socket->readAll();
                 if (payload.contains("quit")) {
                     quit();

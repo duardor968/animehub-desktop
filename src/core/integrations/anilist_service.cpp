@@ -12,11 +12,12 @@ namespace animehub::integrations::anilist {
 namespace {
 
 constexpr int kChunk = 500; // as many entries as AniList gives at once
-constexpr int kBatch = 10;  // works whose entries are read together before writing them
 constexpr int kPage = 50;   // as many works as AniList gives at once by their id
 constexpr int kSearchResults = 10;
 constexpr std::chrono::milliseconds kSweepDelay{1000};
 constexpr std::chrono::milliseconds kTellDelay{50};
+// Older than this, what is known of the list is read again before showing what would change.
+constexpr std::chrono::minutes kListAge{10};
 
 bool check(const Stored<void>& result) {
     if (!result) {
@@ -40,7 +41,8 @@ qint64 expiryOf(const QByteArray& token) {
     return static_cast<qint64>(QJsonDocument::fromJson(payload).object().value(u"exp").toDouble());
 }
 
-bool hasExpired(const QByteArray& token) {
+// By this computer's clock, which may be wrong: only AniList says it for sure.
+bool looksExpired(const QByteArray& token) {
     const auto expiry = expiryOf(token);
     return expiry > 0 && expiry <= QDateTime::currentSecsSinceEpoch();
 }
@@ -61,6 +63,10 @@ QString searchQuery() {
                        "$text,type:ANIME){%1}}}")
             .arg(mediaFields());
     return query;
+}
+
+QString viewerQuery() {
+    return QStringLiteral("query{Viewer{id name}}");
 }
 
 QJsonObject searchVariables(const QString& text) {
@@ -92,12 +98,10 @@ Service::Service(library::LibraryService& library, storage::Database& database,
     : QObject(parent), library_(library), repository_(database), store_(std::move(store)),
       options_(std::move(options)), client_(network, options_.client), sign_in_(options_.signIn),
       retry_after_(options_.retry) {
-    if (isAvailable()) {
-        account_ = valueOr(repository_.account());
-    }
     retry_.setSingleShot(true);
     connect(&retry_, &QTimer::timeout, this, [this] {
         waiting_ = false;
+        catchUp();
         resume();
         emit changed();
     });
@@ -114,6 +118,8 @@ Service::Service(library::LibraryService& library, storage::Database& database,
     tell_.setInterval(kTellDelay);
     connect(&tell_, &QTimer::timeout, this, &Service::matchesChanged);
     connect(&client_, &Client::heldChanged, this, &Service::changed);
+    // What was not sent for not waiting, from the start. Later: it may be told while halting.
+    connect(&client_, &Client::heldChanged, this, &Service::send, Qt::QueuedConnection);
     connect(&sign_in_, &SignIn::authorized, this, &Service::authorized);
     connect(&sign_in_, &SignIn::denied, this, [this] {
         emit changed();
@@ -131,11 +137,19 @@ Service::Service(library::LibraryService& library, storage::Database& database,
     });
 }
 
+const std::optional<Account>& Service::account() const {
+    if (!account_known_ && isAvailable()) {
+        account_ = valueOr(repository_.account());
+        account_known_ = true;
+    }
+    return account_;
+}
+
 Service::State Service::state() const {
     if (checking_ || sign_in_.isActive()) {
         return State::SigningIn;
     }
-    if (!account_) {
+    if (!account()) {
         return State::SignedOut;
     }
     if (!enabled_) {
@@ -147,24 +161,24 @@ Service::State Service::state() const {
     if (waiting_) {
         return State::Waiting;
     }
-    if (comparing_ && !list_known_) {
+    if (!changes_.isEmpty()) {
+        return State::Review;
+    }
+    if (comparing_) {
         return State::Comparing;
     }
     if (!to_match_.isEmpty()) {
         return State::Matching;
     }
-    if (comparing_) {
-        return State::Review;
-    }
-    return sending_ ? State::Sending : State::Synced;
+    return sending_ || (client_.isHeld() && pendingCount() > 0) ? State::Sending : State::Synced;
 }
 
 int Service::pendingCount() const {
-    return account_ ? valueOr(repository_.pendingCount()) : 0;
+    return account() ? valueOr(repository_.pendingCount()) : 0;
 }
 
 QStringList Service::refused() const {
-    return account_ ? valueOr(repository_.refused()) : QStringList();
+    return account() ? valueOr(repository_.refused()) : QStringList();
 }
 
 // --- The session
@@ -175,26 +189,25 @@ void Service::setEnabled(bool enabled) {
         return;
     }
     enabled_ = enabled;
-    if (!account_) {
+    if (!account()) {
         emit changed();
         return;
     }
     halt();
     if (enabled) {
         token_ = store_.read();
-        if (hasExpired(token_)) {
-            expire();
-            return;
-        }
         begin();
+        if (looksExpired(token_)) {
+            client_.send(viewerQuery(), {}, Client::Order::Now, [this](const Answer& answer) {
+                if (!answer && answer.error() == Failure::Unauthorized) {
+                    expire();
+                }
+            });
+        }
     } else {
         token_.clear();
         // What is watched from now on is not followed: turned on again, it is compared again.
-        if (account_->compared) {
-            account_->compared = false;
-            check(repository_.saveAccount(*account_));
-        }
-        check(repository_.clearPending());
+        check(repository_.startOver());
     }
     emit changed();
 }
@@ -206,33 +219,39 @@ void Service::begin() {
     client_.setToken(token_);
     retry_after_ = options_.retry;
     check(repository_.forgetRemoved());
-    comparing_ = !account_->compared;
-    if (!comparing_) {
-        // What changed as AnimeHub closed, if it was cut before being queued.
-        const auto matches = valueOr(repository_.matches());
-        for (const auto& work : valueOr(repository_.works())) {
-            if (const auto match = matches.constFind(work.slug);
-                match != matches.cend() && wants(work, *match)) {
-                check(repository_.enqueue(
-                    {.slug = work.slug, .wanted = reachOf(work, match->parts)}));
-            }
-        }
-        lookFor(valueOr(repository_.unmatched()));
-    }
+    // The list spares looking for most of those nobody looked for yet.
+    comparing_ = !valueOr(repository_.unmatched()).isEmpty();
+    catchUp();
     resume();
+}
+
+void Service::catchUp() {
+    const auto matches = repository_.matches();
+    const auto waiting = repository_.pendingSlugs();
+    const auto works = repository_.works();
+    if (!matches || !waiting || !works) {
+        qWarning("anilist: the library could not be read");
+        waitAndRetry();
+        return;
+    }
+    for (const auto& work : *works) {
+        const auto match = matches->constFind(work.slug);
+        if (match != matches->cend() &&
+            (wants(work, *match) || (!match->sent && waiting->contains(work.slug)))) {
+            check(repository_.enqueue({.slug = work.slug, .wanted = reachOf(work)}));
+        }
+    }
 }
 
 void Service::resume() {
     if (!running() || waiting_) {
         return;
     }
-    if (comparing_ && !list_known_) {
-        if (!reading_) {
-            readChunk(1, {});
-        }
-        return;
+    if (!comparing_) {
+        lookForNext();
+    } else if (!reading_) {
+        readChunk(1, {});
     }
-    lookForNext();
     send();
 }
 
@@ -273,8 +292,9 @@ QUrl Service::signIn() {
         return {};
     }
     if (!sign_in_.start()) {
-        qWarning("anilist: port %d is taken; the sign-in is finished by hand",
-                 options_.signIn.port);
+        emit changed();
+        emit signInFailed(SignInFailure::NoWayBack);
+        return {};
     }
     emit changed();
     return sign_in_.page();
@@ -313,40 +333,37 @@ void Service::authorized(const QByteArray& token) {
         emit changed();
         emit signInFailed(failure);
     };
-    client_.send(QStringLiteral("query{Viewer{id name}}"), {}, Client::Order::Now,
-                 [this, token, fail](const Answer& answer) {
-                     if (!answer) {
-                         fail(answer.error() == Failure::Unauthorized ? SignInFailure::NotAToken
-                                                                      : SignInFailure::Network);
-                         return;
-                     }
-                     const auto viewer = answer->value(u"Viewer").toObject();
-                     const auto id = viewer.value(u"id").toInteger();
-                     if (id <= 0) {
-                         fail(SignInFailure::Network);
-                         return;
-                     }
-                     if (!store_.save(token)) {
-                         fail(SignInFailure::NotSaved);
-                         return;
-                     }
-                     // Another person's list: nothing of the previous one applies to it.
-                     if (account_ && account_->userId != id) {
-                         check(repository_.forgetAccount());
-                         account_.reset();
-                     }
-                     account_ = Account{.userId = id,
-                                        .name = viewer.value(u"name").toString(),
-                                        .compared = account_ && account_->compared};
-                     check(repository_.saveAccount(*account_));
-                     checking_ = false;
-                     if (enabled_) {
-                         token_ = token;
-                         begin();
-                     }
-                     emit changed();
-                     emit signedIn();
-                 });
+    client_.send(viewerQuery(), {}, Client::Order::Now, [this, token, fail](const Answer& answer) {
+        if (!answer) {
+            fail(answer.error() == Failure::Unauthorized ? SignInFailure::Refused
+                                                         : SignInFailure::Network);
+            return;
+        }
+        const auto viewer = answer->value(u"Viewer").toObject();
+        const auto id = viewer.value(u"id").toInteger();
+        if (id <= 0) {
+            fail(SignInFailure::Network);
+            return;
+        }
+        if (!store_.save(token)) {
+            fail(SignInFailure::NotSaved);
+            return;
+        }
+        // Another person's list, or matches nobody knows whose list was told about:
+        // everything is compared again.
+        if (!account() || account_->userId != id) {
+            check(repository_.forgetAccount());
+        }
+        account_ = Account{.userId = id, .name = viewer.value(u"name").toString()};
+        check(repository_.saveAccount(*account_));
+        checking_ = false;
+        if (enabled_) {
+            token_ = token;
+            begin();
+        }
+        emit changed();
+        emit signedIn();
+    });
 }
 
 void Service::signOut() {
@@ -382,6 +399,7 @@ bool Service::interrupted(Failure failure) {
         waitAndRetry();
         return true;
     case Failure::Rejected:
+    case Failure::Held:
         return false;
     }
     return false;
@@ -395,6 +413,7 @@ void Service::retry() {
     retry_.stop();
     waiting_ = false;
     worked();
+    client_.goOn();
     resume();
     emit changed();
 }
@@ -455,7 +474,9 @@ void Service::readChunk(int chunk, List list) {
 
 void Service::listDone(List list) {
     reading_ = false;
+    comparing_ = false;
     list_known_ = true;
+    list_read_.start();
     entries_ = std::move(list.entries);
     listed_ = std::move(list.media);
     listed_by_base_.clear();
@@ -472,67 +493,69 @@ void Service::listDone(List list) {
     emit listRead(true);
 }
 
-void Service::review() {
-    changes_.clear();
+void Service::compare() {
+    if (!running() || waiting_ || comparing_ || !to_match_.isEmpty()) {
+        return; // it is done again once they are looked for
+    }
     const auto matches = repository_.matches();
     const auto works = repository_.works();
-    if (!matches || !works) {
+    const auto waiting = repository_.pendingSlugs();
+    if (!matches || !works || !waiting) {
         // Without them "nothing changes" would be a guess.
         qWarning("anilist: the library could not be read");
         waitAndRetry();
         return;
     }
+    QHash<QString, Reach> level;
+    QList<const LocalWork*> unseen;
     for (const auto& work : *works) {
         const auto match = matches->constFind(work.slug);
-        if (match == matches->cend() || match->state != MatchState::Linked) {
+        if (match == matches->cend() || match->state != MatchState::Linked || match->sent ||
+            waiting->contains(work.slug)) {
             continue;
         }
-        if (auto writes = planWrites(work, *match, entries_); !writes.isEmpty()) {
-            changes_.append({.work = work, .writes = std::move(writes)});
+        const auto progress = progressOf(work, match->parts);
+        const auto here = reachOf(work);
+        if (!progress) {
+            continue; // nobody can say what to tell of it
+        }
+        if (*progress == 0 && here.score == 0) {
+            level.insert(work.slug, here); // there is nothing of it to tell
+        } else {
+            unseen.append(&work);
         }
     }
-    if (changes_.isEmpty()) {
-        applyChanges(); // both sides agree: there is nothing to ask
-    } else {
+    if (!unseen.isEmpty() && (!list_known_ || list_read_.durationElapsed() > kListAge)) {
+        check(repository_.saveSent(level));
+        comparing_ = true;
+        if (!reading_) {
+            readChunk(1, {});
+        }
         emit changed();
+        return;
     }
+    changes_.clear();
+    for (const auto* work : std::as_const(unseen)) {
+        if (auto writes = planWrites(*work, matches->value(work->slug), entries_);
+            !writes.isEmpty()) {
+            changes_.append({.work = *work, .writes = std::move(writes)});
+        } else {
+            level.insert(work->slug, reachOf(*work)); // both sides agree
+        }
+    }
+    check(repository_.saveSent(level));
+    emit changed();
 }
 
 void Service::applyChanges() {
-    if (state() != State::Review) {
+    if (!running()) {
         return;
     }
-    const auto matches = repository_.matches();
-    const auto works = repository_.works();
-    bool saved = matches && works;
-    if (saved) {
-        QSet<QString> changing;
-        for (const auto& [work, writes] : std::as_const(changes_)) {
-            changing.insert(work.slug);
-            saved =
-                saved &&
-                check(repository_.enqueue(
-                    {.slug = work.slug, .wanted = reachOf(work, matches->value(work.slug).parts)}));
-        }
-        // The rest is level: only what changes from now on goes up.
-        QHash<QString, Reach> level;
-        for (const auto& work : *works) {
-            const auto match = matches->constFind(work.slug);
-            if (match != matches->cend() && match->state == MatchState::Linked &&
-                !changing.contains(work.slug)) {
-                level.insert(work.slug, reachOf(work, match->parts));
-            }
-        }
-        saved = saved && check(repository_.saveSent(level));
+    // Queued is agreed. One that could not be is shown again.
+    for (const auto& change : std::exchange(changes_, {})) {
+        check(repository_.enqueue({.slug = change.work.slug, .wanted = reachOf(change.work)}));
     }
-    account_->compared = true;
-    if (!saved || !check(repository_.saveAccount(*account_))) {
-        account_->compared = false; // nothing was sent: it is compared again
-        waitAndRetry();
-        return;
-    }
-    comparing_ = false;
-    changes_.clear();
+    compare();
     send();
     emit changed();
 }
@@ -549,9 +572,7 @@ void Service::lookFor(const QStringList& slugs) {
             ++match_total_;
         }
     }
-    if (!slugs.isEmpty() || comparing_) {
-        lookForNext();
-    }
+    lookForNext();
 }
 
 Decision Service::decideFromList(const LocalWork& work) const {
@@ -565,7 +586,7 @@ Decision Service::decideFromList(const LocalWork& work) const {
 }
 
 void Service::lookForNext() {
-    if (!running() || looking_ || waiting_) {
+    if (!running() || looking_ || waiting_ || comparing_) {
         return;
     }
     if (!to_match_.isEmpty() && listed_by_base_.isEmpty()) {
@@ -591,7 +612,8 @@ void Service::lookForNext() {
         lookForWith(*work, searchesFor(work->title), {});
         return;
     }
-    lookingDone();
+    match_total_ = 0;
+    compare();
 }
 
 void Service::lookForWith(const LocalWork& work, const QStringList& searches, QList<Media> found) {
@@ -621,7 +643,11 @@ void Service::lookForWith(const LocalWork& work, const QStringList& searches, QL
 }
 
 void Service::answer(const LocalWork& work, const Decision& decision) {
-    const auto old = valueOr(repository_.match(work.slug));
+    const auto known = repository_.match(work.slug);
+    if (!known) {
+        return; // what the person chose may be there: it is looked for again
+    }
+    const auto& old = *known;
     Match match{.slug = work.slug,
                 .state = decision.sure                   ? MatchState::Linked
                          : decision.candidates.isEmpty() ? MatchState::Missing
@@ -632,23 +658,21 @@ void Service::answer(const LocalWork& work, const Decision& decision) {
     } else if (old && old->state == MatchState::Linked) {
         match = *old; // no better answer than the one it has
     }
-    if (old && idsOf(old->parts) == idsOf(match.parts)) {
-        match.sent = old->sent;
-    }
     match.checkedAt = QDateTime::currentMSecsSinceEpoch();
-    if (check(repository_.saveMatch(match))) {
-        tellMatches();
-        reconcile(work.slug);
-    }
+    settle(std::move(match), old);
 }
 
-void Service::lookingDone() {
-    match_total_ = 0;
-    if (comparing_ && list_known_) {
-        review();
-        return;
+bool Service::settle(Match match, const std::optional<Match>& old) {
+    if (old && idsOf(old->parts) == idsOf(match.parts)) {
+        match.sent = old->sent;
+    } else if (!check(repository_.dropPending(match.slug))) {
+        return false; // agreed for another one
     }
-    emit changed();
+    if (!check(repository_.saveMatch(match))) {
+        return false;
+    }
+    tellMatches();
+    return true;
 }
 
 void Service::tellMatches() {
@@ -689,9 +713,10 @@ void Service::search(const QString& text) {
 }
 
 void Service::link(const QString& slug, const QList<int>& media) {
-    const auto old = valueOr(repository_.match(slug)).value_or(Match{.slug = slug});
+    const auto old = valueOr(repository_.match(slug));
+    const auto candidates = old ? old->candidates : QList<Candidate>();
     auto known = searched_;
-    for (const auto& candidate : old.candidates + QList<Candidate>{old.parts}) {
+    for (const auto& candidate : candidates + QList<Candidate>{old ? old->parts : Candidate()}) {
         for (const auto& part : candidate) {
             known.insert(part.id, part);
         }
@@ -699,7 +724,7 @@ void Service::link(const QString& slug, const QList<int>& media) {
     Match match{.slug = slug,
                 .state = MatchState::Linked,
                 .manual = true,
-                .candidates = old.candidates,
+                .candidates = candidates,
                 .checkedAt = QDateTime::currentMSecsSinceEpoch()};
     for (const int id : media) {
         if (!known.contains(id)) {
@@ -707,31 +732,26 @@ void Service::link(const QString& slug, const QList<int>& media) {
         }
         match.parts.append(known.value(id));
     }
-    if (match.parts.isEmpty() || !valueOr(repository_.work(slug))) {
+    if (match.parts.isEmpty() || match.parts.size() > kPage || !valueOr(repository_.work(slug))) {
         return;
     }
-    if (idsOf(old.parts) == media) {
-        match.sent = old.sent;
-    }
     to_match_.removeOne(slug);
-    if (check(repository_.saveMatch(match))) {
-        tellMatches();
-        reconcile(slug);
+    if (settle(std::move(match), old)) {
+        compare();
         emit changed();
     }
 }
 
 void Service::exclude(const QString& slug) {
-    const auto old = valueOr(repository_.match(slug)).value_or(Match{.slug = slug});
+    const auto old = valueOr(repository_.match(slug));
     to_match_.removeOne(slug);
-    check(repository_.dropPending(slug));
-    check(repository_.saveMatch({.slug = slug,
-                                 .state = MatchState::Excluded,
-                                 .manual = true,
-                                 .candidates = old.candidates,
-                                 .checkedAt = QDateTime::currentMSecsSinceEpoch()}));
-    tellMatches();
-    reconcile(slug);
+    settle({.slug = slug,
+            .state = MatchState::Excluded,
+            .manual = true,
+            .candidates = old ? old->candidates : QList<Candidate>(),
+            .checkedAt = QDateTime::currentMSecsSinceEpoch()},
+           old);
+    compare();
     emit changed();
 }
 
@@ -749,12 +769,12 @@ void Service::lookAgain(const QString& slug) {
 // --- What goes up
 
 bool Service::wants(const LocalWork& work, const Match& match) const {
-    if (match.state != MatchState::Linked) {
+    if (match.state != MatchState::Linked || !match.sent) {
         return false;
     }
-    const auto reach = reachOf(work, match.parts);
-    const auto sent = match.sent.value_or(Reach{});
-    return reach.progress > sent.progress || (reach.score > 0 && reach.score != sent.score);
+    const auto here = reachOf(work);
+    return here.watched > match.sent->watched ||
+           (here.score > 0 && here.score != match.sent->score);
 }
 
 void Service::libraryChanged(const QString& slug) {
@@ -764,26 +784,30 @@ void Service::libraryChanged(const QString& slug) {
 }
 
 void Service::reconcile(const QString& slug) {
-    const auto match = valueOr(repository_.match(slug));
-    const auto work = valueOr(repository_.work(slug));
+    const auto matched = repository_.match(slug);
+    const auto stored = repository_.work(slug);
+    if (!matched || !stored) {
+        // Not knowing which one it is, is not having none.
+        qWarning("anilist: the library could not be read");
+        if (running()) {
+            waitAndRetry();
+        }
+        return;
+    }
+    const auto& match = *matched;
+    const auto& work = *stored;
     if (!work) {
         if (match) {
             check(repository_.forgetRemoved());
             tellMatches();
+            compare();
         }
-    } else if (!match) {
+        return;
+    }
+    if (!match) {
         if (running()) {
             lookFor({slug});
         }
-        return;
-    }
-    if (comparing_) {
-        if (state() == State::Review) {
-            review();
-        }
-        return;
-    }
-    if (!work || !account_ || !account_->compared || !enabled_) {
         return;
     }
     const auto old = QDateTime::currentMSecsSinceEpoch() - options_.recheck.count();
@@ -791,36 +815,45 @@ void Service::reconcile(const QString& slug) {
         match->checkedAt < old && goesPast(*work, match->parts)) {
         lookFor({slug}); // a second half began there, or it was never this one
     }
-    if (wants(*work, *match) &&
-        check(repository_.enqueue({.slug = slug, .wanted = reachOf(*work, match->parts)}))) {
-        send();
-        emit changed();
+    // Agreed and not told yet: what waits is what is here now.
+    const bool agreed = !match->sent && valueOr(repository_.pendingSlugs()).contains(slug);
+    if (agreed || wants(*work, *match)) {
+        if (check(repository_.enqueue({.slug = slug, .wanted = reachOf(*work)}))) {
+            send();
+            emit changed();
+        }
+    } else if (match->state == MatchState::Linked && !match->sent) {
+        compare(); // what the person has to see is another thing now
     }
 }
 
 void Service::send() {
-    if (!running() || !account_->compared || comparing_ || sending_ || waiting_) {
+    // Held, it goes on once the wait ends.
+    if (!running() || sending_ || waiting_ || client_.isHeld()) {
         return;
     }
-    const auto batch = valueOr(repository_.pending(kBatch));
-    if (batch.isEmpty()) {
+    if (const auto pending = valueOr(repository_.nextPending())) {
+        sending_ = true;
+        readAndWrite(*pending, {});
+    }
+}
+
+void Service::readAndWrite(const Pending& pending, const QSet<int>& written) {
+    const auto stored = repository_.match(pending.slug);
+    if (!stored) {
+        sending_ = false;
+        waitAndRetry(); // it stays in the queue
         return;
     }
-    sending_ = true;
-    QSet<int> asked;
-    for (const auto& pending : batch) {
-        if (const auto match = valueOr(repository_.match(pending.slug))) {
-            const auto ids = idsOf(match->parts);
-            if (asked.size() + ids.size() > kPage) {
-                break; // with the next ones
-            }
-            for (const int id : ids) {
-                asked.insert(id);
-            }
+    const auto& asked = *stored;
+    if (!asked || asked->state != MatchState::Linked) {
+        sending_ = false;
+        if (!check(repository_.dequeue(pending))) {
+            waitAndRetry();
+            return;
         }
-    }
-    if (asked.isEmpty()) {
-        sendBatch(batch, {}, {});
+        emit changed();
+        send();
         return;
     }
     // What is there now, right before writing over it: the person may have been there too.
@@ -828,106 +861,85 @@ void Service::send() {
         QStringLiteral("query($ids:[Int]){Page(page:1,perPage:%1){media(id_in:$ids,type:ANIME){id "
                        "episodes mediaListEntry{%2}}}}")
             .arg(QString::number(kPage), entryFields());
-    QJsonArray ids;
-    for (const int id : std::as_const(asked)) {
-        ids.append(id);
+    const auto ids = idsOf(asked->parts);
+    QJsonArray list;
+    for (const int id : ids) {
+        list.append(id);
     }
-    client_.send(kQuery, {{QStringLiteral("ids"), ids}}, Client::Order::InTurn,
-                 [this, batch, asked](const Answer& answer) {
-                     if (!answer) {
-                         sending_ = false;
-                         if (!interrupted(answer.error())) {
-                             waitAndRetry(); // reading is never refused: something is off there
-                         }
-                         return;
-                     }
-                     worked();
-                     QHash<int, int> episodes;
-                     for (const auto& value :
-                          answer->value(u"Page").toObject().value(u"media").toArray()) {
-                         const auto media = value.toObject();
-                         const int id = media.value(u"id").toInt();
-                         episodes.insert(id, media.value(u"episodes").toInt());
-                         const auto entry = media.value(u"mediaListEntry");
-                         if (entry.isObject()) {
-                             entries_.insert(id, readEntry(entry.toObject()));
-                         } else {
-                             entries_.remove(id);
-                         }
-                     }
-                     QSet<int> gone = asked;
-                     for (const auto& [id, count] : episodes.asKeyValueRange()) {
-                         gone.remove(id);
-                     }
-                     // How many episodes it has may be known only now.
-                     for (const auto& pending : batch) {
-                         auto match = valueOr(repository_.match(pending.slug));
-                         if (!match) {
-                             continue;
-                         }
-                         bool grown = false;
-                         for (auto& media : match->parts) {
-                             const int count = episodes.value(media.id);
-                             grown = grown || (count > 0 && count != media.episodes);
-                             media.episodes = count > 0 ? count : media.episodes;
-                         }
-                         if (grown) {
-                             check(repository_.saveMatch(*match));
-                         }
-                     }
-                     sendBatch(batch, asked, gone);
-                 });
-}
-
-void Service::sendBatch(QList<Pending> batch, const QSet<int>& asked, const QSet<int>& gone) {
-    while (!batch.isEmpty()) {
-        const auto pending = batch.takeFirst();
-        const auto work = valueOr(repository_.work(pending.slug));
-        auto match = valueOr(repository_.match(pending.slug));
-        bool settled = true;
-        if (work && match && match->state == MatchState::Linked) {
-            const auto ids = idsOf(match->parts);
-            if (!std::ranges::all_of(ids, [&](int id) { return asked.contains(id); })) {
-                continue; // it was changed for another one meanwhile: read with the next ones
+    const auto read = [this, pending, written, ids](const Answer& answer) {
+        if (!answer) {
+            sending_ = false;
+            if (!interrupted(answer.error())) {
+                waitAndRetry(); // reading is never refused: something is off there
             }
-            if (std::ranges::none_of(ids, [&](int id) { return gone.contains(id); })) {
-                sendWrites(pending, planWrites(*work, *match, entries_),
-                           [this, batch, asked, gone] { sendBatch(batch, asked, gone); });
-                return;
+            return;
+        }
+        worked();
+        QHash<int, int> episodes;
+        for (const auto& value : answer->value(u"Page").toObject().value(u"media").toArray()) {
+            const auto media = value.toObject();
+            const int id = media.value(u"id").toInt();
+            episodes.insert(id, media.value(u"episodes").toInt());
+            if (const auto entry = media.value(u"mediaListEntry"); entry.isObject()) {
+                entries_.insert(id, readEntry(entry.toObject()));
+            } else {
+                entries_.remove(id);
             }
+        }
+        const auto here = repository_.work(pending.slug);
+        const auto stored = repository_.match(pending.slug);
+        if (!here || !stored) {
+            sending_ = false;
+            waitAndRetry();
+            return;
+        }
+        const auto& work = *here;
+        auto match = *stored;
+        if (!work || !match || idsOf(match->parts) != ids) {
+            sending_ = false;
+            send(); // it was changed for another one, or left the library, meanwhile
+            return;
+        }
+        if (!std::ranges::all_of(match->parts,
+                                 [&](const Media& media) { return episodes.contains(media.id); })) {
             // AniList took it down, or joined it to another: the person says which one it is.
             match->state = MatchState::Doubtful;
             match->manual = false;
             match->parts.clear();
             match->sent.reset();
-            settled = check(repository_.saveMatch(*match));
-            tellMatches();
-        }
-        if (!settled || !check(repository_.dequeue(pending))) {
             sending_ = false;
-            waitAndRetry();
+            if (!check(repository_.saveMatch(*match)) || !check(repository_.dequeue(pending))) {
+                waitAndRetry();
+                return;
+            }
+            tellMatches();
+            emit changed();
+            send();
             return;
         }
-    }
-    sending_ = false;
-    emit changed();
-    send();
+        // How many episodes it has may be known only now.
+        bool grown = false;
+        for (auto& media : match->parts) {
+            const int count = episodes.value(media.id);
+            grown = grown || (count > 0 && count != media.episodes);
+            media.episodes = count > 0 ? count : media.episodes;
+        }
+        if (grown) {
+            check(repository_.saveMatch(*match));
+        }
+        auto writes = planWrites(*work, *match, entries_);
+        writes.removeIf([&](const Write& one) { return written.contains(one.media.id); });
+        if (writes.isEmpty()) {
+            told(pending, ids);
+        } else {
+            write(pending, ids, writes.first(), writes.size() == 1, written);
+        }
+    };
+    client_.send(kQuery, {{QStringLiteral("ids"), list}}, Client::Order::InTurn, read);
 }
 
-void Service::sendWrites(const Pending& pending, QList<Write> writes, std::function<void()> next) {
-    if (writes.isEmpty()) {
-        // The queue forgets it last: cut before, it is read again and there is nothing to write.
-        if (!check(repository_.saveSent({{pending.slug, pending.wanted}})) ||
-            !check(repository_.dequeue(pending))) {
-            sending_ = false;
-            waitAndRetry();
-            return;
-        }
-        emit changed();
-        next();
-        return;
-    }
-    const auto write = writes.takeFirst();
+void Service::write(const Pending& pending, const QList<int>& ids, const Write& write, bool last,
+                    QSet<int> written) {
     QStringList declared{QStringLiteral("$media:Int")};
     QStringList given{QStringLiteral("mediaId:$media")};
     QJsonObject variables{{QStringLiteral("media"), write.media.id}};
@@ -949,29 +961,65 @@ void Service::sendWrites(const Pending& pending, QList<Write> writes, std::funct
     }
     const auto query = QStringLiteral("mutation(%1){SaveMediaListEntry(%2){%3}}")
                            .arg(declared.join(u','), given.join(u','), entryFields());
-    client_.send(query, variables, Client::Order::InTurn,
-                 [this, pending, writes, write, next = std::move(next)](const Answer& answer) {
-                     if (answer) {
-                         worked();
-                         entries_.insert(
-                             write.media.id,
-                             readEntry(answer->value(u"SaveMediaListEntry").toObject()));
-                         sendWrites(pending, writes, next);
-                         return;
-                     }
-                     if (answer.error() != Failure::Rejected) {
-                         sending_ = false;
-                         interrupted(answer.error());
-                         return;
-                     }
-                     if (!check(repository_.refuse(pending))) {
-                         sending_ = false;
-                         waitAndRetry();
-                         return;
-                     }
-                     emit changed();
-                     next(); // the others are not to blame
-                 });
+    written.insert(write.media.id);
+    const auto done = [this, pending, ids, last, written,
+                       id = write.media.id](const Answer& answer) {
+        if (answer) {
+            worked();
+            entries_.insert(id, readEntry(answer->value(u"SaveMediaListEntry").toObject()));
+            if (last) {
+                told(pending, ids);
+            } else {
+                readAndWrite(pending, written);
+            }
+            return;
+        }
+        sending_ = false;
+        if (answer.error() == Failure::Held) {
+            // Read and planned again: once the wait ends, or after what was on its way.
+            if (!client_.isHeld()) {
+                QMetaObject::invokeMethod(this, &Service::send, Qt::QueuedConnection);
+            }
+            emit changed();
+            return;
+        }
+        if (interrupted(answer.error())) {
+            return;
+        }
+        if (!check(repository_.refuse(pending))) {
+            waitAndRetry();
+            return;
+        }
+        emit changed();
+        send(); // the others are not to blame
+    };
+    client_.send(query, variables, Client::Order::AtOnce, done);
+}
+
+void Service::told(const Pending& pending, const QList<int>& ids) {
+    sending_ = false;
+    const auto stored = repository_.match(pending.slug);
+    if (!stored) {
+        waitAndRetry(); // read again then, with nothing left to write
+        return;
+    }
+    const auto& match = *stored;
+    if (!match || idsOf(match->parts) != ids) {
+        send(); // it is another one since: that one was told nothing
+        return;
+    }
+    // Taken back here since, it was told all the same.
+    const int before = match->sent ? match->sent->watched : -1;
+    // The queue forgets it last: cut before, it is read again and there is nothing to write.
+    if (!check(repository_.saveSent({{pending.slug,
+                                      {.watched = std::max(before, pending.wanted.watched),
+                                       .score = pending.wanted.score}}})) ||
+        !check(repository_.dequeue(pending))) {
+        waitAndRetry();
+        return;
+    }
+    emit changed();
+    send();
 }
 
 // --- What comes down
@@ -1014,8 +1062,7 @@ int Service::bringProgress() {
         const auto work = valueOr(repository_.work(slug));
         const auto match = valueOr(repository_.match(slug));
         if (work && match && match->sent) {
-            const int progress = reachOf(*work, match->parts).progress;
-            level.insert(slug, {.progress = std::max(progress, match->sent->progress),
+            level.insert(slug, {.watched = std::max(reachOf(*work).watched, match->sent->watched),
                                 .score = match->sent->score});
         }
     }

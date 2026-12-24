@@ -115,6 +115,8 @@ public:
     [[nodiscard]] static bool handOffToRunningInstance(const QString& data_directory, bool show);
     // Asks a running AnimeHub instance for this library to quit cleanly; false if none runs.
     [[nodiscard]] static bool handOffQuitToRunningInstance(const QString& data_directory);
+    // The address the browser came back with; false when no AnimeHub waits for it.
+    [[nodiscard]] static bool handOffSignIn(const QString& data_directory, const QString& address);
     void listenForOtherInstances(const QString& data_directory);
 
     [[nodiscard]] AppSettings* settings() {
@@ -232,6 +234,7 @@ private:
     void hideToTray();
     void publishRemoteProfiles();
     void setupIntegrations(const QByteArray& user_agent);
+    void finishSignIn(const QString& address);
 
     AppPaths paths_;
     QNetworkAccessManager network_;

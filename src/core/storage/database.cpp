@@ -252,7 +252,6 @@ CREATE TABLE anilist_account (
     id       INTEGER PRIMARY KEY CHECK (id = 1),
     user_id  INTEGER NOT NULL,
     name     TEXT NOT NULL,
-    compared INTEGER NOT NULL DEFAULT 0,
     expired  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 )sql",

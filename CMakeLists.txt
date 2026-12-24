@@ -15,7 +15,7 @@ option(ANIMEHUB_ENABLE_CLANG_TIDY "Run clang-tidy while compiling" OFF)
 # does not exist in the app.
 set(ANIMEHUB_DISCORD_APP_ID "" CACHE STRING "Application ID from discord.com/developers")
 set(ANIMEHUB_ANILIST_CLIENT_ID "" CACHE STRING
-  "Client ID from anilist.co/settings/developer, redirecting to http://127.0.0.1:38917/anilist")
+  "Client ID from anilist.co/settings/developer, redirecting to animehub://anilist")
 option(ANIMEHUB_BUNDLE_ENGINES "Download and verify aria2 and mpv next to the executable" ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Sql Qml Quick QuickControls2 Widgets)
