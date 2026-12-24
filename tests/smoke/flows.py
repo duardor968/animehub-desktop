@@ -812,6 +812,14 @@ def menus(app):
     expect(on() == "Todos", "the first filter again")
 
     steps("Tab", lambda: app.focus()["role"] == "ListItem", "a row")
+    # A franchise unfolds with nothing open: the keyboard stays on its row.
+    rows, title = rows_of("Biblioteca"), on()
+    group = app.js("[...Array(count).keys()].find(row => model.groupAt(row))", **rows)
+    for _ in range(2):
+        app.js(f"model.toggleGroup(model.groupAt({group}))", **rows)
+        app.settle()
+        row = app.js("currentItem?.title ?? ''", **rows)
+        expect(row == on() == title, f"the keyboard still on {title}, not {row}")
     app.key("Down", "Down")
     title = on()
     expect(app.sees(title, name="pageTitle"), f"the arrows to open {title}")

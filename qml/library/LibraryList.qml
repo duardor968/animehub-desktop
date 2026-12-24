@@ -76,7 +76,9 @@ Item {
         // what that place held before.
         function onRowsAboutToChange() { root.mutatingModel = true }
         function onRowsChanged() {
-            root.syncCurrent(false)
+            // With nothing open, the list keeps the row the keyboard was on.
+            if (root.selectedSlug || root.selectedGroup)
+                root.syncCurrent(false)
             root.mutatingModel = false
         }
         function onModelAboutToBeReset() { root.savedContentY = list.contentY }
