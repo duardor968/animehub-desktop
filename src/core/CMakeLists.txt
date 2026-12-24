@@ -53,6 +53,18 @@ qt_add_library(animehub-core STATIC
   downloads/myjdownloader.h
   downloads/pixeldrain.cpp
   downloads/pixeldrain.h
+  integrations/anilist_client.cpp
+  integrations/anilist_client.h
+  integrations/anilist_match.cpp
+  integrations/anilist_match.h
+  integrations/anilist_plan.cpp
+  integrations/anilist_plan.h
+  integrations/anilist_repository.cpp
+  integrations/anilist_repository.h
+  integrations/anilist_service.cpp
+  integrations/anilist_service.h
+  integrations/anilist_sign_in.cpp
+  integrations/anilist_sign_in.h
   integrations/discord_ipc.cpp
   integrations/discord_ipc.h
   integrations/discord_presence.cpp

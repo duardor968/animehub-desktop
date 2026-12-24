@@ -2,6 +2,8 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
 
 qt_add_library(animehub-test-support STATIC
   support/download_test_support.h
+  support/fake_anilist.cpp
+  support/fake_anilist.h
   support/fake_transfer_engine.cpp
   support/fake_transfer_engine.h
   support/http_test_server.cpp
@@ -53,6 +55,8 @@ elseif(LINUX)
 endif()
 animehub_add_test(remote-service-test remote_service_test.cpp)
 animehub_add_test(remote-api-integration-test remote_api_integration_test.cpp)
+animehub_add_test(anilist-match-test anilist_match_test.cpp)
+animehub_add_test(anilist-service-test anilist_service_test.cpp)
 animehub_add_test(discord-presence-test discord_presence_test.cpp)
 animehub_add_test(update-manifest-test update_manifest_test.cpp)
 target_link_libraries(update-manifest-test PRIVATE animehub-monocypher)
