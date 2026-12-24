@@ -21,7 +21,8 @@ namespace {
 
 // What is drawn reaches the screen one or two refreshes after Qt says so.
 constexpr int kFramesUntilSeen = 3;
-constexpr std::chrono::seconds kLongestCover{1};
+// On a computer with nothing to spare the first frame has taken over three seconds.
+constexpr std::chrono::seconds kLongestCover{5};
 
 // The memory the scene left free goes back to the system.
 void returnFreeMemory() {
