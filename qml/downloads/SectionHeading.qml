@@ -1,106 +1,72 @@
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// A section of the Downloads page as in Steam: its name, how many it holds, and a hairline to
-// the edge, with the section's own actions at the end. A click anywhere on the line folds the
-// section; its chevron sits on the right, as in WinUI's Expander, in the column of the rows' own.
+// A section's name with how many it holds, which folds it, and at the end of the line what can be
+// done with all of it.
 Item {
     id: root
 
-    property string text
+    property string title
     property int count
-    property bool folded
-    default property alias actions: actionRow.data
+    property bool folded: false
+    default property alias tools: tools.data
 
-    signal clicked()
+    signal toggled()
 
-    implicitHeight: Math.max(contentRow.implicitHeight + 12, 36)
+    implicitHeight: 40
 
-    // Fold trigger kept as a sibling of section action buttons (zero nested buttons).
     AbstractButton {
-        id: toggleButton
-        anchors.fill: parent
-        hoverEnabled: true
+        id: fold
+        x: -8
+        width: Math.min(line.implicitWidth + 16, root.width + 16)
+        height: parent.height
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.Heading
-        Accessible.name: root.text + " (" + root.count + ")"
+        Accessible.name: root.title + " (" + root.count + ")"
         // QML has no expanded state: a toggle reads as one.
         Accessible.checkable: true
         Accessible.checked: !root.folded
-        Accessible.onPressAction: toggleButton.click()
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            toggleButton.click()
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            toggleButton.click()
-        }
-        onClicked: root.clicked()
+        Accessible.onPressAction: click()
+        Keys.onReturnPressed: click()
+        Keys.onEnterPressed: click()
+        onClicked: root.toggled()
 
-        // As the rows': past the content by the same margin on both sides.
-        background: Rectangle {
-            x: -16
-            width: toggleButton.width + 32
-            radius: Theme.radius
-            color: toggleButton.down ? Theme.raised
-                   : toggleButton.hovered ? Theme.hover : "transparent"
+        background: Item { FocusRing { target: fold; radiusInside: Tokens.fieldRadius; inset: true } }
+        contentItem: Item {
+            Row {
+                id: line
+                x: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 10
 
-            // The keyboard's frame, as every control's.
-            FocusRing { target: toggleButton; radiusInside: Theme.radius }
+                Label {
+                    text: root.title
+                    font.family: Tokens.display
+                    font.pixelSize: Tokens.sectionSize
+                    font.weight: Font.DemiBold
+                    Accessible.ignored: true
+                }
+                Label {
+                    text: root.count
+                    color: Tokens.muted
+                    font.family: Tokens.display
+                    font.pixelSize: Tokens.sectionSize
+                    Accessible.ignored: true
+                }
+                Glyph {
+                    anchors.verticalCenter: parent.verticalCenter
+                    glyph: root.folded ? Theme.icon.chevronRight : Theme.icon.chevronDown
+                    size: 11
+                    color: fold.hovered ? Tokens.ink : Tokens.muted
+                }
+            }
         }
-
-        contentItem: Item {}
     }
-
-    // The catalog's headings follow the same measures: the count 8 px after the name, the
-    // line 12 px after the count.
-    RowLayout {
-        id: contentRow
-        anchors.fill: parent
-        anchors.topMargin: 6
-        anchors.bottomMargin: 6
-        spacing: 0
-
-        Label {
-            text: root.text
-            color: Theme.ink
-            font.pixelSize: Theme.subtitle
-            font.weight: Font.DemiBold
-            Accessible.ignored: true
-        }
-
-        Label {
-            Layout.leftMargin: 8
-            text: "(" + root.count + ")"
-            color: Theme.muted
-            font.pixelSize: Theme.subtitle
-            Accessible.ignored: true
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.alignment: Qt.AlignVCenter
-            implicitHeight: 1
-            color: Theme.stroke
-        }
-
-        Row {
-            id: actionRow
-            Layout.leftMargin: 12
-            visible: children.length > 0
-            spacing: 4
-        }
-
-        Glyph {
-            Layout.leftMargin: 12
-            Layout.preferredWidth: 16
-            glyph: root.folded ? Theme.icon.chevronDown : Theme.icon.chevronUp
-            size: 12
-            color: Theme.muted
-        }
+    Row {
+        id: tools
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 8
     }
 }

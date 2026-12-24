@@ -226,10 +226,22 @@ qt_add_qml_module(animehub-desktop
     qml/downloads/DownloadsHeader.qml
     qml/downloads/DownloadsPage.qml
     qml/downloads/EpisodeLine.qml
+    qml/downloads/EpisodeList.qml
     qml/downloads/JDownloaderSetup.qml
+    qml/downloads/LeadSeries.qml
+    qml/downloads/LimitPopup.qml
+    qml/downloads/PendingRow.qml
+    qml/downloads/ProblemButton.qml
+    qml/downloads/SchedulePopup.qml
     qml/downloads/SectionHeading.qml
+    qml/downloads/SeriesMenu.qml
     qml/downloads/SeriesRow.qml
+    qml/downloads/SeriesSection.qml
     qml/downloads/SpeedGraph.qml
+    qml/downloads/SpeedPanel.qml
+    qml/downloads/StateLine.qml
+    qml/downloads/TaskMenu.qml
+    qml/downloads/TransportButton.qml
     qml/history/Figure.qml
     qml/history/GenreBars.qml
     qml/history/HistoryDiary.qml

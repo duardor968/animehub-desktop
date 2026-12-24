@@ -1,53 +1,46 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Downloads, by series as in Steam: compact free-scrolling Hero at the top (scrolling cleanly out
-// of view inside the Flickable), configurable episode expansion ("cards" / "compact") for the Hero
-// and every series row, then "También descargando", "Pendientes en tu biblioteca",
-// "A continuación" and "Completadas".
+// Descargas, by series as in Steam: the queue's own controls, the series on top over its art with
+// the speed of the last minutes, the other ones transferring, the ones in line and the finished
+// ones. Each unfolds into its episodes, with their stills or in one line each.
 Item {
     id: page
 
     required property AppController app
+    readonly property bool underTabs: true
     readonly property DownloadsView downloads: app.downloads
     readonly property LibraryModel library: app.library
-    readonly property bool empty: downloads.current.count === 0 && downloads.active.count === 0
-                                  && downloads.queue.count === 0 && downloads.completed.count === 0
-    readonly property bool compactEpisodes: app.settings.downloadEpisodesStyle === "compact"
-    readonly property bool narrow: width < 920
+    readonly property bool compact: app.settings.downloadEpisodesStyle === "compact"
+    readonly property bool led: downloads.headerMode !== DownloadsView.Idle
+    readonly property bool empty: !led && downloads.active.count === 0 && downloads.queue.count === 0
+                                  && downloads.completed.count === 0
+    // With nothing in line, what the library is missing.
+    readonly property bool pending: downloads.queue.count === 0 && library.pendingCount > 0
 
     signal browseCatalog()
     signal openAnime(string slug)
 
     // INI settings come back as text.
+    property bool activeFolded: String(app.settings.value("downloads/activeFolded", false)) === "true"
     property bool queueFolded: String(app.settings.value("downloads/queueFolded", false)) === "true"
     property bool completedFolded: String(app.settings.value("downloads/completedFolded", false)) === "true"
-    property bool activeFolded: String(app.settings.value("downloads/activeFolded", false)) === "true"
     property bool pendingFolded: false
     onActiveFoldedChanged: app.settings.setValue("downloads/activeFolded", activeFolded)
     onQueueFoldedChanged: app.settings.setValue("downloads/queueFolded", queueFolded)
     onCompletedFoldedChanged: app.settings.setValue("downloads/completedFolded", completedFolded)
 
-    // A section's body: it folds into its heading and opens out of it. Folded, nothing takes focus.
-    component Fold: Item {
-        property bool open
-        property real shown: open ? 1 : 0
-        default property alias content: body.data
-
-        Layout.fillWidth: true
-        implicitHeight: Math.round(body.implicitHeight * shown)
-        visible: shown > 0
-        opacity: shown
-        clip: true
-        Behavior on shown { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-
-        ColumnLayout {
-            id: body
-            width: parent.width
-            spacing: 0
-        }
+    // Unfolded series, by slug; kept while a series moves between sections.
+    property var expanded: ({})
+    function toggle(slug) {
+        const next = Object.assign({}, expanded)
+        if (next[slug])
+            delete next[slug]
+        else
+            next[slug] = true
+        expanded = next
     }
 
     // As the library's "Descargar N episodios": large batches are confirmed first.
@@ -71,116 +64,69 @@ Item {
                     "Descargar", "Cancelar", start)
     }
 
-    // Keep whatever the keyboard reaches inside the scroll pane cleanly in view.
-    function ensureVisible(item) {
-        if (!item || !page.visible || !InputModality.keyboard)
-            return
-        let inside = false
-        for (let p = item; p && !inside; p = p.parent)
-            inside = p === sections
-        if (!inside)
-            return
-        const top = item.mapToItem(sections, 0, 0).y
-        if (top - 16 < scroll.contentY)
-            scroll.contentY = Math.max(0, top - 16)
-        else if (top + item.height + 16 > scroll.contentY + scroll.height)
-            scroll.contentY = Math.min(top + item.height + 16 - scroll.height,
-                                       Math.max(0, scroll.contentHeight - scroll.height))
-    }
-
-    Connections {
-        target: page.Window.window
-        function onActiveFocusItemChanged() {
-            page.ensureVisible(page.Window.activeFocusItem)
-        }
-    }
-
-    // Unfolded series, by slug; kept while a series moves between sections.
-    property var expanded: ({})
-    function toggle(slug) {
-        const next = Object.assign({}, expanded)
-        if (next[slug])
-            delete next[slug]
-        else
-            next[slug] = true
-        expanded = next
-    }
-
-    // Width of the progress column of queued/completed rows.
-    readonly property int barWidth: width >= 1400 ? 280 : width >= 1100 ? 220 : width >= 900 ? 160 : 136
-
-    // Dragging a series in line: the place it would take; the rows between make room for it.
-    property int dragFrom: -1
-    property int dropTo: -1
-    property real dragHeight: 0
-    function placeFor(row) {
-        const center = row.y + row.dragOffset + row.height / 2
-        let slot = 0
-        for (let i = 0; i < queueList.count; ++i) {
-            const item = queueList.itemAtIndex(i)
-            if (item && center > item.y + item.height / 2)
-                slot = i + 1
-        }
-        return slot > row.index ? slot - 1 : slot
-    }
-    function trackDrag(row) {
-        dragFrom = row.index
-        dragHeight = row.height
-        dropTo = placeFor(row)
-    }
-    function dropSeries(from) {
-        const to = dropTo
-        dragFrom = -1
-        dropTo = -1
-        if (to >= 0 && to !== from)
-            downloads.moveSeries(from, to)
-    }
-    function displacement(index) {
-        if (dragFrom < 0 || index === dragFrom)
-            return 0
-        if (index > dragFrom && index <= dropTo)
-            return -dragHeight
-        if (index < dragFrom && index >= dropTo)
-            return dragHeight
-        return 0
-    }
-
-    // "Cancelar 7 episodios", "Cancelar el episodio 3": consistent scope phrasing.
-    function cancelScope(count) {
-        return count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"
-    }
-    function askCancel(slug, title, consequence, count) {
-        if (consequence === "") {
+    // Asked only when something downloaded is lost with it.
+    function askCancel(slug, name, consequence, count) {
+        if (!consequence) {
             downloads.cancelSeries(slug)
             return
         }
-        cancelDialog.slug = slug
-        cancelDialog.taskId = -1
-        cancelDialog.title = "¿" + cancelScope(count) + " de " + title + "?"
-        cancelDialog.action = cancelScope(count)
-        cancelDialog.consequence = consequence
-        cancelDialog.open()
+        const what = count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"
+        confirm.ask("¿" + what + " de " + name + "?", consequence, what, "Seguir descargando",
+                    () => page.downloads.cancelSeries(slug))
     }
-    function askCancelEpisode(taskId, label, title, partial) {
-        if (partial === "") {
+    function askCancelEpisode(taskId, label, name, partial) {
+        if (!partial) {
             downloads.cancel(taskId)
             return
         }
-        cancelDialog.taskId = taskId
-        cancelDialog.title = "¿Cancelar el " + label.toLowerCase() + " de " + title + "?"
-        cancelDialog.action = "Cancelar el " + label.toLowerCase()
-        cancelDialog.consequence = "Se borrarán los " + partial + " descargados."
-        cancelDialog.open()
+        const what = "Cancelar el " + label.toLowerCase()
+        confirm.ask("¿" + what + " de " + name + "?", "Se borrarán los " + partial + " descargados.", what,
+                    "Seguir descargando", () => page.downloads.cancel(taskId))
     }
-    function askRemove(slug, title, files, diskText) {
+    function askRemove(slug, name, files, diskText) {
         if (files === 0) {
             downloads.forgetSeries(slug)
             return
         }
         removeDialog.slug = slug
-        removeDialog.title = "¿Quitar " + title + " de Descargas?"
-        removeDialog.consequence = diskText + " en disco."
+        removeDialog.title = "¿Quitar " + name + " de Descargas?"
+        removeDialog.detail = diskText + " en disco."
         removeDialog.open()
+    }
+
+    // ↑ and ↓ go from a section to the next one open.
+    readonly property list<SeriesSection> parts: [activeSection, queueSection, completedSection]
+    function step(section, way) {
+        for (let i = parts.indexOf(section) + way; i >= 0 && i < parts.length; i += way) {
+            if (parts[i].open) {
+                parts[i].focusRow(way < 0 ? 1e6 : 0, way < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+                return
+            }
+        }
+    }
+    // The keyboard follows a series to its new section, or stays where it was.
+    function refocus(section, slug, index) {
+        const reason = InputModality.reason
+        for (const part of parts) {
+            if (part.focusSeries(slug, reason))
+                return
+        }
+        if (!section.focusRow(index, reason))
+            header.focusFirst(reason)
+    }
+
+    Backdrop {
+        readonly property real remaining: Math.max(0, 1 - scroll.contentY / 150)
+
+        width: parent.width
+        height: Math.min(470, header.height + lead.height + 120)
+        y: -scroll.contentY
+        // Quieter than on an anime's page: here it goes under controls and figures.
+        strength: remaining * (Tokens.dark ? 0.52 : 0.46)
+        visible: page.led && strength > 0 && !Tokens.contrast
+        source: page.downloads.headerBackdrop
+        fallback: page.downloads.headerPoster
+        clearTop: 0.2
     }
 
     Flickable {
@@ -188,726 +134,219 @@ Item {
         anchors.fill: parent
         clip: true
         contentWidth: width
-        contentHeight: sections.implicitHeight + 16
+        contentHeight: sections.y + sections.height + 40
         boundsBehavior: Flickable.StopAtBounds
-        // A mouse drag moves a series in line, not the page; the wheel scrolls it.
+        // A mouse drag moves a series or takes a file, not the page; the wheel scrolls it.
         acceptedButtons: Qt.NoButton
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
 
-        ColumnLayout {
+        Column {
             id: sections
-            width: scroll.width
-            spacing: 0
+            x: 32
+            y: Tokens.topBarHeight + 24
+            width: Math.min(1400, Math.max(0, scroll.width - 64))
+            spacing: 26
 
-            // Compact free-scrolling Steam Hero (scrolls upward with the page).
+            readonly property real viewTop: scroll.contentY - y
+
             DownloadsHeader {
                 id: header
-                Layout.fillWidth: true
+                width: parent.width
                 downloads: page.downloads
                 settings: page.app.settings
-                expanded: page.expanded[page.downloads.headerSlug] === true
-                onToggled: slug => page.toggle(slug)
-                onAnimeRequested: slug => page.openAnime(slug)
-                onMenuRequested: (row, anchor) => queueMenu.showFor(row, anchor, true)
+                onArt: page.led
+                listed: !page.empty
                 onFolderRequested: page.app.openDownloadFolder()
             }
 
-            // Expanded episodes of the Hero anime, directly from downloads.headerTasks.
+            LeadSeries {
+                id: lead
+                visible: page.led
+                width: parent.width
+                downloads: page.downloads
+                settings: page.app.settings
+                expanded: page.expanded[page.downloads.headerSlug] === true
+                onToggled: page.toggle(page.downloads.headerSlug)
+                onAnimeRequested: page.openAnime(page.downloads.headerSlug)
+                onMenuRequested: (row, anchor) => seriesMenu.showFor(row, anchor, false)
+                onLimitRequested: header.openLimit()
+            }
+
             Item {
-                id: heroEpisodesBox
+                id: leadFold
+                property real shown: page.led && lead.expanded ? 1 : 0
 
-                readonly property bool open: page.downloads.headerMode !== DownloadsView.Idle
-                                             && page.downloads.headerTaskCount > 0
-                                             && page.expanded[page.downloads.headerSlug] === true
-                property real shown: open ? 1 : 0
-
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.round(heroExpansionWrap.implicitHeight * shown)
-                implicitHeight: Layout.preferredHeight
-                visible: shown > 0
+                width: parent.width
+                height: leadEpisodes.item ? Math.round(leadEpisodes.implicitHeight * shown) : 0
+                visible: height > 0
                 opacity: shown
-                clip: true
-                Behavior on shown { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                clip: shown < 1
+                Behavior on shown { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
 
-                Item {
-                    id: heroExpansionWrap
+                Loader {
+                    id: leadEpisodes
+                    active: page.led && lead.expanded || leadFold.shown > 0
                     width: parent.width
-                    implicitHeight: page.compactEpisodes ? (heroCompactPanel.implicitHeight + 16)
-                                                         : (heroCardsPanel.implicitHeight + 20)
-
-                    // OPTION B ("cards", default): Elevated Theme.raised panel + 2 px #2f81f7 left guide.
-                    Rectangle {
-                        id: heroCardsPanel
-                        visible: !page.compactEpisodes
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.leftMargin: 32
-                        anchors.rightMargin: 32
-                        anchors.topMargin: 12
-                        implicitHeight: heroCardsColumn.implicitHeight + 12
-                        height: implicitHeight
-                        radius: Theme.radius
-                        color: Theme.raised
-                        border.width: 1
-                        border.color: Theme.stroke
-                        clip: true
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 1
-                            anchors.top: parent.top
-                            anchors.topMargin: 6
-                            anchors.bottom: parent.bottom
-                            anchors.bottomMargin: 6
-                            width: 2
-                            radius: 1
-                            color: Theme.accent
-                        }
-
-                        Column {
-                            id: heroCardsColumn
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.leftMargin: 4
-                            anchors.topMargin: 6
-
-                            Repeater {
-                                model: !page.compactEpisodes && (heroEpisodesBox.open || heroEpisodesBox.shown > 0)
-                                       ? page.downloads.headerTasks : null
-
-                                EpisodeLine {
-                                    width: heroCardsColumn.width
-                                    downloads: page.downloads
-                                    compactMode: false
-                                    narrow: page.narrow
-                                    showDivider: index < page.downloads.headerTaskCount - 1
-                                    onCancelRequested: (taskId, label, partial) =>
-                                        page.askCancelEpisode(taskId, label, page.downloads.headerTitle, partial)
-                                }
-                            }
-                        }
-                    }
-
-                    // OPTION C ("compact"): Dense 36 px 1-line table with column header.
-                    Column {
-                        id: heroCompactPanel
-                        visible: page.compactEpisodes
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.leftMargin: 32
-                        anchors.rightMargin: 32
-                        anchors.topMargin: 8
-
-                        Item {
-                            width: parent.width
-                            height: 24
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                spacing: page.narrow ? 10 : 12
-
-                                Label {
-                                    Layout.fillWidth: false
-                                    Layout.preferredWidth: 68
-                                    Layout.minimumWidth: 68
-                                    Layout.maximumWidth: 68
-                                    text: "EP."
-                                    color: Theme.muted
-                                    font.pixelSize: Theme.micro
-                                    font.weight: Font.Bold
-                                }
-                                Label {
-                                    Layout.fillWidth: false
-                                    Layout.preferredWidth: page.narrow ? 132 : 210
-                                    Layout.minimumWidth: page.narrow ? 132 : 210
-                                    Layout.maximumWidth: page.narrow ? 132 : 210
-                                    text: "PROGRESO"
-                                    color: Theme.muted
-                                    font.pixelSize: Theme.micro
-                                    font.weight: Font.Bold
-                                }
-                                Label {
-                                    Layout.fillWidth: false
-                                    Layout.preferredWidth: page.narrow ? 92 : 120
-                                    Layout.minimumWidth: page.narrow ? 92 : 120
-                                    Layout.maximumWidth: page.narrow ? 92 : 120
-                                    text: "ESTADO"
-                                    color: Theme.muted
-                                    font.pixelSize: Theme.micro
-                                    font.weight: Font.Bold
-                                }
-                                Label {
-                                    visible: !page.narrow
-                                    Layout.fillWidth: false
-                                    Layout.preferredWidth: 96
-                                    Layout.minimumWidth: 96
-                                    Layout.maximumWidth: 96
-                                    text: "VELOCIDAD"
-                                    color: Theme.muted
-                                    font.pixelSize: Theme.micro
-                                    font.weight: Font.Bold
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    text: "TAMAÑO · RESTANTE"
-                                    color: Theme.muted
-                                    font.pixelSize: Theme.micro
-                                    font.weight: Font.Bold
-                                    elide: Text.ElideRight
-                                }
-                                Item {
-                                    Layout.preferredWidth: 112
-                                    Layout.minimumWidth: 112
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            width: parent.width
-                            height: 1
-                            color: Theme.stroke
-                            opacity: 0.7
-                        }
-
-                        Repeater {
-                            model: page.compactEpisodes && (heroEpisodesBox.open || heroEpisodesBox.shown > 0)
-                                   ? page.downloads.headerTasks : null
-
-                            EpisodeLine {
-                                width: heroCompactPanel.width
-                                downloads: page.downloads
-                                compactMode: true
-                                narrow: page.narrow
-                                showDivider: index < page.downloads.headerTaskCount - 1
-                                onCancelRequested: (taskId, label, partial) =>
-                                    page.askCancelEpisode(taskId, label, page.downloads.headerTitle, partial)
-                            }
-                        }
-
-                        Rectangle {
-                            width: parent.width
-                            height: 1
-                            color: Theme.stroke
-                            opacity: 0.8
-                        }
-                    }
-                }
-            }
-
-            // Other series transferring in parallel right below the Hero's expanded episodes.
-            SectionHeading {
-                Layout.fillWidth: true
-                Layout.topMargin: 16
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                Layout.bottomMargin: 8
-                visible: page.downloads.active.count > 0
-                text: "También descargando"
-                count: page.downloads.active.count
-                folded: page.activeFolded
-                onClicked: page.activeFolded = !page.activeFolded
-            }
-
-            Fold {
-                open: !page.activeFolded && page.downloads.active.count > 0
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: contentHeight
-                    interactive: false
-                    model: page.downloads.active
-                    Accessible.name: "También descargando"
-
-                    displaced: Transition { NumberAnimation { property: "y"; duration: 200; easing.type: Easing.OutCubic } }
-                    add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200 } }
-                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 150 } }
-
-                    delegate: SeriesRow {
-                        id: activeRow
+                    sourceComponent: EpisodeList {
+                        episodes: page.downloads.headerTasks
                         downloads: page.downloads
-                        activeSection: true
-                        queued: true
-                        draggable: false
-                        compactEpisodes: page.compactEpisodes
-                        expanded: page.expanded[slug] === true
-                        barWidth: page.barWidth
-                        onToggled: page.toggle(slug)
-                        onMenuRequested: anchor => queueMenu.showFor(activeRow, anchor)
-                        onEpisodeCancelRequested: (taskId, label, partial) =>
-                            page.askCancelEpisode(taskId, label, title, partial)
+                        slug: page.downloads.headerSlug
+                        compact: page.compact
+                        narrow: width < 900
+                        viewTop: sections.viewTop - leadFold.y
+                        viewHeight: scroll.height
+                        onMenuRequested: (episode, anchor) => {
+                            taskMenu.series = page.downloads.headerTitle
+                            taskMenu.showFor(episode, anchor)
+                        }
+                        onCancelRequested: episode => page.askCancelEpisode(episode.taskId, episode.label,
+                                                                            page.downloads.headerTitle, episode.partial)
                     }
                 }
             }
 
-            // Nothing after the series on view, but episodes the library is missing: shown under
-            // its own heading with the pending series rows instead of an empty void.
-            SectionHeading {
-                Layout.fillWidth: true
-                Layout.topMargin: 16
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                Layout.bottomMargin: 8
-                visible: page.downloads.queue.count === 0 && page.library.pendingCount > 0
-                text: "Pendientes en tu biblioteca"
-                count: page.library.downloadCount
-                folded: page.pendingFolded
-                onClicked: page.pendingFolded = !page.pendingFolded
-
-                Button {
-                    highlighted: true
-                    visible: page.library.pendingCount > 1
-                    text: "Descargar " + page.library.pendingCount + " episodios"
-                    icon.source: Theme.source(Theme.icon.download)
-                    onClicked: page.downloadPending()
+            component Section: SeriesSection {
+                id: section
+                width: sections.width
+                view: scroll
+                viewTop: sections.viewTop - y
+                downloads: page.downloads
+                compact: page.compact
+                unfolded: page.expanded
+                onSeriesToggled: slug => page.toggle(slug)
+                onMenuRequested: (row, anchor) => seriesMenu.showFor(row, anchor, finished)
+                onEpisodeMenuRequested: (series, episode, anchor) => {
+                    taskMenu.series = series
+                    taskMenu.showFor(episode, anchor)
                 }
+                onEpisodeCancelRequested: (series, episode) =>
+                    page.askCancelEpisode(episode.taskId, episode.label, series, episode.partial)
+                onStepped: way => page.step(section, way)
+                onFocusLeft: (slug, index) => Qt.callLater(page.refocus, section, slug, index)
             }
 
-            Fold {
-                open: !page.pendingFolded && page.downloads.queue.count === 0
-                      && page.library.pendingCount > 0
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: contentHeight
-                    interactive: false
-                    model: page.library.downloadShelf
-                    Accessible.name: "Pendientes en tu biblioteca"
-
-                    delegate: Item {
-                        id: pendingItem
-
-                        required property string slug
-                        required property string title
-                        required property url posterUrl
-                        required property string caption
-
-                        width: ListView.view ? ListView.view.width : 0
-                        height: 84
-
-                        HoverHandler { id: pendingHover }
-
-                        // Row open trigger kept as a sibling of the button (zero nested buttons).
-                        AbstractButton {
-                            id: pendingRow
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            focusPolicy: Qt.StrongFocus
-                            Accessible.role: Accessible.Button
-                            Accessible.name: pendingItem.title + ", " + pendingItem.caption
-                            Accessible.onPressAction: pendingRow.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                pendingRow.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                pendingRow.click()
-                            }
-                            onClicked: page.openAnime(pendingItem.slug)
-
-                            background: Rectangle {
-                                x: 16
-                                width: parent.width - 32
-                                radius: Theme.radius
-                                color: pendingRow.down ? Theme.raised
-                                       : (pendingRow.hovered || pendingHover.hovered)
-                                         ? Theme.hover : "transparent"
-                                FocusRing { target: pendingRow; radiusInside: Theme.radius }
-                            }
-
-                            contentItem: Item {}
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 32
-                            anchors.rightMargin: 32
-                            spacing: 16
-
-                            Picture {
-                                Layout.preferredWidth: 48
-                                Layout.preferredHeight: 68
-                                Layout.alignment: Qt.AlignVCenter
-                                source: pendingItem.posterUrl
-                                Accessible.ignored: true
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignVCenter
-                                spacing: 3
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: pendingItem.title
-                                    color: Theme.ink
-                                    font.pixelSize: Theme.body
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: pendingItem.caption
-                                    color: Theme.muted
-                                    font.pixelSize: Theme.caption
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            Button {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: "Descargar"
-                                highlighted: page.empty && page.library.pendingCount === 1
-                                icon.source: Theme.source(Theme.icon.download)
-                                Accessible.name: "Descargar " + pendingItem.title
-                                onClicked: {
-                                    const failure = page.library.downloadPendingOf(pendingItem.slug)
-                                    if (failure)
-                                        page.app.message(failure, true)
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: 32
-                            anchors.rightMargin: 32
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: Theme.stroke
-                            opacity: 0.5
-                        }
-                    }
-                }
+            Section {
+                id: activeSection
+                title: "También descargando"
+                series: page.downloads.active
+                folded: page.activeFolded
+                onFoldToggled: page.activeFolded = !page.activeFolded
             }
-
-            // Only with something in it, or the empty-state prompt when nothing is pending anywhere.
-            SectionHeading {
-                Layout.fillWidth: true
-                Layout.topMargin: 16
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                Layout.bottomMargin: 8
-                visible: page.downloads.queue.count > 0
-                         || (page.empty && page.library.pendingCount === 0)
-                text: "A continuación"
-                count: page.downloads.queue.count
+            Section {
+                id: queueSection
+                title: "A continuación"
+                series: page.downloads.queue
+                sortable: true
                 folded: page.queueFolded
-                onClicked: page.queueFolded = !page.queueFolded
+                onFoldToggled: page.queueFolded = !page.queueFolded
             }
 
-            Fold {
-                open: !page.queueFolded
-                      && (page.downloads.queue.count > 0
-                          || (page.empty && page.library.pendingCount === 0))
+            Column {
+                visible: page.pending
+                width: parent.width
+                spacing: 2
 
-                RowLayout {
-                    visible: page.empty && page.library.pendingCount === 0
-                    Layout.leftMargin: 32
-                    Layout.bottomMargin: 8
-                    spacing: 16
-
-                    Label {
-                        text: "No hay descargas en cola"
-                        color: Theme.muted
-                        font.pixelSize: Theme.body
-                    }
+                SectionHeading {
+                    width: parent.width
+                    title: "Para descargar"
+                    count: page.library.downloadCount
+                    folded: page.pendingFolded
+                    onToggled: page.pendingFolded = !page.pendingFolded
 
                     Button {
-                        highlighted: true
-                        text: "Explorar el catálogo"
-                        onClicked: page.browseCatalog()
+                        visible: page.library.pendingCount > 1
+                        highlighted: page.empty
+                        text: "Descargar " + page.library.pendingCount + " episodios"
+                        icon.source: Theme.source(Theme.icon.download)
+                        icon.width: 14
+                        icon.height: 14
+                        onClicked: page.downloadPending()
                     }
                 }
-
-                ListView {
-                    id: queueList
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: contentHeight
-                    interactive: false
-                    model: page.downloads.queue
-                    Accessible.name: "A continuación"
-
-                    move: Transition { NumberAnimation { property: "y"; duration: 200; easing.type: Easing.OutCubic } }
-                    moveDisplaced: Transition { NumberAnimation { property: "y"; duration: 200; easing.type: Easing.OutCubic } }
-                    displaced: Transition { NumberAnimation { property: "y"; duration: 200; easing.type: Easing.OutCubic } }
-                    add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200 } }
-                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 150 } }
-
-                    delegate: SeriesRow {
-                        id: row
-                        downloads: page.downloads
-                        queued: true
-                        compactEpisodes: page.compactEpisodes
-                        expanded: page.expanded[slug] === true
-                        barWidth: page.barWidth
-                        displacement: page.displacement(index)
-                        onToggled: page.toggle(slug)
-                        onMenuRequested: anchor => queueMenu.showFor(row, anchor)
-                        onEpisodeCancelRequested: (taskId, label, partial) =>
-                            page.askCancelEpisode(taskId, label, title, partial)
-                        onMoveRequested: step => page.downloads.moveSeries(index, index + step)
-                        onDragOffsetChanged: if (dragging) page.trackDrag(row)
-                        onDragFinished: page.dropSeries(index)
+                Repeater {
+                    model: page.pending && !page.pendingFolded ? page.library.downloadShelf : null
+                    delegate: PendingRow {
+                        width: sections.width
+                        compact: page.compact
+                        onOpened: page.openAnime(slug)
+                        onDownloadRequested: {
+                            const failure = page.library.downloadPendingOf(slug)
+                            if (failure)
+                                page.app.message(failure, true)
+                        }
                     }
                 }
             }
 
-            // Only with something in it.
-            SectionHeading {
-                Layout.fillWidth: true
-                Layout.topMargin: 24
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                Layout.bottomMargin: 8
-                visible: page.downloads.completed.count > 0
-                text: "Completadas"
-                count: page.downloads.completed.count
+            Section {
+                id: completedSection
+                title: "Completadas"
+                series: page.downloads.completed
+                finished: true
                 folded: page.completedFolded
-                onClicked: page.completedFolded = !page.completedFolded
-
-                // The files stay; confirm before clearing the completed list.
-                Button {
-                    id: clearCompletedButton
-                    visible: page.downloads.completed.count > 0
-                    text: "Quitar todas"
-                    Accessible.name: "Quitar todas las descargas completadas de la lista"
-                    onClicked: clearCompletedDialog.open()
+                onFoldToggled: page.completedFolded = !page.completedFolded
+                tools: Button {
+                    flat: true
+                    text: "Vaciar la lista"
+                    Accessible.name: "Vaciar la lista de completadas"
+                    onClicked: page.downloads.clearCompleted()
                 }
             }
 
-            Fold {
-                open: !page.completedFolded && page.downloads.completed.count > 0
-                Layout.bottomMargin: 24
-
-                ListView {
-                    id: completedList
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: contentHeight
-                    interactive: false
-                    model: page.downloads.completed
-                    Accessible.name: "Completadas"
-
-                    displaced: Transition { NumberAnimation { property: "y"; duration: 200; easing.type: Easing.OutCubic } }
-                    add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200 } }
-                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 150 } }
-
-                    delegate: SeriesRow {
-                        id: done
-                        downloads: page.downloads
-                        queued: false
-                        compactEpisodes: page.compactEpisodes
-                        expanded: page.expanded[slug] === true
-                        barWidth: page.barWidth
-                        onToggled: page.toggle(slug)
-                        onMenuRequested: anchor => completedMenu.showFor(done, anchor)
-                        onEpisodeCancelRequested: (taskId, label, partial) =>
-                            page.askCancelEpisode(taskId, label, title, partial)
-                    }
-                }
+            EmptyState {
+                visible: page.empty && !page.pending
+                width: parent.width
+                topPadding: Math.max(24, Math.round((scroll.height - 420) / 2) - 60)
+                glyph: Theme.icon.download
+                title: "No hay descargas en cola"
+                action: "Explorar el catálogo"
+                onActed: page.browseCatalog()
             }
         }
     }
 
-    // One menu for every series in line; the header's also holds the page's own entry.
-    ActionMenu {
-        id: queueMenu
-
-        property string slug
-        property string name
-        property bool first
-        // Waiting its turn, it can be held: the row's own button is for what transfers.
-        property bool holdable
-        property bool canRetryNow
-        property bool hasForceable
-        property bool hasFolder
-        property string consequence
-        property int cancelCount
-        property bool withPage
-
-        entries: [retryNowEntry, forceEntry, nowEntry, holdEntry, folderEntry, animeEntry,
-            cancelSeparator, cancelEntry, pageSeparator, downloadsFolderEntry]
-
-        function showFor(row, anchor, fromHeader) {
-            slug = row.slug
-            name = row.title
-            first = row.first
-            holdable = row.canPause && !row.running
-            canRetryNow = row.canRetryNow
-            hasForceable = row.hasForceable === true
-            hasFolder = row.hasFolder
-            consequence = row.cancelText
-            cancelCount = row.cancelCount
-            withPage = fromHeader === true
-            queueMenu.show(anchor, true)
-        }
-
-        MenuEntry {
-            id: retryNowEntry
-            wanted: queueMenu.canRetryNow
-            text: "Reintentar ahora"
-            onTriggered: page.downloads.retryWaiting(queueMenu.slug)
-        }
-        MenuEntry {
-            id: forceEntry
-            wanted: queueMenu.hasForceable
-            text: "Forzar descarga"
-            onTriggered: page.downloads.forceSeries(queueMenu.slug)
-        }
-        MenuEntry {
-            id: nowEntry
-            wanted: !queueMenu.first
-            text: "Descargar ahora"
-            onTriggered: page.downloads.prioritize(queueMenu.slug)
-        }
-        MenuEntry {
-            id: holdEntry
-            wanted: queueMenu.holdable
-            text: "Pausar"
-            onTriggered: page.downloads.pauseSeries(queueMenu.slug)
-        }
-        MenuEntry {
-            id: folderEntry
-            text: "Abrir la carpeta"
-            enabled: queueMenu.hasFolder
-            onTriggered: page.downloads.openSeriesFolder(queueMenu.slug)
-        }
-        MenuEntry {
-            id: animeEntry
-            text: "Ir al anime"
-            onTriggered: page.openAnime(queueMenu.slug)
-        }
-        MenuSeparator {
-            id: cancelSeparator
-            property bool separator: true
-        }
-        MenuEntry {
-            id: cancelEntry
-            text: page.cancelScope(queueMenu.cancelCount) + (queueMenu.consequence !== "" ? "…" : "")
-            onTriggered: page.askCancel(queueMenu.slug, queueMenu.name, queueMenu.consequence,
-                                        queueMenu.cancelCount)
-        }
-        MenuSeparator {
-            id: pageSeparator
-            property bool separator: true
-        }
-        MenuEntry {
-            id: downloadsFolderEntry
-            wanted: queueMenu.withPage
-            text: "Abrir la carpeta de descargas"
-            onTriggered: page.app.openDownloadFolder()
-        }
+    TabsScrim {
+        width: parent.width
+        veil: Math.max(0, Math.min(1, scroll.contentY / 60))
     }
 
-    // One menu for every completed series.
-    ActionMenu {
-        id: completedMenu
-
-        property string slug
-        property string name
-        property int files
-        property string diskText
-        property bool filesGone
-
-        entries: [againEntry, completedAnimeEntry, completedRemoveEntry]
-
-        function showFor(row, anchor) {
-            slug = row.slug
-            name = row.title
-            files = row.filesOnDisk
-            diskText = row.diskText
-            filesGone = row.filesGone
-            completedMenu.show(anchor, true)
-        }
-
-        MenuEntry {
-            id: againEntry
-            wanted: completedMenu.filesGone
-            text: "Volver a descargar"
-            onTriggered: page.downloads.downloadAgain(completedMenu.slug)
-        }
-        MenuEntry {
-            id: completedAnimeEntry
-            text: "Ir al anime"
-            onTriggered: page.openAnime(completedMenu.slug)
-        }
-        MenuEntry {
-            id: completedRemoveEntry
-            text: completedMenu.files > 0 ? "Quitar…" : "Quitar de la lista"
-            onTriggered: page.askRemove(completedMenu.slug, completedMenu.name, completedMenu.files,
-                                        completedMenu.diskText)
-        }
+    SeriesMenu {
+        id: seriesMenu
+        downloads: page.downloads
+        onAnimeRequested: slug => page.openAnime(slug)
+        onCancelRequested: (slug, name, consequence, count) => page.askCancel(slug, name, consequence, count)
+        onRemoveRequested: (slug, name, files, diskText) => page.askRemove(slug, name, files, diskText)
+    }
+    TaskMenu {
+        id: taskMenu
+        property string series
+        downloads: page.downloads
+        onCancelRequested: (taskId, label, partial) => page.askCancelEpisode(taskId, label, series, partial)
     }
 
     ConfirmDialog { id: confirm }
 
     ModalDialog {
-        id: cancelDialog
-
-        property string slug
-        property var taskId: -1
-        property string consequence
-        property string action: "Cancelar la descarga"
-
-        width: Math.min(Math.max(460, implicitHeaderWidth), parent.width - 48)
-        onOpened: cancelPrimary.forceActiveFocus(InputModality.reason)
-
-        Label {
-            width: cancelDialog.availableWidth
-            text: cancelDialog.consequence
-            color: Theme.ink
-            font.pixelSize: Theme.body
-            wrapMode: Text.Wrap
-        }
-
-        footer: DialogButtonBox {
-            defaultButton: cancelPrimary
-            Button {
-                id: cancelPrimary
-                highlighted: true
-                text: cancelDialog.action
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            }
-            Button {
-                id: keepDownloadingButton
-                text: "Seguir descargando"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
-
-        onAccepted: taskId >= 0 ? page.downloads.cancel(taskId) : page.downloads.cancelSeries(slug)
-    }
-
-    ModalDialog {
         id: removeDialog
 
         property string slug
-        property string consequence
+        property string detail
 
-        width: Math.min(Math.max(520, implicitHeaderWidth), parent.width - 48)
-        onOpened: removePrimary.forceActiveFocus(InputModality.reason)
+        width: Math.min(Math.max(520, implicitFooterWidth), parent.width - 48)
+        onOpened: removeButton.forceActiveFocus(InputModality.reason)
+        onAccepted: page.downloads.forgetSeries(slug)
 
         Label {
             width: removeDialog.availableWidth
-            text: removeDialog.consequence
-            color: Theme.ink
-            font.pixelSize: Theme.body
+            text: removeDialog.detail
+            color: Tokens.secondary
             wrapMode: Text.Wrap
         }
 
         footer: DialogButtonBox {
-            defaultButton: removePrimary
+            defaultButton: removeButton
             Button {
-                id: removePrimary
-                highlighted: true
+                id: removeButton
                 text: "Quitar de la lista"
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
@@ -926,43 +365,5 @@ Item {
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
             }
         }
-
-        onAccepted: page.downloads.forgetSeries(slug)
-    }
-
-    ModalDialog {
-        id: clearCompletedDialog
-
-        width: Math.min(480, parent ? parent.width - 48 : 480)
-        onAboutToShow: title = page.downloads.completed.count === 1
-                               ? "¿Quitar 1 anime de Completadas?"
-                               : "¿Quitar " + page.downloads.completed.count + " animes de Completadas?"
-        onOpened: clearCompletedPrimary.forceActiveFocus(InputModality.reason)
-
-        Label {
-            width: Math.max(0, clearCompletedDialog.width - clearCompletedDialog.leftPadding
-                               - clearCompletedDialog.rightPadding)
-            text: "Se vaciará la lista de Completadas. Los archivos descargados seguirán intactos en el disco."
-            color: Theme.ink
-            font.pixelSize: Theme.body
-            wrapMode: Text.Wrap
-        }
-
-        footer: DialogButtonBox {
-            defaultButton: clearCompletedPrimary
-            Button {
-                id: clearCompletedPrimary
-                highlighted: true
-                text: "Quitar todas"
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            }
-            Button {
-                id: clearCompletedCancelButton
-                text: "Cancelar"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
-
-        onAccepted: page.downloads.clearCompleted()
     }
 }

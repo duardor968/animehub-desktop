@@ -2,18 +2,14 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// Thin QML wrapper over the native C++ Scene Graph SpeedGraphItem: renders stacked native and
-// JDownloader bars, the bottom hairline, and the dashed coral speed-limit threshold in a single
-// draw call with zero per-bar QQuickItem children and zero work while hidden.
+// The speed of the last minutes, AnimeHub's own under JDownloader's, with the limit as a dashed line.
 SpeedGraphItem {
-    id: root
-
     implicitWidth: 240
-    implicitHeight: 72
-    accentColor: Theme.accent
-    jdColor: Theme.muted
-    limitColor: Theme.limitLine
-    axisColor: Theme.stroke
+    implicitHeight: 70
+    accentColor: Tokens.accent
+    jdColor: Tokens.muted
+    limitColor: Tokens.danger
+    axisColor: Tokens.hairline
     Accessible.role: Accessible.Graphic
     Accessible.name: "Gráfica de velocidad de descarga"
 }

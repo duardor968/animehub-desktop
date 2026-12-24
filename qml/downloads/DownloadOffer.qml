@@ -43,9 +43,11 @@ ModalDialog {
             // Also while the last one is still closing.
             if (dialog.downloads.offer !== "")
                 dialog.open()
-            else if (dialog.downloads.offer === "" && dialog.visible)
+            else if (dialog.visible)
                 dialog.close()
         }
+        // The action of a failure in Descargas is the same way in.
+        function onJdownloaderRequested() { dialog.setupRequested() }
     }
 
     // Fixed widths: a Dialog loops when its content follows it.
@@ -64,8 +66,8 @@ ModalDialog {
         Label {
             Layout.preferredWidth: 432
             wrapMode: Text.Wrap
-            color: Theme.ink
-            font.pixelSize: Theme.body
+            color: Tokens.secondary
+            lineHeight: 1.2
             text: dialog.downloads.offerText
         }
 
@@ -79,7 +81,6 @@ ModalDialog {
         defaultButton: acceptButton
         Button {
             id: acceptButton
-            highlighted: true
             text: dialog.jdownloader ? "Usar JDownloader" : "Activar y reintentar"
             DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
         }

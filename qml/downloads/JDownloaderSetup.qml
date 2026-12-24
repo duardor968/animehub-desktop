@@ -88,40 +88,28 @@ ModalDialog {
             Layout.leftMargin: dialog.padding
             Layout.rightMargin: dialog.padding
             text: dialog.title
-            color: Theme.ink
-            font.pixelSize: Theme.heading
+            font.family: Tokens.display
+            font.pixelSize: Tokens.sectionSize
             font.weight: Font.DemiBold
             Accessible.role: Accessible.Heading
         }
         Label {
             Layout.leftMargin: dialog.padding
             Layout.rightMargin: dialog.padding
+            Layout.bottomMargin: 12
             text: "Paso " + (dialog.step - dialog.first + 1) + " de " + (3 - dialog.first) + " · "
                   + dialog.names[dialog.step]
-            color: Theme.muted
-            font.pixelSize: Theme.body
+            color: Tokens.muted
         }
     }
 
     component Line: Label {
         Layout.preferredWidth: dialog.columnWidth
-        color: Theme.ink
-        font.pixelSize: Theme.body
-        wrapMode: Text.Wrap
-    }
-    component Note: Label {
-        Layout.preferredWidth: dialog.columnWidth
-        color: Theme.muted
-        font.pixelSize: Theme.body
         wrapMode: Text.Wrap
     }
     component Field: TextField {
         Layout.preferredWidth: 320
         onAccepted: dialog.forward()
-    }
-    // Enter acts on a button inside the steps, not on the footer's main one.
-    component StepButton: Button {
-        id: stepBtn
     }
 
     // Fixed widths: a Dialog loops when its content follows it. Only the step on view
@@ -148,19 +136,22 @@ ModalDialog {
             RowLayout {
                 spacing: 8
 
-                StepButton {
+                Button {
                     text: "Descargar JDownloader"
                     icon.source: Theme.source(Theme.icon.openExternal)
                     onClicked: dialog.jd.openDownloadPage()
                     Accessible.name: "Descargar JDownloader desde jdownloader.org"
                 }
-                StepButton {
+                Button {
                     text: "Elegir…"
                     onClicked: executableFile.open()
                     Accessible.name: "Elegir la aplicación JDownloader"
                 }
             }
-            Note { text: "Si está en otro equipo, continúa." }
+            Line {
+                text: "Si está en otro equipo, pulsa «Siguiente»."
+                color: Tokens.muted
+            }
         }
 
         // How it is reached.
@@ -189,7 +180,7 @@ ModalDialog {
                         Layout.preferredWidth: dialog.columnWidth - 28 - 12 - openJd.implicitWidth
                         text: "1. Abre JDownloader."
                     }
-                    StepButton {
+                    Button {
                         id: openJd
                         text: "Abrir JDownloader"
                         onClicked: dialog.jd.launch()
@@ -284,8 +275,7 @@ ModalDialog {
                 Layout.preferredWidth: dialog.columnWidth
                 visible: !dialog.jd.testing && text !== ""
                 text: dialog.jd.testProblem
-                color: Theme.danger
-                font.pixelSize: Theme.body
+                color: Tokens.danger
                 wrapMode: Text.Wrap
             }
         }
@@ -304,7 +294,6 @@ ModalDialog {
         }
         Button {
             id: primary
-            highlighted: true
             text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
             enabled: dialog.canGoOn && !dialog.jd.testing
             DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
