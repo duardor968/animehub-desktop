@@ -15,6 +15,8 @@ Flow {
     property bool selecting: false
     // Only the main one and «⋯», in the bar that stays when the page scrolls.
     property bool brief: false
+    // The widest its buttons may be: given apart where its own width follows theirs.
+    property real room: width
     // Where the line of its buttons ends, and what it takes whole.
     readonly property real buttonsHeight: buttons.height
     readonly property real buttonsWidth: buttons.fullWidth
@@ -55,7 +57,7 @@ Flow {
         // The first of them: its text is what is cut if there is still no room.
         readonly property Item lead: root.archived ? restore : root.downloadLeads ? download : root.leads ? main : join
 
-        available: root.width
+        available: root.room
         yields: [folder, bell, star, rewatch].concat(lead === join ? [] : join, lead === download ? [] : download)
         overflow: moreButton
 
