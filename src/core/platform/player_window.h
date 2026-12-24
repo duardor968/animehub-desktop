@@ -9,8 +9,8 @@
 #include <memory>
 #include <optional>
 
-// Following an external player that has no IPC of its own (PotPlayer) through its main window.
-// Windows only; on Linux nothing is found.
+// Following an external player that has no IPC of its own (PotPlayer) through its main window,
+// Windows only: on Linux nothing is found. And the end of the process of any player.
 namespace animehub::platform {
 
 struct PlayerWindowSample {

@@ -65,13 +65,22 @@ qt_add_library(animehub-core STATIC
   library/work_folders.h
   network/proxy_config.cpp
   network/proxy_config.h
+  playback/mpv_session.cpp
+  playback/mpv_session.h
+  playback/playback_session.cpp
+  playback/playback_session.h
   playback/player.cpp
   playback/player.h
+  playback/playlist.cpp
+  playback/playlist.h
   playback/playlist_tracker.cpp
   playback/playlist_tracker.h
+  playback/vlc_session.cpp
+  playback/vlc_session.h
   platform/aes.h
   platform/autostart.h
   platform/credentials.h
+  platform/installed_apps.cpp
   platform/installed_apps.h
   platform/notifier.h
   platform/player_window.h
@@ -103,8 +112,9 @@ qt_add_library(animehub-core STATIC
 if(WIN32)
   target_sources(animehub-core PRIVATE
     platform/aes_win.cpp platform/autostart_win.cpp platform/credentials_win.cpp
-    platform/installed_apps_win.cpp platform/notifier_win.cpp platform/notifier_win.h
-    platform/player_window_win.cpp
+    platform/installed_apps_win.cpp platform/message_window.h platform/message_window_win.cpp
+    platform/notifier_win.cpp platform/notifier_win.h platform/player_window_win.cpp
+    playback/mpc_session.cpp playback/mpc_session.h
     platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp)
   target_link_libraries(animehub-core PRIVATE bcrypt advapi32 ole32 oleaut32 runtimeobject
     shlwapi user32 winhttp)
@@ -117,7 +127,8 @@ elseif(LINUX)
     platform/aes_linux.cpp platform/autostart_linux.cpp platform/credentials_linux.cpp
     platform/installed_apps_linux.cpp platform/notifier_linux.cpp
     platform/player_window_linux.cpp
-    platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp)
+    platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp
+    playback/mpris_session.cpp playback/mpris_session.h)
   target_link_libraries(animehub-core PRIVATE OpenSSL::Crypto PkgConfig::LIBSECRET Qt6::DBus)
   # The desktop entry, icon and autostart entry share this name.
   target_compile_definitions(animehub-core PUBLIC ANIMEHUB_APP_ID="io.github.duardor968.AnimeHub")

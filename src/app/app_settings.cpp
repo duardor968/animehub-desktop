@@ -48,6 +48,8 @@ constexpr int kMaxNativeLimitKBps = 1'000'000;
 const auto kPlayer = QStringLiteral("playback/player");
 // Earlier versions only told the system's player from the bundled one.
 const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
+// The default player whose suggestion was answered.
+const auto kPlayerSuggestionAnswered = QStringLiteral("playback/playerSuggestionAnswered");
 const auto kUserMpvConfig = QStringLiteral("playback/userMpvConfig");
 const auto kNotifications = QStringLiteral("notifications/enabled");
 const auto kIncludeSpinOffs = QStringLiteral("library/includeSpinOffs");
@@ -87,7 +89,8 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kScheduleStartAtMs, {&S::scheduleChanged}},
         {kNativeLimitEnabled, {&S::speedLimitChanged}},
         {kNativeLimitKBps, {&S::speedLimitChanged}},
-        {kPlayer, {&S::playerChanged}},
+        {kPlayer, {&S::playerChanged, &S::playerSuggestionChanged}},
+        {kPlayerSuggestionAnswered, {&S::playerSuggestionChanged}},
         {kUserMpvConfig, {&S::userMpvConfigChanged}},
         {kNotifications, {&S::notificationsChanged}},
         {kIncludeSpinOffs, {&S::relationPolicyChanged}},
@@ -242,36 +245,170 @@ QString AppSettings::speedLimitText() const {
     return kSpanish.toString(static_cast<double>(tenths) / 10.0, 'f', 1) + QStringLiteral(" MB/s");
 }
 
-QString AppSettings::player() const {
-    const auto stored = settings_.value(kPlayer).toString();
-    if (stored == u"potplayer") {
-        return potPlayerFound() ? stored : QStringLiteral("system");
+const QList<platform::PlayerApp>& AppSettings::installedPlayers() const {
+    if (!installed_players_) {
+        installed_players_ = player_source_.installed();
     }
+    return *installed_players_;
+}
+
+const std::optional<platform::PlayerApp>& AppSettings::defaultPlayer() const {
+    if (!default_player_) {
+        default_player_ = player_source_.byDefault();
+    }
+    return *default_player_;
+}
+
+void AppSettings::setPlayerSource(PlayerSource source) {
+    player_source_ = std::move(source);
+    refreshPlayers();
+}
+
+void AppSettings::refreshPlayers() {
+    installed_players_.reset();
+    default_player_.reset();
+    emit playersChanged();
+    emit playerChanged();
+    emit playerSuggestionChanged();
+}
+
+QString AppSettings::player() const {
+    auto stored = settings_.value(kPlayer).toString();
     if (stored == u"mpv" || stored == u"system") {
         return stored;
     }
-    return settings_.value(kSystemPlayer, false).toBool() ? QStringLiteral("system")
-                                                          : QStringLiteral("mpv");
+    if (stored.isEmpty()) {
+        return settings_.value(kSystemPlayer, false).toBool() ? QStringLiteral("system")
+                                                              : QStringLiteral("mpv");
+    }
+    const bool found =
+        std::ranges::any_of(installedPlayers(), [&stored](const platform::PlayerApp& app) {
+            return platform::playerKey(app.id) == stored;
+        });
+    return found ? stored : QStringLiteral("system");
 }
 
 void AppSettings::setPlayer(const QString& player) {
-    if (player == u"mpv" || player == u"system" || (player == u"potplayer" && potPlayerFound())) {
-        write(kPlayer, player);
+    const auto options = playerOptions();
+    if (std::ranges::none_of(options, [&player](const QVariant& option) {
+            return option.toMap().value(QStringLiteral("key")).toString() == player;
+        })) {
+        return;
     }
+    const Batch batch(*this);
+    dismissPlayerSuggestion();
+    write(kPlayer, player);
 }
 
 bool AppSettings::potPlayerFound() const {
-    if (!pot_player_found_) {
-        pot_player_found_ = !platform::potPlayerExecutable().isEmpty();
-    }
-    return *pot_player_found_;
+    return std::ranges::contains(installedPlayers(), platform::PlayerId::PotPlayer,
+                                 &platform::PlayerApp::id);
 }
 
-playback::PlayerKind AppSettings::playerKind() const {
+QVariantList AppSettings::playerOptions() const {
+    const auto option = [](const QString& key, const QString& name) {
+        return QVariantMap{{QStringLiteral("key"), key}, {QStringLiteral("name"), name}};
+    };
+#ifdef Q_OS_WIN
+    QVariantList options{option(QStringLiteral("mpv"), QStringLiteral("Incluido (mpv)"))};
+#else
+    QVariantList options{option(QStringLiteral("mpv"), QStringLiteral("mpv"))};
+#endif
+    for (const auto& app : installedPlayers()) {
+        options.append(option(platform::playerKey(app.id), platform::playerName(app.id)));
+    }
+    options.append(option(QStringLiteral("system"), QStringLiteral("Aplicación predeterminada")));
+    return options;
+}
+
+QString AppSettings::playerInfo() const {
+#ifdef Q_OS_WIN
+    QStringList names{QStringLiteral("El reproductor incluido")};
+#else
+    QStringList names{QStringLiteral("mpv")};
+#endif
+    bool showtime = false;
+    for (const auto& app : installedPlayers()) {
+        if (app.id == platform::PlayerId::Showtime) {
+            showtime = true;
+        } else {
+            names.append(platform::playerName(app.id));
+        }
+    }
+    const auto last = names.takeLast();
+    auto text = names.isEmpty()
+                    ? QStringLiteral("%1 guarda el minuto en el que te quedas y sigue con los "
+                                     "siguientes episodios descargados.")
+                          .arg(last)
+                    : QStringLiteral("%1 y %2 guardan el minuto en el que te quedas y siguen con "
+                                     "los siguientes episodios descargados.")
+                          .arg(names.join(QStringLiteral(", ")), last);
+    if (showtime) {
+        text += QStringLiteral(" Showtime guarda el minuto, con un solo episodio cada vez.");
+    }
+    return text + QStringLiteral(" Con otra aplicación, abrir un episodio lo marca como visto.");
+}
+
+QVariantMap AppSettings::playerSuggestion() const {
+    const auto current = player();
+    if (current == u"system") {
+        return {}; // that player is the one in use
+    }
+    const auto& app = defaultPlayer();
+    if (!app || settings_.value(kPlayerSuggestionAnswered) == platform::playerKey(app->id)) {
+        return {};
+    }
+    const auto name = platform::playerName(app->id);
+    auto text =
+        QStringLiteral("%1 es tu reproductor predeterminado. También puede guardar el minuto "
+                       "en el que te quedas y seguir con los siguientes episodios.");
+    if (app->id == platform::PlayerId::Mpv) {
+#ifdef Q_OS_WIN
+        // The user's own mpv, apart from the bundled one.
+        text = QStringLiteral("Tu %1 es el reproductor predeterminado. También puede guardar el "
+                              "minuto en el que te quedas y seguir con los siguientes episodios, "
+                              "con tu configuración.");
+#else
+        return {}; // the system's mpv is the one "mpv" uses
+#endif
+    } else if (app->id == platform::PlayerId::Showtime) {
+        text = QStringLiteral("%1 es tu reproductor predeterminado. También puede guardar el "
+                              "minuto en el que te quedas.");
+    } else if (platform::playerKey(app->id) == current) {
+        return {};
+    }
+    return {{QStringLiteral("text"), text.arg(name)},
+            {QStringLiteral("action"), QStringLiteral("Usar %1").arg(name)},
+            {QStringLiteral("dismiss"), QStringLiteral("No volver a mostrar")}};
+}
+
+void AppSettings::acceptPlayerSuggestion() {
+    if (playerSuggestion().isEmpty()) {
+        return;
+    }
+    // The user's own mpv is only reached as the system's player.
+    const auto id = defaultPlayer()->id;
+    setPlayer(id == platform::PlayerId::Mpv ? QStringLiteral("system") : platform::playerKey(id));
+}
+
+void AppSettings::dismissPlayerSuggestion() {
+    if (!playerSuggestion().isEmpty()) {
+        write(kPlayerSuggestionAnswered, platform::playerKey(defaultPlayer()->id));
+    }
+}
+
+AppSettings::PlayerChoice AppSettings::playerChoice() {
+    installed_players_.reset(); // one may have gone since
     const auto chosen = player();
-    return chosen == u"potplayer" ? playback::PlayerKind::PotPlayer
-           : chosen == u"system"  ? playback::PlayerKind::System
-                                  : playback::PlayerKind::Bundled;
+    if (chosen == u"mpv") {
+        return {};
+    }
+    for (const auto& app : installedPlayers()) {
+        if (platform::playerKey(app.id) == chosen) {
+            return {.kind = playback::PlayerKind::App, .app = app};
+        }
+    }
+    return {.kind = playback::PlayerKind::System, .app = {}};
 }
 
 bool AppSettings::userMpvConfig() const {

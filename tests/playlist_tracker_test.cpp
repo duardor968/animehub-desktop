@@ -154,20 +154,20 @@ private slots:
     // Marked as watched while it plays, it stays so, at the next position and when the player
     // closes; the position of an episode nobody marked is still kept.
     void aMarkWhileItPlaysStays() {
-        FakeWindow window;
-        window.push(at(1, 60'000));
+        const auto window = std::make_shared<FakeWindow>();
+        window->push(at(1, 60'000));
         playback::PlaylistTracker tracker(
-            *library_, {folder_}, [&window] { return window.next(); },
+            *library_, {folder_}, [window] { return window->next(); },
             std::chrono::milliseconds(10));
         QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watching, 5000);
         QVERIFY(library_->markEpisodes(kSlug, {1}, true));
         QTest::qWait(5200); // the next time it saves
-        window.push(at(1, 65'000));
-        QTRY_VERIFY_WITH_TIMEOUT(window.drained(), 5000);
-        const int looks = window.looks();
-        QTRY_VERIFY(window.looks() > looks);
+        window->push(at(1, 65'000));
+        QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
+        const int looks = window->looks();
+        QTRY_VERIFY(window->looks() > looks);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
-        window.push(at(2, 60'000));
+        window->push(at(2, 60'000));
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).state, library::WatchState::Watching, 5000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
         tracker.finish();
@@ -221,10 +221,11 @@ private slots:
         playback::Player player(
             *library_,
             [&] {
-                return playback::PlayerSettings{.kind = playback::PlayerKind::PotPlayer,
-                                                .potPlayerExecutable =
-                                                    QStringLiteral("PotPlayerMini64.exe"),
-                                                .potPlayer = control};
+                return playback::PlayerSettings{
+                    .kind = playback::PlayerKind::App,
+                    .app = platform::PlayerApp{.id = platform::PlayerId::PotPlayer,
+                                               .program = QStringLiteral("PotPlayerMini64.exe")},
+                    .potPlayer = control};
             },
             [](const QString&) { return false; });
 

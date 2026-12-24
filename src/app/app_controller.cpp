@@ -349,8 +349,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
     player_ = std::make_unique<playback::Player>(
         *library_repository_,
         [this] {
+            auto choice = settings_->playerChoice();
             return playback::PlayerSettings{
-                .kind = settings_->playerKind(),
+                .kind = choice.kind,
                 .mpvExecutable = mpvExecutable(paths_.engines),
                 .configDirectory = QDir(paths_.data).filePath(QStringLiteral("mpv")),
                 // Shipped next to the executable, so an update of the app updates it.
@@ -362,15 +363,17 @@ AppController::AppController(AppPaths paths, QObject* parent)
                 .userMpvConfig = settings_->userMpvConfig(),
 #endif
                 .episodeLabel = display::episode,
-                .potPlayerExecutable = platform::potPlayerExecutable(),
-                .potPlayer = playback::platformPotPlayer(),
-                .systemApplication = platform::defaultApplication};
+                .app = std::move(choice.app),
+                .systemPlayer = platform::defaultPlayer,
+                .potPlayer = playback::platformPotPlayer()};
         },
         [this](const QString& path) {
             return !paths_.isolated && !paths_.smoke && shell::open(path);
         });
     connect(player_.get(), &playback::Player::progressChanged, library_.get(),
             &library::LibraryService::announce);
+    connect(player_.get(), &playback::Player::problem, this,
+            [this](const QString& text) { emit message(text, true); });
 
     const Services::Shell anime_shell{.open =
                                           [this](const QString& path) {

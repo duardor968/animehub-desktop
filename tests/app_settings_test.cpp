@@ -11,11 +11,15 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using namespace animehub;
 using app::AppSettings;
 using downloads::DownloadEngine;
+using platform::PlayerApp;
+using platform::PlayerId;
+using playback::PlayerKind;
 
 namespace {
 
@@ -623,6 +627,155 @@ private slots:
         });
         settings.setJdownloader(AppSettings::JDownloader::Off);
         QVERIFY(stored);
+    }
+
+    // The players found on this computer, between mpv and the system's.
+    void offersThePlayersFound() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        QList<PlayerApp> installed;
+        AppSettings settings(path, root.path());
+        settings.setPlayerSource({.installed = [&installed] { return installed; },
+                                  .byDefault = [] { return std::optional<PlayerApp>(); }});
+        const auto offered = [&settings] {
+            QStringList keys;
+            QStringList names;
+            for (const auto& option : settings.playerOptions()) {
+                keys.append(option.toMap().value(QStringLiteral("key")).toString());
+                names.append(option.toMap().value(QStringLiteral("name")).toString());
+            }
+            return std::pair(keys, names);
+        };
+#ifdef Q_OS_WIN
+        const auto bundled = QStringLiteral("Incluido (mpv)");
+        const auto subject = QStringLiteral("El reproductor incluido");
+#else
+        const auto bundled = QStringLiteral("mpv");
+        const auto subject = QStringLiteral("mpv");
+#endif
+        QCOMPARE(offered().first, (QStringList{QStringLiteral("mpv"), QStringLiteral("system")}));
+        QCOMPARE(offered().second,
+                 (QStringList{bundled, QStringLiteral("Aplicación predeterminada")}));
+        QCOMPARE(settings.playerInfo(),
+                 subject + QStringLiteral(" guarda el minuto en el que te quedas y sigue con los "
+                                          "siguientes episodios descargados. Con otra aplicación, "
+                                          "abrir un episodio lo marca como visto."));
+        settings.setPlayer(QStringLiteral("vlc")); // not there
+        QCOMPARE(settings.player(), QStringLiteral("mpv"));
+        QCOMPARE(settings.playerChoice().kind, PlayerKind::Bundled);
+
+        // Installed since: seen once looked for again.
+        installed = {{.id = PlayerId::PotPlayer, .program = QStringLiteral("p.exe")},
+                     {.id = PlayerId::Vlc, .program = QStringLiteral("v.exe")}};
+        QSignalSpy players(&settings, &AppSettings::playersChanged);
+        settings.refreshPlayers();
+        QCOMPARE(players.size(), 1);
+        QVERIFY(settings.potPlayerFound());
+        QCOMPARE(offered().first, (QStringList{QStringLiteral("mpv"), QStringLiteral("potplayer"),
+                                               QStringLiteral("vlc"), QStringLiteral("system")}));
+        QVERIFY(settings.playerInfo().startsWith(
+            subject + QStringLiteral(", PotPlayer y VLC guardan el minuto en el que te quedas y "
+                                     "siguen con")));
+        settings.setPlayer(QStringLiteral("vlc"));
+        QCOMPARE(settings.player(), QStringLiteral("vlc"));
+        const auto choice = settings.playerChoice();
+        QCOMPARE(choice.kind, PlayerKind::App);
+        QVERIFY(choice.app && *choice.app == installed.at(1));
+
+        // Uninstalled: the next playback goes to the system's, and it is back if installed again.
+        const auto both = std::exchange(installed, {});
+        QCOMPARE(settings.playerChoice().kind, PlayerKind::System);
+        QCOMPARE(settings.player(), QStringLiteral("system"));
+        installed = both;
+        QCOMPARE(settings.playerChoice().kind, PlayerKind::App);
+
+        // What 0.7.1 stored keeps its meaning.
+        QSettings(path, QSettings::IniFormat)
+            .setValue(QStringLiteral("playback/player"), QStringLiteral("potplayer"));
+        AppSettings updated(path, root.path());
+        updated.setPlayerSource({.installed = [&installed] { return installed; },
+                                 .byDefault = [] { return std::optional<PlayerApp>(); }});
+        QCOMPARE(updated.player(), QStringLiteral("potplayer"));
+        QCOMPARE(updated.playerChoice().app->id, PlayerId::PotPlayer);
+    }
+
+    // The system's player, when it can be followed and is not the one in use: offered once.
+    void suggestsTheDefaultPlayer() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        std::optional<PlayerApp> by_default;
+        const PlayerApp vlc{.id = PlayerId::Vlc, .program = QStringLiteral("vlc")};
+        const PlayerApp showtime{.id = PlayerId::Showtime, .program = QStringLiteral("showtime")};
+        const AppSettings::PlayerSource source{
+            .installed = [=] { return QList<PlayerApp>{vlc, showtime}; },
+            .byDefault = [&by_default] { return by_default; }};
+        AppSettings settings(path, root.path());
+        settings.setPlayerSource(source);
+        const auto suggested = [&settings](const QString& key) {
+            return settings.playerSuggestion().value(key).toString();
+        };
+        QVERIFY(settings.playerSuggestion().isEmpty()); // one it cannot follow
+        settings.acceptPlayerSuggestion();
+        QCOMPARE(settings.player(), QStringLiteral("mpv"));
+
+        by_default = vlc;
+        settings.refreshPlayers();
+        QCOMPARE(suggested(QStringLiteral("text")),
+                 QStringLiteral("VLC es tu reproductor predeterminado. También puede guardar el "
+                                "minuto en el que te quedas y seguir con los siguientes "
+                                "episodios."));
+        QCOMPARE(suggested(QStringLiteral("action")), QStringLiteral("Usar VLC"));
+        QCOMPARE(suggested(QStringLiteral("dismiss")), QStringLiteral("No volver a mostrar"));
+        settings.acceptPlayerSuggestion();
+        QCOMPARE(settings.player(), QStringLiteral("vlc"));
+        QVERIFY(settings.playerSuggestion().isEmpty());
+
+        // The choice and its suggestion are what a view reads again, once each.
+        {
+            SettingsSignals spy(settings);
+            settings.setPlayer(QStringLiteral("system"));
+            QCOMPARE(spy.count("playerChanged"), 1);
+            QCOMPARE(spy.count("playerSuggestionChanged"), 1);
+            QCOMPARE(spy.size(), 2);
+        }
+
+        // Answered: not again for the same player, not even back in mpv or after a restart; for a
+        // new default, yes, unless the default is what plays already.
+        settings.setPlayer(QStringLiteral("mpv"));
+        QVERIFY(settings.playerSuggestion().isEmpty());
+        AppSettings reopened(path, root.path());
+        reopened.setPlayerSource(source);
+        QVERIFY(reopened.playerSuggestion().isEmpty());
+        by_default = showtime;
+        settings.refreshPlayers();
+        QCOMPARE(suggested(QStringLiteral("text")),
+                 QStringLiteral("Showtime es tu reproductor predeterminado. También puede guardar "
+                                "el minuto en el que te quedas."));
+        settings.setPlayer(QStringLiteral("system"));
+        QVERIFY(settings.playerSuggestion().isEmpty());
+        QSettings(path, QSettings::IniFormat).remove(QStringLiteral("playback"));
+        AppSettings dismissed(path, root.path());
+        dismissed.setPlayerSource(source);
+        QVERIFY(!dismissed.playerSuggestion().isEmpty());
+        dismissed.dismissPlayerSuggestion();
+        QVERIFY(dismissed.playerSuggestion().isEmpty());
+        QCOMPARE(dismissed.player(), QStringLiteral("mpv"));
+
+        // mpv as the default: on Linux it is the one in use; on Windows, the user's own.
+        by_default = PlayerApp{.id = PlayerId::Mpv, .program = QStringLiteral("mpv")};
+        dismissed.refreshPlayers();
+#ifdef Q_OS_WIN
+        QVERIFY(dismissed.playerSuggestion()
+                    .value(QStringLiteral("text"))
+                    .toString()
+                    .startsWith(QStringLiteral("Tu mpv es el reproductor predeterminado.")));
+        dismissed.acceptPlayerSuggestion();
+        QCOMPARE(dismissed.player(), QStringLiteral("system"));
+#else
+        QVERIFY(dismissed.playerSuggestion().isEmpty());
+#endif
     }
 };
 

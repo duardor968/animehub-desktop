@@ -2,29 +2,37 @@
 #define ANIMEHUB_CORE_PLAYBACK_PLAYER_H
 
 #include "library/library_repository.h"
-#include "playlist_tracker.h"
+#include "platform/installed_apps.h"
+#include "platform/player_window.h"
+#include "playback_session.h"
+#include "playlist.h"
 
-#include <QDateTime>
 #include <QJsonObject>
-#include <QLocalSocket>
 #include <QObject>
-#include <QPointer>
 #include <QTimer>
 
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace animehub::playback {
 
-enum class PlayerKind { Bundled, PotPlayer, System };
+// mpv, the one AnimeHub brings or depends on; another player of this computer; or whatever the
+// system opens the file with.
+enum class PlayerKind { Bundled, App, System };
+
+// Starts a program that outlives AnimeHub and holds nothing of it open. Its process id, or none
+// when it could not start.
+using PlayerStart =
+    std::function<std::optional<qint64>(const QString& program, const QStringList& arguments)>;
 
 // How a followed PotPlayer is started, looked at and closed: the system's
 // (platformPotPlayer()) in the app, fakes in tests.
 struct PotPlayerControl {
-    // Its process id, or none when it could not start.
-    std::function<std::optional<qint64>(const QString& program, const QStringList& arguments)>
-        start;
+    PlayerStart start;
+    // Runs off this thread, and may end after the Player: it owns what it uses.
     std::function<std::optional<platform::PlayerWindowSample>(qint64 pid)> sample;
     std::function<std::unique_ptr<QObject>(qint64 pid, std::function<void()> exited)> watchExit;
     // Only ever for a process `start` returned and still running.
@@ -47,38 +55,21 @@ struct PlayerSettings {
     // Linux: the system's mpv keeps the user's own ~/.config/mpv, and gets only the IPC server,
     // the start position, the titles and the playlist.
     bool userMpvConfig = false;
-    // "Episodio 12,5" for an episode number, as the app shows it.
-    std::function<QString(double number)> episodeLabel;
+    EpisodeLabel episodeLabel;
     // Where mpv saves the screenshots, unless it keeps the user's own setup.
     QString screenshotDirectory = screenshotFolder();
     // Optional launcher override for mpv (used in tests to inject a deterministic IPC peer);
     // unset, Player runs `mpvExecutable` detached via QProcess.
     std::function<bool(const QString& program, const QStringList& arguments)> startMpv;
-    QString potPlayerExecutable;
+    // With PlayerKind::App, the player chosen.
+    std::optional<platform::PlayerApp> app;
+    // The player the system opens a file type with ("mp4"), when AnimeHub can follow it; unset,
+    // the system's player is only ever opened, never followed.
+    std::function<std::optional<platform::PlayerApp>(const QString& suffix)> systemPlayer;
     PotPlayerControl potPlayer;
-    // The program the system opens a file type with (".mp4" -> its executable); unset, the
-    // system's player is only ever opened, never followed.
-    std::function<QString(const QString& suffix)> systemApplication;
+    // Starts any other player; unset, for real.
+    PlayerStart startPlayer;
 };
-
-struct PlayRequest {
-    QString slug;
-    double number = 0;
-    QString filePath;
-    QString title; // shown in the player's window
-    qint64 startMs = 0;
-};
-
-// One file of a playlist handed to an external player.
-struct PlaylistItem {
-    double number = 0;
-    QString filePath; // native separators, as the player gets it
-};
-
-// What an external player plays for `request`: the episode and then the next ones on disk not
-// watched yet, in order, which it goes on to by itself.
-[[nodiscard]] QList<PlaylistItem> playlistFor(library::LibraryRepository& library,
-                                              const PlayRequest& request);
 
 // How PotPlayer is started for `request`: in its own process ("/new"), at the start position,
 // with playlistFor(request). `folders` holds where those files are, for following its window.
@@ -112,15 +103,13 @@ struct MpvLaunch {
 [[nodiscard]] MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& request,
                                   const PlayerSettings& settings, const QString& ipc_server);
 
-// Whether a stop at `position` of `duration` counts as watched: the last 10 %, or the last two
-// minutes of an episode longer than ten (ending and preview).
-[[nodiscard]] bool countsAsWatched(qint64 position_ms, qint64 duration_ms);
-
-// Plays downloaded episodes outside AnimeHub. mpv and PotPlayer (chosen, or the system's player
-// for the file) get the episode and the next unwatched ones on disk as their list. mpv reports
-// the file it plays and its position over IPC, so each episode's progress and "watched" are
-// exact; PotPlayer's window is followed while it goes through them. Any other system player only
-// marks the episode watched when it opens. Closing AnimeHub never stops a video.
+// Plays downloaded episodes outside AnimeHub: in mpv, in another player of this computer or in the
+// system's for the file. One AnimeHub can follow gets the episode and the next unwatched ones on
+// disk as its list, and each episode's progress and "watched" are kept while it goes through them
+// (PlaybackSession). Any other system player only marks the episode watched when it opens.
+//
+// One player at a time: a new playback closes the one AnimeHub had started. Closing AnimeHub never
+// stops a video; opened again, it does not follow that one any more.
 class Player final : public QObject {
     Q_OBJECT
 
@@ -136,34 +125,53 @@ public:
 signals:
     // The library state of this episode changed (progress, watched).
     void progressChanged(const QString& slug, double number);
+    // The player opened, and its playback cannot be followed; or, opened after the previous one
+    // closed, it could not open. Said to the person.
+    void problem(const QString& message);
 
 private:
-    struct Session;
+    using Started = std::expected<void, QString>;
 
-    std::expected<void, QString> playWithMpv(const PlayRequest& request,
-                                             const PlayerSettings& settings);
-    std::expected<void, QString> playWithPotPlayer(const PlayRequest& request,
-                                                   const PlayerSettings& settings,
-                                                   const QString& executable);
-    // Stops following the previous playback, its progress saved; the player stays open.
-    void endPlaylist();
-    // A new playback replaces the PotPlayer AnimeHub started: where it was is saved, then it
-    // closes as when its window is closed.
-    void closePlaylist();
-    void handleMessage(const QByteArray& line);
-    // mpv went on to `path`: the item it left is saved, and positions go to the one it plays.
-    void followFile(const QString& path);
-    void save(bool final_save);
-    void endSession();
+    Started playWithMpv(const PlayRequest& request, const PlayerSettings& settings,
+                        const std::optional<platform::PlayerApp>& app);
+    Started playWithPotPlayer(const PlayRequest& request, const PlayerSettings& settings,
+                              const QString& executable);
+    Started playWithApp(const PlayRequest& request, const PlayerSettings& settings,
+                        const platform::PlayerApp& app);
+    Started playWithVlc(const PlayRequest& request, const PlayerSettings& settings,
+                        const platform::PlayerApp& app);
+#ifdef Q_OS_WIN
+    Started playWithMpc(const PlayRequest& request, const PlayerSettings& settings,
+                        const platform::PlayerApp& app);
+#else
+    Started playWithCelluloid(const PlayRequest& request, const PlayerSettings& settings,
+                              const platform::PlayerApp& app);
+    Started playWithMpris(const PlayRequest& request, const PlayerSettings& settings,
+                          const platform::PlayerApp& app);
+    // `pid` 0: it was already started, and another way to follow it failed.
+    void followOverMpris(const PlayRequest& request, const QList<PlaylistItem>& items,
+                         const platform::PlayerApp& app, qint64 pid);
+#endif
+    // Follows `session`, of `app`, until its player closes or cannot be followed. `lost`, when
+    // given, looks for another way to follow it first.
+    void follow(std::unique_ptr<PlaybackSession> session, const QString& name,
+                std::function<void()> lost = {});
+    // The session is over: its player closed, or goes on by itself.
+    void drop(PlaybackSession* session);
+    // The player followed closes, its progress saved.
+    void closeCurrent();
+    // Starts it once the players closing are gone, or after a few seconds.
+    Started afterClosing(std::function<Started()> start);
+    void startNext();
 
     library::LibraryRepository& library_;
     std::function<PlayerSettings()> settings_;
     std::function<bool(const QString&)> open_with_system_;
-    std::unique_ptr<Session> session_;
-    std::unique_ptr<PlaylistTracker> playlist_;
-    std::unique_ptr<QObject> playlist_exit_;
-    qint64 playlist_pid_ = 0;
-    std::function<void(qint64)> playlist_close_;
+    std::unique_ptr<PlaybackSession> session_;
+    // The ones asked to close, and what waits for them.
+    std::vector<std::unique_ptr<PlaybackSession>> closing_;
+    std::function<Started()> next_;
+    QTimer next_timer_;
 };
 
 } // namespace animehub::playback

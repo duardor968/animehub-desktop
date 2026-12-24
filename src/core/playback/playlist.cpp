@@ -1,0 +1,80 @@
+#include "playlist.h"
+
+#include <QDir>
+#include <QFileInfo>
+
+#include <algorithm>
+#include <utility>
+
+namespace animehub::playback {
+namespace {
+
+constexpr qsizetype kCommandLineBudget = 30'000;
+
+// The most a command line grows by with `argument`: a space, quotes, and an escape for each quote
+// and backslash in it.
+qsizetype commandLineCost(const QString& argument) {
+    return argument.size() + 3 + argument.count(u'"') + argument.count(u'\\');
+}
+
+QString nativeFile(const QString& path) {
+    return QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+}
+
+} // namespace
+
+QString labelOf(double number, const EpisodeLabel& label) {
+    return label ? label(number) : QStringLiteral("Episodio ") + QString::number(number);
+}
+
+QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayRequest& request,
+                                const EpisodeLabel& label) {
+    QList<PlaylistItem> items{{.number = request.number,
+                               .filePath = nativeFile(request.filePath),
+                               .title = request.title}};
+    // "Show · Episodio 3" for the next ones, from the series name the first one's title carries.
+    QString series = request.title;
+    if (const auto suffix = QStringLiteral(" · ") + labelOf(request.number, label);
+        series.endsWith(suffix)) {
+        series.chop(suffix.size());
+    }
+    if (const auto episodes = library.episodes(request.slug)) {
+        auto later = *episodes;
+        std::ranges::sort(later, {}, &library::EpisodeRecord::number);
+        for (const auto& episode : later) {
+            if (episode.number <= request.number || episode.state == library::WatchState::Watched ||
+                episode.filePath.isEmpty() || !QFileInfo(episode.filePath).isFile()) {
+                continue;
+            }
+            items.append(
+                {.number = episode.number,
+                 .filePath = nativeFile(episode.filePath),
+                 .title = series + QStringLiteral(" · ") + labelOf(episode.number, label)});
+        }
+    }
+    return items;
+}
+
+CommandLine::CommandLine(const QString& program, QStringList arguments)
+    : arguments_(std::move(arguments)), length_(commandLineCost(program)) {
+    for (const auto& argument : std::as_const(arguments_)) {
+        length_ += commandLineCost(argument);
+    }
+}
+
+bool CommandLine::addFile(const QStringList& arguments) {
+    qsizetype cost = 0;
+    for (const auto& argument : arguments) {
+        cost += commandLineCost(argument);
+    }
+    if (full_ || (files_ > 0 && length_ + cost > kCommandLineBudget)) {
+        full_ = true;
+        return false;
+    }
+    arguments_ << arguments;
+    length_ += cost;
+    ++files_;
+    return true;
+}
+
+} // namespace animehub::playback

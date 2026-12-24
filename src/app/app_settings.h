@@ -8,8 +8,10 @@
 #include <QSettings>
 #include <QUrl>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QtQmlIntegration>
 
+#include <functional>
 #include <optional>
 
 namespace animehub::app {
@@ -38,9 +40,19 @@ class AppSettings final : public QObject {
     Q_PROPERTY(
         int nativeLimitKBps READ nativeLimitKBps WRITE setNativeLimitKBps NOTIFY speedLimitChanged)
     Q_PROPERTY(QString speedLimitText READ speedLimitText NOTIFY speedLimitChanged)
-    // "mpv" (bundled), "potplayer" (only while it is installed) or "system".
+    // "mpv" (the bundled one; on Linux, the system's), one of the players found on this computer
+    // ("vlc", platform::playerKey) or "system". A player that is no longer there counts as
+    // "system".
     Q_PROPERTY(QString player READ player WRITE setPlayer NOTIFY playerChanged)
     Q_PROPERTY(bool potPlayerFound READ potPlayerFound CONSTANT)
+    // What "Reproductor" offers, in order: [{key, name}], the key as `player` takes it.
+    Q_PROPERTY(QVariantList playerOptions READ playerOptions NOTIFY playersChanged FINAL)
+    // What those players do with the minute, the list and the watched mark.
+    Q_PROPERTY(QString playerInfo READ playerInfo NOTIFY playersChanged FINAL)
+    // The system's default player, when AnimeHub can follow it and does not use it: {text,
+    // action, dismiss}, the notice and its two buttons; empty when there is nothing to suggest.
+    Q_PROPERTY(
+        QVariantMap playerSuggestion READ playerSuggestion NOTIFY playerSuggestionChanged FINAL)
     // Linux: the system's mpv keeps the user's own ~/.config/mpv instead of AnimeHub's profile.
     Q_PROPERTY(bool userMpvConfig READ userMpvConfig WRITE setUserMpvConfig NOTIFY
                    userMpvConfigChanged FINAL)
@@ -138,7 +150,30 @@ public:
     [[nodiscard]] QString player() const;
     void setPlayer(const QString& player);
     [[nodiscard]] bool potPlayerFound() const;
-    [[nodiscard]] playback::PlayerKind playerKind() const;
+    [[nodiscard]] QVariantList playerOptions() const;
+    [[nodiscard]] QString playerInfo() const;
+    [[nodiscard]] QVariantMap playerSuggestion() const;
+    // Looks for the players again: one may have been installed, removed or made the default since.
+    // Ajustes calls it when it opens. On Linux it may take a few tenths of a second.
+    Q_INVOKABLE void refreshPlayers();
+    // The two answers to the suggestion: its player from now on, or not to see it again until the
+    // default changes. Choosing any player answers it too.
+    Q_INVOKABLE void acceptPlayerSuggestion();
+    Q_INVOKABLE void dismissPlayerSuggestion();
+    // The choice, looked for now: `app` is the player's when it is not mpv nor the system's.
+    struct PlayerChoice {
+        playback::PlayerKind kind = playback::PlayerKind::Bundled;
+        std::optional<platform::PlayerApp> app;
+    };
+    [[nodiscard]] PlayerChoice playerChoice();
+    // Where the players come from: this computer, or a test's.
+    struct PlayerSource {
+        std::function<QList<platform::PlayerApp>()> installed = platform::installedPlayers;
+        std::function<std::optional<platform::PlayerApp>()> byDefault = [] {
+            return platform::defaultPlayer(QStringLiteral("mp4"));
+        };
+    };
+    void setPlayerSource(PlayerSource source);
     [[nodiscard]] bool userMpvConfig() const;
     void setUserMpvConfig(bool enabled);
     [[nodiscard]] bool notifications() const;
@@ -224,8 +259,11 @@ signals:
     void providersChanged();
     void dubbedChanged();
     void maxConcurrentChanged();
+    // The players found.
+    void playersChanged();
     void speedLimitChanged();
     void playerChanged();
+    void playerSuggestionChanged();
     void userMpvConfigChanged();
     void notificationsChanged();
     void relationPolicyChanged();
@@ -274,13 +312,19 @@ private:
     // "C:\…\AnimeHub.exe" --tray, with this library's folder when it is not the default one.
     [[nodiscard]] QString startCommand() const;
 
+    [[nodiscard]] const QList<platform::PlayerApp>& installedPlayers() const;
+    // Asked the first time it is needed: on Linux it runs a program.
+    [[nodiscard]] const std::optional<platform::PlayerApp>& defaultPlayer() const;
+
     mutable QSettings settings_;
     QString default_download_directory_;
     bool isolated_ = false;
     int batch_depth_ = 0;
     bool unsynced_ = false;
     QList<Signal> pending_;
-    mutable std::optional<bool> pot_player_found_; // asked once: the registry is slow
+    PlayerSource player_source_;
+    mutable std::optional<QList<platform::PlayerApp>> installed_players_;
+    mutable std::optional<std::optional<platform::PlayerApp>> default_player_;
 };
 
 } // namespace animehub::app

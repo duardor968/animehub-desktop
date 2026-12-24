@@ -1,19 +1,21 @@
 #include "player.h"
 
-#include "platform/installed_apps.h"
-#include "platform/player_window.h"
+#include "mpv_session.h"
+#include "playlist_tracker.h"
+#include "vlc_session.h"
 
-#include <QCoreApplication>
+#ifdef Q_OS_WIN
+#include "mpc_session.h"
+#else
+#include "mpris_session.h"
+#endif
+
 #include <QDir>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
-#include <QSet>
 #include <QStandardPaths>
 #include <QThreadPool>
-#include <QUrl>
 #include <QUuid>
 
 #include <algorithm>
@@ -23,9 +25,9 @@
 namespace animehub::playback {
 namespace {
 
-constexpr int kConnectAttempts = 75; // 15 s for mpv to open its pipe
-constexpr qint64 kSaveIntervalMs = 5000;
 constexpr auto kPotPlayerSampleInterval = std::chrono::seconds(1);
+// How long a playback waits for the player before it to close.
+constexpr auto kClosingWait = std::chrono::seconds(5);
 
 // AnimeHub's mpv profile, as the build stages it (mpv/ in the sources, ModernZ and thumbfast).
 constexpr QLatin1StringView kProfileConfig("mpv.conf");
@@ -42,19 +44,10 @@ constexpr std::array kProfileFiles{
     QLatin1StringView("scripts/animehub/modernz/modernz-locale.json"),
     QLatin1StringView("fonts/modernz-icons.ttf")};
 
-// What mpv's command line may take. Windows allows 32,767 characters in all.
-constexpr qsizetype kCommandLineBudget = 30'000;
-
 // "Show · Episodio 3 · 12 min 34 s (1).jpg": the title AnimeHub gives the file, the minute, and a
 // number that tells apart the ones of the same second.
 QString screenshotName() {
     return QStringLiteral("%{media-title} · %wm min %wS s (%#01n)");
-}
-
-// The most a command line grows by with `argument`: a space, quotes, and an escape for each quote
-// and backslash in it.
-qsizetype commandLineCost(const QString& argument) {
-    return argument.size() + 3 + argument.count(u'"') + argument.count(u'\\');
 }
 
 // "/seek=hh:mm:ss", as PotPlayer takes a start position.
@@ -66,23 +59,104 @@ QString seekOption(qint64 ms) {
         .arg(total % 60, 2, 10, QLatin1Char('0'));
 }
 
-// A line for mpv's IPC server: `command`, a list or an object with its arguments by name.
-QByteArray ipcLine(const QJsonValue& command) {
-    return QJsonDocument(QJsonObject{{QStringLiteral("command"), command}})
-               .toJson(QJsonDocument::Compact) +
-           '\n';
-}
-
-QByteArray command(const QJsonArray& arguments) {
-    return ipcLine(arguments);
-}
-
-// Where mpv starts: an update replaces the folder of its executable, and a Linux user's own setup
-// may save its screenshots here.
-QString mpvWorkingDirectory() {
+// Where a player starts: an update replaces the folder of the bundled one, and a Linux user's own
+// mpv setup may save its screenshots here.
+QString playerWorkingDirectory() {
     const auto pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     return QFileInfo(pictures).isDir() ? pictures : QDir::homePath();
 }
+
+// Detached and without AnimeHub's standard handles: the video outlives AnimeHub and holds nothing
+// of it open.
+std::optional<qint64> startDetached(const QString& program, const QStringList& arguments,
+                                    const QString& working_directory) {
+    QProcess player;
+    player.setProgram(program);
+    player.setArguments(arguments);
+    player.setWorkingDirectory(working_directory);
+    player.setStandardInputFile(QProcess::nullDevice());
+    player.setStandardOutputFile(QProcess::nullDevice());
+    player.setStandardErrorFile(QProcess::nullDevice());
+    qint64 pid = 0;
+    if (!player.startDetached(&pid)) {
+        return std::nullopt;
+    }
+    return pid;
+}
+
+std::optional<qint64> startPlayer(const PlayerSettings& settings, const QString& program,
+                                  const QStringList& arguments) {
+    return settings.startPlayer ? settings.startPlayer(program, arguments)
+                                : startDetached(program, arguments, playerWorkingDirectory());
+}
+
+QString cannotOpen(platform::PlayerId id) {
+    return QStringLiteral("No se pudo abrir %1.").arg(platform::playerName(id));
+}
+
+// A new IPC server's name, as mpv takes it and as QLocalSocket does.
+struct IpcServer {
+    QString option;
+    QString socket;
+};
+
+IpcServer newIpcServer(const std::optional<platform::PlayerApp>& app) {
+    const auto name = QStringLiteral("animehub-mpv-") + QUuid::createUuid().toString(QUuid::Id128);
+#ifdef Q_OS_WIN
+    Q_UNUSED(app);
+    return {.option = QStringLiteral("\\\\.\\pipe\\") + name, .socket = name};
+#else
+    // A Unix socket in the user's private runtime folder, or in the part of it a Flatpak shares
+    // with its sandbox; QLocalSocket takes its full path.
+    QDir folder(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+    if (app && !app->flatpakId.isEmpty()) {
+        const auto shared = folder.filePath(QStringLiteral("app/") + app->flatpakId);
+        QDir().mkpath(shared);
+        folder.setPath(shared);
+    }
+    return {.option = folder.filePath(name), .socket = folder.filePath(name)};
+#endif
+}
+
+#ifndef Q_OS_WIN
+// What `app` is started with: `arguments` or, in Flatpak, those inside its sandbox, each of
+// `items` handed over as its own desktop entry does ("@@ file @@").
+QStringList commandOf(const platform::PlayerApp& app, const QStringList& arguments,
+                      const QList<PlaylistItem>& items) {
+    if (app.flatpakId.isEmpty()) {
+        return arguments;
+    }
+    QStringList command{QStringLiteral("run"), QStringLiteral("--file-forwarding"), app.flatpakId};
+    for (const auto& argument : arguments) {
+        if (std::ranges::contains(items, argument, &PlaylistItem::filePath)) {
+            command << QStringLiteral("@@") << argument << QStringLiteral("@@");
+        } else {
+            command << argument;
+        }
+    }
+    return command;
+}
+
+// The player's name on the session bus, after "org.mpris.MediaPlayer2.".
+QString mprisName(platform::PlayerId id) {
+    switch (id) {
+    case platform::PlayerId::Vlc:
+        return QStringLiteral("vlc");
+    case platform::PlayerId::Celluloid:
+        return QStringLiteral("io.github.celluloid_player.Celluloid");
+    case platform::PlayerId::Haruna:
+        return QStringLiteral("haruna");
+    case platform::PlayerId::SmPlayer:
+        return QStringLiteral("smplayer");
+    case platform::PlayerId::Clapper:
+        return QStringLiteral("Clapper");
+    case platform::PlayerId::Showtime:
+        return QStringLiteral("org.gnome.Showtime");
+    default:
+        return {};
+    }
+}
+#endif
 
 } // namespace
 
@@ -91,97 +165,60 @@ QString screenshotFolder() {
         .filePath(QStringLiteral("AnimeHub"));
 }
 
-bool countsAsWatched(qint64 position_ms, qint64 duration_ms) {
-    if (duration_ms <= 0 || position_ms <= 0) {
-        return false;
-    }
-    const qint64 remaining = duration_ms - position_ms;
-    return position_ms * 10 >= duration_ms * 9 ||
-           (duration_ms > 10 * 60'000 && remaining <= 2 * 60'000);
-}
-
-struct Player::Session {
-    PlayRequest request;
-    QList<PlaylistItem> items;
-    QList<QJsonObject> appends; // for mpv's playlist once it answers
-    // The item mpv plays, or -1 while it plays a file AnimeHub did not give it.
-    qsizetype current = 0;
-    QSet<qsizetype> watched; // items marked watched in this session
-    QString pipeName;
-    QLocalSocket socket;
-    QByteArray buffer;
-    qint64 positionMs = -1;
-    qint64 durationMs = 0;
-    qint64 savedPositionMs = -1;
-    QDateTime savedAt;
-    bool reachedEnd = false;
-    bool connected = false;
-    int attempts = 0;
-};
-
 Player::Player(library::LibraryRepository& library, std::function<PlayerSettings()> settings,
                std::function<bool(const QString&)> open_with_system, QObject* parent)
     : QObject(parent), library_(library), settings_(std::move(settings)),
-      open_with_system_(std::move(open_with_system)) {}
+      open_with_system_(std::move(open_with_system)) {
+    next_timer_.setSingleShot(true);
+    next_timer_.setInterval(kClosingWait);
+    connect(&next_timer_, &QTimer::timeout, this, &Player::startNext);
+}
 
 Player::~Player() {
     if (session_) {
-        save(true);
-        endSession(); // detach before the socket's destructor reports a disconnection
+        session_->finish(); // saves where it was; the player goes on
     }
-    playlist_.reset(); // saves where it was
-    playlist_exit_.reset();
 }
 
 bool Player::isTracking() const {
-    return session_ != nullptr || playlist_ != nullptr;
+    return session_ != nullptr;
 }
 
 PotPlayerControl platformPotPlayer() {
-    return {
-        .start = [](const QString& program, const QStringList& arguments) -> std::optional<qint64> {
-            // Detached and without AnimeHub's standard handles, as mpv.
-            QProcess potplayer;
-            potplayer.setProgram(program);
-            potplayer.setArguments(arguments);
-            potplayer.setWorkingDirectory(QFileInfo(program).absolutePath());
-            potplayer.setStandardInputFile(QProcess::nullDevice());
-            potplayer.setStandardOutputFile(QProcess::nullDevice());
-            potplayer.setStandardErrorFile(QProcess::nullDevice());
-            qint64 pid = 0;
-            if (!potplayer.startDetached(&pid)) {
-                return std::nullopt;
-            }
-            return pid;
-        },
-        .sample = platform::samplePotPlayer,
-        .watchExit = platform::watchExit,
-        .close =
-            [](qint64 pid) {
-                QThreadPool::globalInstance()->start([pid] {
-                    static_cast<void>(platform::closePotPlayer(pid, std::chrono::milliseconds{0}));
-                });
-            }};
+    return {.start =
+                [](const QString& program, const QStringList& arguments) {
+                    return startDetached(program, arguments, QFileInfo(program).absolutePath());
+                },
+            .sample = platform::samplePotPlayer,
+            .watchExit = platform::watchExit,
+            .close =
+                [](qint64 pid) {
+                    QThreadPool::globalInstance()->start([pid] {
+                        static_cast<void>(
+                            platform::closePotPlayer(pid, std::chrono::milliseconds{0}));
+                    });
+                }};
 }
 
 std::expected<void, QString> Player::play(const PlayRequest& request) {
     if (!QFileInfo(request.filePath).isFile()) {
         return std::unexpected(QStringLiteral("El archivo ya no está en el disco."));
     }
-    closePlaylist();
+    next_ = {}; // one that had not started yet
+    next_timer_.stop();
+    closeCurrent();
     const auto settings = settings_();
     if (settings.kind == PlayerKind::Bundled) {
-        return playWithMpv(request, settings);
+        return playWithMpv(request, settings, std::nullopt);
     }
-    if (settings.kind == PlayerKind::PotPlayer && !settings.potPlayerExecutable.isEmpty()) {
-        return playWithPotPlayer(request, settings, settings.potPlayerExecutable);
+    if (settings.kind == PlayerKind::App && settings.app) {
+        return playWithApp(request, settings, *settings.app);
     }
-    // The system's player for this file is PotPlayer: it is followed as if chosen.
-    if (const auto handler = settings.systemApplication
-                                 ? settings.systemApplication(QFileInfo(request.filePath).suffix())
-                                 : QString();
-        platform::isPotPlayer(handler)) {
-        return playWithPotPlayer(request, settings, handler);
+    // The system's player for this file is one of those: it is followed as if chosen.
+    if (const auto app = settings.systemPlayer
+                             ? settings.systemPlayer(QFileInfo(request.filePath).suffix())
+                             : std::nullopt) {
+        return playWithApp(request, settings, *app);
     }
     if (!open_with_system_ || !open_with_system_(request.filePath)) {
 #ifdef Q_OS_WIN
@@ -207,9 +244,120 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
     return {};
 }
 
-std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
-                                                 const PlayerSettings& settings) {
-    if (!settings.startMpv && !QFileInfo(settings.mpvExecutable).isExecutable()) {
+Player::Started Player::playWithApp(const PlayRequest& request, const PlayerSettings& settings,
+                                    const platform::PlayerApp& app) {
+    switch (app.id) {
+    case platform::PlayerId::Mpv:
+        return playWithMpv(request, settings, app);
+    case platform::PlayerId::PotPlayer:
+        return playWithPotPlayer(request, settings, app.program);
+    case platform::PlayerId::Vlc:
+        return playWithVlc(request, settings, app);
+#ifdef Q_OS_WIN
+    case platform::PlayerId::MpcHc:
+    case platform::PlayerId::MpcBe:
+        return playWithMpc(request, settings, app);
+#else
+    // These open in the window they have open, so the one closing goes first.
+    case platform::PlayerId::Celluloid:
+        return afterClosing(
+            [this, request, settings, app] { return playWithCelluloid(request, settings, app); });
+    case platform::PlayerId::Haruna:
+    case platform::PlayerId::SmPlayer:
+    case platform::PlayerId::Clapper:
+    case platform::PlayerId::Showtime:
+        return afterClosing(
+            [this, request, settings, app] { return playWithMpris(request, settings, app); });
+#endif
+    default:
+        return std::unexpected(cannotOpen(app.id)); // of the other system
+    }
+}
+
+void Player::follow(std::unique_ptr<PlaybackSession> session, const QString& name,
+                    std::function<void()> lost) {
+    auto* followed = session.get();
+    session_ = std::move(session);
+    connect(followed, &PlaybackSession::progressChanged, this, &Player::progressChanged);
+    connect(followed, &PlaybackSession::gone, this, [this, followed] { drop(followed); });
+    connect(followed, &PlaybackSession::unreachable, this,
+            [this, followed, name, lost = std::move(lost)] {
+                const bool current = session_.get() == followed;
+                drop(followed);
+                if (!current) {
+                    return;
+                }
+                if (lost) {
+                    lost();
+                    return;
+                }
+                emit problem(QStringLiteral("No se puede seguir la reproducción en %1. Marca el "
+                                            "episodio como visto al terminarlo.")
+                                 .arg(name));
+            });
+}
+
+void Player::drop(PlaybackSession* session) {
+    session->finish();
+    session->disconnect(this);
+    session->deleteLater(); // often called from its own signal
+    if (session_.get() == session) {
+        static_cast<void>(session_.release());
+        return;
+    }
+    std::erase_if(closing_, [session](std::unique_ptr<PlaybackSession>& closing) {
+        if (closing.get() != session) {
+            return false;
+        }
+        static_cast<void>(closing.release());
+        return true;
+    });
+    if (closing_.empty() && next_) {
+        startNext();
+    }
+}
+
+void Player::closeCurrent() {
+    if (!session_) {
+        return;
+    }
+    auto* closing = session_.get();
+    closing_.push_back(std::move(session_));
+    closing->close();
+}
+
+Player::Started Player::afterClosing(std::function<Started()> start) {
+    if (closing_.empty()) {
+        return start();
+    }
+    next_ = std::move(start);
+    next_timer_.start();
+    return {};
+}
+
+void Player::startNext() {
+    next_timer_.stop();
+    // One that did not close by now stays open, on its own.
+    const auto next = std::exchange(next_, {});
+    while (!closing_.empty()) {
+        drop(closing_.back().get());
+    }
+    if (const auto started = next ? next() : Started{}; !started) {
+        emit problem(started.error());
+    }
+}
+
+Player::Started Player::playWithMpv(const PlayRequest& request, const PlayerSettings& settings,
+                                    const std::optional<platform::PlayerApp>& app) {
+    // The user's own mpv, the system's player, keeps the user's own settings.
+    auto mpv = settings;
+    if (app) {
+        mpv.mpvExecutable = app->program;
+        mpv.userMpvConfig = true;
+        mpv.startMpv = {};
+    }
+    if (!mpv.startMpv && !(app && mpv.startPlayer) &&
+        !QFileInfo(mpv.mpvExecutable).isExecutable()) {
 #ifdef Q_OS_WIN
         return std::unexpected(QStringLiteral("No se encuentra el reproductor incluido (mpv)."));
 #else
@@ -218,147 +366,161 @@ std::expected<void, QString> Player::playWithMpv(const PlayRequest& request,
                                               "elige la aplicación predeterminada en Ajustes."));
 #endif
     }
-    if (session_) {
-        // One followed playback at a time: the previous one closes with its progress saved.
-        save(true);
-        if (session_->socket.state() == QLocalSocket::ConnectedState) {
-            session_->socket.write(command({QStringLiteral("quit")}));
-            session_->socket.flush();
-        }
-        endSession();
+    if (!mpv.userMpvConfig) {
+        QDir().mkpath(mpv.configDirectory);
     }
-    if (!settings.userMpvConfig) {
-        QDir().mkpath(settings.configDirectory);
+    const auto server = newIpcServer(app);
+    auto launch = mpvLaunch(library_, request, mpv, server.option);
+#ifndef Q_OS_WIN
+    if (app) {
+        launch.arguments = commandOf(*app, launch.arguments, launch.items);
     }
-    auto session = std::make_unique<Session>();
-    session->request = request;
-    const auto name = QStringLiteral("animehub-mpv-") + QUuid::createUuid().toString(QUuid::Id128);
-#ifdef Q_OS_WIN
-    session->pipeName = name;
-    const auto server = QStringLiteral("\\\\.\\pipe\\") + name;
-#else
-    // A Unix socket in the user's private runtime folder; QLocalSocket takes its full path.
-    session->pipeName =
-        QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)).filePath(name);
-    const auto server = session->pipeName;
 #endif
-    auto launch = mpvLaunch(library_, request, settings, server);
-    session->items = std::move(launch.items);
-    session->appends = std::move(launch.appends);
-    const auto& arguments = launch.arguments;
-    bool started = false;
-    if (settings.startMpv) {
-        started = settings.startMpv(settings.mpvExecutable, arguments);
+    std::optional<qint64> pid;
+    if (mpv.startMpv) {
+        pid = mpv.startMpv(mpv.mpvExecutable, launch.arguments) ? std::optional<qint64>(0)
+                                                                : std::nullopt;
+    } else if (app) {
+        pid = startPlayer(mpv, mpv.mpvExecutable, launch.arguments);
     } else {
-        // Detached and without AnimeHub's standard handles: the video outlives AnimeHub and holds
-        // nothing of it open.
-        QProcess mpv;
-        mpv.setProgram(settings.mpvExecutable);
-        mpv.setArguments(arguments);
-        mpv.setWorkingDirectory(mpvWorkingDirectory());
-        mpv.setStandardInputFile(QProcess::nullDevice());
-        mpv.setStandardOutputFile(QProcess::nullDevice());
-        mpv.setStandardErrorFile(QProcess::nullDevice());
-        started = mpv.startDetached();
+        pid = startDetached(mpv.mpvExecutable, launch.arguments, playerWorkingDirectory());
     }
-    if (!started) {
+    if (!pid) {
 #ifdef Q_OS_WIN
-        return std::unexpected(QStringLiteral("No se pudo abrir el reproductor incluido (mpv)."));
-#else
-        return std::unexpected(QStringLiteral("No se pudo abrir mpv."));
+        if (!app) {
+            return std::unexpected(
+                QStringLiteral("No se pudo abrir el reproductor incluido (mpv)."));
+        }
 #endif
+        return std::unexpected(cannotOpen(platform::PlayerId::Mpv));
     }
-    session_ = std::move(session);
-    auto* socket = &session_->socket;
-    const auto drain = [this, socket] {
-        if (!session_ || &session_->socket != socket) {
-            return;
-        }
-        session_->buffer += socket->readAll();
-        qsizetype newline = 0;
-        while ((newline = session_->buffer.indexOf('\n')) >= 0) {
-            const auto line = session_->buffer.left(newline);
-            session_->buffer.remove(0, newline + 1);
-            handleMessage(line);
-            if (!session_) {
-                return;
-            }
-        }
-    };
-    connect(socket, &QLocalSocket::readyRead, this, drain);
-    connect(socket, &QLocalSocket::connected, this, [this, socket] {
-        if (!session_ || &session_->socket != socket) {
-            return;
-        }
-        session_->connected = true;
-        // The file first: a position is only ever taken for the file it belongs to.
-        socket->write(command({QStringLiteral("observe_property"), 3, QStringLiteral("path")}));
-        socket->write(command({QStringLiteral("observe_property"), 1, QStringLiteral("time-pos")}));
-        socket->write(command({QStringLiteral("observe_property"), 2, QStringLiteral("duration")}));
-        for (const auto& append : std::exchange(session_->appends, {})) {
-            socket->write(ipcLine(append));
-        }
-    });
-    connect(socket, &QLocalSocket::disconnected, this, [this, socket, drain] {
-        drain();
-        if (session_ && &session_->socket == socket) {
-            save(true);
-            endSession();
-        }
-    });
-    // mpv opens its pipe a moment after starting: keep knocking for a while.
-    connect(socket, &QLocalSocket::errorOccurred, this, [this, socket] {
-        if (!session_ || &session_->socket != socket || session_->connected) {
-            return;
-        }
-        if (++session_->attempts >= kConnectAttempts) {
-            endSession(); // mpv never opened its pipe: it plays, unfollowed
-            return;
-        }
-        QTimer::singleShot(200, this, [this, socket] {
-            if (session_ && &session_->socket == socket && !session_->connected) {
-                socket->connectToServer(session_->pipeName);
-            }
-        });
-    });
-    socket->connectToServer(session_->pipeName);
+    auto session = std::make_unique<MpvSession>(library_, request, std::move(launch.items),
+                                                server.socket, std::move(launch.appends), false);
+    auto* followed = session.get();
+    follow(std::move(session), platform::playerName(platform::PlayerId::Mpv));
+    followed->watchProcess(*pid);
+    followed->connectToPlayer();
     return {};
 }
 
-QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayRequest& request) {
-    QList<PlaylistItem> items{
-        {.number = request.number, .filePath = QDir::toNativeSeparators(request.filePath)}};
-    if (const auto episodes = library.episodes(request.slug)) {
-        auto later = *episodes;
-        std::ranges::sort(later, {}, &library::EpisodeRecord::number);
-        for (const auto& episode : later) {
-            if (episode.number <= request.number || episode.state == library::WatchState::Watched ||
-                episode.filePath.isEmpty() || !QFileInfo(episode.filePath).isFile()) {
-                continue;
-            }
-            items.append(
-                {.number = episode.number, .filePath = QDir::toNativeSeparators(episode.filePath)});
-        }
+Player::Started Player::playWithVlc(const PlayRequest& request, const PlayerSettings& settings,
+                                    const platform::PlayerApp& app) {
+    const auto items = playlistFor(library_, request, settings.episodeLabel);
+    const auto control = VlcInterface::create();
+    const auto line = vlcCommandLine(app.program, request, items, control);
+    auto arguments = line.arguments();
+#ifndef Q_OS_WIN
+    arguments = commandOf(app, arguments, items);
+#endif
+    const auto pid = startPlayer(settings, app.program, arguments);
+    if (!pid) {
+        return std::unexpected(cannotOpen(app.id));
     }
-    return items;
+    auto session = std::make_unique<VlcSession>(library_, request, items, line.files(), control);
+    auto* followed = session.get();
+    std::function<void()> lost;
+#ifndef Q_OS_WIN
+    lost = [this, request, items, app] { followOverMpris(request, items, app, 0); };
+#endif
+    follow(std::move(session), platform::playerName(app.id), std::move(lost));
+    followed->watchProcess(*pid);
+    return {};
 }
 
+#ifdef Q_OS_WIN
+Player::Started Player::playWithMpc(const PlayRequest& request, const PlayerSettings& settings,
+                                    const platform::PlayerApp& app) {
+    auto session = std::make_unique<MpcSession>(
+        library_, request, playlistFor(library_, request, settings.episodeLabel));
+    const auto pid = startPlayer(settings, app.program, session->commandLine(app.program, request));
+    if (!pid) {
+        return std::unexpected(cannotOpen(app.id));
+    }
+    auto* followed = session.get();
+    follow(std::move(session), platform::playerName(app.id));
+    followed->started(*pid);
+    return {};
+}
+#else
+Player::Started Player::playWithCelluloid(const PlayRequest& request,
+                                          const PlayerSettings& settings,
+                                          const platform::PlayerApp& app) {
+    const auto items = playlistFor(library_, request, settings.episodeLabel);
+    const auto server = newIpcServer(app);
+    QStringList arguments{QStringLiteral("--new-window"),
+                          QStringLiteral("--mpv-input-ipc-server=") + server.option};
+    if (request.startMs > 0) {
+        arguments << QStringLiteral("--mpv-start=") +
+                         QString::number(static_cast<double>(request.startMs) / 1000.0, 'f', 1);
+    }
+    for (const auto& item : items) {
+        arguments << item.filePath;
+    }
+    const auto pid = startPlayer(settings, app.program, commandOf(app, arguments, items));
+    if (!pid) {
+        return std::unexpected(cannotOpen(app.id));
+    }
+    auto session = std::make_unique<MpvSession>(library_, request, items, server.socket,
+                                                QList<QJsonObject>{}, true);
+    auto* followed = session.get();
+    // With a window of its own already open, Celluloid opens another one there, without the
+    // server.
+    follow(std::move(session), platform::playerName(app.id),
+           [this, request, items, app] { followOverMpris(request, items, app, 0); });
+    followed->watchProcess(*pid);
+    followed->connectToPlayer();
+    return {};
+}
+
+Player::Started Player::playWithMpris(const PlayRequest& request, const PlayerSettings& settings,
+                                      const platform::PlayerApp& app) {
+    auto items = playlistFor(library_, request, settings.episodeLabel);
+    QStringList arguments;
+    if (app.id == platform::PlayerId::Showtime) {
+        // It has no list, and opens each file in a window.
+        items.resize(1);
+        arguments << QStringLiteral("--new-window");
+    }
+    for (const auto& item : std::as_const(items)) {
+        arguments << item.filePath;
+    }
+    const auto pid = startPlayer(settings, app.program, commandOf(app, arguments, items));
+    if (!pid) {
+        return std::unexpected(cannotOpen(app.id));
+    }
+    followOverMpris(request, items, app, *pid);
+    return {};
+}
+
+void Player::followOverMpris(const PlayRequest& request, const QList<PlaylistItem>& items,
+                             const platform::PlayerApp& app, qint64 pid) {
+    auto session = std::make_unique<MprisSession>(library_, request, items, mprisName(app.id));
+    auto* followed = session.get();
+    follow(std::move(session), platform::playerName(app.id));
+    if (pid > 0) {
+        followed->watchProcess(pid);
+    }
+}
+#endif
+
 PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayRequest& request) {
+    // Its own process, so the window followed is this playback's.
+    QStringList options{QStringLiteral("/new")};
+    if (request.startMs > 0) {
+        options.append(seekOption(request.startMs));
+    }
+    CommandLine line({}, options);
     PotPlayerLaunch launch;
-    QStringList files;
     for (const auto& item : playlistFor(library, request)) {
-        files.append(item.filePath);
+        if (!line.addFile({item.filePath})) {
+            break;
+        }
         if (const auto folder = QFileInfo(item.filePath).absolutePath();
             !launch.folders.contains(folder)) {
             launch.folders.append(folder);
         }
     }
-    // Its own process, so the window followed is this playback's.
-    launch.arguments = {QStringLiteral("/new")};
-    if (request.startMs > 0) {
-        launch.arguments.append(seekOption(request.startMs));
-    }
-    launch.arguments << files;
+    launch.arguments = line.arguments();
     return launch;
 }
 
@@ -421,54 +583,32 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
         }
     }
 
-    const auto label = [&settings](double number) {
-        return settings.episodeLabel ? settings.episodeLabel(number)
-                                     : QStringLiteral("Episodio ") + QString::number(number);
-    };
-    // "Show · Episodio 3" for the next ones, from the series name the first one's title carries.
-    QString series = request.title;
-    if (const auto suffix = QStringLiteral(" · ") + label(request.number);
-        series.endsWith(suffix)) {
-        series.chop(suffix.size());
-    }
-    launch.items = playlistFor(library, request);
-    qsizetype length = commandLineCost(settings.mpvExecutable);
-    for (const auto& argument : std::as_const(launch.arguments)) {
-        length += commandLineCost(argument);
-    }
+    launch.items = playlistFor(library, request, settings.episodeLabel);
+    CommandLine line(settings.mpvExecutable, launch.arguments);
     for (qsizetype i = 0; i < launch.items.size(); ++i) {
-        auto& item = launch.items[i];
-        // Absolute, so no file name can be read as an option ("--" cannot end the options
-        // here: each file carries its own between "--{" and "--}").
-        item.filePath = QDir::toNativeSeparators(QFileInfo(item.filePath).absoluteFilePath());
+        const auto& item = launch.items.at(i);
         QList<std::pair<QString, QString>> options;
         if (i == 0 && request.startMs > 0) {
             options.emplace_back(
                 QStringLiteral("start"),
                 QString::number(static_cast<double>(request.startMs) / 1000.0, 'f', 1));
         }
-        options.emplace_back(QStringLiteral("force-media-title"),
-                             i == 0 ? request.title
-                                    : series + QStringLiteral(" · ") + label(item.number));
+        options.emplace_back(QStringLiteral("force-media-title"), item.title);
         if (with_profile && i + 1 < launch.items.size()) {
             options.emplace_back(QStringLiteral("script-opts-append"),
                                  QStringLiteral("animehub-next=") +
-                                     label(launch.items.at(i + 1).number));
+                                     labelOf(launch.items.at(i + 1).number, settings.episodeLabel));
         }
 
-        if (launch.appends.isEmpty()) {
-            QStringList file{QStringLiteral("--{")};
-            for (const auto& [name, value] : std::as_const(options)) {
-                file << QStringLiteral("--") + name + u'=' + value;
-            }
-            file << item.filePath << QStringLiteral("--}");
-            for (const auto& argument : std::as_const(file)) {
-                length += commandLineCost(argument);
-            }
-            if (i == 0 || length <= kCommandLineBudget) {
-                launch.arguments << file;
-                continue;
-            }
+        // Its path is absolute, so no file name can be read as an option ("--" cannot end the
+        // options here: each file carries its own between "--{" and "--}").
+        QStringList file{QStringLiteral("--{")};
+        for (const auto& [name, value] : std::as_const(options)) {
+            file << QStringLiteral("--") + name + u'=' + value;
+        }
+        file << item.filePath << QStringLiteral("--}");
+        if (line.addFile(file)) {
+            continue;
         }
         QJsonObject values;
         for (const auto& [name, value] : std::as_const(options)) {
@@ -479,170 +619,35 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
                                           {QStringLiteral("flags"), QStringLiteral("append")},
                                           {QStringLiteral("options"), values}});
     }
+    launch.arguments = line.arguments();
     return launch;
 }
 
-std::expected<void, QString> Player::playWithPotPlayer(const PlayRequest& request,
-                                                       const PlayerSettings& settings,
-                                                       const QString& executable) {
+Player::Started Player::playWithPotPlayer(const PlayRequest& request,
+                                          const PlayerSettings& settings,
+                                          const QString& executable) {
     const auto& control = settings.potPlayer;
     const auto launch = potPlayerLaunch(library_, request);
     const auto pid = control.start ? control.start(executable, launch.arguments) : std::nullopt;
     if (!pid) {
-        return std::unexpected(QStringLiteral("No se pudo abrir PotPlayer."));
+        return std::unexpected(cannotOpen(platform::PlayerId::PotPlayer));
     }
-    // One followed playback at a time.
-    if (session_) {
-        save(true);
-        endSession();
-    }
-    playlist_ = std::make_unique<PlaylistTracker>(
+    auto session = std::make_unique<PlaylistTracker>(
         library_, launch.folders, [sample = control.sample, pid = *pid] { return sample(pid); },
-        kPotPlayerSampleInterval);
-    connect(playlist_.get(), &PlaylistTracker::progressChanged, this, &Player::progressChanged);
-    playlist_exit_ = control.watchExit(*pid, [this] { endPlaylist(); });
-    playlist_pid_ = *pid;
-    playlist_close_ = control.close;
+        kPotPlayerSampleInterval,
+        [close = control.close, pid = *pid] {
+            // Still followed, so still running: its process is the one AnimeHub started, held by
+            // the exit watch until here.
+            if (close) {
+                close(pid);
+            }
+        });
+    auto* followed = session.get();
+    follow(std::move(session), platform::playerName(platform::PlayerId::PotPlayer));
+    if (auto exit = control.watchExit(*pid, [followed] { emit followed->gone(); })) {
+        exit.release()->setParent(followed);
+    }
     return {};
-}
-
-void Player::closePlaylist() {
-    if (!playlist_) {
-        return; // none, or it already ended: its exit ended the following
-    }
-    playlist_->finish();
-    // Still followed, so still running: its process is the one AnimeHub started, held by the
-    // exit watch until here.
-    if (playlist_close_) {
-        playlist_close_(playlist_pid_);
-    }
-    endPlaylist();
-}
-
-void Player::endPlaylist() {
-    if (!playlist_) {
-        return;
-    }
-    playlist_->finish();
-    playlist_pid_ = 0;
-    playlist_close_ = {};
-    // Often called from the exit watch's own signal: both go once it returns.
-    std::shared_ptr<PlaylistTracker> playlist(playlist_.release());
-    std::shared_ptr<QObject> exit(playlist_exit_.release());
-    QTimer::singleShot(0, QCoreApplication::instance(), [playlist, exit] {});
-}
-
-void Player::handleMessage(const QByteArray& line) {
-    const auto message = QJsonDocument::fromJson(line).object();
-    const auto event = message.value(u"event").toString();
-    if (event == u"property-change") {
-        const auto name = message.value(u"name").toString();
-        const auto value = message.value(u"data");
-        if (name == u"path" && value.isString()) {
-            followFile(value.toString());
-        } else if (!value.isDouble()) {
-            return; // between two files, or not known yet
-        } else if (name == u"time-pos") {
-            session_->positionMs = static_cast<qint64>(value.toDouble() * 1000.0);
-            save(false);
-        } else if (name == u"duration") {
-            session_->durationMs = static_cast<qint64>(value.toDouble() * 1000.0);
-        }
-    } else if (event == u"end-file" && message.value(u"reason").toString() == u"eof") {
-        session_->reachedEnd = true;
-        save(true);
-    } else if (const auto error = message.value(u"error").toString();
-               !error.isEmpty() && error != u"success") {
-        qWarning("playback: mpv refused a command: %s", qUtf8Printable(error));
-    }
-}
-
-void Player::followFile(const QString& path) {
-    auto& s = *session_;
-    const auto key = [](const QString& file) {
-        const auto clean = QDir::cleanPath(QDir::fromNativeSeparators(file));
-#ifdef Q_OS_WIN
-        return clean.toCaseFolded();
-#else
-        return clean;
-#endif
-    };
-    const auto played = key(path);
-    const auto& items = s.items;
-    const auto found = std::ranges::find_if(
-        items, [&](const PlaylistItem& item) { return key(item.filePath) == played; });
-    const qsizetype index = found == items.cend() ? -1 : found - items.cbegin();
-    if (index == s.current) {
-        return;
-    }
-    save(true); // the one it left, where it was
-    s.current = index;
-    s.positionMs = -1;
-    s.savedPositionMs = -1;
-    s.savedAt = {};
-    s.reachedEnd = false;
-    s.durationMs = 0;
-    // Asked again: two episodes of the same length can go by without mpv telling it anew.
-    if (s.socket.state() == QLocalSocket::ConnectedState) {
-        s.socket.write(command({QStringLiteral("unobserve_property"), 2}));
-        s.socket.write(
-            command({QStringLiteral("observe_property"), 2, QStringLiteral("duration")}));
-    }
-}
-
-void Player::save(bool final_save) {
-    auto& s = *session_;
-    if (s.current < 0 || (!s.reachedEnd && s.positionMs < 0)) {
-        return;
-    }
-    const auto number = s.items.at(s.current).number;
-    const bool watched = s.reachedEnd || countsAsWatched(s.positionMs, s.durationMs);
-    const auto marked = library_.recordPlayback({.slug = s.request.slug,
-                                                 .number = number,
-                                                 .positionMs = s.positionMs,
-                                                 .durationMs = s.durationMs,
-                                                 .finished = watched,
-                                                 .closed = final_save});
-    if (!marked) {
-        qWarning("playback: %s", qPrintable(marked.error().message));
-    }
-    // Watched already, by this playback or because the person said so meanwhile.
-    if (s.watched.contains(s.current) || marked.value_or(false)) {
-        if (final_save) {
-            emit progressChanged(s.request.slug, number); // how long it was watched
-        }
-        return;
-    }
-    const auto now = QDateTime::currentDateTimeUtc();
-    if (!final_save && s.savedAt.isValid() && s.savedAt.msecsTo(now) < kSaveIntervalMs &&
-        s.savedPositionMs >= 0) {
-        return;
-    }
-    s.savedAt = now;
-    s.savedPositionMs = s.positionMs;
-    const auto stored =
-        watched ? library_.setWatchState(s.request.slug, number, library::WatchState::Watched)
-                : library_.setWatchState(s.request.slug, number, library::WatchState::Watching,
-                                         s.positionMs, s.durationMs);
-    if (!stored) {
-        qWarning("playback: %s", qPrintable(stored.error().message));
-        return;
-    }
-    if (watched) {
-        s.watched.insert(s.current);
-    }
-    emit progressChanged(s.request.slug, number);
-}
-
-void Player::endSession() {
-    if (!session_) {
-        return;
-    }
-    // Often called from the socket's own signal: the session dies once that signal returns.
-    std::shared_ptr<Session> session(session_.release());
-    session->socket.disconnect(this);
-    session->socket.abort();
-    QTimer::singleShot(0, QCoreApplication::instance(), [session] {});
 }
 
 } // namespace animehub::playback
