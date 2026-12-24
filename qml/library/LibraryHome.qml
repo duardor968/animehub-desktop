@@ -160,6 +160,15 @@ Item {
                 busy: root.library.scheduleRefreshing
                 onActed: root.library.retrySchedule()
             }
+            // There is connection, but AnimeHub itself could not bring it up to date.
+            Notice {
+                visible: root.library.scheduleStale && root.library.scheduleSince === ""
+                width: parent.width
+                text: "El horario no está al día: puede faltar lo más reciente."
+                action: "Reintentar"
+                busy: root.library.scheduleRefreshing
+                onActed: root.library.retrySchedule()
+            }
 
             Shelf {
                 id: ready
