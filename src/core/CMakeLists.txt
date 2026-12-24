@@ -154,6 +154,8 @@ qt_add_library(animehub-core STATIC
   util/file_names.cpp
   util/file_names.h
   util/in_pool.h
+  util/title_order.cpp
+  util/title_order.h
 )
 
 if(WIN32)

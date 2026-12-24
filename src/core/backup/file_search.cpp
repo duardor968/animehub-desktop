@@ -4,6 +4,7 @@
 #include "library_copy.h"
 #include "restore.h"
 #include "util/file_names.h"
+#include "util/title_order.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -561,7 +562,7 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder, st
         }
     }
     const auto order = [](const FoundEpisode& a, const FoundEpisode& b) {
-        const int titles = a.title.localeAwareCompare(b.title);
+        const int titles = util::compareTitles(a.title, b.title);
         return titles != 0
                    ? titles < 0
                    : std::tie(a.slug, a.number, a.path) < std::tie(b.slug, b.number, b.path);

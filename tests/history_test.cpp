@@ -668,6 +668,17 @@ private slots:
         QVERIFY(!days->contains(QDate(2026, 2, 11)));
     }
 
+    // Works that took the same go by title, and by what the number in it is worth.
+    void worksOfTheSameTimeGoByTitle() {
+        for (const auto* slug : {"saga 10", "saga 9"}) {
+            add(QString::fromLatin1(slug), 1);
+            QVERIFY(library_->setWatchState(QString::fromLatin1(slug), 1, WatchState::Watched));
+        }
+        const auto works = library_->history().statistics()->works;
+        QCOMPARE(works.size(), 2);
+        QCOMPARE(works.first().title, QStringLiteral("SAGA 9"));
+    }
+
     // Several episodes of a work marked at once were seen nobody knows when: they are in the whole
     // and in the history, and in no week, month nor year.
     void aBlockOfMarksHasNoDate() {

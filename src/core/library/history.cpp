@@ -1,6 +1,7 @@
 #include "history.h"
 
 #include "library_types.h"
+#include "util/title_order.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -687,7 +688,7 @@ GROUP BY e.slug, e.number
             return time > other;
         }
         return a.episodes != b.episodes ? a.episodes > b.episodes
-                                        : QString::localeAwareCompare(a.title, b.title) < 0;
+                                        : util::compareTitles(a.title, b.title) < 0;
     });
 
     auto first = database_.run(QStringLiteral("SELECT slug, number, ended_at FROM viewing WHERE "

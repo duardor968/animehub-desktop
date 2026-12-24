@@ -1753,6 +1753,17 @@ private slots:
                  BackupIssue::FolderMissing);
     }
 
+    // What is found goes by title, and by what the number in it is worth.
+    void showsWhatItFindsByTitle() {
+        fill(data_, u"Obra"_s, 10, 1);
+        const auto folder = path(u"disk"_s);
+        for (const auto* name : {"Obra 10/Obra 10 - 01.mp4", "Obra 9/Obra 9 - 01.mp4"})
+            write(folder + u'/' + QString::fromLatin1(name), "video");
+        const auto found = searchFolder(data_, folder)->found;
+        QCOMPARE(found.size(), 2);
+        QCOMPARE(found.first().slug, u"obra-9"_s);
+    }
+
     // What cannot be looked into is said, and nothing is said of what it holds.
     void saysWhatItCouldNotRead() {
         fill(data_, u"Obra"_s, 2, 1);

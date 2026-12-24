@@ -3,6 +3,7 @@
 #include "display.h"
 #include "row_reconcile.h"
 #include "util/file_names.h"
+#include "util/title_order.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -271,7 +272,7 @@ void StorageView::show(QList<Row> rows) {
             }
             break;
         case Sort::Title:
-            if (const int order = QString::localeAwareCompare(a.title, b.title); order != 0) {
+            if (const int order = util::compareTitles(a.title, b.title); order != 0) {
                 return order < 0;
             }
             return a.slug < b.slug;

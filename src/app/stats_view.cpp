@@ -1,6 +1,7 @@
 #include "stats_view.h"
 
 #include "display.h"
+#include "util/title_order.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -202,7 +203,7 @@ QList<Genre> genresOf(const Statistics& statistics) {
     }
     std::ranges::sort(genres, [](const Genre& a, const Genre& b) {
         return a.timeMs() != b.timeMs() ? a.timeMs() > b.timeMs()
-                                        : QString::localeAwareCompare(a.name, b.name) < 0;
+                                        : util::compareTitles(a.name, b.name) < 0;
     });
     return genres;
 }

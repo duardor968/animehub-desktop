@@ -464,6 +464,11 @@ private slots:
         clock.restart();
         page.view->setSort(StorageView::Sort::Title);
         const auto sorted = clock.nsecsElapsed();
+        // By what their number is worth: 2 before 10.
+        for (int i = 0; i < 1000; ++i) {
+            QCOMPARE(page.at(i, StorageView::SlugRole).toString(),
+                     QStringLiteral("anime-%1").arg(i));
+        }
         clock.restart();
         page.view->cleanAll();
         const auto asked = clock.nsecsElapsed();
