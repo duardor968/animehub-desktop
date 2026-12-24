@@ -16,26 +16,20 @@ Item {
                                       && target.icon.source.toString() !== ""
     readonly property bool textShown: target.display !== T.AbstractButton.IconOnly && target.text !== ""
     readonly property real iconRoom: iconShown ? target.icon.width + (textShown ? target.spacing : 0) : 0
-    // Measured apart from the text on view: that one answers by the room it is given, and a bar that
-    // gives room by what its pieces ask for would go round in circles.
-    readonly property real wanted: Math.ceil(metrics.advanceWidth + 0.05)
+    // Asked for while the text is hidden too: one that asks only when it comes back is told 0, and
+    // the button does not grow.
+    readonly property real wanted: caption.implicitWidth
     // Its width with all there is to see, whatever is on view, and whether its text is cut.
-    readonly property real whole: (target.icon.source.toString() !== "" ? target.icon.width + target.spacing : 0) + wanted
+    readonly property real whole: (target.icon.source.toString() !== "" ? target.icon.width + target.spacing : 0) + Math.ceil(wanted)
     readonly property bool cut: textShown && textRoom < wanted
     readonly property real textRoom: textShown ? Math.min(wanted, Math.max(0, width - iconRoom)) : 0
     readonly property bool iconLast: trailingIcon !== target.mirrored
     readonly property real start: centered ? Math.round((width - iconRoom - textRoom) / 2)
                                   : target.mirrored ? width - iconRoom - textRoom : 0
 
-    implicitWidth: iconRoom + (textShown ? wanted : 0)
+    implicitWidth: iconRoom + (textShown ? Math.ceil(wanted) : 0)
     implicitHeight: Math.max(iconShown ? target.icon.height : 0, textShown ? caption.implicitHeight : 0)
 
-    TextMetrics {
-        id: metrics
-        font: label.target.font
-        text: label.target.text
-        renderType: caption.renderType
-    }
     Loader {
         active: label.iconShown
         x: label.start + (label.iconLast && label.textShown ? label.textRoom + label.target.spacing : 0)
