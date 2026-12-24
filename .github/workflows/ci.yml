@@ -52,7 +52,9 @@ jobs:
         shell: pwsh
         run: |
           cmake --build --preset windows-debug
+          $built = $LASTEXITCODE
           sccache --show-stats
+          exit $built
       - name: QML lint
         shell: pwsh
         env:
