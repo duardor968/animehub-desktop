@@ -38,8 +38,18 @@ FocusScope {
     property string slug
     property bool compact: false
     property bool narrow: false
+    // Of the bar in the table, the same in every row.
+    property real barWidth: 0
     // The row of its list with the keyboard: the only one whose buttons Tab reaches.
     property bool current: false
+    // Asked of the window: Qt refuses to take Tab from the item it still has as focused.
+    readonly property bool reached: {
+        for (let up = Window.activeFocusItem; !current && up !== root; up = up.parent) {
+            if (up === null)
+                return false
+        }
+        return true
+    }
 
     readonly property bool completed: stateGroup === "completed"
     readonly property bool running: stateGroup === "running"
@@ -87,7 +97,7 @@ FocusScope {
         anchors.leftMargin: -8
         anchors.rightMargin: -8
         focus: true
-        activeFocusOnTab: root.current || activeFocus
+        activeFocusOnTab: root.reached
         Accessible.role: Accessible.ListItem
         Accessible.name: root.fullTitle + ", " + root.status + (root.forced ? ", forzada" : "")
         Accessible.focusable: true
@@ -199,15 +209,16 @@ FocusScope {
     }
     Status {
         visible: root.compact
+        text: root.forced && !root.completed ? "Forzada · " + root.status : root.status
         x: 64
         width: (bar.visible ? bar.x - 16 : actions.x - 12) - x
         anchors.verticalCenter: parent.verticalCenter
     }
     ProgressBar {
         id: bar
-        visible: root.compact && root.barred && width > 40
+        visible: root.compact && root.barred && width > 40 && x + width + 12 <= actions.x
         x: root.narrow ? 330 : 400
-        width: Math.min(420, actions.x - x - 24)
+        width: root.barWidth
         anchors.verticalCenter: parent.verticalCenter
         value: root.progress
         indeterminate: root.running && root.progress === 0
@@ -221,7 +232,7 @@ FocusScope {
         flat: true
         icon.width: 13
         icon.height: 13
-        focusPolicy: root.current ? Qt.StrongFocus : Qt.ClickFocus
+        focusPolicy: root.reached ? Qt.StrongFocus : Qt.ClickFocus
         Accessible.name: text + ", " + root.label
     }
     component Tool: ToolButton {
@@ -230,7 +241,7 @@ FocusScope {
         display: AbstractButton.IconOnly
         icon.width: 14
         icon.height: 14
-        focusPolicy: root.current ? Qt.StrongFocus : Qt.ClickFocus
+        focusPolicy: root.reached ? Qt.StrongFocus : Qt.ClickFocus
         Accessible.name: text + ", " + root.label
     }
     Row {

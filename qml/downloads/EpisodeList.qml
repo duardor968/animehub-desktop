@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import AnimeHub
+import AnimeHub.Controls
 
 // The episodes of a series in Descargas. There can be a thousand, and the page is what scrolls: the
 // list is only as tall as the view and goes along with it, so that only the rows on view exist.
@@ -32,6 +33,44 @@ Item {
     function focusCurrent(reason) { (list.currentItem as EpisodeLine)?.focusLine(reason) }
 
     implicitHeight: episodes.count * rowHeight
+
+    // In the table every bar ends before the widest buttons a row of the queue can have.
+    readonly property real barWidth: {
+        const room = width - (narrow ? 330 : 400) - 24 - 2 * (more.implicitWidth + 2)
+        const held = !downloads.queueRunning || downloads.scheduleBlocked
+        const buttons = held ? Math.max(retry.implicitWidth, force.implicitWidth + 2 + resume.implicitWidth)
+                             : retry.implicitWidth
+        return Math.max(0, Math.min(420, room - buttons))
+    }
+    component Measure: Button {
+        visible: false
+        flat: true
+        icon.width: 13
+        icon.height: 13
+    }
+    Measure {
+        id: retry
+        text: "Reintentar ahora"
+        icon.source: Theme.source(Theme.icon.retry)
+    }
+    Measure {
+        id: force
+        text: "Forzar descarga"
+        icon.source: Theme.source(Theme.icon.force)
+    }
+    Measure {
+        id: resume
+        text: "Reanudar"
+        icon.source: Theme.source(Theme.icon.download)
+    }
+    ToolButton {
+        id: more
+        visible: false
+        display: AbstractButton.IconOnly
+        icon.source: Theme.source(Theme.icon.more)
+        icon.width: 14
+        icon.height: 14
+    }
 
     ListView {
         id: list
@@ -97,6 +136,7 @@ Item {
             slug: root.slug
             compact: root.compact
             narrow: root.narrow
+            barWidth: root.barWidth
             current: ListView.isCurrentItem
             onActiveFocusChanged: if (activeFocus) list.currentIndex = index
             onMenuRequested: anchor => root.menuRequested(line, anchor)
