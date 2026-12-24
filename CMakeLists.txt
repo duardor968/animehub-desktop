@@ -281,7 +281,6 @@ qt_add_qml_module(animehub-desktop
     qml/schedule/SchedulePage.qml
     qml/schedule/SchedulePosterCard.qml
     qml/schedule/ScheduleRow.qml
-    qml/schedule/ScheduleStateChip.qml
     qml/search/SearchPanel.qml
     qml/search/SearchRow.qml
     qml/settings/AboutPage.qml
