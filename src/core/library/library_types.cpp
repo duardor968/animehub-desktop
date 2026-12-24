@@ -7,9 +7,19 @@
 
 namespace animehub::library {
 
+namespace {
+
+constexpr qint64 kStartedMs = 2 * 60'000;
+
+} // namespace
+
 bool LibraryEntry::finished() const {
     const int total = episodeCount.value_or(knownEpisodes);
     return status == api::AnimeStatus::Finished && total > 0 && watchedEpisodes >= total;
+}
+
+bool countsAsStarted(qint64 position_ms, qint64 duration_ms) {
+    return position_ms >= kStartedMs || (duration_ms > 0 && position_ms * 20 >= duration_ms);
 }
 
 QString formatEpisodeNumber(double number) {

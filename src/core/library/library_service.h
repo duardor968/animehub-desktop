@@ -46,15 +46,37 @@ public:
     using MoveToTrash = std::function<std::optional<QString>(const QString& path)>;
     using RestoreFromTrash = std::function<bool(const QString& trash_path, const QString& path)>;
 
+    // Whether a program has the file open.
+    using InUse = std::function<bool(const QString& path)>;
+
+    // What moves files, called from any thread.
+    struct Disk {
+        MoveToTrash moveToTrash;
+        RestoreFromTrash restoreFromTrash;
+        InUse inUse;
+    };
+
     LibraryService(LibraryRepository& repository, api::ApiClient& api, QObject* parent = nullptr,
-                   MoveToTrash move_to_trash = {}, RestoreFromTrash restore_from_trash = {});
+                   MoveToTrash move_to_trash = {}, RestoreFromTrash restore_from_trash = {},
+                   InUse in_use = {});
     ~LibraryService() override;
 
     [[nodiscard]] LibraryRepository& repository() const {
         return repository_;
     }
 
+    [[nodiscard]] const Disk& disk() const {
+        return disk_;
+    }
+
     Stored<void> add(const AnimeRecord& snapshot);
+    // Keeps the anime for some other time, joining the library if it is not there: nothing of it
+    // is followed (see AnimeRecord::followed).
+    Stored<void> saveForLater(const AnimeRecord& snapshot);
+    // The work is started, or followed again: from here on it is like any other. Nothing happens
+    // to one not saved for later.
+    Stored<void> follow(const QString& slug);
+    Stored<void> setAudio(const QString& slug, std::optional<api::Audio> audio);
     Stored<void> remove(const QString& slug);
     Stored<void> archive(const QString& slug, bool archived);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
@@ -83,9 +105,10 @@ public:
     void clearHistory(QObject* context, std::function<void(Stored<int>)> done);
     void undoHistory(int removal, QObject* context, std::function<void(Stored<void>)> done);
 
-    // Moves the files of the watched episodes, or of `numbers`, to the Recycle Bin; their
-    // episodes no longer have a file. Files already gone only lose their path.
-    Stored<Trashed> trashWatched(const QString& slug);
+    // Moves the files of the watched episodes but those of `keep` (still in the queue), or of
+    // `numbers`, to the Recycle Bin; their episodes no longer have a file. Files already gone only
+    // lose their path; those a program has open stay, and count as failed.
+    Stored<Trashed> trashWatched(const QString& slug, const QList<double>& keep = {});
     Stored<Trashed> trashFiles(const QString& slug, const QList<double>& numbers);
     // Brings trashed files back to their episodes; says how many came back.
     Stored<int> restore(const QString& slug, const QList<TrashedFile>& files);
@@ -233,8 +256,7 @@ private:
 
     LibraryRepository& repository_;
     api::ApiClient& api_;
-    MoveToTrash move_to_trash_;
-    RestoreFromTrash restore_from_trash_;
+    Disk disk_;
     MaintenancePolicy policy_;
     RelationPolicy relation_policy_;
     QSet<QString> refreshing_;

@@ -541,6 +541,61 @@ private slots:
         QVERIFY(!(*entry)->finished());
     }
 
+    // Two minutes of an episode, or a twentieth of a short one.
+    void whatCountsAsStarted() {
+        QVERIFY(!library::countsAsStarted(15'400, 1'440'000));
+        QVERIFY(!library::countsAsStarted(71'999, 1'440'000));
+        QVERIFY(library::countsAsStarted(72'000, 1'440'000)); // 5 %
+        QVERIFY(!library::countsAsStarted(119'999, 7'200'000));
+        QVERIFY(library::countsAsStarted(120'000, 7'200'000));
+        QVERIFY(library::countsAsStarted(9'000, 180'000)); // a short
+        QVERIFY(!library::countsAsStarted(119'999, 0));    // its length unknown
+        QVERIFY(library::countsAsStarted(120'000, 0));
+    }
+
+    // The ones left "in progress" by opening them, corrected once; then what is stored is what
+    // the user or the player said.
+    void falseStartsAreForgottenOnce() {
+        const auto slug = frieren().slug;
+        QVERIFY(repository_->setInLibrary(slug, true));
+        QList<api::Episode> list;
+        for (const int number : {1, 2, 3}) {
+            list.append({.id = QString::number(number), .number = double(number)});
+        }
+        QVERIFY(repository_->syncEpisodes(slug, list, false));
+        auto other = frieren();
+        other.slug = QStringLiteral("other");
+        QVERIFY(repository_->saveSnapshot(other));
+        QVERIFY(repository_->syncEpisodes(other.slug, list, false));
+        auto real = frieren();
+        real.slug = QStringLiteral("real");
+        QVERIFY(repository_->saveSnapshot(real));
+        QVERIFY(repository_->syncEpisodes(real.slug, list, false));
+        QVERIFY(repository_->setWatchState(slug, 1, WatchState::Watched));
+        QVERIFY(
+            database_->run(QStringLiteral("UPDATE episode SET state_at = 1000 WHERE state = 2")));
+        QVERIFY(repository_->setWatchState(slug, 2, WatchState::Watching, 15'400, 1'440'000));
+        QVERIFY(repository_->setWatchState(other.slug, 1, WatchState::Watching, 1'200, 1'440'000));
+        QVERIFY(repository_->setWatchState(real.slug, 1, WatchState::Watching, 140'000, 1'440'000));
+
+        const auto forgotten = repository_->forgetFalseStartsOnce();
+        QVERIFY(forgotten);
+        QCOMPARE(*forgotten, 2);
+        const auto episode = **repository_->episode(slug, 2);
+        QCOMPARE(episode.state, WatchState::Unwatched);
+        QCOMPARE(episode.positionMs, 0);
+        QVERIFY(!episode.stateAt.isValid());
+        // Its last activity is the episode really seen; without one, none.
+        QCOMPARE((*repository_->anime(slug))->lastActivityAt.toMSecsSinceEpoch(), 1000);
+        QVERIFY(!(*repository_->anime(other.slug))->lastActivityAt.isValid());
+        QCOMPARE((*repository_->episode(real.slug, 1))->state, WatchState::Watching);
+        QVERIFY((*repository_->anime(real.slug))->lastActivityAt.isValid());
+
+        QVERIFY(repository_->setWatchState(slug, 2, WatchState::Watching, 15'400, 1'440'000));
+        QCOMPARE(repository_->forgetFalseStartsOnce().value(), 0);
+        QCOMPARE((*repository_->episode(slug, 2))->state, WatchState::Watching);
+    }
+
     void keepsFractionalEpisodes() {
         const auto slug = QStringLiteral("sousou-no-frieren");
         QVERIFY(repository_->syncEpisodes(slug,
@@ -2946,7 +3001,16 @@ private slots:
             "watch_later = 0 AND keep_ahead = 0"));
         QVERIFY(fresh && fresh->next());
         QVERIFY(fresh->value(0).toInt() > 2);
-        const LibraryRepository repository(database);
+        LibraryRepository repository(database);
+        // Followed as before, with nothing in "Ver más tarde" nor an audio of its own. The episode
+        // left at 1:01 of 24:00 was only opened.
+        QCOMPARE(repository.followedSlugs()->size(), 2);
+        const auto upgraded = repository.entries(true);
+        QVERIFY(upgraded);
+        for (const auto& kept : *upgraded) {
+            QVERIFY(kept.followed() && !kept.watchLater && !kept.audio);
+        }
+        QCOMPARE(repository.forgetFalseStartsOnce().value(), 1);
         const auto entry = repository.entry(QStringLiteral("frieren"));
         QVERIFY(entry && *entry);
         QVERIFY((*entry)->archived);

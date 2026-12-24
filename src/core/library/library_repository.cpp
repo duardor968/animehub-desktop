@@ -42,7 +42,22 @@ std::optional<int> optionalInt(const QVariant& value) {
 constexpr auto kAnimeColumns =
     "slug, title, alternative_title, synopsis, poster_url, backdrop_url, category, status, "
     "episode_count, genres, start_year, in_library, added_at, favorite, notify, auto_download, "
-    "last_activity_at, refreshed_at, episodes_synced_at, archived, score, note";
+    "last_activity_at, refreshed_at, episodes_synced_at, archived, score, note, audio, "
+    "watch_later";
+
+// What AnimeRecord::followed() says, of the row `anime` names.
+QString followedSql(const QString& anime = QStringLiteral("anime")) {
+    return QStringLiteral("(%1.in_library = 1 AND %1.watch_later = 0 AND "
+                          "(%1.notify = 1 OR %1.auto_download = 1))")
+        .arg(anime);
+}
+
+std::optional<api::Audio> audioFrom(const QVariant& value) {
+    if (value.isNull()) {
+        return std::nullopt;
+    }
+    return value.toString() == u"DUB" ? api::Audio::Dub : api::Audio::Sub;
+}
 
 AnimeRecord readAnime(const QSqlQuery& query) {
     AnimeRecord record;
@@ -68,6 +83,8 @@ AnimeRecord readAnime(const QSqlQuery& query) {
     record.archived = query.value(19).toBool();
     record.score = optionalInt(query.value(20));
     record.note = query.value(21).toString();
+    record.audio = audioFrom(query.value(22));
+    record.watchLater = query.value(23).toBool();
     return record;
 }
 
@@ -192,6 +209,14 @@ void applyUnwatched(LibraryEntry& entry, std::optional<double> last_watched,
             entry.missingEpisodes.append(row.number);
         }
     }
+}
+
+QString normalizedPath(const QString& path) {
+    return QDir::cleanPath(QDir::fromNativeSeparators(path));
+}
+
+QString pathKey(const QString& path) {
+    return normalizedPath(path).toCaseFolded();
 }
 
 void applyBestLocation(const QList<EpisodeLocation>& locations, EpisodeRecord& episode) {
@@ -325,9 +350,8 @@ Stored<ContentStamp> LibraryRepository::contentStamp(const QString& slug) const 
     auto anime = database_.run(
         QStringLiteral("SELECT title, alternative_title, synopsis, poster_url, backdrop_url, "
                        "category, status, episode_count, genres, start_year, in_library, added_at, "
-                       "favorite, notify, auto_download, last_activity_at, archived, score, note "
-                       "FROM anime "
-                       "WHERE slug = ?"),
+                       "favorite, notify, auto_download, last_activity_at, archived, score, note, "
+                       "audio, watch_later FROM anime WHERE slug = ?"),
         {slug});
     if (!anime) {
         return std::unexpected(anime.error());
@@ -356,6 +380,24 @@ Stored<ContentStamp> LibraryRepository::contentStamp(const QString& slug) const 
             addToDigest(hash, episodes->value(column));
         }
         hash.addData(QByteArrayView("\x1d"));
+    }
+    episodes->finish();
+    // What it goes on with. A sequel outside the library announces nothing itself.
+    auto story = database_.run(
+        QStringLiteral(
+            "SELECT r.source_slug, r.target_slug, r.kind, CASE WHEN o.in_library = 0 THEN "
+            "o.title || char(31) || o.status || char(31) || o.poster_url END FROM anime_relation r "
+            "JOIN anime o ON o.slug = CASE WHEN r.source_slug = ? THEN r.target_slug ELSE "
+            "r.source_slug END WHERE (r.source_slug = ? OR r.target_slug = ?) AND r.kind IN "
+            "('SEQUEL', 'PREQUEL') ORDER BY r.source_slug, r.target_slug"),
+        {slug, slug, slug});
+    if (!story) {
+        return std::unexpected(story.error());
+    }
+    while (story->next()) {
+        for (int column = 0; column < 4; ++column) {
+            addToDigest(hash, story->value(column));
+        }
     }
     return ContentStamp{.inLibrary = in_library, .digest = hash.result()};
 }
@@ -392,7 +434,7 @@ Stored<void> LibraryRepository::setInLibrary(const QString& slug, bool in_librar
                       "WHERE slug = ?"),
                   {nowMs(), slug})
             : database_.run(QStringLiteral("UPDATE anime SET in_library = 0, auto_download = 0, "
-                                           "added_at = NULL WHERE slug = ?"),
+                                           "watch_later = 0, added_at = NULL WHERE slug = ?"),
                             {slug});
     if (!result) {
         return std::unexpected(result.error());
@@ -435,6 +477,34 @@ Stored<void> LibraryRepository::setNote(const QString& slug, const QString& note
     // A null QString would be stored as NULL, which the column does not take.
     const auto result = database_.run(
         QStringLiteral("UPDATE anime SET note = COALESCE(?, '') WHERE slug = ?"), {note, slug});
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    if (result->numRowsAffected() == 0) {
+        return std::unexpected(StorageError{QStringLiteral("unknown anime %1").arg(slug)});
+    }
+    return {};
+}
+
+Stored<void> LibraryRepository::setWatchLater(const QString& slug, bool value) {
+    auto result = database_.run(
+        QStringLiteral("UPDATE anime SET watch_later = ? WHERE slug = ? AND in_library = 1"),
+        {value ? 1 : 0, slug});
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    if (result->numRowsAffected() == 0) {
+        return std::unexpected(StorageError{QStringLiteral("unknown personal anime")});
+    }
+    return {};
+}
+
+Stored<void> LibraryRepository::setAudio(const QString& slug, std::optional<api::Audio> audio) {
+    const auto value = !audio                      ? QVariant(QMetaType::fromType<QString>())
+                       : *audio == api::Audio::Dub ? QVariant(QStringLiteral("DUB"))
+                                                   : QVariant(QStringLiteral("SUB"));
+    auto result =
+        database_.run(QStringLiteral("UPDATE anime SET audio = ? WHERE slug = ?"), {value, slug});
     if (!result) {
         return std::unexpected(result.error());
     }
@@ -552,12 +622,11 @@ Stored<QList<LibraryEntry>> LibraryRepository::entries(bool include_archived) co
 }
 
 Stored<QList<LibraryEntry>> LibraryRepository::followedEntries() const {
-    return queryEntries(QStringLiteral("in_library = 1 AND (notify = 1 OR auto_download = 1)"));
+    return queryEntries(followedSql());
 }
 
 Stored<QSet<QString>> LibraryRepository::followedSlugs() const {
-    auto query = database_.run(QStringLiteral(
-        "SELECT slug FROM anime WHERE in_library = 1 AND (notify = 1 OR auto_download = 1)"));
+    auto query = database_.run(QStringLiteral("SELECT slug FROM anime WHERE ") + followedSql());
     if (!query) {
         return std::unexpected(query.error());
     }
@@ -753,6 +822,133 @@ Stored<std::optional<LibraryEntry>> LibraryRepository::entry(const QString& slug
     return std::optional<LibraryEntry>(std::move(*complete));
 }
 
+namespace {
+
+// The works that follow the bound one (twice): its sequels, and those that name it their prequel.
+constexpr auto kSequelsOf =
+    "slug IN (SELECT target_slug FROM anime_relation WHERE source_slug = ? AND kind = 'SEQUEL' "
+    "UNION SELECT source_slug FROM anime_relation WHERE target_slug = ? AND kind = 'PREQUEL')";
+
+} // namespace
+
+Stored<QList<StoryWork>> LibraryRepository::queryStoryWorks(const QString& predicate,
+                                                            const QVariantList& bindings) const {
+    auto query = database_.run(
+        QStringLiteral(
+            "SELECT slug, title, poster_url, backdrop_url, status, start_year, episode_count, "
+            "in_library, archived, watch_later, episodes_synced_at IS NOT NULL, EXISTS(SELECT 1 "
+            "FROM personal_exclusion p WHERE p.slug = anime.slug), (SELECT COUNT(*) FROM episode e "
+            "WHERE e.slug = anime.slug), (SELECT COUNT(*) FROM episode e WHERE e.slug = "
+            "anime.slug AND e.state = 2), EXISTS(SELECT 1 FROM episode e WHERE e.slug = "
+            "anime.slug AND e.state = 1 AND e.position_ms > 0) FROM anime WHERE ") +
+            predicate + QStringLiteral(" ORDER BY slug"),
+        bindings);
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QList<StoryWork> works;
+    while (query->next()) {
+        works.append({.slug = query->value(0).toString(),
+                      .title = query->value(1).toString(),
+                      .posterUrl = QUrl(query->value(2).toString()),
+                      .backdropUrl = QUrl(query->value(3).toString()),
+                      .status = api::statusFromKey(query->value(4).toString()),
+                      .startYear = optionalInt(query->value(5)),
+                      .episodeCount = optionalInt(query->value(6)),
+                      .inLibrary = query->value(7).toBool(),
+                      .archived = query->value(8).toBool(),
+                      .watchLater = query->value(9).toBool(),
+                      .excluded = query->value(11).toBool(),
+                      .synced = query->value(10).toBool(),
+                      .knownEpisodes = query->value(12).toInt(),
+                      .watchedEpisodes = query->value(13).toInt(),
+                      .inProgress = query->value(14).toBool()});
+    }
+    return works;
+}
+
+Stored<QList<StoryWork>> LibraryRepository::sequelsOf(const QString& slug) const {
+    return queryStoryWorks(QLatin1StringView(kSequelsOf), {slug, slug});
+}
+
+Stored<QList<StoryWork>> LibraryRepository::storyWorks(const QStringList& slugs) const {
+    if (slugs.isEmpty()) {
+        return QList<StoryWork>{};
+    }
+    QVariantList bindings;
+    for (const auto& slug : slugs) {
+        bindings.append(slug);
+    }
+    return queryStoryWorks(QStringLiteral("slug IN (%1)")
+                               .arg(QStringList(slugs.size(), QStringLiteral("?")).join(u',')),
+                           bindings);
+}
+
+Stored<SequelLinks> LibraryRepository::sequelLinks() const {
+    auto edges = database_.run(QStringLiteral(
+        "SELECT source_slug, target_slug FROM anime_relation WHERE kind = 'SEQUEL' UNION SELECT "
+        "target_slug, source_slug FROM anime_relation WHERE kind = 'PREQUEL'"));
+    if (!edges) {
+        return std::unexpected(edges.error());
+    }
+    SequelLinks links;
+    while (edges->next()) {
+        links.sequels[edges->value(0).toString()].append(edges->value(1).toString());
+    }
+    edges->finish();
+    const auto outside = queryStoryWorks(
+        QStringLiteral("in_library = 0 AND slug IN (SELECT target_slug FROM anime_relation WHERE "
+                       "kind = 'SEQUEL' UNION SELECT source_slug FROM anime_relation WHERE kind = "
+                       "'PREQUEL')"),
+        {});
+    if (!outside) {
+        return std::unexpected(outside.error());
+    }
+    for (const auto& work : *outside) {
+        links.outside.insert(work.slug, work);
+    }
+    return links;
+}
+
+Stored<QList<StoredFile>> LibraryRepository::queryStoredFiles(const QString& predicate,
+                                                              const QVariantList& bindings) const {
+    auto query = database_.run(
+        QStringLiteral("SELECT f.id, f.path, f.size, m.slug, m.number, e.state FROM media_file f "
+                       "JOIN episode_file m ON m.file_id = f.id JOIN episode e ON e.slug = m.slug "
+                       "AND e.number = m.number ") +
+            predicate + QStringLiteral(" ORDER BY f.id, m.slug, m.number"),
+        bindings);
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    QList<StoredFile> files;
+    qint64 last = -1;
+    while (query->next()) {
+        if (const auto id = query->value(0).toLongLong(); id != last) {
+            last = id;
+            files.append(
+                {.path = query->value(1).toString(), .size = query->value(2).toLongLong()});
+        }
+        files.last().episodes.append(
+            {.slug = query->value(3).toString(),
+             .number = query->value(4).toDouble(),
+             .watched = query->value(5).toInt() == static_cast<int>(WatchState::Watched)});
+    }
+    return files;
+}
+
+Stored<QList<StoredFile>> LibraryRepository::storedFiles() const {
+    return queryStoredFiles({}, {});
+}
+
+Stored<std::optional<StoredFile>> LibraryRepository::storedFile(const QString& path) const {
+    const auto files = queryStoredFiles(QStringLiteral("WHERE f.path_key = ?"), {pathKey(path)});
+    if (!files) {
+        return std::unexpected(files.error());
+    }
+    return files->isEmpty() ? std::nullopt : std::optional(files->first());
+}
+
 Stored<QList<double>> LibraryRepository::syncEpisodes(const QString& slug,
                                                       const QList<api::Episode>& episodes,
                                                       bool flag_new) {
@@ -923,6 +1119,17 @@ Stored<void> LibraryRepository::touch(const QString& slug) {
     return {};
 }
 
+// A work saved for later that is started is followed like any other.
+Stored<void> LibraryRepository::leaveWatchLater(const QString& slug) {
+    auto result = database_.run(
+        QStringLiteral("UPDATE anime SET watch_later = 0 WHERE slug = ? AND watch_later = 1"),
+        {slug});
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    return {};
+}
+
 Stored<void> LibraryRepository::setWatchState(const QString& slug, double number, WatchState state,
                                               qint64 position_ms, qint64 duration_ms) {
     return database_.transaction([&]() -> Stored<void> {
@@ -939,6 +1146,11 @@ Stored<void> LibraryRepository::writeWatchState(const QString& slug, double numb
                                                 qint64 duration_ms) {
     if (auto ensured = ensureEpisode(slug, number); !ensured) {
         return ensured;
+    }
+    if (state != WatchState::Unwatched) {
+        if (auto started = leaveWatchLater(slug); !started) {
+            return started;
+        }
     }
     auto result = database_.run(
         QStringLiteral("UPDATE episode SET state = ?, position_ms = ?, duration_ms = "
@@ -1073,6 +1285,9 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
             !marked) {
             return marked;
         }
+        if (auto started = leaveWatchLater(slug); !started) {
+            return started;
+        }
         auto result = database_.run(
             QStringLiteral("UPDATE episode SET state = 2, position_ms = 0, state_at = ?, "
                            "is_new = 0 WHERE slug = ? AND number <= ? AND state <> 2"),
@@ -1156,15 +1371,6 @@ Stored<QList<std::tuple<QString, double, QString>>> LibraryRepository::episodeFi
     }
     return files;
 }
-
-namespace {
-QString normalizedPath(const QString& path) {
-    return QDir::cleanPath(QDir::fromNativeSeparators(path));
-}
-QString pathKey(const QString& path) {
-    return normalizedPath(path).toCaseFolded();
-}
-} // namespace
 
 Stored<void> LibraryRepository::setArchived(const QString& slug, bool archived) {
     auto result = database_.run(
@@ -1384,13 +1590,13 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
         // of an auto-download-only seed) reach the library.
         auto followed = database_.run(
             QStringLiteral("SELECT 1 FROM anime a WHERE a.slug = ? AND a.in_library = 1 AND "
-                           "(a.notify = 1 OR a.auto_download = 1 OR EXISTS ("
+                           "(%1 OR EXISTS ("
                            "SELECT 1 FROM franchise_member m1 "
                            "JOIN franchise_member m2 ON m2.franchise_id = m1.franchise_id "
                            "AND m2.included = 1 "
                            "JOIN anime a2 ON a2.slug = m2.slug "
-                           "WHERE m1.slug = a.slug AND m1.included = 1 "
-                           "AND a2.in_library = 1 AND (a2.notify = 1 OR a2.auto_download = 1)))"),
+                           "WHERE m1.slug = a.slug AND m1.included = 1 AND %2))")
+                .arg(followedSql(QStringLiteral("a")), followedSql(QStringLiteral("a2"))),
             {detail.slug});
         if (!followed)
             return std::unexpected(followed.error());
@@ -1492,10 +1698,11 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
                 return std::unexpected(owner.error());
             if (owner->next())
                 continue;
-            // Explicitly unfollowed in-library works stay out of automatic franchise admission.
+            // Explicitly unfollowed in-library works stay out of automatic franchise admission, and
+            // so do those saved for later.
             auto unfollowed_in_library = database_.run(
-                QStringLiteral("SELECT 1 FROM anime WHERE slug = ? AND in_library = 1 AND "
-                               "notify = 0 AND auto_download = 0"),
+                QStringLiteral("SELECT 1 FROM anime WHERE slug = ? AND in_library = 1 AND NOT ") +
+                    followedSql(),
                 {slug});
             if (!unfollowed_in_library)
                 return std::unexpected(unfollowed_in_library.error());
@@ -1507,8 +1714,8 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
                     "a.slug = m.slug WHERE m.included = 1 AND a.in_library = 1 AND m.slug IN (%1) "
                     "AND EXISTS (SELECT 1 FROM franchise_member mf JOIN anime af ON af.slug = "
                     "mf.slug WHERE mf.franchise_id = m.franchise_id AND mf.included = 1 AND "
-                    "af.in_library = 1 AND (af.notify = 1 OR af.auto_download = 1))")
-                    .arg(neighborsSql),
+                    "%2)")
+                    .arg(neighborsSql, followedSql(QStringLiteral("af"))),
                 {slug, slug});
             if (!groups)
                 return std::unexpected(groups.error());
@@ -1530,9 +1737,10 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
             if (allGroups->value(0).toInt() != 1)
                 continue;
             auto continuity = database_.run(
-                QStringLiteral("SELECT MIN(a.archived), MAX(a.notify) FROM anime a JOIN "
-                               "franchise_member m ON m.slug = a.slug WHERE m.franchise_id "
-                               "= ? AND m.included = 1 AND a.in_library = 1"),
+                QStringLiteral(
+                    "SELECT MIN(a.archived), MAX(a.notify AND NOT a.watch_later) FROM anime a JOIN "
+                    "franchise_member m ON m.slug = a.slug WHERE m.franchise_id "
+                    "= ? AND m.included = 1 AND a.in_library = 1"),
                 {ids.first()});
             if (!continuity)
                 return std::unexpected(continuity.error());
@@ -1594,12 +1802,14 @@ Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {
             bool notify = false;
         };
         // Seeds: ungrouped followed works already in the library.
-        auto followed = database_.run(QStringLiteral(
-            "SELECT slug, start_year, title, archived, notify FROM anime a WHERE in_library = 1 "
-            "AND (notify = 1 OR auto_download = 1) AND NOT EXISTS (SELECT 1 FROM "
-            "personal_exclusion p WHERE p.slug = a.slug) AND NOT EXISTS (SELECT 1 FROM "
-            "franchise_member m WHERE m.slug = a.slug AND (m.included = 1 OR m.manual = 1)) "
-            "ORDER BY slug"));
+        auto followed = database_.run(
+            QStringLiteral(
+                "SELECT slug, start_year, title, archived, notify FROM anime a WHERE %1 "
+                "AND NOT EXISTS (SELECT 1 FROM "
+                "personal_exclusion p WHERE p.slug = a.slug) AND NOT EXISTS (SELECT 1 FROM "
+                "franchise_member m WHERE m.slug = a.slug AND (m.included = 1 OR m.manual = 1)) "
+                "ORDER BY slug")
+                .arg(followedSql(QStringLiteral("a"))));
         if (!followed)
             return std::unexpected(followed.error());
         QHash<QString, Work> free;
@@ -1615,8 +1825,8 @@ Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {
         }
         // Unexcluded non-library works cached via `anime_relation` can join a new franchise seeded
         // by at least one followed work (even a single standalone followed season). Explicitly
-        // unfollowed in-library works (`in_library = 1, notify = 0, auto_download = 0`) are
-        // neither seeds nor candidates and stay untouched.
+        // unfollowed in-library works (`in_library = 1, notify = 0, auto_download = 0`) and those
+        // saved for later are neither seeds nor candidates and stay untouched.
         auto non_library = database_.run(QStringLiteral(
             "SELECT slug, start_year, title FROM anime a WHERE in_library = 0 AND NOT EXISTS "
             "(SELECT 1 FROM personal_exclusion p WHERE p.slug = a.slug) AND NOT EXISTS (SELECT 1 "
@@ -1790,18 +2000,38 @@ ORDER BY m2.slug
     return result;
 }
 
-Stored<int> LibraryRepository::resetLegacyRelationStubsOnce() {
-    static constexpr auto kTaskName = u"reset-legacy-relation-stubs";
-    auto marker = database_.run(QStringLiteral("SELECT 1 FROM maintenance WHERE name = ?"),
-                                {QString(kTaskName)});
+Stored<int> LibraryRepository::once(const QString& name, const std::function<Stored<int>()>& work) {
+    auto marker = database_.run(QStringLiteral("SELECT 1 FROM maintenance WHERE name = ?"), {name});
     if (!marker) {
         return std::unexpected(marker.error());
     }
     if (marker->next()) {
         return 0;
     }
-    int reset_count = 0;
+    marker->finish();
+    int changed = 0;
     const auto applied = database_.transaction([&]() -> Stored<void> {
+        const auto done = work();
+        if (!done) {
+            return std::unexpected(done.error());
+        }
+        changed = *done;
+        auto marked =
+            database_.run(QStringLiteral("INSERT INTO maintenance(name, done_at) VALUES (?, ?)"),
+                          {name, storage::nowMs()});
+        if (!marked) {
+            return std::unexpected(marked.error());
+        }
+        return {};
+    });
+    if (!applied) {
+        return std::unexpected(applied.error());
+    }
+    return changed;
+}
+
+Stored<int> LibraryRepository::resetLegacyRelationStubsOnce() {
+    return once(QStringLiteral("reset-legacy-relation-stubs"), [this]() -> Stored<int> {
         auto updated = database_.run(QStringLiteral(R"sql(
 UPDATE anime
 SET refreshed_at = NULL
@@ -1813,19 +2043,46 @@ WHERE in_library = 1
         if (!updated) {
             return std::unexpected(updated.error());
         }
-        reset_count = std::max(0, updated->numRowsAffected());
-        auto done =
-            database_.run(QStringLiteral("INSERT INTO maintenance(name, done_at) VALUES (?, ?)"),
-                          {QString(kTaskName), storage::nowMs()});
-        if (!done) {
-            return std::unexpected(done.error());
-        }
-        return {};
+        return std::max(0, updated->numRowsAffected());
     });
-    if (!applied) {
-        return std::unexpected(applied.error());
-    }
-    return reset_count;
+}
+
+Stored<int> LibraryRepository::forgetFalseStartsOnce() {
+    return once(QStringLiteral("forget-false-starts"), [this]() -> Stored<int> {
+        auto watching = database_.run(
+            QStringLiteral("SELECT slug, number, position_ms, duration_ms FROM episode WHERE "
+                           "state = 1"));
+        if (!watching) {
+            return std::unexpected(watching.error());
+        }
+        QList<std::pair<QString, double>> opened;
+        while (watching->next()) {
+            if (!countsAsStarted(watching->value(2).toLongLong(),
+                                 watching->value(3).toLongLong())) {
+                opened.append({watching->value(0).toString(), watching->value(1).toDouble()});
+            }
+        }
+        watching->finish();
+        for (const auto& [slug, number] : opened) {
+            auto episode = database_.run(
+                QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, state_at = NULL "
+                               "WHERE slug = ? AND number = ?"),
+                {slug, number});
+            if (!episode) {
+                return std::unexpected(episode.error());
+            }
+            // Its last activity is the last episode really seen, if any.
+            auto activity = database_.run(
+                QStringLiteral("UPDATE anime SET last_activity_at = (SELECT MAX(state_at) FROM "
+                               "episode WHERE episode.slug = anime.slug AND state <> 0) WHERE "
+                               "slug = ?"),
+                {slug});
+            if (!activity) {
+                return std::unexpected(activity.error());
+            }
+        }
+        return static_cast<int>(opened.size());
+    });
 }
 
 Stored<void> LibraryRepository::storeEpisodeFile(const QString& slug, double number,

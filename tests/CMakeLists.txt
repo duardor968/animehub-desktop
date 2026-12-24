@@ -8,6 +8,7 @@ qt_add_library(animehub-test-support STATIC
   support/fake_transfer_engine.h
   support/http_test_server.cpp
   support/http_test_server.h
+  support/library_test_support.h
 )
 target_include_directories(animehub-test-support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support")
 target_link_libraries(animehub-test-support PUBLIC animehub-core Qt6::Core Qt6::Network Qt6::Test)
@@ -148,6 +149,9 @@ if(WIN32)
 elseif(LINUX)
   target_link_libraries(incremental-updates-test PRIVATE Qt6::DBus)
 endif()
+
+animehub_add_test(next-season-test next_season_test.cpp)
+animehub_add_test(storage-cleaner-test storage_cleaner_test.cpp)
 
 # Not a test: run by hand on a copy of a library to measure a background refresh (see its header).
 qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp

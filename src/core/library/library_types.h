@@ -40,6 +40,15 @@ struct AnimeRecord {
     QDateTime lastActivityAt;
     QDateTime refreshedAt;
     QDateTime episodesSyncedAt;
+    // What its downloads ask for; none: what Ajustes says.
+    std::optional<api::Audio> audio;
+    // Kept in the library for some other time: nothing of it is followed until it is started.
+    bool watchLater = false;
+
+    // Its new episodes are noticed, downloaded if asked to, and its new seasons join it.
+    [[nodiscard]] bool followed() const {
+        return inLibrary && !watchLater && (notify || autoDownload);
+    }
 };
 
 // A library row whose stored poster, backdrop or episode thumbnail matches a media URL.
@@ -83,6 +92,18 @@ struct EpisodeRecord {
     qint64 fileSize = 0;
 };
 
+// A video on disk and every episode it holds.
+struct StoredFile {
+    struct Episode {
+        QString slug;
+        double number = 0;
+        bool watched = false;
+    };
+    QString path;
+    qint64 size = 0;
+    QList<Episode> episodes;
+};
+
 struct EpisodeLocation {
     QString path;
     qint64 size = 0;
@@ -93,6 +114,10 @@ struct FranchiseRecord {
     QString title;
     QStringList members;
 };
+
+// Whether playing an episode up to `position` leaves it started: two minutes of it, or a twentieth.
+// Less is opening it by mistake, or to look at it.
+[[nodiscard]] bool countsAsStarted(qint64 position_ms, qint64 duration_ms);
 
 // "12", "12.5": how episode numbers are shown and written in file names.
 [[nodiscard]] QString formatEpisodeNumber(double number);

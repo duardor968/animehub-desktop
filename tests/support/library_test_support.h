@@ -1,0 +1,123 @@
+#ifndef ANIMEHUB_TESTS_LIBRARY_TEST_SUPPORT_H
+#define ANIMEHUB_TESTS_LIBRARY_TEST_SUPPORT_H
+
+#include "downloads/aria2.h"
+#include "downloads/download_manager.h"
+#include "library/library_service.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMutex>
+#include <QNetworkAccessManager>
+#include <QSet>
+#include <QTemporaryDir>
+
+#include <memory>
+
+namespace animehub::testing {
+
+// A library with its queue, nothing of which reaches the network (the API is a closed port unless
+// `url` says otherwise) or the user's bin: `bin` stands for it, in the same folder.
+struct LibraryFixture {
+    QTemporaryDir root;
+    QString downloads = root.filePath(QStringLiteral("Anime"));
+    QString bin = root.filePath(QStringLiteral("bin"));
+    QMutex lock; // the cleanup asks from a worker
+    QSet<QString> open_files;
+    std::unique_ptr<storage::Database> db;
+    std::unique_ptr<library::LibraryRepository> repo;
+    std::unique_ptr<downloads::DownloadRepository> queue;
+    QNetworkAccessManager network;
+    std::unique_ptr<api::ApiClient> api;
+    std::unique_ptr<library::LibraryService> service;
+    std::unique_ptr<downloads::Aria2> aria;
+    std::unique_ptr<downloads::mega::Api> mega;
+    std::unique_ptr<downloads::pixeldrain::Api> pixeldrain;
+    std::unique_ptr<downloads::DownloadManager> manager;
+
+    explicit LibraryFixture(const QUrl& url = QUrl(QStringLiteral("http://127.0.0.1:1/"))) {
+        QDir().mkpath(downloads);
+        QDir().mkpath(bin);
+        auto opened = storage::Database::open(root.filePath(QStringLiteral("library.sqlite3")));
+        if (!opened) {
+            qFatal("no library");
+        }
+        db = std::move(*opened);
+        repo = std::make_unique<library::LibraryRepository>(*db);
+        queue = std::make_unique<downloads::DownloadRepository>(*db);
+        api = std::make_unique<api::ApiClient>(
+            network, api::ApiClient::Options{.baseUrl = url, .cacheDirectory = root.path()});
+        service = std::make_unique<library::LibraryService>(
+            *repo, *api, nullptr,
+            [this](const QString& path) -> std::optional<QString> {
+                const QMutexLocker locked(&lock);
+                const auto kept = QDir(bin).filePath(QString::number(++moved_) + u'-' +
+                                                     QFileInfo(path).fileName());
+                return QFile::rename(path, kept) ? std::optional(kept) : std::nullopt;
+            },
+            [](const QString& from, const QString& to) { return QFile::rename(from, to); },
+            [this](const QString& path) {
+                const QMutexLocker locked(&lock);
+                return open_files.contains(path);
+            });
+        aria = std::make_unique<downloads::Aria2>(
+            network, root.filePath(QStringLiteral("missing/aria2c.exe")), QByteArray("test"));
+        mega = std::make_unique<downloads::mega::Api>(network);
+        pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
+        manager = std::make_unique<downloads::DownloadManager>(
+            downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
+            [this] { return downloads::DownloadSettings{.directory = downloads}; });
+    }
+
+    ~LibraryFixture() {
+        manager->shutdown([] {});
+    }
+
+    // A library anime with `count` episodes, the first `watched` of them seen.
+    bool add(const QString& slug, const QString& title, int count = 1, int watched = 0,
+             api::AnimeStatus status = api::AnimeStatus::Finished,
+             const QString& alternative = {}) const {
+        library::AnimeRecord record;
+        record.slug = slug;
+        record.title = title;
+        record.alternativeTitle = alternative;
+        record.status = status;
+        record.episodeCount = count;
+        QList<api::Episode> episodes;
+        for (int number = 1; number <= count; ++number) {
+            api::Episode episode;
+            episode.id = slug + QString::number(number);
+            episode.number = number;
+            episodes.append(episode);
+        }
+        bool stored = repo->saveSnapshot(record) && repo->setInLibrary(slug, true) &&
+                      repo->syncEpisodes(slug, episodes, false);
+        for (int number = 1; stored && number <= watched; ++number) {
+            stored = repo->setWatchState(slug, number, library::WatchState::Watched).has_value();
+        }
+        return stored;
+    }
+
+    // The video of an episode, on disk and in the library; empty when it could not be.
+    QString keep(const QString& slug, double number, const QString& folder = {},
+                 qint64 size = 1000) const {
+        const QDir directory(folder.isEmpty() ? QDir(downloads).filePath(slug) : folder);
+        QDir().mkpath(directory.path());
+        const auto path =
+            directory.filePath(slug + u'-' + library::formatEpisodeNumber(number) + u".mp4");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(QByteArray(size, 'x')) != size) {
+            return {};
+        }
+        file.close();
+        return repo->setEpisodeFile(slug, number, path, size) ? path : QString();
+    }
+
+private:
+    int moved_ = 0;
+};
+
+} // namespace animehub::testing
+
+#endif // ANIMEHUB_TESTS_LIBRARY_TEST_SUPPORT_H

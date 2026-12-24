@@ -3,10 +3,14 @@
 
 #include "history.h"
 #include "library_types.h"
+#include "next_season.h"
 #include "storage/database.h"
 
+#include <QHash>
 #include <QList>
 #include <QSet>
+
+#include <functional>
 
 namespace animehub::library {
 
@@ -33,6 +37,12 @@ struct ContentStamp {
 struct DiscoveredRelations {
     QStringList added;   // works that joined the library, or its franchise
     QStringList changed; // other library works whose title, status or artwork was updated
+};
+
+// Which work follows which, for a whole library at once.
+struct SequelLinks {
+    QHash<QString, QStringList> sequels; // by the work they follow
+    QHash<QString, StoryWork> outside;   // the sequels that are not in the library
 };
 
 struct GroupLinkedResult {
@@ -76,6 +86,12 @@ public:
     // The person's own: 1 to 10, or none; and a text, empty for none.
     Stored<void> setScore(const QString& slug, std::optional<int> score);
     Stored<void> setNote(const QString& slug, const QString& note);
+    // Saved for later, a library work is not followed: no notices, no downloads on their own and
+    // no new seasons, whatever its flags say, until it is started (setWatchState) or followed
+    // again.
+    Stored<void> setWatchLater(const QString& slug, bool value);
+    // What the work's downloads ask for; none: what Ajustes says.
+    Stored<void> setAudio(const QString& slug, std::optional<api::Audio> audio);
 
     [[nodiscard]] Stored<std::optional<AnimeRecord>> anime(const QString& slug) const;
     [[nodiscard]] Stored<QList<LibraryEntry>> entries(bool include_archived = false) const;
@@ -117,6 +133,11 @@ public:
     // (`refreshed_at` is NULL or <= 0).
     [[nodiscard]] Stored<QStringList> unrefreshedFranchiseMembers(const QString& slug) const;
     [[nodiscard]] Stored<std::optional<LibraryEntry>> entry(const QString& slug) const;
+    // The direct sequels of `slug`, as nextSeason() takes them; the same for every work at once.
+    // Only relations refreshed since their kind is kept are known.
+    [[nodiscard]] Stored<QList<StoryWork>> sequelsOf(const QString& slug) const;
+    [[nodiscard]] Stored<QList<StoryWork>> storyWorks(const QStringList& slugs) const;
+    [[nodiscard]] Stored<SequelLinks> sequelLinks() const;
 
     // Stores the episode list; returns the numbers that were not known before. With `flag_new`
     // those are marked new (the watcher found them, the user has not seen them yet).
@@ -164,6 +185,10 @@ public:
     // Every stored file path, to check which still exist on disk.
     [[nodiscard]] Stored<QList<std::tuple<QString, double, QString>>> episodeFiles() const;
 
+    // Every video on disk with the episodes it holds, or the one at `path` (nothing when unknown).
+    [[nodiscard]] Stored<QList<StoredFile>> storedFiles() const;
+    [[nodiscard]] Stored<std::optional<StoredFile>> storedFile(const QString& path) const;
+
     // The folder under `directory` for the work's new episodes (see `library::workFolder`).
     [[nodiscard]] Stored<QString> workFolder(const QString& directory, const QString& slug,
                                              const QString& title) const;
@@ -174,6 +199,9 @@ public:
     // auto-added franchise stubs (`manual = 0`, `episodes_synced_at IS NULL`) so startup sweep
     // finishes expanding partial franchises without bumping the SQLite schema version.
     Stored<int> resetLegacyRelationStubsOnce();
+    // One-time maintenance: episodes left "in progress" by opening and closing them (see
+    // countsAsStarted) are not started, and what that said of the work's last activity goes.
+    Stored<int> forgetFalseStartsOnce();
 
 private:
     // saveSnapshot(); whether it wrote anything: one that brings nothing new does not.
@@ -185,8 +213,15 @@ private:
     Stored<void> writeWatchState(const QString& slug, double number, WatchState state,
                                  qint64 position_ms, qint64 duration_ms);
     Stored<void> touch(const QString& slug);
+    Stored<void> leaveWatchLater(const QString& slug);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;
+    Stored<QList<StoryWork>> queryStoryWorks(const QString& predicate,
+                                             const QVariantList& bindings) const;
+    Stored<QList<StoredFile>> queryStoredFiles(const QString& predicate,
+                                               const QVariantList& bindings) const;
+    // Runs `work` once in the life of a library; how many rows it changed.
+    Stored<int> once(const QString& name, const std::function<Stored<int>()>& work);
     Stored<void> storeEpisodeFile(const QString& slug, double number, const QString& path,
                                   qint64 size);
     Stored<void> updateLegacyFile(const QString& slug, double number);

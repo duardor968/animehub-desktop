@@ -1,5 +1,6 @@
 #include "library_service.h"
 
+#include "platform/file_use.h"
 #include "platform/trash.h"
 
 #include <QCoreApplication>
@@ -27,11 +28,13 @@ bool isUnrefreshed(const QDateTime& refreshed_at) {
 } // namespace
 
 LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& api, QObject* parent,
-                               MoveToTrash move_to_trash, RestoreFromTrash restore_from_trash)
+                               MoveToTrash move_to_trash, RestoreFromTrash restore_from_trash,
+                               InUse in_use)
     : QObject(parent), repository_(repository), api_(api),
-      move_to_trash_(move_to_trash ? std::move(move_to_trash) : platform::moveToTrash),
-      restore_from_trash_(restore_from_trash ? std::move(restore_from_trash)
-                                             : platform::restoreFromTrash),
+      disk_{.moveToTrash = move_to_trash ? std::move(move_to_trash) : platform::moveToTrash,
+            .restoreFromTrash =
+                restore_from_trash ? std::move(restore_from_trash) : platform::restoreFromTrash,
+            .inUse = in_use ? std::move(in_use) : platform::isFileInUse},
       alive_(std::make_shared<LibraryService*>(this)) {
     recent_timer_.setInterval(3min);
     connect(&recent_timer_, &QTimer::timeout, this, &LibraryService::checkNow);
@@ -146,6 +149,47 @@ Stored<void> LibraryService::add(const AnimeRecord& snapshot) {
     return added;
 }
 
+Stored<void> LibraryService::saveForLater(const AnimeRecord& snapshot) {
+    if (auto saved = repository_.saveSnapshot(snapshot, false); !saved) {
+        return saved;
+    }
+    const auto record = repository_.anime(snapshot.slug);
+    if (!record) {
+        return std::unexpected(record.error());
+    }
+    const bool joins = !*record || !(*record)->inLibrary;
+    if (joins) {
+        if (auto added = repository_.setInLibrary(snapshot.slug, true); !added) {
+            return added;
+        }
+    }
+    // Before its refresh: a work not followed brings nobody with it.
+    auto later = changed(repository_.setWatchLater(snapshot.slug, true), snapshot.slug, joins);
+    if (later && joins) {
+        refresh(snapshot.slug, false);
+    }
+    return later;
+}
+
+Stored<void> LibraryService::follow(const QString& slug) {
+    const auto record = repository_.anime(slug);
+    if (!record) {
+        return std::unexpected(record.error());
+    }
+    if (!*record || !(*record)->watchLater) {
+        return {};
+    }
+    auto followed = changed(repository_.setWatchLater(slug, false), slug);
+    if (followed) {
+        refresh(slug, false); // the seasons it did not bring while it waited
+    }
+    return followed;
+}
+
+Stored<void> LibraryService::setAudio(const QString& slug, std::optional<api::Audio> audio) {
+    return changed(repository_.setAudio(slug, audio), slug);
+}
+
 Stored<void> LibraryService::remove(const QString& slug) {
     for (auto it = pending_franchise_notify_.begin(); it != pending_franchise_notify_.end();) {
         it.value().removeAll(slug);
@@ -181,6 +225,12 @@ Stored<void> LibraryService::setFlag(const QString& slug, Flag flag, bool value)
     const auto joined = value ? keep(slug) : Stored<bool>(false);
     if (!joined) {
         return std::unexpected(joined.error());
+    }
+    // Asking for its notices or its episodes is following it.
+    if (value && flag != Flag::Favorite) {
+        if (auto followed = follow(slug); !followed) {
+            return followed;
+        }
     }
     return changed(repository_.setFlag(slug, flag, value), slug, *joined);
 }
@@ -272,9 +322,12 @@ void LibraryService::undoHistory(int removal, QObject* context,
                                });
 }
 
-Stored<Trashed> LibraryService::trashWatched(const QString& slug) {
+Stored<Trashed> LibraryService::trashWatched(const QString& slug, const QList<double>& keep) {
     return trash(
-        slug, [](const EpisodeRecord& episode) { return episode.state == WatchState::Watched; },
+        slug,
+        [&keep](const EpisodeRecord& episode) {
+            return episode.state == WatchState::Watched && !keep.contains(episode.number);
+        },
         true);
 }
 
@@ -348,7 +401,8 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
             }
             if (file.exists()) {
                 const auto size = file.size();
-                const auto trash_path = move_to_trash_(location.path);
+                const auto trash_path =
+                    disk_.inUse(location.path) ? std::nullopt : disk_.moveToTrash(location.path);
                 if (!trash_path) {
                     ++trashed.failed;
                     continue;
@@ -401,7 +455,7 @@ Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile
         if (!restored_paths.contains(file.path)) {
             // Its folder may have gone with its last file.
             QDir().mkpath(QFileInfo(file.path).absolutePath());
-            if (!restore_from_trash_(file.trashPath, file.path))
+            if (!disk_.restoreFromTrash(file.trashPath, file.path))
                 continue;
             restored_paths.insert(file.path);
             ++restored;
@@ -847,7 +901,7 @@ void LibraryService::finishFranchiseExpansion(const QString& slug) {
 void LibraryService::recordFranchiseNotifications(const QStringList& slugs) {
     for (const auto& slug : slugs) {
         const auto record = repository_.anime(slug);
-        if (!record || !*record || !(*record)->notify) {
+        if (!record || !*record || !(*record)->notify || (*record)->watchLater) {
             continue;
         }
         qint64 fid = 0;
@@ -1039,7 +1093,7 @@ void LibraryService::runSweep(bool include_active, bool preserve_rescan) {
         const bool active = entry.status == api::AnimeStatus::Airing ||
                             entry.status == api::AnimeStatus::Upcoming ||
                             entry.status == api::AnimeStatus::Paused;
-        if (active && (entry.notify || entry.autoDownload)) {
+        if (active && entry.followed()) {
             if (include_active) {
                 active_items.append(&entry);
             }
@@ -1161,10 +1215,8 @@ void LibraryService::drainSweepQueue() {
             continue;
         }
         sweep_active_.insert(item.slug, item);
-        const bool flag_new = item.tier == SweepTier::Active
-                                  ? true
-                                  : ((*current)->notify || (*current)->autoDownload);
-        refresh(item.slug, flag_new);
+        // By what it is now: it may have stopped being followed since it was put in line.
+        refresh(item.slug, (*current)->followed());
         break;
     }
     if (skipped) {

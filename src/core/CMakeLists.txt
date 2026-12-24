@@ -79,6 +79,10 @@ qt_add_library(animehub-core STATIC
   library/library_repository.h
   library/library_types.cpp
   library/library_types.h
+  library/next_season.cpp
+  library/next_season.h
+  library/storage_cleaner.cpp
+  library/storage_cleaner.h
   library/work_folders.cpp
   library/work_folders.h
   network/proxy_config.cpp
@@ -99,6 +103,7 @@ qt_add_library(animehub-core STATIC
   platform/autostart.h
   platform/link_scheme.h
   platform/credentials.h
+  platform/file_use.h
   platform/installed_apps.cpp
   platform/installed_apps.h
   platform/notifier.h
@@ -132,6 +137,7 @@ qt_add_library(animehub-core STATIC
 if(WIN32)
   target_sources(animehub-core PRIVATE
     platform/aes_win.cpp platform/autostart_win.cpp platform/credentials_win.cpp
+    platform/file_use_win.cpp
     platform/installed_apps_win.cpp platform/message_window.h platform/message_window_win.cpp
     platform/notifier_win.cpp platform/notifier_win.h platform/player_window_win.cpp
     playback/mpc_session.cpp playback/mpc_session.h
@@ -147,6 +153,7 @@ elseif(LINUX)
   target_sources(animehub-core PRIVATE
     platform/aes_linux.cpp platform/autostart_linux.cpp platform/credentials_linux.cpp
     platform/link_scheme_linux.cpp
+    platform/file_use_linux.cpp
     platform/installed_apps_linux.cpp platform/notifier_linux.cpp
     platform/player_window_linux.cpp
     platform/process_job_linux.cpp platform/system_proxy_linux.cpp platform/trash_linux.cpp
