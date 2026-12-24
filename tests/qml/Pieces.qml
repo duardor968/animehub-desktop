@@ -118,8 +118,10 @@ Rectangle {
                 }
                 Bar {
                     Button { text: "Pausar cola"; icon.source: Theme.source(Theme.icon.pause) }
-                    Label { height: parent.height; leftPadding: 18; text: "Paralelas"; verticalAlignment: Text.AlignVCenter; font.weight: Font.DemiBold }
-                    SpinBox { value: 2; from: 1; to: 6 }
+                    Bar {
+                        Label { height: parent.height; leftPadding: 18; text: "Paralelas"; verticalAlignment: Text.AlignVCenter; font.weight: Font.DemiBold }
+                        SpinBox { width: 120; value: 2; from: 1; to: 6 }
+                    }
                     Switch { text: "Avisos"; checked: true }
                     Button { text: "Principal"; highlighted: true; enabled: false }
                 }

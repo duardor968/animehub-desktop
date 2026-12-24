@@ -5,6 +5,7 @@ Button {
     property bool selected: false
 
     flat: true
+    margin: 18
     checked: selected
     Accessible.role: Accessible.RadioButton
     Accessible.name: text

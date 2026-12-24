@@ -4,7 +4,8 @@ import QtQuick
 
 // What goes together, as one bar: a page lists its pieces and the bar joins them. Any control of this
 // module is a piece, and so is another Bar (a SplitButton, a SegmentedControl); a Label is one with
-// its own padding and `height: parent.height`. A piece that is not visible leaves its place.
+// its own padding and `height: parent.height`. Between the pieces of a Bar in another there is no line:
+// a name and its SpinBox go so. A piece that is not visible leaves its place.
 //
 //     Bar {
 //         available: page.width              // the widest it may be
