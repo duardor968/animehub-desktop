@@ -67,7 +67,7 @@ ModalDialog {
             visible: text !== ""
             width: parent.width
             tone: Tokens.danger
-            text: dialog.model.error
+            text: dialog.model?.error ?? ""
         }
     }
 
