@@ -341,7 +341,8 @@ Item {
 
             x: 8
             y: 8
-            width: root.width
+            // What its whole cards take: a few pixels more, and the last page would stop short.
+            width: root.cardWidth > 0 ? root.columns * root.stride - root.gap : root.width
             // Fixed so the row exists before its cards; nothing while the row has no width.
             height: root.cardWidth > 0 ? Math.round(root.cardWidth * root.ratio) + root.textHeight : 0
             model: root.model
