@@ -11,9 +11,9 @@ Rectangle {
     enum Tone { Rest, On, Lit, Main }
 
     required property Item target
-    property BarLine line: target.parent as BarLine
-    property bool roundStart: line === null || line.roundStart && line.first === target
-    property bool roundEnd: line === null || line.roundEnd && line.last === target
+    property BarLine barLine: target.parent as BarLine
+    property bool roundStart: barLine === null || barLine.roundStart && barLine.first === target
+    property bool roundEnd: barLine === null || barLine.roundEnd && barLine.last === target
     // The view's main action.
     property bool main: false
     property bool on: false
@@ -27,7 +27,7 @@ Rectangle {
     property int tone: main && (enabled || !Tokens.contrast) ? Face.Main : over || down || ring.visible ? Face.Lit
                        : on && !Tokens.contrast ? Face.On : Face.Rest
 
-    readonly property bool bodied: line === null && !quiet
+    readonly property bool bodied: barLine === null && !quiet
     readonly property color fill: main ? (enabled ? (down ? Tokens.accentFillPressed : over ? Tokens.accentFillHover : Tokens.accentFill)
                                                   : Tokens.contrast ? "transparent" : Qt.alpha(Tokens.accent, 0.28))
                                        : Tokens.layer(!enabled ? 0 : down ? 0.05 : over ? 0.13 : 0)

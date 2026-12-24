@@ -45,7 +45,7 @@ T.SpinBox {
 
         implicitWidth: 44
         implicitHeight: 44
-        line: null
+        barLine: null
         quiet: true
         ringed: false
 
