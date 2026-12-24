@@ -797,6 +797,31 @@ private slots:
         QVERIFY(!isDamaged(path(u"nothing.sqlite3"_s)));
     }
 
+    // Its AniList session cannot be read in it, and its token is not there: nobody's account is
+    // left for its service to settle it. Of a library that is gone, the same.
+    void damagedLibraryLeavesItsSessionInDoubt() {
+        const auto copy = copyOf(u"Copia"_s);
+        const auto account = u"SELECT COUNT(*) || ' ' || user_id || name || expired FROM "
+                             u"anilist_account"_s;
+        for (const bool gone : {false, true}) {
+            if (gone)
+                QVERIFY(QFile::remove(libraryPath(data_)));
+            else
+                write(libraryPath(data_), QByteArray(20000, 'x'));
+            QVERIFY(stageRestore(data_, copy));
+            QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+            QCOMPARE(ask(data_, account).toString(), u"1 00"_s);
+        }
+        // A whole library knows: nothing is in doubt.
+        {
+            const auto database = Database::open(libraryPath(data_));
+            QVERIFY((*database)->run(u"DELETE FROM anilist_account"_s));
+        }
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QCOMPARE(ask(data_, u"SELECT COUNT(*) FROM anilist_account"_s).toInt(), 0);
+    }
+
     // Pages in the middle are garbage: it opens, but not all of it can be read.
     void partlyDamagedLibraryIsSetAside() {
         fill(data_, u"Actual"_s, 60, 20);

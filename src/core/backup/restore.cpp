@@ -161,6 +161,18 @@ Backed<void> changeStaged(const QString& data,
     return done;
 }
 
+// The library that was there cannot say whether it had an AniList session, whose token is not in
+// it: an account of nobody has AniList's service look for one (Service::settleSession()).
+Backed<void> leaveSessionInDoubt(const QString& data) {
+    return changeStaged(data, [](const Database& staged) -> Stored<void> {
+        if (auto left = staged.run(QStringLiteral(
+                "INSERT OR REPLACE INTO anilist_account (id, user_id, name) VALUES (1, 0, '')"));
+            !left)
+            return std::unexpected(left.error());
+        return {};
+    });
+}
+
 // Waits up to a minute for another start that is restoring. Its lock counts for as long as that
 // process lives, whatever a slow disk takes. One that says no process was left by a start that was
 // cut short as it made it.
@@ -223,7 +235,7 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
             if (!insist([&journal] { return !journal.exists() || journal.remove(); }))
                 return failed(BackupIssue::CannotWrite, journal.fileName());
         }
-        return {};
+        return leaveSessionInDoubt(data);
     }
     if (!QDir().mkpath(copiesFolder(data)))
         return failed(BackupIssue::CannotWrite, copiesFolder(data));
@@ -259,6 +271,8 @@ Backed<void> saveCurrent(const QString& data, const Pending& pending, const Chec
     }
     if (saved.error().issue != BackupIssue::LibraryDamaged)
         return std::unexpected(saved.error());
+    if (auto left = leaveSessionInDoubt(data); !left)
+        return left;
     QSaveFile beside(asideSettings(pending.asideLibrary));
     if (!beside.open(QIODevice::WriteOnly) ||
         beside.write(QJsonDocument(*settings).toJson(QJsonDocument::Compact)) < 0 ||

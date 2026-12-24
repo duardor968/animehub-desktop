@@ -31,7 +31,8 @@ public:
     enum class State {
         SignedOut,
         SigningIn, // the browser is at AniList's page, or the account is being read
-        Expired,   // its session ended: the queue waits for the person to sign in again
+        Expired,   // its session ended, or was lost with its library: the queue waits for the
+                   // person to sign in again
         Off,       // connected, and turned off
         Review,    // changes() wait for the person's yes; the works they agreed on go on
         Matching,  // looking for the library's works there
@@ -178,6 +179,9 @@ private:
     void resume();
     void halt();
     void expire();
+    // After a library that could not be read was replaced, whose session this one does not know:
+    // a token it left belongs to nobody, and is removed.
+    void settleSession();
     void authorized(const QByteArray& token);
 
     // The person's list as it is read, part by part.
@@ -223,7 +227,7 @@ private:
     Client client_;
     SignIn sign_in_;
     QByteArray token_;
-    // Read when it is first needed: turned off, not even that.
+    // Read when it is first needed: turned off, only by the first setEnabled().
     mutable std::optional<Account> account_;
     mutable bool account_known_ = false;
     bool enabled_ = false;

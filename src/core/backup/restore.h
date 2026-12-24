@@ -10,7 +10,8 @@
 //     nothing happened, and what is in the folder is rubbish.
 //  2. applyPendingRestore(), at the next start and before the library is opened: the current
 //     library is saved as a copy, this PC's download queue and AniList session pass to the
-//     staged one, and one rename puts it in place. Each step can be repeated, so a start that is
+//     staged one, and one rename puts it in place. Of a library that cannot be read neither is
+//     known: AniList's service settles its own. Each step can be repeated, so a start that is
 //     cut short is taken up by the next one, and the library file is always the old one or the new
 //     one, whole.
 namespace animehub::backup {

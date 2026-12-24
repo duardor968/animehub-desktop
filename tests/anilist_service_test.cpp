@@ -1,3 +1,6 @@
+#include "backup/backup_archive.h"
+#include "backup/backup_service.h"
+#include "backup/restore.h"
 #include "fake_anilist.h"
 #include "http_test_server.h"
 #include "integrations/anilist_plan.h"
@@ -268,6 +271,62 @@ private slots:
     }
 
     // --- The session
+
+    // The library was damaged and a copy took its place, which does not know of the session: its
+    // token does not stay in the system's store, and the person is asked to sign in again.
+    void sessionLostWithItsLibrary_data() {
+        QTest::addColumn<bool>("signed_in");
+        QTest::addColumn<bool>("enabled");
+        QTest::newRow("on") << true << true;
+        QTest::newRow("off") << true << false;
+        QTest::newRow("nobody had signed in") << false << true;
+    }
+    void sessionLostWithItsLibrary() {
+        QFETCH(const bool, signed_in);
+        QFETCH(const bool, enabled);
+        addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);
+        if (signed_in) {
+            connected();
+            QCOMPARE(stored_, anilist_->token);
+        }
+        const auto data = folder_->path();
+        const auto copy = folder_->filePath(u"copia.ahbackup"_s);
+        QVERIFY(backup::createCopy(data, copy, backup::BackupKind::Manual));
+        service_.reset();
+        library_.reset();
+        repository_.reset();
+        database_.reset();
+        QFile library(backup::libraryPath(data));
+        QVERIFY(library.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        library.write(QByteArray(20000, 'x'));
+        library.close();
+        QVERIFY(backup::stageRestore(data, copy));
+        QCOMPARE(backup::applyPendingRestore(data).state, backup::RestoreOutcome::State::Restored);
+
+        const auto asked = anilist_->kinds.size();
+        for (int start = 0; start < 2; ++start) { // and it is not forgotten at the next one
+            open();
+            make();
+            service_->setEnabled(enabled);
+            QCOMPARE(service_->state(), signed_in ? State::Expired : State::SignedOut);
+            QCOMPARE(service_->account().has_value(), signed_in);
+            QVERIFY(stored_.isEmpty());
+            QTest::qWait(50);
+            QCOMPARE(anilist_->kinds.size(), asked);
+            service_.reset();
+            library_.reset();
+            repository_.reset();
+            database_.reset();
+        }
+        open();
+        make();
+        service_->setEnabled(enabled);
+        signIn();
+        // One that had never been there has something to agree on.
+        QTRY_COMPARE(service_->state(), signed_in ? State::Synced : State::Review);
+        QCOMPARE(service_->account()->name, u"Persona"_s);
+        QCOMPARE(stored_, anilist_->token);
+    }
 
     void signsInAndOut() {
         addAnime(u"frieren"_s, u"Frieren"_s, 2023, 28, 5);

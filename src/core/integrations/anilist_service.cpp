@@ -153,7 +153,8 @@ Service::State Service::state() const {
         return State::SignedOut;
     }
     if (!enabled_) {
-        return State::Off;
+        // A session lost with its library has no account to show as connected.
+        return account_->userId == 0 ? State::Expired : State::Off;
     }
     if (token_.isEmpty()) {
         return State::Expired;
@@ -185,6 +186,7 @@ QStringList Service::refused() const {
 
 void Service::setEnabled(bool enabled) {
     enabled = enabled && isAvailable();
+    settleSession();
     if (enabled == enabled_) {
         return;
     }
@@ -285,6 +287,20 @@ void Service::expire() {
     if (!told) {
         emit sessionExpired();
     }
+}
+
+void Service::settleSession() {
+    if (!account() || account_->userId != 0 || account_->expired) {
+        return;
+    }
+    if (store_.read().isEmpty()) {
+        account_.reset();
+        check(repository_.forgetAccount());
+        return;
+    }
+    store_.remove();
+    account_->expired = true;
+    check(repository_.saveAccount(*account_));
 }
 
 QUrl Service::signIn() {
