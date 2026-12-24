@@ -266,7 +266,9 @@ qt_add_qml_module(animehub-desktop
     qml/components/shaders/picture.frag.qsb
 )
 
-# Offline-first release notes bundled from annotated `v*` git tags into `:/AnimeHub/releases.json`.
+# Offline-first release notes, from docs/novedades and the `v*` git tags, into `:/AnimeHub/releases.json`.
+file(GLOB ANIMEHUB_RELEASE_NOTES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/novedades/*.md")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ANIMEHUB_RELEASE_NOTES})
 find_package(Python3 COMPONENTS Interpreter QUIET)
 set(ANIMEHUB_RELEASE_NOTES_JSON "${CMAKE_CURRENT_BINARY_DIR}/generated/releases.json")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")

@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Generate bundled AnimeHub Desktop release notes JSON from annotated git tags.
+"""Generate bundled AnimeHub Desktop release notes JSON from docs/novedades and the git tags.
 
 Usage:
     python scripts/generate-release-notes.py --repo <dir> --output <path/releases.json>
                                              [--current-version X.Y.Z]
 
-Reads annotated `v*` SemVer git tags, extracts version, tag, ISO date (YYYY-MM-DD),
-and normalized UTF-8 Markdown body, and writes deterministic JSON sorted strictly
-descending by SemVer. Only rewrites `--output` when bytes change so incremental
+Each version has the notes of `docs/novedades/X.Y.Z.md`, or the message of its annotated
+`vX.Y.Z` tag when it has no file; the tag gives its ISO date (YYYY-MM-DD). A version with a
+file and no tag yet, the one being prepared, goes in without a date. Writes deterministic JSON
+sorted strictly descending by SemVer. Only rewrites `--output` when bytes change so incremental
 Ninja/CMake builds do not needlessly re-run rcc.
 
-When `.git` is unavailable (e.g. source tarball) or `git` fails, an existing
-non-empty `--output` file is preserved untouched; otherwise `{"releases": []}` is
-written cleanly with exit code 0.
+Without git (e.g. source tarball) the files are enough. Without either, an existing non-empty
+`--output` file is preserved untouched; otherwise `{"releases": []}` is written cleanly with
+exit code 0.
 """
 
 from __future__ import annotations
@@ -129,6 +130,33 @@ def collect_releases(
     return [entry for _, entry in parsed_entries]
 
 
+def written_notes(
+    repo: Path, max_version: tuple[int, int, int] | None
+) -> dict[tuple[int, int, int], str]:
+    notes = {}
+    for path in (repo / "docs" / "novedades").glob("*.md"):
+        ver = parse_semver(path.stem)
+        if ver is None or (max_version is not None and ver > max_version):
+            continue
+        text = path.read_text(encoding="utf-8").strip()
+        if text:
+            notes[ver] = text
+    return notes
+
+
+def with_written_notes(
+    releases: list[dict[str, str]], notes: dict[tuple[int, int, int], str]
+) -> list[dict[str, str]]:
+    by_version = {parse_semver(entry["version"]): entry for entry in releases}
+    for ver, text in notes.items():
+        version = f"{ver[0]}.{ver[1]}.{ver[2]}"
+        entry = by_version.setdefault(
+            ver, {"version": version, "tag": f"v{version}", "date": "", "notes": ""}
+        )
+        entry["notes"] = text
+    return [by_version[ver] for ver in sorted(by_version, reverse=True)]
+
+
 def write_if_changed(output: Path, content: bytes) -> bool:
     try:
         if output.is_file() and output.read_bytes() == content:
@@ -153,7 +181,7 @@ def write_if_changed(output: Path, content: bytes) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Generate bundled releases.json from annotated git tags."
+        description="Generate bundled releases.json from docs/novedades and the git tags."
     )
     parser.add_argument(
         "--repo",
@@ -188,6 +216,10 @@ def main(argv: list[str] | None = None) -> int:
     releases: list[dict[str, str]] | None = None
     if git_bin and args.repo.exists() and is_git_repo(git_bin, args.repo):
         releases = collect_releases(git_bin, args.repo, max_version)
+
+    written = written_notes(args.repo, max_version)
+    if written:
+        releases = with_written_notes(releases or [], written)
 
     if releases is None:
         if args.output.is_file():
