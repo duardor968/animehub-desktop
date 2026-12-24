@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 4.0)
 
 project(
   AnimeHubDesktop
-  VERSION 0.7.1
+  VERSION 1.0.0
   DESCRIPTION "Native AnimeHub desktop application"
   HOMEPAGE_URL "https://github.com/duardor968/animehub-desktop"
   LANGUAGES C CXX
