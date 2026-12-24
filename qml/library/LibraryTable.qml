@@ -138,6 +138,7 @@ ListView {
         required property bool bad
         required property string facts
         required property bool plain
+        required property bool news
         required property bool fresh
         required property bool favorite
         required property bool isGroup
@@ -156,8 +157,11 @@ ListView {
         readonly property bool picked: root.selecting && works.length > 0
                                        && works.every(slug => root.picked[slug] === true)
         readonly property bool current: ListView.isCurrentItem
-        // Unfolded, its works say what fails; and what the figures say is not said again.
-        readonly property string said: isGroup && expanded ? caption : plain && !root.narrow ? facts : line
+        // «Continuar ep. 5», which its button says.
+        readonly property bool repeated: quick === "play" && line === caption && !news && !root.selecting
+        // Unfolded, its works say what fails; and what the figures or the button say is not said again.
+        readonly property string said: isGroup && expanded ? caption
+                                       : repeated || (plain && !root.narrow) ? facts : line
 
         width: root.width
         height: 60

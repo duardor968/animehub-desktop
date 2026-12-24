@@ -220,6 +220,7 @@ Item {
             }
 
             Shelf {
+                id: downloads
                 width: parent.width
                 title: "Para descargar"
                 count: root.library.downloadCount
@@ -271,7 +272,8 @@ Item {
 
                 Button {
                     visible: root.library.downloadCount > 1
-                    text: "Descargar " + root.library.pendingCount + " episodios"
+                    text: "Descargar " + root.library.pendingCount + (downloads.width >= 520 ? " episodios" : "")
+                    Accessible.name: "Descargar " + root.library.pendingCount + " episodios"
                     icon.source: Theme.source(Theme.icon.download)
                     onClicked: root.downloadAll()
                 }

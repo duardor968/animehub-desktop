@@ -131,7 +131,9 @@ Item {
             }
             Label {
                 width: parent.width
+                // On two lines, it breaks between two facts: never «3,9 | GB».
                 text: [root.franchise.facts, root.franchise.figures].filter(part => part).join(" · ")
+                      .split(" · ").map(fact => fact.replace(/ /g, "\u00a0")).join(" · ")
                 color: Tokens.contrast ? Tokens.ink : Qt.alpha(Tokens.ink, 0.86)
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
