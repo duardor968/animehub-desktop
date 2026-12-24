@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // One setting as in Windows' and Steam's settings: its name on the left, with an ⓘ when the
 // control alone cannot show a consequence; its value and its controls against the right edge,
@@ -15,7 +15,7 @@ Item {
     property string value
     // A long value (a folder) under the name instead, muted, with the row's width.
     property string detail
-    property color valueColor: Theme.ink
+    property color valueColor: Tokens.ink
     // Why its controls cannot be used now, told over them on hover; empty while they can.
     property string unavailable
     default property alias content: slot.data
@@ -25,7 +25,7 @@ Item {
     readonly property bool stacked: width < 520
     readonly property string shownDetail: detail !== "" ? detail : unavailable
     // Rows taller than one control line keep the name level with their first line.
-    readonly property bool tall: end.implicitHeight > 40 && shownDetail === ""
+    readonly property bool tall: end.implicitHeight > Tokens.primaryHeight && shownDetail === ""
     readonly property real nameLine: title.height / Math.max(1, title.lineCount)
 
     Layout.fillWidth: true
@@ -38,18 +38,18 @@ Item {
 
         width: row.stacked ? row.width : row.width - end.width - 24
         height: title.height + (detailLabel.visible ? detailLabel.height + 2 : 0)
-        y: row.stacked ? 12 : row.tall ? 10 + (32 - row.nameLine) / 2 : (row.height - height) / 2
+        y: row.stacked ? 12 : row.tall ? 10 + (Tokens.controlHeight - row.nameLine) / 2 : (row.height - height) / 2
 
         Label {
             id: title
             width: Math.min(implicitWidth, name.width - (mark.visible ? mark.width + 4 : 0))
             text: row.label
-            color: row.unavailable === "" ? Theme.ink : Theme.muted
+            color: row.unavailable === "" ? Tokens.ink : Tokens.muted
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
         }
-        AbstractButton {
+        ToolButton {
             id: mark
             property bool toggledOpen: false
 
@@ -58,56 +58,27 @@ Item {
             width: 22
             height: 22
             padding: 0
+            icon.source: Theme.source(Theme.icon.info)
+            icon.width: 14
+            icon.height: 14
+            icon.color: hovered || activeFocus ? Tokens.ink : Tokens.muted
             visible: row.info !== ""
-            hoverEnabled: true
-            focusPolicy: Qt.StrongFocus
-            activeFocusOnTab: visible
             onActiveFocusChanged: if (!activeFocus) toggledOpen = false
             onClicked: toggledOpen = !toggledOpen
-            Keys.onReturnPressed: event => {
-                event.accepted = true
-                mark.click()
-            }
-            Keys.onEnterPressed: event => {
-                event.accepted = true
-                mark.click()
-            }
             Keys.onEscapePressed: event => {
                 if (mark.toggledOpen) {
                     mark.toggledOpen = false
                     event.accepted = true
                 }
             }
-            Accessible.role: Accessible.Button
             Accessible.name: "Más información sobre " + row.label
             Accessible.description: row.info
-            Accessible.onPressAction: mark.click()
             ToolTip.visible: row.info !== ""
                              && (hovered || toggledOpen || (activeFocus && InputModality.keyboard))
             ToolTip.delay: toggledOpen || (activeFocus && InputModality.keyboard)
                            ? 0 : Theme.tooltipDelay
             ToolTip.timeout: toggledOpen ? 0 : Theme.tooltipTimeout
             ToolTip.text: row.info
-
-            background: Rectangle {
-                radius: Theme.radiusSm
-                color: mark.down ? Theme.pressSubtle
-                       : mark.hovered ? Theme.hoverSubtle : "transparent"
-
-                FocusFrame {
-                    visible: mark.activeFocus && InputModality.keyboard
-                    radiusInside: Theme.radiusSm
-                }
-            }
-
-            contentItem: Item {
-                Glyph {
-                    anchors.centerIn: parent
-                    glyph: Theme.icon.info
-                    size: 14
-                    color: mark.hovered || mark.activeFocus ? Theme.ink : Theme.muted
-                }
-            }
         }
         Label {
             id: detailLabel
@@ -115,8 +86,8 @@ Item {
             width: name.width
             visible: row.shownDetail !== ""
             text: row.shownDetail
-            color: row.detail !== "" ? Theme.muted : Theme.faint
-            font.pixelSize: Theme.caption
+            color: Tokens.muted
+            font.pixelSize: Tokens.metaSize
             elide: Text.ElideMiddle
             ToolTip.visible: detailHover.hovered && truncated
             ToolTip.delay: Theme.tooltipDelay
@@ -189,10 +160,7 @@ Item {
         ToolTip.timeout: Theme.tooltipTimeout
         ToolTip.text: row.unavailable
 
-        FocusFrame {
-            visible: reasonTarget.activeFocus && InputModality.keyboard
-            radiusInside: Theme.radius
-        }
+        FocusRing { target: reasonTarget; radiusInside: Tokens.fieldRadius }
     }
 
     Rectangle {
@@ -200,6 +168,6 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 1
-        color: Theme.stroke
+        color: Tokens.hairline
     }
 }

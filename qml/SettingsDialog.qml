@@ -1,12 +1,13 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import AnimeHub
+import AnimeHub.Controls
 
 // Ajustes by category, as in Steam's and Windows' settings: the categories on the left, one page
 // on the right. Every change applies at once; Esc or the close button leave.
-ModalDialog {
+AppDialog {
     id: dialog
     objectName: "settingsDialog"
 
@@ -87,11 +88,11 @@ ModalDialog {
 
     // Keep whatever the keyboard reaches inside the active settings ScrollView cleanly in view.
     Connections {
-        target: dialog.ApplicationWindow.window
+        target: dialog.T.ApplicationWindow.window
         function onActiveFocusItemChanged() {
             if (!dialog.visible)
                 return
-            const win = dialog.ApplicationWindow.window
+            const win = dialog.T.ApplicationWindow.window
             const item = win ? win.activeFocusItem : null
             if (pages.currentIndex === 0)
                 generalPage.ensureVisible(item)
@@ -134,12 +135,11 @@ ModalDialog {
         contentWidth: availableWidth
         clip: true
         // The scroll bar lies in this margin: the rows keep one right edge on every page, with a
-        // bar or without. Top padding keeps the first focused control's FocusFrame unclipped.
+        // bar or without. Top padding keeps the first focused control's ring unclipped.
         topPadding: 4
         leftPadding: 32
         rightPadding: 32
         bottomPadding: 24
-        ScrollBar.vertical.policy: contentHeight > availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
 
         ColumnLayout {
             id: column
@@ -191,8 +191,6 @@ ModalDialog {
     // against the right edge with no text of its own. `name` is that row's name, for a reader.
     component Toggle: Switch {
         property string name
-        // Without a text, as wide as its knob: flush with the edge.
-        Layout.preferredWidth: implicitIndicatorWidth
         Accessible.name: name
     }
 
@@ -204,10 +202,10 @@ ModalDialog {
 
         Layout.fillWidth: true
         implicitHeight: cardBox.implicitHeight + verticalPadding * 2
-        radius: Theme.radius
-        color: Qt.rgba(1, 1, 1, 0.045)
+        radius: 10
+        color: Tokens.layer(0.045)
         border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.08)
+        border.color: Tokens.hairline
 
         ColumnLayout {
             id: cardBox
@@ -222,44 +220,24 @@ ModalDialog {
         }
     }
 
-    component AboutLinkRow: AbstractButton {
+    // A row of a card that opens something, lit past its text on both sides.
+    component CardRow: ItemDelegate {
+        Layout.fillWidth: true
+        leftInset: -8
+        rightInset: -8
+        horizontalPadding: 0
+    }
+
+    component AboutLinkRow: CardRow {
         id: linkRow
         property string title
         property string subtitle
         property string badgeText: ""
         property bool external: true
 
-        Layout.fillWidth: true
-        implicitHeight: 40
-        padding: 0
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        activeFocusOnTab: true
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            linkRow.click()
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            linkRow.click()
-        }
         Accessible.role: linkRow.external ? Accessible.Link : Accessible.Button
         Accessible.name: title + (badgeText !== "" ? ", " + badgeText : "")
                          + (subtitle !== "" ? ", " + subtitle : "")
-        Accessible.onPressAction: click()
-
-        background: Rectangle {
-            x: -8
-            width: parent.width + 16
-            radius: Theme.radiusSm
-            color: linkRow.down ? Theme.pressSubtle
-                   : linkRow.hovered ? Theme.hoverSubtle : "transparent"
-
-            FocusFrame {
-                visible: linkRow.activeFocus && InputModality.keyboard
-                radiusInside: Theme.radiusSm
-            }
-        }
 
         contentItem: RowLayout {
             spacing: 10
@@ -271,8 +249,6 @@ ModalDialog {
                 Label {
                     Layout.fillWidth: true
                     text: linkRow.title
-                    color: Theme.ink
-                    font.pixelSize: Theme.small
                     elide: Text.ElideRight
                     Accessible.ignored: true
                 }
@@ -280,8 +256,8 @@ ModalDialog {
                     Layout.fillWidth: true
                     visible: text !== ""
                     text: linkRow.subtitle
-                    color: Theme.muted
-                    font.pixelSize: Theme.micro
+                    color: Tokens.muted
+                    font.pixelSize: Tokens.metaSize
                     elide: Text.ElideRight
                     Accessible.ignored: true
                 }
@@ -292,16 +268,16 @@ ModalDialog {
                 implicitWidth: badgeLabel.implicitWidth + 14
                 implicitHeight: 20
                 radius: 10
-                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                color: Tokens.selected
                 border.width: 1
-                border.color: Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.35)
+                border.color: Tokens.selectedEdge
 
                 Label {
                     id: badgeLabel
                     anchors.centerIn: parent
                     text: linkRow.badgeText
-                    color: Theme.accentText
-                    font.pixelSize: Theme.micro
+                    color: Tokens.selectedInk
+                    font.pixelSize: Tokens.metaSize
                     font.weight: Font.DemiBold
                     Accessible.ignored: true
                 }
@@ -310,7 +286,7 @@ ModalDialog {
             Glyph {
                 glyph: linkRow.external ? Theme.icon.openExternal : Theme.icon.chevronRight
                 size: 12
-                color: linkRow.hovered ? Theme.ink : Theme.muted
+                color: linkRow.hovered ? Tokens.ink : Tokens.muted
             }
         }
     }
@@ -319,24 +295,25 @@ ModalDialog {
         anchors.fill: parent
         spacing: 0
 
-        // The categories, on the dialog's lower layer as Fluent draws its button band.
+        // The categories, a shade apart from the page.
         Rectangle {
             Layout.fillHeight: true
             Layout.preferredWidth: 220
             Layout.topMargin: 1
             Layout.bottomMargin: 1
             Layout.leftMargin: 1
-            color: dialog.palette.window
-            topLeftRadius: 7
-            bottomLeftRadius: 7
+            color: Tokens.layer(0.035)
+            topLeftRadius: 15
+            bottomLeftRadius: 15
 
             ListView {
                 id: nav
                 objectName: "settingsCategories"
 
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: 10
                 anchors.topMargin: 22
+                spacing: 2
                 model: dialog.categories
                 interactive: false
                 keyNavigationEnabled: true
@@ -358,14 +335,6 @@ ModalDialog {
                     focusPolicy: Qt.ClickFocus
                     onClicked: nav.currentIndex = index
 
-                    // Arrow-key navigation moves focus with OtherFocusReason (clearing visualFocus),
-                    // so keep the keyboard FocusFrame visible across ↑/↓ moves without double-drawing.
-                    FocusFrame {
-                        visible: navItem.ListView.isCurrentItem && nav.activeFocus
-                                 && InputModality.keyboard && !navItem.visualFocus
-                        radiusInside: Theme.radiusSm
-                    }
-
                     Rectangle {
                         visible: navItem.modelData.key === "about"
                                  && dialog.app.updater.hasUnreadReleaseNotes
@@ -375,17 +344,19 @@ ModalDialog {
                         width: 7
                         height: 7
                         radius: 3.5
-                        color: Theme.accent
+                        color: Tokens.accent
                     }
                 }
             }
 
+            // Under high contrast there are no shades.
             Rectangle {
+                visible: Tokens.contrast
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
                 width: 1
-                color: Theme.stroke
+                color: Tokens.hairline
             }
         }
 
@@ -401,8 +372,8 @@ ModalDialog {
                 Layout.leftMargin: 32
                 Layout.rightMargin: 56 // clear of the close button
                 text: dialog.categories[nav.currentIndex].name
-                color: Theme.ink
-                font.pixelSize: Theme.title
+                font.family: Tokens.display
+                font.pixelSize: Tokens.titleSize
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
                 Accessible.role: Accessible.Heading
@@ -557,19 +528,9 @@ ModalDialog {
                         unavailable: dialog.isolatedReason
 
                         Button {
-                            id: changeFolderButton
                             text: "Cambiar…"
                             onClicked: folderDialog.open()
                             Accessible.name: "Cambiar la carpeta de descargas"
-                            Accessible.onPressAction: changeFolderButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                changeFolderButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                changeFolderButton.click()
-                            }
                         }
                     }
 
@@ -642,12 +603,8 @@ ModalDialog {
                                         onToggled: dialog.settings.setProviderEnabled(
                                                        provider.modelData.key, checked)
 
-                                        FocusFrame {
-                                            target: providerSwitch.indicator
-                                            visible: provider.activeFocus && InputModality.keyboard
-                                            radiusInside: providerSwitch.indicator.height / 2
-                                        }
                                     }
+                                    FocusRing { target: provider; radiusInside: 6 }
                                 }
                             }
                         }
@@ -716,10 +673,11 @@ ModalDialog {
                                 placeholderText: "Contraseña"
                                 echoMode: TextInput.Password
                                 Accessible.name: "Contraseña de MyJDownloader"
-                                onAccepted: if (signIn.enabled) signIn.clicked()
+                                onAccepted: if (signIn.enabled) signIn.click()
                             }
-                            AccentButton {
+                            Button {
                                 id: signIn
+                                highlighted: true
                                 Layout.alignment: Qt.AlignRight
                                 text: "Conectar"
                                 enabled: !dialog.jd.busy && email.text.trim() !== "" && password.text !== ""
@@ -737,20 +695,10 @@ ModalDialog {
                             visible: running
                         }
                         Button {
-                            id: disconnectJdButton
                             visible: dialog.jd.account !== ""
                             text: "Desconectar"
                             onClicked: dialog.jd.disconnectAccount()
                             Accessible.name: "Desconectar MyJDownloader"
-                            Accessible.onPressAction: disconnectJdButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                disconnectJdButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                disconnectJdButton.click()
-                            }
                         }
                     }
 
@@ -776,35 +724,15 @@ ModalDialog {
                                                              : "Sin elegir"
 
                         Button {
-                            id: pickJdButton
                             text: "Elegir…"
                             onClicked: jdFile.open()
                             Accessible.name: "Elegir la aplicación JDownloader"
-                            Accessible.onPressAction: pickJdButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                pickJdButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                pickJdButton.click()
-                            }
                         }
                         Button {
-                            id: openJdButton
                             visible: dialog.settings.jdExecutable !== ""
                             text: "Abrir"
                             onClicked: dialog.jd.launch()
                             Accessible.name: "Abrir JDownloader"
-                            Accessible.onPressAction: openJdButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                openJdButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                openJdButton.click()
-                            }
                         }
                     }
 
@@ -814,7 +742,7 @@ ModalDialog {
                         Layout.bottomMargin: 12
                         visible: dialog.jdUsed && dialog.jd.problem !== ""
                         text: dialog.jd.problem
-                        color: Theme.danger
+                        color: Tokens.danger
                         wrapMode: Text.Wrap
                     }
 
@@ -899,38 +827,25 @@ ModalDialog {
                                     Label {
                                         Layout.fillWidth: true
                                         text: "AnimeHub Desktop"
-                                        color: Theme.ink
-                                        font.pixelSize: Theme.subtitle
+                                        font.pixelSize: Tokens.subSize
                                         font.weight: Font.DemiBold
                                         elide: Text.ElideRight
                                     }
                                     Label {
                                         Layout.fillWidth: true
                                         text: "Versión " + dialog.app.version + " · " + dialog.app.platformLabel
-                                        color: Theme.muted
-                                        font.pixelSize: Theme.caption
+                                        color: Tokens.muted
+                                        font.pixelSize: Tokens.metaSize
                                         elide: Text.ElideRight
                                     }
                                 }
 
                                 Button {
-                                    id: copyDiagnosticsButton
                                     text: dialog.diagnosticsCopied ? "Copiado" : "Copiar información"
                                     icon.source: Theme.source(dialog.diagnosticsCopied
                                                               ? Theme.icon.check : Theme.icon.copy)
-                                    icon.width: 14
-                                    icon.height: 14
-                                    icon.color: dialog.diagnosticsCopied ? Theme.success : Theme.ink
+                                    icon.color: dialog.diagnosticsCopied ? Tokens.success : "transparent"
                                     Accessible.name: "Copiar información técnica"
-                                    Accessible.onPressAction: copyDiagnosticsButton.click()
-                                    Keys.onReturnPressed: event => {
-                                        event.accepted = true
-                                        copyDiagnosticsButton.click()
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        event.accepted = true
-                                        copyDiagnosticsButton.click()
-                                    }
                                     onClicked: {
                                         dialog.app.copyToClipboard(dialog.app.diagnosticsText())
                                         dialog.diagnosticsCopied = true
@@ -944,7 +859,7 @@ ModalDialog {
                                 Layout.topMargin: 10
                                 Layout.bottomMargin: 10
                                 Layout.preferredHeight: 1
-                                color: Qt.rgba(1, 1, 1, 0.07)
+                                color: Tokens.hairline
                             }
 
                             UpdateSection {
@@ -968,7 +883,7 @@ ModalDialog {
                                 Layout.topMargin: 4
                                 Layout.bottomMargin: 4
                                 Layout.preferredHeight: 1
-                                color: Qt.rgba(1, 1, 1, 0.07)
+                                color: Tokens.hairline
                             }
 
                             AboutLinkRow {
@@ -985,7 +900,7 @@ ModalDialog {
                                 Layout.topMargin: 4
                                 Layout.bottomMargin: 4
                                 Layout.preferredHeight: 1
-                                color: Qt.rgba(1, 1, 1, 0.07)
+                                color: Tokens.hairline
                             }
 
                             RowLayout {
@@ -996,8 +911,6 @@ ModalDialog {
                                 Label {
                                     Layout.fillWidth: true
                                     text: "Mostrar novedades al actualizar"
-                                    color: Theme.ink
-                                    font.pixelSize: Theme.small
                                     elide: Text.ElideRight
                                 }
 
@@ -1016,7 +929,7 @@ ModalDialog {
                                 Layout.topMargin: 4
                                 Layout.bottomMargin: 4
                                 Layout.preferredHeight: 1
-                                color: Qt.rgba(1, 1, 1, 0.07)
+                                color: Tokens.hairline
                             }
 
                             AboutLinkRow {
@@ -1039,15 +952,13 @@ ModalDialog {
                                     Label {
                                         Layout.fillWidth: true
                                         text: "Carpeta de datos"
-                                        color: Theme.ink
-                                        font.pixelSize: Theme.small
                                         font.weight: Font.DemiBold
                                     }
                                     Label {
                                         Layout.fillWidth: true
                                         text: dialog.nativePath(dialog.app.dataDirectory)
-                                        color: Theme.muted
-                                        font.pixelSize: Theme.caption
+                                        color: Tokens.muted
+                                        font.pixelSize: Tokens.metaSize
                                         elide: Text.ElideMiddle
                                         HoverHandler { id: dataDirHover }
                                         ToolTip.visible: dataDirHover.hovered && truncated
@@ -1058,21 +969,9 @@ ModalDialog {
                                 }
 
                                 Button {
-                                    id: openDataDirButton
                                     text: "Abrir"
                                     icon.source: Theme.source(Theme.icon.folder)
-                                    icon.width: 14
-                                    icon.height: 14
                                     Accessible.name: "Abrir carpeta de datos"
-                                    Accessible.onPressAction: openDataDirButton.click()
-                                    Keys.onReturnPressed: event => {
-                                        event.accepted = true
-                                        openDataDirButton.click()
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        event.accepted = true
-                                        openDataDirButton.click()
-                                    }
                                     onClicked: dialog.app.openDataDirectory()
                                 }
                             }
@@ -1099,41 +998,13 @@ ModalDialog {
                                 return parts.join(" · ")
                             }
 
-                            AbstractButton {
+                            CardRow {
                                 id: expanderHeader
-                                Layout.fillWidth: true
-                                implicitHeight: 38
-                                padding: 0
-                                hoverEnabled: true
-                                focusPolicy: Qt.StrongFocus
-                                activeFocusOnTab: true
-                                Keys.onReturnPressed: event => {
-                                    event.accepted = true
-                                    expanderHeader.click()
-                                }
-                                Keys.onEnterPressed: event => {
-                                    event.accepted = true
-                                    expanderHeader.click()
-                                }
                                 Accessible.role: Accessible.Button
                                 Accessible.name: "Motores y licencias"
                                 Accessible.checkable: true
                                 Accessible.checked: dialog.aboutEnginesExpanded
-                                Accessible.onPressAction: click()
                                 onClicked: dialog.aboutEnginesExpanded = !dialog.aboutEnginesExpanded
-
-                                background: Rectangle {
-                                    x: -8
-                                    width: parent.width + 16
-                                    radius: Theme.radiusSm
-                                    color: expanderHeader.down ? Theme.pressSubtle
-                                           : expanderHeader.hovered ? Theme.hoverSubtle : "transparent"
-
-                                    FocusFrame {
-                                        visible: expanderHeader.activeFocus && InputModality.keyboard
-                                        radiusInside: Theme.radiusSm
-                                    }
-                                }
 
                                 contentItem: RowLayout {
                                     spacing: 10
@@ -1145,16 +1016,14 @@ ModalDialog {
                                         Label {
                                             Layout.fillWidth: true
                                             text: "Motores y licencias"
-                                            color: Theme.ink
-                                            font.pixelSize: Theme.small
                                             font.weight: Font.DemiBold
                                             Accessible.ignored: true
                                         }
                                         Label {
                                             Layout.fillWidth: true
                                             text: enginesExpander.summaryText
-                                            color: Theme.muted
-                                            font.pixelSize: Theme.micro
+                                            color: Tokens.muted
+                                            font.pixelSize: Tokens.metaSize
                                             elide: Text.ElideRight
                                             Accessible.ignored: true
                                         }
@@ -1164,7 +1033,7 @@ ModalDialog {
                                         glyph: dialog.aboutEnginesExpanded ? Theme.icon.chevronUp
                                                                            : Theme.icon.chevronDown
                                         size: 11
-                                        color: expanderHeader.hovered ? Theme.ink : Theme.muted
+                                        color: expanderHeader.hovered ? Tokens.ink : Tokens.muted
                                     }
                                 }
                             }
@@ -1178,7 +1047,7 @@ ModalDialog {
                                 Rectangle {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 1
-                                    color: Qt.rgba(1, 1, 1, 0.07)
+                                    color: Tokens.hairline
                                 }
 
                                 GridLayout {
@@ -1203,8 +1072,8 @@ ModalDialog {
                                             required property string modelData
                                             Layout.fillWidth: index % 2 === 1
                                             text: modelData
-                                            color: index % 2 === 0 ? Theme.muted : Theme.ink
-                                            font.pixelSize: Theme.caption
+                                            color: index % 2 === 0 ? Tokens.muted : Tokens.ink
+                                            font.pixelSize: Tokens.metaSize
                                             font.weight: index % 2 === 1 ? Font.DemiBold : Font.Normal
                                             elide: Text.ElideRight
                                         }
@@ -1218,37 +1087,17 @@ ModalDialog {
                                     spacing: 8
 
                                     Button {
-                                        id: licenseButton
                                         visible: dialog.licenseFile.toString() !== ""
                                         text: "Ver licencia"
                                         onClicked: dialog.app.openUrl(dialog.licenseFile)
                                         Accessible.name: "Ver la licencia"
-                                        Accessible.onPressAction: licenseButton.click()
-                                        Keys.onReturnPressed: event => {
-                                            event.accepted = true
-                                            licenseButton.click()
-                                        }
-                                        Keys.onEnterPressed: event => {
-                                            event.accepted = true
-                                            licenseButton.click()
-                                        }
                                     }
 
                                     Button {
-                                        id: thirdPartyButton
                                         visible: dialog.noticeFile.toString() !== ""
                                         text: "Terceros"
                                         onClicked: dialog.app.openUrl(dialog.noticeFile)
                                         Accessible.name: "Ver licencias de terceros"
-                                        Accessible.onPressAction: thirdPartyButton.click()
-                                        Keys.onReturnPressed: event => {
-                                            event.accepted = true
-                                            thirdPartyButton.click()
-                                        }
-                                        Keys.onEnterPressed: event => {
-                                            event.accepted = true
-                                            thirdPartyButton.click()
-                                        }
                                     }
                                 }
                             }
@@ -1261,28 +1110,20 @@ ModalDialog {
 
     // Declared after the pages: last in the Tab order.
     ToolButton {
-        id: closeSettingsButton
         anchors.top: parent.top
-        anchors.topMargin: 8
+        anchors.topMargin: 14
         anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.rightMargin: 14
         text: "Cerrar"
-        display: AbstractButton.IconOnly
+        display: T.AbstractButton.IconOnly
         icon.source: Theme.source(Theme.icon.cancel)
+        icon.width: 14
+        icon.height: 14
         ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
         ToolTip.delay: Theme.tooltipDelay
         ToolTip.timeout: Theme.tooltipTimeout
         ToolTip.text: "Cerrar (Esc)"
         Accessible.name: "Cerrar ajustes"
-        Accessible.onPressAction: closeSettingsButton.click()
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            closeSettingsButton.click()
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            closeSettingsButton.click()
-        }
         onClicked: dialog.close()
     }
 

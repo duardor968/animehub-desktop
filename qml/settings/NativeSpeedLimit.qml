@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Compact speed limit control shared by Settings (inline row, applies immediately) and the
 // Downloads header popover (header + switch over value, unit and "Aplicar").
@@ -96,8 +96,6 @@ Item {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
             text: "Límite de velocidad"
-            color: Theme.ink
-            font.pixelSize: Theme.body
             font.weight: Font.DemiBold
         }
 
@@ -106,7 +104,6 @@ Item {
             Layout.row: 0
             Layout.column: editor.showApply ? 2 : 0
             Layout.alignment: (editor.showApply ? Qt.AlignRight : Qt.AlignLeft) | Qt.AlignVCenter
-            Layout.preferredWidth: implicitIndicatorWidth
             Accessible.name: "Limitar velocidad de descarga"
             onToggled: editor.settings.nativeLimitEnabled = checked
         }
@@ -153,14 +150,14 @@ Item {
             }
         }
 
-        AccentButton {
+        Button {
             id: applyButton
             visible: editor.showApply
             Layout.row: 1
             Layout.column: 2
             Layout.alignment: Qt.AlignVCenter
             text: "Aplicar"
-            emphasized: toggle.checked
+            highlighted: toggle.checked
             enabled: toggle.checked
             Accessible.name: "Aplicar límite de velocidad"
             onClicked: {

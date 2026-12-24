@@ -186,6 +186,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/AccentButton.qml
     qml/components/ActionMenu.qml
     qml/components/AmbientBackdrop.qml
+    qml/components/AppDialog.qml
     qml/components/Breadcrumb.qml
     qml/components/FocusFrame.qml
     qml/components/Glyph.qml

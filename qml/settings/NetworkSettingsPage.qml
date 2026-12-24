@@ -1,8 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Ajustes › Red: 3-mode proxy selector (Directo / Sistema / Manual) with OS keyring credentials,
 // honest SOCKS5 aria2c limitation notice, and live connection test. Sized to fit without vertical
@@ -120,83 +120,17 @@ ColumnLayout {
         }
     }
 
-    // Accessible segmented toggle button without `checkable: true` + `checked:` binding hazard.
-    component SegmentButton: AbstractButton {
-        id: seg
-
-        property bool selected: false
+    component Mode: SegmentButton {
         property bool equalWeight: true
 
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        Layout.preferredWidth: seg.equalWeight ? 1 : -1
-        implicitHeight: 28
-        z: seg.activeFocus ? 2 : (seg.selected ? 1 : 0)
-        leftPadding: 10
-        rightPadding: 10
-        topPadding: 0
-        bottomPadding: 0
-        checkable: false
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        activeFocusOnTab: true
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: seg.text
-        Accessible.checkable: true
-        Accessible.checked: seg.selected
-        Accessible.onPressAction: seg.click()
-        Keys.onReturnPressed: event => {
-            event.accepted = true
-            seg.click()
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true
-            seg.click()
-        }
-        ToolTip.visible: seg.hovered && segLabel.truncated
+        Layout.preferredWidth: equalWeight ? 1 : -1
+        horizontalPadding: equalWeight ? 13 : 8
+        ToolTip.visible: hovered && truncated
         ToolTip.delay: Theme.tooltipDelay
         ToolTip.timeout: Theme.tooltipTimeout
-        ToolTip.text: seg.text
-
-        background: Rectangle {
-            radius: Theme.radiusSm
-            color: seg.selected ? Theme.raised
-                   : seg.down ? Theme.pressSubtle
-                   : seg.hovered ? Theme.hoverSubtle : "transparent"
-            border.width: seg.selected ? 1 : 0
-            border.color: Qt.rgba(Theme.accentText.r, Theme.accentText.g, Theme.accentText.b, 0.36)
-
-            Rectangle {
-                visible: seg.selected
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.leftMargin: 1
-                anchors.rightMargin: 1
-                anchors.bottomMargin: 1
-                height: 2
-                radius: 1
-                color: Theme.accent
-            }
-        }
-
-        contentItem: Label {
-            id: segLabel
-            text: seg.text
-            textFormat: Text.PlainText
-            color: seg.selected || seg.hovered ? Theme.ink : Theme.muted
-            font.pixelSize: Theme.caption
-            font.weight: seg.selected ? Font.DemiBold : Font.Medium
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            Accessible.ignored: true
-        }
-
-        FocusFrame {
-            visible: seg.activeFocus && InputModality.keyboard
-            radiusInside: Theme.radiusSm
-        }
+        ToolTip.text: text
     }
 
     // Compact horizontal setting row matching SettingRow's hairline grammar without extra height.
@@ -228,8 +162,6 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: rowItem.label
                     textFormat: Text.PlainText
-                    color: Theme.ink
-                    font.pixelSize: Theme.body
                     elide: Text.ElideRight
                 }
 
@@ -239,8 +171,8 @@ ColumnLayout {
                     visible: rowItem.detail !== ""
                     text: rowItem.detail
                     textFormat: Text.PlainText
-                    color: Theme.muted
-                    font.pixelSize: Theme.micro
+                    color: Tokens.muted
+                    font.pixelSize: Tokens.metaSize
                     elide: Text.ElideRight
 
                     HoverHandler { id: detailHover }
@@ -264,20 +196,20 @@ ColumnLayout {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             height: 1
-            color: Theme.stroke
+            color: Tokens.hairline
         }
     }
 
-    // Inline amber Fluent InfoBar for aria2c's lack of SOCKS5 support.
+    // Inline amber notice for aria2c's lack of SOCKS5 support.
     component Socks5WarningBanner: Rectangle {
         id: banner
 
         Layout.fillWidth: true
         implicitHeight: warnRow.implicitHeight + 14
-        radius: Theme.radius
-        color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.11)
+        radius: 10
+        color: Tokens.contrast ? "transparent" : Qt.alpha(Tokens.warning, 0.11)
         border.width: 1
-        border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.34)
+        border.color: Tokens.contrast ? Tokens.hairline : Qt.alpha(Tokens.warning, 0.34)
         Accessible.role: Accessible.AlertMessage
         Accessible.name: warnText.text
 
@@ -294,7 +226,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignVCenter
                 glyph: Theme.icon.warning
                 size: 14
-                color: Theme.warning
+                color: Tokens.warning
             }
 
             Label {
@@ -303,8 +235,7 @@ ColumnLayout {
                 text: "SOCKS5 se usará para el catálogo y las portadas. Las descargas irán directas: "
                       + "su motor solo admite proxy HTTP."
                 textFormat: Text.PlainText
-                color: "#f0d7a0"
-                font.pixelSize: Theme.caption
+                font.pixelSize: Tokens.metaSize
                 wrapMode: Text.Wrap
                 lineHeight: 1.25
                 Accessible.ignored: true
@@ -337,7 +268,7 @@ ColumnLayout {
             visible: !statusLine.proxy.testing && statusLine.proxy.testState !== "idle"
             size: 13
             glyph: statusLine.proxy.testState === "ok" ? Theme.icon.check : Theme.icon.warning
-            color: statusLine.proxy.testState === "ok" ? Theme.success : Theme.danger
+            color: statusLine.proxy.testState === "ok" ? Tokens.success : Tokens.danger
         }
 
         Label {
@@ -348,9 +279,9 @@ ColumnLayout {
             visible: statusLine.proxy.testing || statusLine.proxy.testMessage !== ""
             text: statusLine.proxy.testing ? "Probando conexión…" : statusLine.proxy.testMessage
             textFormat: Text.PlainText
-            color: statusLine.proxy.testing ? Theme.accentText
-                   : statusLine.proxy.testState === "ok" ? Theme.success : Theme.danger
-            font.pixelSize: Theme.caption
+            color: statusLine.proxy.testing ? Tokens.accentText
+                   : statusLine.proxy.testState === "ok" ? Tokens.success : Tokens.danger
+            font.pixelSize: Tokens.metaSize
             font.weight: Font.Medium
             elide: Text.ElideRight
             Accessible.role: statusLine.proxy.testState === "error"
@@ -374,53 +305,36 @@ ColumnLayout {
             Layout.fillWidth: true
             text: "Modo de proxy"
             textFormat: Text.PlainText
-            color: Theme.muted
-            font.pixelSize: Theme.small
+            color: Tokens.muted
             font.weight: Font.DemiBold
         }
 
-        Rectangle {
+        SegmentedControl {
             Layout.fillWidth: true
-            implicitHeight: modeBar.implicitHeight + 6
-            radius: Theme.radius
-            color: Theme.canvas
-            border.width: 1
-            border.color: Theme.stroke
-            Accessible.role: Accessible.Grouping
             Accessible.name: "Modo de proxy"
 
-            RowLayout {
-                id: modeBar
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 3
-                anchors.rightMargin: 3
-                spacing: 3
+            Mode {
+                objectName: "proxyModeNone"
+                text: "Sin proxy (directo)"
+                selected: root.selectedMode === ProxyView.None
+                equalWeight: !root.narrow
+                onClicked: root.selectMode(ProxyView.None)
+            }
 
-                SegmentButton {
-                    objectName: "proxyModeNone"
-                    text: "Sin proxy (directo)"
-                    selected: root.selectedMode === ProxyView.None
-                    equalWeight: !root.narrow
-                    onClicked: root.selectMode(ProxyView.None)
-                }
+            Mode {
+                objectName: "proxyModeSystem"
+                text: "Usar proxy del sistema"
+                selected: root.selectedMode === ProxyView.System
+                equalWeight: !root.narrow
+                onClicked: root.selectMode(ProxyView.System)
+            }
 
-                SegmentButton {
-                    objectName: "proxyModeSystem"
-                    text: "Usar proxy del sistema"
-                    selected: root.selectedMode === ProxyView.System
-                    equalWeight: !root.narrow
-                    onClicked: root.selectMode(ProxyView.System)
-                }
-
-                SegmentButton {
-                    objectName: "proxyModeManual"
-                    text: "Proxy manual"
-                    selected: root.selectedMode === ProxyView.Manual
-                    equalWeight: !root.narrow
-                    onClicked: root.selectMode(ProxyView.Manual)
-                }
+            Mode {
+                objectName: "proxyModeManual"
+                text: "Proxy manual"
+                selected: root.selectedMode === ProxyView.Manual
+                equalWeight: !root.narrow
+                onClicked: root.selectMode(ProxyView.Manual)
             }
         }
     }
@@ -428,7 +342,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1
-        color: Theme.stroke
+        color: Tokens.hairline
     }
 
     // Mode 1: Sin proxy (directo)
@@ -441,10 +355,10 @@ ColumnLayout {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: noneCardRow.implicitHeight + 24
-            radius: Theme.radius
-            color: Qt.rgba(1, 1, 1, 0.045)
+            radius: 10
+            color: Tokens.layer(0.045)
             border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.08)
+            border.color: Tokens.hairline
 
             RowLayout {
                 id: noneCardRow
@@ -460,7 +374,7 @@ ColumnLayout {
                     Layout.preferredHeight: 9
                     Layout.alignment: Qt.AlignVCenter
                     radius: 5
-                    color: Theme.muted
+                    color: Tokens.muted
                 }
 
                 ColumnLayout {
@@ -471,8 +385,6 @@ ColumnLayout {
                         Layout.fillWidth: true
                         text: "Conexión directa"
                         textFormat: Text.PlainText
-                        color: Theme.ink
-                        font.pixelSize: Theme.body
                         font.weight: Font.DemiBold
                     }
 
@@ -480,8 +392,8 @@ ColumnLayout {
                         Layout.fillWidth: true
                         text: "El catálogo, las portadas y las descargas se conectan sin proxy."
                         textFormat: Text.PlainText
-                        color: Theme.muted
-                        font.pixelSize: Theme.caption
+                        color: Tokens.muted
+                        font.pixelSize: Tokens.metaSize
                         wrapMode: Text.Wrap
                     }
                 }
@@ -495,20 +407,10 @@ ColumnLayout {
             TestStatusLine { proxy: root.proxy }
 
             Button {
-                id: testNoneButton
                 objectName: "proxyNoneTestButton"
                 text: "Probar conexión"
                 enabled: !root.proxy.testing
                 Accessible.name: "Probar conexión directa"
-                Accessible.onPressAction: testNoneButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    testNoneButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    testNoneButton.click()
-                }
                 onClicked: root.proxy.testConnection()
             }
         }
@@ -524,10 +426,10 @@ ColumnLayout {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: sysCardRow.implicitHeight + 24
-            radius: Theme.radius
-            color: Qt.rgba(1, 1, 1, 0.045)
+            radius: 10
+            color: Tokens.layer(0.045)
             border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.08)
+            border.color: Tokens.hairline
 
             RowLayout {
                 id: sysCardRow
@@ -543,7 +445,7 @@ ColumnLayout {
                     Layout.preferredHeight: 9
                     Layout.alignment: Qt.AlignVCenter
                     radius: 5
-                    color: root.proxy.systemProxyActive ? Theme.success : Theme.muted
+                    color: root.proxy.systemProxyActive ? Tokens.success : Tokens.muted
                 }
 
                 ColumnLayout {
@@ -557,8 +459,6 @@ ColumnLayout {
                                               : "Proxy detectado en el sistema")
                               : "Proxy del sistema"
                         textFormat: Text.PlainText
-                        color: Theme.ink
-                        font.pixelSize: Theme.body
                         font.weight: Font.DemiBold
                     }
 
@@ -567,8 +467,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         text: root.proxy.systemProxySummary
                         textFormat: Text.PlainText
-                        color: root.proxy.systemProxyActive ? Theme.accentText : Theme.muted
-                        font.pixelSize: Theme.small
+                        color: root.proxy.systemProxyActive ? Tokens.accentText : Tokens.muted
                         elide: Text.ElideMiddle
 
                         HoverHandler { id: sysSummaryHover }
@@ -583,8 +482,8 @@ ColumnLayout {
                         Layout.topMargin: 2
                         text: "Se aplica al catálogo, las portadas y las descargas."
                         textFormat: Text.PlainText
-                        color: Theme.muted
-                        font.pixelSize: Theme.caption
+                        color: Tokens.muted
+                        font.pixelSize: Tokens.metaSize
                         wrapMode: Text.Wrap
                     }
                 }
@@ -602,42 +501,19 @@ ColumnLayout {
             TestStatusLine { proxy: root.proxy }
 
             Button {
-                id: refreshSystemButton
                 objectName: "proxySystemRefreshButton"
                 text: "Actualizar"
                 icon.source: Theme.source(Theme.icon.retry)
-                icon.width: 13
-                icon.height: 13
-                icon.color: refreshSystemButton.enabled ? Theme.ink : Theme.muted
                 enabled: !root.proxy.testing
                 Accessible.name: "Actualizar proxy del sistema"
-                Accessible.onPressAction: refreshSystemButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    refreshSystemButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    refreshSystemButton.click()
-                }
                 onClicked: root.proxy.refreshSystemProxy()
             }
 
             Button {
-                id: testSystemButton
                 objectName: "proxySystemTestButton"
                 text: "Probar conexión"
                 enabled: !root.proxy.testing
                 Accessible.name: "Probar conexión con el proxy del sistema"
-                Accessible.onPressAction: testSystemButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    testSystemButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    testSystemButton.click()
-                }
                 onClicked: root.proxy.testConnection()
             }
         }
@@ -652,43 +528,27 @@ ColumnLayout {
         CompactRow {
             label: "Protocolo"
 
-            Rectangle {
+            SegmentedControl {
                 Layout.preferredWidth: 184
-                implicitHeight: protoBar.implicitHeight + 6
-                radius: Theme.radius
-                color: Theme.canvas
-                border.width: 1
-                border.color: Theme.stroke
-                Accessible.role: Accessible.Grouping
                 Accessible.name: "Protocolo de proxy"
 
-                RowLayout {
-                    id: protoBar
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 3
-                    anchors.rightMargin: 3
-                    spacing: 3
-
-                    SegmentButton {
-                        objectName: "proxyProtocolHttp"
-                        text: "HTTP"
-                        selected: root.draftProtocol === ProxyView.Http
-                        onClicked: {
-                            root.draftProtocol = ProxyView.Http
-                            root.proxy.clearFeedback()
-                        }
+                Mode {
+                    objectName: "proxyProtocolHttp"
+                    text: "HTTP"
+                    selected: root.draftProtocol === ProxyView.Http
+                    onClicked: {
+                        root.draftProtocol = ProxyView.Http
+                        root.proxy.clearFeedback()
                     }
+                }
 
-                    SegmentButton {
-                        objectName: "proxyProtocolSocks5"
-                        text: "SOCKS5"
-                        selected: root.draftProtocol === ProxyView.Socks5
-                        onClicked: {
-                            root.draftProtocol = ProxyView.Socks5
-                            root.proxy.clearFeedback()
-                        }
+                Mode {
+                    objectName: "proxyProtocolSocks5"
+                    text: "SOCKS5"
+                    selected: root.draftProtocol === ProxyView.Socks5
+                    onClicked: {
+                        root.draftProtocol = ProxyView.Socks5
+                        root.proxy.clearFeedback()
                     }
                 }
             }
@@ -721,7 +581,7 @@ ColumnLayout {
                 Label {
                     text: ":"
                     textFormat: Text.PlainText
-                    color: Theme.faint
+                    color: Tokens.muted
                     Accessible.ignored: true
                 }
 
@@ -751,30 +611,7 @@ ColumnLayout {
                 id: authCheck
                 objectName: "proxyAuthCheck"
                 text: "Requiere autenticación"
-                spacing: 8
-                padding: 0
-                indicator: Rectangle {
-                    x: authCheck.leftPadding
-                    y: authCheck.topPadding + Math.round((authCheck.availableHeight - height) / 2)
-                    implicitWidth: 18
-                    implicitHeight: 18
-                    radius: Theme.radiusSm
-                    color: authCheck.checked
-                           ? (authCheck.down ? Qt.darker(Theme.accent, 1.15) : Theme.accent)
-                           : (authCheck.hovered ? Theme.hover : Theme.canvas)
-                    border.width: authCheck.checked ? 0 : 1
-                    border.color: authCheck.hovered ? Theme.muted : Theme.stroke
-
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: authCheck.checked
-                        glyph: Theme.icon.check
-                        size: 11
-                        color: Theme.accentInk
-                    }
-                }
                 Accessible.name: authCheck.text
-                Accessible.onPressAction: authCheck.click()
                 Keys.onReturnPressed: event => {
                     event.accepted = true
                     authCheck.click()
@@ -837,8 +674,8 @@ ColumnLayout {
             visible: root.proxy.validationError !== ""
             text: root.proxy.validationError
             textFormat: Text.PlainText
-            color: Theme.danger
-            font.pixelSize: Theme.caption
+            color: Tokens.danger
+            font.pixelSize: Tokens.metaSize
             wrapMode: Text.Wrap
             Accessible.role: Accessible.AlertMessage
         }
@@ -851,31 +688,18 @@ ColumnLayout {
             TestStatusLine { proxy: root.proxy }
 
             Button {
-                id: testManualButton
                 objectName: "proxyTestButton"
                 text: "Probar conexión"
                 enabled: !root.proxy.testing
                 Accessible.name: "Probar conexión con el proxy manual"
-                Accessible.onPressAction: testManualButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    testManualButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    testManualButton.click()
-                }
                 onClicked: root.runManualTest()
             }
 
-            AccentButton {
+            Button {
                 id: saveManualButton
+                highlighted: true
                 objectName: "proxySaveButton"
                 text: "Guardar"
-                fontPixelSize: Theme.small
-                implicitHeight: 32
-                leftPadding: 14
-                rightPadding: 14
                 enabled: !root.proxy.testing && root.manualDirty && root.manualInputsPlausible
                 Accessible.name: "Guardar configuración del proxy manual"
                 onClicked: root.saveManualDraft()
@@ -893,15 +717,15 @@ ColumnLayout {
             Layout.alignment: Qt.AlignVCenter
             glyph: Theme.icon.info
             size: 12
-            color: Theme.muted
+            color: Tokens.muted
         }
 
         Label {
             Layout.fillWidth: true
             text: "Lo que no sale de este equipo, como JDownloader local, nunca usa el proxy."
             textFormat: Text.PlainText
-            color: Theme.muted
-            font.pixelSize: Theme.micro
+            color: Tokens.muted
+            font.pixelSize: Tokens.metaSize
             wrapMode: Text.Wrap
         }
     }

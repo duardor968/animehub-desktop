@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls
 
 // Unified updater block integrated inside Card 1 of Ajustes -> Acerca de.
 // Uses the same crisp layout for patch, minor, and major updates, with release notes
@@ -53,10 +53,10 @@ ColumnLayout {
                     height: 28
                     radius: 14
                     color: section.upToDate
-                           ? Qt.rgba(Theme.success.r, Theme.success.g, Theme.success.b, 0.16)
+                           ? Qt.alpha(Tokens.success, 0.16)
                            : section.updater.error
-                             ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.16)
-                             : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                             ? Qt.alpha(Tokens.danger, 0.16)
+                             : Qt.alpha(Tokens.accent, 0.18)
 
                     BusyIndicator {
                         anchors.centerIn: parent
@@ -79,10 +79,10 @@ ColumnLayout {
                                    ? Theme.icon.download
                                    : Theme.icon.update
                         color: section.upToDate
-                               ? Theme.success
+                               ? Tokens.success
                                : section.updater.error
-                                 ? Theme.danger
-                                 : Theme.accentText
+                                 ? Tokens.danger
+                                 : Tokens.accentText
                     }
                 }
             }
@@ -106,8 +106,6 @@ ColumnLayout {
                         default:            return section.upToDate ? "Estás al día" : "Actualizaciones"
                         }
                     }
-                    color: Theme.ink
-                    font.pixelSize: Theme.small
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -140,8 +138,10 @@ ColumnLayout {
                         }
                     }
                     visible: text !== ""
-                    color: section.updater.error ? Theme.danger : Theme.muted
-                    font.pixelSize: Theme.micro
+                    color: section.updater.error ? Tokens.danger : Tokens.muted
+                    font.pixelSize: Tokens.metaSize
+                    wrapMode: Text.Wrap
+                    maximumLineCount: section.updater.error ? 2 : 1
                     elide: Text.ElideRight
 
                     HoverHandler { id: subtitleHover }
@@ -159,144 +159,80 @@ ColumnLayout {
             spacing: 8
 
             Button {
-                id: checkNowButton
                 visible: section.updater.state === "uptodate" || section.updater.checking
                 enabled: !section.updater.checking
                 text: "Buscar actualizaciones"
                 Accessible.name: "Buscar actualizaciones"
-                Accessible.onPressAction: checkNowButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    checkNowButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    checkNowButton.click()
-                }
                 onClicked: section.updater.checkNow()
             }
 
             Button {
-                id: cancelDownloadButton
                 visible: section.updater.downloading
                 enabled: section.updater.state === "downloading"
                 text: "Cancelar"
                 Accessible.name: "Cancelar descarga de actualización"
-                Accessible.onPressAction: cancelDownloadButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    cancelDownloadButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    cancelDownloadButton.click()
-                }
                 onClicked: section.updater.cancelDownload()
             }
 
             Button {
-                id: notesButton
                 visible: section.canExpandNotes
                 flat: true
                 text: "Novedades"
+                icon.source: Theme.source(section.notesExpanded ? Theme.icon.chevronUp
+                                                                : Theme.icon.chevronDown)
+                icon.width: 10
+                icon.height: 10
+                trailingIcon: true
                 Accessible.name: "Novedades de la versión " + section.updater.targetVersion
                 Accessible.checkable: true
                 Accessible.checked: section.notesExpanded
-                Accessible.onPressAction: notesButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    notesButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    notesButton.click()
-                }
                 onClicked: section.notesExpanded = !section.notesExpanded
-
-                contentItem: RowLayout {
-                    spacing: 6
-
-                    Label {
-                        text: notesButton.text
-                        color: notesButton.enabled ? Theme.ink : Theme.muted
-                        font: notesButton.font
-                        Accessible.ignored: true
-                    }
-
-                    Glyph {
-                        glyph: section.notesExpanded ? Theme.icon.chevronUp : Theme.icon.chevronDown
-                        size: 10
-                        color: notesButton.hovered ? Theme.ink : Theme.muted
-                    }
-                }
             }
 
-            AccentButton {
+            Button {
+                highlighted: true
                 visible: section.updater.available && !section.updater.manualOnly
                 text: "Descargar"
-                glyphCode: Theme.icon.download
-                fontPixelSize: Theme.small
-                implicitHeight: 32
-                leftPadding: 13
-                rightPadding: 13
+                icon.source: Theme.source(Theme.icon.download)
                 onClicked: section.updater.downloadNow()
             }
 
-            AccentButton {
+            Button {
+                highlighted: true
                 visible: section.updater.available && section.updater.manualOnly
                 text: "Descargar manualmente"
-                glyphCode: Theme.icon.openExternal
-                fontPixelSize: Theme.small
-                implicitHeight: 32
-                leftPadding: 13
-                rightPadding: 13
+                icon.source: Theme.source(Theme.icon.openExternal)
                 onClicked: section.updater.openManualDownload()
             }
 
-            AccentButton {
+            Button {
+                highlighted: true
                 visible: section.updater.ready
                 enabled: !section.updater.busy
                 text: "Actualizar y reiniciar"
-                glyphCode: Theme.icon.update
-                fontPixelSize: Theme.small
-                implicitHeight: 32
-                leftPadding: 13
-                rightPadding: 13
+                icon.source: Theme.source(Theme.icon.update)
                 onClicked: section.updater.requestApply()
             }
 
             Button {
-                id: manualErrorButton
                 visible: section.updater.error
                 flat: true
                 text: "Descargar manualmente"
                 Accessible.name: "Descargar actualización manualmente"
-                Accessible.onPressAction: manualErrorButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    manualErrorButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    manualErrorButton.click()
-                }
                 onClicked: section.updater.openManualDownload()
             }
 
-            AccentButton {
+            Button {
+                highlighted: true
                 visible: section.updater.error
                 text: "Reintentar"
-                glyphCode: Theme.icon.retry
-                fontPixelSize: Theme.small
-                implicitHeight: 32
-                leftPadding: 13
-                rightPadding: 13
+                icon.source: Theme.source(Theme.icon.retry)
                 onClicked: section.updater.checkNow()
             }
         }
     }
 
-    ProgressLine {
+    ProgressBar {
         visible: section.updater.downloading
         Layout.fillWidth: true
         value: section.updater.progress
@@ -306,10 +242,10 @@ ColumnLayout {
         visible: section.notesExpanded && section.canExpandNotes
         Layout.fillWidth: true
         implicitHeight: notesCol.implicitHeight + 20
-        radius: Theme.radius
-        color: Qt.rgba(0, 0, 0, 0.22)
+        radius: Tokens.fieldRadius
+        color: Tokens.layer(0.035)
         border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.07)
+        border.color: Tokens.hairline
 
         ColumnLayout {
             id: notesCol
@@ -322,8 +258,7 @@ ColumnLayout {
             Label {
                 Layout.fillWidth: true
                 text: "Cambios en AnimeHub " + section.updater.targetVersion
-                color: Theme.ink
-                font.pixelSize: Theme.caption
+                font.pixelSize: Tokens.metaSize
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -331,8 +266,8 @@ ColumnLayout {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                color: Theme.muted
-                font.pixelSize: Theme.caption
+                color: Tokens.muted
+                font.pixelSize: Tokens.metaSize
                 lineHeight: 1.35
                 text: section.updater.notes
             }

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import AnimeHub
+import AnimeHub.Controls as Style
 
 ApplicationWindow {
     id: window
@@ -174,17 +175,22 @@ ApplicationWindow {
     }
 
     // Open modal dialogs. Their dimming covers the content, not the native title bar, which
-    // is darkened by the same amount (Fluent dims with 30 % black per dialog).
+    // is darkened by the same amount: Fluent dims with 30 % black per dialog, and the dialogs in
+    // AnimeHub's own style (AppDialog, also counted apart) with their veil.
     property int modalLayers: 0
+    property int styledLayers: 0
     onModalLayersChanged: tintTitleBar()
     function tintTitleBar() {
-        let caption = Theme.pane
-        let text = Theme.ink
-        for (let i = 0; i < modalLayers; ++i) {
-            caption = Qt.tint(caption, Qt.rgba(0, 0, 0, 0.3))
-            text = Qt.tint(text, Qt.rgba(0, 0, 0, 0.3))
-        }
-        app.tintTitleBar(window, caption, text)
+        const light = Math.pow(1 - Style.Tokens.veil.a, styledLayers)
+                      * Math.pow(0.7, modalLayers - styledLayers)
+        const dimming = Qt.rgba(0, 0, 0, 1 - light)
+        app.tintTitleBar(window, Qt.tint(Theme.pane, dimming), Qt.tint(Theme.ink, dimming))
+    }
+
+    Binding {
+        target: Style.Tokens
+        property: "keyboardInUse"
+        value: InputModality.keyboard
     }
 
     // INI settings come back as text.

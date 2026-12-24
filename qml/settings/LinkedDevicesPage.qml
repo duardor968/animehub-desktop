@@ -1,7 +1,8 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import AnimeHub
+import AnimeHub.Controls
 
 // Ajustes › Dispositivos vinculados: this PC joins the AnimeHub website, which can then send it
 // downloads from any browser linked to it. Unlinking one is confirmed in its own line. A browser
@@ -57,10 +58,11 @@ ColumnLayout {
                 text: page.remote.suggestedName
                 maximumLength: 80
                 Accessible.name: "Nombre de este equipo"
-                onAccepted: if (activate.enabled) activate.clicked()
+                onAccepted: if (activate.enabled) activate.click()
             }
-            AccentButton {
+            Button {
                 id: activate
+                highlighted: true
                 Layout.alignment: Qt.AlignRight
                 text: "Activar vinculación"
                 enabled: !page.remote.busy && deviceName.text.trim().length > 0
@@ -95,7 +97,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignRight
                 visible: !page.remote.busy && page.remote.links.length === 0
                 text: "Ninguno"
-                color: Theme.muted
+                color: Tokens.muted
             }
 
             Repeater {
@@ -120,21 +122,11 @@ ColumnLayout {
                             elide: Text.ElideRight
                         }
                         Button {
-                            id: unlinkPromptButton
                             visible: !link.confirming
                             text: "Desvincular…"
                             enabled: !page.remote.busy
                             onClicked: page.revokeId = link.modelData.id
                             Accessible.name: "Desvincular " + link.modelData.name
-                            Accessible.onPressAction: unlinkPromptButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                unlinkPromptButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                unlinkPromptButton.click()
-                            }
                         }
                     }
 
@@ -143,7 +135,7 @@ ColumnLayout {
                         visible: link.confirming
                         text: "Las solicitudes pendientes de este navegador se cancelarán. "
                               + "Las ya recibidas seguirán en Descargas."
-                        color: Theme.muted
+                        color: Tokens.muted
                         wrapMode: Text.Wrap
                     }
                     // Windows order: the action, then Cancelar.
@@ -152,7 +144,8 @@ ColumnLayout {
                         visible: link.confirming
                         spacing: 8
 
-                        AccentButton {
+                        Button {
+                            highlighted: true
                             text: "Desvincular"
                             enabled: !page.remote.busy
                             onClicked: {
@@ -162,17 +155,7 @@ ColumnLayout {
                             Accessible.name: "Desvincular " + link.modelData.name
                         }
                         Button {
-                            id: cancelUnlinkButton
                             text: "Cancelar"
-                            Accessible.onPressAction: cancelUnlinkButton.click()
-                            Keys.onReturnPressed: event => {
-                                event.accepted = true
-                                cancelUnlinkButton.click()
-                            }
-                            Keys.onEnterPressed: event => {
-                                event.accepted = true
-                                cancelUnlinkButton.click()
-                            }
                             onClicked: page.revokeId = ""
                         }
                     }
@@ -203,8 +186,8 @@ ColumnLayout {
 
                 Label {
                     text: page.remote.code
-                    color: Theme.ink
-                    font.pixelSize: Theme.title
+                    font.family: Tokens.display
+                    font.pixelSize: Tokens.titleSize
                     font.weight: Font.DemiBold
                     font.letterSpacing: 2
                     Accessible.name: "Código de vinculación: " + text
@@ -213,25 +196,16 @@ ColumnLayout {
                     id: copy
                     property bool copied: false
                     text: copied ? "Copiado" : "Copiar el código"
-                    display: AbstractButton.IconOnly
+                    display: T.AbstractButton.IconOnly
                     icon.source: Theme.source(copied ? Theme.icon.check : Theme.icon.copy)
-                    icon.width: 14
-                    icon.height: 14
-                    icon.color: copied ? Theme.success : (hovered ? Theme.ink : Theme.muted)
+                    icon.width: 16
+                    icon.height: 16
+                    icon.color: copied ? Tokens.success : "transparent"
                     ToolTip.visible: hovered || copied || (activeFocus && InputModality.keyboard)
                     ToolTip.delay: copied ? 0 : Theme.tooltipDelay
                     ToolTip.timeout: Theme.tooltipTimeout
                     ToolTip.text: text
                     Accessible.name: text
-                    Accessible.onPressAction: copy.click()
-                    Keys.onReturnPressed: event => {
-                        event.accepted = true
-                        copy.click()
-                    }
-                    Keys.onEnterPressed: event => {
-                        event.accepted = true
-                        copy.click()
-                    }
                     onClicked: {
                         page.remote.copyCode()
                         copied = true
@@ -249,7 +223,7 @@ ColumnLayout {
                 visible: page.remote.code.length > 0
                 text: "Introdúcelo en la web de AnimeHub"
                       + (page.remote.expiresText.length > 0 ? " antes de las " + page.remote.expiresText : "")
-                color: Theme.muted
+                color: Tokens.muted
                 horizontalAlignment: pairing.stacked ? Text.AlignLeft : Text.AlignRight
                 wrapMode: Text.Wrap
             }
@@ -258,22 +232,12 @@ ColumnLayout {
                 Layout.alignment: pairingColumn.side
                 visible: page.justLinked && page.remote.code.length === 0
                 text: "Navegador vinculado"
-                color: Theme.success
+                color: Tokens.success
             }
             Button {
-                id: generateCodeButton
                 Layout.alignment: pairingColumn.side
                 text: page.remote.code ? "Generar otro código" : "Generar código"
                 enabled: !page.remote.busy
-                Accessible.onPressAction: generateCodeButton.click()
-                Keys.onReturnPressed: event => {
-                    event.accepted = true
-                    generateCodeButton.click()
-                }
-                Keys.onEnterPressed: event => {
-                    event.accepted = true
-                    generateCodeButton.click()
-                }
                 onClicked: {
                     page.justLinked = false
                     page.remote.generatePairingCode()
@@ -287,7 +251,7 @@ ColumnLayout {
         Layout.topMargin: 12
         visible: page.remote.error.length > 0
         text: page.remote.error
-        color: Theme.danger
+        color: Tokens.danger
         wrapMode: Text.Wrap
     }
 }
