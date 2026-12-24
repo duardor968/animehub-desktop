@@ -43,6 +43,8 @@ animehub_add_test(jdownloader-test jdownloader_test.cpp)
 animehub_add_test(playlist-tracker-test playlist_tracker_test.cpp)
 animehub_add_test(player-sessions-test player_sessions_test.cpp)
 animehub_add_test(installed-apps-test installed_apps_test.cpp)
+# With players of this computer, only when ANIMEHUB_TEST_PLAYERS names them.
+animehub_add_test(real-players-test real_players_test.cpp)
 if(WIN32)
   target_link_libraries(player-sessions-test PRIVATE user32)
   target_link_libraries(installed-apps-test PRIVATE advapi32)
