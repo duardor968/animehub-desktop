@@ -12,7 +12,7 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
-from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, true_sizes, versions, write_playlist
+from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, take_disk, true_sizes, versions, write_playlist
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -510,6 +510,42 @@ def anime(app):
     app.click("Deshacer")
     app.until("Deshacer brings it back", lambda: len(files(app, SERIES)) == 4)
     app.until("and its card plays it", lambda: app.sees("Ver episodio 3"))
+
+
+@flow("disk-away", transfers=True, prepare=take_disk)
+def disk_away(app):
+    """Started without the disk of the downloads: every place says why, nothing is forgotten nor
+    offered again, and with the disk back everything is as it was."""
+    away = "El disco no está conectado"
+
+    def links():
+        return count(app, "SELECT group_concat(slug || number || '=' || file_id) FROM "
+                          "(SELECT * FROM episode_file ORDER BY slug, number, file_id)")
+
+    def refuses(what):
+        app.js("toast.hide()")
+        what()
+        app.wait("toast.visible")
+        expect(app.sees(f"{away}.", type="Toast"), f"«{away}.» and not {app.find(type='Toast')}")
+
+    before = links()
+    app.until("Inicio still has what goes on", lambda: "Hibari Station" in shelf(app, "Para ver"))
+    refuses(lambda: app.js("app.continueWatching('hibari-station')"))
+    app.anime(SERIES)
+    app.until("its page says it", lambda: away in episode(app, 4))
+    expect(not app.sees("Descargar episodio 4"), "nothing to download again")
+    expect(app.sees("Descargar episodio 5"), "what it never had, still to download")
+    refuses(lambda: app.click("Ver episodio 4"))
+    settings_page(app, "Almacenamiento")
+    app.until("Almacenamiento knows", lambda: app.js("app.storage.loaded && app.storage.diskGone"))
+    app.key("Esc")
+    expect(links() == before, "the library to keep every link")
+
+    (app.profile / "Disco fuera").rename(app.profile / "Disco")
+    app.until("the disk is back", lambda: "En disco" in episode(app, 4), 60)
+    expect(links() == before, "the library as it was")
+    app.click("Ver episodio 4")
+    app.until("mpv plays it to the end", lambda: "Visto" in episode(app, 4), 30)
 
 
 @flow("anime-keyboard", transfers=True, prepare=slow_downloads)

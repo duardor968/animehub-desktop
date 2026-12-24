@@ -210,6 +210,26 @@ QString speedLimitError(const QString& raw) {
     return QStringLiteral("No se pudo aplicar el límite de velocidad en el motor de descargas.");
 }
 
+QString absence(library::Absence why) {
+    switch (why) {
+    case library::Absence::Away:
+        return issue(downloads::TaskIssue::DiskAway);
+    case library::Absence::Lost:
+        return QStringLiteral("El archivo no está en su carpeta.");
+    case library::Absence::None:
+    case library::Absence::Deleted:
+        break;
+    }
+    return QStringLiteral("El archivo ya no está en el disco.");
+}
+
+QString withoutPeriod(QString text) {
+    if (text.endsWith(QLatin1Char('.'))) {
+        text.chop(1);
+    }
+    return text;
+}
+
 namespace {
 
 QString left(library::Kept reason, int count) {
@@ -230,6 +250,8 @@ QString left(library::Kept reason, int count) {
                           : QStringLiteral("no caben en la Papelera");
     case Kept::NoBin:
         return QStringLiteral("en un disco sin Papelera");
+    case Kept::Away:
+        return QStringLiteral("en un disco que no está conectado");
     case Kept::Missing:
         break; // nothing is left
     }
@@ -332,6 +354,10 @@ QString issue(const downloads::Task& task) {
     if (task.issue == downloads::TaskIssue::Quota &&
         task.issueDetail == downloads::kTransferItQuota) {
         return QStringLiteral("%1 llegó a su límite.").arg(provider(api::Provider::TransferIt));
+    }
+    if (task.issue == downloads::TaskIssue::DiskAway &&
+        task.issueDetail == downloads::kAnotherDisk) {
+        return QStringLiteral("En esa carpeta hay otro disco.");
     }
     return issue(task.issue);
 }

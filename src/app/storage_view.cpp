@@ -77,6 +77,7 @@ StorageView::StorageView(library::LibraryService& library, const LibraryModel& m
     };
     // After the model: it has the titles.
     connect(&model_, &LibraryModel::entriesChanged, this, soon);
+    connect(&library_, &library::LibraryService::absencesChanged, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskAdded, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskRemoved, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this, soon](qint64 id) {
@@ -205,13 +206,19 @@ void StorageView::refresh() {
 }
 
 void StorageView::readDisk() {
-    QThreadPool::globalInstance()->start([receiver = QPointer(this), read = read_disk_,
-                                          directory = directory_(), files = stored_] {
+    const auto directory = directory_();
+    // Also with another disk in its place, or the empty folder of a mount point.
+    auto& disks = downloads_.disks();
+    disks.lookAgain();
+    const bool away = disks.folder(directory) == downloads::FileState::Away;
+    QThreadPool::globalInstance()->start([receiver = QPointer(this), read = read_disk_, directory,
+                                          away, files = stored_] {
         const auto in_folder = [&directory](const library::StoredFile& file) {
             return util::isInside(file.path, directory);
         };
         // With files in it, the folder is there as long as its disk is.
-        const bool gone = !QFileInfo::exists(directory) && std::ranges::any_of(files, in_folder);
+        const bool gone =
+            (away || !QFileInfo::exists(directory)) && std::ranges::any_of(files, in_folder);
         const auto disk = gone ? Disk{} : read(directory);
         qint64 own = 0;
         qint64 elsewhere = 0;

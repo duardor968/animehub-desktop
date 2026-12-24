@@ -30,6 +30,7 @@ ActionMenu {
             retryNow: !done && row.canRetryNow, retry: !done && row.canRetry, failed: row.failed,
             jdownloader: problems["jdownloader"]?.actionText ?? "",
             servers: problems["servers"]?.actionText ?? "",
+            disk: problems["disk"]?.actionText ?? "",
             broken: problems["remove"]?.count ?? 0,
             force: !done && row.hasForceable, first: row.first, last: row.last,
             pause: !done && row.canPause, resume: !done && row.canResume,
@@ -43,7 +44,7 @@ ActionMenu {
             showAtPointer()
     }
 
-    entries: [now, retry, jdownloader, servers, drop, force, first, last, pause, resume, watch,
+    entries: [now, retry, jdownloader, servers, disk, drop, force, first, last, pause, resume, watch,
         again, folder, anime, line, cancel, remove]
 
     MenuEntry {
@@ -69,6 +70,12 @@ ActionMenu {
         wanted: text !== ""
         text: root.series.servers ?? ""
         onTriggered: root.downloads.fixProblem(root.slug, "servers")
+    }
+    MenuEntry {
+        id: disk
+        wanted: text !== ""
+        text: root.series.disk ?? ""
+        onTriggered: root.downloads.fixProblem(root.slug, "disk")
     }
     MenuEntry {
         id: drop

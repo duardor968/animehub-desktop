@@ -277,6 +277,8 @@ public:
 
 signals:
     void downloadDirectoryChanged();
+    // The person chose the folder it is: the disk that is there now is the one.
+    void downloadDirectoryChosen();
     // The servers' order and switches; also when JDownloader comes or goes.
     void providersChanged();
     void dubbedChanged();

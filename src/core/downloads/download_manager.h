@@ -207,6 +207,9 @@ public:
     [[nodiscard]] bool recordPending(const QString& slug, double number) const;
     // The disks of the download folder the settings name now, and of the rest of the library.
     [[nodiscard]] KnownDisks& disks();
+    // The person says that the disk that has the place of the one `folder` was on is the one from
+    // now on: what waits for it goes on. False when there is none.
+    bool useDisk(const QString& folder);
 
 signals:
     void loaded(); // the queue saved by the previous session is ready
@@ -328,7 +331,7 @@ private:
     // Whether the disk the task's video goes to is not there: its folder is not made again on
     // whatever has its place. The task waits, and goes on by itself once the disk is back.
     [[nodiscard]] bool diskAway(const Task& task);
-    [[nodiscard]] static Task waitingForDisk(Task task);
+    [[nodiscard]] Task waitingForDisk(Task task);
     void wakeForDisk();
     // Whether episodes may be asked for into `directory`, made if it has to be.
     [[nodiscard]] bool reachable(const QString& directory);

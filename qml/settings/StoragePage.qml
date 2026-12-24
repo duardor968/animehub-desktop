@@ -17,7 +17,7 @@ Item {
     readonly property StorageView storage: app.storage
     readonly property bool choosing: storage.selectedCount > 0
     readonly property bool narrow: width - 2 * margin < 560
-    readonly property string gone: "No se encuentra la carpeta de descargas. Comprueba que su disco está conectado."
+    readonly property string gone: "No se encuentran los episodios de la carpeta de descargas. Comprueba que su disco está conectado."
 
     // What had the keyboard went with its anime: it goes to what comes next, undoing it.
     function keepKeyboard() {

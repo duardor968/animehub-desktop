@@ -382,9 +382,12 @@ private slots:
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.completed()->rows().size(), 1);
+        // Once the library has looked at its files: until then they are only not where they were.
+        QVERIFY(view.completed()->rows().first().filesGone);
+        QTRY_VERIFY(view.completed()->rows().first().summary.startsWith(
+            QStringLiteral("Archivos eliminados · 2 episodios")));
         const auto& series = view.completed()->rows().first();
         QVERIFY(series.filesGone);
-        QVERIFY(series.summary.startsWith(QStringLiteral("Archivos eliminados · 2 episodios")));
         QCOMPARE(series.watchText, QString());
         QVERIFY(!series.hasFolder);
         QCOMPARE(series.filesOnDisk, 0);

@@ -338,6 +338,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                                QFileInfo(executable).absolutePath());
             }},
         [this] { return settings_->downloads(); });
+    library_->setWhereabouts(
+        downloads::whereabouts([this]() -> downloads::KnownDisks& { return downloads_->disks(); }));
+    connect(settings_.get(), &AppSettings::downloadDirectoryChosen, this,
+            [this] { downloads_->useDisk(settings_->downloadDirectory()); });
     connect(downloads_.get(), &downloads::DownloadManager::saveFailed, this, [this] {
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
     });
@@ -575,7 +579,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &Notices::animeAdded);
     connect(downloads_.get(), &downloads::DownloadManager::taskCompleted, this, [this](qint64 id) {
         if (const auto task = downloads_->task(id)) {
-            library_->announce(task->slug);
+            library_->arrived(task->slug, task->targetPath);
             notices_->downloadCompleted(*task);
         }
     });
@@ -644,7 +648,17 @@ void AppController::start() {
                            paths_.restore.state == backup::RestoreOutcome::State::Restored);
         if (!paths_.staleFiles) {
             backup_view_->refreshFiles();
-            library_->verifyFilesAsync();
+            // Once the disks are known, and whenever one comes or goes. What came back is linked
+            // again first: the files are looked for as the library has them when it is asked.
+            connect(&downloads_->disks(), &downloads::KnownDisks::changed, this,
+                    [this, first = true]() mutable {
+                        if (!std::exchange(first, false)) {
+                            backup_view_->refreshFiles();
+                        }
+                        library_->verifyFilesAsync();
+                    });
+            connect(&downloads_->disks(), &downloads::KnownDisks::left, library_.get(),
+                    &library::LibraryService::verifyFilesAsync);
         }
         library_->startWatching(std::chrono::milliseconds(2000));
     } else {
@@ -1169,7 +1183,8 @@ void AppController::openNotice(const QString& target) {
                  }
                  update_view_->downloadNow();
                  return true;
-             }})
+             },
+         .missed = [this](const QString& file) { return library_->missed(file); }})
         .run(target);
 }
 
@@ -1225,9 +1240,8 @@ std::expected<void, QString> AppController::play(const library::LibraryEntry& an
          .startMs = episode.positionMs});
     if (started) {
         follow(anime.slug);
-    } else if (!QFile::exists(episode.filePath) &&
-               library_repository_->clearEpisodeFile(anime.slug, episode.number)) {
-        library_->announce(anime.slug);
+    } else if (!QFile::exists(episode.filePath)) {
+        return std::unexpected(display::absence(library_->missed(episode.filePath)));
     }
     return started;
 }

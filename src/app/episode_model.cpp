@@ -366,20 +366,43 @@ std::optional<downloads::Task> EpisodeModel::task(double number) const {
     return it == tasks_.end() ? std::nullopt : std::optional(*it);
 }
 
+void EpisodeModel::setAbsent(QHash<double, library::Absence> absent, QSet<double> elsewhere) {
+    if (absent == absent_ && elsewhere == elsewhere_) {
+        return;
+    }
+    absent_ = std::move(absent);
+    elsewhere_ = std::move(elsewhere);
+    refreshPage();
+    emit selectionChanged(); // what can be downloaded may have changed
+}
+
+bool EpisodeModel::hasFile(const library::EpisodeRecord& episode) const {
+    return !episode.filePath.isEmpty() && absent_.value(episode.number) != library::Absence::Lost;
+}
+
+bool EpisodeModel::isAway(const library::EpisodeRecord& episode) const {
+    return hasFile(episode) && absent_.value(episode.number) == library::Absence::Away;
+}
+
 bool EpisodeModel::missing(const library::EpisodeRecord& episode) const {
-    return episode.filePath.isEmpty() && !tasks_.contains(episode.number);
+    return !hasFile(episode) && !tasks_.contains(episode.number);
+}
+
+bool EpisodeModel::downloadable(const library::EpisodeRecord& episode) const {
+    return missing(episode) || (isAway(episode) && elsewhere_.contains(episode.number) &&
+                                !tasks_.contains(episode.number));
 }
 
 int EpisodeModel::selectedMissing() const {
     return static_cast<int>(std::ranges::count_if(episodes_, [this](const auto& episode) {
-        return selected_.contains(episode.number) && missing(episode);
+        return selected_.contains(episode.number) && downloadable(episode);
     }));
 }
 
 QString EpisodeModel::selectedMissingText() const {
     QList<double> numbers;
     for (const auto& episode : episodes_) {
-        if (selected_.contains(episode.number) && missing(episode)) {
+        if (selected_.contains(episode.number) && downloadable(episode)) {
             numbers.append(episode.number);
         }
     }
@@ -482,7 +505,7 @@ QList<QUrl> EpisodeModel::files(double number) const {
     const bool all = selected_.contains(number);
     QList<QUrl> files;
     for (const auto& episode : episodes_) {
-        if (!episode.filePath.isEmpty() &&
+        if (hasFile(episode) && !isAway(episode) &&
             (episode.number == number || (all && selected_.contains(episode.number)))) {
             files.append(QUrl::fromLocalFile(episode.filePath));
         }
@@ -512,6 +535,9 @@ QString EpisodeModel::standing(const library::EpisodeRecord& episode) const {
             parts.append(QStringLiteral("No se pudo descargar"));
         }
         parts.append(display::download(*task));
+    } else if (const auto why = absent_.value(episode.number);
+               !episode.filePath.isEmpty() && why != library::Absence::None) {
+        parts.append(display::absence(why));
     } else if (!episode.filePath.isEmpty()) {
         parts.append(QStringLiteral("En disco"));
     } else {
@@ -556,7 +582,7 @@ QVariant EpisodeModel::data(const QModelIndex& index, int role) const {
     case FreshRole:
         return episode.isNew;
     case HasFileRole:
-        return !episode.filePath.isEmpty();
+        return hasFile(episode);
     case DownloadStateRole:
         return has_task ? downloads::stateKey(task->state) : QString();
     case DownloadProgressRole:

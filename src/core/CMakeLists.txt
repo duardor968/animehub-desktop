@@ -107,6 +107,7 @@ qt_add_library(animehub-core STATIC
   library/storage_cleaner.h
   library/up_next.cpp
   library/up_next.h
+  library/whereabouts.h
   library/work_change.cpp
   library/work_folders.cpp
   library/work_folders.h

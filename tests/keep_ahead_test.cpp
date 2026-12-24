@@ -16,6 +16,9 @@ using library::WatchState;
 
 // "Descargar los próximos episodios" of Frieren, twelve episodes, with a queue that is paused
 // (what is queued stays there) unless a test lets it run. The bin is a folder of the test.
+//
+// Its library takes a file that is not there for a deleted one: it is how it was up to 0.7.1, whose
+// libraries come without the links of a disk that was away. disk_away_test has the application's.
 class KeepAheadTest final : public QObject {
     Q_OBJECT
 
@@ -769,6 +772,107 @@ private slots:
         if (whole) {
             QCOMPARE(f_.library->episodeLocations(kFrieren, 2)->first().size, 34);
         }
+    }
+
+    // Asked for by hand while its video is being copied, it is downloaded, beside the copy: what
+    // another program writes is not touched.
+    void aDownloadByHandLeavesTheVideoBeingCopied() {
+        const QByteArray half("the first half");
+        FakeTransferEngine::writeBytes(pathOf(2), half);
+        QFile copy(pathOf(2)); // the program that copies it
+        QVERIFY(copy.open(QIODevice::Append));
+        open_.append(pathOf(2));
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{1}));
+        f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
+        f_.serveMegaApi();
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        const auto path = f_.taskFor(kFrieren, 2)->targetPath;
+        QVERIFY2(QFileInfo(path) != QFileInfo(pathOf(2)), qPrintable(path));
+        QCOMPARE(sha256File(path), megaVectors().value(u"plainSha256").toString());
+        QCOMPARE(copy.write(" and the second"), 15);
+        copy.close();
+        QCOMPARE(QFileInfo(pathOf(2)).size(), half.size() + 15);
+    }
+
+    // A restored copy, and a folder that was moved, find a video that is still being copied: not
+    // the library's until it is whole, nor downloaded meanwhile.
+    void aVideoBeingCopiedAtAStartIsWaitedFor_data() {
+        QTest::addColumn<bool>("moved"); // else restored
+        QTest::newRow("a restored copy") << false;
+        QTest::newRow("a folder that was moved") << true;
+    }
+    void aVideoBeingCopiedAtAStartIsWaitedFor() {
+        QFETCH(const bool, moved);
+        store(1);
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        f_.manager->cancelSeries(kFrieren);
+        QVERIFY(f_.database->run(u"DELETE FROM maintenance WHERE name LIKE 'keep_ahead.%'"_s));
+        if (moved) {
+            moveTo(f_.root->filePath(u"Moved"_s));
+        }
+        FakeTransferEngine::writeBytes(pathOf(2), "the first half");
+        open_.append(pathOf(2));
+        look_again_ = 20ms;
+        restart(!moved);
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 1)->size(), 1);
+        QVERIFY(f_.library->episodeLocations(kFrieren, 2)->isEmpty());
+        QVERIFY(queued().isEmpty());
+        FakeTransferEngine::writeBytes(pathOf(2), "the first half and the second");
+        open_.clear();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.library->episodeLocations(kFrieren, 2)->size(), 1,
+                                  kDownloadTestTimeout);
+        QVERIFY(queued().isEmpty());
+    }
+
+    // Moved, and its disk goes: before AnimeHub sees it there nobody can tell, and after it is
+    // away. Either way nothing is deleted, downloaded nor thrown away, and it comes back whole.
+    void aFolderThatWasMovedWaitsForItsDisk_data() {
+        QTest::addColumn<QString>("instead");
+        QTest::addColumn<bool>("seen");
+        for (const auto* instead : {"another disk", "an empty mount point", "nothing"}) {
+            for (const bool seen : {false, true}) {
+                QTest::addRow("%s, %s", instead, seen ? "seen there" : "never seen there")
+                    << QString::fromLatin1(instead) << seen;
+            }
+        }
+    }
+    void aFolderThatWasMovedWaitsForItsDisk() {
+        QFETCH(const QString, instead);
+        QFETCH(const bool, seen);
+        FakeDisk disk(f_.root->path());
+        onDisk(disk);
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        settle();
+        moveTo(disk.place() + u"/Moved"_s);
+        if (seen) {
+            restart();
+        }
+        disk.unplug(instead);
+        restart();
+        library_->verifyFiles();
+        settle();
+        watch(1);
+        watch(2);
+        QVERIFY(queued().isEmpty());
+        for (const auto& name : refused()) {
+            QVERIFY2(name.startsWith(u"keep_ahead.away/"), qPrintable(name));
+        }
+        QVERIFY(keep_->takeUntold().isEmpty());
+
+        disk.plug();
+        restart();
+        QTRY_COMPARE_WITH_TIMEOUT(refused(), QStringList{}, kDownloadTestTimeout);
+        QCOMPARE(f_.library->episodeLocations(kFrieren, 3)->size(), 1);
+        QVERIFY(QFile::exists(pathOf(3)));
     }
 
     // A file put back on its disk by a copy is the library's when it is whole.
@@ -1533,6 +1637,16 @@ private:
             QTimer::singleShot(0, [&done] { done = true; });
             QTRY_VERIFY(done);
         }
+    }
+
+    // The person moves the download folder with AnimeHub closed: restart() is its next start.
+    void moveTo(const QString& now) {
+        keep_.reset();
+        const auto before = f_.downloadsDir;
+        QVERIFY(QDir().rename(before, now));
+        QVERIFY(f_.library->relocateFiles(before, now));
+        QVERIFY(f_.repository->relocate(before, now));
+        f_.downloadsDir = now;
     }
 
     // The downloads go to `disk`, from now on.

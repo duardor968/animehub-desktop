@@ -429,7 +429,8 @@ private:
         QList<double> missing;
         QList<double> unwatchedMissing;
         int watched = 0;
-        int onDisk = 0;
+        int onDisk = 0; // also on a disk that is not there: those of `away`
+        int away = 0;
         qint64 diskBytes = 0;
         bool watchedOnDisk = false;
         bool watching = false;
@@ -438,6 +439,7 @@ private:
         bool transferring = false; // a file is found, transferred or checked
         int active = 0;            // unfinished downloads that are not failed
         QDateTime retryAt;         // valid when what runs only waits to try again
+        QString disk;              // what runs only waits for its disk: why, as its row says it
         int batchDone = 0;
         int batchTotal = 0;
         double batchProgress = 0;
@@ -445,6 +447,10 @@ private:
         qint64 partialBytes = 0;
     };
     void readLibrary();
+    // Which of `episodes` have a file that is not there, and why.
+    void readAbsences(const QList<library::EpisodeRecord>& episodes);
+    // Whether the episode's file is there; says why when it is not.
+    [[nodiscard]] bool isThere(const library::EpisodeRecord& episode);
     void readTasks();
     void fetchDetail();
     void readSchedule();

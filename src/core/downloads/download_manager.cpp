@@ -2191,10 +2191,22 @@ bool DownloadManager::diskAway(const Task& task) {
     return disks_.folder(QFileInfo(task.targetPath).absolutePath()) == FileState::Away;
 }
 
+bool DownloadManager::useDisk(const QString& folder) {
+    if (!disks().accept(folder)) {
+        return false;
+    }
+    // Without it, the next look could not tell the new disk from one whose folder was renamed.
+    if (const auto directory = settings_().directory; util::isInside(folder, directory)) {
+        QDir().mkpath(directory);
+    }
+    return true;
+}
+
 Task DownloadManager::waitingForDisk(Task task) {
     task.state = TaskState::Waiting;
     task.issue = TaskIssue::DiskAway;
-    task.issueDetail.clear();
+    task.issueDetail =
+        disks_.isOnAnother(QFileInfo(task.targetPath).absolutePath()) ? kAnotherDisk : QString();
     task.issueProvider.reset();
     task.retryAt = {};
     task.bytesPerSecond = 0;
@@ -2206,16 +2218,24 @@ void DownloadManager::wakeForDisk() {
         return;
     }
     disks().lookAgain();
-    QList<Task> woken;
+    QList<Task> changed;
+    bool woken = false;
     for (const auto& task : std::as_const(tasks_)) {
-        if (waitsForDisk(task) && !diskAway(task)) {
-            woken.append(task);
-            woken.last().state = TaskState::Queued;
-            woken.last().issue = TaskIssue::None;
+        if (!waitsForDisk(task)) {
+            continue;
+        }
+        if (!diskAway(task)) {
+            changed.append(task);
+            changed.last().state = TaskState::Queued;
+            changed.last().issue = TaskIssue::None;
+            changed.last().issueDetail.clear();
+            woken = true;
+        } else if (auto waiting = waitingForDisk(task); waiting != task) {
+            changed.append(waiting); // another disk took its place, or left it
         }
     }
-    if (!woken.isEmpty()) {
-        storeAll(woken);
+    storeAll(changed);
+    if (woken) {
         pump();
     }
 }

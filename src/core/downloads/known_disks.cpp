@@ -64,7 +64,7 @@ QString KnownDisks::Known::placeOf(const QString& folder) const {
                                                                      : folderOf(folder);
 }
 
-FileState KnownDisks::Known::place(const QString& folder) const {
+KnownDisks::Found KnownDisks::Known::place(const QString& folder) const {
     auto at = clean(folder);
     while (true) {
         const auto presence = presenceOf(at);
@@ -72,54 +72,104 @@ FileState KnownDisks::Known::place(const QString& folder) const {
             break;
         }
         if (presence == Presence::Unreadable) {
-            return FileState::Unknown;
+            return {};
         }
         const auto around = folderOf(at);
         if (isLink(at) || around == at) {
-            return FileState::Away; // what the link leads to, or the disk itself
+            return {.state = FileState::Away}; // what the link leads to, or the disk itself
         }
         at = around;
     }
     const auto* place = of(folder);
     if (!place) {
-        return ready ? FileState::Here : FileState::Unknown; // nothing was ever there
+        // Nothing was ever there.
+        return {.state = ready ? FileState::Here : FileState::Unknown};
     }
     const auto volume = volumeId(at);
     if (volume.isEmpty()) {
-        return FileState::Unknown;
+        return {};
     }
     if (place->volumes.contains(volume)) {
         // Renamed or deleted with all it had: nobody can tell.
-        return at == clean(folder) ? FileState::Here : FileState::Unknown;
+        return {.state = at == clean(folder) ? FileState::Here : FileState::Unknown,
+                .volume = volume};
     }
-    return place->volumes.contains(kNowhere) ? FileState::Unknown : FileState::Away;
+    return {.state = place->volumes.contains(kNowhere) ? FileState::Unknown : FileState::Away,
+            .volume = volume};
 }
 
-FileState KnownDisks::Known::folder(const QString& folder, FileState place) const {
-    if (keyOf(folder) == keyOf(placeOf(folder))) {
-        return place;
+KnownDisks::Found KnownDisks::Known::folder(const QString& folder, Seen& seen) const {
+    const auto around = placeOf(folder);
+    auto place = seen.constFind(keyOf(around));
+    if (place == seen.cend()) {
+        place = seen.insert(keyOf(around), this->place(around));
+    }
+    if (keyOf(folder) == keyOf(around)) {
+        return *place;
     }
     const auto presence = presenceOf(folder);
     if (presence == Presence::Unreadable) {
-        return FileState::Unknown;
+        return {};
     }
     const bool there = presence == Presence::There;
     if (!there && isLink(folder)) {
-        return FileState::Away;
+        return {.state = FileState::Away};
     }
     if (const auto* own = of(folder)) {
         if (!there) {
-            return place == FileState::Away ? place : FileState::Unknown;
+            return place->state == FileState::Away ? *place : Found{};
         }
         const auto volume = volumeId(folder);
-        return own->volumes.contains(volume)                         ? FileState::Here
-               : volume.isEmpty() || own->volumes.contains(kNowhere) ? FileState::Unknown
-                                                                     : FileState::Away;
+        return {.state = own->volumes.contains(volume)                         ? FileState::Here
+                         : volume.isEmpty() || own->volumes.contains(kNowhere) ? FileState::Unknown
+                                                                               : FileState::Away,
+                .volume = volume};
     }
-    if (place != FileState::Here) {
-        return place;
+    if (place->state != FileState::Here || there) {
+        return *place;
     }
-    return there ? FileState::Here : FileState::Deleted;
+    return {.state = FileState::Deleted, .volume = place->volume};
+}
+
+FileState KnownDisks::Known::file(const QString& path, Seen& seen) const {
+    const auto presence = presenceOf(path);
+    if (presence == Presence::Unreadable) {
+        return FileState::Unknown;
+    }
+    if (presence == Presence::Missing && isLink(path)) {
+        return FileState::Away;
+    }
+    const auto at = folderOf(path);
+    const auto state = folder(at, seen).state;
+    if (presence == Presence::There) {
+        // The same name on another disk is another file, until the rest of them say otherwise.
+        return state == FileState::Away ? state : FileState::Here;
+    }
+    if (state != FileState::Here && state != FileState::Deleted) {
+        return state;
+    }
+    const auto* own = of(at);
+    const auto* place = own ? own : of(placeOf(at));
+    // Never seen, or not all of them: it may be on a disk that is not there.
+    if (!place || place->volumes.size() != 1 || place->volumes.contains(kNowhere)) {
+        return FileState::Unknown;
+    }
+    // Its disk may have gone since it was looked at, and taken the file with it, or come back.
+    Seen now;
+    const auto again = folder(at, now).state;
+    if (again != FileState::Here && again != FileState::Deleted) {
+        return again;
+    }
+    if (again == FileState::Here && !place->volumes.contains(volumeId(at))) {
+        return FileState::Unknown;
+    }
+    return presenceOf(path) == Presence::There ? FileState::Here : FileState::Deleted;
+}
+
+bool KnownDisks::Known::takesTurns(const QString& folder) const {
+    const auto* own = of(folder);
+    const auto* place = own ? own : of(placeOf(folder));
+    return place && place->volumes.size() > 1 && !place->volumes.contains(kNowhere);
 }
 
 KnownDisks::Places KnownDisks::Known::learnt(const QStringList& files) const {
@@ -198,12 +248,15 @@ void KnownDisks::start(const QString& directory) {
     if (started_) {
         auto places = known_.places;
         places.removeIf([&directory](const Places::iterator& place) {
-            return util::isInside(place->folder, directory);
+            return util::isInside(place->folder, directory) &&
+                   keyOf(place->folder) != keyOf(directory);
         });
         put(places);
     }
-    started_ = true;
     known_.directory = directory;
+    if (std::exchange(started_, true)) {
+        accept(directory);
+    }
     known_.ready = false;
     lookAgain();
     survey();
@@ -224,49 +277,128 @@ void KnownDisks::forgetAll() {
     }
 }
 
+void KnownDisks::watch(const QString& folder, const Found& found) {
+    if (!known_.ready || (found.state != FileState::Away && found.state != FileState::Unknown &&
+                          !known_.takesTurns(folder))) {
+        return;
+    }
+    away_.insert(clean(folder), found);
+    if (!timer_.isActive()) {
+        timer_.start();
+    }
+}
+
+void KnownDisks::ask(const QString& folder, const Found& found) {
+    const auto before = away_.size();
+    watch(folder, found);
+    if (away_.size() == before || found.state == FileState::Here || std::exchange(telling_, true)) {
+        return;
+    }
+    // Later: who asks is in the middle of something.
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            telling_ = false;
+            emit left();
+        },
+        Qt::QueuedConnection);
+}
+
 FileState KnownDisks::folder(const QString& folder) {
     load();
-    const auto place = known_.placeOf(folder);
-    auto state = seen_.constFind(keyOf(place));
-    if (state == seen_.cend()) {
-        state = seen_.insert(keyOf(place), known_.place(place));
-    }
-    const auto found = known_.folder(folder, *state);
-    if ((found == FileState::Away || found == FileState::Unknown) && known_.ready) {
-        away_.insert(clean(folder), found);
-        if (!timer_.isActive()) {
-            timer_.start();
-        }
-    }
-    return found;
+    const auto found = known_.folder(folder, seen_);
+    ask(folder, found);
+    return found.state;
 }
 
 FileState KnownDisks::file(const QString& path) {
-    const auto presence = presenceOf(path);
-    if (presence == Presence::Unreadable) {
-        return FileState::Unknown;
-    }
-    if (presence == Presence::Missing && isLink(path)) {
-        return FileState::Away;
-    }
+    load();
+    const auto state = known_.file(path, seen_);
     const auto at = folderOf(path);
-    const auto state = folder(at);
-    if (presence == Presence::There) {
-        // The same name on another disk is another file, until the rest of them say otherwise.
-        return state == FileState::Away ? state : FileState::Here;
+    if ((state != FileState::Here && state != FileState::Deleted) || known_.takesTurns(at)) {
+        ask(at, known_.folder(at, seen_));
     }
-    if (state != FileState::Here && state != FileState::Deleted) {
-        return state;
+    return state;
+}
+
+bool KnownDisks::find(const QStringList& paths,
+                      std::function<void(const QHash<QString, FileState>&)> then) {
+    if (!known_.ready) {
+        return false;
     }
-    const auto* own = known_.of(at);
-    const auto* place = own ? own : known_.of(known_.placeOf(at));
-    // Never seen, or not all of them: it may be on a disk that is not there.
-    if (!place || place->volumes.size() != 1 || place->volumes.contains(kNowhere)) {
-        return FileState::Unknown;
+    struct Answer {
+        QHash<QString, FileState> files;
+        QHash<QString, Found> folders;
+    };
+    util::inPool(
+        this,
+        [known = known_, paths] {
+            Answer answer;
+            Seen seen;
+            for (const auto& path : paths) {
+                if (presenceOf(path) == Presence::There) {
+                    continue;
+                }
+                const auto state = known.file(path, seen);
+                if (state != FileState::Here) {
+                    answer.files.insert(path, state);
+                    answer.folders.insert(folderOf(path), known.folder(folderOf(path), seen));
+                }
+            }
+            return answer;
+        },
+        [this, paths, then = std::move(then), places = known_.places,
+         directory = known_.directory](const Answer& answer) {
+            // By what is known now, which may be less.
+            if (!known_.ready) {
+                connect(
+                    this, &KnownDisks::changed, this, [this, paths, then] { find(paths, then); },
+                    Qt::SingleShotConnection);
+                return;
+            }
+            if (known_.places != places || known_.directory != directory) {
+                find(paths, then);
+                return;
+            }
+            for (const auto& [folder, found] : answer.folders.asKeyValueRange()) {
+                watch(folder, found);
+            }
+            then(answer.files);
+        });
+    return true;
+}
+
+bool KnownDisks::isOnAnother(const QString& folder) {
+    load();
+    const auto found = known_.folder(folder, seen_);
+    return found.state == FileState::Away && !found.volume.isEmpty() &&
+           found.volume != known_.volumeId(QDir::rootPath()) &&
+           found.volume != known_.volumeId(QDir::homePath());
+}
+
+bool KnownDisks::accept(const QString& folder) {
+    load();
+    lookAgain();
+    const auto around = known_.placeOf(folder);
+    const auto place = known_.place(around);
+    // One of its own, when the disk of those around it is there.
+    const bool own = place.state == FileState::Here && known_.of(folder);
+    const auto at = own ? folder : around;
+    const auto* known = known_.of(at);
+    if (!known) {
+        return presenceOf(at) == Presence::There; // of nobody's yet
     }
-    return state == FileState::Here && !place->volumes.contains(known_.volumeId(at))
-               ? FileState::Unknown
-               : FileState::Deleted;
+    const auto volume = own ? known_.volumeId(folder) : place.volume;
+    if (volume.isEmpty()) {
+        return false;
+    }
+    if (!known->volumes.contains(volume)) {
+        auto places = known_.places;
+        places[keyOf(at)].volumes.insert(volume);
+        put(places);
+        survey();
+    }
+    return true;
 }
 
 void KnownDisks::learn(const QString& folder) {
@@ -284,7 +416,7 @@ void KnownDisks::learn(const QString& folder) {
     const auto around = known_.placeOf(folder);
     const auto* own = known_.of(folder);
     const auto* place = own ? own : known_.of(around);
-    if (place && place->volumes == Volumes{volume}) {
+    if (place && place->volumes.contains(volume) && !place->volumes.contains(kNowhere)) {
         return;
     }
     const bool apart = !own && known_.volumeId(around) != volume;
@@ -416,34 +548,68 @@ void KnownDisks::lookForAway() {
     if (looking_ || surveying_) {
         return;
     }
-    struct Found {
-        bool back = false;
+    struct Look {
+        bool changed = false;
         Volumes strangers;
     };
     looking_ = true;
     util::inPool(
         this,
         [known = known_, away = away_] {
-            Found found;
+            Look look;
+            Seen seen;
             for (const auto& [folder, before] : away.asKeyValueRange()) {
-                const auto now = known.folder(folder, known.place(known.placeOf(folder)));
-                found.back = found.back || now != before;
-                if (now != FileState::Here && presenceOf(folder) == Presence::There) {
-                    found.strangers.insert(known.volumeId(folder));
+                const auto now = known.folder(folder, seen);
+                look.changed = look.changed || now != before;
+                if (now.state != FileState::Here && presenceOf(folder) == Presence::There) {
+                    look.strangers.insert(known.volumeId(folder));
                 }
             }
-            return found;
+            return look;
         },
-        [this](const Found& found) {
+        [this](const Look& look) {
             looking_ = false;
             const auto before = strangers_.size();
-            strangers_.unite(found.strangers);
+            strangers_.unite(look.strangers);
             if (strangers_.size() > before) {
                 survey(); // the library's files may be in the disk that took its place
-            } else if (found.back) {
+            } else if (look.changed) {
                 announce();
             }
         });
+}
+
+library::Whereabouts whereabouts(std::function<KnownDisks&()> disks) {
+    const auto why = [](FileState state) {
+        switch (state) {
+        case FileState::Here:
+        case FileState::BeingWritten:
+            return library::Absence::None;
+        case FileState::Deleted:
+            return library::Absence::Deleted;
+        case FileState::Away:
+            return library::Absence::Away;
+        case FileState::Unknown:
+            break;
+        }
+        return library::Absence::Lost;
+    };
+    return {.of =
+                [disks, why](const QString& path) {
+                    disks().lookAgain();
+                    return why(disks().file(path));
+                },
+            .missing =
+                [disks, why](const QStringList& paths,
+                             std::function<void(const library::Absences&)> then) {
+                    return disks().find(paths, [why, then = std::move(then)](const auto& found) {
+                        library::Absences absent;
+                        for (const auto& [path, state] : found.asKeyValueRange()) {
+                            absent.insert(path, why(state));
+                        }
+                        then(absent);
+                    });
+                }};
 }
 
 } // namespace animehub::downloads

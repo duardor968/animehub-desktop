@@ -170,6 +170,7 @@ void AppSettings::setDownloadDirectory(const QString& directory) {
         return;
     if (!directory.isEmpty()) {
         write(kDownloadDirectory, QDir::cleanPath(directory));
+        emit downloadDirectoryChosen();
     }
 }
 

@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -568,6 +569,20 @@ def move_videos(profile, *titles):
         shutil.move(profile / "downloads" / title, folder)
         sorted(folder.iterdir())[-1].unlink()
     shutil.copy(CLIP, profile / "Otro disco" / "Vacaciones en la playa.mp4")
+
+
+def take_disk(run, profile):
+    """The downloads are on another disk, by a link in their place, and it is not there."""
+    true_sizes(run, profile)
+    disk = profile / "Disco"
+    (profile / "downloads").rename(disk)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(disk), str(profile / "downloads"))
+    else:
+        (profile / "downloads").symlink_to(disk, target_is_directory=True)
+    disk.rename(profile / "Disco fuera")
 
 
 def fill_disk(profile, count):

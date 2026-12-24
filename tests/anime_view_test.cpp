@@ -1048,6 +1048,9 @@ private slots:
         guarded.apiUrl = server.url(QStringLiteral("/api/v1/"));
         QVERIFY(guarded.open(api::AnimeStatus::Finished, 1, 2));
         QVERIFY(guarded.keep(1));
+        QFile video(guarded.root.filePath(QStringLiteral("a1.mkv")));
+        QVERIFY(video.open(QIODevice::WriteOnly)); // only what is there is shown in its folder
+        video.close();
         const auto folder = guarded.root.filePath(QStringLiteral("Anime/Anime"));
         QVERIFY(QDir().mkpath(folder));
         guarded.manager->start(false);

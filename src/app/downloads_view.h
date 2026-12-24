@@ -464,6 +464,8 @@ private:
     void sample();
     const SeriesInfo& info(const QString& slug);
     [[nodiscard]] bool fileExists(const QString& path);
+    // Why the library's file, which is not there, is not.
+    [[nodiscard]] library::Absence absenceOf(const QString& path);
     [[nodiscard]] bool dirExists(const QString& path);
     [[nodiscard]] bool hasExistingFolder(const QList<downloads::Task>& tasks);
     void invalidateDiskCache();
@@ -517,6 +519,7 @@ private:
     Context context_;
     QHash<QString, bool> file_exists_cache_;
     QHash<QString, bool> dir_exists_cache_;
+    bool asked_library_ = false; // to look at its files again, for one that is not there
     DiskProbe disk_probe_;
     NotifySnapshot notifier_;
     std::function<void()> undo_;

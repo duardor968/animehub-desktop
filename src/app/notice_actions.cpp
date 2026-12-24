@@ -13,7 +13,6 @@ namespace {
 using downloads::Task;
 using downloads::TaskState;
 
-const auto kFileGone = QStringLiteral("El archivo ya no está en el disco.");
 const auto kAnimeGone = QStringLiteral("Este anime ya no está en la biblioteca.");
 
 template <typename T> std::optional<T> found(library::Stored<std::optional<T>> stored) {
@@ -81,7 +80,10 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     const auto anime = found(host_.library.entry(item.slug));
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));
     if (!anime || !episode || episode->filePath.isEmpty()) {
-        explain({item}, anime && anime->inLibrary ? kFileGone : kAnimeGone, true);
+        explain({item},
+                anime && anime->inLibrary ? display::absence(library::Absence::Deleted)
+                                          : kAnimeGone,
+                true);
         return;
     }
     if (const auto started = host_.play(*anime, *episode); !started) {
@@ -90,12 +92,21 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     }
 }
 
+bool NoticeActions::isAway(const std::optional<library::EpisodeRecord>& episode) const {
+    return episode && !episode->filePath.isEmpty() && !onDisk(episode) &&
+           host_.missed(episode->filePath) == library::Absence::Away;
+}
+
 void NoticeActions::reveal(const NoticeTarget::Episodes& item) const {
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));
     if (onDisk(episode)) {
         host_.reveal(episode->filePath);
     } else {
-        explain({item}, kFileGone, true);
+        explain({item},
+                display::absence(episode && !episode->filePath.isEmpty()
+                                     ? host_.missed(episode->filePath)
+                                     : library::Absence::Deleted),
+                true);
     }
 }
 
@@ -103,6 +114,7 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
     int going = 0;   // new in the queue, or going on
     int waiting = 0; // works already in the queue
     int there = 0;   // works on disk
+    int away = 0;    // works on a disk that is not there
     int gone = 0;    // works out of the library
     bool held = false;
     QString problem;
@@ -113,13 +125,17 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
             continue;
         }
         QList<double> missing;
+        bool waits = false;
         for (const auto number : item.numbers) {
-            if (!onDisk(found(host_.library.episode(item.slug, number)))) {
+            const auto episode = found(host_.library.episode(item.slug, number));
+            if (isAway(episode)) {
+                waits = true; // it comes back with its disk
+            } else if (!onDisk(episode)) {
                 missing.append(number);
             }
         }
         if (missing.isEmpty()) {
-            ++there;
+            ++(waits ? away : there);
             continue;
         }
         const auto queued = host_.downloads.enqueueMany(item.slug, missing, anime->title,
@@ -150,6 +166,8 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
         host_.say(one ? QStringLiteral("El episodio ya está en la cola")
                       : QStringLiteral("Los episodios ya están en la cola"),
                   false);
+    } else if (away > 0) {
+        explain(items, display::absence(library::Absence::Away), true);
     } else if (gone == 0) {
         explain(items, one ? QStringLiteral("El episodio ya está descargado")
                            : QStringLiteral("Los episodios ya están descargados"));

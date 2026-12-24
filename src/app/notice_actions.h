@@ -3,12 +3,14 @@
 
 #include "downloads/download_manager.h"
 #include "library/library_repository.h"
+#include "library/whereabouts.h"
 #include "notices.h"
 
 #include <QString>
 
 #include <expected>
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace animehub::app {
@@ -39,6 +41,8 @@ public:
         std::function<bool()> openFolder;
         std::function<bool()> applyUpdate;
         std::function<bool()> downloadUpdate;
+        // Why a file of the library is not there, looked at now.
+        std::function<library::Absence(const QString& file)> missed;
     };
 
     explicit NoticeActions(Host host) : host_(std::move(host)) {}
@@ -51,6 +55,8 @@ private:
     void download(const QList<NoticeTarget::Episodes>& items) const;
     void reveal(const NoticeTarget::Episodes& item) const;
     void retry(const QList<NoticeTarget::Episodes>& items) const;
+    // Whether the episode has a file on a disk that is not there.
+    [[nodiscard]] bool isAway(const std::optional<library::EpisodeRecord>& episode) const;
     // Nothing is left to do for them: their page and why.
     void explain(const QList<NoticeTarget::Episodes>& items, const QString& why,
                  bool problem = false) const;

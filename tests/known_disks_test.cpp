@@ -252,7 +252,8 @@ private slots:
     }
 
     // Real disks, taken away and put back: by hand and by itself, a download waits, nothing is
-    // made in their place, and what was on them is neither refused nor thrown away.
+    // made in their place, and what was on them stays in the library, neither refused nor thrown
+    // away. Another one is taken once the person says so, and the old one still counts.
     void realDisksTakeTurnsAtOnePlace() {
         if (!mayMount()) {
             QSKIP("it makes disks and mounts them: only on a machine for tests");
@@ -272,13 +273,22 @@ private slots:
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
         f_.serveMegaApi();
         library::LibraryService library(*f_.library, *f_.api);
-        connect(f_.manager.get(), &DownloadManager::taskCompleted, &library,
-                [&](qint64 id) { library.announce(f_.manager->task(id)->slug); });
+        library.setWhereabouts(
+            whereabouts([this]() -> KnownDisks& { return f_.manager->disks(); }));
+        connect(&f_.manager->disks(), &KnownDisks::changed, &library,
+                &library::LibraryService::verifyFilesAsync);
+        connect(&f_.manager->disks(), &KnownDisks::left, &library,
+                &library::LibraryService::verifyFilesAsync);
+        connect(f_.manager.get(), &DownloadManager::taskCompleted, &library, [&](qint64 id) {
+            library.arrived(f_.manager->task(id)->slug, f_.manager->task(id)->targetPath);
+        });
         QVERIFY(f_.library->setInLibrary(kFrieren, true));
-        QVERIFY(f_.library->syncEpisodes(
-            kFrieren,
-            {{.id = u"1"_s, .number = 1}, {.id = u"2"_s, .number = 2}, {.id = u"3"_s, .number = 3}},
-            false));
+        QVERIFY(f_.library->syncEpisodes(kFrieren,
+                                         {{.id = u"1"_s, .number = 1},
+                                          {.id = u"2"_s, .number = 2},
+                                          {.id = u"3"_s, .number = 3},
+                                          {.id = u"4"_s, .number = 4}},
+                                         false));
         QVERIFY(f_.enqueueMany(kFrieren, {1}));
         const auto state = [this](double number) { return f_.taskFor(kFrieren, number)->state; };
         QTRY_COMPARE_WITH_TIMEOUT(state(1), TaskState::Completed, kDownloadTestTimeout);
@@ -301,32 +311,60 @@ private slots:
             names.removeAll(u"$RECYCLE.BIN"_s);
             return names;
         };
+        const auto absence = [&](double number) {
+            const auto files = f_.library->episodeLocations(kFrieren, number);
+            return files->isEmpty() ? library::Absence::Deleted
+                                    : library.absence(files->first().path);
+        };
         for (const bool another : {false, true}) {
             disks.take();
             if (another) {
                 QVERIFY(disks.put(u"other"_s));
             }
             library.verifyFiles();
-            QTRY_COMPARE(keep.memory(kFrieren).away.size(), another ? 2 : 1);
-            QVERIFY(f_.library->episodeLocations(kFrieren, 1)->isEmpty());
+            QCOMPARE(absence(1), library::Absence::Away);
+            QCOMPARE(f_.library->episodeLocations(kFrieren, 1)->size(), 1);
             QVERIFY(f_.enqueueMany(kFrieren, {another ? 3.0 : 2.0}));
             const auto number = another ? 3 : 2;
             QTRY_COMPARE_WITH_TIMEOUT(state(number), TaskState::Waiting, kDownloadTestTimeout);
             QCOMPARE(f_.taskFor(kFrieren, number)->issue, TaskIssue::DiskAway);
+            QCOMPARE(f_.taskFor(kFrieren, number)->issueDetail, another ? kAnotherDisk : QString());
             QCOMPARE(inside(), QStringList{});
             QVERIFY(keep.memory(kFrieren).skipped.isEmpty());
-            QCOMPARE(keep.memory(kFrieren).away.size(), another ? 2 : 1);
+            QCOMPARE(f_.library->episodeLocations(kFrieren, 1)->size(), 1);
 
             QVERIFY(disks.put(u"mine"_s));
             QTRY_COMPARE_WITH_TIMEOUT(state(number), TaskState::Completed, kDownloadTestTimeout);
-            QTRY_COMPARE_WITH_TIMEOUT(f_.library->episodeLocations(kFrieren, 1)->size(), 1,
-                                      kDownloadTestTimeout);
-            QTRY_VERIFY(keep.memory(kFrieren).away.isEmpty());
+            QTRY_COMPARE_WITH_TIMEOUT(absence(1), library::Absence::None, kDownloadTestTimeout);
+            QVERIFY(keep.memory(kFrieren).away.isEmpty());
         }
         // On its own disk, what is not there was deleted.
         QVERIFY(QFile::remove(f_.library->episodeLocations(kFrieren, 2)->first().path));
         library.verifyFiles();
         QTRY_COMPARE(keep.memory(kFrieren).skipped, QSet<double>{2});
+        // Another one that is there to stay.
+        disks.take();
+        QVERIFY(disks.put(u"other"_s));
+        QVERIFY(f_.enqueueMany(kFrieren, {4}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 4)->issueDetail, kAnotherDisk,
+                                  kDownloadTestTimeout);
+        QCOMPARE(inside(), QStringList{});
+        QVERIFY(f_.manager->useDisk(f_.downloadsDir));
+        QTRY_COMPARE_WITH_TIMEOUT(state(4), TaskState::Completed, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(absence(1), library::Absence::Lost, kDownloadTestTimeout);
+        QCOMPARE(keep.memory(kFrieren).skipped, QSet<double>{2});
+        QVERIFY(disks.put(u"mine"_s));
+        for (const double number : {1, 3}) {
+            QTRY_COMPARE_WITH_TIMEOUT(absence(number), library::Absence::None,
+                                      kDownloadTestTimeout);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(absence(4), library::Absence::Lost, kDownloadTestTimeout);
+        QCOMPARE(keep.memory(kFrieren).skipped, QSet<double>{2});
+        // Of what may be on either, nobody can tell that it was deleted.
+        QVERIFY(QFile::remove(f_.library->episodeLocations(kFrieren, 1)->first().path));
+        library.verifyFiles();
+        QCOMPARE(absence(1), library::Absence::Lost);
+        QCOMPARE(keep.memory(kFrieren).skipped, QSet<double>{2});
         disks.take();
     }
 };

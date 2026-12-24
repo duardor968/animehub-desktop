@@ -4,6 +4,7 @@
 #include "api/api_client.h"
 #include "library_repository.h"
 #include "platform/trash.h"
+#include "whereabouts.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -20,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace animehub::library {
@@ -42,6 +44,7 @@ enum class Kept {
     InUse,     // a program has it open, or the system did not let it go
     TooBig,    // the bin would not hold it beside the others of the same action
     NoBin,     // its disk has no bin
+    Away,      // its disk is not there
     Missing,   // it is not on disk
 };
 
@@ -109,6 +112,10 @@ public:
     // The folder downloads go to, which stays when its last file goes.
     void setDownloadDirectory(std::function<QString()> directory) {
         download_directory_ = std::move(directory);
+    }
+    // Without it, a file that is not there was deleted.
+    void setWhereabouts(Whereabouts whereabouts) {
+        whereabouts_ = std::move(whereabouts);
     }
     // A work's folder its last file left goes too; anything still in it keeps it.
     void leaveFolder(const QString& folder) const;
@@ -212,11 +219,20 @@ public:
     // Self-heals stale/dead poster, backdrop or episode thumbnail URLs for library anime.
     void repairMediaUrl(const QUrl& url);
 
-    // Forgets files deleted outside AnimeHub.
+    // Forgets the files deleted outside AnimeHub. Those on a disk that is not there, or that nobody
+    // can tell, stay in the library: absence() says it of them from then on.
     void verifyFiles();
     void verifyFilesAsync();
+    // Why the file is not there, as it was found last.
+    [[nodiscard]] Absence absence(const QString& path) const {
+        return absent_.value(path, Absence::None);
+    }
+    // The same for a file somebody has just missed, looked at now: forgotten if it was deleted.
+    Absence missed(const QString& path);
     // Something outside the service (playback, a finished download) changed this anime.
     void announce(const QString& slug);
+    // A download brought `file`, which may be one that was not there.
+    void arrived(const QString& slug, const QString& file);
 
 signals:
     // What is stored about a library work changed: its record, episodes, files or membership.
@@ -227,6 +243,8 @@ signals:
     void listChanged();
     // Something left the history, or came back to it, and nothing else changed.
     void historyChanged();
+    // absence() says something else of some files, whose works are as they were.
+    void absencesChanged();
     // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, without saying
     // so with `animeChanged` (nothing changed, or the anime is not in the library): a page
     // showing it reads it on either signal, once per event.
@@ -299,6 +317,8 @@ private:
     // Joins the library if it is not there yet; whether it did.
     Stored<bool> keep(const QString& slug);
     Stored<void> changed(Stored<void> result, const QString& slug, bool list = false);
+    using EpisodeFile = std::tuple<QString, double, QString>;
+    void noteAbsences(const QList<EpisodeFile>& files, const Absences& found);
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
                           bool skip_shared = false);
@@ -307,6 +327,8 @@ private:
     api::ApiClient& api_;
     Disk disk_;
     std::function<QString()> download_directory_;
+    Whereabouts whereabouts_;
+    Absences absent_;
     MaintenancePolicy policy_;
     RelationPolicy relation_policy_;
     QSet<QString> refreshing_;
@@ -341,8 +363,8 @@ private:
     QHash<QString, int> rate_limit_retries_;
     bool checking_recent_ = false;
     bool verifying_files_ = false;
+    bool verify_again_ = false; // asked for while it was doing it
     bool sweep_yielded_to_bfs_ = false;
-    std::shared_ptr<LibraryService*> alive_;
 };
 
 } // namespace animehub::library
