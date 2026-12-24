@@ -1531,6 +1531,45 @@ Stored<void> LibraryRepository::setFranchiseMember(qint64 id, const QString& slu
     return database_.transaction([&]() { return writeFranchiseMember(id, slug, included); });
 }
 
+Stored<std::optional<LibraryRepository::FranchiseMember>>
+LibraryRepository::franchiseMember(qint64 id, const QString& slug) const {
+    auto query = database_.run(QStringLiteral("SELECT included, manual FROM franchise_member "
+                                              "WHERE franchise_id = ? AND slug = ?"),
+                               {id, slug});
+    if (!query)
+        return std::unexpected(query.error());
+    if (!query->next())
+        return std::nullopt;
+    return FranchiseMember{.included = query->value(0).toBool(),
+                           .manual = query->value(1).toBool()};
+}
+
+Stored<void> LibraryRepository::restoreFranchiseMember(qint64 id, const QString& slug,
+                                                       std::optional<FranchiseMember> before) {
+    return database_.transaction([&]() -> Stored<void> {
+        if (!before) {
+            auto gone = database_.run(
+                QStringLiteral("DELETE FROM franchise_member WHERE franchise_id = ? AND slug = ?"),
+                {id, slug});
+            return gone ? Stored<void>{} : std::unexpected(gone.error());
+        }
+        if (before->included) {
+            auto exclude = database_.run(
+                QStringLiteral("UPDATE franchise_member SET included = 0, manual = 1 "
+                               "WHERE slug = ? AND franchise_id <> ? AND included = 1"),
+                {slug, id});
+            if (!exclude)
+                return std::unexpected(exclude.error());
+        }
+        auto result = database_.run(
+            QStringLiteral("INSERT INTO franchise_member(franchise_id, slug, included, manual) "
+                           "VALUES (?, ?, ?, ?) ON CONFLICT(franchise_id, slug) DO UPDATE SET "
+                           "included = excluded.included, manual = excluded.manual"),
+            {id, slug, before->included ? 1 : 0, before->manual ? 1 : 0});
+        return result ? Stored<void>{} : std::unexpected(result.error());
+    });
+}
+
 Stored<void> LibraryRepository::writeFranchiseMember(qint64 id, const QString& slug,
                                                      bool included) {
     if (included) {

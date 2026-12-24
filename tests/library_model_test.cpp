@@ -12,12 +12,14 @@
 #include <QNetworkAccessManager>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
 
 using namespace animehub;
 using animehub::testing::HttpTestServer;
+using animehub::testing::LibraryFixture;
 using app::LibraryModel;
 
 class LibraryModelTest : public QObject {
@@ -98,7 +100,13 @@ private slots:
         QCOMPARE(model.slugAt(0), QStringLiteral("a"));
         QVERIFY(model.archive({QStringLiteral("a")}, false));
         QCOMPARE(model.rowCount(), 0);
+        // Left, the library is as it was narrowed.
         model.setArchivedOnly(false);
+        QCOMPARE(model.filter(), LibraryModel::Filter::WatchLater);
+        QVERIFY(model.onDiskOnly());
+        QCOMPARE(model.rowCount(), 0);
+        model.setFilter(LibraryModel::Filter::All);
+        model.setOnDiskOnly(false);
         QCOMPARE(model.rowCount(), 3);
         model.setSearch(QStringLiteral("B"));
         QCOMPARE(model.rowCount(), 1);
@@ -1950,9 +1958,6 @@ private slots:
         const auto by_score = QStringLiteral("Zeta, Saga, Saga 1, Saga 2, Bocchi, Clannad, Akira");
         QCOMPARE(titles(), by_score);
         QCOMPARE(reset.size(), 1); // at once, not row by row
-        QCOMPARE(model.data(model.index(0), LibraryModel::ScoreRole).toInt(), 10);
-        QCOMPARE(model.data(model.index(1), LibraryModel::ScoreRole).toInt(), 0); // a franchise
-        QCOMPARE(model.data(model.index(3), LibraryModel::ScoreRole).toInt(), 9);
         model.setOrder(LibraryModel::Order::Score);
         QCOMPARE(changed.size(), 1);
 
@@ -2062,8 +2067,10 @@ private slots:
         stayed();
         QVERIFY(model.data(selected, LibraryModel::CaptionRole) != caption);
 
-        // The player saves the position every few seconds.
+        // The player saves the position every few seconds. (Its news known: they are said before
+        // where one is.)
         data_spy.clear();
+        QVERIFY(repo.clearNew(QStringLiteral("b")));
         QVERIFY(repo.setWatchState(QStringLiteral("b"), 1, library::WatchState::Watching, 60'000,
                                    1'440'000));
         service.announce(QStringLiteral("b"));
@@ -2176,6 +2183,254 @@ private slots:
         QCOMPARE(row.data(LibraryModel::PosterRole).toUrl(),
                  QUrl(QStringLiteral("https://cdn.example/season-1-FINISHED.webp")));
         QCOMPARE(airing(), 0);
+    }
+
+    // The Archivo with every filter of the library on, and "solo en disco": it opens whole, counts
+    // the same wherever it is counted, and gives the library back as it was.
+    void theArchiveOpensWholeAndGivesTheFilterBack() {
+        LibraryFixture world;
+        QVERIFY(world.add(QStringLiteral("seen"), QStringLiteral("Seen"), 2, 2));
+        QVERIFY(world.add(QStringLiteral("new"), QStringLiteral("New"), 2));
+        QVERIFY(world.add(QStringLiteral("kept"), QStringLiteral("Kept"), 2, 1));
+        QVERIFY(world.add(QStringLiteral("gone"), QStringLiteral("Gone"), 2));
+        for (const auto& slug : {QStringLiteral("kept"), QStringLiteral("new")}) {
+            QVERIFY(!world.keep(slug, 2).isEmpty());
+        }
+        for (const auto& slug : {QStringLiteral("kept"), QStringLiteral("gone")}) {
+            QVERIFY(world.repo->setArchived(slug, true));
+        }
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        for (int filter = 0; filter <= static_cast<int>(LibraryModel::Filter::WatchLater);
+             ++filter) {
+            for (const bool on_disk : {false, true}) {
+                model.setFilter(static_cast<LibraryModel::Filter>(filter));
+                model.setOnDiskOnly(on_disk);
+                const auto library = model.filterCounts();
+                QCOMPARE(model.filteredCount(), library.at(filter));
+                QCOMPARE(model.shownCount(), library.at(filter));
+
+                model.setArchivedOnly(true);
+                QCOMPARE(model.shownCount(), 2);
+                QCOMPARE(model.filteredCount(), 2);
+                QCOMPARE(model.archivedCount(), 2);
+                // What the menu says each filter of the library would show.
+                QCOMPARE(model.filterCounts(), library);
+                model.setOnDiskOnly(true);
+                QCOMPARE(model.shownCount(), 1);
+                QCOMPARE(model.filteredCount(), 1);
+                QCOMPARE(model.total(), 2); // there is more than it shows
+
+                model.setArchivedOnly(false);
+                QCOMPARE(static_cast<int>(model.filter()), filter);
+                QCOMPARE(model.onDiskOnly(), on_disk);
+                QCOMPARE(model.shownCount(), library.at(filter));
+            }
+        }
+    }
+
+    // A number in a title goes by what it is worth, in the list, under a franchise and among what
+    // may join one.
+    void titlesGoByTheirNumbers() {
+        LibraryFixture world;
+        for (const auto& title :
+             {QStringLiteral("Aria 10"), QStringLiteral("Aria 2"), QStringLiteral("Aria 11"),
+              QStringLiteral("Ñandú"), QStringLiteral("Oca"), QStringLiteral("Nube"),
+              QStringLiteral("Saga 12"), QStringLiteral("Saga 3")}) {
+            QVERIFY(world.add(title.toLower(), title));
+        }
+        const auto saga =
+            world.repo->createFranchise(QStringLiteral("Saga"), QStringLiteral("saga 12"));
+        QVERIFY(saga);
+        QVERIFY(world.repo->setFranchiseMember(*saga, QStringLiteral("saga 3"), true));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        model.expandAll();
+        QStringList titles;
+        for (int row = 0; row < model.rowCount(); ++row) {
+            titles.append(model.index(row).data(LibraryModel::TitleRole).toString());
+        }
+        QCOMPARE(titles.join(u','),
+                 QStringLiteral("Aria 2,Aria 10,Aria 11,Nube,Ñandú,Oca,Saga,Saga 3,Saga 12"));
+        QStringList choices;
+        for (const auto& choice : model.memberChoices(*saga)) {
+            choices.append(choice.toMap().value(QStringLiteral("title")).toString());
+        }
+        QCOMPARE(choices.join(u','), QStringLiteral("Aria 2,Aria 10,Aria 11,Nube,Ñandú,Oca"));
+    }
+
+    // Out of its franchise and back leaves every table as it was, whether it was there by hand or
+    // by its relations, and in no other franchise it joined meanwhile.
+    void leavingAFranchiseCanBeUndone() {
+        LibraryFixture world;
+        for (const auto& slug : {QStringLiteral("one"), QStringLiteral("two")}) {
+            QVERIFY(world.add(slug, slug.toUpper(), 3, 1));
+        }
+        const auto saga =
+            world.repo->createFranchise(QStringLiteral("Saga"), QStringLiteral("one"));
+        const auto other = world.repo->createFranchise(QStringLiteral("Other"));
+        QVERIFY(saga && other);
+        QVERIFY(world.repo->setFranchiseMember(*saga, QStringLiteral("two"), true));
+        const auto everything = [&world] {
+            QStringList dump;
+            auto tables = world.db->run(QStringLiteral(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"));
+            while (tables && tables->next()) {
+                const auto name = tables->value(0).toString();
+                auto rows = world.db->run(QStringLiteral("SELECT * FROM \"%1\"").arg(name));
+                QStringList lines;
+                while (rows && rows->next()) {
+                    QStringList line;
+                    for (int column = 0; column < rows->record().count(); ++column) {
+                        line.append(rows->value(column).toString());
+                    }
+                    lines.append(line.join(u'|'));
+                }
+                lines.sort();
+                dump.append(name + u": " + lines.join(u'\n'));
+            }
+            return dump;
+        };
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QSignalSpy undoable(&model, &LibraryModel::undoable);
+        for (const int by_hand : {1, 0}) {
+            QVERIFY(world.db->run(QStringLiteral("UPDATE franchise_member SET manual = ? "
+                                                 "WHERE franchise_id = ? AND slug = 'two'"),
+                                  {by_hand, *saga}));
+            const auto before = everything();
+            QVERIFY(before.size() > 5);
+            QVERIFY(model.setFranchiseMember(*saga, QStringLiteral("two"), false));
+            QCOMPARE(undoable.takeFirst().first().toString(),
+                     QStringLiteral("Quitado de la franquicia"));
+            QVERIFY(before != everything());
+            QCOMPARE(model.franchiseStep(QStringLiteral("two")), QVariantMap());
+            model.undo();
+            QCOMPARE(everything(), before);
+            QCOMPARE(model.workState(QStringLiteral("two"), -1)
+                         .value(QStringLiteral("franchise"))
+                         .toLongLong(),
+                     *saga);
+        }
+        // Joining says nothing: there is no way back to offer.
+        QVERIFY(model.setFranchiseMember(*saga, QStringLiteral("two"), true));
+        QCOMPARE(undoable.size(), 0);
+
+        QVERIFY(model.setFranchiseMember(*saga, QStringLiteral("two"), false));
+        QVERIFY(world.repo->setFranchiseMember(*other, QStringLiteral("two"), true));
+        model.undo();
+        const auto groups = world.repo->franchises();
+        QVERIFY(groups);
+        for (const auto& group : *groups) {
+            QCOMPARE(group.members.contains(QStringLiteral("two")), group.id == *saga);
+        }
+    }
+
+    // A franchise has a title for the window while it has a work in that place.
+    void aFranchiseIsThereWhileItHasWorks() {
+        LibraryFixture world;
+        QVERIFY(world.add(QStringLiteral("one"), QStringLiteral("One")));
+        const auto saga =
+            world.repo->createFranchise(QStringLiteral("Saga"), QStringLiteral("one"));
+        QVERIFY(saga);
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QCOMPARE(model.franchiseTitle(*saga, false), QStringLiteral("Saga"));
+        QCOMPARE(model.franchiseTitle(*saga, true), QString());
+        QVERIFY(model.archive({QStringLiteral("one")}, true));
+        QCOMPARE(model.franchiseTitle(*saga, false), QString());
+        QCOMPARE(model.franchiseTitle(*saga, true), QStringLiteral("Saga"));
+        QVERIFY(model.removePersonal({QStringLiteral("one")}));
+        QCOMPARE(model.franchiseTitle(*saga, true), QString());
+        QCOMPARE(model.franchiseTitle(999, false), QString());
+    }
+
+    // An episode between two of them counts, on the card as in the list.
+    void aSpecialEpisodeCountsEverywhere() {
+        LibraryFixture world;
+        library::AnimeRecord record;
+        record.slug = QStringLiteral("ferry");
+        record.title = QStringLiteral("Ferry");
+        record.status = api::AnimeStatus::Finished;
+        record.episodeCount = 3;
+        QVERIFY(world.repo->saveSnapshot(record) && world.repo->setInLibrary(record.slug, true));
+        QVERIFY(world.repo->syncEpisodes(record.slug,
+                                         {{.id = QStringLiteral("1"), .number = 1},
+                                          {.id = QStringLiteral("1.5"), .number = 1.5},
+                                          {.id = QStringLiteral("2"), .number = 2},
+                                          {.id = QStringLiteral("3"), .number = 3}},
+                                         false));
+        QVERIFY(!world.keep(record.slug, 1).isEmpty());
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QCOMPARE(model.featured().value(QStringLiteral("detail")).toString(),
+                 QStringLiteral("Ep. 1 de 4"));
+        const auto row = model.index(0);
+        QCOMPARE(row.data(LibraryModel::FactsRole).toString(), QStringLiteral("4 ep."));
+        QCOMPARE(row.data(LibraryModel::SeenTextRole).toString(), QStringLiteral("0/4"));
+    }
+
+    // What waits to be downloaded, whole and in the letters a poster has room for.
+    void aLineHasAShorterOne() {
+        LibraryFixture world;
+        QVERIFY(world.add(QStringLiteral("run"), QStringLiteral("A run"), 24, 20));
+        QVERIFY(world.add(QStringLiteral("one"), QStringLiteral("B one"), 24, 23));
+        QVERIFY(world.add(QStringLiteral("seen"), QStringLiteral("C seen"), 2, 2));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        const auto line = [&model](int row, int role) {
+            return model.index(row).data(role).toString();
+        };
+        QCOMPARE(line(0, LibraryModel::LineRole), QStringLiteral("Para descargar · Ep. 21 a 24"));
+        QCOMPARE(line(0, LibraryModel::BriefRole), QStringLiteral("Para descargar · 4 ep."));
+        QCOMPARE(line(1, LibraryModel::LineRole), QStringLiteral("Para descargar · Ep. 24"));
+        QCOMPARE(line(1, LibraryModel::BriefRole), QString());
+        QCOMPARE(line(2, LibraryModel::BriefRole), QString());
+    }
+
+    // What the menu of a work needs of its downloads, and of one that is not in the library.
+    void theMenuOfFailuresAndFilms() {
+        LibraryFixture world;
+        QVERIFY(world.add(QStringLiteral("bad"), QStringLiteral("Bad"), 2));
+        auto task = world.queue->create(QStringLiteral("bad"), 1, QStringLiteral("Bad"),
+                                        api::Audio::Sub, downloads::TaskOrigin::Manual,
+                                        world.root.filePath(QStringLiteral("bad-1")));
+        QVERIFY(task);
+        task->state = downloads::TaskState::Failed;
+        QVERIFY(world.queue->save(*task));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        const auto value = [&model](const QString& slug, const char* key, double episode = -1) {
+            return model.workState(slug, episode).value(QLatin1StringView(key));
+        };
+        world.manager->setQueueRunning(false);
+        world.manager->start(true);
+        QTRY_VERIFY(value(QStringLiteral("bad"), "failed").toBool());
+        QVERIFY(model.archive({QStringLiteral("bad")}, true));
+        QVERIFY(!value(QStringLiteral("bad"), "failed").toBool()); // only back to the library
+        QVERIFY(model.archive({QStringLiteral("bad")}, false));
+        model.retryDownloads(QStringLiteral("bad"));
+        QTRY_VERIFY(!value(QStringLiteral("bad"), "failed").toBool());
+
+        const auto known = [&world](const QString& slug, const QString& category,
+                                    std::optional<int> count) {
+            library::AnimeRecord record;
+            record.slug = slug;
+            record.title = slug;
+            record.category = category;
+            record.episodeCount = count;
+            return world.repo->saveSnapshot(record).has_value();
+        };
+        QVERIFY(known(QStringLiteral("film"), QStringLiteral("Película"), std::nullopt));
+        QVERIFY(known(QStringLiteral("parts"), QStringLiteral("Película"), 3));
+        QVERIFY(known(QStringLiteral("show"), QStringLiteral("TV Anime"), std::nullopt));
+        QVERIFY(value(QStringLiteral("film"), "single", 1).toBool());
+        QVERIFY(!value(QStringLiteral("parts"), "single", 1).toBool());
+        QVERIFY(!value(QStringLiteral("show"), "single", 1).toBool());
+        QVERIFY(!value(QStringLiteral("nobody"), "single", 1).toBool());
+
+        // Already there, or nothing asked for: nothing is queued and it stays out.
+        QSignalSpy added(&model, &LibraryModel::addedToLibrary);
+        QVERIFY(world.manager->enqueueMany(QStringLiteral("show"), {1}, QStringLiteral("Show"),
+                                           downloads::TaskOrigin::Manual));
+        model.downloadWork(QStringLiteral("show"), QStringLiteral("Show"), {}, {1});
+        model.downloadWork(QStringLiteral("film"), QStringLiteral("Film"), {}, {});
+        QCOMPARE(added.size(), 0);
+        QVERIFY(!model.contains(QStringLiteral("show")));
+        QVERIFY(!model.contains(QStringLiteral("film")));
     }
 };
 

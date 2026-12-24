@@ -10,6 +10,10 @@ namespace animehub::app {
 // is "re zero".
 [[nodiscard]] QString foldedTitle(const QString& text);
 
+// Which of two titles goes first in a list, below 0 when it is `a`: the numbers in them by what
+// they are worth, «Episode 2» before «Episode 10», and the rest by the letters of Spanish.
+[[nodiscard]] int compareTitles(const QString& a, const QString& b);
+
 // Whether a title is among those that `asked` finds: it holds those letters as they were typed, or
 // begins with them however its words are joined («rezero» finds «Re:Zero»).
 class TitleSearch {

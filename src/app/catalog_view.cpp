@@ -118,6 +118,10 @@ library::AnimeRecord CatalogView::hint(const QString& slug) const {
     return library::snapshotOf(*it);
 }
 
+bool CatalogView::isFilm(const QString& slug) const {
+    return hint(slug).category == u"Película";
+}
+
 void CatalogView::start() {
     if (started_) {
         // Back on the page: how long ago the episodes came out has moved on.

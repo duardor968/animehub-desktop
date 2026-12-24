@@ -232,7 +232,7 @@ QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
         if (a.entry->lastActivityAt != b.entry->lastActivityAt) {
             return a.entry->lastActivityAt > b.entry->lastActivityAt;
         }
-        return QString::localeAwareCompare(a.entry->title, b.entry->title) < 0;
+        return compareTitles(a.entry->title, b.entry->title) < 0;
     });
     QList<Row> rows;
     for (const auto& match : found) {

@@ -41,13 +41,18 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(Order order READ order WRITE setOrder NOTIFY orderChanged)
     Q_PROPERTY(bool hasGroups READ hasGroups NOTIFY groupsChanged)
     Q_PROPERTY(bool allExpanded READ allExpanded NOTIFY groupsChanged)
-    // How many anime each filter lets through, by Filter value, with "solo en disco" applied.
+    // How many anime of the library each filter lets through, by Filter value, with its "solo en
+    // disco" applied.
     Q_PROPERTY(QList<int> filterCounts READ filterCounts NOTIFY countChanged)
+    // And how many the place on view (library or Archivo) shows as it is narrowed, search aside.
+    Q_PROPERTY(int filteredCount READ filteredCount NOTIFY countChanged FINAL)
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY searchChanged)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     // The works the list shows, a franchise counted by its works that pass.
     Q_PROPERTY(int shownCount READ shownCount NOTIFY countChanged)
     Q_PROPERTY(int total READ total NOTIFY countChanged)
+    // The Archivo in place of the library. It opens whole, and the library has its filter and "solo
+    // en disco" back once it is left.
     Q_PROPERTY(bool archivedOnly READ archivedOnly WRITE setArchivedOnly NOTIFY archivedOnlyChanged)
     Q_PROPERTY(int archivedCount READ archivedCount NOTIFY countChanged)
     Q_PROPERTY(QVariantMap franchise READ franchise NOTIFY franchiseChanged)
@@ -123,7 +128,6 @@ public:
         TitleRole,
         PosterRole,
         CaptionRole,
-        ProgressRole,
         FreshRole,
         FavoriteRole,
         GroupIdRole,
@@ -134,13 +138,13 @@ public:
         ReadyRole,
         // The download that went wrong, for its line: "No se pudo descargar · Ep. 5".
         ProblemRole,
-        // The person's score, 1 to 10; 0 without one, and for a franchise.
-        ScoreRole,
         // What tells a row apart from any other, folded or not.
         KeyRole,
         // The line under a poster: what is going on with it ("Descargando · Ep. 5"), what waits
         // to be downloaded or where the user is. `bad`: a download failed.
         LineRole,
+        // The same in fewer letters, for where it does not fit; empty when there are none to spare.
+        BriefRole,
         BadRole,
         // What the work is, "TV · 2012 · 26 ep.", for where its state is said some other way.
         FactsRole,
@@ -186,6 +190,7 @@ public:
         return all_expanded_;
     }
     [[nodiscard]] QList<int> filterCounts() const;
+    [[nodiscard]] int filteredCount() const;
     void setGrouped(bool grouped);
     [[nodiscard]] Order order() const {
         return order_;
@@ -232,8 +237,13 @@ public:
     // Both say how it went; what goes to Archivo or comes back from it can be undone.
     Q_INVOKABLE bool archive(const QStringList& slugs, bool archived);
     Q_INVOKABLE bool removePersonal(const QStringList& slugs);
+    // A work joins a franchise and leaves the one it was in, or leaves it for none, which can be
+    // undone.
     Q_INVOKABLE bool setFranchiseMember(qint64 id, const QString& slug, bool included);
+    // The works a franchise does not have, by title: {slug, title}.
     Q_INVOKABLE QVariantList memberChoices(qint64 id) const;
+    // Empty when none of its works is in the library, or in the Archivo with `archived`.
+    Q_INVOKABLE QString franchiseTitle(qint64 id, bool archived) const;
     // Each work leaves the franchise it was in.
     Q_INVOKABLE bool createFranchise(const QString& title, const QStringList& slugs);
 
@@ -343,9 +353,10 @@ public:
     Q_INVOKABLE QString slugAt(int row) const;
     Q_INVOKABLE bool contains(const QString& slug) const;
     // What a work's menu offers, wherever its card is: `inLibrary`, `archived`, `single` (a
-    // film), `episode` (the card's, if it can be downloaded; else -1) and `missing`, the unwatched
-    // ones the library still needs. In the library also `playText` ("Ver ep. 5", with its episode
-    // on disk), `favorite`, `watchLater` and `franchise`, the id of its own or 0.
+    // film), `failed` (some download of it), `episode` (the card's, if it can be downloaded; else
+    // -1) and `missing`, the unwatched ones the library still needs. In the library also `playText`
+    // ("Ver ep. 5", with its episode on disk), `favorite`, `watchLater` and `franchise`, the id of
+    // its own or 0.
     Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
     // For a work known by its card alone, `addForLater` without following it. They say how it went
     // (`addedToLibrary`, `queuedHeld`, `message`).
@@ -429,7 +440,7 @@ private:
     void rebuildFranchise();
     struct Row;
     [[nodiscard]] Row rowOf(const library::LibraryEntry& entry) const;
-    [[nodiscard]] QString lineOf(const library::LibraryEntry& entry) const;
+    [[nodiscard]] std::pair<QString, QString> lineOf(const library::LibraryEntry& entry) const;
     // What a press does with it: a role `ActionRole` and its name.
     [[nodiscard]] std::pair<QString, QString> actionOf(const library::LibraryEntry& entry) const;
     QVariantMap workMap(const library::LibraryEntry& entry) const;
@@ -478,7 +489,6 @@ private:
         QString title;
         QUrl posterUrl;
         QString caption;
-        double progress = -1.0;
         bool fresh = false;
         bool favorite = false;
         qint64 group = 0;
@@ -487,8 +497,8 @@ private:
         bool expanded = false;
         bool ready = false;
         QString problem;
-        int score = 0;
         QString line;
+        QString brief;
         bool bad = false;
         QString facts;
         bool plain = false;
@@ -528,6 +538,8 @@ private:
     bool unreadable_ = false;
     Filter filter_ = Filter::All;
     bool on_disk_only_ = false;
+    Filter kept_filter_ = Filter::All; // the library's, while the Archivo is on view
+    bool kept_on_disk_only_ = false;
     bool grouped_ = true;
     Order order_ = Order::Title;
     QString search_;

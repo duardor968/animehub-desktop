@@ -123,6 +123,16 @@ public:
     [[nodiscard]] Stored<std::optional<FranchiseRecord>>
     franchiseForSlug(const QString& slug) const;
     Stored<void> setFranchiseMember(qint64 id, const QString& slug, bool included);
+    // What a franchise says of a work, and the same again after it was taken out: in no other
+    // meanwhile. Nothing when it says nothing.
+    struct FranchiseMember {
+        bool included = false;
+        bool manual = false;
+    };
+    [[nodiscard]] Stored<std::optional<FranchiseMember>> franchiseMember(qint64 id,
+                                                                         const QString& slug) const;
+    Stored<void> restoreFranchiseMember(qint64 id, const QString& slug,
+                                        std::optional<FranchiseMember> before);
     // From the detail of an anime the user follows (nothing otherwise): updates its included
     // relation edges (core installments plus optional spin-offs/alternatives per `policy`), then
     // adds related works that belong to exactly one personal group and keeps auto-created

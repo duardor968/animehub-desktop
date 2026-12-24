@@ -124,6 +124,8 @@ public:
 
     // What a card already knows of an anime, to paint its page at once.
     [[nodiscard]] library::AnimeRecord hint(const QString& slug) const;
+    // Whether what was seen of it here is a film's card.
+    Q_INVOKABLE bool isFilm(const QString& slug) const;
 
     // How long ago, cut down: "ahora", "hace 29 min", "hace 3 h", "ayer", "hace 4 días", "2 oct".
     [[nodiscard]] static QString ago(const QDateTime& when, const QDateTime& now);

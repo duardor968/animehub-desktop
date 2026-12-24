@@ -44,6 +44,11 @@ bool isSingle(const LibraryEntry& entry) {
             entry.status == api::AnimeStatus::Finished);
 }
 
+// The same of a work known by its card alone.
+bool isSingle(const library::AnimeRecord& record) {
+    return record.episodeCount.value_or(record.category == u"Película" ? 1 : 0) == 1;
+}
+
 // "Continuar ep. 5" for an episode under way, "Ver ep. 5" for one still to begin.
 QString playText(const LibraryEntry& entry) {
     const auto verb =
@@ -366,8 +371,10 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     const bool archived = entry != nullptr && entry->archived;
     QVariantMap state{{QStringLiteral("inLibrary"), entry != nullptr && !archived},
                       {QStringLiteral("archived"), archived},
-                      {QStringLiteral("single"), entry != nullptr && isSingle(*entry)},
+                      {QStringLiteral("single"),
+                       entry != nullptr ? isSingle(*entry) : isSingle(recordOf(slug, {}, {}))},
                       {QStringLiteral("link"), display::webPage(slug)},
+                      {QStringLiteral("failed"), false},
                       {QStringLiteral("episode"), -1.0},
                       {QStringLiteral("missing"), QVariantList{}}};
     if (entry != nullptr) {
@@ -382,6 +389,7 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     if (archived) {
         return state;
     }
+    state.insert(QStringLiteral("failed"), !transfers_.value(slug).failed.isEmpty());
     if (entry != nullptr) {
         QVariantList missing;
         for (const auto number : missingOf(*entry)) {
@@ -445,9 +453,13 @@ void LibraryModel::downloadWork(const QString& slug, const QString& title, const
         emit message(display::storageError(queued.error()), true);
         return;
     }
-    // Only what is queued joins the library: a refused download leaves it as it was.
+    // Only what is queued joins the library: a refused download, or one already there, leaves it
+    // as it was.
+    if (queued->added == 0) {
+        return;
+    }
     addWork(slug, title, poster);
-    if (queued->added > 0 && !queued->started) {
+    if (!queued->started) {
         emit queuedHeld(slug, queued->added);
     }
 }
@@ -492,9 +504,10 @@ QString LibraryModel::readyCaption(const LibraryEntry& entry) {
                                         : display::category(entry.category);
     }
     auto caption = display::shortEpisode(*entry.resumeNumber);
-    // How many a series will have is not known by those out so far.
-    const int total = entry.episodeCount.value_or(
-        entry.status == api::AnimeStatus::Finished ? entry.knownEpisodes : 0);
+    // How many a series will have is not known by those out so far; once it is, the special ones
+    // count too, as everywhere else.
+    const int total =
+        entry.episodeCount || entry.status == api::AnimeStatus::Finished ? episodesOf(entry) : 0;
     if (total > 0) {
         caption += QStringLiteral(" de %1").arg(total);
     }
@@ -523,15 +536,23 @@ QString LibraryModel::factsOf(const LibraryEntry& entry) {
     return facts.join(QStringLiteral(" · "));
 }
 
-// What is going on with it now, else what it waits for, else where the user is.
-QString LibraryModel::lineOf(const LibraryEntry& entry) const {
+// What is going on with it now, else what it waits for, else where the user is; and the same in
+// fewer letters, when it can be.
+std::pair<QString, QString> LibraryModel::lineOf(const LibraryEntry& entry) const {
     const bool single = isSingle(entry);
-    const auto line = [single](const QString& what, const QList<double>& numbers) {
-        return single ? what : what + QStringLiteral(" · ") + episodesText(numbers);
+    const auto line = [single](const QString& what,
+                               const QList<double>& numbers) -> std::pair<QString, QString> {
+        if (single) {
+            return {what, {}};
+        }
+        const auto told = what + QStringLiteral(" · ");
+        return {told + episodesText(numbers),
+                numbers.size() > 1 ? told + QStringLiteral("%1 ep.").arg(numbers.size())
+                                   : QString()};
     };
     const auto transfers = transfers_.value(entry.slug);
     if (!transfers.failed.isEmpty()) {
-        return problemOf(transfers.failed, single);
+        return {problemOf(transfers.failed, single), {}};
     }
     if (!transfers.running.isEmpty()) {
         return line(QStringLiteral("Descargando"), transfers.running);
@@ -548,7 +569,7 @@ QString LibraryModel::lineOf(const LibraryEntry& entry) const {
             return line(QStringLiteral("Para descargar"), pending);
         }
     }
-    return captionOf(entry);
+    return {captionOf(entry), {}};
 }
 
 std::pair<QString, QString> LibraryModel::actionOf(const LibraryEntry& entry) const {
@@ -580,6 +601,12 @@ double LibraryModel::progressOf(const LibraryEntry& entry) {
     }
     return total > 0 ? std::clamp(static_cast<double>(entry.watchedEpisodes) / total, 0.0, 1.0)
                      : -1;
+}
+
+int LibraryModel::filteredCount() const {
+    return static_cast<int>(std::ranges::count_if(entries_, [this](const LibraryEntry& entry) {
+        return entry.archived == archived_only_ && passes(entry);
+    }));
 }
 
 bool LibraryModel::passes(const LibraryEntry& entry) const {
@@ -682,8 +709,9 @@ void LibraryModel::setOrder(Order order) {
 
 QList<int> LibraryModel::filterCounts() const {
     QList<int> counts(static_cast<int>(Filter::WatchLater) + 1, 0);
+    const bool on_disk = archived_only_ ? kept_on_disk_only_ : on_disk_only_;
     for (const auto& entry : entries_) {
-        if (entry.archived || (on_disk_only_ && entry.downloadedEpisodes == 0)) {
+        if (entry.archived || (on_disk && entry.downloadedEpisodes == 0)) {
             continue;
         }
         ++counts[static_cast<int>(Filter::All)];
@@ -902,8 +930,7 @@ QList<LibraryModel::NextOffer> LibraryModel::nextOffers() const {
         }
     }
     std::ranges::sort(offers, [](const NextOffer& a, const NextOffer& b) {
-        return a.at != b.at ? a.at > b.at
-                            : QString::localeAwareCompare(a.work.title, b.work.title) < 0;
+        return a.at != b.at ? a.at > b.at : compareTitles(a.work.title, b.work.title) < 0;
     });
     return offers;
 }
@@ -916,7 +943,7 @@ QString LibraryModel::followedText() const {
         }
     }
     std::ranges::sort(followed, [](const LibraryEntry* a, const LibraryEntry* b) {
-        return QString::localeAwareCompare(sortKey(a->title), sortKey(b->title)) < 0;
+        return compareTitles(sortKey(a->title), sortKey(b->title)) < 0;
     });
     QStringList lines;
     for (const auto* entry : followed) {
@@ -938,7 +965,7 @@ void LibraryModel::rebuildShelves() {
         if (a_airs != (b->status == api::AnimeStatus::Airing)) {
             return a_airs;
         }
-        return QString::localeAwareCompare(a->title, b->title) < 0;
+        return compareTitles(a->title, b->title) < 0;
     };
     QList<const LibraryEntry*> watchable;
     QList<std::pair<const LibraryEntry*, QList<double>>> missing;
@@ -1151,7 +1178,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
         if (a.next.at != b.next.at) {
             return a.next.at < b.next.at;
         }
-        return QString::localeAwareCompare(a.entry->title, b.entry->title) < 0;
+        return compareTitles(a.entry->title, b.entry->title) < 0;
     });
 
     const auto itemOf = [&](const Airing& airing) {
@@ -1241,7 +1268,7 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
         if (a.slot.slotMinutes != b.slot.slotMinutes) {
             return a.slot.slotMinutes < b.slot.slotMinutes;
         }
-        return QString::localeAwareCompare(a.title, b.title) < 0;
+        return compareTitles(a.title, b.title) < 0;
     });
 
     QVariantList weekly_list;
@@ -1386,7 +1413,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         if (order_ == Order::Activity && a.activity != b.activity) {
             return a.activity > b.activity;
         }
-        return QString::localeAwareCompare(title_key(a), title_key(b)) < 0;
+        return compareTitles(title_key(a), title_key(b)) < 0;
     });
     if (grouped_) {
         for (int row = 0; row < draft.size(); ++row) {
@@ -1409,9 +1436,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             std::ranges::stable_sort(members, [this](int a, int b) {
                 const auto ay = entries_[a].startYear.value_or(9999);
                 const auto by = entries_[b].startYear.value_or(9999);
-                return ay == by
-                           ? QString::localeAwareCompare(entries_[a].title, entries_[b].title) < 0
-                           : ay < by;
+                return ay == by ? compareTitles(entries_[a].title, entries_[b].title) < 0 : ay < by;
             });
             for (int member : members) {
                 draft.insert(++row, {member, id, 1});
@@ -1542,9 +1567,6 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         if (a.caption != b.caption) {
             roles.append(CaptionRole);
         }
-        if (a.progress != b.progress) {
-            roles.append(ProgressRole);
-        }
         if (a.fresh != b.fresh) {
             roles.append(FreshRole);
         }
@@ -1569,11 +1591,11 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         if (a.ready != b.ready) {
             roles.append(ReadyRole);
         }
-        if (a.score != b.score) {
-            roles.append(ScoreRole);
-        }
         if (a.line != b.line) {
             roles.append(LineRole);
+        }
+        if (a.brief != b.brief) {
+            roles.append(BriefRole);
         }
         if (a.bad != b.bad) {
             roles.append(BadRole);
@@ -1782,8 +1804,6 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return row.posterUrl;
     case CaptionRole:
         return row.caption;
-    case ProgressRole:
-        return row.progress;
     case FreshRole:
         return row.fresh;
     case FavoriteRole:
@@ -1800,12 +1820,12 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
         return row.ready;
     case ProblemRole:
         return row.problem;
-    case ScoreRole:
-        return row.score;
     case KeyRole:
         return row.key();
     case LineRole:
         return row.line;
+    case BriefRole:
+        return row.brief;
     case BadRole:
         return row.bad;
     case FactsRole:
@@ -1843,10 +1863,16 @@ void LibraryModel::setArchivedOnly(bool archived) {
     }
     archived_only_ = archived;
     collapsed_filtered_.clear();
-    // It opens whole: the filter was the library's, and would leave it empty.
-    if (archived && (filter_ != Filter::All || on_disk_only_)) {
-        filter_ = Filter::All;
-        on_disk_only_ = false;
+    // It opens whole: the filter was the library's, and would leave it empty. The library has it
+    // back when it is left.
+    if (archived) {
+        kept_filter_ = filter_;
+        kept_on_disk_only_ = on_disk_only_;
+    }
+    const auto filter = archived ? Filter::All : kept_filter_;
+    const bool on_disk_only = !archived && kept_on_disk_only_;
+    const bool narrowed = std::exchange(filter_, filter) != filter;
+    if (std::exchange(on_disk_only_, on_disk_only) != on_disk_only || narrowed) {
         emit filterChanged();
     }
     emit archivedOnlyChanged();
@@ -1922,24 +1948,24 @@ LibraryModel::Row LibraryModel::rowOf(const LibraryEntry& entry) const {
     const auto failed = transfers_.value(entry.slug).failed;
     auto [action, action_text] = actionOf(entry);
     const auto caption = captionOf(entry);
-    const auto line = lineOf(entry);
+    auto [line, brief] = lineOf(entry);
+    const bool plain =
+        line == caption &&
+        (entry.watchLater || (entry.newEpisodes == 0 && (entry.finished() || !started(entry))));
     return {.slug = entry.slug,
             .title = entry.title,
             .posterUrl = entry.posterUrl,
             .caption = caption,
-            .progress = progressOf(entry),
             .fresh = entry.newEpisodes > 0,
             .favorite = entry.favorite,
             .ready = entry.unwatchedOnDisk > 0,
             .problem = problemOf(failed, isSingle(entry)),
-            .score = entry.score.value_or(0),
-            .line = line,
+            .line = std::move(line),
+            .brief = std::move(brief),
             .bad = !failed.isEmpty(),
             .facts = factsOf(entry),
             // Under "Sin empezar", "Vistos" or "Ver más tarde", or beside "12/12".
-            .plain = line == caption &&
-                     (entry.watchLater ||
-                      (entry.newEpisodes == 0 && (entry.finished() || !started(entry)))),
+            .plain = plain,
             .news = entry.newEpisodes > 0,
             .seen = entry.watchedEpisodes,
             .episodes = episodesOf(entry),
@@ -1959,13 +1985,12 @@ QVariantMap LibraryModel::workMap(const LibraryEntry& entry) const {
             {QStringLiteral("posterUrl"), row.posterUrl},
             {QStringLiteral("facts"), row.facts},
             {QStringLiteral("line"), row.line},
+            {QStringLiteral("brief"), row.brief},
             {QStringLiteral("bad"), row.bad},
             {QStringLiteral("fresh"), row.news},
-            {QStringLiteral("progress"), row.progress},
+            {QStringLiteral("progress"), progressOf(entry)},
             {QStringLiteral("action"), row.action},
             {QStringLiteral("actionText"), row.actionText},
-            {QStringLiteral("archived"), entry.archived},
-            {QStringLiteral("watchLater"), entry.watchLater},
             {QStringLiteral("diskText"),
              row.disk == 0
                  ? QStringLiteral("Sin archivos en disco")
@@ -2002,7 +2027,7 @@ void LibraryModel::rebuildFranchise() {
         std::ranges::stable_sort(members, [](const LibraryEntry* a, const LibraryEntry* b) {
             const auto ay = a->startYear.value_or(9999);
             const auto by = b->startYear.value_or(9999);
-            return ay == by ? QString::localeAwareCompare(a->title, b->title) < 0 : ay < by;
+            return ay == by ? compareTitles(a->title, b->title) < 0 : ay < by;
         });
         const bool all_seen = std::ranges::all_of(
             members, [](const LibraryEntry* entry) { return entry->finished(); });
@@ -2325,12 +2350,37 @@ void LibraryModel::retryDownloads(const QString& slug) {
 }
 
 bool LibraryModel::setFranchiseMember(qint64 id, const QString& slug, bool included) {
-    if (!report(library_.repository().setFranchiseMember(id, slug, included))) {
+    auto& repository = library_.repository();
+    const auto before = repository.franchiseMember(id, slug);
+    if (!before) {
+        return report(std::unexpected(before.error()));
+    }
+    if (!report(repository.setFranchiseMember(id, slug, included))) {
         return false;
     }
     library_.announce(slug);
     reload();
+    if (included) {
+        return true;
+    }
+    announce(QStringLiteral("Quitado de la franquicia"), [this, id, slug, before = *before] {
+        if (!report(library_.repository().restoreFranchiseMember(id, slug, before))) {
+            emit message(error_, true);
+            return;
+        }
+        library_.announce(slug);
+        reload();
+    });
     return true;
+}
+
+QString LibraryModel::franchiseTitle(qint64 id, bool archived) const {
+    const auto* group = franchiseFor(id);
+    const bool held = group && std::ranges::any_of(group->members, [&](const QString& slug) {
+                          const auto* entry = entryFor(slug);
+                          return entry && entry->archived == archived;
+                      });
+    return held ? group->title : QString();
 }
 
 QVariantList LibraryModel::memberChoices(qint64 id) const {
@@ -2344,8 +2394,15 @@ QVariantList LibraryModel::memberChoices(qint64 id) const {
         if (existing.contains(entry.slug)) {
             continue;
         }
-        choices.append(workMap(entry));
+        choices.append(QVariantMap{{QStringLiteral("slug"), entry.slug},
+                                   {QStringLiteral("title"), entry.title}});
     }
+    std::ranges::stable_sort(choices, [](const QVariant& a, const QVariant& b) {
+        const auto titleOf = [](const QVariant& choice) {
+            return choice.toMap().value(QStringLiteral("title")).toString();
+        };
+        return compareTitles(titleOf(a), titleOf(b)) < 0;
+    });
     return choices;
 }
 
@@ -2375,15 +2432,19 @@ bool LibraryModel::createFranchise(const QString& title, const QStringList& slug
 
 QHash<int, QByteArray> LibraryModel::roleNames() const {
     static const QHash<int, QByteArray> kRoles{
-        {SlugRole, "slug"},         {TitleRole, "title"},       {PosterRole, "posterUrl"},
-        {CaptionRole, "caption"},   {ProgressRole, "progress"}, {FreshRole, "fresh"},
-        {FavoriteRole, "favorite"}, {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
-        {DepthRole, "depth"},       {ExpandedRole, "expanded"}, {ReadyRole, "ready"},
-        {ProblemRole, "problem"},   {ScoreRole, "score"},       {KeyRole, "key"},
-        {LineRole, "line"},         {BadRole, "bad"},           {FactsRole, "facts"},
-        {PlainRole, "plain"},       {NewsRole, "news"},         {SeenTextRole, "seenText"},
-        {SeenRole, "seen"},         {DiskCountRole, "disk"},    {DiskTextRole, "diskText"},
-        {StatusRole, "status"},     {ActionRole, "quick"},      {ActionTextRole, "quickText"},
+        {SlugRole, "slug"},         {TitleRole, "title"},
+        {PosterRole, "posterUrl"},  {CaptionRole, "caption"},
+        {FreshRole, "fresh"},       {FavoriteRole, "favorite"},
+        {GroupIdRole, "groupId"},   {IsGroupRole, "isGroup"},
+        {DepthRole, "depth"},       {ExpandedRole, "expanded"},
+        {ReadyRole, "ready"},       {ProblemRole, "problem"},
+        {KeyRole, "key"},           {LineRole, "line"},
+        {BriefRole, "brief"},       {BadRole, "bad"},
+        {FactsRole, "facts"},       {PlainRole, "plain"},
+        {NewsRole, "news"},         {SeenTextRole, "seenText"},
+        {SeenRole, "seen"},         {DiskCountRole, "disk"},
+        {DiskTextRole, "diskText"}, {StatusRole, "status"},
+        {ActionRole, "quick"},      {ActionTextRole, "quickText"},
         {WorksRole, "works"},
     };
     return kRoles;

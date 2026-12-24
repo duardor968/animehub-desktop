@@ -1,5 +1,8 @@
 #include "title_search.h"
 
+#include <QCollator>
+#include <QLocale>
+
 namespace animehub::app {
 namespace {
 
@@ -24,6 +27,15 @@ QString foldedTitle(const QString& text) {
         folded.chop(1);
     }
     return folded;
+}
+
+int compareTitles(const QString& a, const QString& b) {
+    static const QCollator kOrder = [] {
+        QCollator order(QLocale(QLocale::Spanish, QLocale::Spain));
+        order.setNumericMode(true);
+        return order;
+    }();
+    return kOrder.compare(a, b);
 }
 
 TitleSearch::TitleSearch(const QString& asked)
