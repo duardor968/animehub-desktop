@@ -186,6 +186,17 @@ private slots:
         QCOMPARE(seen_, QStringList{u"downloads"_s});
     }
 
+    void downloadingForLaterShowsItAndLeavesTheQueueRunning() {
+        f_.enqueueStartsQueue = false;
+        click(Kind::Download, {{kFrieren, {12}}});
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+        QVERIFY(f_.taskFor(kFrieren, 12)->held);
+        QVERIFY(f_.manager->queueRunning());
+        click(Kind::Download, {{kFrieren, {12}}}); // again
+        QCOMPARE(seen_, QStringList{u"downloads"_s});
+        QCOMPARE(f_.manager->heldCount(), 1);
+    }
+
     void aDownloadThatCannotStartSaysWhy() {
         f_.restart(false);
         click(Kind::Download, {{kFrieren, {12}}});

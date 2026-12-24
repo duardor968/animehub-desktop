@@ -73,6 +73,7 @@ struct Fixture {
     std::unique_ptr<AnimeView> view;
     // Where downloads go once transfers are on.
     QString downloads;
+    bool starts = true; // whether what is added goes in line at once
     QUrl apiUrl{QStringLiteral("http://127.0.0.1:1/")};
 
     // Episodes `first` on, `count` of them; a film is one episode of a "Película".
@@ -94,7 +95,10 @@ struct Fixture {
         pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
         manager = std::make_unique<downloads::DownloadManager>(
             downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
-            [this] { return downloads::DownloadSettings{.directory = downloads}; });
+            [this] {
+                return downloads::DownloadSettings{.directory = downloads,
+                                                   .enqueueStartsQueue = starts};
+            });
         player = std::make_unique<playback::Player>(
             *repo, [] { return playback::PlayerSettings{}; }, [](const QString&) { return false; });
         settings = std::make_unique<app::AppSettings>(root.filePath(QStringLiteral("settings.ini")),
@@ -1686,6 +1690,30 @@ private slots:
         QVERIFY(f.manager->tasks().isEmpty());
         QVERIFY(f.view->inLibrary());
         QVERIFY(f.view->watchLater());
+    }
+
+    // Downloaded for later, what waited goes on waiting its turn in a queue that runs.
+    void aDownloadForLaterLeavesTheQueueAsItWas() {
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.show(slug, true);
+        f.view->download(1);
+        f.starts = false;
+        QSignalSpy held(f.view.get(), &AnimeView::queuedHeld);
+        QSignalSpy told(f.manager.get(), &downloads::DownloadManager::queueStateChanged);
+        f.view->downloadRange(2, 3);
+        QCOMPARE(held.size(), 1);
+        QCOMPARE(held.first().at(1).toInt(), 2);
+        QCOMPARE(told.size(), 0);
+        QVERIFY(f.manager->queueRunning());
+        QCOMPARE(f.manager->activeTaskFor(slug, 1)->state, TaskState::Queued);
+        QVERIFY(f.manager->activeTaskFor(slug, 2)->held && f.manager->activeTaskFor(slug, 3)->held);
+        f.view->resumeDownload(2);
+        QCOMPARE(f.manager->heldCount(), 1);
+        f.manager->forceSeries(slug); // «Forzar descarga», in its notice
+        QCOMPARE(f.manager->heldCount(), 0);
     }
 
     // An episode downloaded once and without its file since: its finished download, which the new

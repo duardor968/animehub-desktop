@@ -1,4 +1,5 @@
 #include "download_test_support.h"
+#include "library_dump.h"
 
 #include <QSignalSpy>
 #include <QTest>
@@ -16,6 +17,16 @@ class DownloadManagerQueueTest final : public QObject {
 
     FakeDownloadFixture f_;
     std::function<qint64()> room_;
+
+    // Every episode of every work is one file of `size` bytes in Pixeldrain.
+    void servePixeldrain(qsizetype size) {
+        f_.server->json("/api/file/pd1/info",
+                        "{\"name\":\"ep.mp4\",\"size\":" + QByteArray::number(size) + '}');
+        for (const auto& slug : {kFrieren, kBebop, kDandadan}) {
+            f_.resolveTo(
+                resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}), slug);
+        }
+    }
 
 private slots:
     void init() {
@@ -542,15 +553,11 @@ private slots:
         QCOMPARE(f_.repository->all()->size(), 1);
     }
 
-    void enqueueOnlyAndAutostartOffLeaveItemsQueuedWithZeroActive() {
+    void enqueueOnlyAndAutostartOffHoldWhatIsAddedWithTheQueueRunning() {
         const QByteArray payload(16 * 1024, 'A');
         const auto expected_sha = QString::fromLatin1(
             QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
-        f_.server->json("/api/file/pd1/info", QByteArrayLiteral("{\"name\":\"ep.mp4\",\"size\":") +
-                                                  QByteArray::number(payload.size()) + '}');
-        f_.resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}));
-        f_.resolveTo(resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/pd1")}}),
-                     kBebop);
+        servePixeldrain(payload.size());
         f_.engine->setAutoComplete(payload);
 
         const auto ep1 = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual,
@@ -562,17 +569,20 @@ private slots:
         QVERIFY(batch);
         QCOMPARE(batch->added, 2);
         QVERIFY(!batch->started);
-        QVERIFY(!f_.manager->queueRunning());
+        QVERIFY(f_.manager->queueRunning());
         QCoreApplication::processEvents();
         for (const double number : {1.0, 2.0, 3.0}) {
-            QCOMPARE(f_.taskFor(kFrieren, number)->state, TaskState::Queued);
+            QCOMPARE(f_.taskFor(kFrieren, number)->state, TaskState::Paused);
+            QVERIFY(f_.taskFor(kFrieren, number)->held);
             QVERIFY(!f_.taskFor(kFrieren, number)->forced);
         }
+        QCOMPARE(f_.manager->heldCount(), 3);
         QCOMPARE(f_.resolved().size(), 0);
 
         QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
-        f_.manager->setQueueRunning(true);
+        f_.manager->resumeAll();
         QVERIFY(f_.manager->queueRunning());
+        QCOMPARE(f_.manager->heldCount(), 0);
         QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kDownloadTestTimeout);
         for (const double number : {1.0, 2.0, 3.0}) {
             QCOMPARE(sha256File(f_.taskFor(kFrieren, number)->targetPath), expected_sha);
@@ -584,10 +594,10 @@ private slots:
         const auto b2 = f_.manager->enqueue(kBebop, 2, titleOf(kBebop), TaskOrigin::Manual,
                                             EnqueuePolicy::FollowSettings);
         QVERIFY(b1 && b2);
-        QVERIFY(!f_.manager->queueRunning());
+        QVERIFY(f_.manager->queueRunning());
         QCoreApplication::processEvents();
-        QCOMPARE(f_.taskOf(*b1)->state, TaskState::Queued);
-        QCOMPARE(f_.taskOf(*b2)->state, TaskState::Queued);
+        QVERIFY(f_.taskOf(*b1)->held);
+        QVERIFY(f_.taskOf(*b2)->held);
         QCOMPARE(f_.resolved().size(), 3);
 
         f_.manager->forceTask(*b1);
@@ -595,11 +605,300 @@ private slots:
                                   kDownloadTestTimeout);
         QVERIFY(!f_.taskOf(*b1)->forced);
         QCoreApplication::processEvents();
-        QCOMPARE(f_.taskOf(*b2)->state, TaskState::Queued);
+        QVERIFY(f_.taskOf(*b2)->held);
 
-        f_.manager->setQueueRunning(true);
+        f_.manager->resume(*b2);
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*b2)->state, TaskState::Completed,
                                   kDownloadTestTimeout);
+    }
+
+    // Whatever the queue is doing, adding leaves it doing it, and what waited goes on at its time.
+    // With the switch off only what is added is held. (With JDownloader: see its suite.)
+    void addingNeverTouchesTheQueue_data() {
+        QTest::addColumn<QString>("queue");
+        QTest::addColumn<bool>("starts");
+        for (const auto* queue : {"idle", "one downloading", "only a retry", "only a forced one",
+                                  "paused", "out of hours"}) {
+            for (const bool starts : {true, false}) {
+                QTest::addRow("%s, %s", queue, starts ? "on" : "off")
+                    << QString::fromLatin1(queue) << starts;
+            }
+        }
+    }
+    void addingNeverTouchesTheQueue() {
+        QFETCH(QString, queue);
+        QFETCH(bool, starts);
+        const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);
+        auto now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(22, 0), tz);
+        f_.nowLocal = [now] { return *now; };
+        f_.nowUtc = [now] { return now->toUTC(); };
+        if (queue == u"out of hours") {
+            f_.schedule = {.mode = ScheduleMode::Window,
+                           .startMinute = 23 * 60,
+                           .endMinute = 7 * 60,
+                           .daysMask = kAllDaysMask};
+        }
+        f_.restart();
+        servePixeldrain(64 * 1024);
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        if (queue == u"only a retry") {
+            f_.server->route("POST", "/api/v1/anime/" + kBebop.toLatin1() + "/downloads/resolve",
+                             [](const auto&) { return HttpTestServer::Response{.status = 503}; });
+        } else if (queue == u"paused") {
+            f_.manager->setQueueRunning(false);
+        }
+        const auto stateOf = [this](const QString& slug, double number) {
+            return f_.taskFor(slug, number)->state;
+        };
+        auto was = TaskState::Queued;
+        if (queue != u"idle") {
+            QVERIFY(f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Manual,
+                                        queue == u"only a forced one"
+                                            ? EnqueuePolicy::Force
+                                            : EnqueuePolicy::FollowSettings));
+            if (queue == u"only a retry") {
+                was = TaskState::Waiting;
+            } else if (queue != u"paused" && queue != u"out of hours") {
+                was = TaskState::Downloading;
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(stateOf(kBebop, 1), was, kDownloadTestTimeout);
+        }
+
+        f_.enqueueStartsQueue = starts;
+        const bool running = f_.manager->queueRunning();
+        const bool blocked = f_.manager->scheduleBlocked();
+        QCOMPARE(running, queue != u"paused");
+        QCOMPARE(blocked, queue == u"out of hours");
+        QSignalSpy told(f_.manager.get(), &DownloadManager::queueStateChanged);
+        const auto batch = f_.enqueueMany(kFrieren, {1, 2});
+        QVERIFY(f_.manager->enqueue(kFrieren, 3, titleOf(kFrieren), TaskOrigin::Manual));
+        QCOMPARE(f_.manager->queueRunning(), running);
+        QCOMPARE(f_.manager->scheduleBlocked(), blocked);
+        QCOMPARE(told.size(), 0); // what the app saves for the next start
+        QCOMPARE(batch->added, 2);
+        QCOMPARE(batch->started, starts && running && !blocked);
+        QCOMPARE(f_.manager->heldCount(), starts ? 0 : 3);
+        for (const double number : {1, 2, 3}) {
+            const auto task = f_.taskFor(kFrieren, number);
+            QCOMPARE(task->held, !starts);
+            QCOMPARE(task->state == TaskState::Paused, !starts);
+            QVERIFY(!task->pausedWithAll);
+        }
+        if (queue != u"idle") {
+            QCOMPARE(stateOf(kBebop, 1), was);
+        }
+        // On, it takes the free places, and none while the queue is stopped.
+        const int places = !starts || !running || blocked                                 ? 0
+                           : queue == u"one downloading" || queue == u"only a forced one" ? 1
+                                                                                          : 2;
+        const auto moving = [&] {
+            return std::ranges::count_if(std::array{1.0, 2.0, 3.0}, [&](double number) {
+                return stateOf(kFrieren, number) == TaskState::Downloading;
+            });
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(moving(), places, kDownloadTestTimeout);
+
+        // What waited goes on when it would have.
+        if (queue == u"only a retry") {
+            servePixeldrain(64 * 1024);
+            *now = now->addDays(1);
+            f_.maxConcurrent = 3; // the new ones may have both places
+            f_.manager->evaluateSchedule();
+        } else if (queue == u"paused") {
+            f_.manager->setQueueRunning(true);
+        } else if (queue == u"out of hours") {
+            now->setTime(QTime(23, 0));
+            f_.manager->evaluateSchedule();
+            QVERIFY(!f_.manager->scheduleBlocked());
+        }
+        if (queue != u"idle") {
+            QTRY_COMPARE_WITH_TIMEOUT(stateOf(kBebop, 1), TaskState::Downloading,
+                                      kDownloadTestTimeout);
+        }
+        QCOMPARE(f_.manager->heldCount(), starts ? 0 : 3);
+        if (!starts) {
+            QVERIFY(!f_.resolved().contains(Episode{kFrieren, 1}));
+            QCOMPARE(moving(), 0);
+        }
+    }
+
+    // Neither the queue nor AnimeHub starts what is held: the person does, one or all.
+    void whatIsHeldStartsOnlyWhenThePersonSaysSo() {
+        servePixeldrain(64 * 1024);
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        f_.maxConcurrent = 10;
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        f_.enqueueStartsQueue = false;
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2, 3, 4, 5}));
+        QVERIFY(f_.enqueueMany(kDandadan, {1, 2}));
+        const auto stateOf = [this](const QString& slug, double number) {
+            return f_.taskFor(slug, number)->state;
+        };
+        const auto goes = [&](const QString& slug, double number) {
+            return !f_.taskFor(slug, number)->held &&
+                   stateOf(slug, number) == TaskState::Downloading;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kBebop, 1), kDownloadTestTimeout);
+
+        // Pausing and resuming the queue, or everything, brings back what that stopped.
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(stateOf(kBebop, 1), TaskState::Paused);
+        f_.manager->setQueueRunning(true, true);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kBebop, 1), kDownloadTestTimeout);
+        f_.manager->pauseAll();
+        f_.manager->resumeAll();
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kBebop, 1), kDownloadTestTimeout);
+        f_.manager->pauseSeries(kFrieren);
+        f_.manager->retryWaiting(kFrieren);
+        f_.manager->retryFailed(kFrieren);
+        QCOMPARE(f_.manager->heldCount(), 7);
+        // Nor does AnimeHub by itself, asking for one of them.
+        QVERIFY(f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic));
+        QVERIFY(
+            f_.manager->enqueueMany(kFrieren, {1, 2, 9}, titleOf(kFrieren), TaskOrigin::Automatic));
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 9), kDownloadTestTimeout);
+        QCOMPARE(f_.manager->heldCount(), 7);
+
+        f_.manager->resume(f_.taskFor(kFrieren, 1)->id);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 1), kDownloadTestTimeout);
+        f_.manager->forceTask(f_.taskFor(kFrieren, 2)->id);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 2), kDownloadTestTimeout);
+        QVERIFY(f_.taskFor(kFrieren, 2)->forced);
+        QCOMPARE(f_.manager->heldCount(), 5);
+        f_.manager->resumeSeries(kDandadan);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kDandadan, 1) && goes(kDandadan, 2), kDownloadTestTimeout);
+        // Added again with the switch on.
+        f_.enqueueStartsQueue = true;
+        const auto again = f_.enqueueMany(kFrieren, {3});
+        QCOMPARE(again->restarted, 1);
+        QVERIFY(again->started);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 3), kDownloadTestTimeout);
+        QCOMPARE(f_.manager->heldCount(), 2);
+        f_.manager->resumeAll();
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 4) && goes(kFrieren, 5), kDownloadTestTimeout);
+        QCOMPARE(f_.manager->heldCount(), 0);
+    }
+
+    // Held is kept with the queue: closing and opening leaves every row as it was.
+    void whatIsHeldOutlivesAClose() {
+        const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);
+        auto now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(22, 0), tz);
+        f_.nowLocal = [now] { return *now; };
+        f_.schedule = {.mode = ScheduleMode::Window,
+                       .startMinute = 23 * 60,
+                       .endMinute = 7 * 60,
+                       .daysMask = kAllDaysMask};
+        f_.restart();
+        servePixeldrain(64 * 1024);
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        QVERIFY(f_.enqueueMany(kDandadan, {1}));
+        f_.manager->pauseSeries(kDandadan);
+        f_.enqueueStartsQueue = false;
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        const auto before = everythingIn(*f_.database);
+        for (int time = 0; time < 2; ++time) {
+            f_.restart();
+            QVERIFY(f_.manager->queueRunning());
+            COMPARE_LIBRARY(everythingIn(*f_.database), before);
+            QCOMPARE(f_.manager->heldCount(), 2);
+            QVERIFY(!f_.taskFor(kDandadan, 1)->held);
+        }
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        now->setTime(QTime(23, 0));
+        f_.manager->evaluateSchedule();
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state == TaskState::Downloading &&
+                                     f_.taskFor(kBebop, 2)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+        QCOMPARE(f_.manager->heldCount(), 2);
+        QCOMPARE(f_.taskFor(kDandadan, 1)->state, TaskState::Paused);
+
+        // Taken out and back, it is held again, row by row.
+        const auto held = everythingIn(*f_.database, {u"updated_at"_s});
+        const auto out =
+            f_.manager->removeAll({f_.taskFor(kFrieren, 1)->id, f_.taskFor(kFrieren, 2)->id});
+        QCOMPARE(f_.manager->heldCount(), 0);
+        QCOMPARE(f_.manager->putBack(out), 2);
+        QCOMPARE(f_.manager->heldCount(), 2);
+        COMPARE_LIBRARY(everythingIn(*f_.database, {u"updated_at"_s}), held);
+        f_.manager->cancelSeries(kFrieren);
+        QCOMPARE(f_.manager->heldCount(), 0);
+    }
+
+    // One that had failed, or that the person had paused, is held when it is added for later. One
+    // paused with the queue has its place in it: it goes on with it.
+    void addedAgainForLaterItIsHeldToo() {
+        servePixeldrain(64 * 1024);
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        f_.resolveTo(resolution({}), kBebop);
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state == TaskState::Failed &&
+                                     f_.taskFor(kBebop, 2)->state == TaskState::Failed,
+                                 kDownloadTestTimeout);
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2}));
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->state == TaskState::Downloading &&
+                                     f_.taskFor(kFrieren, 2)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+        f_.manager->pause(f_.taskFor(kFrieren, 1)->id);
+        f_.manager->setQueueRunning(false);
+        QVERIFY(f_.taskFor(kFrieren, 2)->pausedWithAll);
+
+        const auto asked = f_.resolved().size();
+        f_.enqueueStartsQueue = false;
+        const auto again = f_.enqueueMany(kFrieren, {1, 2, 3});
+        QCOMPARE(again->added, 1);
+        QCOMPARE(again->restarted, 0);
+        QVERIFY(!again->started);
+        const auto failed = f_.enqueueMany(kBebop, {1});
+        QVERIFY(!failed->started);
+        QVERIFY(f_.manager->enqueue(kBebop, 2, titleOf(kBebop), TaskOrigin::Manual));
+        for (const auto& [slug, number] :
+             {Episode{kFrieren, 1}, {kFrieren, 3}, {kBebop, 1}, {kBebop, 2}}) {
+            const auto task = f_.taskFor(slug, number);
+            QVERIFY(task->held);
+            QCOMPARE(task->state, TaskState::Paused);
+            QCOMPARE(task->issue, TaskIssue::None);
+            QCOMPARE(**f_.repository->task(task->id), *task);
+        }
+        QVERIFY(!f_.taskFor(kFrieren, 2)->held);
+        f_.manager->setQueueRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 2)->state, TaskState::Downloading,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->heldCount(), 4);
+        QCOMPARE(f_.resolved().size(), asked);
+    }
+
+    // New episodes and those a rule keeps come with the switch off too; the queue runs or waits
+    // as it did. What another device asks for is the person's: held, and once.
+    void onlyWhatThePersonAddsIsHeld() {
+        servePixeldrain(64 * 1024);
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        f_.enqueueStartsQueue = false;
+        QVERIFY(f_.manager->enqueue(kBebop, 1, titleOf(kBebop), TaskOrigin::Automatic));
+        const auto ruled =
+            f_.manager->enqueueMany(kBebop, {2, 3}, titleOf(kBebop), TaskOrigin::Automatic);
+        QVERIFY(ruled->started);
+        QVERIFY(f_.manager->queueRunning());
+        QCOMPARE(f_.manager->heldCount(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state == TaskState::Downloading &&
+                                     f_.taskFor(kBebop, 2)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+        QCOMPARE(f_.taskFor(kBebop, 3)->state, TaskState::Queued);
+
+        const DownloadSettings sent{.directory = f_.root->filePath(QStringLiteral("Sent")),
+                                    .enqueueStartsQueue = false};
+        const auto ask = [&] {
+            return f_.manager->enqueueMany(kFrieren, {1, 2}, titleOf(kFrieren), TaskOrigin::Manual,
+                                           QStringLiteral("request"), sent);
+        };
+        const auto first = ask();
+        QCOMPARE(first->added, 2);
+        QVERIFY(!first->started);
+        QCOMPARE(f_.manager->heldCount(), 2);
+        QVERIFY(f_.manager->queueRunning());
+        f_.manager->resume(f_.taskFor(kFrieren, 1)->id);
+        QCOMPARE(ask()->added, 0); // its answer was lost: the same request again
+        QCOMPARE(f_.manager->heldCount(), 1);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Queued);
     }
 
     void globalQueuePauseHoldsNormalTasksWhileForcedRunsInForcedOnlyMode() {

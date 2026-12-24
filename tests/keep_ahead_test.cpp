@@ -78,6 +78,20 @@ private slots:
         QCOMPARE(queued(), (QList<double>{1, 2, 3, 4, 8, 9, 10}));
     }
 
+    // The switch that holds what the person adds says nothing of what the rule brings, nor does it
+    // stop the queue; one the person left for later counts, and the rule does not start it.
+    void theSwitchForWhatIsAddedDoesNotHoldTheRule() {
+        f_.enqueueStartsQueue = false;
+        f_.manager->setQueueRunning(true);
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{1, 2, 3}));
+        QVERIFY(f_.manager->queueRunning());
+        QCOMPARE(f_.manager->heldCount(), 1);
+        QVERIFY(f_.taskFor(kFrieren, 2)->held);
+    }
+
     void countsWhatIsAlreadyOnDisk() {
         store(1);
         store(3);
@@ -1018,7 +1032,8 @@ private:
                 [this] {
                     return DownloadSettings{.directory = f_.downloadsDir,
                                             .providers = f_.providers,
-                                            .maxConcurrent = f_.maxConcurrent};
+                                            .maxConcurrent = f_.maxConcurrent,
+                                            .enqueueStartsQueue = f_.enqueueStartsQueue};
                 },
             .inUse = [this](const QString& path) { return open_.contains(path); },
             .freeSpace = [this](const QString&) { return room_; },

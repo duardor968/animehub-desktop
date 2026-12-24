@@ -378,6 +378,25 @@ private slots:
         QTRY_COMPARE(rows().at(0), QStringLiteral("frieren 1 ·  [play]"));
     }
 
+    // For later: held, with the queue as it was, and the row offers to start it.
+    void whatIsDownloadedForLaterIsHeld() {
+        f_->starts = false;
+        view_->append(kDandadan, 4);
+        view_->append(kFrieren, 2);
+        view_->setActive(true);
+        QTRY_COMPARE(view_->missingCount(), 2);
+        QSignalSpy held(view_.get(), &UpNextView::queuedHeld);
+        view_->act(0);
+        view_->downloadMissing();
+        QCOMPARE(held.size(), 2);
+        QTRY_COMPARE(rows(), (QStringList{QStringLiteral("dandadan 4 · En pausa [resume]"),
+                                          QStringLiteral("frieren 2 · En pausa [resume]")}));
+        QCOMPARE(f_->manager->heldCount(), 2);
+        QVERIFY(f_->manager->queueRunning());
+        view_->act(0);
+        QCOMPARE(f_->manager->heldCount(), 1);
+    }
+
     // From the first or from any: the player gets it and what is after it, each at its minute.
     void playsFromAnyRow() {
         for (const int number : {1, 2}) {

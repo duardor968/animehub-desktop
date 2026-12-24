@@ -324,8 +324,7 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
     downloads::pixeldrain::Api pixeldrain(network);
     // Downloads wait in line: none starts.
     downloads::DownloadManager manager({api, aria, mega, pixeldrain, queue, repo}, [&root] {
-        return downloads::DownloadSettings{.directory = root.filePath(QStringLiteral("Anime")),
-                                           .enqueueStartsQueue = false};
+        return downloads::DownloadSettings{.directory = root.filePath(QStringLiteral("Anime"))};
     });
     manager.setQueueRunning(false);
     manager.start(true);

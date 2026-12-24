@@ -149,6 +149,13 @@ DownloadEngine jdRoute(const DownloadSettings& settings) {
     return settings.engine != DownloadEngine::Native ? settings.engine : settings.otherServers;
 }
 
+// Whether what is added is held: only what the person adds, never what AnimeHub does by itself.
+bool holdsAdded(TaskOrigin origin, EnqueuePolicy policy, const DownloadSettings& settings) {
+    return origin == TaskOrigin::Manual &&
+           (policy == EnqueuePolicy::EnqueueOnly ||
+            (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue));
+}
+
 } // namespace
 
 DownloadManager::DownloadManager(Services services, std::function<DownloadSettings()> settings,
@@ -375,6 +382,10 @@ QDateTime DownloadManager::nextScheduleStart() const {
 
 bool DownloadManager::scheduleOverridden() const {
     return schedule_overridden_;
+}
+
+int DownloadManager::heldCount() const {
+    return static_cast<int>(std::ranges::count_if(tasks_, &Task::held));
 }
 
 int DownloadManager::forcedActiveCount() const {
@@ -935,9 +946,7 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     if (!transfers_enabled_)
         return std::unexpected(QStringLiteral("Las descargas están desactivadas en este perfil."));
     const auto settings = settings_();
-    const bool hold_without_start =
-        policy == EnqueuePolicy::EnqueueOnly ||
-        (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue);
+    const bool held = holdsAdded(origin, policy, settings);
     if (!settleEpisodes(slug, {number})) {
         return std::unexpected(kQueueNotSaved);
     }
@@ -946,15 +955,13 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
             forceTask(existing->id);
             return existing->id;
         }
-        if (hold_without_start && normalRunning() == 0 && queue_running_) {
-            queue_running_ = false;
-            emit queueStateChanged();
-        }
         if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
-            restartBatch({existing->id});
-            if (!hold_without_start || queue_running_) {
-                pump();
-            }
+            act([this, id = existing->id, origin, held](bool resume) {
+                Plan plan;
+                planAgain(plan, id, resume, origin, held);
+                return plan;
+            });
+            pump();
         }
         return existing->id;
     }
@@ -969,7 +976,7 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     auto created = services_.repository.create(
         slug, number, anime_title, audioFor(slug, settings), origin,
         util::downloadBasePath(*folder, anime_title, number), settings.engine,
-        settings.jdEndpoint.toString(), settings.jdDeviceId, forced, {.removed = replaced});
+        settings.jdEndpoint.toString(), settings.jdDeviceId, forced, {.removed = replaced}, held);
     if (!created) {
         return std::unexpected(created.error().message);
     }
@@ -978,16 +985,7 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
     syncEpisodeIndex(*created);
     emit taskAdded(created->id);
     placeNew(slug, {*created});
-    if (forced) {
-        pump();
-    } else if (hold_without_start && normalRunning() == 0) {
-        if (queue_running_) {
-            queue_running_ = false;
-            emit queueStateChanged();
-        }
-    } else {
-        pump();
-    }
+    pump();
     return created->id;
 }
 
@@ -1008,9 +1006,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     wanted.erase(std::ranges::unique(wanted).begin(), wanted.end());
     const auto settings = fixedSettings.value_or(settings_());
     const bool forced = (policy == EnqueuePolicy::Force);
-    const bool hold_without_start =
-        policy == EnqueuePolicy::EnqueueOnly ||
-        (policy == EnqueuePolicy::FollowSettings && !settings.enqueueStartsQueue);
+    const bool held = holdsAdded(origin, policy, settings);
     if (!settleEpisodes(slug, wanted)) {
         return std::unexpected(kQueueNotSaved);
     }
@@ -1026,7 +1022,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
         auto created = services_.repository.createMany(
             slug, episodes, anime_title, audioFor(slug, settings), origin, settings.engine,
-            settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId, forced);
+            settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId, forced, {}, held);
         if (!created)
             return std::unexpected(created.error().message);
         auto ids = services_.repository.remoteTaskIds(sourceRequestId);
@@ -1062,19 +1058,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             forceBatch(known);
         }
         Enqueued remote_result{.added = static_cast<int>(created->size()), .taskIds = *ids};
-        if (forced) {
-            pump();
-            remote_result.started = true;
-        } else if (hold_without_start && normalRunning() == 0) {
-            if (queue_running_) {
-                queue_running_ = false;
-                emit queueStateChanged();
-            }
-            remote_result.started = false;
-        } else {
-            pump();
-            remote_result.started = queueRunning() && scheduleAllowsNormal();
-        }
+        pump();
+        const bool waits = held && !created->isEmpty();
+        remote_result.started = forced || (!waits && queueRunning() && scheduleAllowsNormal());
         return remote_result;
     }
     QList<qint64> known;
@@ -1090,13 +1076,13 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             fresh.append(number);
         }
     }
-    const auto restart = [this, &known, &stopped, forced](bool resume) {
+    const auto restart = [this, &known, &stopped, forced, origin, held](bool resume) {
         Plan plan;
         for (const auto id : forced ? known : stopped) {
             if (forced) {
                 planForce(plan, id, resume);
             } else {
-                planRestart(plan, id, resume);
+                planAgain(plan, id, resume, origin, held);
             }
         }
         return plan;
@@ -1121,7 +1107,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         auto created = services_.repository.createMany(
             slug, episodes, anime_title, audioFor(slug, settings), origin, settings.engine,
             settings.jdEndpoint.toString(), settings.jdDeviceId, {}, forced,
-            {.changed = plan.tasks.values(), .removed = replaced});
+            {.changed = plan.tasks.values(), .removed = replaced}, held);
         if (!created) {
             return std::unexpected(created.error().message);
         }
@@ -1150,21 +1136,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             result.taskIds.append(id);
         }
     }
-    if (forced) {
-        pump();
-        result.started = true;
-        return result;
-    }
-    if (hold_without_start && normalRunning() == 0) {
-        if (queue_running_) {
-            queue_running_ = false;
-            emit queueStateChanged();
-        }
-        result.started = false;
-        return result;
-    }
     pump();
-    result.started = queueRunning() && scheduleAllowsNormal();
+    const bool waits = held && (!fresh.isEmpty() || !stopped.isEmpty());
+    result.started = forced || (!waits && queueRunning() && scheduleAllowsNormal());
     return result;
 }
 
@@ -1174,18 +1148,6 @@ int DownloadManager::running(bool native) const {
             return false;
         }
         return native
-                   ? task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
-                         task.state == TaskState::Verifying
-                   : task.state == TaskState::Resolving;
-    }));
-}
-
-int DownloadManager::normalRunning() const {
-    return static_cast<int>(std::ranges::count_if(tasks_, [](const Task& task) {
-        if (task.forced) {
-            return false;
-        }
-        return task.engine == DownloadEngine::Native
                    ? task.state == TaskState::Resolving || task.state == TaskState::Downloading ||
                          task.state == TaskState::Verifying
                    : task.state == TaskState::Resolving;
@@ -2001,6 +1963,7 @@ void DownloadManager::finish(qint64 id, const QString& path, bool already_record
     task.bytesTotal = file.size;
     task.bytesPerSecond = 0;
     task.state = TaskState::Completed;
+    task.held = false;
     task.forced = false;
     task.issue = TaskIssue::None;
     task.issueDetail.clear();
@@ -2129,6 +2092,7 @@ void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     auto& task = tasks_[id];
     ++live_[id].generation;
     task.state = TaskState::Failed;
+    task.held = false;
     task.forced = false;
     task.issue = issue;
     task.issueDetail = detail;
@@ -2753,6 +2717,7 @@ void DownloadManager::planResume(Plan& plan, qint64 id) const {
     }
     auto& task = edit(plan, id);
     task.pausedWithAll = false;
+    task.held = false;
     // Always transition through Queued so pump() enforces maxConcurrent and queue order,
     // unpausing an existing transfer gid without spawning a duplicate transfer.
     task.state = TaskState::Queued;
@@ -2807,6 +2772,7 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         } else {
             const bool has_staging = next.engine != DownloadEngine::Native;
             next.state = TaskState::Cancelled;
+            next.held = false;
             next.forced = false;
             next.bytesPerSecond = 0;
             next.finishedAt = now;
@@ -3042,14 +3008,25 @@ void DownloadManager::planRestart(Plan& plan, qint64 id, bool resume) const {
     }
 }
 
-void DownloadManager::restartBatch(const QList<qint64>& ids) {
-    act([this, &ids](bool resume) {
-        Plan plan;
-        for (const auto id : ids) {
-            planRestart(plan, id, resume);
-        }
-        return plan;
-    });
+void DownloadManager::planAgain(Plan& plan, qint64 id, bool resume, TaskOrigin origin,
+                                bool held) const {
+    const auto task = tasks_.value(id);
+    if (task.held && origin == TaskOrigin::Automatic) {
+        return; // only the person starts it
+    }
+    if (!held) {
+        planRestart(plan, id, resume);
+        return;
+    }
+    // Paused with the queue, it goes on with it; what JDownloader has cannot be held.
+    if ((task.state == TaskState::Paused && task.pausedWithAll) || task.handedOver()) {
+        return;
+    }
+    planRetry(plan, id);
+    auto& next = edit(plan, id);
+    next.pausedWithAll = false;
+    next.state = TaskState::Paused;
+    next.held = true;
 }
 
 void DownloadManager::retryWaiting(const QString& slug) {

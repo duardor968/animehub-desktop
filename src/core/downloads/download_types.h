@@ -23,6 +23,8 @@ enum class TaskState {
 };
 
 enum class TaskOrigin { Manual, Automatic };
+// What becomes of what the person adds; the rest of the queue goes on as it was. EnqueueOnly holds
+// it (Task::held), and so does FollowSettings while the settings ask for it.
 enum class EnqueuePolicy { FollowSettings, EnqueueOnly, Force };
 enum class DownloadEngine { Native, JDownloaderLocal, JDownloaderCloud };
 
@@ -68,7 +70,9 @@ struct Task {
     QDateTime createdAt;
     QDateTime finishedAt;
     bool pausedWithAll = false; // paused by pauseAll(), so resumeAll() brings it back
-    bool forced = false;        // bypasses queue pause, schedule window and normal slot cap
+    // Added for later: paused until the person resumes or forces it, and not with the queue.
+    bool held = false;
+    bool forced = false; // bypasses queue pause, schedule window and normal slot cap
     DownloadEngine engine = DownloadEngine::Native;
     QString engineEndpoint;
     QString engineDevice;

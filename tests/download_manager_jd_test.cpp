@@ -74,6 +74,45 @@ private slots:
         }
     }
 
+    // With everything in JDownloader, adding leaves it working and AnimeHub's queue as it was; what
+    // is added for later is not sent until the person says so.
+    void addingNeverTouchesTheQueueWithEverythingInJDownloader_data() {
+        QTest::addColumn<bool>("starts");
+        QTest::newRow("on") << true;
+        QTest::newRow("off") << false;
+    }
+    void addingNeverTouchesTheQueueWithEverythingInJDownloader() {
+        QFETCH(bool, starts);
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        for (const auto& slug : {kFrieren, kBebop}) {
+            f_.resolveTo(
+                resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}),
+                slug);
+        }
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved && f_.taskFor(kBebop, 1)->handedOver() &&
+                                     f_.taskFor(kBebop, 1)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+        f_.enqueueStartsQueue = starts;
+        QSignalSpy told(f_.manager.get(), &DownloadManager::queueStateChanged);
+        const auto added = f_.enqueueMany(kFrieren, {1});
+        QCOMPARE(added->started, starts);
+        QCOMPARE(told.size(), 0);
+        QVERIFY(f_.manager->queueRunning());
+        QCOMPARE(f_.manager->heldCount(), starts ? 0 : 1);
+        if (!starts) {
+            const auto polls = jd.polls; // it goes on being watched, alone
+            QTRY_VERIFY_WITH_TIMEOUT(jd.polls > polls + 1, kDownloadTestTimeout);
+            QCOMPARE(jd.submissions, 1);
+            QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Downloading);
+            QVERIFY(!f_.taskFor(kFrieren, 1)->handedOver());
+            f_.manager->resume(f_.taskFor(kFrieren, 1)->id);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 2, kDownloadTestTimeout);
+    }
+
     void jdCanonicalDestinationNeverOverwritesExistingCopy() {
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();

@@ -56,16 +56,16 @@ public:
                         api::Audio audio, TaskOrigin origin, const QString& target_path,
                         DownloadEngine engine = DownloadEngine::Native,
                         const QString& endpoint = {}, const QString& device = {},
-                        bool forced = false, const QueueWrite& also = {});
+                        bool forced = false, const QueueWrite& also = {}, bool held = false);
     // Several episodes (number, target path) of one anime, all or none. `also` is written first,
-    // in the same transaction.
+    // in the same transaction. `held`: added for later (see Task::held).
     Stored<QList<Task>> createMany(const QString& slug,
                                    const QList<std::pair<double, QString>>& episodes,
                                    const QString& anime_title, api::Audio audio, TaskOrigin origin,
                                    DownloadEngine engine = DownloadEngine::Native,
                                    const QString& endpoint = {}, const QString& device = {},
                                    const QString& sourceRequestId = {}, bool forced = false,
-                                   const QueueWrite& also = {});
+                                   const QueueWrite& also = {}, bool held = false);
     [[nodiscard]] Stored<QList<qint64>> remoteTaskIds(const QString& sourceRequestId) const;
     Stored<void> save(const Task& task);
     Stored<void> write(const QueueWrite& changes); // in one transaction

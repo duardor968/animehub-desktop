@@ -88,6 +88,13 @@ struct Fixture {
     // How soon what the database refused is saved again.
     std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
 
+    // Where new downloads go, and whether they go in line at once.
+    QString directory;
+    bool starts = true;
+    [[nodiscard]] downloads::DownloadSettings downloadSettings() const {
+        return {.directory = directory, .providers = providers, .enqueueStartsQueue = starts};
+    }
+
     [[nodiscard]] downloads::DownloadManager::Services services() const {
         downloads::DownloadManager::Services services{*api,        *aria,  *mega,
                                                       *pixeldrain, *queue, *repo};
@@ -127,7 +134,7 @@ struct Fixture {
         mega = std::make_unique<downloads::mega::Api>(network);
         pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
         manager = std::make_unique<downloads::DownloadManager>(
-            services(), [this] { return downloads::DownloadSettings{.providers = providers}; });
+            services(), [this] { return downloadSettings(); });
         player = std::make_unique<playback::Player>(
             *repo, [] { return playback::PlayerSettings{}; }, [](const QString&) { return false; });
         settings = std::make_unique<app::AppSettings>(root.filePath(QStringLiteral("settings.ini")),
@@ -182,7 +189,7 @@ struct Fixture {
             manager->shutdown([] {});
         }
         manager = std::make_unique<downloads::DownloadManager>(
-            services(), [this] { return downloads::DownloadSettings{.providers = providers}; });
+            services(), [this] { return downloadSettings(); });
         manager->start(transfers);
     }
 
@@ -2151,6 +2158,27 @@ private slots:
         view.moveEpisode(id(2), Move::Up);
         QCOMPARE(episodes(), (QList<double>{4, 2, 3, 1}));
         QCOMPARE(line(), QStringLiteral("a|dbc"));
+    }
+
+    // «Volver a descargar» for later is held, with the queue as it was, and «Reanudar todo» is what
+    // the bar offers when nothing else is left.
+    void whatIsDownloadedAgainForLaterIsHeld() {
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(f.add(1, downloads::TaskState::Completed));
+        QVERIFY(f.add(2, downloads::TaskState::Completed));
+        f.directory = f.root.filePath(QStringLiteral("Anime"));
+        f.starts = false;
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        view.downloadAgain(QStringLiteral("a"));
+        QCOMPARE(f.manager->heldCount(), 2);
+        QVERIFY(f.manager->queueRunning());
+        QVERIFY(f.settings->queueRunning());
+        QTRY_COMPARE(view.queueActionText(), QStringLiteral("Reanudar todo"));
+        view.toggleQueueRunning();
+        QCOMPARE(f.manager->heldCount(), 0);
+        QVERIFY(f.manager->queueRunning());
     }
 
     // As the page calls them, in JavaScript.

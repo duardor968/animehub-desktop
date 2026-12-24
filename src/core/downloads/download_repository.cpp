@@ -66,6 +66,13 @@ QString engineKey(DownloadEngine engine) {
     return u"native"_s;
 }
 
+// What `paused_with_all` says of a paused task: on its own, with the whole queue, or held.
+enum PausedAs { kAlone = 0, kWithAll = 1, kHeld = 2 };
+
+int pausedAs(const Task& task) {
+    return task.held ? kHeld : task.pausedWithAll ? kWithAll : kAlone;
+}
+
 // What a task changes in its life, in the order of updateBindings().
 constexpr auto kUpdate =
     "UPDATE download SET state = ?, provider = ?, source_id = ?, target_path = ?, bytes_done = ?, "
@@ -108,7 +115,7 @@ QVariantList updateBindings(const Task& task) {
             task.queueOrder,
             nowMs(),
             nullableTime(task.finishedAt),
-            task.pausedWithAll ? 1 : 0,
+            pausedAs(task),
             engineKey(task.engine),
             textOrEmpty(task.engineEndpoint),
             textOrEmpty(task.engineDevice),
@@ -145,7 +152,8 @@ Task readTask(const QSqlQuery& query) {
     task.queueOrder = query.value(16).toLongLong();
     task.createdAt = timeAt(query.value(17));
     task.finishedAt = timeAt(query.value(18));
-    task.pausedWithAll = query.value(19).toBool();
+    task.pausedWithAll = query.value(19).toInt() == kWithAll;
+    task.held = query.value(19).toInt() == kHeld;
     const auto engine = query.value(20).toString();
     task.engine = engine == u"jd_local"   ? DownloadEngine::JDownloaderLocal
                   : engine == u"jd_cloud" ? DownloadEngine::JDownloaderCloud
@@ -263,10 +271,10 @@ Stored<Task> DownloadRepository::create(const QString& slug, double number,
                                         const QString& anime_title, api::Audio audio,
                                         TaskOrigin origin, const QString& target_path,
                                         DownloadEngine engine, const QString& endpoint,
-                                        const QString& device, bool forced,
-                                        const QueueWrite& also) {
+                                        const QString& device, bool forced, const QueueWrite& also,
+                                        bool held) {
     auto created = createMany(slug, {{number, target_path}}, anime_title, audio, origin, engine,
-                              endpoint, device, {}, forced, also);
+                              endpoint, device, {}, forced, also, held);
     if (!created) {
         return std::unexpected(created.error());
     }
@@ -277,7 +285,7 @@ Stored<QList<Task>> DownloadRepository::createMany(
     const QString& slug, const QList<std::pair<double, QString>>& episodes,
     const QString& anime_title, api::Audio audio, TaskOrigin origin, DownloadEngine engine,
     const QString& endpoint, const QString& device, const QString& sourceRequestId, bool forced,
-    const QueueWrite& also) {
+    const QueueWrite& also, bool held) {
     if (engine == DownloadEngine::JDownloaderLocal && !jd::isLocalEndpoint(QUrl(endpoint))) {
         return std::unexpected(StorageError{
             u"La dirección local de JDownloader debe apuntar a este equipo (127.0.0.1 o [::1]), sin credenciales ni parámetros."_s});
@@ -342,16 +350,17 @@ Stored<QList<Task>> DownloadRepository::createMany(
                     "INSERT INTO download (slug, number, anime_title, audio, origin, "
                     "state, target_path, queue_order, created_at, updated_at, engine, "
                     "engine_endpoint, engine_device, engine_destination, remote_request_id, "
-                    "forced) "
-                    "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-                {slug, number, anime_title, audio_key, originKey(origin), target_path, queue_order,
+                    "forced, paused_with_all) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+                {slug, number, anime_title, audio_key, originKey(origin),
+                 stateKey(held ? TaskState::Paused : TaskState::Queued), target_path, queue_order,
                  now, now, engineKey(engine),
                  engine == DownloadEngine::JDownloaderLocal ? endpoint : u""_s, textOrEmpty(device),
                  engine == DownloadEngine::Native
                      ? QFileInfo(target_path).absolutePath()
                      : QFileInfo(target_path).absolutePath() + u"/.jd-"_s +
                            QUuid::createUuid().toString(QUuid::Id128),
-                 textOrEmpty(sourceRequestId), forced ? 1 : 0});
+                 textOrEmpty(sourceRequestId), forced ? 1 : 0, held ? kHeld : kAlone});
             if (!row) {
                 return std::unexpected(row.error());
             }

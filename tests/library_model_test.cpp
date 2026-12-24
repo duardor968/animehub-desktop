@@ -2410,6 +2410,42 @@ private slots:
         QCOMPARE(choices.join(u','), QStringLiteral("Aria 2,Aria 10,Aria 11,Nube,Ñandú,Oca"));
     }
 
+    // Every way of downloading from a card or from several: held when it is for later, with the
+    // queue as it was.
+    void whatIsDownloadedForLaterIsHeld_data() {
+        using Act = std::function<void(LibraryModel&)>;
+        QTest::addColumn<Act>("act");
+        QTest::addColumn<int>("held");
+        const auto run = QStringLiteral("run");
+        QTest::newRow("the menu of a card")
+            << Act([=](LibraryModel& model) { model.downloadWork(run, run, {}, {2, 3}); }) << 2;
+        QTest::newRow("a card") << Act([=](LibraryModel& model) {
+            QCOMPARE(model.downloadPendingOf(run), QString());
+        }) << 2;
+        QTest::newRow("all that is left")
+            << Act([](LibraryModel& model) { QCOMPARE(model.downloadPending(), QString()); }) << 3;
+        QTest::newRow("several") << Act([=](LibraryModel& model) {
+            model.downloadWorks({run, QStringLiteral("one")}, false);
+        }) << 3;
+    }
+    void whatIsDownloadedForLaterIsHeld() {
+        QFETCH(std::function<void(LibraryModel&)>, act);
+        QFETCH(int, held);
+        LibraryFixture world;
+        QVERIFY(world.add(QStringLiteral("run"), QStringLiteral("Run"), 3, 1));
+        QVERIFY(world.add(QStringLiteral("one"), QStringLiteral("One"), 2, 1));
+        QVERIFY(world.add(QStringLiteral("before"), QStringLiteral("Before"), 1));
+        QVERIFY(world.manager->enqueue(QStringLiteral("before"), 1, QStringLiteral("Before"),
+                                       downloads::TaskOrigin::Manual));
+        world.starts = false;
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        act(model);
+        QCOMPARE(world.manager->heldCount(), held);
+        QVERIFY(world.manager->queueRunning());
+        QCOMPARE(world.manager->activeTaskFor(QStringLiteral("before"), 1)->state,
+                 downloads::TaskState::Queued);
+    }
+
     // Out of its franchise and back leaves every table as it was, whether it was there by hand or
     // by its relations, and in no other franchise it joined meanwhile.
     void leavingAFranchiseCanBeUndone() {

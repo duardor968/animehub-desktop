@@ -25,7 +25,8 @@ struct LibraryFixture {
     QTemporaryDir root;
     QString downloads = root.filePath(QStringLiteral("Anime"));
     QString bin = root.filePath(QStringLiteral("bin"));
-    QMutex lock; // the cleanup asks from a worker
+    bool starts = true; // whether what is added goes in line at once
+    QMutex lock;        // the cleanup asks from a worker
     QSet<QString> open_files;
     // What the bin answers instead of taking a file.
     std::optional<std::expected<QString, platform::TrashProblem>> bin_answer;
@@ -79,7 +80,10 @@ struct LibraryFixture {
         pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
         manager = std::make_unique<downloads::DownloadManager>(
             downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
-            [this] { return downloads::DownloadSettings{.directory = downloads}; });
+            [this] {
+                return downloads::DownloadSettings{.directory = downloads,
+                                                   .enqueueStartsQueue = starts};
+            });
     }
 
     ~LibraryFixture() {

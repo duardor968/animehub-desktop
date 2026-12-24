@@ -38,8 +38,7 @@ struct DownloadSettings {
     DownloadEngine otherServers = DownloadEngine::Native;
     QUrl jdEndpoint{QStringLiteral("http://127.0.0.1:3128")};
     QString jdDeviceId;
-    // Matches JDownloader 2's LinkGrabber autostart: when true (default), adding items starts
-    // normal downloads if the global queue is running and the schedule allows it.
+    // Whether what the person adds goes in line at once; if not, it is held (see Task::held).
     bool enqueueStartsQueue = true;
     // Extra concurrent slots above maxConcurrent reserved for forced downloads (JD2 default: 5).
     int maxExtraForced = kDefaultMaxExtraForced;
@@ -49,9 +48,10 @@ struct DownloadSettings {
 // What a request for several episodes did.
 struct Enqueued {
     int added = 0;
-    int restarted = 0; // paused or failed ones that go on
+    int restarted = 0; // paused or failed ones that go on; none while what is added is held
     QList<qint64> taskIds;
-    bool started = true; // false when held by EnqueueOnly, enqueueStartsQueue, pause or schedule
+    // false when it waits for the person (Task::held), for the queue to resume or for its schedule
+    bool started = true;
 };
 
 // Runs the download queue: resolves a source through the API, transfers it with aria2, decrypts
@@ -145,7 +145,8 @@ public:
     std::expected<qint64, QString> enqueue(const QString& slug, double number,
                                            const QString& anime_title, TaskOrigin origin,
                                            EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
-    // Queues the episodes without a task and restarts the paused or failed ones.
+    // Queues the episodes without a task and restarts the paused or failed ones. Neither pauses
+    // the queue, whatever the policy.
     std::expected<Enqueued, QString>
     enqueueMany(const QString& slug, const QList<double>& numbers, const QString& anime_title,
                 TaskOrigin origin, const QString& sourceRequestId = {},
@@ -167,6 +168,8 @@ public:
     // how many came back.
     int putBack(const QList<Task>& tasks);
     void pauseAll();
+    // What pausing all stopped goes on; with nothing left of that, all that is paused, held ones
+    // included.
     void resumeAll();
 
     void pauseSeries(const QString& slug);
@@ -197,6 +200,7 @@ public:
     [[nodiscard]] QDateTime nextScheduleStart() const;
     [[nodiscard]] bool scheduleOverridden() const;
     [[nodiscard]] int forcedActiveCount() const;
+    [[nodiscard]] int heldCount() const; // see Task::held
     // Completed, but the library could not record its video yet: that is tried again.
     [[nodiscard]] bool recordPending(qint64 id) const;
     [[nodiscard]] bool recordPending(const QString& slug, double number) const;
@@ -367,14 +371,12 @@ private:
     // their file, transferring or being checked; for JDownloader, the ones being handed over.
     // What JDownloader already has runs on its own and holds none.
     [[nodiscard]] int running(bool native) const;
-    [[nodiscard]] int normalRunning() const;
 
     // The single-task steps behind the public calls; the callers pump once at the end.
     bool pauseTask(qint64 id, bool with_all = false);
     bool pauseBatch(const QList<qint64>& ids, bool with_all);
     bool resumeBatch(const QList<qint64>& ids);
     void forceBatch(const QList<qint64>& ids);
-    void restartBatch(const QList<qint64>& ids); // failed ones retry, paused ones go on
     // `forget`: they leave the list too, with `also`, in the same transaction.
     bool cancelBatch(const QList<qint64>& ids, bool forget, const QList<qint64>& also = {});
     void announceDismissed(const QList<Task>& tasks);
@@ -387,6 +389,8 @@ private:
     void planResume(Plan& plan, qint64 id) const;
     void planRetry(Plan& plan, qint64 id) const;
     void planRestart(Plan& plan, qint64 id, bool resume) const;
+    // A paused or failed episode that is added again: it goes on, or is `held` as a new one is.
+    void planAgain(Plan& plan, qint64 id, bool resume, TaskOrigin origin, bool held) const;
     void planForce(Plan& plan, qint64 id, bool resume) const;
     // What waits for MEGA's or transfer.it's quota goes back in line at once.
     void planQuotaLift(Plan& plan) const;
