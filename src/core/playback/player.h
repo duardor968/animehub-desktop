@@ -58,9 +58,10 @@ struct PlayerSettings {
     // The profile's Anime4K preset, as its anime4k.lua names them ("fast", "quality"); any other,
     // none.
     QString anime4k;
-    // With that preset, the graphics card mpv uses (platform::fastestGraphicsAdapter()); empty, the
-    // one it takes by itself.
-    QString graphicsAdapter;
+    // With that preset, tells the graphics card mpv is to use (platform::fastestGraphicsAdapter);
+    // unset, or nothing told, the one mpv takes by itself. Runs off this thread as a playback in
+    // AnimeHub's mpv starts, and may end after the Player.
+    std::function<QString()> graphicsAdapter;
     EpisodeLabel episodeLabel;
     // Where mpv saves the screenshots, unless it keeps the user's own setup.
     QString screenshotDirectory = screenshotFolder();
@@ -101,6 +102,8 @@ struct PotPlayerLaunch {
 // watch-later and caches go to <data>/mpv. Keys of one's own come with settings.userMpvConfig
 // (Linux): the user's own mpv, without any of this.
 //
+// `graphics_adapter` is the card settings.graphicsAdapter told.
+//
 // A command line takes only so much (Windows, 32,767 characters): the episodes past that go to mpv
 // by IPC, as `appends`, once it answers. If it never does, it plays the ones it was started with.
 struct MpvLaunch {
@@ -109,7 +112,8 @@ struct MpvLaunch {
     QList<PlaylistItem> items; // all of them, in order
 };
 [[nodiscard]] MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& request,
-                                  const PlayerSettings& settings, const QString& ipc_server);
+                                  const PlayerSettings& settings, const QString& ipc_server,
+                                  const QString& graphics_adapter = {});
 
 // Plays downloaded episodes outside AnimeHub: in mpv, in another player of this computer or in the
 // system's for the file. One AnimeHub can follow gets the episode and the next unwatched ones on
@@ -139,14 +143,16 @@ signals:
     // only opened says nothing.
     void playbackChanged(const QString& slug, double number, bool paused);
     // The player opened, and its playback cannot be followed; or it could not open, once the
-    // system said which one or the previous one closed. Said to the person.
+    // system said which one or which graphics card, or the previous one closed. Said to the
+    // person.
     void problem(const QString& message);
 
 private:
     using Started = std::expected<void, QString>;
 
     Started playWithMpv(const PlayRequest& request, const PlayerSettings& settings,
-                        const std::optional<platform::PlayerApp>& app);
+                        const std::optional<platform::PlayerApp>& app,
+                        const QString& graphics_adapter = {});
     Started playWithPotPlayer(const PlayRequest& request, const PlayerSettings& settings,
                               const QString& executable);
     // Opens it with whatever the system has for it, and nothing more is known of it.
@@ -167,6 +173,8 @@ private:
     void followOverMpris(const PlayRequest& request, const QList<PlaylistItem>& items,
                          const platform::PlayerApp& app, qint64 pid);
 #endif
+    // Starts with what `ask` answers off this thread, unless another playback came meanwhile.
+    template <typename Ask, typename Start> void startAfter(Ask ask, Start start);
     // Follows `session`, of `app`, until its player closes or cannot be followed. `lost`, when
     // given, looks for another way to follow it first.
     void follow(std::unique_ptr<PlaybackSession> session, const QString& name,
@@ -182,7 +190,7 @@ private:
     library::LibraryRepository& library_;
     std::function<PlayerSettings()> settings_;
     std::function<bool(const QString&)> open_with_system_;
-    quint64 plays_ = 0; // tells the last one from those still asking the system for its player
+    quint64 plays_ = 0; // tells the last one from those still asking the system
     std::unique_ptr<PlaybackSession> session_;
     // The ones asked to close, and what waits for them.
     std::vector<std::unique_ptr<PlaybackSession>> closing_;

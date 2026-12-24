@@ -212,7 +212,14 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
     closeCurrent();
     const auto settings = settings_();
     if (settings.kind == PlayerKind::Bundled) {
-        return playWithMpv(request, settings, std::nullopt);
+        if (!settings.graphicsAdapter || settings.userMpvConfig) {
+            return playWithMpv(request, settings, std::nullopt);
+        }
+        // Windows takes its time to list the cards.
+        startAfter(settings.graphicsAdapter, [this, request, settings](const QString& adapter) {
+            return playWithMpv(request, settings, std::nullopt, adapter);
+        });
+        return {};
     }
     if (settings.kind == PlayerKind::App && settings.app) {
         return playWithApp(request, settings, *settings.app);
@@ -220,24 +227,26 @@ std::expected<void, QString> Player::play(const PlayRequest& request) {
     if (!settings.systemPlayer) {
         return playWithSystem(request);
     }
-    // Asked off this thread: Linux runs a program for it, that may take its time.
-    util::inPool(
-        this,
-        [ask = settings.systemPlayer, suffix = QFileInfo(request.filePath).suffix()] {
-            return ask(suffix);
-        },
-        [this, asked = plays_, request, settings](const std::optional<platform::PlayerApp>& app) {
-            if (asked != plays_) {
-                return; // another playback since
-            }
-            // One of those it can follow: as if chosen.
-            if (const auto started =
-                    app ? playWithApp(request, settings, *app) : playWithSystem(request);
-                !started) {
-                emit problem(started.error());
-            }
-        });
+    // Linux runs a program for it, that may take its time.
+    startAfter([ask = settings.systemPlayer,
+                suffix = QFileInfo(request.filePath).suffix()] { return ask(suffix); },
+               [this, request, settings](const std::optional<platform::PlayerApp>& app) {
+                   // One of those it can follow: as if chosen.
+                   return app ? playWithApp(request, settings, *app) : playWithSystem(request);
+               });
     return {};
+}
+
+template <typename Ask, typename Start> void Player::startAfter(Ask ask, Start start) {
+    util::inPool(this, std::move(ask),
+                 [this, asked = plays_, start = std::move(start)](const auto& answer) {
+                     if (asked != plays_) {
+                         return; // another playback since
+                     }
+                     if (const auto started = start(answer); !started) {
+                         emit problem(started.error());
+                     }
+                 });
 }
 
 Player::Started Player::playWithSystem(const PlayRequest& request) {
@@ -370,7 +379,8 @@ void Player::startNext() {
 }
 
 Player::Started Player::playWithMpv(const PlayRequest& request, const PlayerSettings& settings,
-                                    const std::optional<platform::PlayerApp>& app) {
+                                    const std::optional<platform::PlayerApp>& app,
+                                    const QString& graphics_adapter) {
     // The user's own mpv, the system's player, keeps the user's own settings.
     auto mpv = settings;
     if (app) {
@@ -392,7 +402,7 @@ Player::Started Player::playWithMpv(const PlayRequest& request, const PlayerSett
         QDir().mkpath(mpv.configDirectory);
     }
     const auto server = newIpcServer(app);
-    auto launch = mpvLaunch(library_, request, mpv, server.option);
+    auto launch = mpvLaunch(library_, request, mpv, server.option, graphics_adapter);
 #ifndef Q_OS_WIN
     if (app) {
         launch.arguments = commandOf(*app, launch.arguments, launch.items);
@@ -547,7 +557,8 @@ PotPlayerLaunch potPlayerLaunch(library::LibraryRepository& library, const PlayR
 }
 
 MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& request,
-                    const PlayerSettings& settings, const QString& ipc_server) {
+                    const PlayerSettings& settings, const QString& ipc_server,
+                    const QString& graphics_adapter) {
     MpvLaunch launch;
     launch.arguments = {QStringLiteral("--input-ipc-server=") + ipc_server};
     const QDir profile(settings.profileDirectory);
@@ -606,8 +617,8 @@ MpvLaunch mpvLaunch(library::LibraryRepository& library, const PlayRequest& requ
         if (with_profile && !settings.anime4k.isEmpty()) {
             launch.arguments << QStringLiteral("--script-opts-append=animehub-anime4k=") +
                                     settings.anime4k;
-            if (!settings.graphicsAdapter.isEmpty()) {
-                launch.arguments << QStringLiteral("--d3d11-adapter=") + settings.graphicsAdapter;
+            if (!graphics_adapter.isEmpty()) {
+                launch.arguments << QStringLiteral("--d3d11-adapter=") + graphics_adapter;
             }
         }
     }

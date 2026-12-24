@@ -18,8 +18,12 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 
+#include <atomic>
+#include <future>
 #include <utility>
 
 using namespace animehub;
@@ -746,15 +750,16 @@ private slots:
         QStringList improved{QStringLiteral("--script-opts-append=animehub-anime4k=fast")};
         launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
         QCOMPARE(launch.arguments, base + withProfile + improved + list);
-        settings.graphicsAdapter = QStringLiteral("Graphics Card 2");
         improved.append(QStringLiteral("--d3d11-adapter=Graphics Card 2"));
-        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"),
+                           QStringLiteral("Graphics Card 2"));
         QCOMPARE(launch.arguments, base + withProfile + improved + list);
 
         // The user's own mpv setup (Linux): only the IPC server, the start, the titles and the
         // list; no next-episode notice nor Anime4K, as AnimeHub's script is not there.
         settings.userMpvConfig = true;
-        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"));
+        launch = mpvLaunch(*library_, request, settings, QStringLiteral("pipe"),
+                           QStringLiteral("Graphics Card 2"));
         expected = QStringList{QStringLiteral("--input-ipc-server=pipe")} + list;
         expected.removeAll(QStringLiteral("--script-opts-append=animehub-next=Episodio 3,5"));
         expected.removeAll(QStringLiteral("--script-opts-append=animehub-next=Episodio 4"));
@@ -964,16 +969,16 @@ private slots:
         QStringList arguments;
         Player player(*library_,
                       [&] {
-                          return PlayerSettings{
-                              .kind = PlayerKind::Bundled,
-                              .mpvExecutable = QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
-                              .configDirectory = config,
-                              .profileDirectory = profile,
-                              .profileAsConfigDirectory = profileAsConfig,
-                              .anime4k = preset,
-                              .graphicsAdapter = platform::fastestGraphicsAdapter(),
-                              .episodeLabel = spanishEpisode,
-                              .startMpv = launcher(server, arguments)};
+                          return PlayerSettings{.kind = PlayerKind::Bundled,
+                                                .mpvExecutable =
+                                                    QStringLiteral(ANIMEHUB_MPV_EXECUTABLE),
+                                                .configDirectory = config,
+                                                .profileDirectory = profile,
+                                                .profileAsConfigDirectory = profileAsConfig,
+                                                .anime4k = preset,
+                                                .graphicsAdapter = platform::fastestGraphicsAdapter,
+                                                .episodeLabel = spanishEpisode,
+                                                .startMpv = launcher(server, arguments)};
                       },
                       {});
         QVERIFY(player.play({.slug = QStringLiteral("clip"),
@@ -1064,6 +1069,68 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(mpv.decided(1920, 64), 15'000);
             QCOMPARE(mpv.reply.value(u"shaders").toArray(), QJsonArray{QStringLiteral("own.glsl")});
         }
+    }
+
+    // The graphics card is asked for off this thread, and only for the playback that uses it:
+    // AnimeHub's mpv with Anime4K, the last one the person asked for.
+    void asksForTheGraphicsCardOnlyToImproveTheImage() {
+        const auto episode = addEpisode(1);
+        const PlayRequest request{
+            .slug = QStringLiteral("clip"), .number = 1, .filePath = episode, .title = {}};
+        QList<QStringList> started;
+        std::atomic<int> asked = 0;
+        std::atomic<bool> here = false;
+        std::promise<void> answer;
+        const auto start = [&started](const QString&, const QStringList& arguments) {
+            started.append(arguments);
+            return true;
+        };
+        PlayerSettings settings{
+            .kind = PlayerKind::Bundled,
+            .mpvExecutable = QStringLiteral("mpv"),
+            .configDirectory = dir_->filePath(QStringLiteral("data")),
+            .profileDirectory = fakeProfile(),
+            .anime4k = QStringLiteral("fast"),
+            .graphicsAdapter =
+                [&, answered = answer.get_future().share(), gui = QThread::currentThread()] {
+                    here = here || QThread::currentThread() == gui;
+                    if (++asked == 1) {
+                        answered.wait();
+                    }
+                    return QStringLiteral("Graphics Card 2");
+                },
+            .startMpv = start};
+        const auto card = QStringLiteral("--d3d11-adapter=Graphics Card 2");
+        Player player(*library_, [&settings] { return settings; }, {});
+
+        QVERIFY(player.play(request)); // Windows takes its time, and the person plays it again
+        QTRY_COMPARE(asked.load(), 1);
+        QVERIFY(started.isEmpty());
+        QVERIFY(player.play(request));
+        QTRY_COMPARE(started.size(), 1);
+        QVERIFY(started.at(0).contains(card));
+        QVERIFY(player.isTracking());
+        answer.set_value();
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(started.size(), 1);
+        QCOMPARE(asked.load(), 2);
+        QVERIFY(!here);
+
+        settings.userMpvConfig = true; // one's own setup
+        QVERIFY(player.play(request));
+        QCOMPARE(started.size(), 2);
+        QVERIFY(!started.at(1).contains(card));
+        settings.userMpvConfig = false;
+        settings.kind = PlayerKind::App; // another player
+        settings.app =
+            platform::PlayerApp{.id = platform::PlayerId::Vlc, .program = QStringLiteral("vlc")};
+        settings.startPlayer = [&start](const QString& program, const QStringList& arguments) {
+            return start(program, arguments) ? std::optional<qint64>(0) : std::nullopt;
+        };
+        QVERIFY(player.play(request));
+        QCOMPARE(started.size(), 3);
+        QCOMPARE(asked.load(), 2);
     }
 
 #ifdef Q_OS_LINUX

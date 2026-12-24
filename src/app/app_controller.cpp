@@ -418,8 +418,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
                 .anime4k = anime4k,
                 // Many times the work of a plain playback: too much for the card of a laptop's
                 // screen, when it has a better one.
-                .graphicsAdapter =
-                    anime4k == u"off" ? QString() : platform::fastestGraphicsAdapter(),
+                .graphicsAdapter = anime4k == u"off" ? nullptr : platform::fastestGraphicsAdapter,
                 .episodeLabel = display::episode,
                 .app = std::move(choice.app),
                 .systemPlayer = platform::defaultPlayer,
