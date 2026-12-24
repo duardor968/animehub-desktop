@@ -809,14 +809,17 @@ void pruneEmptyParents(fs::path dir, const fs::path& stop_root) {
 void restoreDatabaseAndSettings(const Plan& plan) {
     std::error_code ec;
     if (!plan.dbBackupPath.empty() && fs::exists(plan.dbBackupPath, ec) && !plan.dbPath.empty()) {
-        // Remove stale WAL/SHM sidecars so SQLite never replays new-schema WAL onto old DB.
-        deleteFileWithRetry(fs::path(plan.dbPath.wstring() + L"-wal"));
-        deleteFileWithRetry(fs::path(plan.dbPath.wstring() + L"-shm"));
         if (fs::exists(plan.dbPath, ec)) {
             const fs::path failed_db =
                 fs::path(plan.dbPath.wstring() + L".failed-" + utf8ToWide(plan.newVersion));
-            moveFileWithRetry(plan.dbPath, failed_db);
+            // An AnimeHub has it open: written under it, the library would be damaged.
+            if (!moveFileWithRetry(plan.dbPath, failed_db)) {
+                return;
+            }
         }
+        // Remove stale WAL/SHM sidecars so SQLite never replays new-schema WAL onto old DB.
+        deleteFileWithRetry(fs::path(plan.dbPath.wstring() + L"-wal"));
+        deleteFileWithRetry(fs::path(plan.dbPath.wstring() + L"-shm"));
         copyFileWithRetry(plan.dbBackupPath, plan.dbPath);
     }
     if (!plan.settingsBackupPath.empty() && fs::exists(plan.settingsBackupPath, ec) &&
@@ -897,6 +900,7 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
     std::vector<BackupRecord> moved_to_backup;
     std::vector<fs::path> newly_created;
 
+    bool new_version_ran = false;
     auto perform_rollback = [&](const std::string& reason, bool relaunch_old) {
         for (const auto& p : newly_created) {
             deleteFileWithRetry(p);
@@ -908,7 +912,10 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         if (plan.installedMode && !plan.oldVersion.empty()) {
             updateInnoDisplayVersion(plan.oldVersion);
         }
-        restoreDatabaseAndSettings(plan);
+        // Until the new version starts, nobody has changed them.
+        if (new_version_ran) {
+            restoreDatabaseAndSettings(plan);
+        }
 
         writeTextFile(rollback_path, "{\"failedVersion\":\"" + jsonEscape(plan.newVersion) +
                                          "\",\"restoredVersion\":\"" + jsonEscape(plan.oldVersion) +
@@ -1033,6 +1040,7 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         perform_rollback("relaunch_failed", true);
         return 9;
     }
+    new_version_ran = true;
 
     const std::array<HANDLE, 2> wait_handles = {healthy_event, pi.hProcess};
     const DWORD wait_res = WaitForMultipleObjects(static_cast<DWORD>(wait_handles.size()),

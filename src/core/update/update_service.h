@@ -80,6 +80,8 @@ public:
     [[nodiscard]] static QString platformIdForMode(InstallMode mode);
     [[nodiscard]] static QUrl defaultGitHubFallbackUrl(const QString& platform);
     [[nodiscard]] static bool isExecutableRunningAtPath(const QString& exe_path);
+    // Another AnimeHub.exe started from this folder, also one the updater has moved aside.
+    [[nodiscard]] static bool isAnotherCopyRunning(const QString& install_dir);
 
     // Persisted preferences & configuration.
     [[nodiscard]] UpdateMode updateMode() const {
