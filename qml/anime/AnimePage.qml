@@ -134,6 +134,7 @@ Item {
             page.scrolled = false
             page.choosing = false
             page.sought = -1
+            page.held = null
             page.returns = false
             page.settle()
             list.positionViewAtBeginning()
@@ -208,12 +209,8 @@ Item {
             list.positionViewAtIndex(row, ListView.Center)
             list.forceLayout()
             list.positionViewAtIndex(row, ListView.Center)
-            const item = list.itemAtIndex(row)
             // With its frame, whatever brought the person here: which one it is has to show.
-            if (card >= 0)
-                (item as NextCards)?.enterCard(card, Qt.ShortcutFocusReason)
-            else
-                item?.enter(Qt.ShortcutFocusReason)
+            page.enterEpisode(row, card, Qt.ShortcutFocusReason)
         })
     }
     Connections {
@@ -256,7 +253,10 @@ Item {
         target: page.Window.window
         function onActiveFocusItemChanged() {
             const item = page.Window.activeFocusItem
-            if (!item || !page.visible || !InputModality.keyboard)
+            if (!page.visible)
+                return
+            page.hold(item)
+            if (!item || !InputModality.keyboard)
                 return
             for (let above = item; above; above = above.parent) {
                 if (above === page.head?.hero)
@@ -285,6 +285,91 @@ Item {
         list.contentY = Math.max(list.originY, Math.min(list.contentY + by, end))
     }
 
+    // ---- The keyboard when what has it goes: the card of an episode now watched, the row that
+    // becomes a card, the button that gives way to another. What takes its place gets it.
+
+    // What had it last: {number, row, card} for an episode, {about} beside them, else {}. Kept while a
+    // menu, a dialog, a notice or the bar of the chosen ones has it: it comes back from there.
+    property var held: null
+    function hold(item) {
+        if (!item)
+            return
+        if (lost(item)) {
+            if (held)
+                Qt.callLater(giveBack)
+            return
+        }
+        const overlay = page.Overlay.overlay
+        for (let above = item, next = {}; above; above = above.parent) {
+            const episode = (above as EpisodeRow) ?? (above as UpNextCard)
+            if (episode)
+                next = placeOf(episode.number)
+            else if (above === about)
+                next = { about: true }
+            else if (above === page)
+                held = next
+            if (above === page || above === selectionBar || above === overlay)
+                return
+        }
+        held = null
+    }
+    // A button keeps it when it is hidden.
+    readonly property bool hidden: page.Window.activeFocusItem?.visible === false
+    onHiddenChanged: if (hidden && held) Qt.callLater(giveBack)
+    // On nothing that a person can press: a hidden button of the page or a scope of it left empty, or
+    // what the page is in, up to the window's root. On nothing at all, it is another window that has it.
+    function lost(item) {
+        const holds = (outer, inner) => {
+            while (inner && inner !== outer)
+                inner = inner.parent
+            return Boolean(inner)
+        }
+        return item ? holds(item, page) || holds(page, item) && (!item.visible || item instanceof ListView
+                                                                 || item instanceof FocusScope)
+                    : false
+    }
+    function placeOf(number) {
+        const card = view.episodes.next.rowOf(number)
+        return { number: number, card: card,
+                 row: card >= 0 ? view.episodes.rows.rowOfCards() : view.episodes.rows.rowOf(number) }
+    }
+    function giveBack() {
+        const window = page.Window.window
+        if (!held || !page.visible || !lost(window?.activeFocusItem))
+            return
+        const was = held
+        const reason = InputModality.reason
+        held = null
+        if (was.number !== undefined) {
+            const place = placeOf(view.episodes.shownFrom(was.number))
+            list.forceLayout()
+            const stayed = place.number === was.number && place.row === was.row && place.card === was.card
+            // One that has gone only because the person scrolled it far away is not brought back.
+            if (stayed && place.row >= 0 && !list.itemAtIndex(place.row))
+                return
+            if (place.row >= 0) {
+                enterEpisode(place.row, place.card, reason)
+                return
+            }
+        }
+        if (was.about)
+            about.nextItemInFocusChain(true).forceActiveFocus(reason)
+        else
+            (bar.shown ? bar.actionsItem as AnimeActions : head?.tools)?.enter(reason)
+    }
+    // An episode by its row in the list and, if it is one of the next ones, its card there.
+    function enterEpisode(row, card, reason) {
+        if (!list.itemAtIndex(row)) {
+            list.positionViewAtIndex(row, ListView.Contain)
+            list.forceLayout()
+        }
+        const item = list.itemAtIndex(row)
+        if (card >= 0)
+            (item as NextCards)?.enterCard(card, reason)
+        else
+            item?.enter(reason)
+    }
+
     // Row `index` with the arrows: before the first, the last of the header; past the last, what
     // there is to know of the anime.
     function enterRow(index) {
@@ -293,11 +378,7 @@ Item {
             from.nextItemInFocusChain(index >= 0).forceActiveFocus(Qt.TabFocusReason)
             return
         }
-        if (!list.itemAtIndex(index)) {
-            list.positionViewAtIndex(index, ListView.Contain)
-            list.forceLayout()
-        }
-        list.itemAtIndex(index).enter(Qt.TabFocusReason)
+        enterEpisode(index, index === view.episodes.rows.rowOfCards() ? 0 : -1, Qt.TabFocusReason)
     }
 
     // ---- The art
@@ -526,7 +607,7 @@ Item {
         cacheBuffer: 1600
         currentIndex: -1
         keyNavigationEnabled: false
-        // What the selection's bar covers.
+        // What is laid over its ends: the tabs and the bar under them, and the selection's.
         readonly property real pinnedTop: page.clear + bar.reach
         readonly property real pinnedBottom: page.selecting ? selectionBar.height + 24 : 0
         bottomMargin: pinnedBottom
@@ -659,6 +740,12 @@ Item {
             franchise: page.steps.length > 1 ? page.steps[page.steps.length - 1] : null
             withSynopsis: !page.aboutBelow
             mainWidth: page.sideBySide && page.view.single ? page.mainWidth : 0
+            // Up from its first, back to the rows Down came from.
+            Keys.onUpPressed: event => {
+                event.accepted = list.count > 0 && page.Window.activeFocusItem === nextItemInFocusChain(true)
+                if (event.accepted)
+                    page.enterRow(list.count - 1)
+            }
             onRelated: slug => page.openAnime(slug)
             onEditNote: noteDialog.open()
             onShowHistory: historyDialog.open()

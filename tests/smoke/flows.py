@@ -499,6 +499,63 @@ def anime(app):
     app.until("and its card plays it", lambda: app.sees("Ver episodio 3"))
 
 
+@flow("anime-keyboard", transfers=True, prepare=slow_downloads)
+def anime_keyboard(app):
+    """What has the keyboard goes (its episode is watched, its button gives way): the next has it."""
+    list_ = rows_of("Episodios")
+
+    def on(what, why):
+        focus = app.focus()
+        expect(any(what in label for label in focus["labels"]) and focus["framed"], f"{why}, not {focus}")
+
+    def mark(entry):
+        app.key("Menu")
+        for _ in range(12):
+            if entry in app.focus()["labels"]:
+                break
+            app.key("Down")
+        app.key("Return")
+        app.settle()
+
+    app.anime(SERIES)
+    show_episode(app, 2)
+    mark("Marcar como visto")
+    app.until("the second folded away", lambda: not episode(app, 2))
+    on("Episodio 3", "the keyboard on the first card there is now")
+    mark("Marcar como visto")
+    app.until("the third too", lambda: not episode(app, 3))
+    on("Episodio 4", "and again")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label="Deshacer", type="Button")
+    app.key("Return")
+    app.until("the third back", lambda: episode(app, 3))
+    on("Episodio 4", "after Deshacer, where it was")
+
+    app.js("page.view.episodes.showWatched = true", **list_)
+    show_episode(app, 2)
+    mark("Marcar como no visto")
+    app.until("the second is a card", lambda: app.js("page.view.episodes.next.rowOf(2)", **list_) == 0)
+    on("Episodio 2", "the keyboard on it still")
+    app.key("Down")
+    app.key("Down")
+    on("Episodio 6", "the second row under the cards")
+    app.js("page.view.episodes.showWatched = false", **list_)
+    mark("Marcar como visto hasta aquí")
+    app.until("all up to it folded away", lambda: not episode(app, 6))
+    on("Episodio 7", "on what comes after")
+    app.key("Esc")
+    expect(not app.sees(SERIES, name="pageTitle"), "Esc still leaves the page")
+
+    # The button that downloads gives way to the one that pauses, and back once they are let go of.
+    app.anime("Ishi no Hana")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", like="Descargar todo", type="Button")
+    app.key("Return")
+    app.until("they are on their way", lambda: app.sees(like="Pausar", type="Button"))
+    on("Pausar", "the keyboard on the button that took its place")
+    app.js("page.view.cancelSeries(true)", **list_)
+    app.until("none is", lambda: app.sees(like="Descargar todo", type="Button"))
+    on("Descargar todo", "and back")
+
+
 @flow("anime-archived")
 def anime_archived(app):
     """Put away in Archivo, its page says so and takes it back."""

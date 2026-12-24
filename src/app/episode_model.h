@@ -153,6 +153,9 @@ public:
     // Brings an episode among the rows or the cards: its page, and the watched ones unfolded if it
     // is one of them. False when there is no such episode.
     Q_INVOKABLE bool reveal(double number);
+    // The first episode shown, as a row or as a card, from `number` on: that one while it is there,
+    // else the one that comes after it, or the last. -1 when none is.
+    Q_INVOKABLE double shownFrom(double number) const;
     // What dragging an episode out takes: its file, or those of the whole selection when it is
     // one of them.
     Q_INVOKABLE QList<QUrl> files(double number) const;

@@ -463,6 +463,21 @@ bool EpisodeModel::reveal(double number) {
     return true;
 }
 
+double EpisodeModel::shownFrom(double number) const {
+    double shown = -1;
+    for (int row = 0; row < rowCount(); ++row) {
+        const double at = episodes_[first() + row].number;
+        if (rows_.rowOf(at) < 0 && next_.rowOf(at) < 0) {
+            continue;
+        }
+        shown = at;
+        if (at >= number) {
+            break;
+        }
+    }
+    return shown;
+}
+
 QList<QUrl> EpisodeModel::files(double number) const {
     const bool all = selected_.contains(number);
     QList<QUrl> files;
