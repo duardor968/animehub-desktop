@@ -273,7 +273,8 @@ def downloads_lead(app):
     app.run.gate.set()
     app.until("it ends", lambda: line_of(app, "Completadas") == [FIRST], 60)
     focus = app.focus()
-    first = app.find(like="vistos", role="Button", in_={"type": "PendingRow", "nth": 0})[0]
+    first = next(button for button in app.find(role="Button", in_={"type": "PendingRow", "nth": 0})
+                 if not button["labels"][0].startswith("Descargar"))
     expect(focus["box"] == first["box"], f"the keyboard on the first row left, not on {focus}")
 
 
