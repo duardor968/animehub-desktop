@@ -534,22 +534,29 @@ private slots:
             QTest::qWait(5); // a later moment
             return change;
         };
-        mark(4);
-        mark(5);
-        // Of the third, nobody knows when.
+        for (const double number : {4, 5, 8}) {
+            mark(number);
+        }
+        // Of the third nobody knows when: the mark made since is the one there is.
         QVERIFY(database_->run(
             QStringLiteral("UPDATE episode SET state = 2, state_at = ? WHERE number IN (3, 4, 5)"),
             {then}));
+        // The last, seen then, was being watched again: its new mark says something else.
+        QVERIFY(library_->setWatchState(kSlug, 8, WatchState::Watching, kMinute, kEpisode));
 
-        const auto again = taken({3, 4});
+        const auto again = taken({3, 4, 8});
         QVERIFY(again);
         QCOMPARE(marks(), QStringList{QStringLiteral("5 2024")});
         QVERIFY(library_->markEpisodes(kSlug, {5}, false));
-        QVERIFY(library_->markEpisodes(kSlug, {3, 4, 5, 6}, true));
+        QVERIFY(library_->markEpisodes(kSlug, {3, 4, 5, 6, 8}, true));
         QVERIFY(library_->undo(*again));
-        QCOMPARE(marks(), (QStringList{QStringLiteral("4 2024"), QStringLiteral("5 now"),
-                                       QStringLiteral("6 now")}));
-        for (const double number : {3, 4, 5, 6}) {
+        const QStringList dated{QStringLiteral("3 now"),  QStringLiteral("4 2024"),
+                                QStringLiteral("5 now"),  QStringLiteral("6 now"),
+                                QStringLiteral("8 2024"), QStringLiteral("8 now")};
+        QCOMPARE(marks(), dated);
+        QVERIFY(library_->undo(*again)); // twice is no more
+        QCOMPARE(marks(), dated);
+        for (const double number : {3, 4, 5, 6, 8}) {
             QCOMPARE(stateOf(number), WatchState::Watched);
         }
 
@@ -568,7 +575,9 @@ private slots:
         QVERIFY(library_->markEpisodes(kSlug, {4}, false));
         QVERIFY(library_->undo(*twice));
         QCOMPARE(stateOf(4), WatchState::Unwatched);
-        QCOMPARE(marks(), (QStringList{QStringLiteral("5 now"), QStringLiteral("6 now")}));
+        auto without = dated;
+        without.removeOne(QStringLiteral("4 2024"));
+        QCOMPARE(marks(), without);
     }
 
     // Marked, and marked again since: the first mark is what says it. Neither an older time it was

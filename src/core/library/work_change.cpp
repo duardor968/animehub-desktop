@@ -351,20 +351,6 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
             }
         }
     }
-    // Taken as not watched and marked again since: it has the marks it had, with their dates.
-    const auto watched = [](const QVariantList& row) {
-        return row.value(kState).toInt() == static_cast<int>(WatchState::Watched);
-    };
-    for (const auto& [id, mark] : now.marks.asKeyValueRange()) {
-        const auto number = mark[0].toDouble();
-        if (!after.marks.contains(id) && watched(before.episodes.value(number)) &&
-            !watched(after.episodes.value(number))) {
-            if (auto done = database_.run(QStringLiteral("DELETE FROM viewing WHERE id = ?"), {id});
-                !done) {
-                return std::unexpected(done.error());
-            }
-        }
-    }
     // Taken as not watched again since, that took its marks too.
     const auto unmarked = [&](double number) {
         const auto row = now.episodes.value(number);
@@ -372,15 +358,35 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
                row.value(kState).toInt() == static_cast<int>(WatchState::Unwatched) &&
                row.value(kPosition).toLongLong() == 0;
     };
-    for (const auto& [id, mark] : before.marks.asKeyValueRange()) {
-        if (!after.marks.contains(id) && !unmarked(mark[0].toDouble())) {
-            if (auto done = database_.run(QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, "
-                                                         "%1) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-                                              .arg(named(kMarkColumns)),
-                                          QVariantList{id, slug} + mark);
+    auto taken = before.marks;
+    erase_if(taken, [&](const auto& mark) {
+        return after.marks.contains(mark.key()) || unmarked(mark.value()[0].toDouble());
+    });
+    // Watched then, and marked again since: it has the marks it had, with their dates.
+    QSet<double> dated;
+    for (const auto& mark : std::as_const(taken)) {
+        const auto number = mark[0].toDouble();
+        if (before.episodes.value(number).value(kState).toInt() ==
+            static_cast<int>(WatchState::Watched)) {
+            dated.insert(number);
+        }
+    }
+    for (const auto& [id, mark] : now.marks.asKeyValueRange()) {
+        if (dated.contains(mark[0].toDouble())) {
+            if (auto done = database_.run(QStringLiteral("DELETE FROM viewing WHERE id = ?"), {id});
                 !done) {
                 return std::unexpected(done.error());
             }
+        }
+    }
+    for (const auto& [id, mark] : std::as_const(taken).asKeyValueRange()) {
+        if (auto done = database_.run(
+                QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, %1) VALUES (?, ?, ?, ?, "
+                               "?, ?, ?, ?)")
+                    .arg(named(kMarkColumns)),
+                QVariantList{id, slug} + mark);
+            !done) {
+            return std::unexpected(done.error());
         }
     }
     return {};
