@@ -1068,8 +1068,9 @@ private slots:
         RealDisks disks(f_.root->path());
         const auto here = disks.place() + u"Anime"_s;
         const auto before = f_.downloadsDir;
+        QVERIFY(disks.make(u"mine"_s));
+        QVERIFY(disks.make(u"copy"_s));
         for (const auto& name : {u"mine"_s, u"copy"_s}) {
-            QVERIFY(disks.make(name));
             QVERIFY(disks.put(name));
             move(before, here, name == u"copy" ? u"Dandadan"_s : QString());
         }
