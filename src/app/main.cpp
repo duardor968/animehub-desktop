@@ -265,6 +265,9 @@ int main(int argc, char* argv[]) {
         qputenv("QT_QPA_FONTDIR",
                 QDir(qEnvironmentVariable("WINDIR")).filePath(QStringLiteral("Fonts")).toUtf8());
 #endif
+    // Collecting in steps, Qt 6.12.1 empties the popups of a page it is still making (QTBUG-152364,
+    // fixed after it): their buttons then do nothing until the app is started again.
+    qputenv("QV4_GC_TIMELIMIT", "0");
     QApplication::setApplicationName(QStringLiteral("AnimeHub"));
     QApplication::setApplicationVersion(animehub::app::AppController::version());
     QApplication::setOrganizationName(QString());
