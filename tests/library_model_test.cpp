@@ -2706,7 +2706,10 @@ private slots:
         const auto saga = QStringLiteral("saga-1");
         RelatedLibrary library;
         library.open();
-        QVERIFY(library.world->service->setFlag(saga, library::Flag::Notify, notices));
+        if (!notices) { // turned on, it would no longer wait
+            QVERIFY(library.world->service->setFlag(saga, library::Flag::Notify, false));
+        }
+        QVERIFY(library.of(saga).watchLater);
         library.model->setWatchLater({saga}, false);
         library.settle();
         act(*library.world, saga);

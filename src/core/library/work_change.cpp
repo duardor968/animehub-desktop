@@ -271,13 +271,11 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
             return done;
         }
         // What it took of the playlist.
-        if (before.anime.value(kInLibrary).toBool()) {
-            auto taken = before.upNext;
-            taken.chosen.subtract(after.upNext.chosen).subtract(now->upNext.chosen);
-            erase_if(taken.chosen, [&](const EpisodeKey& key) { return played(key.number); });
-            if (auto done = UpNext::putBack(database_, taken); !done) {
-                return done;
-            }
+        auto taken = before.upNext;
+        taken.chosen.subtract(after.upNext.chosen).subtract(now->upNext.chosen);
+        erase_if(taken.chosen, [&](const EpisodeKey& key) { return played(key.number); });
+        if (auto done = UpNext::putBack(database_, taken); !done) {
+            return done;
         }
         return goes_on || !around ? Stored<void>() : takeOutBrought(change, out);
     });
