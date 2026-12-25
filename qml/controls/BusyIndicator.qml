@@ -7,6 +7,11 @@ import QtQuick.Templates as T
 T.BusyIndicator {
     id: control
 
+    // As a piece of a Bar, which says what they are.
+    property bool wanted: true
+    readonly property bool folded: (parent as BarLine)?.folded.includes(control) ?? false
+    visible: wanted && !folded
+
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
 

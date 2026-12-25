@@ -15,22 +15,22 @@ T.Button {
     // The pages that still ask for it (every body reads over a picture by itself).
     property bool onArt: false
 
-    // In a Bar: whether it applies, and, among those that yield, whether it stays there as its icon
-    // or leaves (`folded`) for the menu of «⋯».
+    // As a piece of a Bar, which says what they are; `narrowed`, down to its icon.
     property bool wanted: true
     property bool keepsIcon: false
     readonly property BarLine barLine: parent as BarLine
-    readonly property bool given: barLine !== null && barLine.given.includes(control)
-    readonly property bool folded: wanted && given && !keepsIcon
+    readonly property bool folded: barLine !== null && barLine.folded.includes(control)
+    readonly property bool narrowed: barLine !== null && iconWidth < fullWidth
+                                     && (barLine.narrow || barLine.narrowed.includes(control))
+    readonly property real fullWidth: display === T.AbstractButton.IconOnly ? Tokens.controlHeight
+                                      : Math.max(Tokens.controlHeight, label.whole + 2 * margin)
+    readonly property real iconWidth: label.iconShown ? Tokens.controlHeight : fullWidth
 
     readonly property bool primary: highlighted && !flat
-    readonly property bool bare: display === T.AbstractButton.IconOnly
-    readonly property real iconWidth: Tokens.controlHeight
-    readonly property real fullWidth: keepsIcon || !bare ? Math.max(iconWidth, label.whole + 2 * margin) : iconWidth
+    readonly property bool bare: display === T.AbstractButton.IconOnly || narrowed
     property real margin: primary ? 22 : flat ? 14 : 18
 
-    visible: wanted ? !folded : barLine !== null && barLine.overflow === control && barLine.given.some(piece => piece.folded)
-    display: keepsIcon && given ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
+    visible: wanted ? !folded : barLine !== null && barLine.overflow === control && barLine.folded.length > 0
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
                             implicitContentWidth + leftPadding + rightPadding)
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
@@ -62,6 +62,7 @@ T.Button {
     contentItem: ButtonLabel {
         id: label
         target: control
+        bare: control.bare
         trailingIcon: control.trailingIcon
         color: control.primary ? (control.enabled ? Tokens.accentInk : Tokens.inkAt(0.45))
                : !control.enabled ? Tokens.inkAt(0.34)

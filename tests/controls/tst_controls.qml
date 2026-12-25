@@ -75,6 +75,61 @@ Item {
         }
     }
 
+    // A bar without pieces, and one of each that a page may write in it.
+    Component { id: frame; Bar {} }
+    Component { id: aButton; Button { text: "Descargar"; icon.source: "image://glyph/e896" } }
+    Component { id: aText; Button { text: "Cancelar" } }
+    Component { id: aBlue; Button { text: "Guardar"; highlighted: true } }
+    Component { id: aTool; ToolButton { text: "Favorito"; display: ToolButton.IconOnly; icon.source: "image://glyph/e734" } }
+    Component { id: aSplit; SplitButton { text: "Descargar"; iconSource: "image://glyph/e896"; menu: root.choices } }
+    Component { id: aChoice; SegmentedControl { SegmentButton { text: "Lista"; selected: true } SegmentButton { text: "Portadas" } } }
+    Component {
+        id: anIconChoice
+        SegmentedControl {
+            SegmentButton { text: "Lista"; icon.source: "image://glyph/e8fd"; selected: true }
+            SegmentButton { text: "Portadas"; icon.source: "image://glyph/f0e2" }
+        }
+    }
+    Component {
+        id: aGroup
+        Bar {
+            Label { height: parent.height; leftPadding: 18; text: "Paralelas"; verticalAlignment: Text.AlignVCenter }
+            SpinBox { width: 120; from: 1; to: 6; value: 2 }
+        }
+    }
+    Component { id: aMixedGroup; Bar { Button { text: "Programar"; icon.source: "image://glyph/e823" } Button { text: "Tema" } } }
+    Component { id: aCombo; ComboBox { model: ["Título", "Última actividad"] } }
+    Component { id: aSwitch; Switch { text: "Avisos" } }
+    Component { id: aSearch; SearchField { placeholderText: "Buscar" } }
+    Component { id: aSpin; SpinBox { from: 1; to: 6; value: 2 } }
+    Component { id: aField; TextField { placeholderText: "Nombre" } }
+    Component { id: aLabel; Label { height: 44; leftPadding: 16; rightPadding: 16; text: "2 seleccionados" } }
+    Component { id: aCheck; CheckBox { height: 44; text: "Solo en disco" } }
+    Component { id: aRadio; RadioButton { height: 44; text: "Directa" } }
+    Component { id: aBusy; BusyIndicator { height: 44 } }
+    Component { id: aProgress; ProgressBar { width: 120; height: 44 } }
+    Component { id: anItem; Item { width: 60; height: 44 } }
+    Component { id: anOverflow; ToolButton { wanted: false; text: "Más opciones"; display: ToolButton.IconOnly; icon.source: "image://glyph/e712" } }
+    ListModel { id: chips; ListElement { name: "Uno" } ListElement { name: "Dos" } ListElement { name: "Tres, más largo" } }
+    Bar {
+        id: chipped
+        y: 400
+        x: 440
+        Repeater { id: chipRows; model: chips; Button { required property string name; text: name } }
+    }
+    Component {
+        id: threeChoices
+        SegmentedControl { SegmentButton { text: "Uno" } SegmentButton { text: "Dos" } SegmentButton { text: "Tres" } }
+    }
+    Component {
+        id: elastic
+        Bar {
+            id: tools
+            SearchField { readonly property real fullWidth: 240; width: fullWidth - tools.lacking; placeholderText: "Buscar" }
+            ComboBox { model: ["Título"] }
+        }
+    }
+
     // Built while hidden, as the pages of a dialog are.
     Item {
         id: later
@@ -233,7 +288,7 @@ Item {
             for (bar.available = Math.ceil(whole); bar.lacking === 0; bar.available -= 1) {
                 const room = bar.available
                 verify(bar.width <= room, `${bar.width} in ${room}`)
-                const gone = [folder.folded, star.folded, download.given]
+                const gone = [folder.folded, star.folded, download.button.narrowed]
                 const count = gone.filter(Boolean).length
                 // Each only after the one before it, and none comes back in a narrower one.
                 verify(count >= before)
@@ -246,14 +301,15 @@ Item {
                 compare(row()[row().length - 1], more.visible ? more : views)
             }
             compare(seen, ["100", "110", "111"])
-            compare(download.button.display, Button.IconOnly)
+            compare(words(download.button), "")
+            compare(download.width, 88)
             verify(download.visible)
             // With no more to give, the page's main one gives up as much of its text.
             compare(bar.width - bar.lacking, bar.available)
             compare(bar.fullWidth, whole)
             bar.available = Infinity
             compare(bar.width, whole)
-            compare(download.button.display, Button.TextBesideIcon)
+            compare(words(download.button), "Descargar restantes (19)")
         }
 
         // What does not apply takes no place, and nothing of it is under «⋯».
@@ -286,6 +342,271 @@ Item {
             compare(page.actions.width, page.width)
             page.room = page.width - 1
             verify(page.actions.width <= page.room)
+        }
+
+        // Made before it is a piece: Qt says that a ComboBox measured while it is made is a loop.
+        function add(kinds, bar) {
+            const line = Array.from(bar.children).find(item => item instanceof Row)
+            return kinds.map(kind => {
+                const item = createTemporaryObject(kind, root)
+                item.parent = line
+                return item
+            })
+        }
+        function barOf(kinds) {
+            const made = createTemporaryObject(frame, root, { y: 280 })
+            return { bar: made, line: Array.from(made.children).find(item => item instanceof Row), items: add(kinds, made) }
+        }
+        // Each piece in its place, with the corners of the bar at its ends and nowhere else.
+        function verifyJoined(it, expected) {
+            if (isPolishScheduled(it.line))
+                waitForPolish(it.line)
+            const shown = it.bar.shown
+            compare(shown.length, expected.length)
+            let x = 0
+            for (const [index, item] of shown.entries()) {
+                compare(item, expected[index])
+                verify(item.visible && item.width > 0)
+                compare(item.x, x)
+                x += item.width
+                for (const [side, last] of [["roundStart", index === 0], ["roundEnd", index === shown.length - 1]]) {
+                    const end = it.bar.end(item, side === "roundStart" ? "startPiece" : "endPiece")
+                    const face = end.background?.[side] !== undefined ? end.background : end.background?.children[0]
+                    if (face?.[side] !== undefined)
+                        compare(face[side], last, side)
+                }
+            }
+            compare(it.bar.width, x)
+        }
+
+        // Every piece a page may write, in every place.
+        function test_everyPieceEverywhere_data() {
+            const kinds = [["Button", aButton, 44], ["Button without icon", aText], ["ToolButton", aTool], ["SplitButton", aSplit, 88],
+                           ["SegmentedControl", aChoice], ["SegmentedControl of icons", anIconChoice, 88], ["Bar", aGroup],
+                           ["Bar with an icon", aMixedGroup, 44], ["ComboBox", aCombo], ["Switch", aSwitch], ["SearchField", aSearch],
+                           ["SpinBox", aSpin], ["TextField", aField], ["Label", aLabel], ["CheckBox", aCheck],
+                           ["RadioButton", aRadio], ["BusyIndicator", aBusy], ["ProgressBar", aProgress]]
+            const places = [["alone", []], ["first", [1]], ["middle", [0, 1]], ["last", [0]]]
+            const rows = []
+            for (const [name, kind, icon] of kinds) {
+                for (const [place, others] of places) {
+                    for (const nested of [false, true])
+                        rows.push({ tag: `${name}, ${place}${nested ? ", nested" : ""}`, kind: kind, icon: icon ?? 0, others: others, nested: nested })
+                }
+            }
+            return rows
+        }
+        function test_everyPieceEverywhere(data) {
+            failOnWarning(/.*/)
+            const before = data.others.includes(0) ? [aText] : []
+            const after = data.others.includes(1) ? [aBlue] : []
+            const it = barOf(before.concat(data.nested ? frame : data.kind, after, anOverflow))
+            const { bar, items } = it
+            const others = items.pop()
+            const piece = items[before.length]
+            const inner = data.nested ? add([data.kind], piece)[0] : piece
+            bar.overflow = others
+            bar.yields = [piece]
+            const whole = bar.fullWidth
+
+            // All of it fits.
+            bar.available = whole
+            verifyJoined(it, items)
+            compare(bar.width, whole)
+            verify(!piece.folded && bar.lacking === 0)
+
+            // It leaves for «⋯», and comes back to its place.
+            const wide = piece.width
+            bar.available = whole - 1
+            verify(piece.folded && !piece.visible && !inner.visible)
+            verifyJoined(it, items.filter(item => item !== piece).concat(others))
+            compare(bar.width, whole - wide + 44)
+            compare(bar.lacking, Math.max(0, bar.width - bar.available))
+            compare(bar.fullWidth, whole)
+            piece.wanted = false
+            verify(!piece.folded && !piece.visible && !others.visible)
+            piece.wanted = true
+            bar.available = Infinity
+            verifyJoined(it, items)
+
+            // Or its icon stays, if it has one; what has none is whole and is counted as missing.
+            if (piece.keepsIcon !== undefined) {
+                piece.keepsIcon = true
+                bar.available = whole - 1
+                verifyJoined(it, items)
+                verify(!piece.folded)
+                compare(piece.width, piece.iconWidth)
+                if (data.icon > 0)
+                    verify(piece.width < wide)
+                else
+                    compare(piece.width, wide)
+                if (data.icon > 44 || data.kind === aButton)
+                    compare(piece.width, data.icon)
+                compare(bar.width - bar.lacking, data.icon > 0 ? bar.width : whole - 1)
+                compare(bar.fullWidth, whole)
+                bar.available = Infinity
+                compare(piece.width, wide)
+            }
+            wait(0)
+        }
+
+        // Where there is no «⋯» nothing leaves: its icon stays, or the log says that it cannot.
+        function test_nothingLeavesWithoutAnOverflow() {
+            failOnWarning(/.*/)
+            const it = barOf([aText, aButton])
+            it.bar.yields = [it.items[1]]
+            it.bar.available = it.bar.fullWidth - 1
+            verifyJoined(it, it.items)
+            compare(it.items[1].width, 44)
+            compare(words(it.items[1]), "")
+            wait(0)
+        }
+        function test_whatCannotYieldIsSaid_data() {
+            return [{ tag: "no icon nor overflow", kinds: [aText, aText], says: /neither an icon to stay as/ },
+                    { tag: "a field without overflow", kinds: [aText, aCombo], says: /neither an icon to stay as/ },
+                    { tag: "no piece", kinds: [aText, anItem], says: /no piece of it that can/ },
+                    { tag: "hidden by the page", kinds: [aText, aText], says: /say «wanted»/, hidden: true }]
+        }
+        function test_whatCannotYieldIsSaid(data) {
+            failOnWarning(/TypeError|ReferenceError|loop/)
+            ignoreWarning(data.says)
+            const it = barOf(data.kinds)
+            const whole = it.bar.fullWidth
+            if (data.hidden) {
+                it.items[1].visible = false
+            } else {
+                it.bar.yields = [it.items[1]]
+                it.bar.available = whole - 1
+                verifyJoined(it, it.items)
+                compare(it.bar.width, whole)
+                compare(it.bar.lacking, 1)
+            }
+            wait(0)
+        }
+
+        // The body goes under all but the corners of a blue one, whatever bars are inside.
+        function test_theBodyIsUnderEveryPlainPiece_data() {
+            return [{ tag: "plain", kinds: [aText, aText], from: false, to: false },
+                    { tag: "blue first", kinds: [aBlue, aText], from: true, to: false },
+                    { tag: "blue last", kinds: [aText, aBlue], from: false, to: true },
+                    { tag: "blue, off", kinds: [aBlue, aText], off: true, from: false, to: false },
+                    { tag: "nested, blue first", nested: [aBlue, aText], kinds: [frame, aText], from: true, to: false },
+                    { tag: "nested, blue last", nested: [aText, aBlue], kinds: [frame], from: false, to: true },
+                    { tag: "nested, blue first and off", nested: [aBlue, aText], kinds: [frame, aText], off: true, from: false, to: false }]
+        }
+        function test_theBodyIsUnderEveryPlainPiece(data) {
+            const it = barOf(data.kinds)
+            const inner = add(data.nested ?? [], it.items[0])
+            const leaves = inner.concat(it.items.slice(data.nested ? 1 : 0))
+            if (data.off)
+                leaves[0].enabled = false
+            const body = it.bar.children[0]
+            compare(body.x, data.from ? 12 : 0)
+            compare(body.x + body.width, it.bar.width - (data.to ? 12 : 0))
+            compare(body.topLeftRadius, data.from ? 0 : 12)
+            compare(body.topRightRadius, data.to ? 0 : 12)
+        }
+
+        // Those of a list that is put in another order.
+        function test_theCornersFollowTheOrder() {
+            const order = () => {
+                if (isPolishScheduled(chipRows.parent))
+                    waitForPolish(chipRows.parent)
+                const shown = chipped.shown
+                compare(shown.map(item => item.background.roundStart), [true, false, false])
+                compare(shown.map(item => item.background.roundEnd), [false, false, true])
+                for (let i = 1; i < shown.length; ++i)
+                    compare(shown[i].x, shown[i - 1].x + shown[i - 1].width)
+                compare(Array.from(chipped.children).filter(item => item.before !== undefined && item.visible)
+                        .map(item => item.x).sort((a, b) => a - b), [shown[1].x, shown[2].x])
+                return shown.map(item => item.name)
+            }
+            compare(order(), ["Uno", "Dos", "Tres, más largo"])
+            chips.move(0, 2, 1)
+            compare(order(), ["Dos", "Tres, más largo", "Uno"])
+            chips.move(1, 0, 1)
+            compare(order(), ["Tres, más largo", "Dos", "Uno"])
+            chips.move(0, 2, 1)
+            chips.move(0, 1, 1)
+            compare(order(), ["Uno", "Dos", "Tres, más largo"])
+        }
+
+        function test_theKeyboardGoesOnFromWhatLeaves_data() {
+            return [{ tag: "a button folds", kind: aButton }, { tag: "a field folds", kind: aSearch },
+                    { tag: "a split button folds", kind: aSplit }, { tag: "no longer applies", kind: aButton, gone: true },
+                    { tag: "the last no longer applies", kind: aButton, gone: true, last: true },
+                    { tag: "is made no more", kind: aButton, destroyed: true }]
+        }
+        function test_theKeyboardGoesOnFromWhatLeaves(data) {
+            const it = barOf(data.last ? [aText, data.kind, anOverflow] : [aText, data.kind, aBlue, anOverflow])
+            const piece = it.items[1]
+            const others = it.items[it.items.length - 1]
+            it.bar.overflow = others
+            it.bar.yields = [piece]
+            const inner = piece.arrow ?? (piece.contentItem.cursorPosition !== undefined ? piece.contentItem : piece)
+            inner.forceActiveFocus(Qt.TabFocusReason)
+            verify(inner.activeFocus)
+            wait(0)
+            if (data.destroyed)
+                piece.destroy()
+            else if (data.gone)
+                piece.wanted = false
+            else
+                it.bar.available = it.bar.fullWidth - 1
+            const heir = data.destroyed || data.last ? it.items[0] : data.gone ? it.items[2] : others
+            tryCompare(heir, "activeFocus", true)
+            if (data.destroyed || data.gone)
+                return
+            // With room again «⋯» is what leaves.
+            it.bar.available = Infinity
+            tryCompare(it.items[2], "activeFocus", true)
+            // Given back to one that is not there, as a menu does when it closes.
+            it.bar.available = it.bar.fullWidth - 1
+            inner.forceActiveFocus(Qt.PopupFocusReason)
+            tryCompare(others, "activeFocus", true)
+        }
+        // One that stays keeps it, and what is out of the bar is never taken from.
+        function test_theKeyboardStaysWhereItIs() {
+            const it = barOf([aText, aButton, anOverflow])
+            it.bar.overflow = it.items[2]
+            it.bar.yields = [it.items[1]]
+            for (const item of [it.items[0], button]) {
+                item.forceActiveFocus(Qt.TabFocusReason)
+                it.bar.available = it.bar.fullWidth - 1
+                wait(0)
+                verify(item.activeFocus)
+                it.bar.available = Infinity
+                it.items[1].wanted = false
+                wait(0)
+                verify(item.activeFocus)
+                it.items[1].wanted = true
+            }
+        }
+
+        // The one a page lets shrink, in a bar that no main action leads.
+        function test_aFieldGivesWhatIsMissing() {
+            failOnWarning(/.*/)
+            const bar = createTemporaryObject(elastic, root, { y: 280 })
+            const whole = bar.fullWidth
+            compare(bar.width, whole)
+            bar.available = whole - 60
+            compare(bar.shown[0].width, 180)
+            compare(bar.width, bar.available)
+            compare(bar.fullWidth, whole)
+        }
+
+        function test_theArrowsSkipAnOptionThatIsOff() {
+            const choice = createTemporaryObject(threeChoices, root)
+            const [one, two, three] = choice.shown
+            one.forceActiveFocus(Qt.TabFocusReason)
+            two.enabled = false
+            keyClick(Qt.Key_Right)
+            verify(three.activeFocus)
+            keyClick(Qt.Key_Left)
+            verify(one.activeFocus)
+            three.enabled = false
+            keyClick(Qt.Key_Right)
+            verify(one.activeFocus)
         }
 
         function test_theArrowsGoThroughAChoice() {
