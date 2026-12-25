@@ -1065,7 +1065,9 @@ private slots:
         };
         stop();
         forgetDisks();
-        RealDisks disks(f_.root->path());
+        const auto real = f_.root->filePath(u"real"_s); // beside the one init() fakes
+        QVERIFY(QDir().mkpath(real));
+        RealDisks disks(real);
         const auto here = disks.place() + u"Anime"_s;
         const auto before = f_.downloadsDir;
         QVERIFY(disks.make(u"mine"_s));
