@@ -505,6 +505,154 @@ private slots:
         QCOMPARE(library_->episodes(kSlug)->size(), listed);
     }
 
+    // Watched by a mark of 2024, taken as not watched and marked again from another place: taken
+    // back, it has the date it had, and once. What was marked besides stays.
+    void anOldMarkIsTakenBackWithItsDate() {
+        const auto then = at(2024, 3, 1);
+        const auto mark = [&](double number) {
+            view(kSlug, number, QStringLiteral("marked"), then, 0, true);
+        };
+        const auto marks = [this] {
+            QStringList rows;
+            auto query = database_->run(
+                QStringLiteral("SELECT number, ended_at FROM viewing ORDER BY number, ended_at"));
+            while (query && query->next()) {
+                const auto day = QDateTime::fromMSecsSinceEpoch(query->value(1).toLongLong());
+                rows.append(QStringLiteral("%1 %2")
+                                .arg(query->value(0).toInt())
+                                .arg(day.date().year() == 2024 ? QStringLiteral("2024")
+                                                               : QStringLiteral("now")));
+            }
+            return rows;
+        };
+        const auto stateOf = [this](double number) {
+            return library_->episode(kSlug, number)->value().state;
+        };
+        const auto taken = [this](const QList<double>& numbers) {
+            const auto change = library_->change(
+                kSlug, [&] { return library_->markEpisodes(kSlug, numbers, false); });
+            QTest::qWait(5); // a later moment
+            return change;
+        };
+        mark(4);
+        mark(5);
+        // Of the third, nobody knows when.
+        QVERIFY(database_->run(
+            QStringLiteral("UPDATE episode SET state = 2, state_at = ? WHERE number IN (3, 4, 5)"),
+            {then}));
+
+        const auto again = taken({3, 4});
+        QVERIFY(again);
+        QCOMPARE(marks(), QStringList{QStringLiteral("5 2024")});
+        QVERIFY(library_->markEpisodes(kSlug, {5}, false));
+        QVERIFY(library_->markEpisodes(kSlug, {3, 4, 5, 6}, true));
+        QVERIFY(library_->undo(*again));
+        QCOMPARE(marks(), (QStringList{QStringLiteral("4 2024"), QStringLiteral("5 now"),
+                                       QStringLiteral("6 now")}));
+        for (const double number : {3, 4, 5, 6}) {
+            QCOMPARE(stateOf(number), WatchState::Watched);
+        }
+
+        // Started since and left for another one: the mark is what it was, as if never taken.
+        const auto started = taken({4});
+        QVERIFY(started);
+        QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watching, kMinute, kEpisode));
+        QVERIFY(library_->setWatchState(kSlug, 7, WatchState::Watching, kMinute, kEpisode));
+        QVERIFY(library_->undo(*started));
+        QVERIFY(marks().contains(QStringLiteral("4 2024")));
+
+        // Taken as not watched again since: so it stays, and the history does not say otherwise.
+        QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watched));
+        const auto twice = taken({4});
+        QVERIFY(twice);
+        QVERIFY(library_->markEpisodes(kSlug, {4}, false));
+        QVERIFY(library_->undo(*twice));
+        QCOMPARE(stateOf(4), WatchState::Unwatched);
+        QCOMPARE(marks(), (QStringList{QStringLiteral("5 now"), QStringLiteral("6 now")}));
+    }
+
+    // Marked, and marked again since: the first mark is what says it. Neither an older time it was
+    // seen nor one that did not reach its end does.
+    void aMarkRepeatedSinceStays() {
+        view(kSlug, 4, QStringLiteral("player"), at(2024, 3, 1), kEpisode, true);
+        const auto marked =
+            library_->change(kSlug, [&] { return library_->markEpisodes(kSlug, {4, 5}, true); });
+        QVERIFY(marked);
+        QTest::qWait(5);
+        view(kSlug, 5, QStringLiteral("player"), QDateTime::currentMSecsSinceEpoch(), kMinute,
+             false);
+        QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watched));
+        QVERIFY(library_->setWatchState(kSlug, 5, WatchState::Watched));
+        const auto before = viewings();
+        QCOMPARE(before.size(), 4);
+        QVERIFY(library_->undo(*marked));
+        QCOMPARE(viewings(), before);
+    }
+
+    // What was changed again since is the person's last word, and there is one in progress.
+    void undoLeavesTheLastWord() {
+        const auto episode = [this](double number) {
+            return library_->episode(kSlug, number)->value();
+        };
+        QVERIFY(library_->setScore(kSlug, 7));
+        const auto scored = library_->change(kSlug, [&] { return library_->setScore(kSlug, 9); });
+        const auto noted = library_->change(
+            kSlug, [&] { return library_->setNote(kSlug, QStringLiteral("Una.")); });
+        QVERIFY(scored && noted);
+        QVERIFY(library_->setScore(kSlug, 5));
+        QVERIFY(library_->setNote(kSlug, QStringLiteral("Otra.")));
+        QVERIFY(library_->undo(*noted) && library_->undo(*scored));
+        QCOMPARE((*library_->anime(kSlug))->score, 5);
+        QCOMPARE((*library_->anime(kSlug))->note, QStringLiteral("Otra."));
+
+        // Half way, taken as not watched; then another was started.
+        QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watching, 5 * kMinute, kEpisode));
+        const auto none = library_->change(kSlug, [&] { return library_->setAllUnwatched(kSlug); });
+        QVERIFY(none);
+        QTest::qWait(5);
+        QVERIFY(library_->setWatchState(kSlug, 5, WatchState::Watching, kMinute, kEpisode));
+        QVERIFY(library_->undo(*none));
+        QCOMPARE(episode(4).state, WatchState::Unwatched);
+        QCOMPARE(episode(4).positionMs, 5 * kMinute);
+        QCOMPARE(episode(5).state, WatchState::Watching);
+
+        // Put at a minute, and taken as not watched since.
+        const auto put = library_->change(kSlug, [&] {
+            return library_->setWatchState(kSlug, 4, WatchState::Watching, 9 * kMinute, kEpisode);
+        });
+        QVERIFY(put);
+        QTest::qWait(5);
+        QVERIFY(library_->markEpisodes(kSlug, {4}, false));
+        QVERIFY(library_->undo(*put));
+        QCOMPARE(episode(4).state, WatchState::Unwatched);
+        QCOMPARE(episode(4).positionMs, 0);
+
+        // One nobody had listed, gone on with since.
+        const auto listed = library_->change(kSlug, [&] {
+            return library_->setWatchState(kSlug, 20, WatchState::Watching, kMinute, kEpisode);
+        });
+        QVERIFY(listed);
+        QTest::qWait(5);
+        QVERIFY(library_->setWatchState(kSlug, 20, WatchState::Watching, 3 * kMinute, kEpisode));
+        QVERIFY(library_->undo(*listed));
+        QVERIFY(library_->episode(kSlug, 20)->has_value());
+        QCOMPARE(episode(20).positionMs, 3 * kMinute);
+
+        // Out of the playlist with its mark: back in it, but not one marked again since.
+        for (const double number : {8, 9}) {
+            QVERIFY(library_->upNext().put({.slug = kSlug, .number = number}, UpNext::Place::Last));
+        }
+        const auto seen =
+            library_->change(kSlug, [&] { return library_->markEpisodes(kSlug, {8, 9}, true); });
+        QVERIFY(seen);
+        QCOMPARE(library_->upNext().backUp(kSlug)->chosen.size(), 0);
+        QTest::qWait(5);
+        QVERIFY(library_->markEpisodes(kSlug, {9}, true));
+        QVERIFY(library_->undo(*seen));
+        QCOMPARE(library_->upNext().backUp(kSlug)->chosen,
+                 QSet<EpisodeKey>({{.slug = kSlug, .number = 8}}));
+    }
+
     void linesGroupByDaySittingAndMark() {
         add(QStringLiteral("film"), 1);
         QVERIFY(library_->setWatchedThrough(kSlug, 12));

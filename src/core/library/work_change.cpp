@@ -19,12 +19,14 @@ constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "wa
 constexpr qsizetype kInLibrary = 0;
 constexpr qsizetype kWatchLater = 3;
 constexpr qsizetype kExisting = 4;
-// Of those, what only a work in progress has. Its notices are a setting of any of them.
-constexpr std::array<qsizetype, 3> kGoingOn = {6, 10, 11};
+// Of those, what only a work in progress has. Its notices are a setting of any of them, and what
+// was watched of it is told by its episodes.
+constexpr std::array<qsizetype, 2> kGoingOn = {6, 10};
 
 // The columns of an episode the person's marks write.
 constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_ms", "is_new"};
 constexpr qsizetype kState = 0;
+constexpr qsizetype kPosition = 1;
 constexpr qsizetype kStateColumns = 3; // what a playback writes too
 
 constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
@@ -268,9 +270,8 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         if (auto done = undoEpisodes(change, *now, played, restored); !done) {
             return done;
         }
-        // What it took of the playlist, if the work is there to be watched.
-        if (before.anime.value(kInLibrary).toBool() &&
-            (!goes_on || now->anime[kInLibrary].toBool())) {
+        // What it took of the playlist.
+        if (before.anime.value(kInLibrary).toBool()) {
             auto taken = before.upNext;
             taken.chosen.subtract(after.upNext.chosen).subtract(now->upNext.chosen);
             erase_if(taken.chosen, [&](const EpisodeKey& key) { return played(key.number); });
@@ -299,9 +300,8 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     // Only one is in progress at a time: one started since keeps being it.
     const bool another = std::ranges::any_of(now.episodes.keys(), [&](double number) {
         const auto& row = now.episodes[number];
-        const auto left = after.episodes.value(number);
-        return gaveWay(row, left) || (row[kState].toInt() == watching &&
-                                      (played(number) || before.episodes.value(number) == left));
+        return gaveWay(row, after.episodes.value(number)) ||
+               (row[kState].toInt() == watching && played(number));
     });
     for (const auto& [number, left] : after.episodes.asKeyValueRange()) {
         if (!before.episodes.contains(number)) {
@@ -351,19 +351,29 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
             }
         }
     }
-    // Watched then and marked again since: that mark is the one it has.
-    QSet<double> marked;
+    // Taken as not watched and marked again since: it has the marks it had, with their dates.
+    const auto watched = [](const QVariantList& row) {
+        return row.value(kState).toInt() == static_cast<int>(WatchState::Watched);
+    };
     for (const auto& [id, mark] : now.marks.asKeyValueRange()) {
-        if (!after.marks.contains(id)) {
-            marked.insert(mark[0].toDouble());
+        const auto number = mark[0].toDouble();
+        if (!after.marks.contains(id) && watched(before.episodes.value(number)) &&
+            !watched(after.episodes.value(number))) {
+            if (auto done = database_.run(QStringLiteral("DELETE FROM viewing WHERE id = ?"), {id});
+                !done) {
+                return std::unexpected(done.error());
+            }
         }
     }
+    // Taken as not watched again since, that took its marks too.
+    const auto unmarked = [&](double number) {
+        const auto row = now.episodes.value(number);
+        return played(number) &&
+               row.value(kState).toInt() == static_cast<int>(WatchState::Unwatched) &&
+               row.value(kPosition).toLongLong() == 0;
+    };
     for (const auto& [id, mark] : before.marks.asKeyValueRange()) {
-        const auto number = mark[0].toDouble();
-        const bool again =
-            marked.contains(number) && before.episodes.value(number).value(kState).toInt() ==
-                                           static_cast<int>(WatchState::Watched);
-        if (!after.marks.contains(id) && !again) {
+        if (!after.marks.contains(id) && !unmarked(mark[0].toDouble())) {
             if (auto done = database_.run(QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, "
                                                          "%1) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                                               .arg(named(kMarkColumns)),
@@ -436,8 +446,8 @@ WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 
             while (links->next()) {
                 const auto link = links->value(0).toString();
                 linked[other].insert(link);
-                stays = stays ||
-                        (link != slug && around.library.contains(link) && followed->contains(link));
+                // Not the work itself: taken back, it is not followed.
+                stays = stays || (around.library.contains(link) && followed->contains(link));
             }
             (stays ? reached : others).append(other);
         }
