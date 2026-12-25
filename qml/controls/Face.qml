@@ -39,8 +39,8 @@ Rectangle {
     bottomLeftRadius: topLeftRadius
     topRightRadius: roundEnd ? Tokens.controlRadius : 0
     bottomRightRadius: topRightRadius
-    // Two square sides meet on a pixel of the screen, without a seam.
-    antialiasing: roundStart || roundEnd
+    // All of them, for their edges to be one line where the bar begins between two pixels of the screen.
+    antialiasing: true
     Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
 
     // The shape again, of which only the foot is seen: the line ends as the corners do.
@@ -61,7 +61,7 @@ Rectangle {
                 topRightRadius: face.topRightRadius
                 bottomLeftRadius: face.bottomLeftRadius
                 bottomRightRadius: face.bottomRightRadius
-                antialiasing: face.antialiasing
+                antialiasing: true
                 color: face.enabled ? Tokens.accent : Tokens.contrast ? Tokens.contrastFaint : Qt.alpha(Tokens.accent, 0.4)
             }
         }
