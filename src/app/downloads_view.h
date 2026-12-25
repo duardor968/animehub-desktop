@@ -317,8 +317,8 @@ public:
     void previewOffer(Offer kind, const QString& title, double number,
                       const QList<api::Provider>& servers);
 
-    // Resuming all brings back only what pausing all stopped; what the user paused on its own
-    // waits for them (DownloadManager::resumeAll).
+    // Resuming all brings back what pausing all stopped; with nothing left of that, all that is
+    // paused goes on, what was added for later included (DownloadManager::resumeAll).
     Q_INVOKABLE void pauseAll();
     Q_INVOKABLE void resumeAll();
     Q_INVOKABLE void retryAllFailed();

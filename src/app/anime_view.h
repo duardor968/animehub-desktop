@@ -328,7 +328,7 @@ public:
     Q_INVOKABLE void play(double number);
     Q_INVOKABLE void download(double number);
     // Each asks first from 25 episodes on (downloadConfirmationNeeded); what is queued can be
-    // taken back with undo(), unless the queue is held (queuedHeld).
+    // taken back with undo(), unless it does not start at once (queuedHeld).
     Q_INVOKABLE void downloadMissing();
     Q_INVOKABLE void downloadUnwatched();
     Q_INVOKABLE void downloadSelection();
