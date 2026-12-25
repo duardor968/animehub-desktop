@@ -86,6 +86,11 @@ Item {
     // The shelf goes over the poster while one of its volumes is pointed at.
     property real unfold: books && pointed >= 0 ? 1 : 0
     Behavior on unfold { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+    // How much the one in front is there, and which it is, or was while it goes.
+    property real ahead: !books && pointed >= 0 ? 1 : 0
+    Behavior on ahead { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
+    property int latest: 0
+    onPointedChanged: if (pointed >= 0) latest = pointed
     function mix(from: real, to: real, how: real): real { return from + (to - from) * how }
 
     // Into the works with Ctrl+Right, along them, and back out to the card.
@@ -246,38 +251,27 @@ Item {
 
     // ---- Over the poster
 
-    // The one pointed at, whole.
-    Repeater {
+    // The one pointed at, whole. From one to the next it changes at once, as the pages of a book under
+    // the thumb.
+    Loader {
         parent: root.above
-        model: root.books ? 0 : root.shown
-
-        Loader {
-            id: ahead
-
-            required property int index
-            readonly property bool on: root.pointed === index
-            property real presence: on ? 1 : 0
-            Behavior on presence { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
-
-            active: presence > 0
-            opacity: presence
-            z: on ? 1 : 0
-            x: root.asideAt(index + 1)
-            width: root.frontWidth
-            height: root.height
-            sourceComponent: Item {
-                RectangularShadow {
-                    anchors.fill: parent
-                    visible: !Tokens.contrast
-                    radius: 8
-                    blur: 24
-                    offset.y: 6
-                    color: Tokens.liftShadow
-                }
-                Cover {
-                    anchors.fill: parent
-                    source: root.works[ahead.index]?.posterUrl ?? ""
-                }
+        active: root.ahead > 0
+        opacity: root.ahead
+        x: root.asideAt(root.latest + 1)
+        width: root.frontWidth
+        height: root.height
+        sourceComponent: Item {
+            RectangularShadow {
+                anchors.fill: parent
+                visible: !Tokens.contrast
+                radius: 8
+                blur: 24
+                offset.y: 6
+                color: Tokens.liftShadow
+            }
+            Cover {
+                anchors.fill: parent
+                source: root.works[root.latest]?.posterUrl ?? ""
             }
         }
     }

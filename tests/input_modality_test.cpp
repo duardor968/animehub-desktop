@@ -68,8 +68,8 @@ private slots:
         QVERIFY(modality.keyboard());
     }
 
-    // Whoever moved last, the pointer or the keyboard, points: a pointer that only trembles did not,
-    // and its move does not take the frame from the control with the keyboard.
+    // Whoever moved last, the pointer or the keyboard, points: a pointer that only trembles did
+    // not, and its move does not take the frame from the control with the keyboard.
     void theLastToMovePoints() {
         QQuickWindow window;
         window.resize(300, 200);
