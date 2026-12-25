@@ -34,7 +34,7 @@ Item {
 
     Layout.fillWidth: true
     implicitHeight: below ? name.height + (end.implicitHeight > 0 ? end.implicitHeight + 34 : 28)
-                          : Math.max(56, end.implicitHeight + 20, name.height + 22)
+                          : Math.max(56, end.implicitHeight + (tall ? 20 : 12), name.height + 22)
     Accessible.description: unavailable !== "" ? unavailable : info
 
     Item {
