@@ -493,7 +493,8 @@ private slots:
         QCOMPARE(told, installs == u"1.0.0");
         QCOMPARE(start.updated, turn == Turn::Mine);
         QCOMPARE(isFree(), turn != Turn::Mine);
-        QCOMPARE(updater.runs(), !ends);
+        // One that came back before the updater was told to end would wait here in vain.
+        QVERIFY(ends ? updater.ends() : updater.runs());
     }
     // A plan that nobody applies was left by an update that was cut short.
     void anUpdateThatWasCutShortIsNotWaitedFor() {
