@@ -307,7 +307,6 @@ void Player::follow(std::unique_ptr<PlaybackSession> session, const QString& nam
     auto* followed = session.get();
     session_ = std::move(session);
     connect(followed, &PlaybackSession::progressChanged, this, &Player::progressChanged);
-    connect(followed, &PlaybackSession::playbackChanged, this, &Player::playbackChanged);
     connect(followed, &PlaybackSession::gone, this, [this, followed] { drop(followed); });
     connect(followed, &PlaybackSession::unreachable, this,
             [this, followed, name, lost = std::move(lost)] {

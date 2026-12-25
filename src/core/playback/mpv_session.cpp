@@ -12,8 +12,6 @@ namespace {
 constexpr int kConnectAttempts = 75; // 15 s for mpv to open its pipe
 constexpr int kConnectIntervalMs = 200;
 constexpr int kDurationId = 2;
-constexpr int kPauseId = 4;
-constexpr int kIdleId = 5;
 
 } // namespace
 
@@ -31,13 +29,9 @@ MpvSession::MpvSession(library::LibraryRepository& library, const PlayRequest& r
         }
         // The file first: a position is only ever taken for the file it belongs to.
         send(QJsonArray{QStringLiteral("observe_property"), 3, QStringLiteral("path")});
-        send(QJsonArray{QStringLiteral("observe_property"), kPauseId, QStringLiteral("pause")});
         send(QJsonArray{QStringLiteral("observe_property"), 1, QStringLiteral("time-pos")});
         send(QJsonArray{QStringLiteral("observe_property"), kDurationId,
                         QStringLiteral("duration")});
-        // One that stays open at the end of its list (Celluloid, or by its user's settings).
-        send(
-            QJsonArray{QStringLiteral("observe_property"), kIdleId, QStringLiteral("idle-active")});
         for (const auto& append : std::exchange(appends_, {})) {
             send(append);
         }
@@ -141,10 +135,6 @@ void MpvSession::handleMessage(const QByteArray& line) {
                 send(QJsonArray{QStringLiteral("observe_property"), kDurationId,
                                 QStringLiteral("duration")});
             }
-        } else if (name == u"pause" && value.isBool()) {
-            setPaused(value.toBool());
-        } else if (name == u"idle-active" && value.toBool()) {
-            nothingPlaying(true);
         } else if (!value.isDouble()) {
             return; // between two files, or not known yet
         } else if (name == u"time-pos") {

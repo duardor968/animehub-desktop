@@ -86,8 +86,7 @@ std::optional<PlayerWindowSample> samplePotPlayer(qint64 pid) {
     }
     return PlayerWindowSample{.fileName = before.chopped(kTitleSuffix.size()),
                               .positionMs = static_cast<qint64>(*position),
-                              .durationMs = static_cast<qint64>(*duration),
-                              .paused = *status == 1};
+                              .durationMs = static_cast<qint64>(*duration)};
 }
 
 void seekPotPlayer(qint64 pid, qint64 ms) {

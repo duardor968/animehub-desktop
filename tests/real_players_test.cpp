@@ -151,19 +151,11 @@ private slots:
         QStringList log;
         QElapsedTimer clock;
         clock.start();
-        QStringList said; // what plays, as Player tells it
         const auto openAnimeHub = [&] {
             auto player = std::make_unique<Player>(
                 *library_, [&] { return settings; }, [](const QString&) { return false; });
             connect(player.get(), &Player::problem, this,
                     [this](const QString& text) { problems_.append(text); });
-            connect(player.get(), &Player::playbackChanged, this,
-                    [&](const QString& slug, double number, bool paused) {
-                        said.append(slug.isEmpty()
-                                        ? QStringLiteral("-")
-                                        : QString::number(number) +
-                                              (paused ? QStringLiteral(" paused") : QString()));
-                    });
             connect(player.get(), &Player::progressChanged, this,
                     [&](const QString&, double number) {
                         const auto now = episode(number);
@@ -177,7 +169,7 @@ private slots:
             return player;
         };
         const auto report = qScopeGuard([&] {
-            qInfo().noquote() << key << processes << said << '\n' << log.join(u'\n');
+            qInfo().noquote() << key << processes << '\n' << log.join(u'\n');
             for (const auto& problem : std::as_const(problems_)) {
                 qInfo().noquote() << problem;
             }
@@ -211,15 +203,15 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(episode(2).state, library::WatchState::Watching, 20'000);
             QVERIFY2(episode(2).positionMs < 15'000,
                      qPrintable(QString::number(episode(2).positionMs)));
-            QCOMPARE(said, (QStringList{QStringLiteral("1"), QStringLiteral("2")}));
         }
+        QCOMPARE(episode(3).state, library::WatchState::Unwatched);
 
         // Two starts in a row: only the last one stays.
         QVERIFY(player->play(request(3)));
         QVERIFY(player->play(request(3, 10'000)));
         QTRY_VERIFY_WITH_TIMEOUT(episode(3).positionMs >= 9'000, 60'000);
         QVERIFY(player->isTracking());
-        QCOMPARE(said.last(), QStringLiteral("3"));
+        QCOMPARE(episode(3).state, library::WatchState::Watching);
         if (app.flatpakId.isEmpty() && *id != platform::PlayerId::Clapper) {
             const auto last = processes.last();
             QTRY_VERIFY_WITH_TIMEOUT(

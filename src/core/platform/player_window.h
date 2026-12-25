@@ -17,7 +17,6 @@ struct PlayerWindowSample {
     QString fileName; // the file on view, from the window title
     qint64 positionMs = 0;
     qint64 durationMs = 0;
-    bool paused = false;
 };
 
 // What PotPlayer's window of process `pid` shows while it plays or is paused; none while it

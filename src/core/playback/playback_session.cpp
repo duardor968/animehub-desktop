@@ -24,8 +24,6 @@ constexpr qint64 kSeekAgainMs = 900;
 // player goes on to the next file before saying another.
 constexpr qint64 kSeenWaitMs = 800;
 constexpr qint64 kAtEndMs = 1500;
-// How long a player says that nothing plays before it is so, and not a change of file.
-constexpr qint64 kSilenceMs = 3000;
 
 QString episodeKey(const QString& slug, double number) {
     return slug + QLatin1Char('\n') + QString::number(number, 'g', 15);
@@ -82,7 +80,6 @@ void PlaybackSession::finish() {
     if (following_) {
         save(true);
         following_ = false;
-        announce();
     }
     stopFollowing();
 }
@@ -91,7 +88,6 @@ void PlaybackSession::close() {
     if (following_) {
         save(true);
         following_ = false;
-        announce();
     }
     closePlayer();
 }
@@ -153,9 +149,6 @@ void PlaybackSession::setDuration(qint64 ms) {
 }
 
 void PlaybackSession::setPosition(qint64 ms) {
-    playing_ = true;
-    silent_.invalidate();
-    announce();
     if (start_ms_ > 0) {
         if (!starting_.isValid()) {
             starting_.start();
@@ -181,37 +174,6 @@ void PlaybackSession::setPosition(qint64 ms) {
         seen_ = true;
     }
     save(false);
-}
-
-void PlaybackSession::setPaused(bool paused) {
-    paused_ = paused;
-    if (playing_) {
-        announce();
-    }
-}
-
-void PlaybackSession::nothingPlaying(bool certain) {
-    if (!playing_) {
-        return;
-    }
-    if (!silent_.isValid()) {
-        silent_.start();
-    }
-    if (certain || silent_.elapsed() >= kSilenceMs) {
-        playing_ = false;
-        announce();
-    }
-}
-
-void PlaybackSession::announce() {
-    const auto now = following_ && playing_ ? episode_ : std::nullopt;
-    const bool paused = now && paused_;
-    if (now == announced_ && paused == announced_paused_) {
-        return;
-    }
-    announced_ = now;
-    announced_paused_ = paused;
-    emit playbackChanged(now ? now->slug : QString(), now ? now->number : 0, paused);
 }
 
 void PlaybackSession::reachedEnd() {

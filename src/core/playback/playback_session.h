@@ -41,9 +41,6 @@ public:
 signals:
     // The library state of this episode changed (progress, watched).
     void progressChanged(const QString& slug, double number);
-    // What plays now, when it changes: the episode and whether it is paused. An empty slug when
-    // it is none of the library's, stopped or no longer followed.
-    void playbackChanged(const QString& slug, double number, bool paused);
     // The player closed.
     void gone();
     // The player started, and it cannot be followed.
@@ -78,10 +75,6 @@ protected:
     void setDuration(qint64 ms);
     // Playing or paused there.
     void setPosition(qint64 ms);
-    void setPaused(bool paused);
-    // Nothing plays: at once when the player is `certain`; otherwise once it has said so for a
-    // few seconds, as it also does between two files.
-    void nothingPlaying(bool certain = false);
     // The player reached the end of the file.
     void reachedEnd();
 
@@ -113,7 +106,6 @@ private:
     [[nodiscard]] PlaylistItem* itemOf(const Episode& episode); // or null
     void save(bool final_save);
     void watchSharing();
-    void announce();
 
     library::LibraryRepository& library_;
     QList<PlaylistItem> items_;
@@ -136,12 +128,6 @@ private:
     QElapsedTimer asked_; // since the last seek()
     QHash<QString, Episode> known_;
     QSet<QString> watched_; // episodes already marked watched in this session
-
-    bool playing_ = false;
-    bool paused_ = false;
-    QElapsedTimer silent_; // since the player first said that nothing plays
-    std::optional<Episode> announced_;
-    bool announced_paused_ = false;
 };
 
 } // namespace animehub::playback

@@ -274,20 +274,16 @@ private slots:
                                                   .durationMs = 1'430'000});
         window->push(platform::PlayerWindowSample{.fileName = QStringLiteral("Copia.mp4"),
                                                   .positionMs = 150'000,
-                                                  .durationMs = 1'430'000,
-                                                  .paused = true});
+                                                  .durationMs = 1'430'000});
         playback::PlaylistTracker tracker(*library_, {folder_, other}, {},
                                           {.sample = [window] { return window->next(); }},
                                           std::chrono::milliseconds(10));
-        QSignalSpy playing(&tracker, &playback::PlaylistTracker::playbackChanged);
         QTRY_VERIFY_WITH_TIMEOUT(window->drained(), 5000);
-        QTRY_COMPARE(playing.size(), 1);
-        QCOMPARE(playing.first(), (QVariantList{kSlug, 12.0, true}));
+        QTRY_COMPARE(episode(12).positionMs, 150'000);
         tracker.finish();
-        QCOMPARE(playing.size(), 2);
-        QCOMPARE(playing.last(), (QVariantList{QString(), 0.0, false}));
         QCOMPARE(episode(10).state, library::WatchState::Unwatched);
         QCOMPARE(episode(11).state, library::WatchState::Unwatched);
+        QCOMPARE(episode(12).state, library::WatchState::Watching);
         QCOMPARE(episode(12).positionMs, 150'000);
     }
 

@@ -205,12 +205,8 @@ void VlcSession::enqueueRest() {
 
 void VlcSession::followStatus(const QJsonObject& status) {
     const auto state = status.value(u"state").toString();
-    if (!following()) {
-        return;
-    }
-    if (state != u"playing" && state != u"paused") {
-        nothingPlaying(); // stopped, or between two files: what was seen last stands
-        return;
+    if (!following() || (state != u"playing" && state != u"paused")) {
+        return; // stopped, or between two files: what was seen last stands
     }
     const int id = status.value(u"currentplid").toInt(-1);
     if (const auto file = files_.constFind(id); file != files_.cend()) {
@@ -241,7 +237,6 @@ void VlcSession::applyStatus(const QJsonObject& status, const QString& file) {
         return; // still opening
     }
     playing(file);
-    setPaused(status.value(u"state").toString() == u"paused");
     setDuration(length * 1000);
     setPosition(status.value(u"time").toInteger() * 1000);
 }

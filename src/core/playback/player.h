@@ -141,10 +141,6 @@ public:
 signals:
     // The library state of this episode changed (progress, watched).
     void progressChanged(const QString& slug, double number);
-    // What plays in the player followed, when it changes: it starts, pauses, goes on, is another
-    // episode or ends (empty slug, as for a file that is not the library's). A player that is
-    // only opened says nothing.
-    void playbackChanged(const QString& slug, double number, bool paused);
     // The player opened, and its playback cannot be followed; or it could not open, once the
     // system said which one or which graphics card, or the previous one closed. Said to the
     // person.

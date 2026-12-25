@@ -85,11 +85,9 @@ void PlaylistTracker::sample() {
 void PlaylistTracker::apply(const std::optional<platform::PlayerWindowSample>& sample) {
     // Stopped, between two files or behind a dialog: what was seen last stands.
     if (!sample) {
-        nothingPlaying();
         return;
     }
     playing(sample->fileName);
-    setPaused(sample->paused);
     setDuration(sample->durationMs);
     setPosition(sample->positionMs);
 }

@@ -1434,11 +1434,12 @@ private slots:
         QCOMPARE(viewings(), (QStringList{QStringLiteral("1 left"), QStringLiteral("2 left")}));
     }
 
-    // What plays, as it changes: it starts, pauses, goes on, is another episode and ends.
-    void saysWhatPlays() {
+    // What mpv tells while paused counts as when it plays: a jump is kept, the next one on the list
+    // is another episode, and both stay where they were.
+    void keepsWhereAPausedEpisodeIs() {
         const auto first = addEpisode(1);
-        addEpisode(2);
-        const auto config = headlessConfig(QStringLiteral("loop-file=inf\n"));
+        const auto second = addEpisode(2);
+        const auto config = headlessConfig(QStringLiteral("pause=yes\n"));
         QString server;
         QStringList arguments;
         Player player(*library_,
@@ -1450,34 +1451,50 @@ private slots:
                                                 .startMpv = launcher(server, arguments)};
                       },
                       {});
-        QStringList said;
-        QObject::connect(
-            &player, &Player::playbackChanged, &player,
-            [&](const QString& slug, double number, bool paused) {
-                said.append(slug.isEmpty() ? QStringLiteral("-")
-                                           : QString::number(number) +
-                                                 (paused ? QStringLiteral(" paused") : QString()));
-            });
         QVERIFY(player.play({.slug = QStringLiteral("clip"),
                              .number = 1,
                              .filePath = first,
                              .title = QStringLiteral("Clip · Episodio 1")}));
         MpvClient client;
         QTRY_VERIFY_WITH_TIMEOUT(client.connectTo(socketName(server)), 15'000);
-        // It repeats: a check that fails must not leave it running.
+        // It never ends by itself: a check that fails must not leave it running.
         const auto quit = qScopeGuard([&client] { client.send({QStringLiteral("quit")}); });
-        QTRY_COMPARE_WITH_TIMEOUT(said, QStringList{QStringLiteral("1")}, 10'000);
-        client.send({QStringLiteral("set_property"), QStringLiteral("pause"), true});
-        QTRY_COMPARE_WITH_TIMEOUT(said.last(), QStringLiteral("1 paused"), 10'000);
-        client.send({QStringLiteral("set_property"), QStringLiteral("pause"), false});
-        QTRY_COMPARE_WITH_TIMEOUT(said.last(), QStringLiteral("1"), 10'000);
+        QString path; // the file open, once it has a position
+        QString opening;
+        client.onChange = [&](const QString& name, const QJsonValue& value) {
+            if (name == u"path") {
+                opening = value.toString();
+                path.clear();
+            } else if (name == u"time-pos" && value.isDouble()) {
+                path = opening;
+            }
+        };
+        client.observe(1, QStringLiteral("path"));
+        client.observe(2, QStringLiteral("time-pos"));
+        // A tenth to and fro: mpv tells nothing of a jump to where it is, and AnimeHub may not be
+        // listening yet at the first.
+        bool forth = false;
+        const auto jump = [&](double seconds) {
+            forth = !forth;
+            client.send({QStringLiteral("seek"), forth ? seconds : seconds + 0.1,
+                         QStringLiteral("absolute+exact")});
+        };
+        const auto isAt = [this](double number, qint64 ms) {
+            return positionOf(number) >= ms - 50 && positionOf(number) <= ms + 150;
+        };
+
+        QTRY_COMPARE_WITH_TIMEOUT(path, native(first), 10'000);
+        QCOMPARE(stateOf(1), library::WatchState::Unwatched);
+        QTRY_VERIFY_WITH_TIMEOUT((jump(2), isAt(1, 2000)), 10'000);
+        QCOMPARE(stateOf(1), library::WatchState::Watching);
         client.send({QStringLiteral("playlist-next")});
-        QTRY_COMPARE_WITH_TIMEOUT(said.last(), QStringLiteral("2"), 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(path, native(second), 10'000);
+        QTRY_VERIFY_WITH_TIMEOUT((jump(1), isAt(2, 1000)), 10'000);
         client.send({QStringLiteral("quit")});
         QTRY_VERIFY_WITH_TIMEOUT(!player.isTracking(), 10'000);
-        QCOMPARE(said,
-                 (QStringList{QStringLiteral("1"), QStringLiteral("1 paused"), QStringLiteral("1"),
-                              QStringLiteral("2"), QStringLiteral("-")}));
+        QVERIFY2(isAt(1, 2000), qPrintable(QString::number(positionOf(1))));
+        QVERIFY2(isAt(2, 1000), qPrintable(QString::number(positionOf(2))));
+        QCOMPARE(stateOf(2), library::WatchState::Watching);
     }
 
     // Going back to an episode goes on where it was left, not at the minute the player was opened

@@ -328,7 +328,6 @@ class PlayerSessionsTest final : public QObject {
     QList<QStringList> started_;
     std::unique_ptr<Player> player_;
     QStringList problems_;
-    QStringList said_; // what plays: "2", "2 paused", "-"
 
     [[nodiscard]] QString path(int number) const {
         return QDir::toNativeSeparators(root_->filePath(
@@ -409,13 +408,6 @@ class PlayerSessionsTest final : public QObject {
             *library_, [this] { return settings_; }, [](const QString&) { return false; });
         connect(player_.get(), &Player::problem, this,
                 [this](const QString& text) { problems_.append(text); });
-        connect(player_.get(), &Player::playbackChanged, this,
-                [this](const QString& slug, double number, bool paused) {
-                    said_.append(slug.isEmpty()
-                                     ? QStringLiteral("-")
-                                     : QString::number(number) +
-                                           (paused ? QStringLiteral(" paused") : QString()));
-                });
     }
 
 private slots:
@@ -438,7 +430,6 @@ private slots:
         }
         started_.clear();
         problems_.clear();
-        said_.clear();
     }
 
     void cleanup() {
@@ -506,14 +497,11 @@ private slots:
         const int stopped = vlc.looks;
         QTRY_VERIFY_WITH_TIMEOUT(vlc.looks >= stopped + 2, 10'000);
         QVERIFY(player_->isTracking());
-        // Still stopped a while later, nothing plays; a moment of it, between two files, says none.
-        const QStringList played{QStringLiteral("1"), QStringLiteral("2"),
-                                 QStringLiteral("2 paused"), QStringLiteral("-")};
-        QTRY_COMPARE_WITH_TIMEOUT(said_, played, 10'000);
 
-        // AnimeHub closes: what was seen last is kept, and VLC is told nothing.
+        // AnimeHub closes: what was seen last, paused, is kept, and VLC is told nothing.
         player_.reset();
         QCOMPARE(episode(2).positionMs, 140'000);
+        QCOMPARE(episode(2).state, library::WatchState::Watching);
         QCOMPARE(episode(3).state, library::WatchState::Unwatched);
         QCOMPARE(vlc.quits, 0);
 
@@ -544,9 +532,11 @@ private slots:
         vlc.show(1, 0);
         QTRY_COMPARE_WITH_TIMEOUT(vlc.seeks, QList<int>{700}, 10'000);
         QCOMPARE(ofOther(4).positionMs, 700'000);
-        QTRY_COMPARE_WITH_TIMEOUT(said_.last(), QStringLiteral("4"), 10'000);
+        QCOMPARE(ofOther(4).state, library::WatchState::Watching);
         vlc.show(1, 1'439);
-        QTRY_COMPARE_WITH_TIMEOUT(watched().size(), 2, 10'000);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            watched(), (QStringList{QStringLiteral("frieren 1"), QStringLiteral("dandadan 4")}),
+            10'000);
         // Back to it, it is where the person leaves it.
         vlc.show(2, 200);
         QTRY_COMPARE_WITH_TIMEOUT(ofOther(5).positionMs, 200'000, 10'000);
@@ -780,12 +770,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 104'000, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
 
+        // Paused, a jump counts; stopped, it says 0: what was seen last stands.
         mpc.tell(0x50000002, QStringLiteral("1"));
-        QCoreApplication::processEvents();
-        QCOMPARE(said_, (QStringList{QStringLiteral("1"), QStringLiteral("2"),
-                                     QStringLiteral("2 paused")}));
-
-        // Stopped, it says 0: what was seen last stands.
         mpc.tell(0x50000008, QStringLiteral("161.000"));
         mpc.tell(0x50000002, QStringLiteral("2"));
         mpc.tell(0x50000007, QStringLiteral("0.000"));
@@ -795,7 +781,7 @@ private slots:
         QVERIFY(player_->play(request(3)));
         QTRY_VERIFY_WITH_TIMEOUT(mpc.closed, 10'000);
         QTRY_COMPARE(episode(2).positionMs, 161'000);
-        QCOMPARE(said_.last(), QStringLiteral("-"));
+        QCOMPARE(episode(2).state, library::WatchState::Watching);
 
         // AnimeHub closes: the player is left alone, and what it still tells goes nowhere.
         FakeMpc next(started_.at(1));
@@ -869,11 +855,11 @@ private slots:
         mpc.open(QStringLiteral("Cap.mp4"));
         mpc.tell(0x50000007, QStringLiteral("1439.000"));
         QCoreApplication::processEvents();
-        QCOMPARE(said_, (QStringList{QStringLiteral("3"), QStringLiteral("-")}));
         player_.reset();
         QCOMPARE(episode(10).state, library::WatchState::Unwatched);
         QCOMPARE(episode(11).state, library::WatchState::Unwatched);
         QCOMPARE(episode(3).positionMs, 130'000);
+        QCOMPARE(episode(3).state, library::WatchState::Watching);
     }
 
     // Windows of other programs are not heard.
@@ -954,22 +940,22 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(episode(2).positionMs, 109'000, 10'000);
         QCOMPARE(episode(1).state, library::WatchState::Watched);
         QCOMPARE(haruna.jumps.size(), 2); // only the first file starts later
+        // Paused, a jump counts.
         haruna.status = QStringLiteral("Paused");
-        QTRY_COMPARE_WITH_TIMEOUT(
-            said_,
-            (QStringList{QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("2 paused")}),
-            10'000);
+        haruna.position = 115'000;
+        const int paused = haruna.looks;
+        QTRY_VERIFY_WITH_TIMEOUT(haruna.looks >= paused + 2, 10'000);
 
-        // Stopped, it says 0.
+        // Stopped, it says 0: what was seen last stands.
         haruna.status = QStringLiteral("Stopped");
         haruna.position = 0;
         const int stopped = haruna.looks;
         QTRY_VERIFY_WITH_TIMEOUT(haruna.looks >= stopped + 2, 10'000);
-        QCOMPARE(episode(2).positionMs, 109'000);
 
-        // Another episode waits for this one to close, and then opens.
+        // Another episode saves this one, waits for it to close, and then opens.
         QVERIFY(player_->play(request(3)));
-        QCOMPARE(said_.last(), QStringLiteral("-"));
+        QCOMPARE(episode(2).positionMs, 115'000);
+        QCOMPARE(episode(2).state, library::WatchState::Watching);
         QTRY_COMPARE_WITH_TIMEOUT(started_.size(), 2, 10'000);
         QVERIFY(!haruna.bus.interface()->isServiceRegistered(haruna.service));
         QVERIFY(other.bus.interface()->isServiceRegistered(other.service));
@@ -1001,7 +987,6 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(haruna.jumps, (QList<qlonglong>{700'000, 700'000}), 10'000);
         QCOMPARE(ofOther(4).positionMs, 700'000);
         haruna.position = 900'000;
-        QTRY_COMPARE_WITH_TIMEOUT(said_.last(), QStringLiteral("4"), 10'000);
         const int looks = haruna.looks;
         QTRY_VERIFY_WITH_TIMEOUT(haruna.looks >= looks + 2, 10'000);
         player_.reset();
