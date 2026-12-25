@@ -25,7 +25,7 @@ Item {
     readonly property bool narrow: width < 1000
     readonly property bool moving: downloads.headerMode === DownloadsView.Active
     // The figures, beside the words of the series or, narrow, under them.
-    readonly property real figuresRoom: narrow ? 260 : 420
+    readonly property real figuresRoom: narrow ? 300 : 420
     // What the speed takes under the words: all of it, or only the foot of the horizon.
     property real speedFoot: moving ? (narrow ? 104 : 24) : 0
     readonly property real overhang: narrow ? 0 : speedFoot
