@@ -113,6 +113,50 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 2, kDownloadTestTimeout);
     }
 
+    // What JDownloader has cannot be held: failed there and added again with the switch off, it is
+    // tried again, and only what is new waits. One it never answered for is not sent twice.
+    void whatFailedInJDownloaderIsTriedAgainWithTheSwitchOff() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        f_.server->json("/downloadsV2/queryLinks", R"({"data":{}})");
+        const auto fails = [this] {
+            QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->state, TaskState::Failed,
+                                      kDownloadTestTimeout);
+            QVERIFY(f_.taskFor(kFrieren, 1)->handedOver());
+        };
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        fails();
+        f_.enqueueStartsQueue = false;
+        const auto again = f_.enqueueMany(kFrieren, {1});
+        QCOMPARE(again->restarted, 1);
+        QVERIFY(again->started);
+        QCOMPARE(again->taskIds, QList{f_.taskFor(kFrieren, 1)->id});
+        QCOMPARE(f_.manager->heldCount(), 0);
+        fails();
+        QVERIFY(f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual));
+        QVERIFY(f_.taskFor(kFrieren, 1)->state != TaskState::Failed);
+        fails();
+        const auto more = f_.enqueueMany(kFrieren, {1, 2});
+        QCOMPARE(more->added, 1);
+        QCOMPARE(more->restarted, 1);
+        QVERIFY(!more->started);
+        QVERIFY(f_.taskFor(kFrieren, 2)->held);
+        fails();
+        QCOMPARE(jd.submissions, 1);
+
+        auto unanswered = *f_.taskFor(kFrieren, 1);
+        unanswered.engineJobId = 0;
+        QVERIFY(f_.repository->save(unanswered));
+        f_.restart();
+        const auto refused = f_.enqueueMany(kFrieren, {1});
+        QCOMPARE(refused->restarted, 0);
+        QVERIFY(!refused->started);
+        QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Failed);
+    }
+
     void jdCanonicalDestinationNeverOverwritesExistingCopy() {
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();

@@ -48,7 +48,7 @@ struct DownloadSettings {
 // What a request for several episodes did.
 struct Enqueued {
     int added = 0;
-    int restarted = 0; // paused or failed ones that go on; none while what is added is held
+    int restarted = 0; // paused or failed ones that go on
     QList<qint64> taskIds;
     // false when it waits for the person (Task::held), for the queue to resume or for its schedule
     bool started = true;

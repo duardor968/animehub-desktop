@@ -1059,7 +1059,8 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         Enqueued remote_result{.added = static_cast<int>(created->size()), .taskIds = *ids};
         pump();
-        const bool waits = held && !created->isEmpty();
+        const bool waits =
+            std::ranges::any_of(*ids, [this](qint64 id) { return tasks_.value(id).held; });
         remote_result.started = forced || (!waits && queueRunning() && scheduleAllowsNormal());
         return remote_result;
     }
@@ -1137,7 +1138,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
     }
     pump();
-    const bool waits = held && (!fresh.isEmpty() || !stopped.isEmpty());
+    const bool waits = held && (!fresh.isEmpty() || result.restarted < stopped.size());
     result.started = forced || (!waits && queueRunning() && scheduleAllowsNormal());
     return result;
 }
@@ -3014,12 +3015,13 @@ void DownloadManager::planAgain(Plan& plan, qint64 id, bool resume, TaskOrigin o
     if (task.held && origin == TaskOrigin::Automatic) {
         return; // only the person starts it
     }
-    if (!held) {
+    // What JDownloader has cannot be held.
+    if (!held || task.handedOver()) {
         planRestart(plan, id, resume);
         return;
     }
-    // Paused with the queue, it goes on with it; what JDownloader has cannot be held.
-    if ((task.state == TaskState::Paused && task.pausedWithAll) || task.handedOver()) {
+    // Paused with the queue, it goes on with it.
+    if (task.state == TaskState::Paused && task.pausedWithAll) {
         return;
     }
     planRetry(plan, id);

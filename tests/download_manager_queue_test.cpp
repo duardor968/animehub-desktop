@@ -185,6 +185,24 @@ private slots:
         QCOMPARE(sha256File(created->targetPath), megaVectors().value(u"plainSha256").toString());
     }
 
+    // The same of one added for later: it is no longer held.
+    void whatIsHeldAndTurnsOutWholeIsFinished() {
+        servePixeldrain(64);
+        f_.enqueueStartsQueue = false;
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        auto task = *f_.taskFor(kFrieren, 1);
+        QVERIFY(task.held);
+        task.targetPath += QStringLiteral(".mp4");
+        task.bytesTotal = 64;
+        QVERIFY(f_.repository->save(task));
+        QTest::qWait(20); // the clock of the disk goes behind
+        FakeTransferEngine::writeBytes(task.targetPath, QByteArray(64, 'v'));
+        f_.restart();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(task.id)->state, TaskState::Completed,
+                                  kDownloadTestTimeout);
+        QCOMPARE(f_.manager->heldCount(), 0);
+    }
+
     void downloadsAgainWhenTheFileIsCorrupt() {
         f_.resolveTo(resolution({{"MEGA", megaUrl()}}));
         f_.serveMegaApi();
@@ -867,6 +885,42 @@ private slots:
         QCOMPARE(f_.resolved().size(), asked);
     }
 
+    // Whether what is asked for goes, or something else has to happen first: the notice says it.
+    void whatIsAddedSaysWhetherItGoes() {
+        servePixeldrain(64 * 1024);
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        f_.maxConcurrent = 10;
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        QTRY_VERIFY_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state == TaskState::Downloading &&
+                                     f_.taskFor(kBebop, 2)->state == TaskState::Downloading,
+                                 kDownloadTestTimeout);
+        f_.enqueueStartsQueue = false;
+        const auto going = f_.enqueueMany(kBebop, {1});
+        QCOMPARE(going->added + going->restarted, 0);
+        QVERIFY(going->started);
+        // Paused with all of them, it goes on with them and not before, though the queue runs.
+        f_.manager->pauseAll();
+        QVERIFY(f_.manager->queueRunning());
+        QVERIFY(!f_.enqueueMany(kBebop, {1})->started);
+        QVERIFY(!f_.taskFor(kBebop, 1)->held);
+
+        // Forced, it goes whatever the switch and the queue say, and so does a request.
+        f_.manager->setQueueRunning(false);
+        const DownloadSettings sent{.directory = f_.root->filePath(QStringLiteral("Sent")),
+                                    .enqueueStartsQueue = false};
+        for (const auto& request : {QString(), QStringLiteral("request")}) {
+            const auto& slug = request.isEmpty() ? kFrieren : kDandadan;
+            const auto forced = f_.manager->enqueueMany(
+                slug, {1}, titleOf(slug), TaskOrigin::Manual, request, sent, EnqueuePolicy::Force);
+            QCOMPARE(forced->added, 1);
+            QVERIFY(forced->started);
+            QVERIFY(!f_.taskFor(slug, 1)->held);
+            QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(slug, 1)->state, TaskState::Downloading,
+                                      kDownloadTestTimeout);
+        }
+        QCOMPARE(f_.manager->heldCount(), 0);
+    }
+
     // New episodes and those a rule keeps come with the switch off too; the queue runs or waits
     // as it did. What another device asks for is the person's: held, and once.
     void onlyWhatThePersonAddsIsHeld() {
@@ -896,9 +950,13 @@ private slots:
         QCOMPARE(f_.manager->heldCount(), 2);
         QVERIFY(f_.manager->queueRunning());
         f_.manager->resume(f_.taskFor(kFrieren, 1)->id);
-        QCOMPARE(ask()->added, 0); // its answer was lost: the same request again
+        const auto again = ask(); // its answer was lost: the same request again
+        QCOMPARE(again->added, 0);
+        QVERIFY(!again->started); // one of them waits
         QCOMPARE(f_.manager->heldCount(), 1);
         QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Queued);
+        f_.manager->resume(f_.taskFor(kFrieren, 2)->id);
+        QVERIFY(ask()->started);
     }
 
     void globalQueuePauseHoldsNormalTasksWhileForcedRunsInForcedOnlyMode() {
