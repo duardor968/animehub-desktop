@@ -15,8 +15,6 @@
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
-#include <system_error>
 #include <utility>
 
 namespace animehub::downloads {
@@ -97,28 +95,12 @@ qint64 roomAt(const QString& directory) {
     return storage.isValid() ? storage.bytesAvailable() : 0;
 }
 
-// Whether a folder can be reached. Qt says a junction is there though its disk is not.
-bool isThere(const QString& folder) {
-    std::error_code error;
-    return std::filesystem::exists(QFileInfo(folder).filesystemFilePath(), error);
-}
-
 QString folderOf(const QString& path) {
     return QFileInfo(path).absolutePath();
 }
 
-// Those of `paths` in a folder where at least one is there: its disk is.
-QStringList inFolders(const QStringList& paths) {
-    QSet<QString> folders;
-    QStringList files;
-    for (const auto& path : paths) {
-        if (const auto folder = folderOf(path);
-            folders.contains(folder) || QFileInfo::exists(path)) {
-            folders.insert(folder);
-            files.append(path);
-        }
-    }
-    return files;
+bool isHere(FileState state) {
+    return state == FileState::Here || state == FileState::BeingWritten;
 }
 
 bool watched(const EpisodeState& episode) {
@@ -242,17 +224,10 @@ void KeepAhead::start(bool acts, bool restored) {
     }
     for (auto work = works_.begin(); work != works_.end(); ++work) {
         snapshot(*work, read_.value(work.key()).episodes);
-        if (restored) {
-            // The copy says nothing of this computer's disks: a file that is not there may be
-            // anywhere.
-            for (const auto& [number, path] : std::as_const(work->onDisk).asKeyValueRange()) {
-                if (disks.file(path) != FileState::Here) {
-                    work->lost.insert(number);
-                }
-            }
-        }
+        // Which of them are there, disksChanged() says once they have been looked for.
+        work->unseen = restored && !work->onDisk.isEmpty();
         // What was watched, or the room made, right before closing.
-        work->wanted = work->lost.isEmpty();
+        work->wanted = !work->unseen;
         due_.insert(work.key());
         timer_.start();
     }
@@ -372,7 +347,7 @@ Stored<void> KeepAhead::setRule(const QString& slug, KeepAheadRule rule) {
                 snapshot(work, *episodes);
             }
             if (acts_) {
-                services_.downloads.disks().learn(inFolders(work.onDisk.values()));
+                services_.downloads.disks().learn(work.onDisk.values());
             }
             works_.insert(slug, work);
         }
@@ -389,7 +364,7 @@ Stored<int> KeepAhead::bringBack(const BinnedEpisodes& binned, bool stay) {
     auto& disks = services_.downloads.disks();
     disks.lookAgain();
     if (std::ranges::any_of(binned.files, [&disks](const library::TrashedFile& file) {
-            return disks.folder(folderOf(file.path)) == FileState::Away;
+            return isAway(disks.folder(folderOf(file.path)));
         })) {
         // They would come back to whatever has the place of their disk.
         return std::unexpected(
@@ -437,7 +412,6 @@ std::optional<BinnedEpisodes> KeepAhead::lookNow(const QString& slug) {
     }
     due_.remove(slug);
     read_.remove(slug);
-    hides_.reset();
     services_.downloads.disks().lookAgain();
     works_[slug].queued.clear();
     return look(slug);
@@ -605,7 +579,6 @@ void KeepAhead::later(const QString& slug) {
 void KeepAhead::lookAtDue() {
     QElapsedTimer turn;
     turn.start();
-    hides_.reset();
     services_.downloads.disks().lookAgain();
     due_.removeIf([this](const QString& slug) { return !works_.contains(slug); });
     QStringList unread;
@@ -797,12 +770,21 @@ void KeepAhead::disksChanged() {
             }
         }
     }
-    const auto apart = [&disks](const QString& path) { return disks.isApart(path); };
+    const auto lost = [&disks](const QString& path) { return disks.isLost(path); };
     for (auto work = works_.begin(); work != works_.end(); ++work) {
+        if (std::exchange(work->unseen, false)) {
+            const auto files = work->onDisk;
+            for (const auto& [number, path] : files.asKeyValueRange()) {
+                if (lost(path)) {
+                    work->lost.insert(number);
+                }
+            }
+            work->wanted = work->wanted || work->lost.isEmpty();
+        }
         // What is lost from now on no longer counts as downloaded.
         work->wanted =
-            work->wanted || (work->lost.isEmpty() && (std::ranges::any_of(work->onDisk, apart) ||
-                                                      std::ranges::any_of(work->away, apart)));
+            work->wanted || (work->lost.isEmpty() && (std::ranges::any_of(work->onDisk, lost) ||
+                                                      std::ranges::any_of(work->away, lost)));
         if ((work->wanted || !work->finished.isEmpty() || !work->away.isEmpty() ||
              !work->again.isEmpty() || !work->binned.isEmpty()) &&
             !due_.contains(work.key())) {
@@ -835,7 +817,7 @@ void KeepAhead::missGone(const QString& slug, Work& work, const Episodes& episod
         const auto state = stateOf(file.value(), false);
         // There, though the library let it go: its disk came back meanwhile, unless the person
         // gave the video to another episode.
-        const auto holds = state == FileState::Here || state == FileState::BeingWritten
+        const auto holds = isHere(state)
                                ? services_.library.repository().episodeFileMappings(file.value())
                                : Stored<QList<std::tuple<QString, double>>>();
         if (state == FileState::Deleted || (holds && !holds->isEmpty())) {
@@ -852,34 +834,16 @@ void KeepAhead::missGone(const QString& slug, Work& work, const Episodes& episod
 }
 
 bool KeepAhead::wouldHide(const QString& directory, const Work& work) {
-    const auto inside = [&](const QString& path) { return util::isInside(path, directory); };
-    if (isThere(directory)) {
-        QSet<QString> folders{directory};
-        for (const auto& files : {work.onDisk, work.away}) {
-            for (const auto& path : files) {
-                if (inside(path)) {
-                    folders.insert(folderOf(path));
-                }
+    QSet<QString> folders{directory};
+    for (const auto& files : {work.onDisk, work.away}) {
+        for (const auto& path : files) {
+            if (util::isInside(path, directory)) {
+                folders.insert(folderOf(path));
             }
         }
-        return !std::ranges::all_of(folders,
-                                    [this](const QString& folder) { return isUsable(folder); });
     }
-    auto& disks = services_.downloads.disks();
-    if (!disks.ready() || disks.folder(directory) == FileState::Away) {
-        return true;
-    }
-    // Deleted, or renamed, with all it had: only one that had nothing is made again.
-    if (!hides_) {
-        const auto had = [&](const QString& path) { return inside(path) && !disks.isLost(path); };
-        const auto files = services_.library.repository().episodeFiles();
-        hides_ = !files || std::ranges::any_of(*files, had,
-                                               [](const auto& file) { return std::get<2>(file); });
-        for (const auto& other : std::as_const(works_)) {
-            hides_ = *hides_ || std::ranges::any_of(other.away, had);
-        }
-    }
-    return *hides_;
+    return !std::ranges::all_of(folders,
+                                [this](const QString& folder) { return isUsable(folder); });
 }
 
 bool KeepAhead::reunite(const QString& slug, Work& work, const Episodes& episodes) {
@@ -943,7 +907,7 @@ void KeepAhead::learn(const QString& slug, Work& work, const Episodes& episodes)
         }
     }
     work.arrived.clear();
-    services_.downloads.disks().learn(inFolders(files));
+    services_.downloads.disks().learn(files);
 }
 
 std::optional<BinnedEpisodes> KeepAhead::look(const QString& slug) {
@@ -979,7 +943,7 @@ std::optional<BinnedEpisodes> KeepAhead::look(const QString& slug) {
         if (episode && watched(*episode)) {
             return false;
         }
-        if (services_.downloads.disks().folder(folderOf(file.path)) == FileState::Away) {
+        if (isAway(services_.downloads.disks().folder(folderOf(file.path)))) {
             return false; // once its disk is back
         }
         back.append(file);
@@ -1069,9 +1033,6 @@ QList<double> KeepAhead::wantedOf(const QString& slug, const Work& work,
 bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
     auto& downloads = services_.downloads;
     const auto settings = services_.settings();
-    if (!work.away.isEmpty() && !isUsable(settings.directory)) {
-        return false; // once the disk is back
-    }
     const auto wanted = wantedOf(slug, work, reading);
     qint64 largest = 0;
     QList<double> missing;
@@ -1085,10 +1046,22 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
     if (missing.isEmpty()) {
         return false;
     }
-    if (settings.directory.isEmpty() || wouldHide(settings.directory, work)) {
+    if (settings.directory.isEmpty() || !downloads.disks().ready() ||
+        wouldHide(settings.directory, work)) {
         work.wanted = true; // once the folder, or its disk, is back
         return false;
     }
+    // Put back since the disks were looked at.
+    missing.removeIf([&](double number) {
+        const auto* episode = find(reading.episodes, number);
+        const auto path =
+            episode && !episode->filePath.isEmpty() ? episode->filePath : work.away.value(number);
+        if (path.isEmpty() || !isHere(stateOf(path, false))) {
+            return false;
+        }
+        downloads.disks().learn({path});
+        return true;
+    });
     const auto folder =
         services_.library.repository().workFolder(settings.directory, slug, reading.title);
     if (!folder) {
@@ -1096,7 +1069,7 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
         work.wanted = true;
         return false;
     }
-    if (!isUsable(*folder) || (isThere(*folder) && !QFileInfo(*folder).isReadable())) {
+    if (!isUsable(*folder) || (QFileInfo::exists(*folder) && !QFileInfo(*folder).isReadable())) {
         work.wanted = true; // what it has cannot be told
         return false;
     }
@@ -1255,15 +1228,18 @@ std::optional<BinnedEpisodes> KeepAhead::bin(const QString& slug, const QString&
         staying.insert(latest->number);
     }
     const auto directory = services_.settings().directory;
+    auto& disks = services_.downloads.disks();
+    disks.lookAgain(); // what goes to the bin is on its own disk at this moment
     QList<double> going;
     for (const auto& episode : episodes) {
         if (!watched(episode) || episode.filePath.isEmpty() || staying.contains(episode.number)) {
             continue;
         }
+        const auto state = disks.file(episode.filePath);
         if (util::isInside(episode.filePath, directory) &&
-            !services_.downloads.disks().isOwn(folderOf(episode.filePath))) {
+            (isAway(state) || state == FileState::Unknown)) {
             waits = true;
-        } else if (mayGo(slug, episode, directory)) {
+        } else if (state == FileState::Here && mayGo(slug, episode, directory)) {
             going.append(episode.number);
         }
     }
@@ -1303,8 +1279,6 @@ bool KeepAhead::mayGo(const QString& slug, const EpisodeState& episode, const QS
                return util::isInside(file.path, directory) && video.isFile() &&
                       // The one the library has, not another of the same name.
                       video.size() == file.size && holds && holds->size() == 1 &&
-                      // On the disk it was, not on one nobody knows.
-                      services_.downloads.disks().isOwn(folderOf(file.path)) &&
                       stateOf(file.path, false) == FileState::Here;
            });
 }

@@ -487,6 +487,9 @@ ApplicationWindow {
     Connections {
         target: window.app
         function onMessage(text, problem) { toast.show(text, problem) }
+        function onDiskOffered(text, file) {
+            toast.show(text, true, "Usar este disco", () => window.app.downloads.useDiskOf(file))
+        }
         function onPostUpdateReady(version) {
             if (!window.visible) {
                 window.pendingPostUpdateVersion = version

@@ -24,7 +24,7 @@ private:
     bool folder_there_ = true;
     bool update_ready_ = true;
     std::expected<void, QString> playback_;
-    library::Absence absence_ = library::Absence::Deleted; // why a file that is not there is not
+    library::FileState absence_ = library::FileState::Deleted; // of a file that is not there
 
     void click(Kind kind, const QList<NoticeTarget::Episodes>& items = {}) {
         seen_.clear();
@@ -94,7 +94,7 @@ private slots:
         folder_there_ = true;
         update_ready_ = true;
         playback_ = {};
-        absence_ = library::Absence::Deleted;
+        absence_ = library::FileState::Deleted;
     }
 
     void cleanup() {
@@ -171,7 +171,7 @@ private slots:
     void anEpisodeWithItsDiskAwaySaysSo() {
         QVERIFY(QFile::remove(put(kFrieren, 12)));
         QVERIFY(QFile::remove(put(kBebop, 1)));
-        absence_ = library::Absence::Away;
+        absence_ = library::FileState::Away;
         const auto away = u"El disco no está conectado."_s;
         click(Kind::Reveal, {{kFrieren, {12}}});
         QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, away}));
@@ -187,7 +187,7 @@ private slots:
         QCOMPARE(f_.listed(), (QList<Episode>{{kFrieren, 13}}));
 
         // One nobody can tell is downloaded by who asks for it.
-        absence_ = library::Absence::Lost;
+        absence_ = library::FileState::Lost;
         click(Kind::Reveal, {{kBebop, {1}}});
         QCOMPARE(seen_,
                  (QStringList{u"anime "_s + kBebop, u"El archivo no está en su carpeta."_s}));

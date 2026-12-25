@@ -298,23 +298,27 @@ public:
         return place() + QStringLiteral("/Anime");
     }
 
-    // Which disk a path is on, asked from any thread.
-    [[nodiscard]] downloads::KnownDisks::VolumeId volumeId() const {
-        return [now = now_, place = place()](const QString& path) {
+    // Which disk a path is on, asked from any thread. The system's is that of an empty mount point.
+    [[nodiscard]] downloads::KnownDisks::VolumeOf volumeOf() const {
+        return [now = now_, place = place()](const QString& path) -> platform::Volume {
             const QMutexLocker lock(&now->mutex);
-            return util::isInside(path, place) ? now->volume : QStringLiteral("system");
+            if (!util::isInside(path, place) || now->volume == u"system") {
+                return {.id = QStringLiteral("system"), .root = QDir::rootPath()};
+            }
+            return {.id = now->volume, .root = place, .temporary = now->volume == u"memory"};
         };
     }
 
     // With `instead` "another disk", it has an empty download folder; with "an empty mount point",
-    // what is there is the system's disk; with "nothing", there is not even that.
+    // what is there is the system's disk; with "nothing", there is not even that until somebody
+    // makes it.
     void unplug(const QString& instead) {
         QVERIFY(QDir().rename(place(), shelf()));
         if (instead == u"another disk") {
             QVERIFY(QDir().mkpath(downloads()));
             set(QStringLiteral("other"));
-        } else if (instead == u"an empty mount point") {
-            QVERIFY(QDir().mkpath(place()));
+        } else {
+            QVERIFY(instead == u"nothing" || QDir().mkpath(place()));
             set(QStringLiteral("system"));
         }
     }
@@ -390,7 +394,7 @@ struct FakeDownloadFixture {
     std::chrono::milliseconds saveRetryInterval{20};
     std::chrono::milliseconds undoTime{20};
     std::function<qint64(const QString&)> freeSpace; // the disk's when empty
-    downloads::KnownDisks::VolumeId volumeId;        // the system's when empty
+    downloads::KnownDisks::VolumeOf volumeOf;        // the system's when empty
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -440,7 +444,7 @@ struct FakeDownloadFixture {
         saveRetryInterval = std::chrono::milliseconds(20);
         undoTime = std::chrono::milliseconds(20);
         freeSpace = {};
-        volumeId = {};
+        volumeOf = {};
         if (start_manager) {
             makeManager();
         }
@@ -497,7 +501,7 @@ struct FakeDownloadFixture {
                 saveRetryInterval,
                 undoTime,
                 freeSpace,
-                volumeId,
+                volumeOf,
                 std::chrono::milliseconds(20)},
             [this] {
                 return downloads::DownloadSettings{.directory = downloadsDir,

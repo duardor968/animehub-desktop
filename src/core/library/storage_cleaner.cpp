@@ -168,9 +168,12 @@ void StorageCleaner::cleanNext() {
         }
         const auto moved = offThread(
             this,
-            [path = file.path, others = job.nameSakes.of(file.path),
-             root = job.rules.downloadDirectory, disk = library_.disk(),
-             beside = job.result.bytes]() -> Moved {
+            [state = library_.stateOf(file.path), path = file.path,
+             others = job.nameSakes.of(file.path), root = job.rules.downloadDirectory,
+             disk = library_.disk(), beside = job.result.bytes]() -> Moved {
+                if (state != FileState::Here) {
+                    return {.kept = keptOn(state)};
+                }
                 const QFileInfo info(path);
                 if (!info.isFile()) {
                     return {.kept = Kept::Missing};
@@ -247,6 +250,10 @@ void StorageCleaner::restore(const QList<CleanedFile>& files) {
 void StorageCleaner::restoreNext() {
     auto& job = *job_;
     while (job.next < job.files.size() && job.error.isEmpty() && !job.stopped) {
+        if (isAway(library_.stateOf(job.files.at(job.next).file.path))) {
+            job.stopped = true; // it would come back to whatever has the place of its disk
+            break;
+        }
         const auto cleaned = job.files.at(job.next++);
         const auto back = offThread(
             this,

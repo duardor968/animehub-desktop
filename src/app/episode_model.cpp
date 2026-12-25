@@ -366,7 +366,7 @@ std::optional<downloads::Task> EpisodeModel::task(double number) const {
     return it == tasks_.end() ? std::nullopt : std::optional(*it);
 }
 
-void EpisodeModel::setAbsent(QHash<double, library::Absence> absent, QSet<double> elsewhere) {
+void EpisodeModel::setAbsent(QHash<double, library::FileState> absent, QSet<double> elsewhere) {
     if (absent == absent_ && elsewhere == elsewhere_) {
         return;
     }
@@ -377,11 +377,12 @@ void EpisodeModel::setAbsent(QHash<double, library::Absence> absent, QSet<double
 }
 
 bool EpisodeModel::hasFile(const library::EpisodeRecord& episode) const {
-    return !episode.filePath.isEmpty() && absent_.value(episode.number) != library::Absence::Lost;
+    return !episode.filePath.isEmpty() &&
+           absent_.value(episode.number, library::FileState::Here) != library::FileState::Lost;
 }
 
 bool EpisodeModel::isAway(const library::EpisodeRecord& episode) const {
-    return hasFile(episode) && absent_.value(episode.number) == library::Absence::Away;
+    return library::isAway(absent_.value(episode.number, library::FileState::Here));
 }
 
 bool EpisodeModel::missing(const library::EpisodeRecord& episode) const {
@@ -505,7 +506,7 @@ QList<QUrl> EpisodeModel::files(double number) const {
     const bool all = selected_.contains(number);
     QList<QUrl> files;
     for (const auto& episode : episodes_) {
-        if (hasFile(episode) && !isAway(episode) &&
+        if (hasFile(episode) && (!isAway(episode) || QFileInfo::exists(episode.filePath)) &&
             (episode.number == number || (all && selected_.contains(episode.number)))) {
             files.append(QUrl::fromLocalFile(episode.filePath));
         }
@@ -535,8 +536,8 @@ QString EpisodeModel::standing(const library::EpisodeRecord& episode) const {
             parts.append(QStringLiteral("No se pudo descargar"));
         }
         parts.append(display::download(*task));
-    } else if (const auto why = absent_.value(episode.number);
-               !episode.filePath.isEmpty() && why != library::Absence::None) {
+    } else if (const auto why = absent_.value(episode.number, library::FileState::Here);
+               why != library::FileState::Here) {
         parts.append(display::absence(why));
     } else if (!episode.filePath.isEmpty()) {
         parts.append(QStringLiteral("En disco"));

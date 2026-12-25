@@ -52,21 +52,25 @@ QString formatIdOf(const QString& path) {
 
 } // namespace
 
-QString volumeId(const QString& path) {
+Volume volumeOf(const QString& path) {
     const QStorageInfo storage(path);
     if (!QFileInfo::exists(path) || !storage.isValid()) {
         return {};
     }
+    const auto type = storage.fileSystemType();
+    Volume volume{.root = storage.rootPath(),
+                  .temporary = type == "tmpfs" || type == "ramfs" || type == "devtmpfs"};
     // The part of the disk that is mounted here: another one is another place.
     const auto part = u':' + QString::fromUtf8(storage.subvolume());
     if (const auto uuid = uuidOf(storage.device()); !uuid.isEmpty()) {
-        return u"uuid:"_s + uuid + part;
+        volume.id = u"uuid:"_s + uuid + part;
+    } else if (const auto id = formatIdOf(path); !id.isEmpty()) {
+        volume.id = u"id:"_s + id + part;
+    } else {
+        volume.id = u"device:"_s + QString::fromUtf8(type) + u':' +
+                    QString::fromUtf8(storage.device()) + part;
     }
-    if (const auto id = formatIdOf(path); !id.isEmpty()) {
-        return u"id:"_s + id + part;
-    }
-    return u"device:"_s + QString::fromUtf8(storage.fileSystemType()) + u':' +
-           QString::fromUtf8(storage.device()) + part;
+    return volume;
 }
 
 qint64 bytesTaken(const QString& path) {

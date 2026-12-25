@@ -341,6 +341,8 @@ public:
     Q_INVOKABLE void retryOffline();
     // The action of a series' problems (DownloadProblem::action) on every episode it is for.
     Q_INVOKABLE void fixProblem(const QString& slug, const QString& action);
+    // The disk that has the place of the one of `file` is one of its folder's from now on.
+    Q_INVOKABLE void useDiskOf(const QString& file);
     // `Up` and `Down` go past the series shown next to it in its section, `First` and `Last` to
     // the ends of the whole line; an episode moves among its series' unfinished ones.
     Q_INVOKABLE void move(const QString& slug, animehub::app::DownloadsView::Move where);
@@ -465,7 +467,8 @@ private:
     const SeriesInfo& info(const QString& slug);
     [[nodiscard]] bool fileExists(const QString& path);
     // Why the library's file, which is not there, is not.
-    [[nodiscard]] library::Absence absenceOf(const QString& path);
+    [[nodiscard]] library::FileState absenceOf(const QString& path);
+    void useDisk(const QStringList& folders);
     [[nodiscard]] bool dirExists(const QString& path);
     [[nodiscard]] bool hasExistingFolder(const QList<downloads::Task>& tasks);
     void invalidateDiskCache();

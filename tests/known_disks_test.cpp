@@ -80,7 +80,7 @@ public:
     [[nodiscard]] bool put(const QString& name) {
         take();
         put_ = name;
-        const auto there = [this] { return !platform::volumeId(place()).isEmpty(); };
+        const auto there = [this] { return !platform::volumeOf(place()).id.isEmpty(); };
 #ifdef Q_OS_WIN
         return SetVolumeMountPointW(L"Y:\\", volumes_.value(name).toStdWString().c_str()) != 0 &&
                there();
@@ -152,22 +152,22 @@ private slots:
     // what is not there.
     void aDiskIsToldByWhatItIs() {
         const auto root = f_.root->path();
-        const auto id = platform::volumeId(root);
+        const auto id = platform::volumeOf(root).id;
         QVERIFY(!id.isEmpty());
-        QCOMPARE(platform::volumeId(root), id);
+        QCOMPARE(platform::volumeOf(root).id, id);
         const auto folder = f_.root->filePath(u"Ánime ñ 日本"_s);
         QVERIFY(QDir().mkpath(folder));
         FakeTransferEngine::writeBytes(folder + u"/a.mp4"_s, "video");
-        QCOMPARE(platform::volumeId(folder), id);
-        QCOMPARE(platform::volumeId(folder + u"/a.mp4"_s), id);
+        QCOMPARE(platform::volumeOf(folder).id, id);
+        QCOMPARE(platform::volumeOf(folder + u"/a.mp4"_s).id, id);
         const auto link = f_.root->filePath(u"link"_s);
         QVERIFY(linkFolder(folder, link));
-        QCOMPARE(platform::volumeId(link), id);
-        QVERIFY(platform::volumeId(folder + u"/none"_s).isEmpty());
+        QCOMPARE(platform::volumeOf(link).id, id);
+        QVERIFY(platform::volumeOf(folder + u"/none"_s).id.isEmpty());
 #ifdef Q_OS_WIN
-        QCOMPARE(platform::volumeId(QDir::toNativeSeparators(root).toLower()), id);
+        QCOMPARE(platform::volumeOf(QDir::toNativeSeparators(root).toLower()).id, id);
 #else
-        QVERIFY(platform::volumeId(u"/proc"_s) != id);
+        QVERIFY(platform::volumeOf(u"/proc"_s).id != id);
 #endif
     }
 
@@ -192,8 +192,8 @@ private slots:
         const auto volumes = std::make_shared<std::array<std::atomic<int>, 2>>();
         KnownDisks disks(
             *f_.database,
-            [volumes, series](const QString& at) {
-                return QString::number((*volumes)[util::isInside(at, series) ? 1 : 0]);
+            [volumes, series](const QString& at) -> platform::Volume {
+                return {.id = QString::number((*volumes)[util::isInside(at, series) ? 1 : 0])};
             },
             std::chrono::hours(1));
         disks.start(f_.downloadsDir);
@@ -208,13 +208,13 @@ private slots:
         const auto aside = f_.root->filePath(u"aside.mp4"_s);
         QVERIFY(QFile::rename(path, aside));
         (*volumes)[0] = (*volumes)[1] = 2;
-        QCOMPARE(disks.file(path), FileState::Away);
+        QCOMPARE(disks.file(path), FileState::Replaced);
         (*volumes)[0] = (*volumes)[1] = 0;
         QVERIFY(QFile::rename(aside, path));
 
         // The same name on another disk is another file.
         (*volumes)[0] = (*volumes)[1] = 2;
-        QCOMPARE(now(), FileState::Away);
+        QCOMPARE(now(), FileState::Replaced);
         (*volumes)[0] = (*volumes)[1] = 0;
         {
             // Windows says what is in a folder it does not list.
@@ -227,7 +227,7 @@ private slots:
         QCOMPARE(now(), FileState::Deleted);
         // Only the series' folder is on another one: it was mounted there a moment ago.
         (*volumes)[1] = 2;
-        QCOMPARE(now(), FileState::Unknown);
+        QCOMPARE(now(), FileState::Replaced);
         (*volumes)[1] = 0;
 
         // A link to a video that is not there.
@@ -245,14 +245,15 @@ private slots:
     // Nothing there and nothing known is a place to download to; a file nobody has seen is not a
     // file that was deleted.
     void whatWasNeverSeenIsUnknown() {
-        KnownDisks disks(*f_.database, platform::volumeId, std::chrono::milliseconds(20));
+        KnownDisks disks(*f_.database, platform::volumeOf, std::chrono::milliseconds(20));
         const auto folder = f_.downloadsDir + u"/Frieren"_s;
+        QVERIFY(QDir().mkpath(f_.downloadsDir));
         QCOMPARE(disks.folder(folder), FileState::Unknown); // it has not looked yet
         disks.start(f_.downloadsDir);
-        QVERIFY(disks.ready());
+        QTRY_VERIFY(disks.ready());
         QCOMPARE(disks.folder(folder), FileState::Deleted);
         QCOMPARE(disks.folder(f_.downloadsDir), FileState::Here);
-        QCOMPARE(disks.file(folder + u"/01.mp4"_s), FileState::Unknown);
+        QCOMPARE(disks.file(folder + u"/01.mp4"_s), FileState::Lost);
         FakeTransferEngine::writeBytes(folder + u"/01.mp4"_s, "video");
         QCOMPARE(disks.file(folder + u"/01.mp4"_s), FileState::Here);
         disks.learn({folder + u"/01.mp4"_s});
@@ -261,14 +262,14 @@ private slots:
         // With all it had, it may have been renamed.
         QVERIFY(QDir(f_.downloadsDir).removeRecursively());
         disks.lookAgain();
-        QCOMPARE(disks.file(folder + u"/01.mp4"_s), FileState::Unknown);
+        QCOMPARE(disks.file(folder + u"/01.mp4"_s), FileState::Lost);
+        QCOMPARE(disks.folder(f_.downloadsDir), FileState::Lost);
     }
 
     // A disk that does not say which one it is teaches nothing, and nothing on it was deleted.
     void aDiskThatDoesNotSayWhichOneItIs() {
-        QString volume;
         KnownDisks disks(
-            *f_.database, [&volume](const QString&) { return volume; },
+            *f_.database, [](const QString&) { return platform::Volume(); },
             std::chrono::milliseconds(20));
         const auto path = f_.downloadsDir + u"/Frieren/01.mp4"_s;
         FakeTransferEngine::writeBytes(path, "video");
@@ -276,9 +277,10 @@ private slots:
         disks.start(f_.downloadsDir);
         QTRY_VERIFY(disks.ready());
         QCOMPARE(disks.folder(f_.downloadsDir), FileState::Unknown);
+        QCOMPARE(disks.file(path), FileState::Unknown);
         QVERIFY(QFile::remove(path));
         disks.lookAgain();
-        QCOMPARE(disks.file(path), FileState::Unknown);
+        QCOMPARE(disks.file(path), FileState::Lost);
     }
 
     // What is known of the disks cannot be read: it is not that nothing is known.
@@ -287,10 +289,10 @@ private slots:
         QVERIFY(QDir().mkpath(f_.downloadsDir));
         QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
         QVERIFY(f_.database->run(u"ALTER TABLE maintenance RENAME TO elsewhere"_s));
-        KnownDisks disks(*f_.database, platform::volumeId, std::chrono::hours(1));
+        KnownDisks disks(*f_.database, platform::volumeOf, std::chrono::hours(1));
         disks.start(f_.downloadsDir);
         QVERIFY(!disks.ready());
-        QCOMPARE(disks.file(path), FileState::Unknown);
+        QCOMPARE(disks.file(path), FileState::Lost);
         QVERIFY(f_.database->run(u"ALTER TABLE elsewhere RENAME TO maintenance"_s));
         disks.start(f_.root->filePath(u"Elsewhere"_s)); // asked again
         QTRY_VERIFY(disks.ready());
@@ -307,8 +309,9 @@ private slots:
         const auto volume = std::make_shared<std::atomic<int>>(1);
         KnownDisks disks(
             *f_.database,
-            [volume, series](const QString& path) {
-                return util::isInside(path, series) ? QString::number(*volume) : u"system"_s;
+            [volume, series](const QString& path) -> platform::Volume {
+                return {.id =
+                            util::isInside(path, series) ? QString::number(*volume) : u"system"_s};
             },
             std::chrono::milliseconds(20));
         for (const auto& path : {series + u"/01.mp4"_s, f_.downloadsDir + u"/Bebop/01.mp4"_s}) {
@@ -321,11 +324,13 @@ private slots:
         QVERIFY(QFile::remove(series + u"/01.mp4"_s));
         QCOMPARE(disks.file(series + u"/01.mp4"_s), FileState::Deleted);
         *volume = 2;
-        QCOMPARE(disks.file(series + u"/01.mp4"_s), FileState::Away);
-        QCOMPARE(disks.folder(series), FileState::Away);
+        disks.lookAgain();
+        QCOMPARE(disks.file(series + u"/01.mp4"_s), FileState::Replaced);
+        QCOMPARE(disks.folder(series), FileState::Replaced);
         QCOMPARE(disks.folder(f_.downloadsDir + u"/Bebop"_s), FileState::Here);
         *volume = 1;
         QVERIFY(QDir().rename(shelf, shelf + u" away"_s)); // the link leads nowhere
+        disks.lookAgain();
         QCOMPARE(disks.folder(series), FileState::Away);
     }
 
@@ -340,11 +345,11 @@ private slots:
         QVERIFY(disks.make(u"mine"_s));
         QVERIFY(disks.make(u"other"_s));
         QVERIFY(disks.put(u"mine"_s));
-        const auto mine = platform::volumeId(disks.place());
+        const auto mine = platform::volumeOf(disks.place()).id;
         QVERIFY(disks.put(u"other"_s));
-        QVERIFY(platform::volumeId(disks.place()) != mine);
+        QVERIFY(platform::volumeOf(disks.place()).id != mine);
         QVERIFY(disks.put(u"mine"_s));
-        QCOMPARE(platform::volumeId(disks.place()), mine);
+        QCOMPARE(platform::volumeOf(disks.place()).id, mine);
 
         f_.downloadsDir = disks.place() + u"Anime"_s;
         f_.restart();
@@ -391,7 +396,7 @@ private slots:
         };
         const auto absence = [&](double number) {
             const auto files = f_.library->episodeLocations(kFrieren, number);
-            return files->isEmpty() ? library::Absence::Deleted
+            return files->isEmpty() ? library::FileState::Deleted
                                     : library.absence(files->first().path);
         };
         for (const bool another : {false, true}) {
@@ -400,7 +405,7 @@ private slots:
                 QVERIFY(disks.put(u"other"_s));
             }
             library.verifyFiles();
-            QCOMPARE(absence(1), library::Absence::Away);
+            QCOMPARE(absence(1), another ? FileState::Replaced : FileState::Away);
             QCOMPARE(f_.library->episodeLocations(kFrieren, 1)->size(), 1);
             QVERIFY(f_.enqueueMany(kFrieren, {another ? 3.0 : 2.0}));
             const auto number = another ? 3 : 2;
@@ -413,7 +418,7 @@ private slots:
 
             QVERIFY(disks.put(u"mine"_s));
             QTRY_COMPARE_WITH_TIMEOUT(state(number), TaskState::Completed, kDownloadTestTimeout);
-            QTRY_COMPARE_WITH_TIMEOUT(absence(1), library::Absence::None, kDownloadTestTimeout);
+            QTRY_COMPARE_WITH_TIMEOUT(absence(1), library::FileState::Here, kDownloadTestTimeout);
             QVERIFY(keep.memory(kFrieren).away.isEmpty());
         }
         // On its own disk, what is not there was deleted.
@@ -431,15 +436,15 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(state(4), TaskState::Completed, kDownloadTestTimeout);
         // What the rule wants is not on this one, and is downloaded to it.
         QTRY_COMPARE_WITH_TIMEOUT(state(1), TaskState::Completed, kDownloadTestTimeout);
-        QTRY_COMPARE_WITH_TIMEOUT(absence(1), library::Absence::None, kDownloadTestTimeout);
-        QTRY_COMPARE_WITH_TIMEOUT(absence(3), library::Absence::Lost, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(absence(1), library::FileState::Here, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(absence(3), library::FileState::Lost, kDownloadTestTimeout);
         QCOMPARE(keep.memory(kFrieren).skipped, QSet<double>{2});
         QVERIFY(disks.put(u"mine"_s));
         for (const double number : {1, 3}) {
-            QTRY_COMPARE_WITH_TIMEOUT(absence(number), library::Absence::None,
+            QTRY_COMPARE_WITH_TIMEOUT(absence(number), library::FileState::Here,
                                       kDownloadTestTimeout);
         }
-        QTRY_COMPARE_WITH_TIMEOUT(absence(4), library::Absence::Lost, kDownloadTestTimeout);
+        QTRY_COMPARE_WITH_TIMEOUT(absence(4), library::FileState::Lost, kDownloadTestTimeout);
         QCOMPARE(keep.memory(kFrieren).skipped, QSet<double>{2});
         // Each video is known to be on the one it was seen on, whichever is there.
         QVERIFY(QFile::remove(f_.library->episodeLocations(kFrieren, 1)->first().path));

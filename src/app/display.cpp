@@ -172,6 +172,9 @@ QString storageError(const QString& raw) {
     if (lower.contains(QLatin1StringView("invalid media path"))) {
         return QStringLiteral("No se pudo registrar el archivo de vídeo.");
     }
+    if (lower.contains(QLatin1StringView("the disk of the files is not there"))) {
+        return absence(library::FileState::Away);
+    }
     if (lower.contains(QLatin1StringView("vanished"))) {
         return QStringLiteral("La descarga ya no existe.");
     }
@@ -210,14 +213,19 @@ QString speedLimitError(const QString& raw) {
     return QStringLiteral("No se pudo aplicar el límite de velocidad en el motor de descargas.");
 }
 
-QString absence(library::Absence why) {
+QString absence(library::FileState why) {
     switch (why) {
-    case library::Absence::Away:
+    case library::FileState::Away:
         return issue(downloads::TaskIssue::DiskAway);
-    case library::Absence::Lost:
+    case library::FileState::Replaced:
+        return QStringLiteral("En esa carpeta hay otro disco.");
+    case library::FileState::Lost:
         return QStringLiteral("El archivo no está en su carpeta.");
-    case library::Absence::None:
-    case library::Absence::Deleted:
+    case library::FileState::Unknown:
+        return QStringLiteral("No se puede leer el archivo.");
+    case library::FileState::Here:
+    case library::FileState::BeingWritten:
+    case library::FileState::Deleted:
         break;
     }
     return QStringLiteral("El archivo ya no está en el disco.");
@@ -252,6 +260,8 @@ QString left(library::Kept reason, int count) {
         return QStringLiteral("en un disco sin Papelera");
     case Kept::Away:
         return QStringLiteral("en un disco que no está conectado");
+    case Kept::Replaced:
+        return QStringLiteral("con otro disco en la carpeta");
     case Kept::Missing:
         break; // nothing is left
     }
@@ -279,6 +289,12 @@ QString leftOnDisk(const std::map<library::Kept, int>& kept) {
         return {};
     }
     const auto [reason, count] = *kept.begin();
+    if (kept.size() == 1 && reason == library::Kept::Away) {
+        return absence(library::FileState::Away);
+    }
+    if (kept.size() == 1 && reason == library::Kept::Replaced) {
+        return absence(library::FileState::Replaced);
+    }
     // Being somewhere, and not fitting: "está en uso", "no cabe en la Papelera".
     const auto why = kept.size() > 1                   ? keptText(kept)
                      : reason == library::Kept::TooBig ? left(reason, count)
@@ -357,7 +373,7 @@ QString issue(const downloads::Task& task) {
     }
     if (task.issue == downloads::TaskIssue::DiskAway &&
         task.issueDetail == downloads::kAnotherDisk) {
-        return QStringLiteral("En esa carpeta hay otro disco.");
+        return absence(library::FileState::Replaced);
     }
     return issue(task.issue);
 }

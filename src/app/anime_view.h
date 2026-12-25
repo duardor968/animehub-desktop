@@ -341,6 +341,9 @@ public:
     Q_INVOKABLE void retryFailed();
     // "Reintentar ahora": the series' waiting downloads try again without waiting for their time.
     Q_INVOKABLE void retryWaiting();
+    // The disk that has the place of the one of its videos, or of those that wait, is one of its
+    // own from now on.
+    Q_INVOKABLE void useDisk();
     // Asks first when downloaded bytes would be lost (cancelConfirmationNeeded).
     Q_INVOKABLE void cancelSeries(bool confirmed = false);
     Q_INVOKABLE void pauseDownload(double number);
@@ -429,7 +432,8 @@ private:
         QList<double> missing;
         QList<double> unwatchedMissing;
         int watched = 0;
-        int onDisk = 0; // also on a disk that is not there: those of `away`
+        int onDisk = 0;        // also on a disk that is not there: those of `away`
+        bool replaced = false; // another one has its place
         int away = 0;
         qint64 diskBytes = 0;
         bool watchedOnDisk = false;

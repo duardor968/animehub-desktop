@@ -341,7 +341,14 @@ AppController::AppController(AppPaths paths, QObject* parent)
     library_->setWhereabouts(
         downloads::whereabouts([this]() -> downloads::KnownDisks& { return downloads_->disks(); }));
     connect(settings_.get(), &AppSettings::downloadDirectoryChosen, this,
-            [this] { downloads_->useDisk(settings_->downloadDirectory()); });
+            [this] { downloads_->useDisk(settings_->downloadDirectory(), true); });
+    // After what who wanted the file says, which is the same: with the way out.
+    connect(
+        library_.get(), &library::LibraryService::replaced, this,
+        [this](const QString& file) {
+            emit diskOffered(display::absence(library::FileState::Replaced), file);
+        },
+        Qt::QueuedConnection);
     connect(downloads_.get(), &downloads::DownloadManager::saveFailed, this, [this] {
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
     });
@@ -1207,7 +1214,7 @@ void AppController::continueWatching(const QString& slug) {
     const auto& anime = **entry;
     const auto number = *anime.resumeNumber;
     const auto episode = library_repository_->episode(slug, number);
-    if (episode && *episode && !(*episode)->filePath.isEmpty()) {
+    if (episode && *episode && library_repository_->hasFile(**episode)) {
         if (const auto started = play(anime, **episode); !started) {
             emit message(display::storageError(started.error()), true);
         }

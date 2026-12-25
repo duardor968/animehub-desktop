@@ -115,6 +115,8 @@ UpNextView::UpNextView(library::LibraryService& library, downloads::DownloadMana
         changed_.insert(slug);
         change_timer_.start();
     });
+    connect(&library_, &library::LibraryService::absencesChanged, this,
+            [this] { lookAtFiles(true); }); // a disk went, or came back
     connect(&downloads_, &downloads::DownloadManager::loaded, this, &UpNextView::reload);
     for (const auto signal :
          {&downloads::DownloadManager::taskAdded, &downloads::DownloadManager::taskChanged}) {
@@ -177,7 +179,10 @@ UpNextView::Row UpNextView::rowOf(UpNextEpisode episode) const {
         row.problem = row.task->state == TaskState::Failed;
     } else {
         row.action = kDownload;
-        row.detail = lost ? QStringLiteral("El archivo no está") : QStringLiteral("Sin descargar");
+        const auto why = lost ? library_.absence(episode.files.first()) : library::FileState::Here;
+        row.detail = library::isAway(why) ? display::withoutPeriod(display::absence(why))
+                     : lost               ? QStringLiteral("El archivo no está")
+                                          : QStringLiteral("Sin descargar");
         row.problem = lost;
     }
     if (row.task && !there) {
@@ -604,11 +609,16 @@ bool UpNextView::download(const QString& slug, const QString& title, const QList
         if (row < 0 || rows_.at(row).episode.files.isEmpty()) {
             continue;
         }
+        bool gone = true;
         for (const auto& path : rows_.at(row).episode.files) {
             on_disk_.remove(path);
+            // Any other may be back, with its disk.
+            gone = gone && library_.stateOf(path) == library::FileState::Deleted;
         }
-        report(library_.repository().clearEpisodeFile(slug, number));
-        library_.announce(slug);
+        if (gone) {
+            report(library_.repository().clearEpisodeFile(slug, number));
+            library_.announce(slug);
+        }
     }
     if (const auto followed = library_.follow(slug); !followed) {
         qWarning("playlist: %s", qPrintable(followed.error().message));

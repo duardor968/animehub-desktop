@@ -37,7 +37,7 @@ namespace animehub::app::display {
 // Translates raw aria2 speed-limit RPC/network errors into Spanish (never leaks raw English).
 [[nodiscard]] QString speedLimitError(const QString& raw);
 // Why a video of the library is not where it was.
-[[nodiscard]] QString absence(library::Absence why);
+[[nodiscard]] QString absence(library::FileState why);
 [[nodiscard]] QString withoutPeriod(QString text);
 // Why files were left on disk, together: "2 en uso, 1 no cabe en la Papelera"; and as what came
 // of moving them: "Un archivo sigue en el disco: no cabe en la Papelera.". Empty with none.

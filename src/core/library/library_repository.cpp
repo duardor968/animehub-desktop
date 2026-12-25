@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QSet>
 #include <QSqlRecord>
 #include <QTimeZone>
@@ -532,17 +534,55 @@ Stored<std::optional<AnimeRecord>> LibraryRepository::anime(const QString& slug)
     return std::optional<AnimeRecord>(readAnime(*query));
 }
 
+Stored<void> LibraryRepository::setLost(const QStringList& paths) {
+    const QSet<QString> lost(paths.cbegin(), paths.cend());
+    if (lost == lost_) {
+        return {};
+    }
+    lost_ = lost;
+    return database_.transaction([&]() -> Stored<void> {
+        for (const auto* sql : {"CREATE TEMP TABLE IF NOT EXISTS lost_file(path TEXT PRIMARY KEY)",
+                                "DELETE FROM temp.lost_file"}) {
+            if (const auto done = database_.run(QString::fromLatin1(sql)); !done) {
+                return std::unexpected(done.error());
+            }
+        }
+        return database_
+            .run(QStringLiteral("INSERT INTO temp.lost_file SELECT value FROM json_each(?)"),
+                 {QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(paths))
+                                        .toJson(QJsonDocument::Compact))})
+            .transform([](const QSqlQuery&) {});
+    });
+}
+
+// Whether the file `m` is one the library knows where to find.
+QString LibraryRepository::notLost() const {
+    return lost_.isEmpty() ? QString()
+                           : QStringLiteral("AND m.path NOT IN (SELECT path FROM temp.lost_file)");
+}
+
+// Whether the row of `episode` has a file.
+QString LibraryRepository::fileOf(const char* episode) const {
+    return QStringLiteral("EXISTS(SELECT 1 FROM episode_file f %2 WHERE f.slug = %1.slug AND "
+                          "f.number = %1.number)")
+        .arg(QLatin1StringView(episode),
+             lost_.isEmpty()
+                 ? QString()
+                 : QStringLiteral("JOIN media_file m ON m.id = f.file_id ") + notLost());
+}
+
 Stored<LibraryEntry> LibraryRepository::withProgress(LibraryEntry entry) const {
     auto counts = database_.run(QStringLiteral(R"sql(
 SELECT COUNT(*),
        COALESCE(SUM(state = 2), 0),
-       COALESCE(SUM(EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = episode.slug AND f.number = episode.number)), 0),
+       COALESCE(SUM(%1), 0),
        COALESCE(SUM(is_new), 0),
        MAX(CASE WHEN state = 2 THEN number END),
-       (SELECT COALESCE(SUM(size), 0) FROM media_file WHERE id IN
-           (SELECT file_id FROM episode_file WHERE slug = ?))
+       (SELECT COALESCE(SUM(size), 0) FROM media_file m WHERE id IN
+           (SELECT file_id FROM episode_file WHERE slug = ?) %2)
 FROM episode WHERE slug = ?
-)sql"),
+)sql")
+                                    .arg(fileOf("episode"), notLost()),
                                 {entry.slug, entry.slug});
     if (!counts) {
         return std::unexpected(counts.error());
@@ -711,14 +751,14 @@ Stored<QList<LibraryEntry>> LibraryRepository::queryEntries(const QString& predi
 SELECT e.slug,
        COUNT(*),
        COALESCE(SUM(e.state = 2), 0),
-       COALESCE(SUM(EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND f.number = e.number)), 0),
+       COALESCE(SUM(%2), 0),
        COALESCE(SUM(e.is_new), 0),
        MAX(CASE WHEN e.state = 2 THEN e.number END)
 FROM episode e
 WHERE e.slug IN (SELECT slug FROM anime WHERE %1)
 GROUP BY e.slug
 )sql")
-                                    .arg(predicate));
+                                    .arg(predicate, fileOf("e")));
     if (!counts) {
         return std::unexpected(counts.error());
     }
@@ -746,10 +786,10 @@ SELECT d.slug, COALESCE(SUM(m.size), 0)
 FROM (SELECT DISTINCT ef.slug, ef.file_id
       FROM episode_file ef
       WHERE ef.slug IN (SELECT slug FROM anime WHERE %1)) d
-JOIN media_file m ON m.id = d.file_id
+JOIN media_file m ON m.id = d.file_id %2
 GROUP BY d.slug
 )sql")
-                                   .arg(predicate));
+                                   .arg(predicate, notLost()));
     if (!bytes) {
         return std::unexpected(bytes.error());
     }
@@ -769,14 +809,14 @@ SELECT e.slug,
        e.position_ms,
        e.duration_ms,
        e.state_at,
-       EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND f.number = e.number),
+       %2,
        e.image_url
 FROM episode e
 WHERE e.slug IN (SELECT slug FROM anime WHERE %1)
   AND e.state <> 2
 ORDER BY e.slug, e.number
 )sql")
-                                       .arg(predicate));
+                                       .arg(predicate, fileOf("e")));
     if (!unwatched) {
         return std::unexpected(unwatched.error());
     }

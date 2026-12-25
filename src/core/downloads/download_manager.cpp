@@ -160,7 +160,7 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
                                  QObject* parent)
     : QObject(parent), services_(std::move(services)), settings_(std::move(settings)),
       disks_(services_.repository.database(),
-             services_.volumeId ? services_.volumeId : platform::volumeId, services_.diskInterval) {
+             services_.volumeOf ? services_.volumeOf : platform::volumeOf, services_.diskInterval) {
     if (!services_.freeSpace) {
         services_.freeSpace = freeSpaceAt;
     }
@@ -1709,7 +1709,7 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
         fail(id, TaskIssue::Storage, target.absolutePath());
         return;
     }
-    disks().learn({target.absoluteFilePath()});
+    disks().expect(target.absolutePath());
     // Both are MEGA-encrypted: the bytes land as `.mega` and are decrypted and checked after.
     const bool is_mega = provider == api::Provider::Mega || provider == api::Provider::TransferIt;
     live.partialPath =
@@ -2198,25 +2198,31 @@ KnownDisks& DownloadManager::disks() {
 }
 
 bool DownloadManager::diskAway(const Task& task) {
-    return disks_.folder(QFileInfo(task.targetPath).absolutePath()) == FileState::Away;
+    return isAway(disks_.folder(QFileInfo(task.targetPath).absolutePath()));
 }
 
-bool DownloadManager::useDisk(const QString& folder) {
-    if (!disks().accept(folder)) {
+bool DownloadManager::useDisk(const QString& folder, bool chosen) {
+    if (chosen ? !disks().choose(folder) : !disks().accept(folder)) {
         return false;
     }
-    // Without it, the next look could not tell the new disk from one whose folder was renamed.
     if (const auto directory = settings_().directory; util::isInside(folder, directory)) {
-        QDir().mkpath(directory);
+        QDir().mkpath(directory); // a new disk is still without it
     }
     return true;
+}
+
+bool DownloadManager::useDisks(QStringList folders) {
+    folders.removeDuplicates();
+    return std::ranges::all_of(folders, [this](const QString& folder) { return useDisk(folder); });
 }
 
 Task DownloadManager::waitingForDisk(Task task) {
     task.state = TaskState::Waiting;
     task.issue = TaskIssue::DiskAway;
     task.issueDetail =
-        disks_.isOnAnother(QFileInfo(task.targetPath).absolutePath()) ? kAnotherDisk : QString();
+        disks_.folder(QFileInfo(task.targetPath).absolutePath()) == FileState::Replaced
+            ? kAnotherDisk
+            : QString();
     task.issueProvider.reset();
     task.retryAt = {};
     task.bytesPerSecond = 0;
@@ -2256,7 +2262,7 @@ bool DownloadManager::reachable(const QString& directory) {
     }
     // Its episodes wait for its disk: made now, the folder would be on another one.
     disks().lookAgain();
-    return disks_.folder(directory) == FileState::Away || disks_.make(directory);
+    return isAway(disks_.folder(directory)) || disks_.make(directory);
 }
 
 void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
@@ -2694,8 +2700,7 @@ DownloadManager::folderFor(const QString& slug, const QString& title, const QStr
             return folder.absolutePath();
         }
     }
-    return services_.library
-        .workFolder(directory, slug, title, disks_.folder(directory) != FileState::Away)
+    return services_.library.workFolder(directory, slug, title, !isAway(disks_.folder(directory)))
         .transform_error([](const storage::StorageError& error) { return error.message; });
 }
 
@@ -2756,8 +2761,9 @@ void DownloadManager::sweepLeftovers() {
 }
 
 void DownloadManager::removeLeftovers(const QList<Leftover>& found) {
-    if (stopping_) {
-        return;
+    disks().lookAgain();
+    if (stopping_ || isAway(disks_.folder(settings_().directory))) {
+        return; // those of another disk are not of this queue
     }
     // By the queue as it is now: an episode may have joined it while the disk was read.
     QHash<QString, bool> verifying;

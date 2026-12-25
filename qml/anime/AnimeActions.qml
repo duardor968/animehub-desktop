@@ -269,7 +269,8 @@ Flow {
                         font.features: ({ "tnum": 1 })
                         Accessible.ignored: true
                     }
-                    // «Reintentar ahora», while a download waits for its turn to try again.
+                    // «Reintentar ahora», while a download waits for its turn to try again, or
+                    // «Usar este disco».
                     LinkText {
                         anchors.verticalCenter: parent.verticalCenter
                         height: 20
@@ -277,7 +278,7 @@ Flow {
                         text: figure.modelData.action ?? ""
                         color: Tokens.accentText
                         font.weight: Font.DemiBold
-                        onClicked: root.view.retryWaiting()
+                        onClicked: figure.modelData.disk ? root.view.useDisk() : root.view.retryWaiting()
                     }
                 }
                 ProgressBar {

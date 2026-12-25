@@ -97,8 +97,8 @@ public:
         std::chrono::milliseconds undoTime = std::chrono::seconds(60);
         // The free bytes of the disk a folder is on; the disk's own answer when not given.
         std::function<qint64(const QString& folder)> freeSpace;
-        // Which disk a path is on: platform::volumeId() when not given.
-        KnownDisks::VolumeId volumeId;
+        // Which disk a path is on: platform::volumeOf() when not given.
+        KnownDisks::VolumeOf volumeOf;
         // How often a disk that is not there is looked for.
         std::chrono::milliseconds diskInterval = std::chrono::seconds(15);
     };
@@ -210,9 +210,12 @@ public:
     [[nodiscard]] bool recordPending(const QString& slug, double number) const;
     // The disks of the download folder the settings name now, and of the rest of the library.
     [[nodiscard]] KnownDisks& disks();
-    // The person says that the disk that has the place of the one `folder` was on is the one from
-    // now on: what waits for it goes on. False when there is none.
-    bool useDisk(const QString& folder);
+    // The person says that the disk that has the place of the one `folder` was on is one of its own
+    // from now on, by its button or because they have `chosen` the folder: what waits for it goes
+    // on. False when there is none.
+    bool useDisk(const QString& folder, bool chosen = false);
+    // Each of `folders`, by the button.
+    bool useDisks(QStringList folders);
 
 signals:
     void loaded(); // the queue saved by the previous session is ready

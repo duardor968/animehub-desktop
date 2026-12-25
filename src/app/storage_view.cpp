@@ -18,6 +18,7 @@ namespace animehub::app {
 namespace {
 
 using library::EpisodeKey;
+using library::FileState;
 using library::Kept;
 
 StorageView::Disk systemDisk(const QString& directory) {
@@ -124,8 +125,20 @@ void StorageView::refresh() {
         return;
     }
     stored_ = std::move(*files);
-    files_ = stored_;
-    files_.removeIf([this](const auto& file) { return absent_.contains(file.path); });
+    files_.clear();
+    away_bytes_ = 0;
+    QSet<EpisodeKey> away;
+    for (const auto& file : std::as_const(stored_)) {
+        if (const auto state = library_.absence(file.path); library::isAway(state)) {
+            away_bytes_ += file.size;
+            for (const auto& episode : file.episodes) {
+                away.insert({episode.slug, episode.number});
+            }
+        } else if (state != FileState::Lost && !absent_.contains(file.path)) {
+            files_.append(file);
+        }
+    }
+    away_ = static_cast<int>(away.size());
     const auto rules = this->rules();
     QHash<QString, Row> works;
     total_ = 0;
@@ -210,16 +223,15 @@ void StorageView::readDisk() {
     // Also with another disk in its place, or the empty folder of a mount point.
     auto& disks = downloads_.disks();
     disks.lookAgain();
-    const bool away = disks.folder(directory) == downloads::FileState::Away;
-    const bool another = away && disks.isOnAnother(directory);
+    const auto state = disks.folder(directory);
     QThreadPool::globalInstance()->start([receiver = QPointer(this), read = read_disk_, directory,
-                                          away, another, files = stored_] {
+                                          state, files = stored_] {
         const auto in_folder = [&directory](const library::StoredFile& file) {
             return util::isInside(file.path, directory);
         };
         // With files in it, the folder is there as long as its disk is.
-        const bool gone =
-            (away || !QFileInfo::exists(directory)) && std::ranges::any_of(files, in_folder);
+        const bool gone = (library::isAway(state) || !QFileInfo::exists(directory)) &&
+                          std::ranges::any_of(files, in_folder);
         const auto disk = gone ? Disk{} : read(directory);
         qint64 own = 0;
         qint64 elsewhere = 0;
@@ -246,10 +258,10 @@ void StorageView::readDisk() {
         }
         QMetaObject::invokeMethod(
             app,
-            [receiver, disk, another, own, elsewhere, absent = std::move(absent)] {
+            [receiver, disk, state, own, elsewhere, absent = std::move(absent)] {
                 if (receiver) {
                     receiver->disk_ = disk;
-                    receiver->another_disk_ = another;
+                    receiver->disk_state_ = state;
                     receiver->own_ = own;
                     receiver->elsewhere_ = elsewhere;
                     const bool other = std::exchange(receiver->absent_, absent) != absent;
@@ -265,13 +277,9 @@ void StorageView::readDisk() {
 }
 
 void StorageView::useDisk() {
-    const auto directory = directory_();
-    auto& disks = downloads_.disks();
-    disks.lookAgain();
-    // The one that was offered may have gone meanwhile, or its own be back.
-    if (disks.isOnAnother(directory) ? !downloads_.useDisk(directory)
-                                     : disks.folder(directory) == downloads::FileState::Away) {
-        emit message(display::absence(library::Absence::Away), true);
+    // The one that was offered may have gone meanwhile.
+    if (!downloads_.useDisk(directory_())) {
+        emit message(display::absence(FileState::Away), true);
     }
     readDisk();
 }
@@ -523,6 +531,11 @@ void StorageView::undo() {
     if (cleaned_.isEmpty() || busy()) {
         return;
     }
+    if (const auto state = library_.stateOf(cleaned_.last().files.first().file.path);
+        library::isAway(state)) {
+        emit message(display::absence(state), true); // it can still be undone, with the disk back
+        return;
+    }
     done_ = 0;
     const auto last = cleaned_.takeLast();
     moving_ = static_cast<int>(last.files.size());
@@ -584,6 +597,19 @@ QString StorageView::totalText() const {
 
 QString StorageView::episodesText() const {
     return episodes(episodes_) + QStringLiteral(" en disco");
+}
+
+QString StorageView::awayText() const {
+    return away_ > 0 ? episodes(away_) + QStringLiteral(" (") + display::bytes(away_bytes_) +
+                           QStringLiteral(") en un disco que no está conectado")
+                     : QString();
+}
+
+QString StorageView::goneText() const {
+    return library::isAway(disk_state_)
+               ? display::absence(disk_state_)
+               : QStringLiteral("No se encuentra la carpeta de descargas. Comprueba que su disco "
+                                "está conectado.");
 }
 
 QString StorageView::recoverableText() const {

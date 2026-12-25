@@ -42,7 +42,7 @@ public:
         std::function<bool()> applyUpdate;
         std::function<bool()> downloadUpdate;
         // Why a file of the library is not there, looked at now.
-        std::function<library::Absence(const QString& file)> missed;
+        std::function<library::FileState(const QString& file)> missed;
     };
 
     explicit NoticeActions(Host host) : host_(std::move(host)) {}

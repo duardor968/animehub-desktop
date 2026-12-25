@@ -221,6 +221,14 @@ public:
     // Every stored file path, to check which still exist on disk.
     [[nodiscard]] Stored<QList<std::tuple<QString, double, QString>>> episodeFiles() const;
 
+    // The files of the library that are lost (FileState::Lost), until the next call: as good as
+    // none, a LibraryEntry counts their episodes among the missing ones.
+    Stored<void> setLost(const QStringList& paths);
+    // Whether the episode has a file that may be played, here or once its disk is back.
+    [[nodiscard]] bool hasFile(const EpisodeRecord& episode) const {
+        return !episode.filePath.isEmpty() && !lost_.contains(episode.filePath);
+    }
+
     // Every video on disk with the episodes it holds, or the one at `path` (nothing when unknown).
     [[nodiscard]] Stored<QList<StoredFile>> storedFiles() const;
     [[nodiscard]] Stored<std::optional<StoredFile>> storedFile(const QString& path) const;
@@ -258,6 +266,8 @@ private:
     Stored<void> takeOutBrought(const WorkChange& change, QStringList& out);
     Stored<void> leaveWatchLater(const QString& slug);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
+    [[nodiscard]] QString notLost() const;
+    [[nodiscard]] QString fileOf(const char* episode) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;
     Stored<QList<StoryWork>> queryStoryWorks(const QString& predicate,
                                              const QVariantList& bindings) const;
@@ -274,6 +284,7 @@ private:
     storage::Database& database_;
     History history_;
     UpNext up_next_;
+    QSet<QString> lost_;
 };
 
 } // namespace animehub::library

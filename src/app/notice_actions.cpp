@@ -81,7 +81,7 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));
     if (!anime || !episode || episode->filePath.isEmpty()) {
         explain({item},
-                anime && anime->inLibrary ? display::absence(library::Absence::Deleted)
+                anime && anime->inLibrary ? display::absence(library::FileState::Deleted)
                                           : kAnimeGone,
                 true);
         return;
@@ -94,7 +94,7 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
 
 bool NoticeActions::isAway(const std::optional<library::EpisodeRecord>& episode) const {
     return episode && !episode->filePath.isEmpty() && !onDisk(episode) &&
-           host_.missed(episode->filePath) == library::Absence::Away;
+           host_.missed(episode->filePath) == library::FileState::Away;
 }
 
 void NoticeActions::reveal(const NoticeTarget::Episodes& item) const {
@@ -105,7 +105,7 @@ void NoticeActions::reveal(const NoticeTarget::Episodes& item) const {
         explain({item},
                 display::absence(episode && !episode->filePath.isEmpty()
                                      ? host_.missed(episode->filePath)
-                                     : library::Absence::Deleted),
+                                     : library::FileState::Deleted),
                 true);
     }
 }
@@ -167,7 +167,7 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
                       : QStringLiteral("Los episodios ya están en la cola"),
                   false);
     } else if (away > 0) {
-        explain(items, display::absence(library::Absence::Away), true);
+        explain(items, display::absence(library::FileState::Away), true);
     } else if (gone == 0) {
         explain(items, one ? QStringLiteral("El episodio ya está descargado")
                            : QStringLiteral("Los episodios ya están descargados"));

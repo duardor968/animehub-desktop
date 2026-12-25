@@ -6,6 +6,9 @@
 #include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
+#include <QThread>
+
+#include <atomic>
 
 using namespace animehub;
 using namespace animehub::downloads;
@@ -421,6 +424,7 @@ private slots:
         const auto other = f_.episodePath(kBebop, 1) + u".mp4"_s;
         FakeTransferEngine::writeBytes(other, "video");
         QVERIFY(f_.library->setEpisodeFile(kBebop, 1, other, 5));
+        f_.manager->disks().learn({other}); // as its download does
         QVERIFY(QDir().rename(f_.downloadsDir, f_.downloadsDir + u" away"_s));
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 1}));
         settle();
@@ -699,9 +703,9 @@ private slots:
         QVERIFY(keep_->takeUntold().isEmpty());
     }
 
-    // Every video copied by the person to a new disk with the letter of the old one: that is the
-    // disk from then on.
-    void aDiskWithEveryVideoIsTheDisk() {
+    // Every video copied by the person to a new disk with the letter of the old one: that is one of
+    // its disks once the person says so.
+    void aDiskWithEveryVideoIsTheDiskWhenThePersonSaysSo() {
         FakeDisk disk(f_.root->path());
         onDisk(disk);
         store(1);
@@ -710,8 +714,11 @@ private slots:
         settle();
         disk.set(u"new"_s);
         restart();
-        QTRY_COMPARE_WITH_TIMEOUT(volumes(), (QStringList{u"new/"_s + f_.downloadsDir}),
-                                  kDownloadTestTimeout);
+        QCOMPARE(volumes(), (QStringList{u"disk/"_s + f_.downloadsDir}));
+        QVERIFY(f_.manager->useDisk(f_.downloadsDir));
+        settle();
+        QCOMPARE(volumes(),
+                 (QStringList{u"disk/"_s + f_.downloadsDir, u"new/"_s + f_.downloadsDir}));
         QVERIFY(QFile::remove(pathOf(1)));
         library_->verifyFiles();
         settle();
@@ -783,8 +790,8 @@ private slots:
     }
 
     // The person moved the folder to another disk with AnimeHub, which says so to the library and
-    // the queue: what is known follows them, and they are asked again.
-    void aFolderMovedToAnotherDiskIsLearntAgain() {
+    // the queue: what is known follows them, and the new disk is one of its own once they say so.
+    void aFolderMovedToAnotherDiskIsTakenWhenThePersonSaysSo() {
         FakeDisk disk(f_.root->path());
         onDisk(disk);
         store(1);
@@ -801,7 +808,11 @@ private slots:
         QCOMPARE(volumes(), (QStringList{u"disk/"_s + now}));
         f_.downloadsDir = now;
         restart();
-        QCOMPARE(volumes(), (QStringList{u"system/"_s + now}));
+        QCOMPARE(volumes(), (QStringList{u"disk/"_s + now}));
+        QCOMPARE(f_.manager->disks().folder(now), FileState::Replaced);
+        QVERIFY(f_.manager->useDisk(now));
+        settle();
+        QCOMPARE(volumes(), (QStringList{u"disk/"_s + now, u"system/"_s + now}));
         QCOMPARE(refused(), QStringList{});
         QVERIFY(QFile::remove(pathOf(1)));
         library_->verifyFiles();
@@ -1280,6 +1291,34 @@ private slots:
         qInfo("185 works, one episode to queue each: %lld queries, longest turn %.1f ms",
               gaps.queries, gaps.longest);
         QCOMPARE(f_.manager->tasks().size(), 185);
+    }
+
+    // Nor does the interface's thread ask more of the disk for each video of a restored copy that
+    // is nowhere.
+    void aCopyWithoutItsVideosAsksTheDiskTheSameForAnyNumberOfWorks() {
+        const auto asked = std::make_shared<std::atomic<int>>(0);
+        f_.volumeOf = [asked](const QString& path) {
+            *asked += QThread::isMainThread() ? 1 : 0;
+            return platform::volumeOf(path);
+        };
+        const auto cost = [&](int works) {
+            start(works, 2);
+            keep_.reset();
+            f_.restart();
+            f_.manager->setQueueRunning(false);
+            QDir(f_.downloadsDir).removeRecursively();
+            room_ = 0; // nothing is queued, so the same is asked again
+            *asked = 0;
+            makeKeepAhead(true, true);
+            settle();
+            library_->verifyFiles();
+            settle();
+            return asked->load();
+        };
+        const auto few = cost(5);
+        const auto many = cost(60);
+        qInfo("5 works: %d, 60 works: %d", few, many);
+        QVERIFY2(many <= few + 5, "it asks for each work"); // a turn of 8 ms more or less
     }
 
     void theSeriesOwnAudioIsAskedFor() {
@@ -1795,6 +1834,8 @@ private:
             qFatal("the library was not made");
         }
         Cost cost;
+        f_.restart();
+        f_.manager->setQueueRunning(false);
         const auto before = f_.database->statementCount();
         const auto timed = [&cost](const std::function<void()>& turn) {
             QElapsedTimer timer;
@@ -1803,11 +1844,11 @@ private:
             cost.longest = std::max(cost.longest, double(timer.nsecsElapsed()) / 1e6);
         };
         timed([this] { makeKeepAhead(); });
-        // Until ten turns in a row ask for nothing.
+        // Until the disks are known, and ten turns in a row ask for nothing.
         for (int idle = 0; idle < 10; ++idle) {
             const auto asked = f_.database->statementCount();
             timed([] { QCoreApplication::processEvents(); });
-            if (f_.database->statementCount() != asked) {
+            if (f_.database->statementCount() != asked || !f_.manager->disks().ready()) {
                 idle = -1;
             }
         }
@@ -1875,7 +1916,7 @@ private:
     // The downloads go to `disk`, from now on.
     void onDisk(const FakeDisk& disk) {
         keep_.reset();
-        f_.volumeId = disk.volumeId();
+        f_.volumeOf = disk.volumeOf();
         f_.downloadsDir = disk.downloads();
         restart();
     }

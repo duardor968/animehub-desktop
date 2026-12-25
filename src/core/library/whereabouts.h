@@ -9,23 +9,30 @@
 
 namespace animehub::library {
 
-// Why a video of the library is not where the library has it.
-enum class Absence {
-    None,    // it is there
-    Away,    // its disk is not there: it comes back with it
-    Lost,    // nobody can tell: on another disk, renamed, or deleted before AnimeHub looked
-    Deleted, // its disk is there without it: the one the library forgets
+// What there is to know of a video AnimeHub has, had or finds, or of the folder of a work.
+enum class FileState {
+    Here,         // on a disk of its folder
+    BeingWritten, // the same, and somebody is still writing it
+    Deleted,      // not there, on the disk where it was seen: the one the library forgets
+    Lost,         // not there either, and never seen on the disk there is, or gone with its folder
+    Away,         // its disk is not there
+    Replaced,     // nor is it, and another one has its place, with a file of that name or without
+    Unknown,      // there may be something, and it cannot be read
 };
 
-using Absences = QHash<QString, Absence>; // by path, without those that are there
+// Whether what is there now is not the disk it was on: it comes back with it.
+[[nodiscard]] constexpr bool isAway(FileState state) {
+    return state == FileState::Away || state == FileState::Replaced;
+}
+
+using FileStates = QHash<QString, FileState>; // by path, without those that are Here
 
 // Who knows the disks (downloads::whereabouts()).
 struct Whereabouts {
-    std::function<Absence(const QString& path)> of;
-    // Gives `then` those of `paths` that are not there, looked for off the interface's thread.
-    // False when it cannot tell yet: KnownDisks::changed() says when.
-    std::function<bool(const QStringList& paths, std::function<void(const Absences&)> then)>
-        missing;
+    std::function<FileState(const QString& path)> of; // looked at now
+    // Gives `then` the state of those of `paths` that are known not to be Here, looked for off the
+    // interface's thread. False when it cannot tell yet: KnownDisks::changed() says when.
+    std::function<bool(const QStringList& paths, std::function<void(const FileStates&)> then)> find;
 };
 
 } // namespace animehub::library

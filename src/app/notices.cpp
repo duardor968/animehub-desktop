@@ -265,7 +265,7 @@ std::optional<library::LibraryEntry> Notices::entry(const QString& slug) const {
 
 bool Notices::onDisk(const QString& slug, double number) const {
     const auto episode = sources_.library.episode(slug, number);
-    return episode && *episode && !(*episode)->filePath.isEmpty();
+    return episode && *episode && sources_.library.hasFile(**episode);
 }
 
 void Notices::send(platform::Notice notice, const QString& place, const QUrl& poster) {

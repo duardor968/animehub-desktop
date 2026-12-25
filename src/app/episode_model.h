@@ -125,7 +125,7 @@ public:
     [[nodiscard]] std::optional<downloads::Task> task(double number) const;
     // Why the files that are not there are not, by episode; and those of a disk that is not there
     // that would be downloaded to another place.
-    void setAbsent(QHash<double, library::Absence> absent, QSet<double> elsewhere);
+    void setAbsent(QHash<double, library::FileState> absent, QSet<double> elsewhere);
     // Also on a disk that is not there: it comes back with it.
     [[nodiscard]] bool hasFile(const library::EpisodeRecord& episode) const;
     [[nodiscard]] bool isAway(const library::EpisodeRecord& episode) const;
@@ -212,7 +212,7 @@ private:
 
     QList<library::EpisodeRecord> episodes_;
     QHash<double, downloads::Task> tasks_;
-    QHash<double, library::Absence> absent_;
+    QHash<double, library::FileState> absent_;
     QSet<double> elsewhere_;
     QSet<double> selected_;
     std::optional<double> anchor_;

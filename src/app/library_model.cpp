@@ -95,10 +95,13 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     reload_timer_.setSingleShot(true);
     reload_timer_.setInterval(40);
     connect(&reload_timer_, &QTimer::timeout, this, &LibraryModel::applyChanges);
-    connect(&library_, &library::LibraryService::listChanged, this, [this] {
-        reload_pending_ = true;
-        reload_timer_.start();
-    });
+    for (const auto signal :
+         {&library::LibraryService::listChanged, &library::LibraryService::absencesChanged}) {
+        connect(&library_, signal, this, [this] {
+            reload_pending_ = true;
+            reload_timer_.start();
+        });
+    }
     connect(&library_, &library::LibraryService::animeChanged, this, [this](const QString& slug) {
         changed_slugs_.insert(slug);
         reload_timer_.start();
@@ -416,7 +419,7 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     }
     if (episode >= 0 && !downloads_.activeTaskFor(slug, episode)) {
         const auto stored = library_.repository().episode(slug, episode);
-        if (stored && (!*stored || (*stored)->filePath.isEmpty())) {
+        if (stored && (!*stored || !library_.repository().hasFile(**stored))) {
             state.insert(QStringLiteral("episode"), episode);
         }
     }
@@ -2384,7 +2387,8 @@ void LibraryModel::downloadWorks(const QStringList& slugs, bool watched_too) {
             }
             missing.clear();
             for (const auto& episode : *episodes) {
-                if (episode.filePath.isEmpty() && !downloads_.activeTaskFor(slug, episode.number)) {
+                if (!library_.repository().hasFile(episode) &&
+                    !downloads_.activeTaskFor(slug, episode.number)) {
                     missing.append(episode.number);
                 }
             }

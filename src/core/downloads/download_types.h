@@ -104,6 +104,10 @@ struct Task {
     [[nodiscard]] bool unconfirmed() const {
         return handedOver() && engineJobId <= 0;
     }
+    [[nodiscard]] bool waitsForAnotherDisk() const {
+        return state == TaskState::Waiting && issue == TaskIssue::DiskAway &&
+               issueDetail == kAnotherDisk;
+    }
 
     bool operator==(const Task&) const = default;
 };

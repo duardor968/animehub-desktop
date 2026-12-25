@@ -45,8 +45,12 @@ enum class Kept {
     TooBig,    // the bin would not hold it beside the others of the same action
     NoBin,     // its disk has no bin
     Away,      // its disk is not there
+    Replaced,  // another one has the place of its disk
     Missing,   // it is not on disk
 };
+
+// Why one that is not Here is.
+[[nodiscard]] Kept keptOn(FileState state);
 
 // Files moved to the Recycle Bin. `failed` ones are still on disk, `kept` says why.
 struct Trashed {
@@ -223,12 +227,14 @@ public:
     // can tell, stay in the library: absence() says it of them from then on.
     void verifyFiles();
     void verifyFilesAsync();
-    // Why the file is not there, as it was found last.
-    [[nodiscard]] Absence absence(const QString& path) const {
-        return absent_.value(path, Absence::None);
+    // Why the file is not there, as it was found last; Here when it is.
+    [[nodiscard]] FileState absence(const QString& path) const {
+        return absent_.value(path, FileState::Here);
     }
     // The same for a file somebody has just missed, looked at now: forgotten if it was deleted.
-    Absence missed(const QString& path);
+    FileState missed(const QString& path);
+    // Where the file is, looked at now: what is not Here does not go to the bin.
+    [[nodiscard]] FileState stateOf(const QString& path) const;
     // Something outside the service (playback, a finished download) changed this anime.
     void announce(const QString& slug);
     // A download brought `file`, which may be one that was not there.
@@ -245,6 +251,8 @@ signals:
     void historyChanged();
     // absence() says something else of some files, whose works are as they were.
     void absencesChanged();
+    // Somebody wanted something with `file`, and another disk has the place of its own.
+    void replaced(const QString& file);
     // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, without saying
     // so with `animeChanged` (nothing changed, or the anime is not in the library): a page
     // showing it reads it on either signal, once per event.
@@ -318,7 +326,10 @@ private:
     Stored<bool> keep(const QString& slug);
     Stored<void> changed(Stored<void> result, const QString& slug, bool list = false);
     using EpisodeFile = std::tuple<QString, double, QString>;
-    void noteAbsences(const QList<EpisodeFile>& files, const Absences& found);
+    void noteAbsences(const QList<EpisodeFile>& files, const FileStates& found);
+    // Whether it is another answer than before.
+    bool setAbsent(const FileStates& absent);
+    void forgetAbsence(const QString& path);
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
                           bool skip_shared = false);
@@ -328,7 +339,7 @@ private:
     Disk disk_;
     std::function<QString()> download_directory_;
     Whereabouts whereabouts_;
-    Absences absent_;
+    FileStates absent_;
     MaintenancePolicy policy_;
     RelationPolicy relation_policy_;
     QSet<QString> refreshing_;

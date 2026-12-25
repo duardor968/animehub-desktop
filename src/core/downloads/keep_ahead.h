@@ -46,12 +46,12 @@ struct BinnedEpisodes {
 // last one, one that is open or in the queue or in "A continuación", one the person brought back,
 // a file with other episodes in it, and whatever is outside the download folder all stay.
 //
-// What became of a file is for stateOf() alone to say, by the disk each folder was on (see
-// KnownDisks). Only one that is not there with its own disk in place was deleted. With another
-// disk in its place, none, or nobody to tell, it is away: that counts as downloaded, and the
-// library gets it again once it is back. Meanwhile nothing is queued where it was: the first
-// download would make the folder again, and its files would look deleted. One that is lost, never
-// seen on the disk there is, counts for nothing: neither downloaded nor refused.
+// What became of a file is for stateOf() alone to say, by the disk each one was seen on (see
+// KnownDisks). Only one that is not there with that disk in place was deleted. With another disk in
+// its place, or none, it is away: that counts as downloaded, and the library gets it again once it
+// is back. Meanwhile nothing is queued where it was. One that is lost, never seen on the disk there
+// is, counts for nothing: neither downloaded nor refused. Nor does what goes to the bin leave any
+// disk but its own, looked at when it goes.
 //
 // A video already in the work's folder under the name a download gives it is taken as it is, once
 // nobody is writing it and unless the folder is also another work's.
@@ -132,6 +132,7 @@ private:
         QHash<double, QString> onDisk;
         QHash<double, QString> away; // on a disk that was not there
         QSet<double> lost;           // named by the copy restored at this start, and not there
+        bool unseen = false;         // the copy names some, and they have not been looked for yet
         QSet<double> watched;
         int known = 0; // how many episodes it has
         // Downloads AnimeHub started by itself that finished since the last look.
@@ -192,8 +193,8 @@ private:
     [[nodiscard]] FileState stateOf(const QString& path, bool found);
     // Whether downloads may go to `folder` by themselves.
     [[nodiscard]] bool isUsable(const QString& folder);
-    // Whether a download into the work's folder, or the first one into `directory`, would take the
-    // place of files that are away.
+    // Whether a download would take the place of files that are away: `directory` or a folder of
+    // the work's is on another disk, or went with what it had.
     [[nodiscard]] bool wouldHide(const QString& directory, const Work& work);
     // The disks may not be the ones they were: what waited for one is looked at.
     void disksChanged();
@@ -236,7 +237,6 @@ private:
     QHash<QString, Work> works_;
     QSet<QString> due_;
     QHash<QString, Reading> read_; // of the works in `due_`, until they change again
-    std::optional<bool> hides_;    // wouldHide() of the whole folder, for one turn
     QList<BinnedEpisodes> untold_;
     QTimer timer_;
     QHash<QString, Growing> growing_;

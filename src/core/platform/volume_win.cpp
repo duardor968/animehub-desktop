@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QStorageInfo>
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,7 @@ QString nativeName(const QString& path) {
 
 } // namespace
 
-QString volumeId(const QString& path) {
+Volume volumeOf(const QString& path) {
     // Opened, a junction or a disk mounted in a folder is what it leads to.
     const auto name = nativeName(path);
     const HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(name.utf16()), FILE_READ_ATTRIBUTES,
@@ -39,8 +40,9 @@ QString volumeId(const QString& path) {
     if (!asked) {
         return {};
     }
-    return QStringLiteral("serial:") + QString::fromWCharArray(system.data()) + u':' +
-           QString::number(serial, 16);
+    return {.id = QStringLiteral("serial:") + QString::fromWCharArray(system.data()) + u':' +
+                  QString::number(serial, 16),
+            .root = QStorageInfo(path).rootPath()};
 }
 
 qint64 bytesTaken(const QString& path) {
