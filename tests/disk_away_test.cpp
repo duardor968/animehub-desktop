@@ -1200,14 +1200,15 @@ private slots:
     void whatIsLostIsMissingEverywhere() {
         const auto takes = [this](const QString& slug) {
             const auto entry = f_.library->entry(slug);
-            return std::pair((*entry)->downloadedEpisodes, (*entry)->downloadedBytes > 0);
+            return std::tuple((*entry)->downloadedEpisodes, (*entry)->downloadedBytes > 0,
+                              (*entry)->resumeOnDisk);
         };
         QTRY_COMPARE(app_->model.readyCount(), 3);
         disk_->unplug(u"another disk"_s);
         app_->library.verifyFilesAsync();
         QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(kBebop, 1)), FileState::Replaced,
                                   kDownloadTestTimeout);
-        QCOMPARE(takes(kBebop), std::pair(2, true));
+        QCOMPARE(takes(kBebop), std::tuple(2, true, true));
         QTRY_COMPARE(app_->storage.episodesText(), u"0 episodios en disco"_s);
         QVERIFY2(app_->storage.awayText().startsWith(u"5 episodios ("),
                  qPrintable(app_->storage.awayText()));
@@ -1219,8 +1220,12 @@ private slots:
         QVERIFY(f_.manager->useDisk(f_.downloadsDir));
         QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(kBebop, 1)), FileState::Lost,
                                   kDownloadTestTimeout);
-        QCOMPARE(takes(kBebop), std::pair(0, false));
+        QCOMPARE(takes(kBebop), std::tuple(0, false, false));
         QTRY_COMPARE(app_->model.readyCount(), 0);
+        QSignalSpy read(&app_->model, &app::LibraryModel::entriesChanged);
+        app_->library.announce(kBebop); // read alone, and not with the rest
+        QTRY_VERIFY(!read.isEmpty());
+        QCOMPARE(app_->model.readyCount(), 0);
         QTRY_COMPARE(app_->storage.awayText(), QString());
         QCOMPARE(app_->storage.episodesText(), u"0 episodios en disco"_s);
         QCOMPARE(app_->pages[kBebop]->missingCount(), 4);
@@ -1233,7 +1238,7 @@ private slots:
         QVERIFY(!pathOf(kBebop, 1).isEmpty()); // if its disk comes back
         disk_->plug();
         QTRY_COMPARE_WITH_TIMEOUT(app_->model.readyCount(), 3, kDownloadTestTimeout);
-        QCOMPARE(takes(kBebop), std::pair(2, true));
+        QCOMPARE(takes(kBebop), std::tuple(2, true, true));
     }
 
     // An empty mount point shows the system's disk: it is not offered as the new one.

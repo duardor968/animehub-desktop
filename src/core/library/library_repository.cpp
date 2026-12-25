@@ -635,11 +635,10 @@ FROM episode WHERE slug = ?
         return entry;
     }
     auto ahead = database_.run(QStringLiteral(R"sql(
-SELECT number,
-       EXISTS(SELECT 1 FROM episode_file f WHERE f.slug = episode.slug AND f.number = episode.number),
-       position_ms, duration_ms, image_url
+SELECT number, %1, position_ms, duration_ms, image_url
 FROM episode WHERE slug = ? AND state <> 2 AND number >= ? ORDER BY number
-)sql"),
+)sql")
+                                   .arg(fileOf("episode")),
                                {entry.slug, *entry.resumeNumber});
     if (!ahead) {
         return std::unexpected(ahead.error());
