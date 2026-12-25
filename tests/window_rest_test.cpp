@@ -243,11 +243,16 @@ private slots:
         QQuickWindow window;
         auto* rest = new WindowRest(&window, nothingPlays);
         window.show();
+        QVERIFY(rest->covers());
         window.hide();
         QVERIFY(rest->patience().isActive());
-        QSignalSpy drawn(&window, &QQuickWindow::frameSwapped);
         window.show();
-        QTRY_VERIFY(drawn.size() >= 3);
+        QVERIFY(rest->covers());
+        QTRY_VERIFY(!rest->covers());
+        // Seen by now, it has nothing to wait for.
+        window.hide();
+        window.show();
+        QVERIFY(!rest->covers());
     }
 
 private:

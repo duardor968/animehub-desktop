@@ -38,6 +38,10 @@ public:
     [[nodiscard]] QTimer& patience() {
         return patience_;
     }
+    // Shown by Qt and still kept out of sight.
+    [[nodiscard]] bool covers() const {
+        return covered_;
+    }
 
 private:
     void follow(bool visible);
