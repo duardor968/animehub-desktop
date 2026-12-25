@@ -837,6 +837,10 @@ void AppController::publishRemoteProfiles() {
                                    config.directory, connection, device, true, audio}});
 }
 
+bool AppController::playing() const {
+    return player_ && player_->isTracking();
+}
+
 bool AppController::handOffToRunningInstance(const QString& data_directory, bool show) {
     QLocalSocket socket;
     socket.connectToServer(instanceName(data_directory));

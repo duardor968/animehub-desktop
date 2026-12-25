@@ -118,7 +118,7 @@ set_tests_properties(focus-path-test PROPERTIES ENVIRONMENT
 )
 animehub_add_test(window-rest-test window_rest_test.cpp ../src/app/window_rest.cpp ../src/app/shell.cpp)
 target_include_directories(window-rest-test PRIVATE ../src)
-target_link_libraries(window-rest-test PRIVATE Qt6::Quick)
+target_link_libraries(window-rest-test PRIVATE Qt6::QuickPrivate)
 if(WIN32)
   target_link_libraries(window-rest-test PRIVATE d3d11 dwmapi)
 elseif(LINUX)

@@ -2,14 +2,25 @@
 
 #include "shell.h"
 
+#include <QQuickGraphicsDevice>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+
+#include <private/qquickitem_p.h>
+#include <private/qsgadaptationlayer_p.h>
+#include <private/qsgdistancefieldglyphnode_p_p.h>
+
+#include <algorithm>
+#include <typeinfo>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 
 #include <d3d11.h>
 #include <dxgi.h>
+#include <optional>
+#include <private/qdxgivsyncservice_p.h>
 #include <wrl/client.h>
 #endif
 #ifdef Q_OS_LINUX
@@ -35,63 +46,138 @@ void returnFreeMemory() {
 #endif
 }
 
+// The pieces of text of an item, in their order.
+void collectGlyphs(QSGNode* node, std::vector<QSGGlyphNode*>& glyphs) {
+    if (auto* piece = dynamic_cast<QSGGlyphNode*>(node)) {
+        glyphs.push_back(piece);
+        return;
+    }
+    for (auto* child = node->firstChild(); child; child = child->nextSibling()) {
+        collectGlyphs(child, glyphs);
+    }
+}
+
+std::vector<QSGGlyphNode*> glyphsOf(QQuickItem* item) {
+    std::vector<QSGGlyphNode*> glyphs;
+    if (auto* node = QQuickItemPrivate::get(item)->paintNode) {
+        collectGlyphs(node, glyphs);
+    }
+    return glyphs;
+}
+
+bool isGrey(const QSGGlyphNode* piece) {
+    const auto* material = piece->material();
+    return material && typeid(*material) == typeid(QSGDistanceFieldTextMaterial);
+}
+
 } // namespace
 
 #ifdef Q_OS_WIN
-struct WindowRest::Driver {
+struct WindowRest::Graphics {
+    // What the window draws with once it has rested: made in advance, empty, as making it is half
+    // of the way back. Qt does not own it.
     Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    // The card whose screen is no longer waited for.
+    std::optional<LUID> unwatched;
 
-    static std::unique_ptr<Driver> of(QQuickWindow* window) {
-        using Microsoft::WRL::ComPtr;
+    static Microsoft::WRL::ComPtr<IDXGIAdapter> cardOf(QQuickWindow* window) {
         const auto* renderer = window->rendererInterface();
-        if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11) {
-            return nullptr;
+        if (!window->isSceneGraphInitialized() ||
+            renderer->graphicsApi() != QSGRendererInterface::Direct3D11) {
+            return {};
         }
         auto* used = static_cast<ID3D11Device*>(
             renderer->getResource(window, QSGRendererInterface::DeviceResource));
-        ComPtr<IDXGIDevice> graphics;
-        ComPtr<IDXGIAdapter> card;
-        auto driver = std::make_unique<Driver>();
-        if (!used || FAILED(used->QueryInterface(graphics.GetAddressOf())) ||
-            FAILED(graphics->GetAdapter(&card)) ||
-            FAILED(D3D11CreateDevice(card.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-                                     D3D11_SDK_VERSION, &driver->device, nullptr, nullptr))) {
-            return nullptr;
+        Microsoft::WRL::ComPtr<IDXGIDevice> graphics;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> card;
+        if (used && SUCCEEDED(used->QueryInterface(graphics.GetAddressOf()))) {
+            graphics->GetAdapter(&card);
         }
-        return driver;
+        return card;
+    }
+
+    // Qt wakes a thread at every refresh for as long as there is a device, seen or not. Its own
+    // switch, QT_D3D_NO_VBLANK_THREAD, is for the whole life of the app, and scrolling loses
+    // frames with it.
+    void watchRefresh(QQuickWindow* window, bool watch) {
+        auto* refresh = QDxgiVSyncService::instance();
+        if (watch) {
+            if (const auto card = std::exchange(unwatched, std::nullopt)) {
+                refresh->refAdapter(*card);
+                refresh->registerWindow(window);
+            }
+        } else if (const auto card = unwatched ? nullptr : cardOf(window)) {
+            DXGI_ADAPTER_DESC described;
+            if (SUCCEEDED(card->GetDesc(&described))) {
+                refresh->unregisterWindow(window);
+                refresh->derefAdapter(described.AdapterLuid);
+                unwatched = described.AdapterLuid;
+            }
+        }
+    }
+
+    void giveBack(QQuickWindow* window, const std::function<void()>& release) {
+        Microsoft::WRL::ComPtr<ID3D11Device> next;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> next_context;
+        if (const auto card = cardOf(window)) {
+            D3D11CreateDevice(card.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                              D3D11_SDK_VERSION, &next, nullptr, &next_context);
+        }
+        release();
+        device = std::move(next);
+        context = std::move(next_context);
+        // The next device starts to watch the screen by itself.
+        unwatched.reset();
+        window->setGraphicsDevice(
+            device ? QQuickGraphicsDevice::fromDeviceAndContext(device.Get(), context.Get())
+                   : QQuickGraphicsDevice());
+    }
+
+    // A driver updated or restarted meanwhile leaves it useless.
+    void check(QQuickWindow* window) const {
+        if (device && device->GetDeviceRemovedReason() != S_OK) {
+            window->setGraphicsDevice({});
+        }
     }
 };
 #else
-// Elsewhere making it again is quick.
-struct WindowRest::Driver {
-    static std::unique_ptr<Driver> of(QQuickWindow* /*window*/) {
-        return nullptr;
+// Elsewhere there is no such thread, and making the device again is quick.
+struct WindowRest::Graphics {
+    void watchRefresh(QQuickWindow* /*window*/, bool /*watch*/) {}
+    void giveBack(QQuickWindow* /*window*/, const std::function<void()>& release) {
+        release();
     }
+    void check(QQuickWindow* /*window*/) const {}
 };
 #endif
 
-WindowRest::WindowRest(QQuickWindow* window, std::chrono::milliseconds patience)
-    : QObject(window), window_(window), resting_(!window->isVisible()) {
+WindowRest::WindowRest(QQuickWindow* window, std::function<bool()> playing)
+    : QObject(window), window_(window), playing_(std::move(playing)), patience_(this),
+      resting_(!window->isVisible()), graphics_(std::make_unique<Graphics>()) {
     patience_.setSingleShot(true);
-    patience_.setInterval(patience);
+    patience_.setInterval(kPatience);
     connect(&patience_, &QTimer::timeout, this, &WindowRest::rest);
     longest_cover_.setSingleShot(true);
     longest_cover_.setInterval(kLongestCover);
     connect(&longest_cover_, &QTimer::timeout, this, &WindowRest::uncover);
     // Said before the system shows the window.
     connect(window, &QWindow::visibleChanged, this, &WindowRest::follow);
+    connect(window, &QWindow::windowStateChanged, this, &WindowRest::followRefresh);
 }
 
 WindowRest::~WindowRest() = default;
 
 void WindowRest::follow(bool visible) {
+    followRefresh();
     if (!visible) {
         uncover();
-        patience_.start();
+        patience_.start(kPatience);
         return;
     }
     patience_.stop();
     if (std::exchange(resting_, false)) {
+        graphics_->check(window_);
         covered_ = true;
         shell::cover(window_, true);
         longest_cover_.start();
@@ -101,19 +187,65 @@ void WindowRest::follow(bool visible) {
     }
 }
 
+void WindowRest::followRefresh() {
+    graphics_->watchRefresh(window_, window_->isVisible() &&
+                                         !window_->windowStates().testFlag(Qt::WindowMinimized));
+}
+
 void WindowRest::rest() {
     if (!QSGRendererInterface::isApiRhiBased(window_->rendererInterface()->graphicsApi())) {
         return; // drawn without a card: there is nothing to give back
     }
+    if (playing_()) {
+        patience_.start(kPatience);
+        return;
+    }
     resting_ = true;
-    driver_ = Driver::of(window_);
-    window_->setPersistentSceneGraph(false);
-    window_->setPersistentGraphics(false);
-    window_->releaseResources();
-    // Qt lets go of it all as soon as a window is hidden unless told to keep it.
-    window_->setPersistentSceneGraph(true);
-    window_->setPersistentGraphics(true);
+    rememberGreyTexts(window_->contentItem());
+    graphics_->giveBack(window_, [this] {
+        window_->setPersistentSceneGraph(false);
+        window_->setPersistentGraphics(false);
+        window_->releaseResources();
+        // Qt lets go of it all as soon as a window is hidden unless told to keep it.
+        window_->setPersistentSceneGraph(true);
+        window_->setPersistentGraphics(true);
+    });
+    // In the thread that draws, with this one held, once the scene is made and before it is drawn.
+    connect(window_, &QQuickWindow::afterSynchronizing, this, &WindowRest::drawGreyTexts,
+            static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection |
+                                            Qt::SingleShotConnection));
     returnFreeMemory();
+}
+
+// Qt 6.12 draws a text for the pixels of the screen, with coloured edges, until it changes: from
+// then on its edges are grey. Made again it would have them coloured, and who comes back would see
+// all those letters change.
+void WindowRest::rememberGreyTexts(QQuickItem* item) {
+    std::vector<bool> parts;
+    for (const auto* piece : glyphsOf(item)) {
+        parts.push_back(isGrey(piece));
+    }
+    if (std::ranges::contains(parts, true)) {
+        grey_texts_.push_back({item, std::move(parts)});
+    }
+    for (auto* child : std::as_const(QQuickItemPrivate::get(item)->childItems)) {
+        rememberGreyTexts(child);
+    }
+}
+
+void WindowRest::drawGreyTexts() {
+    for (const auto& [item, parts] : std::exchange(grey_texts_, {})) {
+        if (!item) {
+            continue;
+        }
+        const auto pieces = glyphsOf(item);
+        for (size_t i = 0; i < std::min(pieces.size(), parts.size()); ++i) {
+            if (parts[i]) {
+                pieces[i]->setPreferredAntialiasingMode(QSGGlyphNode::GrayAntialiasing);
+                pieces[i]->update();
+            }
+        }
+    }
 }
 
 void WindowRest::frameShown() {
@@ -131,7 +263,8 @@ void WindowRest::uncover() {
     longest_cover_.stop();
     disconnect(frames_);
     shell::cover(window_, false);
-    driver_.reset();
+    // In use by now. If the card fails later, Qt makes another one.
+    window_->setGraphicsDevice({});
 }
 
 } // namespace animehub::app

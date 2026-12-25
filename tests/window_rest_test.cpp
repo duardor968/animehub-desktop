@@ -8,10 +8,45 @@
 #include <QSignalSpy>
 #include <QTest>
 
+#include <private/qquickitem_p.h>
+#include <private/qsgdistancefieldglyphnode_p_p.h>
+
 #include <memory>
+#include <typeinfo>
 
 using animehub::app::WindowRest;
 using namespace std::chrono_literals;
+
+namespace {
+
+bool nothingPlays() {
+    return false;
+}
+
+// Of the first glyphs under a node: with grey edges, or with coloured ones, for the screen.
+QString edgesUnder(const QSGNode* node) {
+    if (!node) {
+        return {};
+    }
+    if (node->type() == QSGNode::GeometryNodeType) {
+        if (const auto* material = static_cast<const QSGGeometryNode*>(node)->material()) {
+            if (typeid(*material) == typeid(QSGDistanceFieldTextMaterial)) {
+                return QStringLiteral("grey");
+            }
+            if (typeid(*material) == typeid(QSGHiQSubPixelDistanceFieldTextMaterial)) {
+                return QStringLiteral("coloured");
+            }
+        }
+    }
+    for (const auto* child = node->firstChild(); child; child = child->nextSibling()) {
+        if (const auto edges = edgesUnder(child); !edges.isEmpty()) {
+            return edges;
+        }
+    }
+    return {};
+}
+
+} // namespace
 
 // A window in the tray gives its graphics back, and comes back as it was left.
 class WindowRestTest final : public QObject {
@@ -33,6 +68,10 @@ private slots:
                     delegate: Rectangle { required property int index; width: 300; height: 50 }
                 }
                 TextInput { id: text; y: 220; width: 300; focus: true }
+                property alias steady: steady
+                property alias changed: changed
+                Text { id: steady; y: 250; text: "Animes" }
+                Text { id: changed; y: 270; text: "Ep. 4" }
             }
         )",
                           QUrl());
@@ -48,7 +87,7 @@ private slots:
     }
 
     void aHiddenWindowGivesItsGraphicsBack() {
-        new WindowRest(window_, 50ms);
+        auto* rest = new WindowRest(window_, nothingPlays);
         QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
         auto* list = root_->property("list").value<QQuickItem*>();
         auto* text = root_->property("text").value<QQuickItem*>();
@@ -60,6 +99,7 @@ private slots:
         // Again and again, with nothing lost on the way.
         for (int round = 1; round <= 5; ++round) {
             window_->hide();
+            rest->patience().start(0ms);
             QTRY_COMPARE(given.size(), round);
             QVERIFY(!window_->isSceneGraphInitialized());
             QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
@@ -77,27 +117,71 @@ private slots:
         QCOMPARE(window_->activeFocusItem(), text);
     }
 
-    // Hidden, Qt gives it all back at once unless told not to: whoever comes back in a moment
+    // Hidden, Qt gives it all back at once unless told not to: whoever comes back after an episode
     // would wait for it.
-    void backInTimeEverythingIsStillThere() {
-        new WindowRest(window_, 1h);
+    void itWaitsForWhoWatchesAnEpisode() {
+        auto* rest = new WindowRest(window_, nothingPlays);
         QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
+        QVERIFY(!rest->patience().isActive());
         window_->hide();
-        QTest::qWait(100);
+        QVERIFY(rest->patience().isActive());
+        QCOMPARE(rest->patience().intervalAsDuration(), 45min);
         QVERIFY(window_->isSceneGraphInitialized());
         window_->show();
+        QVERIFY(!rest->patience().isActive());
         QVERIFY(QTest::qWaitForWindowExposed(window_));
         QCOMPARE(given.size(), 0);
+        QVERIFY(window_->isSceneGraphInitialized());
+        // The next time it waits as long again.
+        window_->hide();
+        QVERIFY(rest->patience().remainingTimeAsDuration() > 40min);
     }
 
-    void onTheScreenItNeverRests() {
-        new WindowRest(window_, 50ms);
+    // A film is longer than the wait.
+    void itWaitsWhileSomethingPlays() {
+        bool playing = true;
+        auto* rest = new WindowRest(window_, [&playing] { return playing; });
         QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
+        QSignalSpy due(&rest->patience(), &QTimer::timeout);
         window_->hide();
-        window_->show();
-        QTest::qWait(200);
+        rest->patience().start(0ms);
+        QTRY_COMPARE(due.size(), 1);
+        QVERIFY(rest->patience().isActive());
+        QCOMPARE(rest->patience().intervalAsDuration(), 45min);
         QCOMPARE(given.size(), 0);
-        QVERIFY(window_->isSceneGraphInitialized());
+        playing = false;
+        rest->patience().start(0ms);
+        QTRY_COMPARE(given.size(), 1);
+        QVERIFY(!rest->patience().isActive());
+    }
+
+    // The letters come back with the edges they had, those that changed and those that did not.
+    void theLettersComeBackAsTheyWere() {
+        const auto edges = [this](const char* name) {
+            auto* item = root_->property(name).value<QQuickItem*>();
+            return edgesUnder(QQuickItemPrivate::get(item)->paintNode);
+        };
+        QTRY_COMPARE(edges("changed"), QStringLiteral("coloured"));
+        QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
+        root_->property("changed").value<QQuickItem*>()->setProperty("text",
+                                                                     QStringLiteral("Ep. 5"));
+        // Qt draws it so since 6.12; once it does not, WindowRest has nothing to remember.
+        QTRY_COMPARE(edges("changed"), QStringLiteral("grey"));
+        QTRY_VERIFY(!drawn.isEmpty());
+
+        auto* rest = new WindowRest(window_, nothingPlays);
+        // Twice: it also remembers what it put back.
+        for (int round = 0; round < 2; ++round) {
+            QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
+            window_->hide();
+            rest->patience().start(0ms);
+            QTRY_COMPARE(given.size(), 1);
+            drawn.clear();
+            window_->show();
+            QTRY_VERIFY(drawn.size() >= 3);
+            QCOMPARE(edges("changed"), QStringLiteral("grey"));
+            QCOMPARE(edges("steady"), QStringLiteral("coloured"));
+        }
     }
 
     // Started in the tray: nothing was ever drawn.
@@ -105,7 +189,7 @@ private slots:
         root_.reset();
         QQuickWindow window;
         auto* item = new QQuickItem(window.contentItem());
-        new WindowRest(&window, 50ms);
+        new WindowRest(&window, nothingPlays);
         QSignalSpy drawn(&window, &QQuickWindow::frameSwapped);
         window.show();
         QTRY_VERIFY(drawn.size() >= 3);

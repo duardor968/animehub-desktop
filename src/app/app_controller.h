@@ -126,6 +126,8 @@ public:
     [[nodiscard]] bool hasTray() const {
         return QSystemTrayIcon::isSystemTrayAvailable();
     }
+    // A video opened from here goes on, or waits in pause, in a player that can be followed.
+    [[nodiscard]] bool playing() const;
     [[nodiscard]] QNetworkAccessManager& network() {
         return network_;
     }

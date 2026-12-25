@@ -697,7 +697,7 @@ int main(int argc, char* argv[]) {
         return 1;
     new animehub::app::FocusPath(window, modality, tokens->property("topBarHeight").toReal());
     if (!smoke)
-        new animehub::app::WindowRest(window);
+        new animehub::app::WindowRest(window, [&controller] { return controller.playing(); });
     if (smoke || !window->isVisible()) {
         controller.start();
     } else {
