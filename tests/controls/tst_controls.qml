@@ -507,6 +507,25 @@ Item {
             compare(body.topRightRadius, data.to ? 0 : 12)
         }
 
+        // At 125 % and 150 % a bar begins where the page has room for it, which may be between two pixels.
+        function test_twoBlueOnesMeetWithoutASeam_data() {
+            return [0, 0.25, 0.5, 0.75].map(at => ({ tag: at + " of a pixel", at: at }))
+        }
+        function test_twoBlueOnesMeetWithoutASeam(data) {
+            const it = barOf([aBlue, aBlue, aBlue, aText])
+            verifyJoined(it, it.items)
+            it.bar.x = 20 + data.at
+            it.bar.y = 280 + data.at
+            const shot = grabImage(root)
+            const blue = it.items[0].background.color
+            for (const item of it.items.slice(1, 3)) {
+                const joint = 20 + Math.floor(item.x)
+                // Above the line that divides them, where nothing but the blue is.
+                for (let x = joint - 3; x <= joint + 4; ++x)
+                    verify(Math.abs(shot.pixel(x, 286).b - blue.b) < 0.02, `${shot.pixel(x, 286)} at ${x - joint} of the joint`)
+            }
+        }
+
         // Those of a list that is put in another order.
         function test_theCornersFollowTheOrder() {
             const order = () => {

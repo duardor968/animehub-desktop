@@ -184,6 +184,22 @@ Item {
         bottomRightRadius: topRightRadius
         antialiasing: true
     }
+    // Under the joint of two blue ones, which may fall between two pixels of the screen.
+    Repeater {
+        model: Math.max(0, bar.shown.length - 1)
+
+        Rectangle {
+            required property int index
+
+            visible: bar.blue(bar.end(bar.shown[index] ?? null, "endPiece"))
+                     && bar.blue(bar.end(bar.shown[index + 1] ?? null, "startPiece"))
+            x: (bar.shown[index + 1]?.x ?? 0) - width / 2
+            width: 1.5
+            height: bar.height
+            color: Tokens.accentFill
+            antialiasing: true
+        }
+    }
     BarLine {
         id: line
         height: bar.height
@@ -214,7 +230,8 @@ Item {
             // As many of the screen's own pixels at every joint, wherever it is.
             width: Math.max(1, Math.floor(Screen.devicePixelRatio)) / Screen.devicePixelRatio
             height: Tokens.contrast ? bar.height : 24
-            color: before === Face.Main ? Qt.alpha(Tokens.accentInk, Tokens.contrast ? 1 : 0.32) : Tokens.division
+            color: before === Face.Main ? Qt.alpha(Tokens.accentInk, Tokens.contrast ? 1 : 0.32)
+                   : Tokens.contrast ? Tokens.outlineOf(bar.enabled) : Tokens.division
         }
     }
 }
