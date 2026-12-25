@@ -2,6 +2,7 @@
 #define ANIMEHUB_APP_INPUT_MODALITY_H
 
 #include <QObject>
+#include <QPointF>
 #include <QPointer>
 #include <QQuickWindow>
 #include <QtQmlIntegration>
@@ -21,6 +22,9 @@ class InputModality : public QObject {
     QML_ELEMENT
     QML_SINGLETON
     Q_PROPERTY(bool keyboard READ keyboard NOTIFY changed)
+    // Of the pointer and the keyboard, the last that moved is the pointer: a hand on the table that
+    // only makes it tremble does not count. What opens under either follows this one.
+    Q_PROPERTY(bool pointing READ pointing NOTIFY changed)
     // The focus reason for a move the app makes itself (a page opening on its title, a popup
     // focusing its first control): Tab while the keyboard is in use, so the frame follows; Mouse
     // after the pointer, so the ring stays hidden.
@@ -31,6 +35,9 @@ public:
 
     [[nodiscard]] bool keyboard() const {
         return keyboard_;
+    }
+    [[nodiscard]] bool pointing() const {
+        return pointing_;
     }
     [[nodiscard]] int reason() const {
         return keyboard_ ? Qt::TabFocusReason : Qt::MouseFocusReason;
@@ -43,14 +50,17 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    void setKeyboard(bool keyboard);
+    void set(bool keyboard, bool pointing);
     void scheduleSettle();
     // After a press: the focused control, if it still shows keyboard focus, keeps its focus
     // without the frame.
     void settle();
 
     QPointer<QQuickWindow> last_window_;
+    // Where the pointer was when the keyboard took over.
+    QPointF rested_;
     bool keyboard_ = false;
+    bool pointing_ = true;
     bool settling_ = false;
     bool pointer_down_ = false;
 };

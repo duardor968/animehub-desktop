@@ -99,8 +99,6 @@ GridView {
         fresh: news
         workCount: works.length
         stacking: root.stacking
-        // At the end of a row there is no room to open to the right.
-        opensLeft: index % root.columns === root.columns - 1
         onView: y + height > root.contentY && y < root.contentY + root.height
         quickAction: quick
         quickName: quickText

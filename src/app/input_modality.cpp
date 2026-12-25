@@ -60,7 +60,17 @@ bool InputModality::eventFilter(QObject* watched, QEvent* event) {
             key->modifiers() & (arrow ? Qt::AltModifier | Qt::MetaModifier
                                       : Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
         if (!modifierOnly(key->key()) && !shortcut) {
-            setKeyboard(true);
+            set(true, false);
+        }
+        break;
+    }
+    case QEvent::MouseMove: {
+        constexpr int kTremble = 4;
+        const auto at = static_cast<const QMouseEvent*>(event)->globalPosition();
+        if (pointing_) {
+            rested_ = at;
+        } else if ((at - rested_).manhattanLength() >= kTremble) {
+            set(keyboard_, true);
         }
         break;
     }
@@ -71,12 +81,12 @@ bool InputModality::eventFilter(QObject* watched, QEvent* event) {
         // Never settle focus mid-press: clearing focus while a button is held triggers
         // QQuickAbstractButton::focusOutEvent() -> handleUngrab() and cancels the click.
         pointer_down_ = true;
-        setKeyboard(false);
+        set(false, true);
         break;
     case QEvent::MouseButtonRelease: {
         const auto* mouse = static_cast<const QMouseEvent*>(event);
         pointer_down_ = mouse->buttons() != Qt::NoButton;
-        setKeyboard(false);
+        set(false, true);
         if (!pointer_down_) {
             scheduleSettle();
         }
@@ -86,7 +96,7 @@ bool InputModality::eventFilter(QObject* watched, QEvent* event) {
     case QEvent::TouchCancel:
     case QEvent::TabletRelease:
         pointer_down_ = false;
-        setKeyboard(false);
+        set(false, true);
         scheduleSettle();
         break;
     case QEvent::WindowDeactivate:
@@ -111,9 +121,10 @@ bool InputModality::eventFilter(QObject* watched, QEvent* event) {
     return false;
 }
 
-void InputModality::setKeyboard(bool keyboard) {
-    if (keyboard_ != keyboard) {
+void InputModality::set(bool keyboard, bool pointing) {
+    if (keyboard_ != keyboard || pointing_ != pointing) {
         keyboard_ = keyboard;
+        pointing_ = pointing;
         emit changed();
     }
 }

@@ -78,8 +78,7 @@ FocusScope {
                     }
                     Item {
                         id: over
-                        x: -stack.outset
-                        width: parent.width + 2 * stack.outset
+                        width: parent.width + stack.gap
                         height: parent.height
                     }
                 }

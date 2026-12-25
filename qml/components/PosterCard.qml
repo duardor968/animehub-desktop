@@ -24,7 +24,6 @@ Card {
     property var inside: []
     property int workCount: inside.length + 1
     property string stacking: "side"
-    property bool opensLeft: false
     // Theirs come after the poster, and only on view.
     property bool onView: true
     signal workOpened(int index)
@@ -48,7 +47,7 @@ Card {
     readonly property bool pointed: hovered || disc.hovered || mark.hovered || ribbonHover.hovered || (fan?.hovered ?? false)
     readonly property bool lit: pointed || focusShown || (fan?.focused ?? -1) >= 0
 
-    // Open, over the cards beside it.
+    // The shadow of what comes forward, over the cards beside it.
     z: (fan?.spread ?? 0) > 0 ? 2 : 0
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
@@ -59,7 +58,7 @@ Card {
     Accessible.name: [text, caption, detail, fresh ? "nuevo" : "", owned ? "en tu biblioteca" : ""]
                      .filter(part => part !== "").join(", ")
     Accessible.description: quickAction !== "" ? disc.text + " (Mayús+Intro)"
-                            : several && !selecting ? "Ver sus animes (Ctrl+Flecha " + (opensLeft && stacking !== "books" ? "izquierda)" : "derecha)")
+                            : several && !selecting ? "Ver sus animes (Ctrl+Flecha derecha)"
                             : ""
     Accessible.checkable: selectable && selecting
     Accessible.checked: selected
@@ -84,9 +83,11 @@ Card {
                 works: root.inside
                 total: root.workCount
                 way: root.stacking
-                opensLeft: root.opensLeft
-                wanted: root.lit
-                held: mark.near > 0
+                // Over the corner and a little around it, where it lifts.
+                corner: root.selectable ? mark.height + mark.reach / 2 : 0
+                // By the last to move, the pointer or the keyboard: one at a time is open.
+                wanted: InputModality.pointing ? root.pointed : root.focusShown || focused >= 0
+                hand: pointer.point.scenePosition
                 selecting: root.selecting
                 loads: root.onView && frame.settled
                 onPressed: modifiers => {
@@ -200,13 +201,11 @@ Card {
         }
     }
 
-    // What of a franchise goes over its poster.
+    // What of a franchise goes over its poster, and over the gap beside it.
     Item {
         id: over
-        readonly property real outset: root.fan?.outset ?? 0
-        x: -outset
         z: 1
-        width: root.width + 2 * outset
+        width: root.width + Theme.posterGap
         height: art.tall
     }
 

@@ -68,6 +68,25 @@ private slots:
         QVERIFY(modality.keyboard());
     }
 
+    // Whoever moved last, the pointer or the keyboard, points: a pointer that only trembles did not,
+    // and its move does not take the frame from the control with the keyboard.
+    void theLastToMovePoints() {
+        QQuickWindow window;
+        window.resize(300, 200);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        InputModality modality;
+        QVERIFY(modality.pointing());
+        QTest::mouseMove(&window, QPoint(100, 100));
+        QTest::keyClick(&window, Qt::Key_Right);
+        QVERIFY(!modality.pointing());
+        QTest::mouseMove(&window, QPoint(102, 101));
+        QVERIFY(!modality.pointing());
+        QTest::mouseMove(&window, QPoint(110, 100));
+        QVERIFY(modality.pointing());
+        QVERIFY(modality.keyboard());
+    }
+
     // Re-activating the window in pointer mode settles any lingering keyboard focus frame, while
     // keyboard mode keeps it; destroying the last window before settle() runs stays safe.
     void activeWindowFocusSettlesInPointerModeAndFallbackIsSafe() {
