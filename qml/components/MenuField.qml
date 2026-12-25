@@ -9,6 +9,11 @@ AbstractButton {
     property string count
     property ActionMenu menu: null
 
+    // As a piece of a Bar, which says what they are.
+    property bool wanted: true
+    readonly property bool folded: (parent as BarLine)?.folded.includes(root) ?? false
+    visible: wanted && !folded
+
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: Tokens.controlHeight
     leftPadding: 16

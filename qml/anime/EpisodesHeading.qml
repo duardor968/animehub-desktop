@@ -42,7 +42,7 @@ RowLayout {
     Item { Layout.fillWidth: true }
     Bar {
         PageBox {
-            visible: root.episodes.pageCount > 1
+            wanted: root.episodes.pageCount > 1
             episodes: root.episodes
             onMoved: root.moved()
         }

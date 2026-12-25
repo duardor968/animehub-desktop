@@ -1,14 +1,17 @@
 import QtQuick
 
 // One choice of a few, all on view, as the SegmentButtons of a bar. `Accessible.name` says what they
-// choose. The arrows go from one to the next; Space or Enter chooses.
+// choose. The arrows go to the next one that is on; Space or Enter chooses.
 Bar {
     id: group
 
     property bool onArt: false
 
     function step(by: int): bool {
-        const next = shown[shown.findIndex(choice => choice.activeFocus) + by]
+        let at = shown.findIndex(choice => choice.activeFocus) + by
+        while (shown[at]?.enabled === false)
+            at += by
+        const next = shown[at]
         next?.forceActiveFocus(by > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
         return next !== undefined
     }

@@ -1,13 +1,17 @@
 import QtQuick
 
 // The pieces of a Bar, side by side. They know it by their parent, and by it their place: the first
-// and the last have the bar's round corners, and `given` are those that made room for the others.
+// and the last have the bar's round corners.
 Row {
     property Item first: null
     property Item last: null
     property bool roundStart: true
     property bool roundEnd: true
-    property var given: []
+    // Those that made room for the others: they left, or are down to their icon. All of them are where
+    // the bar itself is a piece that did.
+    property var folded: []
+    property var narrowed: []
+    property bool narrow: false
     // «⋯», there as soon as something went into it.
     property Item overflow: null
 }

@@ -4,6 +4,11 @@ import QtQuick.Templates as T
 T.TextField {
     id: control
 
+    // As a piece of a Bar, which says what they are.
+    property bool wanted: true
+    readonly property bool folded: (parent as BarLine)?.folded.includes(control) ?? false
+    visible: wanted && !folded
+
     implicitWidth: implicitBackgroundWidth + leftInset + rightInset
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              contentHeight + topPadding + bottomPadding)

@@ -2,13 +2,10 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 
-// What goes together, as one bar: a page lists its pieces and the bar joins them. Any control of this
-// module is a piece, and so is another Bar (a SplitButton, a SegmentedControl); a Label is one with
-// its own padding and `height: parent.height`. Between the pieces of a Bar in another there is no line:
-// a name and its SpinBox go so. A piece that is not visible leaves its place.
+// What goes together, as one bar: a page writes the list of its pieces and the bar joins them.
 //
 //     Bar {
-//         available: page.width              // the widest it may be
+//         available: page.width              // the widest it may be; its own width is that of its pieces
 //         yields: [folder, bell, download]  // what makes room, the first one first
 //         overflow: moreButton              // «⋯», where those that leave are
 //
@@ -19,8 +16,19 @@ import QtQuick
 //         ToolButton { id: moreButton; … }  // its menu: MenuEntry { wanted: folder.folded; … }
 //     }
 //
-// A piece says with `wanted`, and not with `visible`, when it applies: with `visible` its room would
-// still be counted.
+// What a piece is, for whoever writes the list:
+// - Any control of this module, a MenuField or another Bar (SplitButton, SegmentedControl), written in
+//   it or made by a Repeater. Anything else (a Loader, a page's own item) goes in a Bar of its own.
+// - `wanted` says when it applies, never `visible`. `folded` says that it left for «⋯».
+// - In `yields` it leaves, unless it `keepsIcon`: then its text goes and its icon stays. So does, by
+//   itself, one with an icon in a bar without `overflow`. A Bar that keeps its icon keeps those of its
+//   pieces, and whole the ones that have none.
+// - What is still missing then is `lacking`. The main one gives it: `width: implicitWidth - bar.lacking`,
+//   and an input, `readonly property real fullWidth: 240; width: fullWidth - bar.lacking`.
+// - What has no body of its own (Label, CheckBox) says its padding and `height: parent.height`.
+// - Between the pieces of a Bar in another there is no line: a name and its SpinBox go so.
+// - The keyboard on a piece that leaves goes to «⋯», and on one that no longer applies, to its neighbour.
+// What cannot be done of all this is told in the log.
 Item {
     id: bar
 
@@ -28,75 +36,142 @@ Item {
     property real available: Infinity
     property list<Item> yields
     property alias overflow: line.overflow
-    // What all of them take, whole. Apart from `fit`, so that a page may measure `available` by it.
-    readonly property real fullWidth: {
-        let whole = 0
-        for (const item of line.children) {
-            if (told(item, "wanted") ?? item.visible)
-                whole += told(item, "fullWidth") ?? item.width
-        }
-        return whole
-    }
-    // What is still missing once all of them have made room: the main one's `width` gives it up, its
-    // text is cut and its tooltip has it whole.
+    // What all of them take, whole and as icons. Apart from `fit`, so that a page may measure
+    // `available` by it.
+    readonly property real fullWidth: sum(item => told(item, "fullWidth") ?? item.width)
+    readonly property real iconWidth: sum(item => told(item, "iconWidth") ?? told(item, "fullWidth") ?? item.width)
     readonly property real lacking: fit.lacking
 
-    // In another bar it is one piece more, that may yield there as a Button does: the body and the
-    // divisions are that one's.
-    readonly property BarLine outer: parent as BarLine
+    // As a piece of another: the body and the divisions are that one's.
     property bool wanted: true
     property bool keepsIcon: false
-    readonly property bool given: outer !== null && outer.given.includes(bar)
-    readonly property bool folded: wanted && given && !keepsIcon
-    readonly property int startTone: tone(line.first, "startTone")
-    readonly property int endTone: tone(line.last, "endTone")
+    readonly property BarLine outer: parent as BarLine
+    readonly property bool folded: outer !== null && outer.folded.includes(bar)
+    // The control at each end, however many bars it is in.
+    readonly property Item startPiece: end(line.first, "startPiece")
+    readonly property Item endPiece: end(line.last, "endPiece")
 
-    readonly property var shown: {
-        const shown = []
-        for (const item of line.children) {
-            if (item.visible && item.width > 0)
-                shown.push(item)
-        }
-        return shown
-    }
+    // How many times its pieces changed places: nothing else tells of it.
+    property int turns: 0
+    readonly property var shown: onView(turns)
     readonly property var fit: {
         // The page's part first: while a page is being made, asking for it may still set the pieces.
         const limit = available
         const order = yields
         let room = fullWidth
-        const given = []
+        const folded = []
+        const narrowed = []
         let opened = overflow === null || told(overflow, "wanted")
-        while (room > limit && given.length < order.length) {
-            const item = order[given.length]
-            given.push(item)
-            if (!told(item, "wanted"))
+        for (const item of order) {
+            if (room <= limit)
+                break
+            if (!yielding(item) || !item.wanted) // qmllint disable missing-property
                 continue
-            const stays = told(item, "keepsIcon")
-            room -= told(item, "fullWidth") - (stays ? told(item, "iconWidth") : 0)
-            if (!stays && !opened) {
+            const whole = told(item, "fullWidth") ?? item.width
+            if (staying(item)) {
+                narrowed.push(item)
+                room -= whole - (told(item, "iconWidth") ?? whole)
+                continue
+            }
+            folded.push(item)
+            room -= whole
+            if (!opened) {
                 room += told(overflow, "fullWidth")
                 opened = true
             }
         }
-        return { given: given, lacking: Math.max(0, room - limit) }
+        return { folded: folded, narrowed: narrowed, lacking: Math.max(0, room - limit) }
     }
+    // The piece that has the keyboard.
+    property Item held: null
+    property bool holding: false
 
     // What a piece says of itself, if it is one that says it.
     function told(item: var, what: string): var { return item?.[what] }
-    function tone(item: Item, side: string): int {
-        return told(item, side) ?? told(told(item, "background"), "tone") ?? Face.Rest
+    function yielding(item: Item): bool { return item?.parent === line && told(item, "wanted") !== undefined }
+    function staying(item: Item): bool { return overflow === null || told(item, "keepsIcon") === true }
+    function end(item: Item, side: string): Item { return told(item, side) ?? item }
+    function tone(item: Item): int { return told(told(item, "background"), "tone") ?? Face.Rest }
+    function blue(item: Item): bool { return item !== null && item.enabled && tone(item) === Face.Main }
+    function sum(size: var): real {
+        let whole = 0
+        for (const item of line.children) {
+            if (told(item, "wanted") ?? item.visible)
+                whole += size(item)
+        }
+        return whole
+    }
+    function onView(turns: int): var {
+        const items = []
+        for (const item of line.children) {
+            if (item.visible && item.width > 0)
+                items.push(item)
+        }
+        return items
+    }
+    function pieceOf(item: Item): Item {
+        while (item !== null && item.parent !== line)
+            item = item.parent
+        return item
+    }
+
+    // The keyboard never stays on what is not seen, nor is lost with a piece that is no more.
+    function keepFocus() {
+        if (!visible)
+            return
+        const now = Window.activeFocusItem
+        const piece = pieceOf(now)
+        let left = piece !== null && !shown.includes(piece)
+        if (piece === null && holding && pieceOf(held) === null) {
+            let above = parent
+            while (above !== null && above !== now)
+                above = above.parent
+            left = above === now
+        }
+        if (!left) {
+            held = piece
+            holding = piece !== null
+            return
+        }
+        const from = piece ?? bar
+        const next = from.nextItemInFocusChain(true)
+        const to = told(piece, "folded") ? overflow
+                   : [next, from.nextItemInFocusChain(false)].find(item => pieceOf(item) !== null) ?? next
+        to?.forceActiveFocus(Qt.OtherFocusReason)
+    }
+    // What the page asks for and there is no way to do.
+    function check() {
+        if (!visible)
+            return
+        for (const item of yields) {
+            if (item !== null && !yielding(item))
+                console.warn(`Bar: ${item} yields and is no piece of it that can: put it in a Bar of its own`)
+            else if (told(item, "wanted") && staying(item) && !(told(item, "iconWidth") < told(item, "fullWidth")))
+                console.warn(`Bar: ${item} yields and has neither an icon to stay as nor «overflow» to leave for`)
+        }
+        for (const item of line.children) {
+            if (told(item, "wanted") && !item.visible && !told(item, "folded"))
+                console.warn(`Bar: ${item} is hidden by «visible» and its room is still counted: say «wanted»`)
+        }
     }
 
     visible: wanted && !folded
     implicitWidth: shown.reduce((sum, item) => sum + item.width, 0)
     implicitHeight: Tokens.controlHeight
 
-    // Under the blue one there is none: nothing of it shows around its corners.
-    Rectangle {
-        readonly property real from: bar.startTone === Face.Main && bar.shown[0].enabled ? bar.shown[0].width - 2 : 0
-        readonly property real to: bar.endTone === Face.Main && line.last.enabled ? line.last.x + 2 : bar.width
+    onShownChanged: {
+        Qt.callLater(keepFocus)
+        Qt.callLater(check)
+    }
+    // Also given back by a menu that closes.
+    Window.onActiveFocusItemChanged: Qt.callLater(keepFocus)
 
-        visible: bar.outer === null && bar.shown.length > 0 && width > 0
+    // Not under the corners of a blue one, for nothing of it to show around them.
+    Rectangle {
+        readonly property real from: bar.blue(bar.startPiece) ? Tokens.controlRadius : 0
+        readonly property real to: bar.width - (bar.blue(bar.endPiece) ? Tokens.controlRadius : 0)
+
+        visible: bar.outer === null && bar.shown.length > 0
         x: from
         width: to - from
         height: bar.height
@@ -116,7 +191,13 @@ Item {
         last: bar.shown[bar.shown.length - 1] ?? null
         roundStart: bar.outer === null || bar.outer.roundStart && bar.outer.first === bar
         roundEnd: bar.outer === null || bar.outer.roundEnd && bar.outer.last === bar
-        given: bar.fit.given
+        folded: bar.fit.folded
+        narrowed: bar.fit.narrowed
+        narrow: bar.outer !== null && (bar.outer.narrow || bar.outer.narrowed.includes(bar))
+        onPositioningComplete: {
+            if (bar.onView(0).some((item, index) => item !== bar.shown[index]))
+                ++bar.turns
+        }
     }
     // Between two that are alike: a fill or a line under one of them divides them by itself.
     Repeater {
@@ -124,15 +205,15 @@ Item {
 
         Rectangle {
             required property int index
-            readonly property int before: bar.tone(bar.shown[index] ?? null, "endTone")
-            readonly property int after: bar.tone(bar.shown[index + 1] ?? null, "startTone")
+            readonly property int before: bar.tone(bar.end(bar.shown[index] ?? null, "endPiece"))
+            readonly property int after: bar.tone(bar.end(bar.shown[index + 1] ?? null, "startPiece"))
 
             visible: before === after && before !== Face.Lit && (bar.outer === null || before === Face.Main)
             x: bar.shown[index + 1]?.x ?? 0
-            y: (parent.height - height) / 2
+            y: (bar.height - height) / 2
             // As many of the screen's own pixels at every joint, wherever it is.
             width: Math.max(1, Math.floor(Screen.devicePixelRatio)) / Screen.devicePixelRatio
-            height: Tokens.contrast ? parent.height : 24
+            height: Tokens.contrast ? bar.height : 24
             color: before === Face.Main ? Qt.alpha(Tokens.accentInk, Tokens.contrast ? 1 : 0.32) : Tokens.division
         }
     }

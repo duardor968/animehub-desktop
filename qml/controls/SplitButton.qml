@@ -18,7 +18,6 @@ Bar {
     readonly property alias button: main
     readonly property alias arrow: arrowButton
 
-    readonly property real iconWidth: main.iconWidth + arrowWidth
     readonly property real arrowWidth: menu !== null ? arrowButton.implicitWidth : 0
 
     signal clicked()
@@ -40,8 +39,6 @@ Bar {
         width: Math.min(implicitWidth, control.width - control.arrowWidth)
         height: control.height
         highlighted: control.highlighted
-        keepsIcon: control.keepsIcon
-        display: control.keepsIcon && control.given ? T.AbstractButton.IconOnly : T.AbstractButton.TextBesideIcon
         text: control.text
         icon.source: control.iconSource
         Accessible.name: control.actionName
