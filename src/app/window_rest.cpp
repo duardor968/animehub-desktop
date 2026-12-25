@@ -5,8 +5,10 @@
 #include <QQuickGraphicsDevice>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QRawFont>
 #include <QSGRendererInterface>
 
+#include <private/qfontengine_p.h>
 #include <private/qquickitem_p.h>
 #include <private/qquickwindow_p.h>
 #include <private/qrawfont_p.h>
@@ -72,11 +74,16 @@ bool isGrey(const QSGGlyphNode* piece) {
     return material && typeid(*material) == typeid(QSGDistanceFieldTextMaterial);
 }
 
-// The same font for the thread that asks: a QRawFont is only used where it was made.
-QRawFont fontHere(const QRawFont& font) {
-    QRawFont here;
-    QRawFontPrivate::get(here)->setFontEngine(QRawFontPrivate::get(font)->fontEngine);
-    return here;
+// The font of these letters, to ask for it again: the one they are drawn from lives and dies with
+// the thread that draws.
+QFont fontOf(const QSGDistanceFieldGlyphCache* letters) {
+    const auto& drawn = QRawFontPrivate::get(letters->referenceFont())->fontEngine->fontDef;
+    QFont font(drawn.families);
+    font.setPixelSize(qRound(drawn.pixelSize));
+    font.setWeight(static_cast<QFont::Weight>(drawn.weight));
+    font.setStyle(static_cast<QFont::Style>(drawn.style));
+    font.setStretch(static_cast<int>(drawn.stretch));
+    return font;
 }
 
 } // namespace
@@ -173,6 +180,9 @@ WindowRest::WindowRest(QQuickWindow* window, std::function<bool()> playing)
     // Said before the system shows the window.
     connect(window, &QWindow::visibleChanged, this, &WindowRest::follow);
     connect(window, &QWindow::windowStateChanged, this, &WindowRest::followRefresh);
+    // A window closed for good says it too, when it can no longer be asked anything.
+    connect(window->contentItem(), &QObject::destroyed, this,
+            [this] { disconnect(window_, nullptr, this, nullptr); });
 }
 
 WindowRest::~WindowRest() = default;
@@ -234,22 +244,19 @@ void WindowRest::rest() {
 
 // Made again, a text is not always drawn as it was, and who comes back would see its letters
 // change. Qt 6.12 draws a text with coloured edges, for the pixels of the screen, until it changes:
-// from then on they are grey. And on Windows it draws two optical sizes of a font (Segoe UI
-// Variable Text and Display) with the letters of whichever came first; elsewhere the app uses only
-// one, and a font cannot outlive the thread that drew it.
+// from then on they are grey. And two optical sizes of a font (Segoe UI Variable Text and Display)
+// it draws with the letters of whichever came first.
 void WindowRest::rememberLetters(QQuickItem* item) {
     std::vector<bool> parts;
     for (const auto* piece : glyphsOf(item)) {
         parts.push_back(isGrey(piece));
-#ifdef Q_OS_WIN
         const auto* material = dynamic_cast<const QSGDistanceFieldTextMaterial*>(piece->material());
-        if (const auto* letters = material ? material->glyphCache() : nullptr;
-            letters &&
-            !std::ranges::contains(drawn_fonts_, letters->referenceFont(), &DrawnFont::font)) {
-            drawn_fonts_.push_back(
-                {fontHere(letters->referenceFont()), letters->renderTypeQuality()});
+        if (const auto* letters = material ? material->glyphCache() : nullptr) {
+            const DrawnFont drawn{fontOf(letters), letters->renderTypeQuality()};
+            if (!std::ranges::contains(drawn_fonts_, drawn)) {
+                drawn_fonts_.push_back(drawn);
+            }
         }
-#endif
     }
     if (std::ranges::contains(parts, true)) {
         grey_texts_.push_back({item, std::move(parts)});
@@ -261,8 +268,8 @@ void WindowRest::rememberLetters(QQuickItem* item) {
 
 void WindowRest::drawLettersFromTheSameFonts() {
     auto* context = QQuickWindowPrivate::get(window_)->context;
-    for (const auto& [font, quality] : drawn_fonts_) {
-        context->distanceFieldGlyphCache(fontHere(font), quality);
+    for (const auto& [font, quality] : std::exchange(drawn_fonts_, {})) {
+        context->distanceFieldGlyphCache(QRawFont::fromFont(font), quality);
     }
 }
 

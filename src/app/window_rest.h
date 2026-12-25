@@ -1,9 +1,9 @@
 #ifndef ANIMEHUB_APP_WINDOW_REST_H
 #define ANIMEHUB_APP_WINDOW_REST_H
 
+#include <QFont>
 #include <QObject>
 #include <QPointer>
-#include <QRawFont>
 #include <QTimer>
 
 #include <chrono>
@@ -54,8 +54,9 @@ private:
 
     // A font the letters are drawn from, those of its other optical sizes too.
     struct DrawnFont {
-        QRawFont font;
+        QFont font;
         int quality;
+        bool operator==(const DrawnFont&) const = default;
     };
     // The parts of a text drawn with grey edges, in their order.
     struct GreyText {

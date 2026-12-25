@@ -8,6 +8,7 @@
 #include <QSignalSpy>
 #include <QTest>
 
+#include <private/qfontengine_p.h>
 #include <private/qquickitem_p.h>
 #include <private/qrawfont_p.h>
 #include <private/qsgadaptationlayer_p.h>
@@ -68,8 +69,12 @@ private slots:
                 TextInput { id: text; y: 220; width: 300; focus: true }
                 property alias steady: steady
                 property alias changed: changed
+                property alias above: above
+                property alias below: below
+                Text { id: above; y: 210 }
                 Text { id: steady; y: 250; text: "Animes" }
                 Text { id: changed; y: 270; text: "Ep. 4" }
+                Text { id: below; y: 230 }
             }
         )",
                           QUrl());
@@ -153,23 +158,6 @@ private slots:
         QVERIFY(!rest->patience().isActive());
     }
 
-    // Back from the rest and hidden again before it was seen: it waits for its frames as well.
-    void hiddenBeforeItWasSeenItWaitsAgain() {
-        auto* rest = new WindowRest(window_, nothingPlays);
-        // Its cursor asks for frames too.
-        root_->property("text").value<QQuickItem*>()->setProperty("focus", false);
-        QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
-        window_->hide();
-        rest->patience().start(0ms);
-        QTRY_COMPARE(given.size(), 1);
-        window_->show();
-        window_->hide();
-        QVERIFY(rest->patience().isActive());
-        QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
-        window_->show();
-        QTRY_VERIFY(drawn.size() >= 3);
-    }
-
     // The letters come back with the edges they had, those that changed and those that did not.
     void theLettersComeBackAsTheyWere() {
         // Grey, or coloured for the pixels of the screen.
@@ -203,19 +191,25 @@ private slots:
         }
     }
 
-    // Two optical sizes of a font share its letters, those of the first one drawn: after the rest
-    // the first one is the same.
+    // Two widths of a font share its letters, those of the first one drawn, as two optical sizes
+    // do: after the rest the first one is the same.
     void theLettersComeBackFromTheSameFont() {
-#ifdef Q_OS_WIN
-        const auto font = [this] {
-            QRawFont drawn;
-            QRawFontPrivate::get(drawn)->setFontEngine(
-                QRawFontPrivate::get(glyphsOf("steady")->glyphCache()->referenceFont())
-                    ->fontEngine);
-            return drawn;
+        const auto width = [this](const char* name) {
+            const auto& font = glyphsOf(name)->glyphCache()->referenceFont();
+            return static_cast<int>(QRawFontPrivate::get(font)->fontEngine->fontDef.stretch);
         };
         QTRY_VERIFY(glyphsOf("steady"));
-        const auto before = font();
+        const int before = width("steady");
+        // One made before it and one after it, whichever way the scene is made again.
+        for (const auto* later : {"above", "below"}) {
+            auto* text = root_->property(later).value<QQuickItem*>();
+            auto font = text->property("font").value<QFont>();
+            font.setStretch(150);
+            text->setProperty("font", font);
+            text->setProperty("text", QStringLiteral("Animes"));
+            QTRY_VERIFY(glyphsOf(later));
+            QCOMPARE(width(later), before);
+        }
         auto* rest = new WindowRest(window_, nothingPlays);
         for (int round = 0; round < 2; ++round) {
             QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
@@ -225,11 +219,10 @@ private slots:
             QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
             window_->show();
             QTRY_VERIFY(drawn.size() >= 3);
-            QVERIFY(font() == before);
+            for (const auto* name : {"steady", "above", "below"}) {
+                QCOMPARE(width(name), before);
+            }
         }
-#else
-        QSKIP("the app uses one optical size of each font");
-#endif
     }
 
     // Started in the tray: nothing was ever drawn.
@@ -242,6 +235,19 @@ private slots:
         window.show();
         QTRY_VERIFY(drawn.size() >= 3);
         QCOMPARE(item->window(), &window);
+    }
+
+    // Shown and hidden again before it was seen: the next time it waits for its frames as well.
+    void hiddenBeforeItWasSeenItWaitsAgain() {
+        root_.reset();
+        QQuickWindow window;
+        auto* rest = new WindowRest(&window, nothingPlays);
+        window.show();
+        window.hide();
+        QVERIFY(rest->patience().isActive());
+        QSignalSpy drawn(&window, &QQuickWindow::frameSwapped);
+        window.show();
+        QTRY_VERIFY(drawn.size() >= 3);
     }
 
 private:
