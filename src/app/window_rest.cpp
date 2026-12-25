@@ -180,8 +180,11 @@ WindowRest::~WindowRest() = default;
 void WindowRest::follow(bool visible) {
     followRefresh();
     if (!visible) {
-        uncover();
         patience_.start(kPatience);
+        longest_cover_.stop();
+        disconnect(frames_);
+        // Hidden before it was seen: the next time it may still have everything to draw.
+        resting_ = covered_;
         return;
     }
     patience_.stop();
@@ -230,13 +233,15 @@ void WindowRest::rest() {
 }
 
 // Made again, a text is not always drawn as it was, and who comes back would see its letters
-// change. Qt 6.12 draws two optical sizes of a font (Segoe UI Variable Text and Display) with the
-// letters of whichever came first; and a text has coloured edges, for the pixels of the screen,
-// until it changes: from then on they are grey.
+// change. Qt 6.12 draws a text with coloured edges, for the pixels of the screen, until it changes:
+// from then on they are grey. And on Windows it draws two optical sizes of a font (Segoe UI
+// Variable Text and Display) with the letters of whichever came first; elsewhere the app uses only
+// one, and a font cannot outlive the thread that drew it.
 void WindowRest::rememberLetters(QQuickItem* item) {
     std::vector<bool> parts;
     for (const auto* piece : glyphsOf(item)) {
         parts.push_back(isGrey(piece));
+#ifdef Q_OS_WIN
         const auto* material = dynamic_cast<const QSGDistanceFieldTextMaterial*>(piece->material());
         if (const auto* letters = material ? material->glyphCache() : nullptr;
             letters &&
@@ -244,6 +249,7 @@ void WindowRest::rememberLetters(QQuickItem* item) {
             drawn_fonts_.push_back(
                 {fontHere(letters->referenceFont()), letters->renderTypeQuality()});
         }
+#endif
     }
     if (std::ranges::contains(parts, true)) {
         grey_texts_.push_back({item, std::move(parts)});

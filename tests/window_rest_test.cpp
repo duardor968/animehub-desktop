@@ -153,26 +153,32 @@ private slots:
         QVERIFY(!rest->patience().isActive());
     }
 
-    // The letters come back from the font they were drawn from and with the edges they had, those
-    // that changed and those that did not.
+    // Back from the rest and hidden again before it was seen: it waits for its frames as well.
+    void hiddenBeforeItWasSeenItWaitsAgain() {
+        auto* rest = new WindowRest(window_, nothingPlays);
+        // Its cursor asks for frames too.
+        root_->property("text").value<QQuickItem*>()->setProperty("focus", false);
+        QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
+        window_->hide();
+        rest->patience().start(0ms);
+        QTRY_COMPARE(given.size(), 1);
+        window_->show();
+        window_->hide();
+        QVERIFY(rest->patience().isActive());
+        QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
+        window_->show();
+        QTRY_VERIFY(drawn.size() >= 3);
+    }
+
+    // The letters come back with the edges they had, those that changed and those that did not.
     void theLettersComeBackAsTheyWere() {
-        const auto glyphs = [this](const char* name) {
-            auto* item = root_->property(name).value<QQuickItem*>();
-            return glyphsUnder(QQuickItemPrivate::get(item)->paintNode);
-        };
         // Grey, or coloured for the pixels of the screen.
-        const auto edges = [&glyphs](const char* name) {
-            const auto* drawn = glyphs(name);
+        const auto edges = [this](const char* name) {
+            const auto* drawn = glyphsOf(name);
             return !drawn ? QString()
                    : typeid(*drawn) == typeid(QSGDistanceFieldTextMaterial)
                        ? QStringLiteral("grey")
                        : QStringLiteral("coloured");
-        };
-        const auto font = [&glyphs] {
-            QRawFont drawn;
-            QRawFontPrivate::get(drawn)->setFontEngine(
-                QRawFontPrivate::get(glyphs("steady")->glyphCache()->referenceFont())->fontEngine);
-            return drawn;
         };
         QTRY_COMPARE(edges("changed"), QStringLiteral("coloured"));
         QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
@@ -181,7 +187,6 @@ private slots:
         // Qt draws it so since 6.12; once it does not, WindowRest has nothing to remember.
         QTRY_COMPARE(edges("changed"), QStringLiteral("grey"));
         QTRY_VERIFY(!drawn.isEmpty());
-        const auto letters = font();
 
         auto* rest = new WindowRest(window_, nothingPlays);
         // Twice: it also remembers what it put back.
@@ -195,8 +200,36 @@ private slots:
             QTRY_VERIFY(drawn.size() >= 3);
             QCOMPARE(edges("changed"), QStringLiteral("grey"));
             QCOMPARE(edges("steady"), QStringLiteral("coloured"));
-            QVERIFY(font() == letters);
         }
+    }
+
+    // Two optical sizes of a font share its letters, those of the first one drawn: after the rest
+    // the first one is the same.
+    void theLettersComeBackFromTheSameFont() {
+#ifdef Q_OS_WIN
+        const auto font = [this] {
+            QRawFont drawn;
+            QRawFontPrivate::get(drawn)->setFontEngine(
+                QRawFontPrivate::get(glyphsOf("steady")->glyphCache()->referenceFont())
+                    ->fontEngine);
+            return drawn;
+        };
+        QTRY_VERIFY(glyphsOf("steady"));
+        const auto before = font();
+        auto* rest = new WindowRest(window_, nothingPlays);
+        for (int round = 0; round < 2; ++round) {
+            QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
+            window_->hide();
+            rest->patience().start(0ms);
+            QTRY_COMPARE(given.size(), 1);
+            QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
+            window_->show();
+            QTRY_VERIFY(drawn.size() >= 3);
+            QVERIFY(font() == before);
+        }
+#else
+        QSKIP("the app uses one optical size of each font");
+#endif
     }
 
     // Started in the tray: nothing was ever drawn.
@@ -212,6 +245,11 @@ private slots:
     }
 
 private:
+    const QSGDistanceFieldTextMaterial* glyphsOf(const char* name) const {
+        auto* item = root_->property(name).value<QQuickItem*>();
+        return glyphsUnder(QQuickItemPrivate::get(item)->paintNode);
+    }
+
     QQmlEngine engine_;
     std::unique_ptr<QObject> root_;
     QQuickWindow* window_ = nullptr;
