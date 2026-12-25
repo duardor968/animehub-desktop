@@ -1279,6 +1279,8 @@ bool KeepAhead::mayGo(const QString& slug, const EpisodeState& episode, const QS
                return util::isInside(file.path, directory) && video.isFile() &&
                       // The one the library has, not another of the same name.
                       video.size() == file.size && holds && holds->size() == 1 &&
+                      // Seen there before, on a disk that says which one it is.
+                      !services_.downloads.disks().isLost(file.path) &&
                       stateOf(file.path, false) == FileState::Here;
            });
 }

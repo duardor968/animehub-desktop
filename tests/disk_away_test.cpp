@@ -6,6 +6,7 @@
 #include "download_test_support.h"
 #include "downloads/keep_ahead.h"
 #include "folder_link.h"
+#include "real_disks.h"
 
 #include <QSignalSpy>
 #include <QSqlRecord>
@@ -696,6 +697,47 @@ private slots:
         QCOMPARE(refused(), QStringList{});
     }
 
+    // The first time AnimeHub looks, a backup copy has the place of the disk, and nothing tells
+    // them apart: it is the disk of the folder. Nothing goes to its bin nor is refused for that,
+    // and the other one is taken with one action, whole.
+    void aCopyThatWasThereTheFirstTimeCostsNothing() {
+        QVERIFY(app_->library.markWatched(kFrieren, 1));
+        QVERIFY(app_->library.markWatched(kFrieren, 2));
+        for (const double number : {3, 4}) { // what the rule brings then
+            QTRY_VERIFY_WITH_TIMEOUT(isThere(kFrieren, number), kDownloadTestTimeout);
+        }
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+        const auto old = filesNow();
+        const auto copy = f_.root->filePath(u"copy"_s);
+        for (const auto& path : old) {
+            const auto to = copy + path.sliced(disk_->place().size());
+            QVERIFY(QDir().mkpath(QFileInfo(to).absolutePath()));
+            QVERIFY(path == pathOf(kDandadan, 1) || QFile::copy(path, to));
+        }
+        stop();
+        forgetDisks();
+        disk_->unplug(u"nothing"_s);
+        QVERIFY(QDir().rename(copy, disk_->place()));
+        disk_->set(u"copy"_s);
+        const auto there = filesNow();
+        start();
+        QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(kDandadan, 1)), FileState::Lost,
+                                  kDownloadTestTimeout);
+        QCOMPARE(volumes(), QStringList{u"copy"_s});
+        QCOMPARE(app_->standing(kBebop, 1), u"En disco"_s);
+        QCOMPARE(filesNow(), there);
+
+        disk_->plug();
+        useTheOther();
+        for (const auto& [slug, number] : all_) {
+            QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(slug, number)), FileState::Here,
+                                      kDownloadTestTimeout);
+        }
+        QCOMPARE(filesNow(), old);
+        QCOMPARE(refused(), QStringList{});
+        QVERIFY(app_->keep.takeUntold().isEmpty());
+    }
+
     // The same with a link to the disk in its place, which leads nowhere meanwhile.
     void aLinkedDiskThatWasNotThereTheFirstTime() {
         const auto old = filesNow();
@@ -1006,9 +1048,112 @@ private slots:
         QCOMPARE(*app_->library.restore(kBebop, binned->files), 1);
     }
 
+    // The same by the system's own answers: a disk, a copy of it with one video less, nothing, a
+    // file system in memory, and the system's disk take turns at one place.
+    void realDisksTakeTurns() {
+        if (!mayMount()) {
+            QSKIP("it makes disks and mounts them: only on a machine for tests");
+        }
+        const auto move = [](const QString& from, const QString& to, const QString& without = {}) {
+            for (const auto& path : videosIn(from)) {
+                const auto copy = to + path.sliced(from.size());
+                if (without.isEmpty() || !path.contains(without)) {
+                    QVERIFY(QDir().mkpath(QFileInfo(copy).absolutePath()));
+                    QVERIFY(QFile::copy(path, copy));
+                }
+            }
+        };
+        stop();
+        forgetDisks();
+        RealDisks disks(f_.root->path());
+        const auto here = disks.place() + u"Anime"_s;
+        const auto before = f_.downloadsDir;
+        for (const auto& name : {u"mine"_s, u"copy"_s}) {
+            QVERIFY(disks.make(name));
+            QVERIFY(disks.put(name));
+            move(before, here, name == u"copy" ? u"Dandadan"_s : QString());
+        }
+        QVERIFY(f_.library->relocateFiles(before, here));
+        QVERIFY(f_.repository->relocate(before, here));
+        f_.downloadsDir = here;
+        f_.volumeOf = {};
+        QVERIFY(disks.put(u"mine"_s));
+        start();
+        const auto becomes = [this](const QString& slug, double number, FileState state) {
+            QTRY_COMPARE_WITH_TIMEOUT(app_->library.absence(pathOf(slug, number)), state,
+                                      kDownloadTestTimeout);
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(volumes().size(), 1, kDownloadTestTimeout);
+        QVERIFY(app_->keep.setRule(kFrieren, {.episodes = 2, .binWatched = true}));
+
+        // The copy in its place: nothing of it goes to the bin, by the rule or by hand.
+        disks.take();
+        app_->library.verifyFilesAsync();
+        becomes(kFrieren, 1, FileState::Away);
+        QVERIFY(!f_.manager->useDisk(here));
+        QVERIFY(disks.put(u"copy"_s));
+        const auto copy = videosIn(here);
+        QCOMPARE(copy.size(), 4);
+        becomes(kFrieren, 1, FileState::Replaced);
+        const auto first = pathOf(kFrieren, 1);
+        for (const double number : {1, 2}) {
+            QVERIFY(app_->library.markWatched(kFrieren, number));
+        }
+        QCOMPARE(app_->says([&] { app_->pages[kBebop]->trashFile(1); }), kOther + u'.');
+        app_->pages[kBebop]->download(3);
+        QTRY_COMPARE_WITH_TIMEOUT(app_->action(kBebop), u"Usar este disco"_s, kDownloadTestTimeout);
+        QCOMPARE(videosIn(here), copy);
+        QCOMPARE(volumes().size(), 1);
+
+        // Back, what was watched goes, and what waited comes.
+        QVERIFY(disks.put(u"mine"_s));
+        QTRY_VERIFY_WITH_TIMEOUT(pathOf(kFrieren, 1).isEmpty(), kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(isThere(kBebop, 3), kDownloadTestTimeout);
+        QCOMPARE(refused(), QStringList{});
+
+        // Taken by the person's word, it is one more: what it lacks is missing.
+        QVERIFY(disks.put(u"copy"_s));
+        QVERIFY(QFile::exists(first));
+        app_->library.verifyFilesAsync();
+        becomes(kBebop, 1, FileState::Replaced);
+        app_->pages[kBebop]->useDisk();
+        becomes(kBebop, 1, FileState::Here);
+        becomes(kDandadan, 1, FileState::Lost);
+        QCOMPARE(volumes().size(), 2);
+        QCOMPARE((*f_.library->entry(kDandadan))->downloadedEpisodes, 0);
+        QCOMPARE(app_->pages[kDandadan]->missingCount(), 4);
+
+        // Neither what is left without a disk nor a file system in memory is one to download to.
+        disks.take();
+#ifdef Q_OS_LINUX
+        app_->library.verifyFilesAsync();
+        becomes(kBebop, 1, FileState::Away);
+        QVERIFY(!f_.manager->useDisk(here));
+        QCOMPARE(QProcess::execute(u"mount"_s,
+                                   {u"-t"_s, u"tmpfs"_s, u"tmpfs"_s, QDir(disks.place()).path()}),
+                 0);
+        FakeTransferEngine::writeBytes(pathOf(kBebop, 1), "video");
+        app_->library.verifyFiles();
+        QCOMPARE(app_->library.absence(pathOf(kBebop, 1)), FileState::Away);
+        QVERIFY(!f_.manager->useDisk(here));
+        QVERIFY(
+            QTest::qWaitFor([&] { return QProcess::execute(u"umount"_s, {disks.place()}) == 0; }));
+        // The system's disk with the folder and what it had is one that can be taken.
+        move(before, here);
+        app_->library.verifyFiles();
+        QCOMPARE(app_->library.absence(pathOf(kBebop, 1)), FileState::Replaced);
+        QCOMPARE(volumes().size(), 2);
+        QVERIFY(f_.manager->useDisk(here));
+        becomes(kBebop, 1, FileState::Here);
+        QCOMPARE(volumes().size(), 3);
+#endif
+        QCOMPARE(refused(), QStringList{});
+        stop();
+    }
+
     // Nor are the unfinished downloads of another disk removed.
     void theLeftoversOfAnotherDiskStay() {
-        const auto part = pathOf(kBebop, 1).chopped(4) + u".part"_s;
+        const auto part = pathOf(kBebop, 1) + u".mega"_s;
         const auto sweep = [&] {
             FakeTransferEngine::writeBytes(part, "half");
             f_.manager->sweepLeftovers();
@@ -1168,15 +1313,18 @@ private:
         return episodes;
     }
 
-    // The videos in the place of the disk.
-    [[nodiscard]] QStringList filesNow() const {
+    [[nodiscard]] static QStringList videosIn(const QString& folder) {
         QStringList names;
-        QDirIterator it(disk_->place(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        QDirIterator it(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             names.append(it.next());
         }
         names.sort();
         return names;
+    }
+    // Those in the place of the disk.
+    [[nodiscard]] QStringList filesNow() const {
+        return videosIn(disk_->place());
     }
 
     [[nodiscard]] QStringList volumes() const {

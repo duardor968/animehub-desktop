@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, versions, write_playlist
+from fixture import JDOWNLOADER, connect_services, fill_disk, link_device, move_videos, other_disk, versions, write_playlist
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -844,6 +844,26 @@ def storage_gone(app, shot):
     app.wait("app.storage.diskGone")
     app.settle()
     shot(app, "page")
+
+
+@group("disk-replaced", prepare=other_disk)
+def disk_replaced(app, shot):
+    """Another disk has the place of the one of the downloads, in the four places that say so."""
+    app.anime("Neko no Hikōki")
+    app.wait("page.view.figures.some(figure => figure.disk === true)", **ANIME)
+    app.settle()
+    shot(app, "anime")
+    app.js("app.diskOffered('En esa carpeta hay otro disco.', '')")
+    app.wait("toast.visible")
+    shot(app, "notice")
+    app.js("toast.hide()")
+    app.page("Descargas")
+    app.scroll(DOWNLOADS)
+    shot(app, "downloads")
+    storage_of(app)
+    app.wait("app.storage.anotherDisk")
+    app.settle()
+    shot(app, "storage")
 
 
 def lose_videos(run, profile):

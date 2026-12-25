@@ -585,6 +585,19 @@ def take_disk(run, profile):
     disk.rename(profile / "Disco fuera")
 
 
+def other_disk(_run, profile):
+    """AnimeHub knew the downloads on another disk: this one, with its videos, has their place."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        paths = [path for (path,) in db.execute(
+            "SELECT DISTINCT path FROM media_file JOIN episode_file ON file_id = id")]  # fmt: skip
+        db.executemany(
+            "INSERT INTO maintenance (name, done_at) VALUES (?, 1)",
+            [(f"volume/serial%3Aelsewhere/{(profile / 'downloads').as_posix()}",)]
+            + [(f"video/serial%3Aelsewhere/{path}",) for path in paths],
+        )
+    db.close()
+
+
 def fill_disk(profile, count):
     """An episode on disk for each of the first `count` works; most of them are watched."""
     with sqlite3.connect(profile / "library.sqlite3") as db:

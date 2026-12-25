@@ -55,8 +55,9 @@ private:
     void download(const QList<NoticeTarget::Episodes>& items) const;
     void reveal(const NoticeTarget::Episodes& item) const;
     void retry(const QList<NoticeTarget::Episodes>& items) const;
-    // Whether the episode has a file on a disk that is not there.
-    [[nodiscard]] bool isAway(const std::optional<library::EpisodeRecord>& episode) const;
+    // What is of the episode's file, looked at now.
+    [[nodiscard]] library::FileState
+    stateOf(const std::optional<library::EpisodeRecord>& episode) const;
     // Nothing is left to do for them: their page and why.
     void explain(const QList<NoticeTarget::Episodes>& items, const QString& why,
                  bool problem = false) const;

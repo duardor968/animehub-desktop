@@ -158,6 +158,9 @@ FileState KnownDisks::Known::file(const QString& path, Seen& seen) const {
         seen = {}; // the folder was made since it was looked at
         found = look(at, seen);
     }
+    if (presence == Presence::There && found == Found{} && !memory.placeOf(at)) {
+        return FileState::Here; // its disk never says which one it is: no other can be told from it
+    }
     if (isAway(found.state) || presence == Presence::There) {
         return found.state;
     }

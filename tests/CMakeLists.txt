@@ -12,6 +12,7 @@ qt_add_library(animehub-test-support STATIC
   support/http_test_server.h
   support/library_dump.h
   support/library_test_support.h
+  support/real_disks.h
 )
 target_include_directories(animehub-test-support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support")
 target_link_libraries(animehub-test-support PUBLIC animehub-core Qt6::Core Qt6::Network Qt6::Test)
@@ -284,8 +285,8 @@ elseif(WIN32)
   )
   target_link_libraries(notifier-test PRIVATE advapi32 ole32 oleaut32 runtimeobject)
   animehub_add_test(trash-test trash_win_test.cpp)
-  # Both make disks, and Windows attends to one at a time.
-  set_tests_properties(trash-test known-disks-test PROPERTIES RESOURCE_LOCK disks)
+  # They make disks, and Windows attends to one at a time.
+  set_tests_properties(trash-test known-disks-test disk-away-test PROPERTIES RESOURCE_LOCK disks)
 endif()
 
 # Not a test: run by hand to measure a queue of 1,000 episodes (see its header).

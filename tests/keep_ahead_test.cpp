@@ -1301,22 +1301,27 @@ private slots:
             *asked += QThread::isMainThread() ? 1 : 0;
             return platform::volumeOf(path);
         };
-        const auto cost = [&](int works) {
+        int cost = 0;
+        const auto ask = [&](int works) {
             start(works, 2);
             keep_.reset();
             f_.restart();
             f_.manager->setQueueRunning(false);
-            QDir(f_.downloadsDir).removeRecursively();
+            for (int work = 1; work < works; ++work) { // the first one is there
+                QVERIFY(QDir(f_.downloadsDir + u"/Work %1"_s.arg(work)).removeRecursively());
+            }
             room_ = 0; // nothing is queued, so the same is asked again
             *asked = 0;
             makeKeepAhead(true, true);
             settle();
             library_->verifyFiles();
             settle();
-            return asked->load();
+            cost = *asked;
         };
-        const auto few = cost(5);
-        const auto many = cost(60);
+        ask(5);
+        const auto few = cost;
+        ask(60);
+        const auto many = cost;
         qInfo("5 works: %d, 60 works: %d", few, many);
         QVERIFY2(many <= few + 5, "it asks for each work"); // a turn of 8 ms more or less
     }

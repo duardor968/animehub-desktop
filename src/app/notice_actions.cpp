@@ -92,21 +92,19 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     }
 }
 
-bool NoticeActions::isAway(const std::optional<library::EpisodeRecord>& episode) const {
-    return episode && !episode->filePath.isEmpty() && !onDisk(episode) &&
-           host_.missed(episode->filePath) == library::FileState::Away;
+library::FileState
+NoticeActions::stateOf(const std::optional<library::EpisodeRecord>& episode) const {
+    return onDisk(episode)                           ? library::FileState::Here
+           : !episode || episode->filePath.isEmpty() ? library::FileState::Deleted
+                                                     : host_.missed(episode->filePath);
 }
 
 void NoticeActions::reveal(const NoticeTarget::Episodes& item) const {
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));
-    if (onDisk(episode)) {
+    if (const auto state = stateOf(episode); state == library::FileState::Here) {
         host_.reveal(episode->filePath);
     } else {
-        explain({item},
-                display::absence(episode && !episode->filePath.isEmpty()
-                                     ? host_.missed(episode->filePath)
-                                     : library::FileState::Deleted),
-                true);
+        explain({item}, display::absence(state), true);
     }
 }
 
@@ -116,6 +114,7 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
     int there = 0;   // works on disk
     int away = 0;    // works on a disk that is not there
     int gone = 0;    // works out of the library
+    auto why = library::FileState::Away;
     bool held = false;
     QString problem;
     for (const auto& item : items) {
@@ -127,10 +126,11 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
         QList<double> missing;
         bool waits = false;
         for (const auto number : item.numbers) {
-            const auto episode = found(host_.library.episode(item.slug, number));
-            if (isAway(episode)) {
+            const auto state = stateOf(found(host_.library.episode(item.slug, number)));
+            if (library::isAway(state)) {
                 waits = true; // it comes back with its disk
-            } else if (!onDisk(episode)) {
+                why = state;
+            } else if (state != library::FileState::Here) {
                 missing.append(number);
             }
         }
@@ -167,7 +167,7 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
                       : QStringLiteral("Los episodios ya están en la cola"),
                   false);
     } else if (away > 0) {
-        explain(items, display::absence(library::FileState::Away), true);
+        explain(items, display::absence(why), true);
     } else if (gone == 0) {
         explain(items, one ? QStringLiteral("El episodio ya está descargado")
                            : QStringLiteral("Los episodios ya están descargados"));

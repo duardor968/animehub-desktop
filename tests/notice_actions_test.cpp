@@ -168,11 +168,19 @@ private slots:
     }
 
     // On a disk that is not there it is not downloaded again: it comes back with it.
+    void anEpisodeWithItsDiskAwaySaysSo_data() {
+        QTest::addColumn<library::FileState>("state");
+        QTest::addColumn<QString>("away");
+        QTest::newRow("nothing") << library::FileState::Away << u"El disco no está conectado."_s;
+        QTest::newRow("another one")
+            << library::FileState::Replaced << u"En esa carpeta hay otro disco."_s;
+    }
     void anEpisodeWithItsDiskAwaySaysSo() {
+        QFETCH(const library::FileState, state);
+        QFETCH(const QString, away);
         QVERIFY(QFile::remove(put(kFrieren, 12)));
         QVERIFY(QFile::remove(put(kBebop, 1)));
-        absence_ = library::FileState::Away;
-        const auto away = u"El disco no está conectado."_s;
+        absence_ = state;
         click(Kind::Reveal, {{kFrieren, {12}}});
         QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, away}));
         click(Kind::Download, {{kFrieren, {12}}});

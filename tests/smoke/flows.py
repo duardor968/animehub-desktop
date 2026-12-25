@@ -12,7 +12,7 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of
 from anilist import AHEAD, RETURN
-from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, slugify, take_disk, true_sizes, versions, write_playlist
+from fixture import CLIP, JDOWNLOADER, connect_services, move_videos, other_disk, slugify, take_disk, true_sizes, versions, write_playlist
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -546,6 +546,32 @@ def disk_away(app):
     expect(links() == before, "the library as it was")
     app.click("Ver episodio 4")
     app.until("mpv plays it to the end, and it is folded away as watched", lambda: not episode(app, 4), 30)
+
+
+@flow("disk-replaced", transfers=True, prepare=other_disk)
+def disk_replaced(app):
+    """Another disk has the place of the one of the downloads: nothing goes to its bin, and one
+    action, wherever it says so, takes it."""
+    other = "En esa carpeta hay otro disco"
+    take = "Usar este disco"
+    app.anime(SERIES)
+    app.until("its page says it", lambda: other in episode(app, 4))
+    app.until("with the way out", lambda: app.sees(take, type="LinkText"))
+    there = files(app, SERIES)
+    app.click("Opciones de episodio 4")
+    app.choose("Mover a la Papelera")
+    app.until("the notice offers it", lambda: app.sees(take, in_={"type": "Toast"}))
+    expect(files(app, SERIES) == there, "nothing of the other disk in the bin")
+    app.page("Descargas")
+    app.until("so does its row in Descargas", lambda: app.sees(like=take, type="Button"))
+    settings_page(app, "Almacenamiento")
+    app.until("Almacenamiento knows", lambda: app.js("app.storage.loaded && app.storage.anotherDisk"))
+    app.click(take, type="Button", in_={"name": "settingsDialog"})
+    app.until("it is taken", lambda: not app.js("app.storage.diskGone"))
+    app.key("Esc")
+    app.anime(SERIES)
+    app.until("and everything is on disk", lambda: "En disco" in episode(app, 4))
+    expect(not app.sees(take), "nothing else to say")
 
 
 @flow("anime-keyboard", transfers=True, prepare=slow_downloads)
