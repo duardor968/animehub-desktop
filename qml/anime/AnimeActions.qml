@@ -5,8 +5,8 @@ import AnimeHub.Controls
 
 // What to do with the anime, in one bar: the main action, by what the person would do next, the
 // quiet ones after it and the rest under «⋯»; then its figures. Where they do not all fit, the quietest
-// make room first: the folder, the bell and the star go under «⋯», then what is seen again, and
-// adding and downloading stay as their icons.
+// make room first: the folder, the bell and the star go under «⋯», then seeing it again, adding and
+// downloading stay as their icons.
 Flow {
     id: root
 
@@ -118,8 +118,11 @@ Flow {
         Button {
             id: rewatch
             wanted: root.view.canRewatch && !root.brief
+            keepsIcon: true
             text: root.view.rewatchText
-            icon.source: Theme.source(root.view.rewatchDownloads ? Theme.icon.download : Theme.icon.play)
+            // Without its text, not the triangle of the main one again.
+            icon.source: Theme.source(root.view.rewatchDownloads ? Theme.icon.download
+                                      : narrowed ? Theme.icon.retry : Theme.icon.play)
             onClicked: root.view.rewatch()
         }
         // Watching or downloading also adds it; this is for keeping it without either.
@@ -357,17 +360,11 @@ Flow {
         // Looked for when the menu opens: the folder appears with the first download.
         property bool folderExists: false
 
-        entries: [rewatchEntry, watchedEntry, unwatchedEntry, positionEntry, laterEntry, favoriteEntry,
+        entries: [watchedEntry, unwatchedEntry, positionEntry, laterEntry, favoriteEntry,
                   downloadsSeparator, watchedAgainEntry, automaticEntry, pauseAllEntry, resumeAllEntry, retryAllEntry,
                   otherSeparator, folderEntry, trailerEntry, sourceEntry, linkEntry, titleEntry,
                   removalSeparator, cancelAllEntry, trashWatchedEntry, trashFilmEntry, removeEntry]
 
-        MenuEntry {
-            id: rewatchEntry
-            wanted: rewatch.folded
-            text: root.view.rewatchText
-            onTriggered: root.view.rewatch()
-        }
         MenuEntry {
             id: watchedEntry
             wanted: root.view.watchedProgress < 1
