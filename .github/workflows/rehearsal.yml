@@ -1,0 +1,138 @@
+name: Rehearsal
+on:
+  push:
+    branches: ["rehearsal/rev-upgrade"]
+permissions:
+  contents: read
+  actions: read
+env:
+  RUN: "51709761624"
+  NEXT: "51711537211"
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {script: gate2, walk: g-after, part: "0"}
+          - {script: gate2, walk: g-after, part: "1"}
+          - {script: gate2, walk: g-after, part: "2"}
+          - {script: gate2, walk: g-after, part: "3"}
+          - {script: gate2, walk: g-portable, part: "0"}
+          - {script: gate2, walk: g-kill, part: "0"}
+          - {script: gate2, walk: g-lock, part: "0"}
+          - {script: gate2, walk: g-tray, part: "0"}
+          - {script: gate2, walk: g-back, part: "0"}
+          - {script: gate2, walk: g-back, part: "1"}
+          - {script: gate2, walk: g-back, part: "2"}
+          - {script: gate2, walk: g-onquit, part: "0"}
+          - {script: gate2, walk: g-next, part: "0"}
+          - {script: gate2, walk: g-next, part: "1"}
+          - {script: fix, walk: f-fails, part: "0"}
+          - {script: fix, walk: f-fails, part: "1"}
+          - {script: fix, walk: f-nas, part: "0"}
+          - {script: fix, walk: f-nas, part: "1"}
+          - {script: fix, walk: f-moments, part: "0"}
+          - {script: fix, walk: f-moments, part: "1"}
+          - {script: fix, walk: f-moments, part: "2"}
+          - {script: fix, walk: f-pressed, part: "0"}
+          - {script: fix, walk: f-pressed, part: "1"}
+          - {script: fix, walk: f-lone, part: "0"}
+          - {script: fix, walk: f-root, part: "0"}
+          - {script: fix, walk: f-share, part: "0"}
+          - {script: win, walk: setup, part: "0"}
+          - {script: win, walk: portable, part: "0"}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.7.1 -D old -p "*-setup.exe" -p "*-win64.zip" -p SHA256SUMS.txt
+          (cd old && sha256sum --ignore-missing -c SHA256SUMS.txt)
+          gh run download $RUN -n windows -D new
+          if [ "${{ matrix.walk }}" = g-next ]; then for _ in $(seq 120); do gh run download $NEXT -n windows -D next && break; sleep 20; done; fi
+          ls -l old new
+          python -m pip install --quiet uiautomation pillow cryptography psutil
+      - name: Walk
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+          PART: ${{ matrix.part }}
+        run: python -X utf8 rehearsal/${{ matrix.script }}.py ${{ matrix.walk }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gate-${{ matrix.walk }}-${{ matrix.part }}
+          path: |
+            evidence/*.log
+            evidence/*.png
+            evidence/*compare.txt
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dialogs-${{ matrix.walk }}-${{ matrix.part }}
+          path: evidence/dialog-*.png
+          if-no-files-found: ignore
+          retention-days: 1
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {script: lin.py, walk: deb}
+          - {script: lin.py, walk: appimage}
+          - {script: gate2_lin.py, walk: deb-faults}
+          - {script: gate2_lin.py, walk: image-faults}
+          - {script: gate2_lin.py, walk: deb-locks}
+          - {script: gate2_lin.py, walk: image-locks}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get both versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.7.1 -D old -p "*.AppImage" -p "*.deb" -p SHA256SUMS.txt
+          (cd old && sha256sum --ignore-missing -c SHA256SUMS.txt)
+          gh run download $RUN -n linux -D new; ls -l old new
+      - name: Walk
+        run: bash rehearsal/lin.sh ${{ matrix.walk }} ${{ matrix.script }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gate-linux-${{ matrix.walk }}
+          path: evidence
+          retention-days: 1
+  mutants:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: 4.5.1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.12.1
+          arch: win64_msvc2022_64
+          modules: qtimageformats
+          cache: true
+          use-official: true
+          email: ${{ secrets.QT_EMAIL }}
+          pw: ${{ secrets.QT_PW }}
+      - name: Build and mutate
+        shell: pwsh
+        run: |
+          $env:QT_ROOT = $env:QT_ROOT_DIR
+          cmake --preset windows-debug | Select-Object -Last 3
+          python -m pip install --quiet zstandard cryptography
+          python -X utf8 rehearsal/mutants.py
