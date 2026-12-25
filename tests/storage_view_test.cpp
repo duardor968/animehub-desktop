@@ -185,7 +185,7 @@ private slots:
         QVERIFY(QFile::rename(a1 + u'x', a1) && QFile::rename(b1 + u'x', b1));
         page.view->readDisk();
         QTRY_COMPARE(page.order(), (QStringList{kB, kA}));
-        QCOMPARE(page.view->totalText(), app::display::bytes(7000));
+        QTRY_COMPARE(page.view->totalText(), app::display::bytes(7000)); // read again
     }
 
     // Two copies of an episode are one episode that takes what both do, here, in the question, in

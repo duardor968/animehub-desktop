@@ -515,7 +515,7 @@ private slots:
         QVERIFY(past_target > now_local);
         QCOMPARE(past_target.time().hour(), past_time.hour());
         QCOMPARE(past_target.time().minute(), past_time.minute());
-        QVERIFY(now_local.secsTo(past_target) <= 24LL * 3600 + 120);
+        QVERIFY(past_target <= now_local.addDays(1)); // 23 or 25 hours when the clock changes
 
         // clearOneShotSchedule resets StartAt back to Always cleanly.
         const int signals_before_clear = changed_spy.size();
