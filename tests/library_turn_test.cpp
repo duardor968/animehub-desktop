@@ -94,7 +94,7 @@ int beAnother(int argc, char** argv) {
             }
             QMetaObject::invokeMethod(&app, [&obey, order] { obey(order); }, Qt::QueuedConnection);
         }
-        QMetaObject::invokeMethod(&app, &QCoreApplication::quit, Qt::QueuedConnection);
+        std::_Exit(0); // the test is gone, however it ended: hung or not, so is this one
     });
     orders.detach();
     const int code = QCoreApplication::exec();
