@@ -168,7 +168,8 @@ Stored<void> ChangeLog::saw(const QDateTime& newest) {
 
 Stored<void> ChangeLog::join(const QString& slug) {
     // The server's time now, or a little later: no episode already out may pass for a new one.
-    // Without an `until`, it was past the newest episode of its home, which has those out by then.
+    // Without an `until`, the newest episode of the last home and the time since: only what came
+    // out between that home and now may.
     const auto since = [](qint64 then) { return std::max<qint64>(0, storage::nowMs() - then); };
     const auto now = until_    ? until_->ms + kStep + since(asked_at_.toMSecsSinceEpoch())
                      : newest_ ? *newest_ + since(newest_seen_at_)

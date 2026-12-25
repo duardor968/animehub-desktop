@@ -867,6 +867,51 @@ private slots:
         QCOMPARE(numbers.first(), 51);
         QCOMPARE(numbers.last(), 110);
         QCOMPARE(QSet<double>(numbers.begin(), numbers.end()).size(), 60);
+        QCOMPARE(newEpisodes(u"long"_s), 60);
+    }
+
+    // RED ZONE. Taken out while its second page is on its way, and that page fails: what the first
+    // one brought is still news when it comes back.
+    void aRemovalWhosePageFailsLosesNothing() {
+        own(u"long"_s, u"AIRING"_s, 49);
+        upToDate();
+        server_->change(u"long"_s, 2);
+        server_->now += FakeApi::kStep;
+        int cuts = 0;
+        server_->onWork = [&](const QString&, bool episodes) -> std::optional<FakeApi::Response> {
+            if (!episodes || cuts > 0 ||
+                !server_->server().requests().last().query.contains("page=2")) {
+                return std::nullopt;
+            }
+            ++cuts;
+            return FakeApi::Response{.status = 500, .delayMs = 200};
+        };
+        start();
+        QTRY_COMPARE(cuts, 1);
+        const auto removed =
+            service_->change(u"long"_s, [&] { return service_->remove(u"long"_s); });
+        QVERIFY(removed);
+        QTRY_VERIFY(!service_->isRefreshing(u"long"_s));
+        QVERIFY(told_.isEmpty());
+        QVERIFY(service_->undo(*removed));
+        QTRY_COMPARE(told_.size(), 1);
+        QCOMPARE(told_.first().second, (QList<double>{50, 51}));
+        QCOMPARE(newEpisodes(u"long"_s), 2);
+    }
+
+    // The first list of a work is shown as it arrives.
+    void aFirstListIsStoredPageByPage() {
+        server_->add(u"long"_s, u"AIRING"_s, 120);
+        upToDate();
+        server_->onWork = [&](const QString&, bool episodes) -> std::optional<FakeApi::Response> {
+            if (!episodes || !server_->server().requests().last().query.contains("page=2")) {
+                return std::nullopt;
+            }
+            return FakeApi::Response{.delayMs = 60'000};
+        };
+        start();
+        QVERIFY(service_->add(recordOf(u"long"_s)));
+        QTRY_COMPARE(repository_->episodes(u"long"_s)->size(), 50);
     }
 
     // RED ZONE. New episodes at both sides of a page, and the second one does not arrive: closed,
@@ -1203,7 +1248,8 @@ private slots:
             };
             const QJsonArray recent{
                 QJsonObject{{u"anime"_s, anime}, {u"episode"_s, episode(1, out - kDay)}},
-                QJsonObject{{u"anime"_s, anime}, {u"episode"_s, episode(2, out)}}};
+                QJsonObject{{u"anime"_s, anime}, {u"episode"_s, episode(2, out)}},
+                QJsonObject{{u"anime"_s, anime}, {u"episode"_s, episode(3, out - 2 * kDay)}}};
             return FakeApi::Response{
                 .body = QJsonDocument(
                             QJsonObject{{u"data"_s, QJsonObject{{u"featured"_s, QJsonArray{}},
