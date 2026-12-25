@@ -2103,10 +2103,10 @@ def changelog(app):
         """Novedades of an app with that many versions, whose numbers it returns."""
         history = versions(count)
         app.send("versions", rows=history)
-        app.js("open()", name="changelogDialog", hidden=True)
-        app.frames("0", 1)
-        made = len(app.find(role="Heading", in_=page))
-        expect(made < 20, f"those on view made to open it, and not all of them: {made}")
+        # Counted as it opens: between two commands the app makes more, in its spare time.
+        made = app.js("dialog.open(); Array.prototype.filter.call(contentItem.children, item => item.row)"
+                      ".map(item => item.y < contentY + height)", hidden=True, **page)  # fmt: skip
+        expect(made and all(made), f"only those on view made to open it, and not {made}")
         app.settle()
         expect(app.js("count", **page) == count, "every version")
         return [row["version"] for row in history]
