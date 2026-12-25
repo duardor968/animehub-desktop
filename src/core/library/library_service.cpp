@@ -1217,6 +1217,15 @@ void LibraryService::checkNow() {
                 changes_answered_ = false; // its answer goes on with what the cut left halfway
                 askChanges();              // the connection is back
             }
+            QDateTime newest;
+            for (const auto& recent : home->value.recentEpisodes) {
+                newest = std::max(newest, recent.episode.publishedAt);
+            }
+            if (newest.isValid()) {
+                if (const auto seen = repository_.changeLog().saw(newest); !seen) {
+                    qWarning("library: %s", qPrintable(seen.error().message));
+                }
+            }
             const auto followed = repository_.followedSlugs();
             if (!followed || followed->isEmpty()) {
                 return;

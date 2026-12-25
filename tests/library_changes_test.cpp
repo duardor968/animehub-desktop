@@ -1169,6 +1169,86 @@ private slots:
         QCOMPARE(told_.size(), 1);
     }
 
+    // The same where /anime/changes never answered: what was out, the home tells, asked before the
+    // work was added or after.
+    void whatComesOutAfterACutJoinIsNewsWithoutAnswers_data() {
+        QTest::addColumn<bool>("before");
+        QTest::addColumn<bool>("episodes");
+        for (const bool before : {true, false}) {
+            for (const bool episodes : {false, true}) {
+                QTest::addRow("home %s, cut at its %s", before ? "before" : "after",
+                              episodes ? "episodes" : "page")
+                    << before << episodes;
+            }
+        }
+    }
+    void whatComesOutAfterACutJoinIsNewsWithoutAnswers() {
+        QFETCH(const bool, before);
+        QFETCH(const bool, episodes);
+        own(u"other"_s);
+        withoutChanges();
+        server_->add(u"new"_s, u"AIRING"_s, 3);
+        server_->change(u"new"_s, 1); // out before it is added, and the newest there is
+        const auto out = server_->works[u"new"_s].publishedAt.value(4);
+        server_->onHome = [out] {
+            const QJsonObject anime{{u"id"_s, u"stranger"_s},
+                                    {u"slug"_s, u"stranger"_s},
+                                    {u"title"_s, u"stranger"_s},
+                                    {u"status"_s, u"AIRING"_s},
+                                    {u"mature"_s, false}};
+            const auto episode = [](int number, qint64 published) {
+                return QJsonObject{{u"id"_s, QString::number(number)},
+                                   {u"number"_s, number},
+                                   {u"publishedAt"_s, FakeApi::text(published)}};
+            };
+            const QJsonArray recent{
+                QJsonObject{{u"anime"_s, anime}, {u"episode"_s, episode(1, out - kDay)}},
+                QJsonObject{{u"anime"_s, anime}, {u"episode"_s, episode(2, out)}}};
+            return FakeApi::Response{
+                .body = QJsonDocument(
+                            QJsonObject{{u"data"_s, QJsonObject{{u"featured"_s, QJsonArray{}},
+                                                                {u"recentEpisodes"_s, recent},
+                                                                {u"recentAnime"_s, QJsonArray{}}}}})
+                            .toJson()};
+        };
+        startAnswered();
+        // Another home is asked for only once the one before is read.
+        const auto hear = [&] {
+            const auto homes = server_->homes;
+            QTRY_VERIFY((service_->checkNow(), server_->homes >= homes + 2));
+        };
+        if (before) {
+            hear();
+        }
+        int cuts = 0;
+        server_->onWork = [&](const QString&, bool asked) -> std::optional<FakeApi::Response> {
+            if (asked != episodes) {
+                return std::nullopt;
+            }
+            ++cuts;
+            return FakeApi::Response{.delayMs = 60'000};
+        };
+        QVERIFY(service_->add(recordOf(u"new"_s)));
+        QTRY_COMPARE(cuts, 1);
+        if (!before) {
+            hear();
+        }
+        stop();
+        server_->onWork = {};
+        server_->now += 60 * 1000;
+        server_->change(u"new"_s, 1);
+        start();
+        QTRY_COMPARE(repository_->episodes(u"new"_s)->size(), 5);
+        QTRY_COMPARE(told_.size(), 1);
+        QCOMPARE(told_.first(), std::pair(u"new"_s, QList<double>{5}));
+        QCOMPARE(newEpisodes(u"new"_s), 1);
+        QTRY_VERIFY(!service_->isRefreshing(u"new"_s));
+        start();
+        QTRY_COMPARE(server_->sinces.size(), 3);
+        QTest::qWait(50);
+        QCOMPARE(told_.size(), 1);
+    }
+
     // RED ZONE. Its page, asked for before an answer that found it out of the library, brings the
     // list of before when the work is already in it.
     void aPageOnItsWayIsNoRefreshOfAJoin() {
@@ -1427,6 +1507,34 @@ private slots:
         QVERIFY(left && left->next());
         QCOMPARE(left->value(0).toInt(), 1);
         QCOMPARE(*ChangeLog(*database_).joined(), QSet<QString>{u"new"_s});
+    }
+
+    void theLogKnowsWhatWasOutByTheHome() {
+        const auto after = [this](const QString& slug) {
+            const auto joined = ChangeLog(*database_).joined(slug);
+            return joined ? joined->value_or(-1) : -2;
+        };
+        for (const auto* slug : {"early", "late", "answered"}) {
+            QVERIFY(repository_->saveSnapshot(recordOf(QString::fromLatin1(slug))));
+        }
+        const auto newest = server_->now;
+        ChangeLog log(*database_);
+        QVERIFY(log.join(u"early"_s));
+        QVERIFY(log.saw(QDateTime::fromMSecsSinceEpoch(newest, QTimeZone::UTC)));
+        QCOMPARE(after(u"early"_s), newest);
+        QVERIFY(log.join(u"late"_s));
+        const auto late = after(u"late"_s);
+        QVERIFY(late >= newest && late < newest + 60 * 1000);
+        // What comes out later is news for both.
+        QVERIFY(log.saw(QDateTime::fromMSecsSinceEpoch(newest + kDay, QTimeZone::UTC)));
+        QCOMPARE(after(u"early"_s), newest);
+        QCOMPARE(after(u"late"_s), late);
+        // An `until` says more.
+        const api::Instant until{.text = FakeApi::text(newest), .ms = newest};
+        QVERIFY(log.advance(until, QDateTime::currentDateTimeUtc()));
+        QVERIFY(log.join(u"answered"_s));
+        QVERIFY(after(u"answered"_s) >= newest + FakeApi::kStep);
+        QVERIFY(after(u"answered"_s) < newest + kDay);
     }
 
     void theLogKeepsWhichWorksJoined() {

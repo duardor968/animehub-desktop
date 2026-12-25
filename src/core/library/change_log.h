@@ -22,8 +22,8 @@ inline constexpr QLatin1StringView kChangeRows("changes.");
 // `changes.until/<moment>`, `changes.pass/<moment>`, `changes.work/<slug>` and
 // `changes.joined/<slug>`. Every work of the library holds what had changed by `until`, except
 // those a pass has not reached yet and those that joined and have not been refreshed since. The
-// moments are the server's; only `askedAt` is this computer's. What cannot be written is not taken
-// as known.
+// moments are the server's; this computer's clock only says how long ago one was heard. What cannot
+// be written is not taken as known.
 class ChangeLog {
 public:
     explicit ChangeLog(storage::Database& database);
@@ -57,6 +57,10 @@ public:
     // The server does not take `until`: as before the first answer, but for the works that joined.
     Stored<void> forget();
 
+    // The newest episode of the whole catalogue came out at `newest`, as the home has just said.
+    // It tells what was out when a work joined, for one that joins before the first `until`.
+    Stored<void> saw(const QDateTime& newest);
+
     // The work is about to come into the library, where no answer looked at it: until a refresh
     // begun with it there ends, it is one that joined. Nothing for one already there, nor harm for
     // one that then does not come. The episodes out by now are not news.
@@ -77,6 +81,8 @@ private:
     std::optional<api::Instant> until_;
     std::optional<api::Instant> pass_;
     QDateTime asked_at_;
+    std::optional<qint64> newest_;
+    qint64 newest_seen_at_ = 0; // by this computer's clock
     QHash<QString, qint64> works_;
 };
 

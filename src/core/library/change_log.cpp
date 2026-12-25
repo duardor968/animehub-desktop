@@ -152,12 +152,27 @@ Stored<void> ChangeLog::forget() {
     return {};
 }
 
+Stored<void> ChangeLog::saw(const QDateTime& newest) {
+    const auto moment = newest.toMSecsSinceEpoch();
+    // One that joined with no moment known had, at the most, what is out by now.
+    const auto told = database_.run(
+        u"UPDATE maintenance SET done_at = ? WHERE substr(name, 1, ?) = ? AND done_at = ?"_s,
+        {moment, kJoined.size(), QString(kJoined), kAll});
+    if (!told) {
+        return std::unexpected(told.error());
+    }
+    newest_ = moment;
+    newest_seen_at_ = storage::nowMs();
+    return {};
+}
+
 Stored<void> ChangeLog::join(const QString& slug) {
     // The server's time now, or a little later: no episode already out may pass for a new one.
-    const auto now = until_
-                         ? until_->ms + kStep +
-                               std::max<qint64>(0, storage::nowMs() - asked_at_.toMSecsSinceEpoch())
-                         : kAll;
+    // Without an `until`, it was past the newest episode of its home, which has those out by then.
+    const auto since = [](qint64 then) { return std::max<qint64>(0, storage::nowMs() - then); };
+    const auto now = until_    ? until_->ms + kStep + since(asked_at_.toMSecsSinceEpoch())
+                     : newest_ ? *newest_ + since(newest_seen_at_)
+                               : kAll;
     const auto marked =
         database_.run(u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
                       "WHERE slug = ? AND in_library = 0"_s,
