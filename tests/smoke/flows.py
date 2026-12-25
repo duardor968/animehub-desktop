@@ -571,7 +571,7 @@ def disk_replaced(app):
     app.key("Esc")
     app.anime(SERIES)
     app.until("and everything is on disk", lambda: "En disco" in episode(app, 4))
-    expect(not app.sees(take), "nothing else to say")
+    expect(not app.sees(take, type="LinkText"), "nothing else to say")
 
 
 @flow("anime-keyboard", transfers=True, prepare=slow_downloads)

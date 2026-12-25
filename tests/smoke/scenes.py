@@ -846,12 +846,11 @@ def storage_gone(app, shot):
     shot(app, "page")
 
 
-@group("disk-replaced", prepare=other_disk)
+@group("disk-replaced", transfers=True, prepare=other_disk)
 def disk_replaced(app, shot):
     """Another disk has the place of the one of the downloads, in the four places that say so."""
-    app.anime("Neko no Hikōki")
-    app.wait("page.view.figures.some(figure => figure.disk === true)", **ANIME)
-    app.settle()
+    app.anime("Lemon Soda Detectives")
+    app.until("its page says it", lambda: app.sees("Usar este disco"))
     shot(app, "anime")
     app.js("app.diskOffered('En esa carpeta hay otro disco.', '')")
     app.wait("toast.visible")
