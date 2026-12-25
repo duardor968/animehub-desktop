@@ -68,6 +68,8 @@ Card {
     ToolTip.timeout: Tokens.tooltipTimeout
     ToolTip.text: title.text
 
+    HoverHandler { id: pointer }
+
     contentItem: Item {
         id: art
         readonly property real tall: Math.round(width * 1.42)
@@ -117,7 +119,8 @@ Card {
                 visible: root.selectable
                 checked: root.selected
                 partly: root.partly
-                pointed: root.pointed && !(root.fan?.hovered ?? false)
+                hand: pointer
+                pointed: pointer.hovered && !(root.fan?.hovered ?? false)
                 focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.text

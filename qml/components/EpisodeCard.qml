@@ -36,6 +36,8 @@ Card {
     ToolTip.timeout: Tokens.tooltipTimeout
     ToolTip.text: title.truncated && line.truncated ? text + "\n" + caption : title.truncated ? text : caption
 
+    HoverHandler { id: pointer }
+
     contentItem: Item {
         PictureFrame {
             id: frame
@@ -52,7 +54,7 @@ Card {
                 size: 42
                 reach: 40
                 checked: root.selected
-                pointed: root.pointed
+                hand: pointer
                 focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.text

@@ -68,6 +68,8 @@ Card {
         files: () => root.view.episodes.files(root.number)
     }
 
+    HoverHandler { id: pointer }
+
     contentItem: Item {
         PictureFrame {
             id: frame
@@ -83,7 +85,7 @@ Card {
                 size: 42
                 reach: 40
                 checked: root.selected
-                pointed: root.pointed
+                hand: pointer
                 focused: root.focusShown
                 selecting: root.selecting
                 Accessible.name: "Seleccionar " + root.label.toLowerCase()

@@ -136,7 +136,7 @@ FocusScope {
                 reach: 32
                 checked: row.selected
                 selecting: row.selecting
-                pointed: hover.hovered
+                hand: hover
                 focused: rowButton.activeFocus && InputModality.keyboard
                 Accessible.name: "Seleccionar " + row.label.toLowerCase()
                 // The row takes the focus, so that Esc and the space bar reach the page from here.

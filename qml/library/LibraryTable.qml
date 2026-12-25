@@ -234,6 +234,8 @@ ListView {
             onTapped: root.menuRequested(row, null)
         }
 
+        HoverHandler { id: pointer }
+
         contentItem: Item {
             Picture {
                 id: poster
@@ -250,7 +252,7 @@ ListView {
                     size: 22
                     reach: 24
                     checked: row.picked
-                    pointed: row.hovered || hovered
+                    hand: pointer
                     focused: row.activeFocus && InputModality.keyboard
                     selecting: root.selecting
                     Accessible.name: "Seleccionar " + row.title

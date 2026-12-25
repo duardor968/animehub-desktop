@@ -4,15 +4,19 @@ import AnimeHub.Controls
 // The corner of a picture that chooses it. It is the picture's own: the picture is told of it by its
 // `corner` and draws itself with it turned down, in one sheet. It lies flat until the pointer comes
 // near it, and turns down as much as it is near; chosen, it stays down and shows its blue back with
-// the check. It goes inside the picture, at its top right, as large as what a hand needs to press.
+// the check. It goes inside the picture, at its top right: it is only where a press chooses, never
+// past the picture, and how near the pointer is comes from the card's own hover, so that what is
+// around the card keeps its pointer.
 Item {
     id: root
 
     property bool checked: false
     // Some of what the picture stands for is chosen, not all.
     property bool partly: false
+    // Of the whole card, where the pointer is felt.
+    required property HoverHandler hand
     // The card is under the pointer, has the keyboard's focus, or others are chosen.
-    property bool pointed: false
+    property bool pointed: hand.hovered
     property bool focused: false
     property bool selecting: false
     // The sides of the corner once chosen, and how far from what is pressed it feels the pointer.
@@ -22,11 +26,11 @@ Item {
     readonly property bool hovered: area.containsMouse
     // 0..1, all of it where a press chooses.
     readonly property real near: {
-        if (!pointed || !sense.hovered)
+        if (!pointed)
             return 0
-        const at = sense.point.position
-        const x = Math.max(reach - at.x, 0, at.x - reach - width)
-        const y = Math.max(reach - at.y, 0, at.y - reach - height)
+        const at = mapFromItem(null, hand.point.scenePosition)
+        const x = Math.max(-at.x, 0, at.x - width)
+        const y = Math.max(-at.y, 0, at.y - height)
         const left = Math.max(0, 1 - Math.hypot(x, y) / reach)
         return left * left * (3 - 2 * left)
     }
@@ -50,31 +54,21 @@ Item {
     Behavior on fold { NumberAnimation { duration: root.pointed ? Tokens.fast : Tokens.fast * 1.5; easing.type: Easing.OutCubic } }
     Behavior on back { ColorAnimation { duration: Tokens.fast } }
 
-    width: Math.max(44, size)
-    height: width
-    // Around the corner that is turned down, beyond the picture when that is small.
-    x: (parent?.width ?? 0) - (size + width) / 2
-    y: (size - height) / 2
+    // The corner that is turned down and, when that is little for a hand, some more of the picture.
+    anchors.right: parent?.right
+    width: Math.min((size + Math.max(44, size)) / 2, parent?.width ?? 0)
+    height: Math.min((size + Math.max(44, size)) / 2, parent?.height ?? 0)
     Accessible.role: Accessible.CheckBox
     Accessible.checkable: true
     Accessible.checked: checked
     Accessible.onPressAction: chosen(false)
     Accessible.onToggleAction: chosen(false)
 
-    Item {
+    MouseArea {
+        id: area
         anchors.fill: parent
-        anchors.margins: -root.reach
-
-        HoverHandler { id: sense }
-
-        // Inside: what is hovered is so for what holds it, not for what is beside it.
-        MouseArea {
-            id: area
-            anchors.fill: parent
-            anchors.margins: root.reach
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: mouse => root.chosen(mouse.modifiers & Qt.ShiftModifier)
-        }
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: mouse => root.chosen(mouse.modifiers & Qt.ShiftModifier)
     }
 }
