@@ -124,6 +124,39 @@ private slots:
         }
     }
 
+    // The download folder is where the disk is mounted: without it, an empty folder of the system's
+    // disk, which nobody made there. With something in it, or of another disk, somebody did.
+    void anEmptyMountPointIsNotAnotherDisk() {
+        const auto volume = std::make_shared<std::atomic<int>>(1); // 0: the system's
+        const auto place = f_.downloadsDir;
+        KnownDisks disks(
+            *f_.database,
+            [volume, place](const QString& path) -> platform::Volume {
+                const int now = util::isInside(path, place) ? volume->load() : 0;
+                return {.id = QString::number(now), .root = now == 0 ? QDir::rootPath() : place};
+            },
+            std::chrono::hours(1));
+        const auto path = place + u"/Frieren/01.mp4"_s;
+        FakeTransferEngine::writeBytes(path, "video");
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
+        disks.start(place);
+        QTRY_VERIFY(disks.ready());
+        QCOMPARE(disks.file(path), FileState::Here);
+        QVERIFY(QDir(place + u"/Frieren"_s).removeRecursively());
+        const auto now = [&](int which) {
+            *volume = which;
+            disks.lookAgain();
+            return disks.folder(place);
+        };
+        QCOMPARE(now(0), FileState::Away);
+        QVERIFY(!disks.accept(place));
+        QCOMPARE(now(2), FileState::Replaced);
+        FakeTransferEngine::writeBytes(place + u"/something"_s, "x");
+        QCOMPARE(now(0), FileState::Replaced);
+        QVERIFY(disks.accept(place));
+        QCOMPARE(now(0), FileState::Here);
+    }
+
     // Nothing there and nothing known is a place to download to; a file nobody has seen is not a
     // file that was deleted.
     void whatWasNeverSeenIsUnknown() {
