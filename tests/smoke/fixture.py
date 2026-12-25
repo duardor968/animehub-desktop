@@ -586,7 +586,8 @@ def take_disk(run, profile):
 
 
 def other_disk(_run, profile):
-    """AnimeHub knew the downloads on another disk: this one, with its videos, has their place."""
+    """AnimeHub knew the downloads on another disk: this one, with its videos, has their place. One
+    of the series is still among the finished ones of Descargas."""
     with sqlite3.connect(profile / "library.sqlite3") as db:
         paths = [path for (path,) in db.execute(
             "SELECT DISTINCT path FROM media_file JOIN episode_file ON file_id = id")]  # fmt: skip
@@ -594,6 +595,13 @@ def other_disk(_run, profile):
             "INSERT INTO maintenance (name, done_at) VALUES (?, 1)",
             [(f"volume/serial%3Aelsewhere/{(profile / 'downloads').as_posix()}",)]
             + [(f"video/serial%3Aelsewhere/{path}",) for path in paths],
+        )
+        db.execute(
+            "INSERT INTO download (slug, number, anime_title, origin, state, target_path, bytes_done,"
+            " bytes_total, attempts, queue_order, created_at, updated_at, finished_at, forced) "
+            "SELECT slug, number, title, 'manual', 'completed', path, size, size, 0, number, at, at,"
+            " at, 0 FROM episode_file JOIN media_file f ON f.id = file_id JOIN anime USING (slug), "
+            "(SELECT MAX(state_at) AS at FROM episode) WHERE slug = 'lemon-soda-detectives'"
         )
     db.close()
 

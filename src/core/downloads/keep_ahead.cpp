@@ -1236,8 +1236,10 @@ std::optional<BinnedEpisodes> KeepAhead::bin(const QString& slug, const QString&
             continue;
         }
         const auto state = disks.file(episode.filePath);
+        // Nor before it is seen on the disk there is, which one just taken may be.
+        const bool seen = state != FileState::Here || !disks.isLost(episode.filePath);
         if (util::isInside(episode.filePath, directory) &&
-            (isAway(state) || state == FileState::Unknown)) {
+            (isAway(state) || state == FileState::Unknown || !seen)) {
             waits = true;
         } else if (state == FileState::Here && mayGo(slug, episode, directory)) {
             going.append(episode.number);
@@ -1279,8 +1281,6 @@ bool KeepAhead::mayGo(const QString& slug, const EpisodeState& episode, const QS
                return util::isInside(file.path, directory) && video.isFile() &&
                       // The one the library has, not another of the same name.
                       video.size() == file.size && holds && holds->size() == 1 &&
-                      // Seen there before, on a disk that says which one it is.
-                      !services_.downloads.disks().isLost(file.path) &&
                       stateOf(file.path, false) == FileState::Here;
            });
 }

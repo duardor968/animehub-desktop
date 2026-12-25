@@ -563,7 +563,7 @@ def disk_replaced(app):
     app.until("the notice offers it", lambda: app.sees(take, in_={"type": "Toast"}))
     expect(files(app, SERIES) == there, "nothing of the other disk in the bin")
     app.page("Descargas")
-    app.until("so does its row in Descargas", lambda: app.sees(like=take, type="Button"))
+    app.until("so does its row in Descargas", lambda: app.sees(like=take, type="ProblemButton"))
     settings_page(app, "Almacenamiento")
     app.until("Almacenamiento knows", lambda: app.js("app.storage.loaded && app.storage.anotherDisk"))
     app.click(take, type="Button", in_={"name": "settingsDialog"})
