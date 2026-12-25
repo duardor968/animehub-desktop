@@ -11,7 +11,7 @@ import sqlite3
 import time
 import traceback
 
-from app import WINDOWS, Failure, rows_of
+from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
 from fixture import (CLIP, JDOWNLOADER, connect_anilist, move_videos, slugify, speeds, true_sizes, versions,
                      write_playlist)  # fmt: skip
@@ -2701,6 +2701,37 @@ def dialogs(app):
     app.click("Amefuri Techō", role="ListItem", right=True)
     app.choose("Ver franquicia")
     app.until("the anime added", lambda: app.js("count", **rows_of("Animes de la franquicia")) == 4)
+
+
+@contextlib.contextmanager
+def taken(library):
+    """The library as another AnimeHub has it, with its lock (src/core/platform/file_lock.h)."""
+    with open(library / "animehub.lock", "a+b") as lock:
+        if WINDOWS:
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@flow("library-taken")
+def library_taken(app):
+    folder = app.profile / "taken"
+    folder.mkdir()
+    with taken(folder):
+        process, log = start(
+            app.exe, folder, SIZE, 1, "http://127.0.0.1:9/api/v1/", "2026-01-01T00:00:00Z",
+            "--smoke-screenshot", str(folder / "shot.png"),
+        )  # fmt: skip
+        with log:
+            expect(process.wait(60) == 6, "the start to leave the library to who has it")
+        left = {file.name for file in folder.iterdir()} - {"animehub.lock", "app.log", "shot.png.log"}
+        expect(not left, f"nothing of the profile written, not {left}")
 
 
 # ---- What was watched
