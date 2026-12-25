@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QRawFont>
 #include <QTimer>
 
 #include <chrono>
@@ -42,7 +43,8 @@ private:
     void follow(bool visible);
     void followRefresh();
     void rest();
-    void rememberGreyTexts(QQuickItem* item);
+    void rememberLetters(QQuickItem* item);
+    void drawLettersFromTheSameFonts();
     void drawGreyTexts();
     void frameShown();
     void uncover();
@@ -50,6 +52,11 @@ private:
     // What it takes from Direct3D; nothing elsewhere.
     struct Graphics;
 
+    // A font the letters are drawn from, those of its other optical sizes too.
+    struct DrawnFont {
+        QRawFont font;
+        int quality;
+    };
     // The parts of a text drawn with grey edges, in their order.
     struct GreyText {
         QPointer<QQuickItem> item;
@@ -61,6 +68,7 @@ private:
     QTimer patience_;
     QTimer longest_cover_; // no window stays covered for want of frames
     QMetaObject::Connection frames_;
+    std::vector<DrawnFont> drawn_fonts_;
     std::vector<GreyText> grey_texts_;
     int frames_left_ = 0;
     bool resting_;

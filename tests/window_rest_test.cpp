@@ -9,6 +9,8 @@
 #include <QTest>
 
 #include <private/qquickitem_p.h>
+#include <private/qrawfont_p.h>
+#include <private/qsgadaptationlayer_p.h>
 #include <private/qsgdistancefieldglyphnode_p_p.h>
 
 #include <memory>
@@ -23,27 +25,23 @@ bool nothingPlays() {
     return false;
 }
 
-// Of the first glyphs under a node: with grey edges, or with coloured ones, for the screen.
-QString edgesUnder(const QSGNode* node) {
+// How the first glyphs under a node are drawn.
+const QSGDistanceFieldTextMaterial* glyphsUnder(const QSGNode* node) {
     if (!node) {
-        return {};
+        return nullptr;
     }
     if (node->type() == QSGNode::GeometryNodeType) {
-        if (const auto* material = static_cast<const QSGGeometryNode*>(node)->material()) {
-            if (typeid(*material) == typeid(QSGDistanceFieldTextMaterial)) {
-                return QStringLiteral("grey");
-            }
-            if (typeid(*material) == typeid(QSGHiQSubPixelDistanceFieldTextMaterial)) {
-                return QStringLiteral("coloured");
-            }
+        if (const auto* glyphs = dynamic_cast<const QSGDistanceFieldTextMaterial*>(
+                static_cast<const QSGGeometryNode*>(node)->material())) {
+            return glyphs;
         }
     }
     for (const auto* child = node->firstChild(); child; child = child->nextSibling()) {
-        if (const auto edges = edgesUnder(child); !edges.isEmpty()) {
-            return edges;
+        if (const auto* glyphs = glyphsUnder(child)) {
+            return glyphs;
         }
     }
-    return {};
+    return nullptr;
 }
 
 } // namespace
@@ -155,11 +153,26 @@ private slots:
         QVERIFY(!rest->patience().isActive());
     }
 
-    // The letters come back with the edges they had, those that changed and those that did not.
+    // The letters come back from the font they were drawn from and with the edges they had, those
+    // that changed and those that did not.
     void theLettersComeBackAsTheyWere() {
-        const auto edges = [this](const char* name) {
+        const auto glyphs = [this](const char* name) {
             auto* item = root_->property(name).value<QQuickItem*>();
-            return edgesUnder(QQuickItemPrivate::get(item)->paintNode);
+            return glyphsUnder(QQuickItemPrivate::get(item)->paintNode);
+        };
+        // Grey, or coloured for the pixels of the screen.
+        const auto edges = [&glyphs](const char* name) {
+            const auto* drawn = glyphs(name);
+            return !drawn ? QString()
+                   : typeid(*drawn) == typeid(QSGDistanceFieldTextMaterial)
+                       ? QStringLiteral("grey")
+                       : QStringLiteral("coloured");
+        };
+        const auto font = [&glyphs] {
+            QRawFont drawn;
+            QRawFontPrivate::get(drawn)->setFontEngine(
+                QRawFontPrivate::get(glyphs("steady")->glyphCache()->referenceFont())->fontEngine);
+            return drawn;
         };
         QTRY_COMPARE(edges("changed"), QStringLiteral("coloured"));
         QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
@@ -168,6 +181,7 @@ private slots:
         // Qt draws it so since 6.12; once it does not, WindowRest has nothing to remember.
         QTRY_COMPARE(edges("changed"), QStringLiteral("grey"));
         QTRY_VERIFY(!drawn.isEmpty());
+        const auto letters = font();
 
         auto* rest = new WindowRest(window_, nothingPlays);
         // Twice: it also remembers what it put back.
@@ -181,6 +195,7 @@ private slots:
             QTRY_VERIFY(drawn.size() >= 3);
             QCOMPARE(edges("changed"), QStringLiteral("grey"));
             QCOMPARE(edges("steady"), QStringLiteral("coloured"));
+            QVERIFY(font() == letters);
         }
     }
 

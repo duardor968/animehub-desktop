@@ -8,6 +8,8 @@
 #include <QSGRendererInterface>
 
 #include <private/qquickitem_p.h>
+#include <private/qquickwindow_p.h>
+#include <private/qrawfont_p.h>
 #include <private/qsgadaptationlayer_p.h>
 #include <private/qsgdistancefieldglyphnode_p_p.h>
 
@@ -68,6 +70,13 @@ std::vector<QSGGlyphNode*> glyphsOf(QQuickItem* item) {
 bool isGrey(const QSGGlyphNode* piece) {
     const auto* material = piece->material();
     return material && typeid(*material) == typeid(QSGDistanceFieldTextMaterial);
+}
+
+// The same font for the thread that asks: a QRawFont is only used where it was made.
+QRawFont fontHere(const QRawFont& font) {
+    QRawFont here;
+    QRawFontPrivate::get(here)->setFontEngine(QRawFontPrivate::get(font)->fontEngine);
+    return here;
 }
 
 } // namespace
@@ -201,7 +210,7 @@ void WindowRest::rest() {
         return;
     }
     resting_ = true;
-    rememberGreyTexts(window_->contentItem());
+    rememberLetters(window_->contentItem());
     graphics_->giveBack(window_, [this] {
         window_->setPersistentSceneGraph(false);
         window_->setPersistentGraphics(false);
@@ -210,26 +219,44 @@ void WindowRest::rest() {
         window_->setPersistentSceneGraph(true);
         window_->setPersistentGraphics(true);
     });
-    // In the thread that draws, with this one held, once the scene is made and before it is drawn.
+    // In the thread that draws, with this one held, before the scene is made and once it is.
+    constexpr auto kOnceThere = static_cast<Qt::ConnectionType>(
+        Qt::DirectConnection | Qt::UniqueConnection | Qt::SingleShotConnection);
+    connect(window_, &QQuickWindow::beforeSynchronizing, this,
+            &WindowRest::drawLettersFromTheSameFonts, kOnceThere);
     connect(window_, &QQuickWindow::afterSynchronizing, this, &WindowRest::drawGreyTexts,
-            static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection |
-                                            Qt::SingleShotConnection));
+            kOnceThere);
     returnFreeMemory();
 }
 
-// Qt 6.12 draws a text for the pixels of the screen, with coloured edges, until it changes: from
-// then on its edges are grey. Made again it would have them coloured, and who comes back would see
-// all those letters change.
-void WindowRest::rememberGreyTexts(QQuickItem* item) {
+// Made again, a text is not always drawn as it was, and who comes back would see its letters
+// change. Qt 6.12 draws two optical sizes of a font (Segoe UI Variable Text and Display) with the
+// letters of whichever came first; and a text has coloured edges, for the pixels of the screen,
+// until it changes: from then on they are grey.
+void WindowRest::rememberLetters(QQuickItem* item) {
     std::vector<bool> parts;
     for (const auto* piece : glyphsOf(item)) {
         parts.push_back(isGrey(piece));
+        const auto* material = dynamic_cast<const QSGDistanceFieldTextMaterial*>(piece->material());
+        if (const auto* letters = material ? material->glyphCache() : nullptr;
+            letters &&
+            !std::ranges::contains(drawn_fonts_, letters->referenceFont(), &DrawnFont::font)) {
+            drawn_fonts_.push_back(
+                {fontHere(letters->referenceFont()), letters->renderTypeQuality()});
+        }
     }
     if (std::ranges::contains(parts, true)) {
         grey_texts_.push_back({item, std::move(parts)});
     }
     for (auto* child : std::as_const(QQuickItemPrivate::get(item)->childItems)) {
-        rememberGreyTexts(child);
+        rememberLetters(child);
+    }
+}
+
+void WindowRest::drawLettersFromTheSameFonts() {
+    auto* context = QQuickWindowPrivate::get(window_)->context;
+    for (const auto& [font, quality] : drawn_fonts_) {
+        context->distanceFieldGlyphCache(fontHere(font), quality);
     }
 }
 
