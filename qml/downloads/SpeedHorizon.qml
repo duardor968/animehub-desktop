@@ -73,8 +73,9 @@ Item {
     Rectangle {
         visible: curve.moment.valid
         x: Math.round(curve.mark.x)
+        y: curve.topRoom - 2
         width: 1
-        height: parent.height
+        height: parent.height - y
         color: Tokens.edge(0.40)
     }
     Rectangle {
@@ -101,12 +102,12 @@ Item {
         }
         TapHandler { onTapped: root.limitRequested() }
     }
-    // Around what is seen whole: before it, the words are nearer than the line.
+    // Around all that is seen of the line, from where it starts to appear, and 2 px away from it.
     Item {
-        x: root.clear + curve.fade
+        x: root.clear
         y: 4
         width: parent.width - x
-        height: parent.height
+        height: parent.height + 1
 
         FocusRing { target: root; radiusInside: Tokens.fieldRadius; inset: true }
     }

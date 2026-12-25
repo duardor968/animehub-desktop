@@ -705,6 +705,9 @@ def downloads_speed(app, shot):
     shot(app, "jdownloader")
     app.send("speed", readings=speeds(times=90))
     shot(app, "fast")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **HORIZON)
+    app.key("Home")  # the longest the figures get
+    shot(app, "fast-oldest")
 
 
 @group("downloads-limited", settings=LIMITED)

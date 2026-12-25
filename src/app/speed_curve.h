@@ -146,7 +146,7 @@ private:
     qreal limit_ = 0;
     qreal clear_ = 0;
     qreal fade_ = 0;
-    qreal top_room_ = 8;
+    qreal top_room_ = 10;
     qreal stroke_ = 2;
     qreal body_ = 0;
     qreal glow_ = 0;
