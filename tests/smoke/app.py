@@ -87,7 +87,7 @@ class App:
                  theme="dark", extra=None):  # fmt: skip
         self.socket, self.again = None, False
         self.listener = socket.create_server(("127.0.0.1", 0))  # open: it may start again
-        self.theme = theme
+        self.theme, self.exe = theme, exe
         options = ["--smoke-driver", str(self.listener.getsockname()[1]), *theme_options(theme)]
         if servers:
             options += ["--smoke-servers", servers]

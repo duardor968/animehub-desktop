@@ -35,6 +35,7 @@ AnimeHub Desktop es una aplicación nativa C++26 con Qt Quick para Windows y Lin
 - `CMAKE_CXX_STANDARD 26`, `CMAKE_CXX_STANDARD_REQUIRED ON`, `CMAKE_CXX_EXTENSIONS OFF`.
 - `src/core` no depende de la interfaz; lo específico de cada sistema (cifrado, procesos auxiliares, credenciales, papelera, inicio con la sesión, avisos) va tras interfaces pequeñas en `src/core/platform`, con `*_win.cpp` y `*_linux.cpp`. En `src/app`, lo poco que difiere («Mostrar en carpeta», textos de Ajustes) se separa por plataforma en el sitio.
 - QML solo presenta; reglas, persistencia y red en C++. QML ve modelos e interfaces mínimas (`src/app`), nunca objetos del núcleo.
+- Una biblioteca la tiene un solo AnimeHub: `takeLibrary` (`src/app/library_turn.h`) toma su cerrojo antes de que nada lea, restaure o migre el perfil; quien no lo consigue se lo dice al que la tiene y termina. Lo que se añada al arranque y toque el perfil va detrás. Las versiones anteriores a la 1.0 no conocen el cerrojo: se las busca por lo que escuchan y por quién tiene abierta la biblioteca.
 - RAII, tipos de valor, ownership explícito, `std::expected` para errores. Sin singletons globales.
 - Dependencias nuevas: licencia compatible con GPL-3.0-or-later y razón concreta. Lo que se descarga al compilar (motores de Windows, la fuente de iconos de Linux, linuxdeploy) se fija por URL y SHA-256 (`cmake/Pinned.cmake`; linuxdeploy, en `scripts/package-linux.sh`).
 
