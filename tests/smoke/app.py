@@ -9,6 +9,8 @@ import socket
 import subprocess
 import sys
 import time
+from itertools import pairwise
+from math import dist
 from pathlib import Path
 
 from fixture import slugify
@@ -200,6 +202,13 @@ class App:
         """The pointer to a place of the window, down or up there, and a frame `ms` later: to see
         what moves while it moves."""
         self.send("step", at=at, button=button, ms=ms, file=file and str(file), **{"with": held})
+
+    def glide(self, *places, speed):
+        """The pointer along those places of the window, as a hand does at so many pixels a second."""
+        for (x, y), (to_x, to_y) in pairwise(places):
+            steps = max(1, round(dist((x, y), (to_x, to_y)) * 100 / speed))
+            for i in range(1, steps + 1):
+                self.step(at=[x + (to_x - x) * i / steps, y + (to_y - y) * i / steps])
 
     def press(self, label=None, across=0.5, held=None, **on):
         """A press where a thing is, so far across it, for whoever answers there: click() refuses what

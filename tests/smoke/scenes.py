@@ -373,8 +373,9 @@ def franchise_posters(app, shot):
         app.hover("A media tarde", in_=GRID)
         app.wait("open", type="FranchiseStack", nth=0)
         shot(app, way, hover=True)
-        x, y, width, height = app.find(like=", 3 de 24", in_=GRID)[0]["box"]
-        app.step(at=[x + width * 0.9, y + height / 2])  # each looks out at its right
+        x, y, width, _ = app.find(like="A media tarde", type="PosterCard", in_=GRID)[0]["box"]
+        start, band = app.js("[fan.start, fan.band]", like="A media tarde", type="PosterCard")
+        app.step(at=[x + start + band * 1.5, y + width])
         shot(app, f"{way}-pointed", hover=True)
         app.send("away")
         app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **GRID)

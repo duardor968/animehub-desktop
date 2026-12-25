@@ -1896,7 +1896,10 @@ def franchise_posters(app):
 
         app.hover(title, in_=WORKS)
         app.wait("open", type="FranchiseStack", nth=0)
-        app.press(like=", 3 de 24", in_=WORKS, across=0.9)  # each looks out at its right
+        app.step(at=work_place(app, title, 2), ms=300)
+        app.step(button="down")
+        app.step(button="up")
+        app.settle()
         expect(app.js("libraryPage.selected") == works[1], f"the third work by the pointer, {name}")
         app.key("Alt+Left")
         app.click(like=title, in_=WORKS)
@@ -1912,6 +1915,69 @@ def franchise_posters(app):
         expect(app.js("libraryPage.selected") == works[0], f"the second work with Intro, {name}")
         app.key("Alt+Left")
 
+        # With something chosen Intro chooses, as on the card, where the keyboard was inside too.
+        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+        app.key("Right", "Left", "Ctrl+Right", "Space")
+        expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), f"the franchise by the space bar, {name}")
+        app.key("Return")
+        expect(not app.sees(in_=CHOSEN), f"let go of with Intro, {name}")
+        expect(app.sees(like=title, in_=WORKS), f"nothing opened by it, {name}")
+
+
+def work_place(app, title, number):
+    """Where in the window a press goes to so many a work behind the poster of a franchise."""
+    x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
+    start, band = app.js("[fan.start, fan.band]", like=title, type="PosterCard")
+    return [x + start + band * (number - 0.5), y + width]
+
+
+@flow("franchise-hand")
+def franchise_hand(app):
+    """A hand that goes to the corner of a franchise finds it where it was, one that goes to the next
+    poster gets that one, and one that crosses the row opens none."""
+    title = "A media tarde"
+    app.long_franchise(title)
+    app.click("Animes", role="ListItem")
+    opened = {"like": title, "type": "PosterCard"}
+    for way in ("side", "books"):
+        app.js(f"app.settings.franchisePosters = '{way}'")
+        app.settle()
+        x, y, width, _ = app.find(**opened, in_=WORKS)[0]["box"]
+        left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
+        corner = [left + side / 2, top + side / 2]
+        for speed in (300, 2500):
+            app.step(at=[x + 30, y + width * 1.6])
+            app.glide([x + 30, y + width * 1.6], [x + 40, y + width], corner, speed=speed)
+            app.step(button="down")
+            app.step(button="up")
+            app.settle()
+            expect(app.sees("1 franquicia · 24 animes", in_=CHOSEN), f"chosen at {speed} px/s, {way}")
+            app.key("Esc")
+
+        middle = y + width * 0.8
+        app.step(at=[x + 40, middle], ms=300)
+        app.wait("fan.open", **opened)
+        beside = x + width + 20  # the gap between two posters
+        app.glide([x + 40, middle], [beside + 10, middle], speed=900)
+        expect(app.js("fan.pointed", **opened) == -1, f"no work under the next poster, {way}")
+        beyond = next(one for one in app.find(type="PosterCard", in_=WORKS) if one["box"][:2] == [beside, y])
+        expect(app.js("hovered", label=beyond["labels"][0], type="PosterCard"), f"the next one has it, {way}")
+        app.send("away")
+        app.settle()
+        # So quick that it is so too where a frame takes long to draw.
+        app.glide([x - 60, middle], [x + width - 10, middle], speed=4000)
+        expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}")
+        app.send("away")
+        app.settle()
+
+        # The last to move opens, the pointer or the keyboard.
+        app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+        app.key("Right", "Left")
+        app.wait("fan.open", **opened)
+        app.step(at=[beside + 40, middle], ms=300)
+        app.step(ms=300)
+        expect(not app.js("fan.open", **opened), f"closed by a pointer elsewhere, {way}")
+        app.send("away")
 
 @flow("way-back")
 def way_back(app):
