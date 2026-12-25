@@ -170,6 +170,8 @@ Item {
     readonly property real anchorTop: topOf(anchor)
     property real anchorSeen: 0
     property bool anchoring: false
+    // Over the tabs it points at nothing of the page.
+    readonly property bool pointed: over.hovered && over.point.position.y >= Tokens.topBarHeight
     readonly property list<Repeater> lists: [activeSection.repeater, queueSection.repeater, pendingRows,
                                             completedSection.repeater]
     function topOf(item) {
@@ -194,7 +196,7 @@ Item {
     function pickAnchor() {
         if (released.running)
             return
-        const at = scroll.contentY + (over.hovered ? over.point.position.y : Tokens.topBarHeight)
+        const at = scroll.contentY + (pointed ? over.point.position.y : Tokens.topBarHeight)
         hold(scroll.contentY > 0 && at >= sections.y + leadFold.y + leadFold.height ? rowAt(at) : null)
     }
     // The first row that ends below there, or the last one.
@@ -225,7 +227,7 @@ Item {
     function anchorGone(rows, row, index) {
         if (row !== anchor)
             return
-        if (over.hovered)
+        if (pointed)
             release()
         else
             hold(rows.itemAt(index))
@@ -351,7 +353,7 @@ Item {
                 onStepped: way => page.step(section, way)
                 onReordered: page.release()
                 onRowGone: (row, index) => page.anchorGone(section.repeater, row, index)
-                steady: row => page.anchor !== null && row !== null && !(row === page.anchor && over.hovered)
+                steady: row => page.anchor !== null && row !== null && !(row === page.anchor && page.pointed)
                                && page.topOf(row) <= page.anchorTop
                 onFocusLeft: (slug, index) => Qt.callLater(page.refocus, section, slug, index)
             }
