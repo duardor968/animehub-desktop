@@ -84,7 +84,9 @@ public:
     // An AnimeHub.exe opened while this folder was updated, which the updater moved aside: it is
     // the version before, and goes on running.
     [[nodiscard]] static bool isEarlierCopyRunning(const QString& install_dir);
-    // Removes what the updater could not take away while that one ran.
+    // One of those that shows nothing on the screen yet.
+    [[nodiscard]] static bool isEarlierCopyStarting(const QString& install_dir);
+    // Removes what the updater could not take away while one of them ran.
     static void removeEarlierCopy(const QString& install_dir);
     // The update that the updater is applying to this folder at this moment.
     struct RunningUpdate {

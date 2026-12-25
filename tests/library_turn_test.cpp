@@ -46,13 +46,12 @@ int beAnother(int argc, char** argv) {
     FileLock lock(app::lockPath(data));
     QFile library(backup::libraryPath(data));
     QLocalServer server;
-    bool obeys = true;
     QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
         while (auto* socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QLocalSocket::readyRead, socket, [&, socket] {
                 const auto message = socket->readAll();
                 say("got " + message.trimmed());
-                if (message.contains("quit") && obeys) {
+                if (message.contains("quit")) {
                     server.close();
                 }
             });
@@ -72,9 +71,14 @@ int beAnother(int argc, char** argv) {
             say(server.listen(app::instanceName(data)) ? "done" : "no server");
             return;
         }
-        if (order == "stay") {
-            obeys = false;
-        } else if (order == "exit") {
+#ifdef Q_OS_WIN
+        if (order == "show") { // off the screen and without a button in the taskbar
+            CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"AnimeHub",
+                            WS_POPUP | WS_VISIBLE, -32000, -32000, 10, 10, nullptr, nullptr,
+                            nullptr, nullptr);
+        }
+#endif
+        if (order == "exit") {
             QCoreApplication::quit();
         }
         say("done");
@@ -405,6 +409,32 @@ private slots:
         start.installFolder = install;
         QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
         QVERIFY(left);
+        QVERIFY(!QFileInfo::exists(aside));
+    }
+
+    // It has another profile, or could not open the library and says so: 0.7.1 opened twice.
+    void aCopyWithAWindowAndWithoutTheLibraryIsNotWaitedFor() {
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto aside = install + QStringLiteral("/.update/backup");
+        QVERIFY(QDir().mkpath(aside));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                            aside + QStringLiteral("/AnimeHub.exe")));
+        Another earlier(data_, aside + QStringLiteral("/AnimeHub.exe"));
+        QVERIFY(earlier.does("show"));
+        FileLock lock(app::lockPath(data_));
+        auto start = opened();
+        start.installFolder = install;
+        // With its limit out of reach: the test would not end.
+        QCOMPARE(app::takeLibrary(lock, start, {.starting = 1h}), Turn::Mine);
+        QVERIFY(earlier.runs());
+        earlier.tell("exit");
+        QVERIFY(earlier.ends());
+        lock.release();
+        // What it did not let be removed goes at the next start.
+        QVERIFY(QFileInfo::exists(aside));
+        auto next = opened();
+        next.installFolder = install;
+        QCOMPARE(app::takeLibrary(lock, next), Turn::Mine);
         QVERIFY(!QFileInfo::exists(aside));
     }
 
