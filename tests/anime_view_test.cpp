@@ -2083,14 +2083,17 @@ private slots:
         f.view->undo();
         QCOMPARE(f.repo->episodes(slug)->at(4).positionMs, 30'000);
 
-        // Kept for later and made a favourite since: it was not there, and it stays.
+        // Taken out by hand, kept for later and made a favourite since: it stays, and nothing says
+        // it was taken out.
         QVERIFY(f.repo->setFlag(slug, library::Flag::Favorite, false));
         QVERIFY(f.repo->setInLibrary(slug, false));
+        QVERIFY(f.db->run(QStringLiteral("INSERT INTO personal_exclusion VALUES ('a')")));
         f.library->announce(slug);
         f.view->setWatchLater(true);
         QVERIFY(f.library->setFlag(slug, library::Flag::Favorite, true));
         f.view->undo();
         QVERIFY(f.view->inLibrary() && f.view->watchLater() && f.view->favorite());
+        QVERIFY(!f.db->run(QStringLiteral("SELECT slug FROM personal_exclusion"))->next());
     }
 
     // The minute of one kept by hand and another one started since: this one has again the minute

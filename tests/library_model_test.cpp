@@ -2451,6 +2451,23 @@ private slots:
                  downloads::TaskState::Queued);
     }
 
+    // The menu of a card says what it added and waits, once, and nothing when it goes in line.
+    void aCardSaysWhatWaits() {
+        const auto run = QStringLiteral("run");
+        LibraryFixture world;
+        QVERIFY(world.add(run, QStringLiteral("Run"), 3));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QSignalSpy held(&model, &LibraryModel::queuedHeld);
+        model.downloadWork(run, run, {}, {1});
+        QCOMPARE(held.size(), 0);
+        world.starts = false;
+        model.downloadWork(run, run, {}, {2, 3});
+        QCOMPARE(held.size(), 1);
+        QCOMPARE(held.first(), (QVariantList{run, 2}));
+        model.downloadWork(run, run, {}, {2, 3}); // there already
+        QCOMPARE(held.size(), 1);
+    }
+
     // Out of its franchise and back leaves every table as it was, whether it was there by hand or
     // by its relations, and in no other franchise it joined meanwhile.
     void leavingAFranchiseCanBeUndone() {
@@ -2571,8 +2588,12 @@ private slots:
                         taken.prepend(slug);
                     }
                 });
+        QSignalSpy told(library.world->service.get(), &library::LibraryService::animeChanged);
         library.model->undo();
         QCOMPARE(taken, changed);
+        for (const auto& slug : brought) { // out again
+            QVERIFY2(told.contains(QVariantList{slug}), qPrintable(slug));
+        }
         library.settle();
         COMPARE_LIBRARY(library.everything(), before);
         // And the list says so.
@@ -2644,6 +2665,55 @@ private slots:
         QVERIFY(!library.of(saga).archived && library.of(saga).inLibrary);
         QVERIFY(!library.of(side).inLibrary);
         QCOMPARE(said.size(), 0);
+    }
+
+    // Out of Ver más tarde and gone on with since, by any of the ways of doing it: it stays out.
+    void aWorkGoneOnWithDoesNotWaitAgain_data() {
+        using Act = std::function<void(LibraryFixture&, const QString&)>;
+        QTest::addColumn<Act>("act");
+        QTest::addColumn<bool>("notices");
+        const auto keep = Act([](LibraryFixture& world, const QString& slug) {
+            QVERIFY(!world.keep(slug, 1).isEmpty());
+        });
+        QTest::newRow("an episode on disk") << keep << true;
+        QTest::newRow("an episode on disk, with its notices off") << keep << false;
+        QTest::newRow("automatic downloads") << Act([](LibraryFixture& world, const QString& slug) {
+            QVERIFY(world.service->setFlag(slug, library::Flag::AutoDownload, true));
+        }) << true;
+        QTest::newRow("the next ones on disk")
+            << Act([](LibraryFixture& world, const QString& slug) {
+                   QVERIFY(world.db->run(
+                       QStringLiteral("UPDATE anime SET keep_ahead = 2 WHERE slug = ?"), {slug}));
+               })
+            << true;
+        QTest::newRow("in the playlist") << Act([](LibraryFixture& world, const QString& slug) {
+            QVERIFY(world.service->addToPlaylist({.slug = slug, .number = 1},
+                                                 library::UpNext::Place::Last));
+        }) << true;
+        // It says what was watched, and not when: the work has no activity of today.
+        QTest::newRow("its progress in AniList")
+            << Act([](LibraryFixture& world, const QString& slug) {
+                   QVERIFY(world.db->run(QStringLiteral("UPDATE episode SET state = 2, state_at = "
+                                                        "NULL WHERE slug = ? AND number = 1"),
+                                         {slug}));
+               })
+            << true;
+    }
+    void aWorkGoneOnWithDoesNotWaitAgain() {
+        using Act = std::function<void(LibraryFixture&, const QString&)>;
+        QFETCH(Act, act);
+        QFETCH(bool, notices);
+        const auto saga = QStringLiteral("saga-1");
+        RelatedLibrary library;
+        library.open();
+        QVERIFY(library.world->service->setFlag(saga, library::Flag::Notify, notices));
+        library.model->setWatchLater({saga}, false);
+        library.settle();
+        act(*library.world, saga);
+        library.model->undo();
+        library.settle();
+        QVERIFY(!library.of(saga).watchLater);
+        QCOMPARE(library.of(QStringLiteral("saga-2")).inLibrary, notices);
     }
 
     // Out of Ver más tarde and its notices off since: it waits again all the same, with what it
