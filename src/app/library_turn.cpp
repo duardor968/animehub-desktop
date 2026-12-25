@@ -100,14 +100,18 @@ private:
             return Turn::Elsewhere;
         }
         // One that is leaving stops listening long before it closes the library, and one that is
-        // starting opens it long before it listens. A copy that does neither has another profile.
+        // starting opens it long before it listens or shows its window. A copy with a window and
+        // without the library has another profile, or says why it could not open.
         has_library_ = listens || !holders(Wait::Earlier).isEmpty();
-        if (has_library_ || (earlier && !hasWaited(limits_.starting))) {
+        if (has_library_ ||
+            (earlier && UpdateService::isEarlierCopyStarting(request_.installFolder) &&
+             !(wait_ == Wait::Earlier && hasWaited(limits_.starting)))) {
             waitFor(Wait::Earlier);
             replaced_ = replaced_ || earlier;
             return std::nullopt;
         }
-        if (replaced_ && !earlier) {
+        // The updater does it when it can: here, only once it has ended for sure.
+        if (!earlier && !request_.installFolder.isEmpty() && (replaced_ || !request_.updated)) {
             UpdateService::removeEarlierCopy(request_.installFolder);
         }
         return Turn::Mine;

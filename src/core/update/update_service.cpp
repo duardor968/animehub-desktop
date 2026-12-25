@@ -136,6 +136,33 @@ template <class Matches> bool anyProcess(const QString& name, Matches matches) {
     } while (Process32NextW(snap, &entry));
     return false;
 }
+
+// Whether `matches` takes one of the AnimeHub that the updater moved aside while they ran.
+template <class Matches> bool anyEarlierCopy(const QString& install_dir, Matches matches) {
+    const auto aside = QFileInfo(asideFolder(install_dir)).canonicalFilePath();
+    return !aside.isEmpty() &&
+           anyProcess(QStringLiteral("AnimeHub.exe"), [&](DWORD process, const QString& running) {
+               return process != GetCurrentProcessId() && util::isInside(running, aside) &&
+                      matches(process);
+           });
+}
+
+bool showsWindow(DWORD process) {
+    struct Search {
+        DWORD process;
+        bool found = false;
+    } search{process};
+    EnumWindows(
+        [](HWND window, LPARAM data) -> BOOL {
+            auto* search = reinterpret_cast<Search*>(data);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            search->found = owner == search->process && IsWindowVisible(window) != FALSE;
+            return !search->found;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
 #endif
 
 QUrl resolveApiEndpoint(const QUrl& base, const QString& relative_path, const QString& channel) {
@@ -219,14 +246,16 @@ bool UpdateService::isExecutableRunningAtPath(const QString& exe_path) {
 
 bool UpdateService::isEarlierCopyRunning(const QString& install_dir) {
 #ifdef Q_OS_WIN
-    const auto aside = asideFolder(install_dir);
-    if (!QFileInfo::exists(aside)) {
-        return false;
-    }
-    const auto folder = QFileInfo(aside).canonicalFilePath();
-    return anyProcess(QStringLiteral("AnimeHub.exe"), [&](DWORD process, const QString& running) {
-        return process != GetCurrentProcessId() && util::isInside(running, folder);
-    });
+    return anyEarlierCopy(install_dir, [](DWORD) { return true; });
+#else
+    Q_UNUSED(install_dir);
+    return false;
+#endif
+}
+
+bool UpdateService::isEarlierCopyStarting(const QString& install_dir) {
+#ifdef Q_OS_WIN
+    return anyEarlierCopy(install_dir, [](DWORD process) { return !showsWindow(process); });
 #else
     Q_UNUSED(install_dir);
     return false;
