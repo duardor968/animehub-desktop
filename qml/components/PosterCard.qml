@@ -155,9 +155,11 @@ Card {
                 HoverHandler { id: ribbonHover }
             }
             NewBadge {
-                visible: root.fresh
+                visible: root.fresh && opacity > 0
                 x: 8
                 y: 8
+                // One in front of the poster would leave a piece of it.
+                opacity: 1 - (root.fan?.ahead ?? 0)
             }
             PlayDisc {
                 id: disc
@@ -176,7 +178,8 @@ Card {
                 value: root.progress
                 Accessible.name: root.caption
             }
-            FocusRing { target: root; radiusInside: 8 }
+            // Under the pointer it is the pointer that leads.
+            FocusRing { target: root; radiusInside: 8; wanted: !(InputModality.pointing && root.pointed) }
         }
 
         Label {
