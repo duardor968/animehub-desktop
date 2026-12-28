@@ -1730,6 +1730,11 @@ void AnimeView::markSelection(bool watched) {
          state, numbers, [&] { return services_.library.markEpisodes(slug_, numbers, watched); });
 }
 
+QString AnimeView::positionText(double number) const {
+    const auto episode = episodes_.episode(number);
+    return episode && episode->positionMs > 0 ? display::clock(episode->positionMs) : QString();
+}
+
 bool AnimeView::clockValid(double number, const QString& clock) const {
     const auto episode = episodes_.episode(number);
     return parseClock(clock, episode ? episode->durationMs : 0).complete;

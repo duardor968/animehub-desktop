@@ -384,6 +384,8 @@ public:
     Q_INVOKABLE void markAllWatched();
     Q_INVOKABLE void markAllUnwatched();
     Q_INVOKABLE void markSelection(bool watched);
+    // The minute an episode was left at, as it is typed: "12:34"; empty without one.
+    Q_INVOKABLE QString positionText(double number) const;
     // A position typed by the user ("12:34", "1:02:03"): whether it can be saved, and what is
     // wrong with it once that is certain (an empty text while it may still become valid).
     Q_INVOKABLE bool clockValid(double number, const QString& clock) const;

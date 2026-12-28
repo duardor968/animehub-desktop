@@ -2282,6 +2282,26 @@ private slots:
         }
     }
 
+    // «¿Dónde te quedaste?» opens on the minute it has, as it is typed: kept again, nothing changes.
+    void aPositionIsSaidAsItIsTyped() {
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 6));
+        f.show(slug);
+        for (const qint64 at : {9'000, 750'000, 3'723'000}) {
+            QVERIFY(f.repo->setWatchState(slug, 3, library::WatchState::Watching, at, 7'200'000));
+            f.library->announce(slug);
+            const auto text = f.view->positionText(3);
+            QVERIFY(f.view->clockValid(3, text));
+            f.view->continueFrom(3, text);
+            QCOMPARE(f.repo->episode(slug, 3)->value().positionMs, at);
+        }
+        QCOMPARE(f.view->positionText(3), QStringLiteral("1:02:03"));
+        QCOMPARE(f.view->positionText(4), QString());
+        f.view->markWatched(3);
+        QCOMPARE(f.view->positionText(3), QString());
+    }
+
     // Marked from here and again from another place, it stays watched, and the history goes on
     // saying it once.
     void markedAgainSinceItKeepsItsMark() {

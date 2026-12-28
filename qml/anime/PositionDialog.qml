@@ -18,7 +18,9 @@ ModalDialog {
     width: 360
     title: "¿Dónde te quedaste?"
     onOpened: {
-        minute.text = ""
+        // The one it has, chosen: typing another takes its place.
+        minute.text = view.positionText(number)
+        minute.selectAll()
         minute.forceActiveFocus(InputModality.reason)
     }
     onAccepted: view.continueFrom(number, minute.text)
