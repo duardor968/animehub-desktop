@@ -32,6 +32,13 @@ Item {
         color: Tokens.shadow
         opacity: Tokens.dark ? 0.55 : 0.22
     }
+    // It floats over text, which its body alone would let through.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: Tokens.controlRadius - 1
+        color: Tokens.overlay
+    }
     // Presses on its empty parts stay here.
     MouseArea {
         anchors.fill: parent

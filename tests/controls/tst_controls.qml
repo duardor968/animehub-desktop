@@ -608,6 +608,8 @@ Item {
             it.bar.overflow = others
             it.bar.yields = [piece]
             const inner = piece.arrow ?? (piece.contentItem.cursorPosition !== undefined ? piece.contentItem : piece)
+            // Nothing left to do when it arrives: the bar learns of it by itself.
+            wait(0)
             inner.forceActiveFocus(Qt.TabFocusReason)
             verify(inner.activeFocus)
             wait(0)
@@ -626,6 +628,7 @@ Item {
             tryCompare(it.items[2], "activeFocus", true)
             // Given back to one that is not there, as a menu does when it closes.
             it.bar.available = it.bar.fullWidth - 1
+            wait(0)
             inner.forceActiveFocus(Qt.PopupFocusReason)
             tryCompare(others, "activeFocus", true)
         }
@@ -645,6 +648,14 @@ Item {
                 verify(item.activeFocus)
                 it.items[1].wanted = true
             }
+            // Taken elsewhere as its piece goes, by a dialog for one.
+            chipRows.itemAt(0).forceActiveFocus(Qt.TabFocusReason)
+            wait(0)
+            chips.remove(0)
+            button.forceActiveFocus(Qt.OtherFocusReason)
+            wait(0)
+            verify(button.activeFocus)
+            chips.insert(0, { name: "Uno" })
         }
 
         // The one a page lets shrink, in a bar that no main action leads.
