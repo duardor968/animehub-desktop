@@ -73,17 +73,17 @@ ModalDialog {
     }
 
     footer: DialogFoot {
+        apart: Button {
+            destructive: true
+            text: "Eliminar"
+            onClicked: dialog.finish(dialog.model.removePersonal(dialog.slugs))
+        }
         Button {
             id: archiveButton
             highlighted: true
             wanted: !dialog.archived
             text: "Archivar"
             onClicked: dialog.finish(dialog.model.archive(dialog.slugs, true))
-        }
-        Button {
-            destructive: true
-            text: "Eliminar"
-            onClicked: dialog.finish(dialog.model.removePersonal(dialog.slugs))
         }
         Button {
             id: cancelButton

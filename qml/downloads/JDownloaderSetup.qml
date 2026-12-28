@@ -280,34 +280,25 @@ ModalDialog {
     }
 
     // Atrás, apart: the buttons at the right are where every dialog has them, in every step.
-    footer: Item {
-        implicitHeight: foot.implicitHeight
-
-        Button {
+    footer: DialogFoot {
+        apart: Button {
             id: backButton
-            x: 24
-            y: 4
             wanted: dialog.step > dialog.first
             text: "Atrás"
             enabled: !dialog.jd.testing
             onClicked: dialog.step -= 1
         }
-        DialogFoot {
-            id: foot
-            anchors.right: parent.right
-
-            Button {
-                id: primary
-                highlighted: true
-                text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
-                enabled: dialog.canGoOn && !dialog.jd.testing
-                onClicked: dialog.forward()
-            }
-            Button {
-                id: cancelButton
-                text: "Cancelar"
-                onClicked: dialog.reject()
-            }
+        Button {
+            id: primary
+            highlighted: true
+            text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
+            enabled: dialog.canGoOn && !dialog.jd.testing
+            onClicked: dialog.forward()
+        }
+        Button {
+            id: cancelButton
+            text: "Cancelar"
+            onClicked: dialog.reject()
         }
     }
 

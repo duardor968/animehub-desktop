@@ -5,6 +5,7 @@ waiting for. Things are found by what a person reads or hears of them, never by 
 that a page can be laid out anew without touching its flow."""
 
 import contextlib
+import itertools
 import json
 import sqlite3
 import time
@@ -2565,12 +2566,21 @@ def leave(app):
 @flow("dialogs", transfers=True, prepare=slow_downloads)
 def dialogs(app):
     """The buttons of a dialog go in one order: the main one, the others and the way out, which Esc
-    takes too. Enter works the main one from where the keyboard is when it opens."""
+    takes too; what cannot be undone, and a step back, apart at the left. Enter works the main one from
+    where the keyboard is when it opens."""
+
+    def buttons_of_it():
+        rows = app.find(role="Button", in_={"type": "DialogFoot"})
+        return [(row["labels"][0], row["box"]) for row in sorted(rows, key=lambda row: row["box"][0])]
 
     def foot():
-        """Its buttons, as they are read."""
-        rows = app.find(role="Button", in_={"type": "DialogFoot"})
-        return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][0])]
+        """Those at its right edge, which touch each other, as they are read."""
+        return [name for name, _ in buttons_of_it() if name not in apart()]
+
+    def apart():
+        """The one that touches no other."""
+        return [name for (name, box), (_, after) in itertools.pairwise(buttons_of_it())
+                if after[0] - (box[0] + box[2]) > 24][:1]  # fmt: skip
 
     def asks(*buttons):
         app.settle()
@@ -2603,7 +2613,8 @@ def dialogs(app):
     app.anime("Aoi Rensa")
     app.click("Más opciones")
     app.choose("Quitar de la biblioteca…")
-    asks("Archivar", "Eliminar", "Cancelar")
+    asks("Archivar", "Cancelar")
+    expect(apart() == ["Eliminar"], f"what cannot be undone by itself, not {apart()}")
     esc()
 
     # In every step of the assistant the buttons are in the same place, and Atrás apart.
@@ -2611,7 +2622,7 @@ def dialogs(app):
     for step in range(3):
         app.js(f"begin({step}, false)", name="jdSetup", hidden=True)
         asks("Probar" if step == 2 else "Siguiente", "Cancelar")
-        expect(app.sees("Atrás", role="Button") is (step > 0), "a way back from the second step on")
+        expect(apart() == ["Atrás"] * (step > 0), "a way back from the second step on, apart")
         way_out = app.find("Cancelar", role="Button")[0]["box"]
         places.add(way_out[0])
         esc()
