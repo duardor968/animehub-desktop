@@ -90,6 +90,8 @@ struct Fixture {
     // How soon what the database refused is saved again.
     std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
 
+    std::function<qint64(const QString&)> freeSpace; // the disk's when empty
+
     // Where new downloads go, and whether they go in line at once.
     QString directory;
     bool starts = true;
@@ -101,6 +103,7 @@ struct Fixture {
         downloads::DownloadManager::Services services{*api,        *aria,  *mega,
                                                       *pixeldrain, *queue, *repo};
         services.saveRetryInterval = saveRetryInterval;
+        services.freeSpace = freeSpace;
         return services;
     }
 
@@ -594,7 +597,7 @@ private slots:
         QCOMPARE(view.activeSeriesCount(), 1);
         QCOMPARE(view.activeTaskCount(), 1);
         QCOMPARE(view.pendingTaskCount(), 2);
-        QCOMPARE(view.headerTaskCount(), 3);
+        QCOMPARE(view.headerTasks()->rowCount(), 3);
         QCOMPARE(view.headerTasks()->rowCount(), 3);
         // The top of the page: what it does, and what there is of the series.
         const auto on_view = view.current()->rows().first();
@@ -969,7 +972,7 @@ private slots:
                 [slug](const HttpTestServer::Request& request) {
                     const auto number = QJsonDocument::fromJson(request.body)
                                             .object()
-                                            .value(QStringLiteral("episodes"))
+                                            .value(QStringLiteral("episodeNumbers"))
                                             .toArray()
                                             .first()
                                             .toInt();
@@ -1277,6 +1280,96 @@ private slots:
         f.cleanup();
     }
 
+    // With several series in line, what is left of all of it: known bytes, never a size for what
+    // has none, and no time while part of it cannot be told.
+    void whatIsLeftOfTheWholeLine() {
+        using State = downloads::TaskState;
+        Fixture f;
+        QVERIFY(f.open());
+        const auto add = [&f](const char* slug, double number, qint64 done, qint64 total) {
+            const auto name = QString::fromLatin1(slug);
+            auto task = f.addFor(name, name.toUpper(), number, State::Queued);
+            task->bytesDone = done;
+            task->bytesTotal = total;
+            QVERIFY(f.queue->save(*task));
+        };
+        const auto left = [&f] {
+            f.reloadManager();
+            return app::DownloadsView(*f.manager, *f.library, *f.player, *f.settings)
+                .lineLeftText();
+        };
+        add("a", 1, 100'000'000, 400'000'000);
+        QCOMPARE(left(), QString()); // one series: its own figures say it
+        add("b", 1, 0, 0);
+        QCOMPARE(left(), QStringLiteral("Quedan en total 300 MB y 1 ep. de tamaño desconocido"));
+        add("b", 2, 0, 500'000'000);
+        QCOMPARE(left(), QStringLiteral("Quedan en total 800 MB y 1 ep. de tamaño desconocido"));
+
+        Fixture unknown;
+        QVERIFY(unknown.open());
+        for (const auto& slug : {QStringLiteral("a"), QStringLiteral("b")}) {
+            QVERIFY(unknown.addFor(slug, slug.toUpper(), 1, State::Queued));
+        }
+        unknown.reloadManager();
+        const app::DownloadsView view(*unknown.manager, *unknown.library, *unknown.player,
+                                      *unknown.settings);
+        QCOMPARE(view.lineLeftText(), QString());
+    }
+
+    // What was added goes in line even if it does not fit; how much is missing counts everything
+    // in line for that disk, an episode without a size as the others.
+    void whatDoesNotFitIsSaid() {
+        using State = downloads::TaskState;
+        constexpr qint64 kMb = 1'000'000;
+        constexpr qint64 kMargin = 256LL * 1024 * 1024;
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(QDir().mkpath(f.root.filePath(QStringLiteral("Anime"))));
+        qint64 room = 0;
+        f.freeSpace = [&room](const QString&) { return room; };
+        const auto add = [&f](const QString& slug, double number, State state, qint64 done,
+                              qint64 total) {
+            auto task = f.addFor(slug, slug.toUpper(), number, state);
+            task->bytesDone = done;
+            task->bytesTotal = total;
+            task->provider = api::Provider::Pixeldrain;
+            return f.queue->save(*task);
+        };
+        const auto a = QStringLiteral("a");
+        const auto b = QStringLiteral("b");
+        QVERIFY(add(b, 1, State::Queued, 0, 0));
+        f.reloadManager();
+        QCOMPARE(f.manager->missingSpace(b), 0); // nothing is known of it
+        QVERIFY(add(a, 1, State::Completed, 400 * kMb, 400 * kMb));
+        QVERIFY(add(a, 2, State::Queued, 100 * kMb, 400 * kMb));
+        QVERIFY(add(a, 3, State::Queued, 0, 0));
+        QVERIFY(add(a, 4, State::Failed, 0, 900 * kMb));
+        f.reloadManager();
+        // 300 of A's second, and the ones without a size as the other three: (400 + 400 + 900) / 3.
+        const qint64 needed = 300 * kMb + 2 * (1700 * kMb / 3) + kMargin;
+        room = needed;
+        QCOMPARE(f.manager->missingSpace(a), 0);
+        const app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.spaceProblem(a), QString());
+        room = needed - 500 * kMb;
+        QCOMPARE(f.manager->missingSpace(a), 500 * kMb);
+        QCOMPARE(f.manager->missingSpace(b), 500 * kMb);
+        QCOMPARE(view.spaceProblem(b),
+                 QStringLiteral("No cabe todo en el disco · Faltan aprox. 500 MB"));
+        QCOMPARE(view.spaceProblem(QStringLiteral("other")), QString());
+
+        // MEGA's bytes stay beside the video while it is written from them.
+        auto mega = f.addFor(b, QStringLiteral("B"), 2, State::Queued);
+        mega->bytesTotal = 100 * kMb;
+        QVERIFY(f.queue->save(*mega));
+        room = 0;
+        const qint64 before = f.manager->missingSpace(b);
+        f.reloadManager();
+        // B's unknown one is now as its own series': 100 instead of 566.
+        QCOMPARE(f.manager->missingSpace(b),
+                 before - 1700 * kMb / 3 + 100 * kMb + 100 * kMb + 100 * kMb);
+    }
+
     // A file being checked is all there: nothing of it is left, and no figure is said of it.
     void whatIsBeingCheckedIsDownloaded() {
         Fixture f;
@@ -1418,7 +1511,7 @@ private slots:
         QCOMPARE(view.activeTaskCount(), 1);
         QCOMPARE(view.pendingTaskCount(), 1);
         QCOMPARE(view.headerBackdrop(), QStringLiteral("https://img.test/backdrop.webp"));
-        QCOMPARE(view.headerTaskCount(), 2);
+        QCOMPARE(view.headerTasks()->rowCount(), 2);
         QCOMPARE(view.headerActiveSummary(),
                  QStringLiteral("82 % · 1 de 2 descargados · 730 MB de 892 MB"));
 
@@ -1503,7 +1596,7 @@ private slots:
         QCOMPARE(view.barProgress(), 1.93 / 4);
         QCOMPARE(view.barPercentText(), QStringLiteral("48 %"));
         QCOMPARE(view.headerProgress(), 1.93 / 4);
-        QCOMPARE(view.headerTaskCount(), 4);
+        QCOMPARE(view.headerTasks()->rowCount(), 4);
         QCOMPARE(view.headerTasks()->rowCount(), 4);
         QCOMPARE(view.headerActiveSummary(), QStringLiteral("48 % · 1 de 4 descargados"));
         QCOMPARE(view.headerTasks()->rows().at(1).percentText, QStringLiteral("64 %"));
@@ -1574,10 +1667,10 @@ private slots:
         auto a2_ep2 =
             f.addFor(QStringLiteral("solo-leveling"), title2, 2, downloads::TaskState::Queued);
         QVERIFY(a1_ep1 && a1_ep2 && a2_ep1 && a2_ep2);
-        a1_ep2->bytesDone = 60;
-        a1_ep2->bytesTotal = 100;
-        a2_ep1->bytesDone = 20;
-        a2_ep1->bytesTotal = 100;
+        a1_ep2->bytesDone = 60'000;
+        a1_ep2->bytesTotal = 100'000;
+        a2_ep1->bytesDone = 20'000;
+        a2_ep1->bytesTotal = 100'000;
         a2_ep1->provider = api::Provider::Pixeldrain;
         QVERIFY(f.queue->save(*a1_ep2) && f.queue->save(*a2_ep1));
         f.manager->start(false);
@@ -1629,7 +1722,7 @@ private slots:
 
         // Completing Anime 1 moves it to completed and promotes Anime 2 without jumping counters.
         a1_ep2->state = downloads::TaskState::Completed;
-        a1_ep2->bytesDone = 100;
+        a1_ep2->bytesDone = 100'000;
         a1_ep2->finishedAt = QDateTime::currentDateTime();
         QVERIFY(f.queue->save(*a1_ep2));
         f.reloadManager(false);
@@ -1662,7 +1755,7 @@ private slots:
         QVERIFY(!idle_view.barError());
         QCOMPARE(idle_view.barText(), QString());
         QCOMPARE(idle_view.pendingTaskCount(), 0);
-        QCOMPARE(idle_view.headerTaskCount(), 0);
+        QCOMPARE(idle_view.headerTasks()->rowCount(), 0);
         QCOMPARE(idle_view.headerActiveSummary(), QString());
 
         // Paused singular (2 completed + 1 paused -> counts only the 1 pending episode).

@@ -116,6 +116,24 @@ qint64 freeSpaceAt(const QString& folder) {
     return storage.isValid() ? storage.bytesAvailable() : std::numeric_limits<qint64>::max();
 }
 
+// A folder still to be made is where its nearest one is.
+QString existingFolder(QString folder) {
+    while (!QFileInfo::exists(folder)) {
+        const auto parent = QFileInfo(folder).absolutePath();
+        if (parent == folder) {
+            break;
+        }
+        folder = parent;
+    }
+    return folder;
+}
+
+// Which disk a folder is on; empty when that cannot be told.
+QByteArray diskOf(const QString& folder) {
+    const auto real = util::realPath(existingFolder(folder));
+    return real.isEmpty() ? QByteArray() : QStorageInfo(real).device();
+}
+
 // The series whose episodes take places among those of another one.
 QSet<QString> scatteredSeries(const QList<Task>& line) {
     QMap<qint64, QString> places;
@@ -2500,15 +2518,69 @@ qint64 DownloadManager::neededSpace(const QString& partial, qint64 size) {
     return (encrypted ? 2 * size : size) - QFileInfo(partial).size() + kSpaceMargin;
 }
 
+qint64 DownloadManager::missingSpace(const QString& slug) const {
+    const auto target = std::ranges::find_if(tasks_, [&slug](const Task& task) {
+        return task.slug == slug && inLine(task) && task.state != TaskState::Failed;
+    });
+    if (target == tasks_.end()) {
+        return 0;
+    }
+    const auto here = diskOf(QFileInfo(target->targetPath).absolutePath());
+    if (here.isEmpty()) {
+        return 0;
+    }
+    // An episode whose size is not known yet is taken to be as the others of its series or, with
+    // none, as all the others.
+    struct Sizes {
+        qint64 bytes = 0;
+        qint64 count = 0;
+    };
+    QHash<QString, Sizes> series;
+    Sizes all;
+    for (const auto& task : tasks_) {
+        if (task.bytesTotal > 0) {
+            for (auto* sizes : {&series[task.slug], &all}) {
+                sizes->bytes += task.bytesTotal;
+                ++sizes->count;
+            }
+        }
+    }
+    QHash<QString, bool> same;
+    qint64 needed = 0;
+    qint64 copy = 0; // MEGA's bytes stay until the episode is written from them
+    for (const auto& task : tasks_) {
+        if (!inLine(task) || task.state == TaskState::Failed) {
+            continue;
+        }
+        const auto folder = QFileInfo(task.targetPath).absolutePath();
+        const auto known = same.constFind(folder);
+        if (!(known != same.cend() ? *known : *same.insert(folder, diskOf(folder) == here))) {
+            continue;
+        }
+        auto size = task.bytesTotal;
+        if (size <= 0) {
+            const auto own = series.value(task.slug);
+            const auto& like = own.count > 0 ? own : all;
+            size = like.count > 0 ? like.bytes / like.count : 0;
+        }
+        needed += std::max<qint64>(0, size - downloadedBytes(task));
+        if (task.engine == DownloadEngine::Native && task.provider != api::Provider::Pixeldrain) {
+            copy = std::max(copy, size);
+        }
+    }
+    if (needed == 0) {
+        return 0;
+    }
+    return std::max<qint64>(
+        0, needed + copy + kSpaceMargin -
+               services_.freeSpace(existingFolder(QFileInfo(target->targetPath).absolutePath())));
+}
+
 bool DownloadManager::makeRoom(const QString& folder, qint64 missing) {
     if (!releasing_.isEmpty()) {
         return true; // what was deleted may be enough once it is gone
     }
-    const auto disk = [](const QString& path) {
-        const auto real = util::realPath(path);
-        return real.isEmpty() ? QByteArray() : QStorageInfo(real).device();
-    };
-    const auto wanted = disk(folder);
+    const auto wanted = diskOf(folder);
     if (wanted.isEmpty()) {
         return false;
     }
@@ -2530,7 +2602,7 @@ bool DownloadManager::makeRoom(const QString& folder, qint64 missing) {
         const auto place = QFileInfo(target).absolutePath();
         const auto known = same_disk.constFind(place);
         if (!(known != same_disk.cend() ? *known
-                                        : *same_disk.insert(place, disk(place) == wanted))) {
+                                        : *same_disk.insert(place, diskOf(place) == wanted))) {
             continue;
         }
         gone.append({.slug = slug, .target = target});

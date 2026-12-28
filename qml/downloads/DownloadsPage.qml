@@ -355,9 +355,17 @@ Item {
                 onFocusLeft: (slug, index) => Qt.callLater(page.refocus, section, slug, index)
             }
 
+            // Of the whole line, whatever is folded: beside what is next or, with nothing next, the rest.
+            component LineLeft: Label {
+                text: page.downloads.lineLeftText
+                color: Tokens.secondary
+                font.features: ({ "tnum": 1 })
+            }
+
             Section {
                 id: activeSection
                 title: "También descargando"
+                tools: LineLeft { visible: page.downloads.queue.count === 0 }
                 series: page.downloads.active
                 folded: page.activeFolded
                 onFoldToggled: {
@@ -368,6 +376,7 @@ Item {
             Section {
                 id: queueSection
                 title: "A continuación"
+                tools: LineLeft {}
                 series: page.downloads.queue
                 sortable: true
                 folded: page.queueFolded

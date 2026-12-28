@@ -1253,14 +1253,18 @@ void AppController::hideToTray() {
 }
 
 void AppController::updateActivity() {
+    // The bar's own figures, without the title of the anime.
     const int count = downloads_view_->activeTaskCount();
-    QString text;
-    if (count > 0) {
-        text = QStringLiteral("Descargando %1").arg(count);
-        if (const auto speed = downloads_view_->barSpeedText(); !speed.isEmpty()) {
-            text += QStringLiteral(" · ") + speed;
-        }
+    QStringList parts;
+    if (downloads_view_->disconnected()) {
+        parts = {downloads_view_->barText()};
+    } else if (count > 0) {
+        parts = {count == 1 ? QStringLiteral("Descargando 1 episodio")
+                            : QStringLiteral("Descargando %1 episodios").arg(count),
+                 downloads_view_->barSpeedText(), downloads_view_->barPercent()};
+        parts.removeAll(QString());
     }
+    const auto text = parts.join(QStringLiteral(" · "));
     if (activity_ != text) {
         activity_ = text;
         emit activityChanged();

@@ -221,6 +221,9 @@ public:
     [[nodiscard]] std::optional<Task> task(qint64 id) const;
     [[nodiscard]] std::optional<Task> activeTaskFor(const QString& slug, double number) const;
     [[nodiscard]] std::optional<MegaQuota> megaQuota() const;
+    // The bytes missing on the disk of the series' folder to finish everything in line for that
+    // disk; 0 when it fits, or when nothing is known of its size.
+    [[nodiscard]] qint64 missingSpace(const QString& slug) const;
     [[nodiscard]] bool queueRunning() const;
     [[nodiscard]] bool scheduleBlocked() const;
     [[nodiscard]] bool scheduleAllowsNormal() const;

@@ -75,12 +75,13 @@ class DownloadsView final : public QObject {
     // 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min". Empty when nothing does.
     Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
     Q_PROPERTY(double headerProgress READ headerProgress NOTIFY headerChanged)
+    // What is left of the whole line, with several series in it: "Quedan en total 38 GB · 2 h".
+    // An episode whose size is not known is counted apart, never given one.
+    Q_PROPERTY(QString lineLeftText READ lineLeftText NOTIFY headerChanged FINAL)
     // Real backdrop URL of the hero anime when available (different from poster); empty otherwise.
     Q_PROPERTY(QString headerBackdrop READ headerBackdrop NOTIFY headerChanged)
     // The series' poster, beside its title: the art behind is only ambience.
     Q_PROPERTY(QUrl headerPoster READ headerPoster NOTIFY headerChanged)
-    // Total episodes listed in the hero series expansion.
-    Q_PROPERTY(int headerTaskCount READ headerTaskCount NOTIFY headerChanged)
     // True when a JDownloader task is transferring or contributed to the latest speed sample.
     Q_PROPERTY(bool jdActive READ jdActive NOTIFY jdActiveChanged)
 
@@ -250,14 +251,14 @@ public:
     [[nodiscard]] double headerProgress() const {
         return header_.progress;
     }
+    [[nodiscard]] QString lineLeftText() const {
+        return line_left_text_;
+    }
     [[nodiscard]] QString headerBackdrop() const {
         return header_.backdrop;
     }
     [[nodiscard]] QUrl headerPoster() const {
         return header_.poster;
-    }
-    [[nodiscard]] int headerTaskCount() const {
-        return header_.taskCount;
     }
     [[nodiscard]] bool jdActive() const {
         return jd_active_;
@@ -350,6 +351,11 @@ public:
     // A capture shows an offer with no download behind it.
     void previewOffer(Offer kind, const QString& title, double number,
                       const QList<api::Provider>& servers);
+
+    // What the line has now does not fit on the disk `slug` is downloaded to, and how much is
+    // missing; empty when it does. For who adds something, once it is in line: it goes in anyway,
+    // and the way out is Almacenamiento.
+    [[nodiscard]] Q_INVOKABLE QString spaceProblem(const QString& slug) const;
 
     // Resuming all brings back what pausing all stopped; with nothing left of that, all that is
     // paused goes on, what was added for later included (DownloadManager::resumeAll).
@@ -447,7 +453,6 @@ private:
         double progress = 0;
         QString backdrop;
         QUrl poster;
-        int taskCount = 0;
 
         bool operator==(const Header&) const = default;
     };
@@ -586,7 +591,8 @@ private:
     QTimer rebuild_timer_;
     ConnectionProbe connection_probe_;
     QTimer quiet_timer_; // since the last byte
-    int question_ = 0;   // the last one asked; an answer to another one comes late
+    std::chrono::milliseconds quiet_{};
+    int question_ = 0; // the last one asked; an answer to another one comes late
     bool disconnected_ = false;
     bool transfers_ = false; // at the last rebuild
 
@@ -606,6 +612,7 @@ private:
     bool jd_downloading_ = false;
     bool jd_active_ = false;
     Header header_;
+    QString line_left_text_;
     Bar bar_;
 
     QTimer sample_timer_;

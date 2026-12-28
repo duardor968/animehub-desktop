@@ -228,6 +228,15 @@ int percentInt(double fraction) {
 
 // What a series, or the whole line, still has to download.
 struct Left {
+    Left& operator+=(const Left& other) {
+        bytes += other.bytes;
+        unsized += other.unsized;
+        coming += other.coming;
+        guessed = guessed || other.guessed;
+        unknown = unknown || other.unknown;
+        return *this;
+    }
+
     qint64 bytes = 0;     // of the episodes whose size is known
     int unsized = 0;      // episodes whose size is not known yet
     qint64 coming = 0;    // of what goes on by itself; one without a size, as its series' others
@@ -802,15 +811,19 @@ void DownloadsView::setDiskProbe(DiskProbe probe) {
 
 void DownloadsView::setConnectionProbe(ConnectionProbe probe, std::chrono::milliseconds quiet) {
     connection_probe_ = std::move(probe);
-    quiet_timer_.setInterval(quiet);
+    quiet_ = quiet;
 }
 
 void DownloadsView::askConnection() {
+    if (shown_speed_.total > 0) {
+        quiet_timer_.start(SpeedHistory::kInterval); // still the average of what did arrive
+        return;
+    }
     connection_probe_([this, question = ++question_](bool online) {
         if (question != question_) {
             return;
         }
-        quiet_timer_.start();
+        quiet_timer_.start(quiet_);
         if (disconnected_ == online) {
             disconnected_ = !online;
             reorderNow();
@@ -821,7 +834,7 @@ void DownloadsView::askConnection() {
 void DownloadsView::connectionGoesOn(bool transfers) {
     ++question_;
     if (transfers) {
-        quiet_timer_.start();
+        quiet_timer_.start(quiet_);
     } else {
         quiet_timer_.stop();
     }
@@ -1133,7 +1146,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
     // the whole.
     QString size;
     if (in_line && totals_known && total > 0) {
-        size = display::amount(bytes, total);
+        size = bytes < total ? display::amount(bytes, total) : display::bytes(total);
     } else if (done_bytes > 0) {
         size = display::bytes(done_bytes);
     }
@@ -1380,8 +1393,7 @@ void DownloadsView::rebuild() {
                   .slug = subject->slug,
                   .title = subject->animeTitle,
                   .backdrop = series_info.backdrop.toString(),
-                  .poster = series_info.poster,
-                  .taskCount = static_cast<int>(hero->size())};
+                  .poster = series_info.poster};
     } else {
         header.title = QStringLiteral("Nada descargando");
     }
@@ -1552,6 +1564,26 @@ void DownloadsView::rebuild() {
     jd_downloading_ = jd_downloading;
     const bool jd_active = computeJdActive();
     const bool can_resume = paused > 0 || (!queue_running && queued > 0);
+    // With one series, the figures under its title say it.
+    line_left_text_.clear();
+    if (line_order_.size() > 1) {
+        Left left;
+        for (const auto& group : groups) {
+            if (group.inLine) {
+                left += leftOf(group.tasks, queue_goes);
+            }
+        }
+        if (left.bytes > 0) {
+            line_left_text_ = QStringLiteral("Quedan en total ") + display::bytes(left.bytes);
+            if (left.unsized > 0) {
+                line_left_text_ +=
+                    QStringLiteral(" y %1 ep. de tamaño desconocido").arg(left.unsized);
+            }
+            if (const auto time = timeLeft(left, shown_speed_.total); !time.isEmpty()) {
+                line_left_text_ += QStringLiteral(" · ") + time.section(QLatin1Char(' '), 1);
+            }
+        }
+    }
     header_ = std::move(header);
     bar_ = std::move(bar);
     can_pause_all_ = can_pause;
@@ -2120,6 +2152,13 @@ void DownloadsView::resumeAll() {
     manager_.resumeAll();
     // As toggleQueueRunning(): what the queue did, not what was asked.
     settings_.setQueueRunning(manager_.queueRunning());
+}
+
+QString DownloadsView::spaceProblem(const QString& slug) const {
+    const auto missing = manager_.missingSpace(slug);
+    return missing > 0 ? QStringLiteral("No cabe todo en el disco · Faltan aprox. ") +
+                             display::bytes(missing)
+                       : QString();
 }
 
 void DownloadsView::retryAllFailed() {
