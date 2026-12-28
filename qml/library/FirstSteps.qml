@@ -180,4 +180,8 @@ ColumnLayout {
         downloads: root.settings.downloadDirectory
         onFolderAsked: episodesFolder.open()
     }
+    Connections {
+        target: root.app.backup
+        function onLinked() { search.close() }
+    }
 }

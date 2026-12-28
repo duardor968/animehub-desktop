@@ -2159,8 +2159,24 @@ def first_files(app):
     app.click("Añadir 3 episodios")
     app.until("the home with them", lambda: app.js("app.library.readyCount") == 2 and app.sees(like="Para ver"))
     expect(not app.sees(**dialog), "the question gone")
+    expect(app.sees(hidden=True, **dialog), "closed, and not with the page it was asked from")
     expect(app.js("app.library.total") >= 2, "both in the library")
     expect(not app.sees("Tu biblioteca está vacía") and app.sees("Animes", role="ListItem"), "its list with it")
+    expect(app.js("window.modalLayers") == 0, "the window awake again")
+    app.key("Ctrl+K")
+    expect(app.sees(type="SearchPanel"), "with its shortcuts")
+
+
+@flow("dialog-gone")
+def dialog_gone(app):
+    """A question that goes with its page, without closing, leaves the window as it was."""
+    made = "Qt.createQmlObject('import AnimeHub; ModalDialog {}', window)"
+    counted = app.js(f"(() => {{ const one = {made}; one.open(); one.destroy(); return window.modalLayers }})()")
+    expect(counted == 1, f"open, not {counted}")
+    app.settle()
+    expect(app.js("window.modalLayers") == 0, "and gone")
+    app.key("Ctrl+K")
+    expect(app.sees(type="SearchPanel"), "with its shortcuts")
 
 
 @flow("first-one", variant="one")

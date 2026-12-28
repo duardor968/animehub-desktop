@@ -118,11 +118,15 @@ Item {
                 }
             }
 
+            // Once made it stays: the anime of the files found join the library while its question
+            // is still open.
             Loader {
                 id: steps
+                readonly property bool wanted: root.empty && !root.library.unreadable
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: parent.width < 840 ? parent.width : 720
-                active: root.empty && !root.library.unreadable
+                active: false
+                onWantedChanged: if (wanted) active = true
                 visible: root.guided
                 sourceComponent: FirstSteps {
                     app: root.app
