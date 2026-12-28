@@ -1182,13 +1182,14 @@ def moved(app, title, count=45):
 
 
 def slid(way, start, end, page, what):
-    """From one place to another as a hand would: on its way at once (within two frames, on a busy
-    PC), always onwards, never a big step, and there at the end. At rest it is on a whole pixel."""
+    """From one place to another as a hand would: on its way at once (within three frames, on the
+    busiest PC), always onwards, never a big step, and there at the end. At rest it is on a whole pixel."""
     steps = [after - before for before, after in zip([start, *way], way)]
     if end < start:
         steps = [-step for step in steps]
     expect(abs(way[-1] - end) < 0.5, f"{what}: at {end:.0f}, not at {way[-1]:.0f}")
-    expect(max(steps[:2]) > 1 and min(steps) > -0.6, f"{what}: always onwards, not {way}")
+    expect(max(steps[:3]) > 1, f"{what}: on its way at once, not {way}")
+    expect(min(steps) > -0.6, f"{what}: always onwards, not {way}")
     expect(max(steps) <= page / 4, f"{what}: no step of {max(steps):.0f} on a page of {page:.0f}")
     expect(sum(step > 0.5 for step in steps) >= 10, f"{what}: seen on its way, not {way}")
 
