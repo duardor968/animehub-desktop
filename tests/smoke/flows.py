@@ -2619,6 +2619,39 @@ def list_actions(app):
             expect(not over, f"nothing under what a work offers, not {over}")
 
 
+@flow("bar-opening")
+def bar_opening(app):
+    """A page that opens has its header: the bar that stands in for it is neither seen nor made."""
+    bar = {"type": "PinnedBar", "hidden": True}
+    view = rows_of("Episodios")
+    made = "actionsItem !== null"
+
+    # A header with no height yet, and an anime that moves and is back before a frame is drawn.
+    app.long_franchise("A media tarde")
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click("A media tarde", role="ListItem")
+    expect(not app.js(made, **bar), "a franchise opened without the bar's buttons")
+    app.anime("Aoi Rensa")
+    app.js("contentY = contentHeight / 2; contentY = originY", **view)
+    app.settle()
+    expect(not app.js(made, **bar), "nor those of an anime")
+
+    # Down the page it comes at once, and what it is about to cover is known from the first frame.
+    app.js("contentY = contentHeight / 2", **view)
+    seen = app.frames("[enabled, visible, reach]", 3, **bar)
+    expect(seen[0][2] == 64 and seen[0][0] and seen[2][1], f"the bar at once, not {seen}")
+    app.settle()
+    app.js("contentY = originY", **view)
+    seen = app.frames("visible ? opacity : 0", 20, **bar)
+    expect(0 < seen[1] < 1 and seen[-1] == 0, f"it fades before its own header, not {seen}")
+
+    # From down the page to another anime: its header, with nothing over it.
+    app.scroll(view, 0.5)
+    app.js(f"window.openAnime('{slugify(SERIES)}')")
+    seen = app.frames("visible", 20, **bar)
+    expect(not any(seen), f"no bar over the next one, not {seen}")
+
+
 @flow("franchise-bar")
 def franchise_bar(app):
     """What to do with a long franchise stays at hand down its page, for the pointer and the keyboard."""

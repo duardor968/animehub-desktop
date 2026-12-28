@@ -6,6 +6,10 @@ import AnimeHub.Controls
 // says it is out of sight: a page is long, and its main action is always at hand. The page says
 // when (`shown`), and has its list count it as covered: `pinnedTop: y + reach`.
 //
+// It comes with the first frame that has the page laid out: until then a page that opens has its
+// header at no height, which reads as out of sight. And it fades away before its own header, but
+// is gone at once when the page turns to something else.
+//
 //     PinnedBar {
 //         y: Tokens.topBarHeight
 //         shown: …                       // the header's own actions have gone under it
@@ -25,27 +29,51 @@ Item {
     // Where its content is, in the page's column.
     property real margin: 0
     property real span: width - 2 * margin
+    // On the page: `shown`, and laid out.
+    property bool raised: false
+    // What it was last raised for.
+    property string about
     // Made the first time it is needed, and kept.
     property Component actions
     readonly property Item actionsItem: loader.item as Item
-    // How much of the page it covers now.
+    // How much of the page it covers, from the moment it is due: what the keyboard brings into view
+    // in the frame before does not end up under it.
     readonly property real reach: shown ? height : 0
 
     signal yielded(int reason)
 
     onShownChanged: {
-        if (shown)
+        if (!shown)
+            raised = false
+        else
+            Window.window?.update() // the frame to wait for, whatever else changes
+    }
+    onRaisedChanged: {
+        if (raised) {
+            about = title
             loader.active = true
-        else if (scope.activeFocus)
+        } else if (scope.activeFocus) {
             yielded(InputModality.reason) // before it is disabled, which would drop the keyboard
-        enabled = shown
+        }
+        enabled = raised
+    }
+    // Another name for the same, or the page turning to something else: which, once it has turned.
+    onTitleChanged: Qt.callLater(() => {
+        if (raised)
+            about = title
+    })
+    Connections {
+        target: root.Window.window
+        enabled: root.shown && !root.raised
+        // Everything has its place by now, and nothing has been drawn.
+        function onAfterAnimating() { root.raised = true }
     }
 
     z: 1
     width: parent?.width ?? 0
     height: 64
-    opacity: shown ? 1 : 0
-    visible: opacity > 0
+    opacity: raised ? 1 : 0
+    visible: opacity > 0 && (raised || title === about)
     enabled: false
     Accessible.role: Accessible.ToolBar
     Accessible.name: title
