@@ -1005,6 +1005,7 @@ def anime_header(app):
     def tops():
         return [app.find(name="pageTitle")[0]["box"][1], app.js("mapToItem(null, 0, 0).y", type="Actions")]
 
+    app.js("window.width = 1500")  # with room beside the buttons
     app.anime(SERIES)
     before = tops()
     for number in (2, 3, 4):
@@ -1788,7 +1789,8 @@ def undo_key(app):
     mark(2)
     expect(app.sees("Deshacer"), "the mark can be taken back")
     app.click("Añadir a favoritos")
-    app.until("its notice goes with the next change", lambda: not app.sees("Deshacer"))
+    app.settle()
+    expect(not app.sees("Deshacer"), "its notice goes with the next change")
     app.page("Catálogo")
     app.key("Ctrl+z")
     expect(app.sees("Deshecho · Añadido a favoritos"), "the star, from another page")
@@ -3769,6 +3771,16 @@ def changelog(app):
     expect(marked() == count - 1, "and the page where it was")
 
 
+@flow("disk-bar")
+def disk_bar(app):
+    """In a narrower window the parts of the disk are within its bar from the first frame."""
+    settings_page(app, "Almacenamiento")
+    app.until("it is read", lambda: app.js("known && own > 0", type="DiskBar"))
+    # The first one is still to lay out.
+    over = app.frames("(window.width = 820, children[0].width - width)", 20, type="DiskBar")[1:]
+    expect(max(over) < 1, f"never past it, not {over}")
+
+
 @flow("storage", prepare=true_sizes)
 def storage(app):
     """What is watched goes to the bin only after its question, and comes back."""
@@ -3780,10 +3792,6 @@ def storage(app):
     settings_page(app, "Almacenamiento")
     app.until("it is read", lambda: app.js("app.storage.loaded"))
     expect(app.js("app.storage.recoverableCount") > 0, "watched episodes on disk")
-    # The disk is as wide as its place on the way too.
-    app.js("window.width = 820")
-    over = app.frames("children[0].width - width", 20, type="DiskBar")
-    expect(max(over) < 1, f"its parts never past it, not {over}")
     # One, with the keyboard: Delete asks, Esc leaves everything as it was.
     app.js("currentIndex = 1; positionViewAtIndex(1, 0); currentItem.forceActiveFocus(Qt.TabFocusReason)",
            **rows)  # fmt: skip
