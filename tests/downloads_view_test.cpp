@@ -7,6 +7,7 @@
 
 #include <QAbstractItemModelTester>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -534,9 +535,10 @@ private slots:
         QVERIFY(!view.barError());
         QCOMPARE(view.barText(), QStringLiteral("Descargando A · Ep. 2"));
         QVERIFY(!view.barText().contains(QStringLiteral(" de ")));
-        QCOMPARE(view.barProgress(), 0.45);
-        QCOMPARE(view.barPercent(), QStringLiteral("45 %"));
-        QCOMPARE(view.barPercentText(), QStringLiteral("45 %"));
+        // How far is of the whole: one of the three, and almost half of another.
+        QCOMPARE(view.barProgress(), 1.45 / 3);
+        QCOMPARE(view.barPercent(), QStringLiteral("48 %"));
+        QCOMPARE(view.barPercentText(), QStringLiteral("48 %"));
         QCOMPARE(view.activeSeriesCount(), 1);
         QCOMPARE(view.activeTaskCount(), 1);
         QCOMPARE(view.pendingTaskCount(), 2);
@@ -547,8 +549,9 @@ private slots:
         QCOMPARE(on_view.summary, QStringLiteral("Descargando ep. 2"));
         QVERIFY2(on_view.amountText.startsWith(QStringLiteral("1 de 3 descargados")),
                  qPrintable(on_view.amountText));
-        QVERIFY2(view.headerActiveSummary().contains(QStringLiteral("45 MB de 100 MB")),
-                 qPrintable(view.headerActiveSummary()));
+        QCOMPARE(view.headerProgress(), view.barProgress());
+        QCOMPARE(view.headerActiveSummary(), QStringLiteral("48 % · 1 de 3 descargados"));
+        QCOMPARE(view.headerTasks()->rows().at(1).sizeText, QStringLiteral("45 MB de 100 MB"));
         QCOMPARE(view.barProblem(), QStringLiteral("1 con error"));
     }
 
@@ -899,6 +902,226 @@ private slots:
         f.cleanup();
     }
 
+    // A series taken from the first episode to the last, two at a time, beside another one:
+    // whatever comes and goes, how far it is only goes on, and the bar, the lead and the row agree.
+    void figuresGoOnAndAgreeFromTheFirstEpisodeToTheLast() {
+        using animehub::testing::FakeTransferEngine;
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        constexpr qint64 kSize = 40'000;
+        const auto frieren = animehub::testing::kFrieren;
+        const auto bebop = animehub::testing::kBebop;
+        for (const auto& slug : {frieren, bebop}) {
+            f.server->route(
+                "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+                [slug](const HttpTestServer::Request& request) {
+                    const auto number = QJsonDocument::fromJson(request.body)
+                                            .object()
+                                            .value(QStringLiteral("episodes"))
+                                            .toArray()
+                                            .first()
+                                            .toInt();
+                    return HttpTestServer::Response{
+                        .body = animehub::testing::resolution(
+                            {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/%1%2")
+                                                .arg(slug.left(3))
+                                                .arg(number)}})};
+                });
+        }
+        for (const auto& slug : {frieren, bebop}) {
+            for (int number = 1; number <= 5; ++number) {
+                f.server->json("/api/file/" + slug.left(3).toLatin1() + QByteArray::number(number) +
+                                   "/info",
+                               R"({"name":"ep.mp4","size":40000})");
+            }
+        }
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = kSize;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            QStringList wrong;
+            double bar = 0;
+            QHash<QString, double> series; // how far each was last time
+            const auto look = [&] {
+                if (view.barMode() != app::DownloadsView::Mode::Active) {
+                    return;
+                }
+                if (view.barProgress() < bar) {
+                    wrong.append(QStringLiteral("bar %1 -> %2").arg(bar).arg(view.barProgress()));
+                }
+                bar = view.barProgress();
+                qint64 speed = 0;
+                for (auto* section : {view.current(), view.active(), view.queue()}) {
+                    for (const auto& row : section->rows()) {
+                        if (row.progress < series.value(row.slug)) {
+                            wrong.append(QStringLiteral("%1 %2 -> %3")
+                                             .arg(row.slug)
+                                             .arg(series.value(row.slug))
+                                             .arg(row.progress));
+                        }
+                        series.insert(row.slug, row.progress);
+                        speed += row.runningSpeedText.isEmpty() ? 0 : 1;
+                    }
+                }
+                const auto& lead = view.current()->rows().first();
+                if (view.headerProgress() != lead.progress) {
+                    wrong.append(QStringLiteral("lead %1, row %2")
+                                     .arg(view.headerProgress())
+                                     .arg(lead.progress));
+                }
+                if (lead.progress > 0 && !lead.runningSpeedText.isEmpty() &&
+                    !view.headerActiveSummary().contains(lead.runningSpeedText)) {
+                    wrong.append(view.headerActiveSummary());
+                }
+                if (speed == 1 && view.active()->rows().isEmpty() &&
+                    view.totalSpeedText() != lead.runningSpeedText) {
+                    wrong.append(view.totalSpeedText() + QStringLiteral(" and ") +
+                                 lead.runningSpeedText);
+                }
+                if (!view.barSpeedText().isEmpty() &&
+                    view.barSpeedText() != view.totalSpeedText()) {
+                    wrong.append(view.barSpeedText());
+                }
+            };
+            connect(&view, &app::DownloadsView::barChanged, this, look);
+            connect(&view, &app::DownloadsView::headerChanged, this, look);
+            // These two come before the rows are whole, which is before any frame.
+            connect(&view, &app::DownloadsView::speedChanged, this, look, Qt::QueuedConnection);
+            connect(view.current(), &QAbstractItemModel::dataChanged, this, look,
+                    Qt::QueuedConnection);
+
+            // One series ends long before the other: the line does not lose what it did.
+            QVERIFY(f.manager->enqueue(bebop, 1, animehub::testing::titleOf(bebop),
+                                       downloads::TaskOrigin::Manual));
+            for (int number = 1; number <= 5; ++number) {
+                QVERIFY(f.manager->enqueue(frieren, number, animehub::testing::titleOf(frieren),
+                                           downloads::TaskOrigin::Manual));
+            }
+            // An eighth of each at a time, with the page looking in between.
+            const auto finished = [&view] {
+                qsizetype episodes = 0;
+                for (const auto& row : view.completed()->rows()) {
+                    episodes += row.episodes.size();
+                }
+                return episodes;
+            };
+            QElapsedTimer guard;
+            guard.start();
+            while (finished() < 6 && guard.elapsed() < 60'000) {
+                for (const auto& entry : f.engine->entries()) {
+                    if (entry.status != downloads::ITransferEngine::Transfer::Status::Active) {
+                        continue;
+                    }
+                    const auto next = entry.completedBytes + 5'000;
+                    if (next >= kSize) {
+                        f.engine->complete(entry.gid, QByteArray(kSize, 'v'));
+                    } else {
+                        f.engine->setProgress(entry.gid, next, kSize, 1'000'000);
+                    }
+                }
+                QTest::qWait(70); // one of the page's rebuilds
+            }
+            QCOMPARE(finished(), 6);
+            QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+            QVERIFY2(bar > 0.9, qPrintable(QString::number(bar)));
+        }
+        f.cleanup();
+    }
+
+    // How long the whole series takes, with several of its episodes at once: a size that is not
+    // known yet counts as the ones of its series that are, and it says that it does.
+    void timeLeftIsOfTheSeries_data() {
+        QTest::addColumn<bool>("sized");
+        QTest::addColumn<QString>("figures");
+        QTest::newRow("every size known")
+            << true
+            << QStringLiteral("25 % · 3,0 MB/s · 0 de 4 descargados · 100 MB de 400 MB · "
+                              "quedan 2 min");
+        QTest::newRow("two without one")
+            << false
+            << QStringLiteral("25 % · 3,0 MB/s · 0 de 4 descargados · quedan aprox. 2 min");
+    }
+    void timeLeftIsOfTheSeries() {
+        using animehub::testing::FakeTransferEngine;
+        QFETCH(bool, sized);
+        QFETCH(QString, figures);
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto slug = animehub::testing::kFrieren;
+        for (int number = 1; number <= 4; ++number) {
+            auto task =
+                f.repository->create(slug, number, animehub::testing::titleOf(slug),
+                                     api::Audio::Sub, downloads::TaskOrigin::Manual,
+                                     f.root->filePath(QStringLiteral("Anime/f/%1").arg(number)));
+            QVERIFY(task);
+            task->bytesTotal = sized ? 100'000'000 : 0;
+            QVERIFY(f.repository->save(*task));
+        }
+        f.server->route(
+            "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .body = animehub::testing::resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/e")}})};
+            });
+        f.server->json("/api/file/e/info", R"({"name":"e.mp4","size":100000000})");
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 100'000'000;
+            entry.completedBytes = 50'000'000;
+            entry.bytesPerSecond = 1'500'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            QTRY_COMPARE_WITH_TIMEOUT(view.headerActiveSummary(), figures, 20'000);
+            QCOMPARE(
+                view.barText(),
+                QStringLiteral("Descargando %1 · Ep. 1 y 2").arg(animehub::testing::titleOf(slug)));
+            QCOMPARE(view.barPercent(), QStringLiteral("25 %"));
+            QCOMPARE(view.totalSpeedText(), QStringLiteral("3,0 MB/s"));
+            QCOMPARE(view.barSpeedText(), view.totalSpeedText());
+            // One stops: what the total and the series say goes with it, both at once.
+            f.manager->pauseSeries(slug);
+            QTRY_COMPARE(view.totalSpeedText(), QStringLiteral("0 KB/s"));
+            QCOMPARE(view.barSpeedText(), QString());
+        }
+        f.cleanup();
+    }
+
+    // A file being checked is all there: nothing of it is left, and no figure is said of it.
+    void whatIsBeingCheckedIsDownloaded() {
+        Fixture f;
+        QVERIFY(f.open());
+        auto task = f.add(1, downloads::TaskState::Verifying);
+        QVERIFY(task);
+        task->bytesDone = 3'000'000; // decrypted
+        task->bytesTotal = 300'000'000;
+        QVERIFY(f.queue->save(*task));
+        QCOMPARE(downloads::downloadedShare(*task), 1.0);
+        QCOMPARE(app::display::download(*task), QStringLiteral("Comprobando el archivo…"));
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.barText(), QStringLiteral("Comprobando A · Ep. 1"));
+        QCOMPARE(view.headerProgress(), 1.0);
+        const auto& episode = view.headerTasks()->rows().first();
+        QCOMPARE(episode.progress, 1.0);
+        QCOMPARE(episode.stateText, QStringLiteral("Comprobando"));
+        QCOMPARE(episode.percentText, QStringLiteral("Comprobando"));
+        QCOMPARE(episode.sizeText, QStringLiteral("—"));
+    }
+
     // Files and folders are looked at again for what changed: not for an anime without
     // downloads, only that series' for one with them, only that task's when a task moves.
     void diskIsLookedAtForWhatChanged() {
@@ -1011,15 +1234,16 @@ private slots:
         QCOMPARE(view.barState(), QStringLiteral("active"));
         QCOMPARE(view.barText(), QStringLiteral("Descargando A · Ep. 6"));
         QVERIFY(!view.barText().contains(QStringLiteral(" de ")));
-        QCOMPARE(view.barProgress(), 288.0 / 450.0);
-        QCOMPARE(view.barPercentText(), QStringLiteral("64 %"));
-        QCOMPARE(view.barPercent(), QStringLiteral("64 %"));
+        QCOMPARE(view.barProgress(), (1 + 288.0 / 450.0) / 2);
+        QCOMPARE(view.barPercentText(), QStringLiteral("82 %"));
+        QCOMPARE(view.barPercent(), QStringLiteral("82 %"));
         QCOMPARE(view.activeSeriesCount(), 1);
         QCOMPARE(view.activeTaskCount(), 1);
         QCOMPARE(view.pendingTaskCount(), 1);
         QCOMPARE(view.headerBackdrop(), QStringLiteral("https://img.test/backdrop.webp"));
         QCOMPARE(view.headerTaskCount(), 2);
-        QCOMPARE(view.headerActiveSummary(), QStringLiteral("64 % · 288 MB de 450 MB"));
+        QCOMPARE(view.headerActiveSummary(),
+                 QStringLiteral("82 % · 1 de 2 descargados · 730 MB de 892 MB"));
 
         view.recordSpeed({.at = 1000, .total = 6'800'000, .native = 6'800'000});
         QCOMPARE(view.barSpeedText(), QStringLiteral("6,8 MB/s"));
@@ -1069,8 +1293,8 @@ private slots:
         QCOMPARE(poster_view.headerPoster(), poster_only.anime.posterUrl);
     }
 
-    // 1 anime, 2 parallel active episodes: Hero summary names both episodes with percents,
-    // and the bottom bar shows "2 ep. activos" with combined progress.
+    // 1 anime, 2 parallel active episodes: the bar and the lead name both, with the figures of the
+    // whole series; each episode has its own in its row.
     void singleAnimeParallelActiveEpisodes() {
         Fixture f;
         QVERIFY(f.open());
@@ -1095,18 +1319,22 @@ private slots:
         QCOMPARE(view.activeSeriesCount(), 1);
         QCOMPARE(view.activeTaskCount(), 2);
         QCOMPARE(view.pendingTaskCount(), 3);
-        QCOMPARE(view.barText(), QStringLiteral("Descargando Frieren · 2 ep. activos · Ep. 4"));
-        QCOMPARE(view.barProgress(), 0.465);
-        QCOMPARE(view.barPercentText(), QStringLiteral("47 %"));
-        QCOMPARE(view.headerProgress(), 0.465);
+        QCOMPARE(view.barText(), QStringLiteral("Descargando Frieren · Ep. 4 y 5"));
+        QCOMPARE(view.barTail(), QStringLiteral(" · Ep. 4 y 5"));
+        QCOMPARE(view.current()->rows().first().summary,
+                 QStringLiteral("Descargando ep. 4 y 5 · 1 en cola"));
+        QCOMPARE(view.barProgress(), 1.93 / 4);
+        QCOMPARE(view.barPercentText(), QStringLiteral("48 %"));
+        QCOMPARE(view.headerProgress(), 1.93 / 4);
         QCOMPARE(view.headerTaskCount(), 4);
         QCOMPARE(view.headerTasks()->rowCount(), 4);
-        QCOMPARE(view.headerActiveSummary(),
-                 QStringLiteral("Ep. 4 (64 %) y Ep. 5 (29 %) · 1 de 4 descargados"));
+        QCOMPARE(view.headerActiveSummary(), QStringLiteral("48 % · 1 de 4 descargados"));
+        QCOMPARE(view.headerTasks()->rows().at(1).percentText, QStringLiteral("64 %"));
+        QCOMPARE(view.headerTasks()->rows().at(2).percentText, QStringLiteral("29 %"));
     }
 
-    // The bar on top is of what the line under it says: with nothing transferring, or while one
-    // that goes on looks for its file, of the series; while one transfers, of that one.
+    // The bar on top and the line under it are of the series, whatever its last episode does: it
+    // does not start again with it.
     void theBarOnTopIsOfWhatItsLineSays_data() {
         QTest::addColumn<int>("state");
         QTest::addColumn<qint64>("bytes");
@@ -1120,11 +1348,14 @@ private slots:
         row("paused", downloads::TaskState::Paused, 20'000'000, 0.8, series);
         row("in line", downloads::TaskState::Queued, 20'000'000, 0.8, series);
         row("with an error", downloads::TaskState::Failed, 20'000'000, 0.8, series);
-        row("looking for its file again", downloads::TaskState::Resolving, 20'000'000, 0.8, series);
-        row("looking for its file", downloads::TaskState::Resolving, 0, 0,
-            QStringLiteral("3 de 4 descargados · 300 MB de 400 MB"));
-        row("transferring", downloads::TaskState::Downloading, 20'000'000, 0.2,
-            QStringLiteral("20 % · 20 MB de 100 MB"));
+        const auto running = QStringLiteral("80 % · ") + series;
+        row("looking for its file again", downloads::TaskState::Resolving, 20'000'000, 0.8,
+            running);
+        row("looking for its file", downloads::TaskState::Resolving, 0, 0.75,
+            QStringLiteral("75 % · 3 de 4 descargados · 300 MB de 400 MB"));
+        row("transferring", downloads::TaskState::Downloading, 20'000'000, 0.8, running);
+        row("being checked", downloads::TaskState::Verifying, 20'000'000, 1,
+            QStringLiteral("99 % · 3 de 4 descargados · 400 MB"));
     }
     void theBarOnTopIsOfWhatItsLineSays() {
         QFETCH(int, state);
@@ -1149,8 +1380,8 @@ private slots:
                  figures);
     }
 
-    // 2 animes downloading in parallel: activeSeriesCount == 2, barText leads with
-    // "Descargando 2 animes", the 2nd anime sits in `active` with full expandable tasks, and
+    // 2 animes downloading in parallel: activeSeriesCount == 2, barText names the one on view and
+    // says how many more, the 2nd anime sits in `active` with full expandable tasks, and
     // finishing Anime 1 strictly decreases pending counts without jumping backwards.
     void parallelAnimesAndCompletionNeverJumpsBackwards() {
         Fixture f;
@@ -1180,12 +1411,11 @@ private slots:
             QCOMPARE(view.activeSeriesCount(), 2);
             QCOMPARE(view.activeTaskCount(), 2);
             QCOMPARE(view.pendingTaskCount(), 3);
-            QVERIFY2(view.barText().startsWith(QStringLiteral("Descargando 2 animes")),
-                     qPrintable(view.barText()));
             QCOMPARE(view.barText(),
-                     QStringLiteral("Descargando 2 animes · 2 ep. activos · Frieren ep. 2"));
-            QCOMPARE(view.barProgress(), 0.40);
-            QCOMPARE(view.barPercentText(), QStringLiteral("40 %"));
+                     QStringLiteral("Descargando %1 · Ep. 2 · 1 anime más").arg(title1));
+            QCOMPARE(view.barTail(), QStringLiteral(" · Ep. 2 · 1 anime más"));
+            QCOMPARE(view.barProgress(), 1.8 / 4);
+            QCOMPARE(view.barPercentText(), QStringLiteral("45 %"));
             QCOMPARE(view.current()->rowCount(), 1);
             QCOMPARE(view.current()->rows().first().slug, QStringLiteral("frieren"));
             QCOMPARE(view.active()->rowCount(), 1);
@@ -1237,8 +1467,8 @@ private slots:
         QCOMPARE(after.activeTaskCount(), 1);
         QCOMPARE(after.pendingTaskCount(), 2);
         QCOMPARE(after.barText(), QStringLiteral("Descargando Solo Leveling · Ep. 1"));
-        QCOMPARE(after.barProgress(), 0.20);
-        QCOMPARE(after.barPercentText(), QStringLiteral("20 %"));
+        QCOMPARE(after.barProgress(), 0.10);
+        QCOMPARE(after.barPercentText(), QStringLiteral("10 %"));
     }
 
     // Paused, error and idle states: counts reflect only unfinished tasks and barSpeedText stays
@@ -1275,7 +1505,7 @@ private slots:
         QCOMPARE(paused_one_view.pendingTaskCount(), 1);
         QCOMPARE(paused_one_view.activeTaskCount(), 0);
         QCOMPARE(paused_one_view.activeSeriesCount(), 0);
-        QCOMPARE(paused_one_view.barProgress(), 0.0);
+        QCOMPARE(paused_one_view.barProgress(), 2.0 / 3); // where it stopped
         QCOMPARE(paused_one_view.barPercentText(), QString());
         paused_one_view.recordSpeed({.at = 1000, .total = 5'000'000, .native = 5'000'000});
         QCOMPARE(paused_one_view.barSpeedText(), QString());
@@ -1736,7 +1966,7 @@ private slots:
         QCOMPARE(row.amountText, QStringLiteral("900 MB"));
         QCOMPARE(row.progress, 0.0);
         QCOMPARE(row.cancelText, QString()); // nothing worth asking about
-        QVERIFY(view.headerActiveSummary().endsWith(QStringLiteral("300 MB")));
+        QCOMPARE(view.headerActiveSummary(), QStringLiteral("0 de 3 descargados · 900 MB"));
         QStringList said{row.amountText, row.summary, view.headerActiveSummary(), view.barText()};
         for (const auto& episode : row.episodes) {
             QVERIFY2(!episode.detail.contains(QStringLiteral("0 KB de")),

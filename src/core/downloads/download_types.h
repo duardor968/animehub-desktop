@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QString>
 
+#include <algorithm>
 #include <optional>
 
 namespace animehub::downloads {
@@ -113,6 +114,23 @@ struct Task {
 
     bool operator==(const Task&) const = default;
 };
+
+// What of the file is downloaded, and its share of the whole: one being checked is all there,
+// whatever of it is decrypted (`bytesDone`).
+[[nodiscard]] inline qint64 downloadedBytes(const Task& task) {
+    return task.state == TaskState::Completed || task.state == TaskState::Verifying
+               ? task.bytesTotal
+               : task.bytesDone;
+}
+[[nodiscard]] inline double downloadedShare(const Task& task) {
+    if (task.state == TaskState::Completed || task.state == TaskState::Verifying) {
+        return 1;
+    }
+    return task.bytesTotal > 0 ? std::clamp(static_cast<double>(task.bytesDone) /
+                                                static_cast<double>(task.bytesTotal),
+                                            0.0, 1.0)
+                               : 0;
+}
 
 [[nodiscard]] QString stateKey(TaskState state);
 [[nodiscard]] TaskState stateFromKey(QStringView key);

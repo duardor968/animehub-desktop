@@ -66,8 +66,8 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(Mode headerMode READ headerMode NOTIFY headerChanged)
     Q_PROPERTY(QString headerSlug READ headerSlug NOTIFY headerChanged)
     Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY headerChanged)
-    // The figures of what the series on view transfers: "42 % · 3,2 MB/s · 77 MB de 183 MB · quedan
-    // 33 s", or each episode's percentage when there are several. Empty when nothing of it runs.
+    // The figures of the series on view while something of it runs, of the whole series: "15 % ·
+    // 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min". Empty when nothing does.
     Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
     Q_PROPERTY(double headerProgress READ headerProgress NOTIFY headerChanged)
     // Real backdrop URL of the hero anime when available (different from poster); empty otherwise.
@@ -79,14 +79,16 @@ class DownloadsView final : public QObject {
     // True when a JDownloader task is transferring or contributed to the latest speed sample.
     Q_PROPERTY(bool jdActive READ jdActive NOTIFY jdActiveChanged)
 
-    // The bar at the bottom of the window: shown while something is unfinished, counting only
-    // active/pending work without mixing in completed items.
+    // The bar at the bottom of the window: shown while something is unfinished. How far it is is of
+    // the whole line, with what it has finished since it last started.
     Q_PROPERTY(bool barVisible READ barVisible NOTIFY barChanged)
     Q_PROPERTY(Mode barMode READ barMode NOTIFY barChanged)
     Q_PROPERTY(QString barState READ barState NOTIFY barChanged)
     Q_PROPERTY(bool barPaused READ barPaused NOTIFY barChanged)
     Q_PROPERTY(bool barError READ barError NOTIFY barChanged)
     Q_PROPERTY(QString barText READ barText NOTIFY barChanged)
+    // The end of `barText`, which is not cut when the anime's title does not fit.
+    Q_PROPERTY(QString barTail READ barTail NOTIFY barChanged FINAL)
     Q_PROPERTY(QString barBannerText READ barBannerText NOTIFY barChanged FINAL)
     Q_PROPERTY(bool barWaitingSchedule READ barWaitingSchedule NOTIFY barChanged FINAL)
     Q_PROPERTY(bool barQueuePaused READ barQueuePaused NOTIFY barChanged FINAL)
@@ -256,7 +258,10 @@ public:
         return bar_.mode == Mode::Failed;
     }
     [[nodiscard]] QString barText() const {
-        return bar_.text;
+        return bar_.text + bar_.tail;
+    }
+    [[nodiscard]] QString barTail() const {
+        return bar_.tail;
     }
     [[nodiscard]] QString barBannerText() const {
         return bar_.bannerText;
@@ -428,7 +433,8 @@ private:
     };
     struct Bar {
         Mode mode = Mode::Idle;
-        QString text;
+        QString text; // without its `tail`
+        QString tail;
         QString bannerText;
         bool waitingSchedule = false;
         bool queuePaused = false;
@@ -476,7 +482,8 @@ private:
     [[nodiscard]] QString actionFor(const downloads::Task& task) const;
     void reorderNow();
     void taskChanged(qint64 id);
-    void sample();
+    [[nodiscard]] bool speedIsOld(const QList<downloads::Task>& tasks) const;
+    void lookAtSpeed(const QList<downloads::Task>& tasks);
     const SeriesInfo& info(const QString& slug);
     [[nodiscard]] bool fileExists(const QString& path);
     [[nodiscard]] bool dirExists(const QString& path);
@@ -531,6 +538,9 @@ private:
     DownloadSeriesModel active_;
     DownloadEpisodesModel header_tasks_;
     QStringList line_order_; // every series in line, in order
+    // The series the line finished since it last started, and how many episodes each has.
+    QHash<QString, qsizetype> finished_;
+    bool line_moves_ = false; // something of it runs or will by itself
     QHash<QString, SeriesInfo> infos_;
     QHash<QString, Worded> worded_;
     Context context_;
@@ -563,9 +573,8 @@ private:
 
     QTimer sample_timer_;
     SpeedHistory speed_history_;
-    qint64 speed_ = 0;         // total now, read at each rebuild
-    qint64 native_speed_ = 0;  // native now, read at each rebuild
-    SpeedReading shown_speed_; // the last sample: what the figures say
+    SpeedReading shown_speed_;          // the last look: what the figures say
+    QHash<qint64, qint64> task_speeds_; // of each download in it
     qint64 peak_ = 0;
     qint64 session_bytes_ = 0;
     QHash<qint64, Seen> seen_;

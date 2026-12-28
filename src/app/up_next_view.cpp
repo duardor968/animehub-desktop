@@ -37,15 +37,10 @@ QString joined(const QStringList& parts) {
     return said.join(QStringLiteral(" · "));
 }
 
-double doneOf(const downloads::Task& task) {
-    return task.bytesTotal > 0
-               ? static_cast<double>(task.bytesDone) / static_cast<double>(task.bytesTotal)
-               : 0;
-}
-
 // Where a download is, in the few words of a row; Descargas has the rest.
 QString downloadText(const downloads::Task& task) {
-    const auto done = QStringLiteral("%1 %").arg(static_cast<int>(doneOf(task) * 100));
+    const auto done =
+        QStringLiteral("%1 %").arg(static_cast<int>(downloads::downloadedShare(task) * 100));
     switch (task.state) {
     case TaskState::Downloading:
         return joined({QStringLiteral("Descargando"), task.bytesTotal > 0 ? done : QString()});
@@ -189,7 +184,7 @@ UpNextView::Row UpNextView::rowOf(UpNextEpisode episode) const {
         row.problem = lost;
     }
     if (row.task && !there) {
-        row.progress = doneOf(*row.task);
+        row.progress = downloads::downloadedShare(*row.task);
     } else if (started && episode.durationMs > 0) {
         row.progress = std::min(1.0, static_cast<double>(episode.positionMs) /
                                          static_cast<double>(episode.durationMs));

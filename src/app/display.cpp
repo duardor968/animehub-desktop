@@ -545,8 +545,7 @@ QString download(const downloads::Task& task) {
         return parts.join(QStringLiteral(" · "));
     }
     case TaskState::Verifying:
-        return QStringLiteral("Comprobando el archivo · %1 %")
-            .arg(task.bytesTotal > 0 ? 100 * task.bytesDone / task.bytesTotal : 0);
+        return QStringLiteral("Comprobando el archivo…");
     case TaskState::Paused: {
         const auto state = task.held ? QStringLiteral("En Descargas") : QStringLiteral("En pausa");
         return size.isEmpty()

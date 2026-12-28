@@ -610,11 +610,8 @@ AnimeView::Summary AnimeView::summarize() const {
             ++summary.batchDone;
             continue;
         }
-        summary.partialBytes += task.bytesDone;
-        if (task.bytesTotal > 0) {
-            transferred +=
-                static_cast<double>(task.bytesDone) / static_cast<double>(task.bytesTotal);
-        }
+        summary.partialBytes += downloads::downloadedBytes(task);
+        transferred += downloads::downloadedShare(task);
         if (task.state == TaskState::Failed) {
             ++summary.failed;
         } else if (task.state == TaskState::Paused) {
@@ -1187,11 +1184,7 @@ double AnimeView::primaryProgress() const {
     if (summary_.job &&
         (summary_.primary == PrimaryAction::Downloading ||
          summary_.primary == PrimaryAction::Paused || (batch() && summary_.active == 1))) {
-        return summary_.job->bytesTotal > 0
-                   ? std::clamp(static_cast<double>(summary_.job->bytesDone) /
-                                    static_cast<double>(summary_.job->bytesTotal),
-                                0.0, 1.0)
-                   : 0.0;
+        return downloads::downloadedShare(*summary_.job);
     }
     if (batch()) {
         return summary_.batchProgress;

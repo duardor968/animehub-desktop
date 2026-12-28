@@ -170,22 +170,6 @@ QString taskDetail(const Task& task) {
     return display::download(task);
 }
 
-// Bytes on disk: a MEGA file being checked was already downloaded whole.
-qint64 bytesOf(const Task& task) {
-    return task.state == TaskState::Completed || task.state == TaskState::Verifying
-               ? task.bytesTotal
-               : task.bytesDone;
-}
-
-double fractionOf(const Task& task) {
-    if (task.state == TaskState::Completed) {
-        return 1.0;
-    }
-    return task.bytesTotal > 0
-               ? std::clamp(static_cast<double>(task.bytesDone) / task.bytesTotal, 0.0, 1.0)
-               : 0.0;
-}
-
 QString count(qsizetype n, const QString& one, const QString& many) {
     return n == 1 ? one : many.arg(n);
 }
@@ -226,25 +210,6 @@ QString withoutPeriod(QString text) {
     return text;
 }
 
-QString shortTitle(const QString& title) {
-    const auto trimmed = title.trimmed();
-    constexpr qsizetype kMaxLen = 24;
-    if (trimmed.size() <= kMaxLen) {
-        return trimmed;
-    }
-    for (const QStringView sep :
-         {QStringView(u": "), QStringView(u" - "), QStringView(u" – "), QStringView(u" — ")}) {
-        if (const auto idx = trimmed.indexOf(sep); idx >= 3 && idx <= kMaxLen) {
-            return trimmed.left(idx).trimmed();
-        }
-    }
-    auto cut = trimmed.left(kMaxLen - 1);
-    if (const auto space = cut.lastIndexOf(QLatin1Char(' ')); space >= 6) {
-        cut.truncate(space);
-    }
-    return cut.trimmed() + QChar(0x2026);
-}
-
 bool movingTransfer(const Task& task) {
     return task.state == TaskState::Downloading &&
            (native(task) || task.enginePhase == u"transferring");
@@ -254,30 +219,59 @@ int percentInt(double fraction) {
     return std::clamp(static_cast<int>(std::lround(fraction * 100.0)), 0, 99);
 }
 
-double combinedProgress(const QList<const Task*>& tasks) {
-    if (tasks.isEmpty()) {
-        return 0.0;
-    }
-    if (tasks.size() == 1) {
-        return fractionOf(*tasks.first());
-    }
-    bool all_totals = true;
-    qint64 done_sum = 0;
-    qint64 total_sum = 0;
-    double fraction_sum = 0.0;
-    for (const auto* task : tasks) {
-        if (task->bytesTotal > 0) {
-            done_sum += std::clamp<qint64>(bytesOf(*task), 0, task->bytesTotal);
-            total_sum += task->bytesTotal;
-        } else {
-            all_totals = false;
+// What a series, or the whole line, still has to download.
+struct Left {
+    qint64 bytes = 0;     // of the episodes whose size is known
+    int unsized = 0;      // episodes whose size is not known yet
+    qint64 coming = 0;    // of what goes on by itself; one without a size, as its series' others
+    bool guessed = false; // some of `coming` is
+    bool unknown = false; // or cannot be: nothing is known of its series
+};
+
+Left leftOf(const QList<Task>& tasks, bool queue_goes) {
+    qint64 sizes = 0;
+    int sized = 0;
+    for (const auto& task : tasks) {
+        if (task.bytesTotal > 0) {
+            sizes += task.bytesTotal;
+            ++sized;
         }
-        fraction_sum += task->state == TaskState::Verifying ? 1.0 : fractionOf(*task);
     }
-    if (all_totals && total_sum > 0) {
-        return std::clamp(static_cast<double>(done_sum) / static_cast<double>(total_sum), 0.0, 1.0);
+    Left left;
+    for (const auto& task : tasks) {
+        if (!inLine(task.state) || task.state == TaskState::Failed) {
+            continue;
+        }
+        const bool goes =
+            running(task.state) || (task.state != TaskState::Paused && (queue_goes || task.forced));
+        if (task.bytesTotal > 0) {
+            const auto rest = std::max<qint64>(0, task.bytesTotal - downloadedBytes(task));
+            left.bytes += rest;
+            left.coming += goes ? rest : 0;
+            continue;
+        }
+        ++left.unsized;
+        if (goes && sized > 0) {
+            left.coming += std::max<qint64>(0, sizes / sized - downloadedBytes(task));
+            left.guessed = true;
+        } else if (goes) {
+            left.unknown = true;
+        }
     }
-    return std::clamp(fraction_sum / static_cast<double>(tasks.size()), 0.0, 1.0);
+    return left;
+}
+
+// "quedan 4 min", or "quedan aprox. 25 min" when some of it is guessed. Nothing without a speed or
+// with something that cannot be told.
+QString timeLeft(const Left& left, qint64 speed) {
+    if (left.unknown || left.coming <= 0 || speed <= 0) {
+        return {};
+    }
+    auto text = display::shortRemainingPhrase(std::max<qint64>(1, left.coming / speed));
+    if (left.guessed) {
+        text.insert(text.indexOf(QLatin1Char(' ')) + 1, QStringLiteral("aprox. "));
+    }
+    return text;
 }
 
 QString stateGroupOf(TaskState state) {
@@ -345,13 +339,13 @@ QString percentTextOf(const Task& task, bool queue_running, bool schedule_blocke
         return QStringLiteral("100 %");
     case TaskState::Downloading:
         if (movingTransfer(task)) {
-            return task.bytesTotal > 0 ? QStringLiteral("%1 %").arg(percentInt(fractionOf(task)))
-                                       : QStringLiteral("—");
+            return task.bytesTotal > 0
+                       ? QStringLiteral("%1 %").arg(percentInt(downloadedShare(task)))
+                       : QStringLiteral("—");
         }
         return phaseName(task);
     case TaskState::Verifying:
-        return task.bytesTotal > 0 ? QStringLiteral("%1 %").arg(percentInt(fractionOf(task)))
-                                   : QStringLiteral("Comprobando");
+        return QStringLiteral("Comprobando");
     case TaskState::Resolving:
         return QStringLiteral("Buscando");
     case TaskState::Queued:
@@ -365,7 +359,7 @@ QString percentTextOf(const Task& task, bool queue_running, bool schedule_blocke
     case TaskState::Waiting:
         return QStringLiteral("En espera");
     case TaskState::Paused:
-        return task.bytesTotal > 0 ? QStringLiteral("%1 %").arg(percentInt(fractionOf(task)))
+        return task.bytesTotal > 0 ? QStringLiteral("%1 %").arg(percentInt(downloadedShare(task)))
                                    : QStringLiteral("En pausa");
     case TaskState::Failed:
         return QStringLiteral("Error");
@@ -385,11 +379,15 @@ QString sizeTextOf(const Task& task, bool on_disk, qint64 disk_size) {
         return sz > 0 ? display::bytes(sz) + QStringLiteral(" · Eliminado")
                       : QStringLiteral("Archivo eliminado");
     }
-    if (task.bytesTotal > 0) {
-        return display::amount(bytesOf(task), task.bytesTotal);
+    // Being checked, there is nothing of it left to come.
+    if (task.state == TaskState::Verifying) {
+        return QStringLiteral("—");
     }
-    if (display::begun(bytesOf(task))) {
-        return display::bytes(bytesOf(task));
+    if (task.bytesTotal > 0) {
+        return display::amount(downloadedBytes(task), task.bytesTotal);
+    }
+    if (display::begun(downloadedBytes(task))) {
+        return display::bytes(downloadedBytes(task));
     }
     return QStringLiteral("—");
 }
@@ -410,55 +408,26 @@ QString providerTextOf(const Task& task) {
     return native(task) ? QString() : QStringLiteral("JDownloader");
 }
 
-// The figures of the series on view while it runs, under its line: of its only episode, or each of
-// several by its number. Empty while there are none.
-QString headerFigures(const QList<const Task*>& hero_running, int hero_done, int hero_total,
-                      qint64 hero_speed) {
-    if (hero_running.isEmpty()) {
-        return {};
+// "42 %"; 100 % stays for what is completed, and nothing for what has not begun.
+QString percentText(double progress) {
+    return progress > 0 ? QStringLiteral("%1 %").arg(percentInt(progress)) : QString();
+}
+
+// The figures of the series on view while something of it runs, all of them of the whole series:
+// "15 % · 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min".
+QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks, bool queue_goes) {
+    const auto done = std::ranges::count(tasks, TaskState::Completed, &Task::state);
+    qint64 speed = 0;
+    for (const auto& task : tasks) {
+        speed += task.bytesPerSecond;
     }
-    QStringList parts;
-    if (hero_running.size() == 1) {
-        const auto& task = *hero_running.first();
-        const bool moves = movingTransfer(task);
-        if (task.bytesTotal > 0 && (moves || task.state == TaskState::Verifying)) {
-            parts.append(QStringLiteral("%1 %").arg(percentInt(fractionOf(task))));
-        }
-        if (moves && task.bytesPerSecond > 0) {
-            parts.append(display::speed(task.bytesPerSecond));
-        }
-        if (task.bytesTotal > 0 && task.state == TaskState::Downloading) {
-            parts.append(display::amount(task.bytesDone, task.bytesTotal));
-        }
-        if (const auto left = moves ? etaTextOf(task) : QString(); !left.isEmpty()) {
-            parts.append(left);
-        }
-        return parts.join(QStringLiteral(" · "));
+    QStringList parts{percentText(row.progress), row.runningSpeedText};
+    if (done == 0 && tasks.size() > 1) {
+        parts.append(QStringLiteral("0 de %1 descargados").arg(tasks.size()));
     }
-    constexpr qsizetype kShown = 3;
-    QStringList names;
-    for (const auto* task : hero_running) {
-        auto name = display::shortEpisode(task->number);
-        if (movingTransfer(*task) && task->bytesTotal > 0) {
-            name += QStringLiteral(" (%1 %)").arg(percentInt(fractionOf(*task)));
-        } else if (task->state == TaskState::Verifying) {
-            name += QStringLiteral(" (comprobando)");
-        } else if (task->state == TaskState::Resolving) {
-            name += QStringLiteral(" (buscando)");
-        }
-        names.append(name);
-    }
-    if (names.size() > kShown) {
-        const auto more = names.size() - kShown + 1;
-        names = names.first(kShown - 1);
-        names.append(QStringLiteral("%1 más").arg(more));
-    }
-    const auto last = names.takeLast();
-    parts.append(names.join(QStringLiteral(", ")) + QStringLiteral(" y ") + last);
-    if (hero_speed > 0) {
-        parts.append(display::speed(hero_speed));
-    }
-    parts.append(QStringLiteral("%1 de %2 descargados").arg(hero_done).arg(hero_total));
+    parts.append(row.amountText);
+    parts.append(timeLeft(leftOf(tasks, queue_goes), speed));
+    parts.removeAll(QString());
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -495,59 +464,62 @@ QString episodesInText(const QList<double>& numbers) {
     return text.isEmpty() ? text : text.first(1).toLower() + text.sliced(1);
 }
 
+// What a series does now, and with which of its episodes: "Descargando" the 3 and the 4. None while
+// nothing of it runs.
+struct Doing {
+    QString verb;
+    QList<double> numbers;
+    bool phase = false; // what JDownloader does before and after a transfer
+};
+
+std::optional<Doing> doingOf(const QList<Task>& tasks) {
+    Doing transferring{.verb = QStringLiteral("Descargando")};
+    Doing checking{.verb = QStringLiteral("Comprobando")};
+    Doing phased{.phase = true};
+    Doing looking{.verb = QStringLiteral("Buscando")};
+    for (const auto& task : tasks) {
+        if (movingTransfer(task)) {
+            transferring.numbers.append(task.number);
+        } else if (task.state == TaskState::Verifying) {
+            checking.numbers.append(task.number);
+        } else if (task.state == TaskState::Resolving) {
+            looking.numbers.append(task.number);
+        } else if (task.state == TaskState::Downloading &&
+                   (phased.verb.isEmpty() || phased.verb == phaseName(task))) {
+            phased.verb = phaseName(task);
+            phased.numbers.append(task.number);
+        }
+    }
+    for (auto* doing : {&transferring, &checking, &phased, &looking}) {
+        if (!doing->numbers.isEmpty()) {
+            return std::move(*doing);
+        }
+    }
+    return std::nullopt;
+}
+
 // What a series in line does, in one line, without what goes wrong (DownloadSeriesRow::problems):
 // "Descargando ep. 9 · 2 en cola", "Cola en pausa · Ep. 1 y 2".
 QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_blocked,
                     const QDateTime& next_start) {
-    QList<double> transferring;
-    QList<double> looking;
-    QList<double> checking;
     QList<double> queued;
     QList<double> paused;
     QList<double> troubled; // failed, or waiting to try again
-    QString phase;          // what JDownloader does before and after a transfer
-    QList<double> phased;
     for (const auto& task : tasks) {
-        switch (task.state) {
-        case TaskState::Downloading:
-            if (movingTransfer(task)) {
-                transferring.append(task.number);
-            } else if (phase.isEmpty() || phase == phaseName(task)) {
-                phase = phaseName(task);
-                phased.append(task.number);
-            }
-            break;
-        case TaskState::Resolving:
-            looking.append(task.number);
-            break;
-        case TaskState::Verifying:
-            checking.append(task.number);
-            break;
-        case TaskState::Queued:
+        if (task.state == TaskState::Queued) {
             queued.append(task.number);
-            break;
-        case TaskState::Paused:
+        } else if (task.state == TaskState::Paused) {
             paused.append(task.number);
-            break;
-        case TaskState::Waiting:
-        case TaskState::Failed:
+        } else if (task.state == TaskState::Waiting || task.state == TaskState::Failed) {
             troubled.append(task.number);
-            break;
-        case TaskState::Completed:
-        case TaskState::Cancelled:
-            break;
         }
     }
     QStringList parts;
     bool lead = true; // nothing said yet of what waits its turn or is paused
-    if (!transferring.isEmpty()) {
-        parts.append(QStringLiteral("Descargando ") + episodesInText(transferring));
-    } else if (!checking.isEmpty()) {
-        parts.append(QStringLiteral("Comprobando ") + episodesInText(checking));
-    } else if (!phased.isEmpty()) {
-        parts.append(phase + QStringLiteral(" · ") + episodesText(phased));
-    } else if (!looking.isEmpty()) {
-        parts.append(QStringLiteral("Buscando ") + episodesInText(looking));
+    if (const auto doing = doingOf(tasks)) {
+        parts.append(doing->phase
+                         ? doing->verb + QStringLiteral(" · ") + episodesText(doing->numbers)
+                         : doing->verb + QLatin1Char(' ') + episodesInText(doing->numbers));
     } else if (!troubled.isEmpty()) {
         parts.append(episodesText(troubled));
     } else {
@@ -711,7 +683,12 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         rebuildLater();
     };
     connect(&manager_, &downloads::DownloadManager::loaded, this, full_later);
-    connect(&manager_, &downloads::DownloadManager::taskAdded, this, task_later);
+    connect(&manager_, &downloads::DownloadManager::taskAdded, this, [this, task_later](qint64 id) {
+        if (!line_moves_) {
+            finished_.clear(); // the line starts over with it
+        }
+        task_later(id);
+    });
     connect(&manager_, &downloads::DownloadManager::taskRemoved, this, [this](qint64 id) {
         seen_.remove(id);
         // Cancelling may take an empty folder with it; the folders are few, the files many.
@@ -780,7 +757,10 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
 
     last_schedule_ = settings_.downloadSchedule();
     sample_timer_.setInterval(SpeedHistory::kInterval);
-    connect(&sample_timer_, &QTimer::timeout, this, &DownloadsView::sample);
+    connect(&sample_timer_, &QTimer::timeout, this, [this] {
+        lookAtSpeed(manager_.tasks());
+        reorderNow(); // in the same frame, what each series says of it
+    });
     rebuild();
 }
 
@@ -965,7 +945,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         switch (task.state) {
         case TaskState::Completed:
             ++done;
-            done_bytes += bytesOf(task);
+            done_bytes += downloadedBytes(task);
             if (!finished_at.isValid() || task.finishedAt > finished_at) {
                 finished_at = task.finishedAt;
             }
@@ -979,11 +959,10 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
             break;
         default:
             ++active;
-            if (task.state == TaskState::Downloading) {
-                series_speed += task.bytesPerSecond;
-            }
             break;
         }
+        // An episode that has just ended still counts, until the speed is looked at again.
+        series_speed += task.bytesPerSecond;
         if (inLine(task.state)) {
             ++row.cancelCount;
             if (task.forced) {
@@ -993,12 +972,13 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         if (row.notice.isEmpty()) {
             row.notice = noticeFor(task, quota);
         }
-        bytes += bytesOf(task);
+        bytes += downloadedBytes(task);
         total += task.bytesTotal;
         totals_known = totals_known && task.bytesTotal > 0;
-        fraction += task.state == TaskState::Verifying ? 1.0 : fractionOf(task);
-        if (native(task) && task.state != TaskState::Completed && display::begun(bytesOf(task))) {
-            partial += bytesOf(task);
+        fraction += downloadedShare(task);
+        if (native(task) && task.state != TaskState::Completed &&
+            display::begun(downloadedBytes(task))) {
+            partial += downloadedBytes(task);
             partial_numbers.append(task.number);
         }
         gone += file_gone ? 1 : 0;
@@ -1036,7 +1016,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
              .stateGroup = stateGroupOf(task.state),
              .stateText = stateTextOf(task, !file_gone, queue_running, schedule_blocked,
                                       next_schedule_start),
-             .progress = fractionOf(task),
+             .progress = downloadedShare(task),
              .percentText = percentTextOf(task, queue_running, schedule_blocked),
              .speedText = task.state == TaskState::Downloading && task.bytesPerSecond > 0
                               ? display::speed(task.bytesPerSecond)
@@ -1056,10 +1036,10 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
              .canCancel = inLine(task.state) && task.state != TaskState::Failed,
              .forced = task.forced,
              .canForce = can_force,
-             .partial =
-                 native(task) && task.state != TaskState::Completed && display::begun(bytesOf(task))
-                     ? display::bytes(bytesOf(task))
-                     : QString()});
+             .partial = native(task) && task.state != TaskState::Completed &&
+                                display::begun(downloadedBytes(task))
+                            ? display::bytes(downloadedBytes(task))
+                            : QString()});
     }
     // What is still in line moves among itself.
     bool line_started = false;
@@ -1075,7 +1055,8 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
     row.engineLine = engineLine(jd_folders);
     row.running = active > 0;
     row.activeCount = active;
-    row.runningSpeedText = series_speed > 0 ? display::speed(series_speed) : QString();
+    row.runningSpeedText =
+        active > 0 && series_speed > 0 ? display::speed(series_speed) : QString();
     row.goneCount = gone;
     row.filesGone = !in_line && done > 0 && gone == done;
 
@@ -1158,7 +1139,14 @@ void DownloadsView::rebuild() {
     };
     // Queue order first, then the finished ones, newest first: a series takes the place of its
     // first task in that order.
-    const auto tasks = this->tasks();
+    auto tasks = this->tasks();
+    if (speedIsOld(tasks)) {
+        lookAtSpeed(tasks);
+    }
+    // Every speed on view is of the same look: the ones of the series add up to the total.
+    for (auto& task : tasks) {
+        task.bytesPerSecond = task_speeds_.value(task.id);
+    }
     const auto quota = manager_.megaQuota();
     const bool queue_running = manager_.queueRunning();
     const bool schedule_blocked = manager_.scheduleBlocked();
@@ -1203,7 +1191,14 @@ void DownloadsView::rebuild() {
     completed_dirty_ = false;
     QList<DownloadSeriesRow> queue;
     QList<DownloadSeriesRow> completed;
+    double line_done = 0; // in episodes, with the part of each that is downloaded
+    qsizetype line_episodes = 0;
     for (auto& group : groups) {
+        if (group.inLine) {
+            finished_.remove(group.slug);
+        } else if (line_order_.contains(group.slug)) {
+            finished_.insert(group.slug, group.tasks.size());
+        }
         if (!group.inLine && !rebuild_completed) {
             continue;
         }
@@ -1213,8 +1208,19 @@ void DownloadsView::rebuild() {
             worded =
                 worded_.insert(group.slug, word(group.tasks, group.title, group.inLine, context_));
         }
+        if (group.inLine) {
+            line_done += worded->row.progress * static_cast<double>(group.tasks.size());
+            line_episodes += group.tasks.size();
+        }
         (group.inLine ? queue : completed).append(worded->row);
     }
+    // What the line finished counts until it starts over: its figures never go back for it.
+    for (const auto episodes : std::as_const(finished_)) {
+        line_done += static_cast<double>(episodes);
+        line_episodes += episodes;
+    }
+    const double line_progress =
+        line_episodes > 0 ? line_done / static_cast<double>(line_episodes) : 0;
     worded_.removeIf([&places](const auto& entry) { return !places.contains(entry.key()); });
     sayEnds(queue);
     line_order_.clear();
@@ -1230,8 +1236,6 @@ void DownloadsView::rebuild() {
     int failed = 0;
     int pending_count = 0;
     int active_native_count = 0;
-    qint64 speed = 0;
-    qint64 native_speed = 0;
     bool jd_downloading = false;
     bool can_pause = false;
     bool can_retry = false;
@@ -1259,13 +1263,8 @@ void DownloadsView::rebuild() {
             if (!shown) {
                 shown = &task;
             }
-            if (task.state == TaskState::Downloading) {
-                speed += task.bytesPerSecond;
-                if (native(task)) {
-                    native_speed += task.bytesPerSecond;
-                } else {
-                    jd_downloading = true;
-                }
+            if (task.state == TaskState::Downloading && !native(task)) {
+                jd_downloading = true;
             }
         } else if (task.state == TaskState::Queued || task.state == TaskState::Waiting) {
             if (task.state == TaskState::Queued) {
@@ -1291,39 +1290,22 @@ void DownloadsView::rebuild() {
     Header header;
     Bar bar;
     const auto* subject = shown ? shown : next ? next : held ? held : broken;
+    const bool queue_goes = queue_running && !schedule_blocked;
+    const QList<Task>* hero = nullptr; // the episodes of the series on view
     if (subject) {
+        hero = &groups[places.value(subject->slug)].tasks;
         const auto mode = shown                      ? Mode::Active
                           : (next && !queue_running) ? Mode::Paused
                           : next                     ? Mode::Waiting
                           : held                     ? Mode::Paused
                                                      : Mode::Failed;
-        QList<const Task*> hero_running;
-        int hero_done = 0;
-        int hero_total = 0;
-        qint64 hero_speed = 0;
-        if (const auto place = places.constFind(subject->slug); place != places.cend()) {
-            const auto& hero_group = groups[*place];
-            hero_total = static_cast<int>(hero_group.tasks.size());
-            for (const auto& task : hero_group.tasks) {
-                if (task.state == TaskState::Completed) {
-                    ++hero_done;
-                } else if (running(task.state)) {
-                    hero_running.append(&task);
-                    if (task.state == TaskState::Downloading) {
-                        hero_speed += task.bytesPerSecond;
-                    }
-                }
-            }
-        }
         const auto& series_info = info(subject->slug);
         header = {.mode = mode,
                   .slug = subject->slug,
                   .title = subject->animeTitle,
-                  .activeSummary = headerFigures(hero_running, hero_done, hero_total, hero_speed),
-                  .progress = combinedProgress(hero_running),
                   .backdrop = series_info.backdrop.toString(),
                   .poster = series_info.poster,
-                  .taskCount = hero_total};
+                  .taskCount = static_cast<int>(hero->size())};
     } else {
         header.title = QStringLiteral("Nada descargando");
     }
@@ -1334,11 +1316,9 @@ void DownloadsView::rebuild() {
     QList<DownloadSeriesRow> active;
     for (auto it = queue.begin(); it != queue.end();) {
         if (subject && it->slug == subject->slug) {
-            // The figures under the bar are then the ones of the series, and so is it; one that
-            // starts from nothing goes without any.
-            if (header.activeSummary.isEmpty() &&
-                (header.mode != Mode::Active || header.progress > 0)) {
-                header.progress = it->progress;
+            header.progress = it->progress;
+            if (shown) {
+                header.activeSummary = seriesFigures(*it, *hero, queue_goes);
             }
             current.append(std::move(*it));
         } else if (it->running) {
@@ -1367,32 +1347,18 @@ void DownloadsView::rebuild() {
     active_.setRows(std::move(active));
 
     if (shown) {
-        const double progress = combinedProgress(running_tasks);
-        const bool any_moving_with_total = std::ranges::any_of(running_tasks, [](const Task* task) {
-            return movingTransfer(*task) && task->bytesTotal > 0;
-        });
-        const auto active_eps = count(active_task_count, QStringLiteral("1 ep. activo"),
-                                      QStringLiteral("%1 ep. activos"));
-        QString text;
-        if (active_series_count >= 2) {
-            text = QStringLiteral("Descargando %1 animes · %2 · %3 ep. %4")
-                       .arg(active_series_count)
-                       .arg(active_eps, shortTitle(subject->animeTitle),
-                            display::episodeNumber(subject->number));
-        } else if (active_task_count >= 2) {
-            text =
-                QStringLiteral("Descargando %1 · %2 · Ep. %3")
-                    .arg(subject->animeTitle, active_eps, display::episodeNumber(subject->number));
-        } else {
-            text = QStringLiteral("Descargando %1 · Ep. %2")
-                       .arg(subject->animeTitle, display::episodeNumber(subject->number));
+        // As the row of its series says it, and how many more go on at the same time.
+        const auto doing = doingOf(*hero);
+        QStringList tail{episodesText(doing->numbers)};
+        if (active_series_count > 1) {
+            tail.append(count(active_series_count - 1, QStringLiteral("1 anime más"),
+                              QStringLiteral("%1 animes más")));
         }
-        // A percentage only while bytes move and a total size is known; 100 % stays for completed.
         bar = {.mode = Mode::Active,
-               .text = text,
-               .progress = progress,
-               .percent = any_moving_with_total ? QStringLiteral("%1 %").arg(percentInt(progress))
-                                                : QString()};
+               .text = doing->verb + (doing->phase ? QStringLiteral(" · ") : QStringLiteral(" ")) +
+                       subject->animeTitle,
+               .tail = QStringLiteral(" · ") + tail.join(QStringLiteral(" · ")),
+               .percent = percentText(line_progress)};
     } else if (!queue_running && (paused > 0 || queued > 0 || waiting > 0)) {
         const int held_count = queued + paused + waiting;
         const QString banner = QStringLiteral("Cola en pausa · %1 en cola").arg(held_count);
@@ -1438,6 +1404,13 @@ void DownloadsView::rebuild() {
                .text = count(failed, QStringLiteral("1 descarga con error"),
                              QStringLiteral("%1 descargas con error"))};
     }
+    if (bar.mode != Mode::Failed) {
+        bar.progress = line_progress;
+    }
+    line_moves_ = shown || next;
+    if (!subject) {
+        finished_.clear();
+    }
     bar.activeSeriesCount = active_series_count;
     bar.activeTaskCount = active_task_count;
     bar.pendingTaskCount = pending_count;
@@ -1471,23 +1444,8 @@ void DownloadsView::rebuild() {
     active_slots_text_ = active_slots_text;
     offline_ = unconnected && running_tasks.isEmpty();
     jd_active_ = jd_active;
-    speed_ = speed;
-    native_speed_ = native_speed;
     notifier_.emitChanges(*this);
-
-    bool sampled = false;
-    if (speed_ > 0 && !sample_timer_.isActive()) {
-        sample_timer_.start();
-        // Nothing was read since it stopped, for nothing downloaded: it rises from there.
-        const qint64 before = QDateTime::currentMSecsSinceEpoch() - SpeedHistory::kInterval.count();
-        if (const auto& past = speed_history_.readings();
-            past.isEmpty() || past.last().at < before) {
-            speed_history_.record({.at = before});
-        }
-        sample(); // the graph and the figures start together
-        sampled = true;
-    }
-    if (!sampled && barSpeedText() != prev_bar_speed) {
+    if (barSpeedText() != prev_bar_speed) {
         emit speedChanged();
     }
     updateOffer();
@@ -1685,15 +1643,51 @@ void DownloadsView::taskChanged(qint64 id) {
     seen_.insert(id, {.state = task->state, .bytes = task->bytesDone});
 }
 
-// The graph's newest reading, the figures and «Máx.» are one look at the speed. It stops once there
-// is nothing to look at.
-void DownloadsView::sample() {
-    const bool idle = speed_ == 0 && shown_speed_.total == 0;
-    recordSpeed(
-        {.at = QDateTime::currentMSecsSinceEpoch(), .total = speed_, .native = native_speed_});
-    if (idle) {
-        sample_timer_.stop();
+// The speed is looked at every two seconds, and before that when what it says is not so any more:
+// something downloads and it says nothing, or a series that stopped is still in it.
+bool DownloadsView::speedIsOld(const QList<Task>& tasks) const {
+    QSet<QString> going;
+    bool downloads = false;
+    for (const auto& task : tasks) {
+        if (running(task.state)) {
+            going.insert(task.slug);
+            downloads =
+                downloads || (task.state == TaskState::Downloading && task.bytesPerSecond > 0);
+        }
     }
+    if (shown_speed_.total == 0) {
+        return downloads;
+    }
+    return std::ranges::any_of(tasks, [this, &going](const Task& task) {
+        return task_speeds_.value(task.id) > 0 && !going.contains(task.slug);
+    });
+}
+
+// The graph's newest reading, every figure and «Máx.» are one look at the speed. It stops once
+// there is nothing to look at.
+void DownloadsView::lookAtSpeed(const QList<Task>& tasks) {
+    SpeedReading reading{.at = QDateTime::currentMSecsSinceEpoch()};
+    QHash<qint64, qint64> speeds;
+    for (const auto& task : tasks) {
+        if (task.state == TaskState::Downloading && task.bytesPerSecond > 0) {
+            speeds.insert(task.id, task.bytesPerSecond);
+            reading.total += task.bytesPerSecond;
+            reading.native += native(task) ? task.bytesPerSecond : 0;
+        }
+    }
+    if (reading.total == 0 && shown_speed_.total == 0) {
+        sample_timer_.stop();
+    } else {
+        // Nothing was read since it stopped, for nothing downloaded: it rises from there.
+        const qint64 before = reading.at - SpeedHistory::kInterval.count();
+        if (const auto& past = speed_history_.readings();
+            !sample_timer_.isActive() && (past.isEmpty() || past.last().at < before)) {
+            speed_history_.record({.at = before});
+        }
+        sample_timer_.start();
+    }
+    task_speeds_ = std::move(speeds);
+    recordSpeed(reading);
 }
 
 void DownloadsView::recordSpeed(const SpeedReading& reading) {
@@ -1727,8 +1721,7 @@ QString DownloadsView::barSpeedText() const {
     if (bar_.mode != Mode::Active) {
         return {};
     }
-    const qint64 effective = shown_speed_.total > 0 ? shown_speed_.total : speed_;
-    return effective > 0 ? display::speed(effective) : QString();
+    return shown_speed_.total > 0 ? display::speed(shown_speed_.total) : QString();
 }
 
 QString DownloadsView::speedText() const {

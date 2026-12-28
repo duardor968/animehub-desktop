@@ -579,9 +579,7 @@ QVariant EpisodeModel::data(const QModelIndex& index, int role) const {
                : task->held ? QStringLiteral("later")
                             : downloads::stateKey(task->state);
     case DownloadProgressRole:
-        return has_task && task->bytesTotal > 0
-                   ? static_cast<double>(task->bytesDone) / static_cast<double>(task->bytesTotal)
-                   : 0.0;
+        return has_task ? downloads::downloadedShare(*task) : 0.0;
     case SelectedRole:
         return selected_.contains(episode.number);
     case FirstRole:
