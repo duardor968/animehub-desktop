@@ -6,7 +6,14 @@ import AnimeHub.Controls
 // AnimeHub's own controls, and what Qt draws itself in the application's style.
 Item {
     id: root
-    readonly property Menu choices: menu
+    // An action and what goes with it, as a bar that is a piece of another.
+    component Pair: Bar {
+        property alias text: action.text
+        readonly property alias button: action
+        readonly property alias arrow: others
+        Button { id: action; icon.source: "image://glyph/e896" }
+        Button { id: others; display: Button.IconOnly; text: "Más opciones"; icon.source: "image://glyph/e70d"; icon.width: 12; icon.height: 12 }
+    }
     width: 640
     height: 480
 
@@ -42,7 +49,7 @@ Item {
         yields: [folder, star, download]
         overflow: more
         Button { id: main; highlighted: true; text: "Continuar ep. 5" }
-        SplitButton { id: download; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: "image://glyph/e896"; menu: root.choices }
+        Pair { id: download; keepsIcon: true; text: "Descargar restantes (19)" }
         Button { id: folder; text: "Abrir la carpeta" }
         ToolButton { id: star; text: "Favorito"; display: ToolButton.IconOnly; icon.source: "image://glyph/e734" }
         SegmentedControl {
@@ -69,7 +76,7 @@ Item {
                 yields: [aside, second]
                 overflow: rest
                 Button { id: first; width: implicitWidth - actions.lacking; highlighted: true; text: "Continuar" }
-                SplitButton { id: second; keepsIcon: true; text: "Descargar"; iconSource: "image://glyph/e896"; menu: root.choices }
+                Pair { id: second; keepsIcon: true; text: "Descargar" }
                 Button { id: aside; text: "Abrir la carpeta"; icon.source: "image://glyph/e896" }
                 ToolButton { id: rest; text: "Más opciones"; display: ToolButton.IconOnly; icon.source: "image://glyph/e712" }
             }
@@ -82,7 +89,7 @@ Item {
     Component { id: aText; Button { text: "Cancelar" } }
     Component { id: aBlue; Button { text: "Guardar"; highlighted: true } }
     Component { id: aTool; ToolButton { text: "Favorito"; display: ToolButton.IconOnly; icon.source: "image://glyph/e734" } }
-    Component { id: aSplit; SplitButton { text: "Descargar"; iconSource: "image://glyph/e896"; menu: root.choices } }
+    Component { id: aPair; Pair { text: "Descargar" } }
     Component { id: aChoice; SegmentedControl { SegmentButton { text: "Lista"; selected: true } SegmentButton { text: "Portadas" } } }
     Component {
         id: anIconChoice
@@ -432,7 +439,7 @@ Item {
 
         // Every piece a page may write, in every place.
         function test_everyPieceEverywhere_data() {
-            const kinds = [["Button", aButton, 44], ["Button without icon", aText], ["ToolButton", aTool], ["SplitButton", aSplit, 88],
+            const kinds = [["Button", aButton, 44], ["Button without icon", aText], ["ToolButton", aTool], ["Bar of two", aPair, 88],
                            ["SegmentedControl", aChoice], ["SegmentedControl of icons", anIconChoice, 88], ["Bar", aGroup],
                            ["Bar with an icon", aMixedGroup, 44], ["ComboBox", aCombo], ["Switch", aSwitch], ["SearchField", aSearch],
                            ["SpinBox", aSpin], ["TextField", aField], ["Label", aLabel], ["CheckBox", aCheck],
@@ -632,7 +639,7 @@ Item {
 
         function test_theKeyboardGoesOnFromWhatLeaves_data() {
             return [{ tag: "a button folds", kind: aButton }, { tag: "a field folds", kind: aSearch },
-                    { tag: "a split button folds", kind: aSplit }, { tag: "no longer applies", kind: aButton, gone: true },
+                    { tag: "a bar of two folds", kind: aPair }, { tag: "no longer applies", kind: aButton, gone: true },
                     { tag: "the last no longer applies", kind: aButton, gone: true, last: true },
                     { tag: "is made no more", kind: aButton, destroyed: true }]
         }

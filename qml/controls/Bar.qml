@@ -17,7 +17,7 @@ import QtQuick
 //     }
 //
 // What a piece is, for whoever writes the list:
-// - Any control of this module, a MenuField or another Bar (SplitButton, SegmentedControl), written in
+// - Any control of this module, a MenuField or another Bar (a SegmentedControl), written in
 //   it or made by a Repeater. Anything else (a Loader, a page's own item) goes in a Bar of its own, and
 //   is as wide as 0 when it does not apply. «⋯» is a Button. All of them are 44 px high.
 // - `wanted` says when it applies, never `visible`. `folded` says that it left for «⋯».

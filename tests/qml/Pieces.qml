@@ -83,8 +83,6 @@ Rectangle {
                 Button { text: "Ver horario"; flat: true }
                 Button { text: "Reanudar"; enabled: false }
                 Button { text: "Principal"; enabled: false; highlighted: true }
-                SplitButton { text: "Descargar ep. 12"; highlighted: true; iconSource: Theme.source(Theme.icon.download); menu: menu }
-                SplitButton { text: "Descargar todo (12)"; menu: menu }
                 ToolButton { icon.source: Theme.source(Theme.icon.settings); display: AbstractButton.IconOnly; text: "Ajustes" }
                 BackLink { text: "Horario" }
                 LinkText { text: "Fantasía" }
@@ -103,7 +101,7 @@ Rectangle {
             Line {
                 Bar {
                     Button { text: "Continuar ep. 5"; highlighted: true; icon.source: Theme.source(Theme.icon.play) }
-                    SplitButton { text: "Descargar restantes (19)"; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                    Button { text: "Descargar restantes (19)"; icon.source: Theme.source(Theme.icon.download) }
                     Button { text: "Abrir la carpeta"; icon.source: Theme.source("e838") }
                     ToolButton { icon.source: Theme.source(Theme.icon.starFilled); display: AbstractButton.IconOnly; text: "Quitar de favoritos"; checked: true }
                     ToolButton { icon.source: Theme.source("ea8f"); display: AbstractButton.IconOnly; text: "Sin avisos"; checked: true }
@@ -134,7 +132,7 @@ Rectangle {
                     yields: [leaving, narrowed]
                     overflow: others
                     Button { text: "Continuar ep. 5"; highlighted: true; icon.source: Theme.source(Theme.icon.play) }
-                    SplitButton { id: narrowed; keepsIcon: true; text: "Descargar restantes (19)"; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                    Button { id: narrowed; keepsIcon: true; text: "Descargar restantes (19)"; icon.source: Theme.source(Theme.icon.download) }
                     Button { id: leaving; text: "Abrir la carpeta" }
                     ToolButton { id: others; wanted: false; icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
                 }
@@ -190,7 +188,7 @@ Rectangle {
                     title: sheet.featured.title ?? "Un anime"
                     posterUrl: sheet.featured.posterUrl ?? ""
                     actions: Bar {
-                        SplitButton { text: "Descargar todo (12)"; highlighted: true; iconSource: Theme.source(Theme.icon.download); menu: menu }
+                        Button { text: "Descargar todo (12)"; highlighted: true; icon.source: Theme.source(Theme.icon.download) }
                         ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
                     }
                 }

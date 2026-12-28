@@ -43,7 +43,6 @@ qt_add_qml_module(animehub-controls
     SegmentButton.qml
     SegmentedControl.qml
     SpinBox.qml
-    SplitButton.qml
     SplitView.qml
     Switch.qml
     TabBar.qml
