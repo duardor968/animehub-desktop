@@ -50,5 +50,6 @@ qt_add_qml_module(animehub-controls
     TextField.qml
     ToolButton.qml
     ToolTip.qml
+    Veil.qml
 )
 target_link_libraries(animehub-controls PRIVATE Qt6::Quick Qt6::QuickControls2)

@@ -48,8 +48,5 @@ T.Dialog {
         strength: Tokens.dark ? 0.65 : 0.30
     }
 
-    T.Overlay.modal: Rectangle {
-        color: Tokens.veil
-        Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
-    }
+    T.Overlay.modal: Veil {}
 }

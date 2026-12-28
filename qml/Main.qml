@@ -222,8 +222,6 @@ ApplicationWindow {
     // Open modal dialogs. Their veil covers the content, not the native title bar, which is
     // darkened by the same amount.
     property int modalLayers: 0
-    // What a control under a dialog was saying, or about to: the pointer may still be there.
-    onModalLayersChanged: if (modalLayers > 0) settingsButton.ToolTip.toolTip?.close()
     readonly property color dimming: Qt.rgba(0, 0, 0, 1 - Math.pow(1 - Tokens.veil.a, modalLayers))
     readonly property color titleBarColor: Qt.tint(Tokens.canvas, dimming)
     readonly property color titleBarInk: Qt.tint(Tokens.ink, dimming)

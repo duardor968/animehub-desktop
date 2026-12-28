@@ -2945,8 +2945,28 @@ def tooltip_under_dialog(app):
     app.send("away")
     app.hover(**button)
     app.key("Ctrl+,")
-    time.sleep(1.2)
+    time.sleep(1)  # its delay goes by
+    app.settle()
     expect(not app.js(said, **button), "nor once its time comes")
+    expect(app.js("text", **button) == "Ajustes · Novedades", "with something to say")
+    app.js("app.updater.markReleaseNotesSeen()")
+    time.sleep(1)
+    app.settle()
+    expect(app.js("text", **button) == "Ajustes (Ctrl+,)", "it says something else now")
+    expect(not app.js(said, **button), "nor when that changes under Ajustes")
+
+    # In the dialog itself they are said as ever, and come back below once it closes.
+    close = {"label": "Cerrar ajustes", "type": "ToolButton"}
+    app.hover(**close)
+    app.wait(said, **close)
+    app.js("changelog().open()")
+    app.settle()
+    expect(not app.js(said, **close), "but for another dialog over it")
+    app.key("Esc")
+    app.key("Esc")
+    app.send("away")
+    app.hover(**button)
+    app.wait(said, **button)
 
 
 @flow("storage-choice")
