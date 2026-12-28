@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
-#include <ranges>
+#include <tuple>
 
 namespace animehub::app {
 namespace {
@@ -103,18 +103,41 @@ QVariantList byWork(const QList<backup::FoundEpisode>& found,
     return works;
 }
 
-// "Title - 05" without its number, as util::downloadBasePath() writes it; empty for any other name.
+QString reasonText(backup::NotRecognised reason) {
+    switch (reason) {
+    case backup::NotRecognised::UnknownName:
+        return QStringLiteral("Su nombre no es el de ningún episodio de tu biblioteca");
+    case backup::NotRecognised::NoEpisode:
+        return QStringLiteral("El catálogo no tiene este episodio");
+    case backup::NotRecognised::Unanswered:
+        return QStringLiteral("El catálogo no ha respondido");
+    case backup::NotRecognised::OtherSize:
+        return QStringLiteral("No coincide el tamaño: puede estar incompleto");
+    case backup::NotRecognised::SeveralWorks:
+        return QStringLiteral("Hay varios animes que se llaman así");
+    }
+    return {};
+}
+
+// Names compare as people read them: some systems store "é" as two characters.
+QString nameKey(const QString& name) {
+    return name.normalized(QString::NormalizationForm_C).toCaseFolded();
+}
+
+// "Title - 05", as util::downloadBasePath() writes it; empty for any other name.
 struct NamedEpisode {
     QString title;
+    QString name; // without the number of a copy
     double number = 0;
 };
 std::optional<NamedEpisode> episodeOf(const QString& video) {
     static const QRegularExpression kName(
-        QStringLiteral("^(.+) - ([0-9]{2,4}(?:\\.[0-9]+)?)(?: \\([0-9]{1,3}\\))?$"));
-    const auto match = kName.match(QFileInfo(video).completeBaseName());
+        QStringLiteral("^((.+) - ([0-9]{2,4}(?:\\.[0-9]+)?))(?: \\([0-9]{1,3}\\))?$"));
+    const auto match =
+        kName.match(QFileInfo(video).completeBaseName().normalized(QString::NormalizationForm_C));
     if (!match.hasMatch())
         return std::nullopt;
-    return NamedEpisode{match.captured(1), match.captured(2).toDouble()};
+    return NamedEpisode{match.captured(2), match.captured(1), match.captured(3).toDouble()};
 }
 
 } // namespace
@@ -453,12 +476,12 @@ void BackupView::nameVideos() {
         const auto episode = episodeOf(video.path);
         if (video.reason != backup::NotRecognised::UnknownName || video.size == 0 || !episode)
             continue;
-        const auto key = episode->title.toCaseFolded();
+        const auto key = nameKey(episode->title);
         if (!places.contains(key)) {
             places.insert(key, titles_.size());
-            titles_.append({episode->title, {}});
+            titles_.append({episode->title, episode->name, episode->number, {}});
         }
-        titles_[places.value(key)].second.append(at);
+        titles_[places.value(key)].places.append(at);
     }
     if (titles_.isEmpty()) {
         finish();
@@ -466,6 +489,7 @@ void BackupView::nameVideos() {
         return;
     }
     asking_ = std::make_unique<QObject>();
+    failures_ = 0;
     advance(0); // so far it counted videos
     askCatalog();
 }
@@ -473,8 +497,9 @@ void BackupView::nameVideos() {
 // The next title, or what all of them said.
 void BackupView::askCatalog() {
     if (progress_ < titles_.size()) {
+        // As many whole words as the catalog takes.
         api_.suggestions(
-            titles_[progress_].first, asking_.get(),
+            util::safeFileName(titles_[progress_].title, {}, 100), asking_.get(),
             [this](const api::Result<QList<api::AnimeSummary>>& answer) { takeAnswer(answer); });
         return;
     }
@@ -485,48 +510,103 @@ void BackupView::askCatalog() {
     emit searchChanged();
 }
 
-void BackupView::takeAnswer(const api::Result<QList<api::AnimeSummary>>& answer) {
-    if (!answer && answer.error().kind == api::ApiError::Kind::RateLimited) {
-        QTimer::singleShot(std::max(answer.error().retryAfter, std::chrono::seconds(1)),
-                           asking_.get(), [this] { askCatalog(); });
-        return;
-    }
-    if (!answer && answer.error().offline()) {
-        problem_ = QStringLiteral("Sin conexión: solo se reconocen los episodios de los animes de "
-                                  "tu biblioteca.");
-        emit problemChanged();
-        progress_ = static_cast<int>(titles_.size());
-        askCatalog();
-        return;
-    }
-    if (answer) {
-        const auto& [title, places] = titles_[progress_];
-        const auto file = (title + QStringLiteral(" - 01")).toCaseFolded();
-        QList<api::AnimeSummary> same;
-        std::ranges::copy_if(
-            answer->value, std::back_inserter(same), [&file](const api::AnimeSummary& anime) {
-                return QFileInfo(util::downloadBasePath(QStringLiteral("."), anime.title, 1))
-                           .fileName()
-                           .toCaseFolded() == file;
-            });
-        // Of two that would give their files this name, neither; one of the library was already
-        // looked for by its episodes.
-        const auto known = same.size() == 1
-                               ? library_.repository().anime(same.first().slug)
-                               : storage::Stored<std::optional<library::AnimeRecord>>(std::nullopt);
-        if (same.size() == 1 && known && !(*known && (*known)->inLibrary)) {
-            const auto record = library::snapshotOf(same.first());
-            new_works_.append(record);
-            for (const auto at : places) {
-                auto& video = search_->unknown[at];
-                search_->found.append({record.slug, record.title, episodeOf(video.path)->number,
-                                       video.path, video.size, record.posterUrl.toString()});
-                video.path.clear(); // recognised: it leaves the others at the end
-            }
-        }
-    }
+void BackupView::nextTitle() {
     advance(progress_ + 1);
     askCatalog();
+}
+
+void BackupView::unanswered(const api::ApiError& error, const std::function<void()>& again) {
+    // As many in a row are the catalog's fault, not the title's.
+    constexpr int kGiveUpAfter = 3;
+    if (error.kind == api::ApiError::Kind::RateLimited) {
+        QTimer::singleShot(std::max(error.retryAfter, std::chrono::seconds(1)), asking_.get(),
+                           again);
+        return;
+    }
+    qWarning("backup: the catalog about \"%s\": %s", qPrintable(titles_[progress_].title),
+             qPrintable(error.message));
+    problem_ = error.offline()
+                   ? QStringLiteral("Sin conexión: solo se reconocen los episodios de los animes "
+                                    "de tu biblioteca.")
+                   : QStringLiteral("El catálogo no ha respondido a todo: puede haber más "
+                                    "episodios. Vuelve a buscar dentro de un momento.");
+    emit problemChanged();
+    const bool stop = error.offline() || ++failures_ == kGiveUpAfter;
+    const auto last = stop ? titles_.size() : progress_ + 1;
+    for (; progress_ < last; ++progress_) {
+        for (const auto at : std::as_const(titles_[progress_].places)) {
+            if (auto& video = search_->unknown[at]; !video.path.isEmpty())
+                video.reason = backup::NotRecognised::Unanswered;
+        }
+    }
+    advance(progress_);
+    askCatalog();
+}
+
+void BackupView::takeAnswer(const api::Result<QList<api::AnimeSummary>>& answer) {
+    if (!answer) {
+        unanswered(answer.error(), [this] { askCatalog(); });
+        return;
+    }
+    const auto& named = titles_[progress_];
+    QList<api::AnimeSummary> same;
+    // With the same number: how much of a long title fits depends on it.
+    std::ranges::copy_if(
+        answer->value, std::back_inserter(same), [&named](const api::AnimeSummary& anime) {
+            const QFileInfo file(
+                util::downloadBasePath(QStringLiteral("."), anime.title, named.number));
+            return nameKey(file.fileName()) == nameKey(named.name);
+        });
+    // Of two that would give their files this name, neither.
+    if (same.size() > 1) {
+        for (const auto at : named.places)
+            search_->unknown[at].reason = backup::NotRecognised::SeveralWorks;
+    }
+    if (same.size() == 1) {
+        // One of the library was already looked for by its episodes.
+        const auto known = library_.repository().anime(same.first().slug);
+        if (known && !(*known && (*known)->inLibrary)) {
+            askEpisodes(library::snapshotOf(same.first()), 1);
+            return;
+        }
+    }
+    failures_ = 0;
+    nextTitle();
+}
+
+void BackupView::askEpisodes(const library::AnimeRecord& anime, int page) {
+    api_.episodes(
+        anime.slug, page, asking_.get(),
+        [this, anime, page](const api::Result<api::EpisodePage>& answer) {
+            if (!answer) {
+                unanswered(answer.error(), [this, anime, page] { askEpisodes(anime, page); });
+                return;
+            }
+            const auto& [items, pages] = std::tie(answer->value.items, answer->value.totalPages);
+            bool left = false;
+            for (const auto at : std::as_const(titles_[progress_].places)) {
+                auto& video = search_->unknown[at];
+                if (video.path.isEmpty())
+                    continue;
+                const auto number = episodeOf(video.path)->number;
+                if (!std::ranges::contains(items, number, &api::Episode::number)) {
+                    video.reason = backup::NotRecognised::NoEpisode;
+                    left = true;
+                    continue;
+                }
+                if (!std::ranges::contains(new_works_, anime.slug, &library::AnimeRecord::slug))
+                    new_works_.append(anime);
+                search_->found.append({anime.slug, anime.title, number, video.path, video.size,
+                                       anime.posterUrl.toString()});
+                video.path.clear(); // recognised: it leaves the others at the end
+            }
+            if (left && page < pages) {
+                askEpisodes(anime, page + 1);
+                return;
+            }
+            failures_ = 0;
+            nextTitle();
+        });
 }
 
 QVariantMap BackupView::search() const {
@@ -579,14 +659,8 @@ QVariantList BackupView::unknownVideos() const {
         return videos;
     for (const auto& video :
          search_->unknown.first(std::min(search_->unknown.size(), kMaxDetails))) {
-        const auto reason =
-            video.reason == backup::NotRecognised::OtherSize
-                ? QStringLiteral("No coincide el tamaño: puede estar incompleto")
-            : video.reason == backup::NotRecognised::SeveralWorks
-                ? QStringLiteral("Varios animes de tu biblioteca se llaman así")
-                : QStringLiteral("Su nombre no es el de ningún episodio de tu biblioteca");
         videos.append(QVariantMap{{QStringLiteral("title"), QFileInfo(video.path).fileName()},
-                                  {QStringLiteral("detail"), reason}});
+                                  {QStringLiteral("detail"), reasonText(video.reason)}});
     }
     return videos;
 }
@@ -595,6 +669,8 @@ void BackupView::linkFound(bool download_there) {
     if (!search_ || (search_->found.isEmpty() && !download_there) || !begin(Activity::Linking))
         return;
     download_there_ = download_there;
+    added_.clear();
+    around_ = {};
     if (new_works_.isEmpty()) {
         link();
         return;
@@ -627,21 +703,22 @@ void BackupView::addNext() {
     auto added = library_.change(record.slug, [&] { return library_.add(record); });
     if (!added) {
         const BackupError error{BackupIssue::LibraryUnavailable, added.error().message, {}};
-        takeBack();
+        adding_.release()->deleteLater();
+        takeOut(added_, around_);
         finish(&error);
         return;
     }
-    added_.append(std::move(*added));
+    if (!added->around)
+        return; // it joined by itself since the search
+    if (added_.isEmpty())
+        around_ = std::move(*added->around);
+    added_.append(added->joined());
 }
 
-void BackupView::takeBack() {
-    if (adding_)
-        adding_.release()->deleteLater();
-    for (const auto& change : added_ | std::views::reverse) {
-        if (const auto undone = library_.undo(change); !undone)
-            qWarning("backup: %s", qPrintable(undone.error().message));
-    }
-    added_.clear();
+void BackupView::takeOut(const QList<library::AddedWork>& works,
+                         const library::WorkChange::Around& around) {
+    if (const auto out = library_.takeOut(works, around); !out)
+        qWarning("backup: %s", qPrintable(out.error().message));
 }
 
 void BackupView::link() {
@@ -649,17 +726,15 @@ void BackupView::link() {
         search_->found, [this](int episodes) { advance(episodes); },
         [this, download_there = download_there_,
          folder = search_->folder](const backup::Backed<QStringList>& works) {
-            qsizetype left_out = 0;
+            QString left_out;
             if (works) {
-                if (download_there)
+                if (download_there && !works->isEmpty())
                     settings_.setDownloadDirectory(folder);
                 changed(*works);
+                left_out = takeOutUnlinked(*works);
                 search_.reset();
-                added_.clear();
-                left_out = std::ranges::count_if(
-                    new_works_, [&works](const auto& work) { return !works->contains(work.slug); });
             } else {
-                takeBack();
+                takeOut(added_, around_);
             }
             // Stopped or failed, nothing changed and what was found is still there to link.
             finish(works ? nullptr : &works.error());
@@ -667,15 +742,44 @@ void BackupView::link() {
             refreshFiles();
             if (works)
                 emit linked();
-            if (left_out > 0)
-                emit message(
-                    QStringLiteral("No se pudieron leer los episodios de %1. Vuelve a "
-                                   "buscarlos dentro de un momento.")
-                        .arg(counted(left_out, QStringLiteral("anime"), QStringLiteral("animes"))),
-                    true);
+            if (!left_out.isEmpty())
+                emit message(left_out, true);
         },
         {.folder = search_->folder,
-         .downloads = download_there_ ? settings_.downloadDirectory() : QString()});
+         .downloads = download_there_ ? settings_.downloadDirectory() : QString(),
+         .added = added_,
+         .around = around_});
+}
+
+QString BackupView::takeOutUnlinked(const QStringList& linked) {
+    QSet<QString> gone; // whose videos are no longer as they were found
+    QSet<QString> unread;
+    for (const auto& episode : std::as_const(search_->found)) {
+        if (linked.contains(episode.slug))
+            continue;
+        const QFileInfo file(episode.path);
+        if (!file.isFile() || file.size() != episode.size)
+            gone.insert(episode.slug);
+        else if (std::ranges::contains(added_, episode.slug, &library::AddedWork::slug))
+            unread.insert(episode.slug);
+    }
+    unread.subtract(gone);
+    auto out = added_;
+    out.removeIf([&linked](const library::AddedWork& work) { return linked.contains(work.slug); });
+    takeOut(out, around_);
+    const auto anime = [](qsizetype count) {
+        return counted(count, QStringLiteral("anime"), QStringLiteral("animes"));
+    };
+    QStringList said;
+    if (!unread.isEmpty())
+        said
+            << QStringLiteral("No se pudieron leer los episodios de %1.").arg(anime(unread.size()));
+    if (!gone.isEmpty())
+        said << QStringLiteral("Los vídeos de %1 ya no están como se encontraron.")
+                    .arg(anime(gone.size()));
+    if (!said.isEmpty())
+        said << QStringLiteral("Vuelve a buscarlos dentro de un momento.");
+    return said.join(u' ');
 }
 
 void BackupView::changed(const QStringList& works) {
@@ -686,11 +790,14 @@ void BackupView::changed(const QStringList& works) {
 }
 
 QString BackupView::linkedText() const {
-    return last_link_.episodes == 0
-               ? QString()
-               : counted(last_link_.episodes, QStringLiteral("episodio enlazado"),
-                         QStringLiteral("episodios enlazados")) +
-                     QStringLiteral(" desde ") + QDir::toNativeSeparators(last_link_.folder);
+    if (last_link_.episodes == 0)
+        return {};
+    auto text = counted(last_link_.episodes, QStringLiteral("episodio enlazado"),
+                        QStringLiteral("episodios enlazados"));
+    if (last_link_.added > 0)
+        text += QStringLiteral(" y ") + counted(last_link_.added, QStringLiteral("anime añadido"),
+                                                QStringLiteral("animes añadidos"));
+    return text + QStringLiteral(" desde ") + QDir::toNativeSeparators(last_link_.folder);
 }
 
 void BackupView::undoLink() {
@@ -699,9 +806,10 @@ void BackupView::undoLink() {
     service_.undoLink([this](const backup::Backed<backup::UndoneLink>& undone) {
         if (undone) {
             changed(undone->works);
-            const auto& [folder, downloads] = undone->origin;
-            if (!downloads.isEmpty() && settings_.downloadDirectory() == folder)
-                settings_.setDownloadDirectory(downloads);
+            const auto& origin = undone->origin;
+            takeOut(origin.added, origin.around);
+            if (!origin.downloads.isEmpty() && settings_.downloadDirectory() == origin.folder)
+                settings_.setDownloadDirectory(origin.downloads);
         }
         finish(undone ? nullptr : &undone.error());
         refreshFiles();
@@ -739,7 +847,8 @@ void BackupView::cancel() {
         finish();
         emit searchChanged();
     } else if (adding_) {
-        takeBack();
+        adding_.release()->deleteLater(); // it may be what called
+        takeOut(added_, around_);
         finish();
     } else {
         service_.cancel();
@@ -754,7 +863,7 @@ void BackupView::refreshFiles() {
         }
         changed(now->returned);
         if (now->missing != missing_ || now->lastLink.episodes != last_link_.episodes ||
-            now->lastLink.folder != last_link_.folder) {
+            now->lastLink.added != last_link_.added || now->lastLink.folder != last_link_.folder) {
             missing_ = now->missing;
             last_link_ = now->lastLink;
             emit missingChanged();

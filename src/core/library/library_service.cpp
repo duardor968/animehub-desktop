@@ -348,6 +348,25 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
     return undone;
 }
 
+Stored<void> LibraryService::takeOut(const QList<AddedWork>& works, WorkChange::Around around) {
+    // Each one answers for itself: none is what another one brought.
+    for (const auto& work : works) {
+        around.library.insert(work.slug);
+    }
+    for (const auto& work : works | std::views::reverse) {
+        const auto change = repository_.joinOf(work, around);
+        if (!change) {
+            return std::unexpected(change.error());
+        }
+        if (*change) {
+            if (auto undone = undo(**change); !undone) {
+                return undone;
+            }
+        }
+    }
+    return {};
+}
+
 Stored<void> LibraryService::seen(const QString& slug) {
     return changed(repository_.clearNew(slug), slug);
 }

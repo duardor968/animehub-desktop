@@ -11,9 +11,9 @@
 #include <QVariantList>
 #include <QtQmlIntegration>
 
+#include <functional>
 #include <memory>
 #include <optional>
-#include <utility>
 
 namespace animehub::app {
 
@@ -47,8 +47,8 @@ class BackupView final : public QObject {
     // Episodes that had a file and no longer do, and that count worded; empty when none is.
     Q_PROPERTY(int missingEpisodes READ missingEpisodes NOTIFY missingChanged FINAL)
     Q_PROPERTY(QString missingText READ missingText NOTIFY missingChanged FINAL)
-    // What the last search linked, to undo it: "3 episodios enlazados desde D:/Anime"; empty when
-    // there is nothing to undo.
+    // What the last search linked, to undo it: "3 episodios enlazados y 1 anime añadido desde
+    // D:/Anime"; empty when there is nothing to undo.
     Q_PROPERTY(QString linkedText READ linkedText NOTIFY missingChanged FINAL)
     // What a search found, before linking anything: {folder, found, added, missing, unknown,
     // summary} with the counts of episodes found and missing, of works that linking adds to the
@@ -114,7 +114,8 @@ public:
     // `download_there`, new episodes are saved in that folder too.
     Q_INVOKABLE void linkFound(bool download_there);
     Q_INVOKABLE void dismissSearch();
-    // Takes back what the last search linked, and the download folder if it changed with it.
+    // Takes back what the last search linked, the anime it added that the person has done nothing
+    // to, and the download folder if it changed with it.
     Q_INVOKABLE void undoLink();
     Q_INVOKABLE void keepLink();
     // Those missing now are not counted any more.
@@ -161,11 +162,20 @@ private:
     void nameVideos();
     void askCatalog();
     void takeAnswer(const api::Result<QList<api::AnimeSummary>>& answer);
+    // Which of its videos are of an episode of `anime`: a name says a number, the catalog whether
+    // there is one.
+    void askEpisodes(const library::AnimeRecord& anime, int page);
+    // The catalog did not answer about a title. When it only asks to wait, `again` asks the same.
+    void unanswered(const api::ApiError& error, const std::function<void()>& again);
+    void nextTitle();
     // Adds the next of them, and links once all have their episodes.
     void addNext();
     void link();
-    // The search as it was before linking: the works it added leave.
-    void takeBack();
+    // The ones it added that none of the videos were linked to leave the library again: why, for
+    // the person, with the others that were found and are not linked.
+    [[nodiscard]] QString takeOutUnlinked(const QStringList& linked);
+    // These leave the library again.
+    void takeOut(const QList<library::AddedWork>& works, const library::WorkChange::Around& around);
     // Tells the pages of the works whose files changed.
     void changed(const QStringList& works);
 
@@ -183,12 +193,20 @@ private:
     std::optional<backup::BackupManifest> restoring_;
     QString current_; // what the library holds, beside `restoring_`
     std::optional<backup::SearchResult> search_;
-    // The titles of the videos not recognised, with their places in `search_->unknown`.
-    QList<std::pair<QString, QList<qsizetype>>> titles_;
-    std::unique_ptr<QObject> asking_;       // while the catalog is asked; gone, nothing answers
+    // A title among the videos not recognised.
+    struct Named {
+        QString title;
+        QString name;            // of the first of its files: "Title - 05"
+        double number = 0;       // the episode that one says
+        QList<qsizetype> places; // of all of them, in `search_->unknown`
+    };
+    QList<Named> titles_;
+    int failures_ = 0;                // questions the catalog left unanswered, one after another
+    std::unique_ptr<QObject> asking_; // while the catalog is asked; gone, nothing answers
     QList<library::AnimeRecord> new_works_; // recognised, and not in the library
     std::unique_ptr<QObject> adding_;       // while they join; gone, nothing goes on
-    QList<library::WorkChange> added_;
+    QList<library::AddedWork> added_;
+    library::WorkChange::Around around_; // the library before them
     bool download_there_ = false;
     int missing_ = 0;
     backup::LastLink last_link_;

@@ -1,6 +1,5 @@
 #include "file_search.h"
 
-#include "library/library_repository.h"
 #include "library_copy.h"
 #include "restore.h"
 #include "util/file_names.h"
@@ -119,6 +118,53 @@ struct Linking {
     QList<KnownFile> forgotten;
 };
 
+QJsonObject toJson(const library::WorkChange::Around& around) {
+    QJsonArray franchises;
+    for (const auto& [id, title] : around.franchises.asKeyValueRange())
+        franchises.append(QJsonArray{id, title});
+    QJsonArray members;
+    for (const auto& [id, slug] : around.members)
+        members.append(QJsonArray{id, slug});
+    QJsonArray relations;
+    for (const auto& [source, target] : around.relations)
+        relations.append(QJsonArray{source, target});
+    return {{QStringLiteral("library"), QJsonArray::fromStringList(around.library.values())},
+            {QStringLiteral("franchises"), franchises},
+            {QStringLiteral("members"), members},
+            {QStringLiteral("relations"), relations}};
+}
+
+library::WorkChange::Around aroundFrom(const QJsonObject& record) {
+    library::WorkChange::Around around;
+    for (const auto& slug : record.value(QStringLiteral("library")).toArray())
+        around.library.insert(slug.toString());
+    for (const auto& franchise : record.value(QStringLiteral("franchises")).toArray())
+        around.franchises.insert(franchise[0].toInteger(), franchise[1].toString());
+    for (const auto& member : record.value(QStringLiteral("members")).toArray())
+        around.members.insert({member[0].toInteger(), member[1].toString()});
+    for (const auto& relation : record.value(QStringLiteral("relations")).toArray())
+        around.relations.insert({relation[0].toString(), relation[1].toString()});
+    return around;
+}
+
+QJsonArray toJson(const QList<library::AddedWork>& works) {
+    QJsonArray entries;
+    for (const auto& work : works)
+        entries.append(QJsonObject{{QStringLiteral("slug"), work.slug},
+                                   {QStringLiteral("excluded"), work.excluded},
+                                   {QStringLiteral("at"), work.at}});
+    return entries;
+}
+
+QList<library::AddedWork> addedFrom(const QJsonArray& entries) {
+    QList<library::AddedWork> works;
+    for (const auto& entry : entries)
+        works.append({entry[QStringLiteral("slug")].toString(),
+                      entry[QStringLiteral("excluded")].toBool(),
+                      entry[QStringLiteral("at")].toInteger()});
+    return works;
+}
+
 Backed<std::optional<Linking>> readLinking(const QString& data) {
     const auto json = readJson(lastLinkPath(data));
     if (!json)
@@ -127,20 +173,25 @@ Backed<std::optional<Linking>> readLinking(const QString& data) {
     if (record.isEmpty())
         return std::nullopt;
     return Linking{{record.value(QStringLiteral("folder")).toString(),
-                    record.value(QStringLiteral("downloads")).toString()},
+                    record.value(QStringLiteral("downloads")).toString(),
+                    addedFrom(record.value(QStringLiteral("added")).toArray()),
+                    aroundFrom(record.value(QStringLiteral("around")).toObject())},
                    filesFrom(record.value(QStringLiteral("linked")).toArray()),
                    filesFrom(record.value(QStringLiteral("replaced")).toArray()),
                    filesFrom(record.value(QStringLiteral("forgotten")).toArray())};
 }
 
 Backed<void> writeLinking(const QString& data, const Linking& linking) {
-    return writeJson(
-        lastLinkPath(data),
-        QJsonDocument(QJsonObject{{QStringLiteral("folder"), linking.origin.folder},
-                                  {QStringLiteral("downloads"), linking.origin.downloads},
-                                  {QStringLiteral("linked"), toJson(linking.linked)},
-                                  {QStringLiteral("replaced"), toJson(linking.replaced)},
-                                  {QStringLiteral("forgotten"), toJson(linking.forgotten)}}));
+    QJsonObject record{{QStringLiteral("folder"), linking.origin.folder},
+                       {QStringLiteral("downloads"), linking.origin.downloads},
+                       {QStringLiteral("linked"), toJson(linking.linked)},
+                       {QStringLiteral("replaced"), toJson(linking.replaced)},
+                       {QStringLiteral("forgotten"), toJson(linking.forgotten)}};
+    if (!linking.origin.added.isEmpty()) {
+        record.insert(QStringLiteral("added"), toJson(linking.origin.added));
+        record.insert(QStringLiteral("around"), toJson(linking.origin.around));
+    }
+    return writeJson(lastLinkPath(data), QJsonDocument(record));
 }
 
 QJsonValue relocated(const QJsonValue& value, const QString& from, const QString& to) {
@@ -676,7 +727,16 @@ Backed<LastLink> lastLink(const QString& data) {
         if (now.contains({{file.slug, file.number}, file.path}))
             episodes.insert({file.slug, file.number});
     }
-    return LastLink{(*linking)->origin.folder, static_cast<int>(episodes.size())};
+    int added = 0;
+    for (const auto& work : (*linking)->origin.added) {
+        auto there = (*library)->run(QStringLiteral("SELECT 1 FROM anime WHERE slug = ? AND "
+                                                    "in_library = 1 AND added_at = ?"),
+                                     {work.slug, work.at});
+        if (!there)
+            return failed(issueOf(there.error()), there.error().message);
+        added += there->next() ? 1 : 0;
+    }
+    return LastLink{(*linking)->origin.folder, static_cast<int>(episodes.size()), added};
 }
 
 Backed<UndoneLink> undoLink(const QString& data) {

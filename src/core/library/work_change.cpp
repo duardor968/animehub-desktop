@@ -17,6 +17,7 @@ constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "wa
                                   "favorite",   "notify",   "auto_download", "score",
                                   "note",       "audio",    "keep_ahead",    "last_activity_at"};
 constexpr qsizetype kInLibrary = 0;
+constexpr qsizetype kAddedAt = 2;
 constexpr qsizetype kWatchLater = 3;
 constexpr qsizetype kExisting = 4;
 // Of those, what only a work in progress has. Its notices are a setting of any of them, and what
@@ -28,6 +29,18 @@ constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_m
 constexpr qsizetype kState = 0;
 constexpr qsizetype kIsNew = 4;
 constexpr qsizetype kStateColumns = 3; // what a playback writes too
+
+// A work `a` as the app leaves it in the library: nobody has done anything to it.
+constexpr auto kUntouched = R"sql(
+a.favorite = 0 AND a.score IS NULL AND a.note = '' AND a.audio IS NULL AND a.watch_later = 0 AND
+a.keep_ahead = 0 AND a.auto_download = 0 AND a.last_activity_at IS NULL AND
+NOT EXISTS (SELECT 1 FROM episode e WHERE e.slug = a.slug AND (e.state <> 0 OR e.position_ms > 0)) AND
+NOT EXISTS (SELECT 1 FROM viewing v WHERE v.slug = a.slug) AND
+NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = a.slug) AND
+NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = a.slug) AND
+NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = a.slug AND
+            d.state NOT IN ('completed', 'cancelled'))
+)sql";
 
 constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
 constexpr std::array kMarkColumns = {"number",   "source",     "started_at",
@@ -63,6 +76,10 @@ bool gaveWay(const QVariantList& now, const QVariantList& left) {
 bool WorkChange::moved() const {
     return before.anime.first(std::min(before.anime.size(), kExisting)) !=
            after.anime.first(std::min(after.anime.size(), kExisting));
+}
+
+AddedWork WorkChange::joined() const {
+    return {.slug = slug, .excluded = before.excluded, .at = after.anime[kAddedAt].toLongLong()};
 }
 
 Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
@@ -200,6 +217,34 @@ Stored<WorkChange> LibraryRepository::change(const QString& slug,
             change.around.reset();
         }
     }
+    return change;
+}
+
+Stored<std::optional<WorkChange>>
+LibraryRepository::joinOf(const AddedWork& work, const WorkChange::Around& around) const {
+    auto untouched = database_.run(
+        QStringLiteral("SELECT 1 FROM anime a WHERE a.slug = ? AND a.in_library = 1 AND "
+                       "a.added_at = ? AND a.archived = 0 AND a.notify = 1 AND %1 AND NOT EXISTS "
+                       "(SELECT 1 FROM "
+                       "franchise_member m WHERE m.slug = a.slug AND m.manual = 1)")
+            .arg(QLatin1StringView(kUntouched)),
+        {work.slug, work.at});
+    if (!untouched) {
+        return std::unexpected(untouched.error());
+    }
+    if (!untouched->next()) {
+        return std::nullopt;
+    }
+    untouched->finish();
+    auto now = rowsOf(work.slug);
+    if (!now) {
+        return std::unexpected(now.error());
+    }
+    WorkChange change{
+        .slug = work.slug, .before = *now, .after = std::move(*now), .around = around};
+    change.before.anime[kInLibrary] = 0;
+    change.before.anime[kAddedAt] = QVariant();
+    change.before.excluded = work.excluded;
     return change;
 }
 
@@ -526,21 +571,12 @@ Stored<void> LibraryRepository::takeOutBrought(const WorkChange& change, QString
         group->finish();
         // The app put them there with it, nobody has touched them since, and no other work the
         // library follows is what brings them, one after another.
-        auto brought = database_.run(QStringLiteral(R"sql(
-SELECT a.slug, a.favorite = 0 AND a.score IS NULL AND a.note = '' AND a.audio IS NULL AND
-       a.watch_later = 0 AND a.keep_ahead = 0 AND a.auto_download = 0 AND
-       a.last_activity_at IS NULL AND
-       NOT EXISTS (SELECT 1 FROM episode e WHERE e.slug = a.slug AND
-                   (e.state <> 0 OR e.position_ms > 0)) AND
-       NOT EXISTS (SELECT 1 FROM viewing v WHERE v.slug = a.slug) AND
-       NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = a.slug) AND
-       NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = a.slug) AND
-       NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = a.slug AND
-                   d.state NOT IN ('completed', 'cancelled'))
-FROM franchise_member m JOIN anime a ON a.slug = m.slug
-WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 1 AND a.slug <> ?
-)sql"),
-                                     {id, slug});
+        auto brought = database_.run(
+            QStringLiteral("SELECT a.slug, %1 FROM franchise_member m JOIN anime a ON a.slug = "
+                           "m.slug WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 "
+                           "AND a.in_library = 1 AND a.slug <> ?")
+                .arg(QLatin1StringView(kUntouched)),
+            {id, slug});
         if (!brought) {
             return std::unexpected(brought.error());
         }

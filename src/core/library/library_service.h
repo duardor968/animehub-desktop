@@ -144,6 +144,9 @@ public:
     // What `act` does to a work, kept to take it back whole: what it was, and what it brought.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
     Stored<void> undo(const WorkChange& change);
+    // Out of the library again, with what they brought, those the person has done nothing to.
+    // `around`: the library before any of them joined.
+    Stored<void> takeOut(const QList<AddedWork>& works, WorkChange::Around around);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
 
     // Puts episodes of a work in the playlist (UpNext), in that order, or moves them there; the

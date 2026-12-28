@@ -55,6 +55,13 @@ struct GroupLinkedResult {
     QStringList createdMembers; // all members across newly created franchises
 };
 
+// A work that joined the library along with others, kept to take it out again later on.
+struct AddedWork {
+    QString slug;
+    bool excluded = false; // taken out by hand before
+    qint64 at = 0;         // when, by which it is told from one put back by hand
+};
+
 // What a work was before the person changed it by hand, and after: taken back, all of it is as it
 // was, but for what the person has done to it since.
 struct WorkChange {
@@ -84,6 +91,8 @@ struct WorkChange {
 
     // Whether its place in the library is another one.
     [[nodiscard]] bool moved() const;
+    // Of one that joined the library with it.
+    [[nodiscard]] AddedWork joined() const;
 };
 
 // SQLite access for anime snapshots, the user's flags and per-episode state.
@@ -200,6 +209,10 @@ public:
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
     // Answers the works that go out of the library with it: those it brought.
     Stored<QStringList> undo(const WorkChange& change);
+    // How `work` joined, to undo it, `around` being the library before; nothing once it is out of
+    // it, or the person has done anything to it.
+    [[nodiscard]] Stored<std::optional<WorkChange>> joinOf(const AddedWork& work,
+                                                           const WorkChange::Around& around) const;
 
     // Every report of a player, for the history: how long the episode is really played. The
     // answer: the person marked it as watched since it started, so it is not "Viendo" again.

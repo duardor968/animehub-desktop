@@ -2,6 +2,7 @@
 #define ANIMEHUB_CORE_BACKUP_FILE_SEARCH_H
 
 #include "backup_archive.h"
+#include "library/library_repository.h"
 
 #include <QList>
 
@@ -46,7 +47,9 @@ struct FoundEpisode {
 };
 
 enum class NotRecognised {
-    UnknownName,  // not one of the library's names
+    UnknownName,  // not one of the library's names, nor of the catalog's when it is asked
+    NoEpisode,    // the catalog has the anime, not that episode
+    Unanswered,   // the catalog was to say of which anime it is, and did not
     OtherSize,    // the name is known but not its size: cut short, or another version
     SeveralWorks, // more than one work gives its files this name
 };
@@ -80,7 +83,9 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder,
 // Where a set of links comes from, to undo it later.
 struct LinkOrigin {
     QString folder;
-    QString downloads; // the download folder there was, when linking also changes it
+    QString downloads;               // the download folder there was, when linking also changes it
+    QList<library::AddedWork> added; // the works that joined the library for them
+    library::WorkChange::Around around; // the library before
 };
 
 // Links the episodes found to their files, one by one while the library is in use, leaving out
@@ -94,6 +99,7 @@ Backed<QStringList> linkFound(const QString& data, const QList<FoundEpisode>& fo
 struct LastLink {
     QString folder;
     int episodes = 0; // of the ones it linked, those that still are; 0: nothing to undo
+    int added = 0;    // of the works that joined for them, those still in the library
 };
 [[nodiscard]] Backed<LastLink> lastLink(const QString& data);
 
