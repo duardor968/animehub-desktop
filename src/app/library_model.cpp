@@ -458,15 +458,19 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     return state;
 }
 
+library::AnimeRecord LibraryModel::hint(const QString& slug) const {
+    const auto slot = std::ranges::find(
+        schedule_, slug, [](const api::ScheduleEntry& entry) { return entry.anime.slug; });
+    return slot == schedule_.end() ? library::AnimeRecord{} : library::snapshotOf(slot->anime);
+}
+
 library::AnimeRecord LibraryModel::recordOf(const QString& slug, const QString& title,
                                             const QUrl& poster) const {
     if (const auto stored = library_.repository().anime(slug); stored && *stored) {
         return **stored;
     }
-    const auto slot = std::ranges::find(
-        schedule_, slug, [](const api::ScheduleEntry& entry) { return entry.anime.slug; });
-    if (slot != schedule_.end()) {
-        return library::snapshotOf(slot->anime);
+    if (const auto scheduled = hint(slug); !scheduled.slug.isEmpty()) {
+        return scheduled;
     }
     library::AnimeRecord record;
     record.slug = slug;

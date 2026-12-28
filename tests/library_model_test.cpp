@@ -1681,6 +1681,11 @@ private slots:
         QTRY_VERIFY(online_model.scheduleLoaded());
         QVERIFY(!saw_stale_online);
         QVERIFY(!online_model.scheduleStale());
+        // What its card there says, for the page of one of them; nothing of any other.
+        const auto slot = online_model.weeklySchedule().first().toMap();
+        QCOMPARE(online_model.hint(slot.value(QStringLiteral("slug")).toString()).title,
+                 slot.value(QStringLiteral("title")).toString());
+        QCOMPARE(online_model.hint(QStringLiteral("none")).slug, QString());
 
         // A boot with warm disk cache and a server that fails: paints cached schedule, then marks
         // stale once the network request actually fails. There is connection, so no since when.

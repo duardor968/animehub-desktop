@@ -121,12 +121,7 @@ void CatalogView::remember(const api::AnimeSummary& anime) {
 
 library::AnimeRecord CatalogView::hint(const QString& slug) const {
     const auto it = known_.find(slug);
-    if (it == known_.end()) {
-        library::AnimeRecord record;
-        record.slug = slug;
-        return record;
-    }
-    return library::snapshotOf(*it);
+    return it == known_.end() ? library::AnimeRecord{} : library::snapshotOf(*it);
 }
 
 bool CatalogView::isFilm(const QString& slug) const {

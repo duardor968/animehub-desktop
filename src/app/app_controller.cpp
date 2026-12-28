@@ -1157,8 +1157,15 @@ void AppController::openLibraryAnime(const QString& slug) {
 }
 
 void AppController::openCatalogAnime(const QString& slug) {
-    const auto hint = catalog_view_->hint(slug);
-    catalog_anime_->open(slug, hint.slug.isEmpty() ? search_view_->hint(slug) : hint);
+    // What the card it was opened from says of it: one of the catalog, of the search or of Horario.
+    auto hint = catalog_view_->hint(slug);
+    if (hint.slug.isEmpty()) {
+        hint = search_view_->hint(slug);
+    }
+    if (hint.slug.isEmpty()) {
+        hint = library_model_->hint(slug);
+    }
+    catalog_anime_->open(slug, hint);
 }
 
 void AppController::continueWatching(const QString& slug) {

@@ -414,6 +414,8 @@ public:
     // The episode `slug` airs next by the schedule this model holds, as its page states it: none
     // when it is not on it, or late by a copy that cannot tell late from aired.
     [[nodiscard]] std::optional<schedule::Next> nextAiring(const QString& slug) const;
+    // What its card in Horario says of a work, to paint its page at once.
+    [[nodiscard]] library::AnimeRecord hint(const QString& slug) const;
     [[nodiscard]] bool windowShown() const {
         return window_shown_;
     }

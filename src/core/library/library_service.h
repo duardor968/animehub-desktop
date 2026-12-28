@@ -255,7 +255,7 @@ signals:
     // so with `animeChanged` (nothing changed, or the anime is not in the library): a page
     // showing it reads it on either signal, once per event.
     void refreshed(const QString& slug);
-    void refreshFailed(const QString& slug, const QString& message);
+    void refreshFailed(const QString& slug, const animehub::api::ApiError& error);
     void newEpisodes(const QString& slug, const QList<double>& numbers);
     void newFranchiseMembers(const QStringList& slugs);
 

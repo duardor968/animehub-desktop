@@ -2360,6 +2360,45 @@ private slots:
         QCOMPARE(history(), (QStringList{QStringLiteral("marked 4"), QStringLiteral("player 5")}));
     }
 
+    // One that does not load says why, by what failed, under what its card said of it.
+    void saysWhyItDoesNotLoad_data() {
+        QTest::addColumn<int>("status"); // 0: nobody answers
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("offline") << 0 << QStringLiteral("Revisa la conexión.");
+        QTest::newRow("too many")
+            << 429 << QStringLiteral("Demasiadas peticiones seguidas. Espera un momento.");
+        QTest::newRow("gone") << 404 << QStringLiteral("Ya no está en el catálogo.");
+        QTest::newRow("the server")
+            << 503
+            << QStringLiteral("El servidor de AnimeHub no responde bien. Prueba en unos minutos.");
+    }
+    void saysWhyItDoesNotLoad() {
+        QFETCH(int, status);
+        QFETCH(QString, reason);
+        testing::HttpTestServer server;
+        Fixture f;
+        if (status > 0) {
+            QVERIFY(server.listen());
+            for (const auto* path : {kFrieren, kFrierenEpisodes}) {
+                server.route("GET", path, [status](const testing::HttpTestServer::Request&) {
+                    return testing::HttpTestServer::Response{.status = status};
+                });
+            }
+            f.apiUrl = server.url(QStringLiteral("/api/v1/"));
+        }
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.show();
+        library::AnimeRecord card;
+        card.slug = QStringLiteral("sousou-no-frieren");
+        card.title = QStringLiteral("Sousou no Frieren");
+        card.posterUrl = QUrl(QStringLiteral("https://example.org/poster.jpg"));
+        f.view->open(card.slug, card);
+        QTRY_COMPARE(f.view->problem(),
+                     QStringLiteral("No se pudo cargar este anime. ") + reason);
+        QCOMPARE(f.view->title(), card.title);
+        QCOMPARE(f.view->posterUrl(), card.posterUrl);
+    }
+
     // Without a connection the page says so, and since when is what it shows.
     void saysWhatItShowsWithoutAConnection() {
         Fixture f;

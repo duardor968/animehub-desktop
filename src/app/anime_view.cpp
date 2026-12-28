@@ -264,9 +264,9 @@ AnimeView::AnimeView(Services services, QObject* parent)
         connect(this, &AnimeView::slugChanged, this, &AnimeView::keepAheadChanged);
     }
     connect(&services_.library, &library::LibraryService::refreshFailed, this,
-            [this](const QString& slug, const QString&) {
+            [this](const QString& slug, const api::ApiError& error) {
                 if (slug == slug_) {
-                    loadFailed();
+                    loadFailed(error);
                 }
             });
     connect(&history_, &HistoryView::message, this, &AnimeView::message);
@@ -397,7 +397,7 @@ void AnimeView::fetchDetail() {
                 fetching_ = false;
                 offline_ = result.error().kind == api::ApiError::Kind::Offline ||
                            result.error().kind == api::ApiError::Kind::Timeout;
-                loadFailed();
+                loadFailed(result.error());
                 return;
             }
             const bool fresh = result->origin == api::Origin::Network;
@@ -449,10 +449,14 @@ void AnimeView::readSchedule() {
     next_airing_ = services_.schedule ? services_.schedule->nextAiring(slug_) : std::nullopt;
 }
 
-void AnimeView::loadFailed() {
-    problem_ = episodes_.episodes().isEmpty()
-                   ? QStringLiteral("No se pudo cargar este anime. Revisa la conexión.")
-                   : QString();
+void AnimeView::loadFailed(const api::ApiError& error) {
+    problem_ =
+        episodes_.episodes().isEmpty()
+            ? QStringLiteral("No se pudo cargar este anime. ") +
+                  (error.kind == api::ApiError::Kind::NotFound
+                       ? QStringLiteral("Ya no está en el catálogo.")
+                       : LibraryModel::reasonOf(error))
+            : QString();
     update(groups_.action | groups_.loading);
 }
 

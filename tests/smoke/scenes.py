@@ -1453,6 +1453,10 @@ def stale(app, shot):
     shot(app, "schedule")
     app.page("Biblioteca")
     shot(app, "library")
+    # One of Horario that is not in the library: under its card's title and poster.
+    app.js("window.openAnime(app.library.weeklySchedule.find(slot => !slot.inLibrary).slug)")
+    app.until("it gives up", lambda: app.sees("Reintentar"))
+    shot(app, "anime-unknown")
 
 
 @group("errors", variant="errors")

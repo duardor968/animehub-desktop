@@ -477,7 +477,7 @@ private:
     [[nodiscard]] QList<qint64> movableToLater(double number) const;
     void fetchDetail();
     void readSchedule();
-    void loadFailed();
+    void loadFailed(const api::ApiError& error);
     // Something that can move the anime's folder changed: the next read of `downloadFolder`
     // looks for it again (in the library and on disk), and a new one is announced.
     void invalidateFolder();

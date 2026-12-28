@@ -697,7 +697,7 @@ void LibraryService::failRefresh(const QString& slug, const api::ApiError& error
     refreshing_.remove(slug);
     full_episodes_refreshing_.remove(slug);
     settle(slug);
-    emit refreshFailed(slug, error.message);
+    emit refreshFailed(slug, error);
     handleRefreshFailure(slug, error);
 }
 
@@ -834,7 +834,7 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, const QString&
                 refreshing_.remove(slug);
                 full_episodes_refreshing_.remove(slug);
                 settle(slug);
-                emit refreshFailed(slug, error.message);
+                emit refreshFailed(slug, {.message = error.message});
                 handleRefreshFailure(slug, {.message = error.message});
             };
             const auto anime = repository_.anime(slug);
@@ -865,7 +865,7 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, const QString&
                 } else if (!stored->isEmpty()) {
                     emit newEpisodes(slug, *stored);
                 }
-                emit refreshFailed(slug, result.error().message);
+                emit refreshFailed(slug, result.error());
                 handleRefreshFailure(slug, result.error());
                 return;
             }
@@ -940,7 +940,7 @@ void LibraryService::storeHeld(const QString& slug) {
         refreshing_.remove(slug);
         full_episodes_refreshing_.remove(slug);
         settle(slug);
-        emit refreshFailed(slug, stored.error().message);
+        emit refreshFailed(slug, {.message = stored.error().message});
         flushSettledFranchiseNotifications();
         scheduleMediaRepairDrain();
         return;
