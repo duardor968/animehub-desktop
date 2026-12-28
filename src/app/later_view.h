@@ -94,9 +94,10 @@ private:
     [[nodiscard]] QString sizeText(const QList<downloads::Task>& tasks) const;
     [[nodiscard]] QList<downloads::Task> missingOf(const QList<downloads::Task>& tasks) const;
     void rebuild();
-    void startThese(const QList<downloads::Task>& tasks, bool force);
+    // `why` goes in its notice, when something else than the person started it.
+    void startThese(const QList<downloads::Task>& tasks, bool force, const QString& why = {});
     void removeThese(const QList<downloads::Task>& tasks);
-    // Starts it all once its hour is here, or was while AnimeHub was closed.
+    // Starts it all once its hour is here, or was while AnimeHub was closed: the notice says so.
     void watchClock();
 
     downloads::DownloadManager& downloads_;

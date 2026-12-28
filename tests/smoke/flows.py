@@ -14,8 +14,8 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
-from fixture import (CLIP, JDOWNLOADER, connect_anilist, move_videos, slugify, speeds, true_sizes, versions,
-                     write_playlist)  # fmt: skip
+from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, move_videos, slugify, speeds,
+                     true_sizes, versions, write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -453,6 +453,25 @@ def adding_waits(app):
     expect(set(states(app, FIRST).values()) == {"queued"}, "and it waits")
     app.click("Reanudar cola", name="noticeWayOut")
     app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
+
+
+def left_with_an_hour(run, profile):
+    slow_downloads(run, profile)
+    leave_for_later(run, profile, ("Nagisa no Orchestra", "Kinmokusei"))
+
+
+@flow("later-missed", transfers=True, prepare=left_with_an_hour,
+      settings={"downloads/laterStartMs": "1773856800000"})  # fmt: skip
+def later_missed(app):
+    """Its hour, 18:00, came with AnimeHub closed: it starts on opening, and it is said why."""
+    app.until("it says what started and why", lambda: told(app) == (
+        "7 episodios de 2 animes en cola. Empezaban a las 18:00"))  # fmt: skip
+    app.page("Descargas")
+    app.until("it transfers", lambda: "downloading" in states(app, "Nagisa no Orchestra").values())
+    expect(app.js("app.later.count") == 0, "nothing left for later")
+    app.click("Deshacer")
+    app.until("it waits again", lambda: app.js("app.later.count") == 7)
+    expect(app.js("app.later.startMinute") == -1, "now without an hour")
 
 
 @flow("chosen-to-play")

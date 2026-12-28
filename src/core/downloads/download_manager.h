@@ -125,6 +125,10 @@ public:
     [[nodiscard]] DownloadSettings settings() const {
         return settings_();
     }
+    // Whether start() has read the queue: before it, an empty one says nothing.
+    [[nodiscard]] bool isLoaded() const {
+        return started_;
+    }
     // Whether this profile downloads at all (see start()).
     [[nodiscard]] bool transfersEnabled() const {
         return transfers_enabled_;

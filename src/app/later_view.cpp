@@ -14,6 +14,8 @@ namespace {
 
 // The computer may sleep past the hour: the clock is looked at every so often.
 constexpr qint64 kClockLook = 60'000;
+// Started this long after its hour, the notice says which one it was.
+constexpr qint64 kLate = 2 * kClockLook;
 
 QString without(qsizetype count) {
     return QStringLiteral("%1 sin servidores disponibles").arg(count);
@@ -197,7 +199,7 @@ void LaterView::rebuild() {
     }
 }
 
-void LaterView::startThese(const QList<Task>& tasks, bool force) {
+void LaterView::startThese(const QList<Task>& tasks, bool force, const QString& why) {
     const auto missing = missingOf(tasks);
     const bool some = missing.size() < tasks.size();
     QList<qint64> ids;
@@ -206,12 +208,17 @@ void LaterView::startThese(const QList<Task>& tasks, bool force) {
             ids.append(task.id);
         }
     }
-    requests_.start(
-        ids, force,
-        !some || missing.isEmpty() ? QString()
-        : missing.size() == 1
-            ? QStringLiteral("1 sin servidores se queda en Más tarde")
-            : QStringLiteral("%1 sin servidores se quedan en Más tarde").arg(missing.size()));
+    QStringList said;
+    if (!why.isEmpty()) {
+        said.append(why);
+    }
+    if (some && !missing.isEmpty()) {
+        said.append(
+            missing.size() == 1
+                ? QStringLiteral("1 sin servidores se queda en Más tarde")
+                : QStringLiteral("%1 sin servidores se quedan en Más tarde").arg(missing.size()));
+    }
+    requests_.start(ids, force, said.join(QStringLiteral(". ")));
 }
 
 void LaterView::start(const QString& slug, bool force) {
@@ -291,7 +298,7 @@ void LaterView::setStart(int minute) {
 void LaterView::watchClock() {
     clock_.stop();
     const auto at = settings_.laterStart();
-    if (!at.isValid() || !downloads_.transfersEnabled()) {
+    if (!at.isValid() || !downloads_.isLoaded() || !downloads_.transfersEnabled()) {
         return;
     }
     const auto left = now_().msecsTo(at);
@@ -300,7 +307,9 @@ void LaterView::watchClock() {
         return;
     }
     if (const auto held = tasks(); !held.isEmpty()) {
-        startThese(held, false);
+        const auto late = held.size() == 1 ? QStringLiteral("Empezaba a las ")
+                                           : QStringLiteral("Empezaban a las ");
+        startThese(held, false, -left >= kLate ? late + display::time(at) : QString());
         if (tasks().size() == held.size()) {
             clock_.start(static_cast<int>(kClockLook)); // it could not be saved
             return;

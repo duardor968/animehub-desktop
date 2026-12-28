@@ -44,6 +44,16 @@ class LaterViewTest final : public QObject {
         sizes_.reset();
         settings_.reset();
     }
+    // AnimeHub closed and open again: its pages are made before the queue is read.
+    void reopen() {
+        close();
+        f_.beforeStart = [this] {
+            open();
+            f_.manager->setQueueRunning(false);
+        };
+        f_.restart();
+        f_.beforeStart = {};
+    }
     void leave(const QString& slug, const QList<double>& numbers) {
         QVERIFY(
             f_.manager->enqueueMany(slug, numbers, titleOf(slug), downloads::TaskOrigin::Manual));
@@ -240,10 +250,8 @@ private slots:
     void survivesARestart() {
         leave(kFrieren, {1, 2});
         view_->setStart(23 * 60);
-        close();
-        f_.restart();
+        reopen();
         f_.manager->setQueueRunning(true);
-        open();
         QTRY_COMPARE(view_->count(), 2);
         QCOMPARE(view_->startMinute(), 23 * 60);
         QCOMPARE(view_->startText(), QStringLiteral("Empiezan a las 23:00"));
@@ -276,27 +284,38 @@ private slots:
         QCOMPARE(line(kFrieren), QStringLiteral("1 in line, 2 in line"));
         QCOMPARE(view_->startMinute(), -1);
         QCOMPARE(told_.size(), 1);
+        QCOMPARE(told_.first().first().toString(),
+                 QStringLiteral("2 episodios de Sousou no Frieren en cola. La cola está en pausa"));
         QVERIFY(!f_.manager->queueRunning()); // paused by the person, it waits with the rest
     }
 
-    // Missed with AnimeHub closed, it starts as soon as it is open.
+    // Missed with AnimeHub closed, it starts as soon as it is open, and it is said why.
     void anHourMissedStartsOnOpening() {
-        leave(kFrieren, {1});
+        leave(kFrieren, {1, 2});
         view_->setStart(23 * 60);
-        close();
-        now_ = QDateTime(QDate(2026, 12, 29), QTime(9, 0));
-        f_.restart();
-        open();
-        QTRY_COMPARE(f_.manager->heldCount(), 0);
+        now_ = QDateTime(QDate(2026, 12, 28), QTime(22, 30));
+        reopen();
+        QCOMPARE(f_.manager->heldCount(), 2); // not yet
+        QCOMPARE(view_->startMinute(), 23 * 60);
+        now_ = QDateTime(QDate(2026, 12, 28), QTime(23, 20));
+        reopen();
+        QCOMPARE(line(kFrieren), QStringLiteral("1 in line, 2 in line"));
         QCOMPARE(view_->startMinute(), -1);
+        QCOMPARE(told_.size(), 1);
+        const auto said = told_.first().first().toString();
+        QVERIFY2(said.startsWith(QStringLiteral("2 episodios de Sousou no Frieren en cola")),
+                 qPrintable(said));
+        QVERIFY2(said.endsWith(QStringLiteral("Empezaban a las 23:00")), qPrintable(said));
+        view_->requests()->undo();
+        QCOMPARE(line(kFrieren), QStringLiteral("1 held, 2 held"));
+        QCOMPARE(view_->startMinute(), -1); // and it waits for the person
     }
 
     // With nothing left by then, it is forgotten: what is added after it waits for the person.
     void anHourWithNothingIsForgotten() {
         view_->setStart(23 * 60);
         now_ = QDateTime(QDate(2026, 12, 28), QTime(23, 1));
-        close();
-        open();
+        reopen();
         QCOMPARE(view_->startMinute(), -1);
         leave(kFrieren, {1});
         QTest::qWait(80);

@@ -323,6 +323,7 @@ struct FakeDownloadFixture {
     std::chrono::milliseconds saveRetryInterval{20};
     std::chrono::milliseconds undoTime{20};
     std::function<qint64(const QString&)> freeSpace; // the disk's when empty
+    std::function<void()> beforeStart; // what the app makes on the queue before it is read
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -372,6 +373,7 @@ struct FakeDownloadFixture {
         saveRetryInterval = std::chrono::milliseconds(20);
         undoTime = std::chrono::milliseconds(20);
         freeSpace = {};
+        beforeStart = {};
         if (start_manager) {
             makeManager();
         }
@@ -426,6 +428,9 @@ struct FakeDownloadFixture {
                                                    .maxExtraForced = maxExtraForced,
                                                    .schedule = schedule};
             });
+        if (beforeStart) {
+            beforeStart();
+        }
         manager->start(transfers);
     }
 
