@@ -579,19 +579,25 @@ void AnimeView::notifyChanges() {
 AnimeView::Summary AnimeView::summarize() const {
     Summary summary;
     const auto& list = episodes_.episodes();
+    QSet<QString> files;
     for (const auto& episode : list) {
         const bool watched = episode.state == WatchState::Watched;
         summary.watched += watched ? 1 : 0;
         summary.watching = summary.watching || episode.state == WatchState::Watching;
         if (!episode.filePath.isEmpty()) {
             ++summary.onDisk;
-            summary.diskBytes += episode.fileSize;
+            if (!files.contains(episode.filePath)) { // one may hold several episodes
+                files.insert(episode.filePath);
+                summary.diskBytes += episode.fileSize;
+            }
             summary.watchedOnDisk = summary.watchedOnDisk || watched;
         }
     }
     summary.missing = episodes_.offer([](const auto&) { return true; });
     summary.unwatchedMissing =
         episodes_.offer([](const auto& episode) { return episode.state != WatchState::Watched; });
+
+    summary.canBeCleaned = canBeCleaned(files);
 
     // The series' downloads as the Downloads page counts them: every one still listed.
     double transferred = 0;
@@ -1302,14 +1308,13 @@ QVariantList AnimeView::figures() const {
         const auto clean = QStringLiteral("clean");
         const auto bin = QStringLiteral("Mover a la Papelera");
         // Counted as "Vistos" is: "12/13 · 2,3 GB". The size goes with what frees it, once.
-        const auto count =
-            QStringLiteral("%1/%2").arg(display::count(summary_.onDisk),
-                                        display::count(episodeCount()));
+        const auto count = QStringLiteral("%1/%2").arg(display::count(summary_.onDisk),
+                                                       display::count(episodeCount()));
         const auto separator = QStringLiteral(" · ");
-        figures.append(!canBeCleaned() ? figure(caption, single() ? size : count + separator + size)
-                       : single()
-                           ? actionable(figure(caption, size), clean, bin)
-                           : actionable(figure(caption, count), clean, bin + separator + size));
+        figures.append(
+            !summary_.canBeCleaned ? figure(caption, single() ? size : count + separator + size)
+            : single()             ? actionable(figure(caption, size), clean, bin)
+                       : actionable(figure(caption, count), clean, bin + separator + size));
     }
     if (const int failed = summary_.failed - (alone && own_failed ? 1 : 0); failed > 0) {
         figures.append(figure(QStringLiteral("Con error"),
@@ -1610,7 +1615,7 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
     undo_ = [this, change = std::move(change), binned] {
         report(services_.library.undo(change));
         if (binned) {
-            sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files.size());
+            sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files);
         }
     };
     emit undoable(!binned ? text
@@ -1816,11 +1821,20 @@ QList<double> AnimeView::queuedNumbers() const {
     return queued;
 }
 
-bool AnimeView::canBeCleaned() const {
-    // Without how many it will have, one still airing is not whole.
-    const bool whole = summary_.watched > 0 && summary_.watched >= episodeCount() &&
-                       (source().episodeCount || !airing());
-    return whole && summary_.onDisk > 0 && queuedNumbers().isEmpty();
+bool AnimeView::canBeCleaned(const QSet<QString>& files) const {
+    // Nothing after the last one watched, either: an episode 0 counts as one of those it has.
+    const bool whole = record_ && record_->finished() && !record_->resumeNumber;
+    const auto& list = episodes_.episodes();
+    if (!whole || files.isEmpty() || !queuedNumbers().isEmpty() ||
+        std::ranges::any_of(list, [](const auto& episode) {
+            return !episode.filePath.isEmpty() && episode.state != WatchState::Watched;
+        })) {
+        return false;
+    }
+    // All of it goes: nothing on a disk that is out, nor what another episode needs.
+    const auto shared = services_.library.repository().sharesFiles(slug_);
+    return shared && !*shared &&
+           std::ranges::all_of(files, [](const QString& path) { return QFileInfo::exists(path); });
 }
 
 void AnimeView::trashWatched() {
@@ -1840,13 +1854,14 @@ void AnimeView::trashWatched() {
         return;
     }
     // What did go can come back, also when something stayed.
-    offerRestore((single()              ? QStringLiteral("Archivo en la Papelera · ")
-                  : trashed->count == 1 ? QStringLiteral("1 episodio en la Papelera · ")
-                                        : QStringLiteral("%1 episodios en la Papelera · ")
-                                              .arg(display::count(trashed->count))) +
-                     display::bytes(trashed->bytes) +
-                     (kept.isEmpty() ? QString() : QStringLiteral(". ") + kept),
-                 trashed->files);
+    const int gone = library::episodesIn(trashed->files);
+    offerRestore(
+        (single()    ? QStringLiteral("Archivo en la Papelera · ")
+         : gone == 1 ? QStringLiteral("1 episodio en la Papelera · ")
+                     : QStringLiteral("%1 episodios en la Papelera · ").arg(display::count(gone))) +
+            display::bytes(trashed->bytes) +
+            (kept.isEmpty() ? QString() : QStringLiteral(". ") + kept),
+        trashed->files);
 }
 
 // Files in the bin can come back with "Deshacer".
@@ -1856,17 +1871,18 @@ void AnimeView::offerRestore(const QString& text, QList<library::TrashedFile> fi
         return;
     }
     undo_ = [this, slug = slug_, files = std::move(files)] {
-        sayRestored(services_.library.restore(slug, files), files.size());
+        sayRestored(services_.library.restore(slug, files), files);
     };
     emit undoable(text);
 }
 
-void AnimeView::sayRestored(const library::Stored<int>& restored, qsizetype files) {
+void AnimeView::sayRestored(const library::Stored<int>& restored,
+                            const QList<library::TrashedFile>& files) {
     if (!restored) {
         emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                          display::storageError(restored.error().message),
                      true);
-    } else if (const auto missing = files - *restored; missing > 0) {
+    } else if (const auto missing = library::filesIn(files) - *restored; missing > 0) {
         emit message(missing == 1 ? QStringLiteral("Un archivo ya no está en la Papelera.")
                                   : QStringLiteral("%1 archivos ya no están en la Papelera.")
                                         .arg(display::count(missing)),

@@ -284,6 +284,9 @@ QString leftOnDisk(const std::map<library::Kept, int>& kept) {
     // Being somewhere, and not fitting: "está en uso", "no cabe en la Papelera".
     const auto why = kept.size() > 1                   ? keptText(kept)
                      : reason == library::Kept::TooBig ? left(reason, count)
+                     : reason == library::Kept::Shared
+                         ? (count == 1 ? QStringLiteral("contiene otros episodios")
+                                       : QStringLiteral("contienen otros episodios"))
                      : count == 1 ? QStringLiteral("está ") + left(reason, count)
                                   : QStringLiteral("están ") + left(reason, count);
     return (files == 1

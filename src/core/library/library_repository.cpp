@@ -2327,6 +2327,20 @@ Stored<void> LibraryRepository::pruneUnreferencedFile(const QString& path) {
     return {};
 }
 
+Stored<bool> LibraryRepository::sharesFiles(const QString& slug) const {
+    auto query = database_.run(
+        QStringLiteral("SELECT EXISTS(SELECT 1 FROM episode_file mine JOIN episode_file other ON "
+                       "other.file_id = mine.file_id JOIN episode e ON e.slug = other.slug AND "
+                       "e.number = other.number WHERE mine.slug = ? AND (e.slug <> mine.slug OR "
+                       "e.state <> 2))"),
+        {slug});
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    query->next();
+    return query->value(0).toBool();
+}
+
 Stored<QList<std::tuple<QString, double>>>
 LibraryRepository::episodeFileMappings(const QString& path) const {
     auto query = database_.run(

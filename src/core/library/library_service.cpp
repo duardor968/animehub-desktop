@@ -505,6 +505,22 @@ void LibraryService::leaveFolder(const QString& folder) const {
     }
 }
 
+qsizetype filesIn(const QList<TrashedFile>& files) {
+    QSet<QString> paths;
+    for (const auto& file : files) {
+        paths.insert(file.path);
+    }
+    return paths.size();
+}
+
+int episodesIn(const QList<TrashedFile>& files) {
+    QSet<double> episodes;
+    for (const auto& file : files) {
+        episodes.insert(file.number);
+    }
+    return static_cast<int>(episodes.size());
+}
+
 Stored<Trashed> LibraryService::trashWatched(const QString& slug, const QList<double>& keep) {
     return trash(
         slug,
@@ -575,6 +591,9 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
         }
     }
     Trashed trashed;
+    if (!protected_paths.isEmpty()) {
+        trashed.kept[Kept::Shared] = static_cast<int>(protected_paths.size());
+    }
     std::optional<storage::StorageError> error;
     bool touched = false;
     for (const auto& episode : *episodes) {

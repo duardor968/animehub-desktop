@@ -138,6 +138,28 @@ struct Fixture {
                                  root.filePath(QStringLiteral("a%1.mkv").arg(number)), kGigabyte));
     }
 
+    // With its file there, `path` of the folder or one of its own.
+    bool store(double number, const QString& name = {}, qint64 size = kGigabyte) {
+        const auto path =
+            root.filePath(name.isEmpty() ? QStringLiteral("a%1.mkv").arg(number) : name);
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(QByteArray(2048, 'v')) > 0 &&
+               repo->setEpisodeFile(QStringLiteral("a"), number, path, size);
+    }
+
+    // A bin that is a folder: nothing goes to the system's.
+    void binIn(const QString& folder) {
+        library = std::make_unique<library::LibraryService>(
+            *repo, *api, nullptr,
+            [folder](const QString& path,
+                     qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
+                const auto to = QDir(folder).filePath(QFileInfo(path).fileName());
+                return QFile::rename(path, to) ? std::expected<QString, platform::TrashProblem>(to)
+                                               : std::unexpected(platform::TrashProblem::Refused);
+            },
+            [](const QString& from, const QString& path) { return QFile::rename(from, path); });
+    }
+
     bool add(double number, TaskState state, qint64 done = 0, qint64 total = 0) {
         auto task = queue->create(QStringLiteral("a"), number, QStringLiteral("Anime"),
                                   api::Audio::Sub, downloads::TaskOrigin::Manual,
@@ -932,7 +954,7 @@ private slots:
         Fixture f;
         QVERIFY(f.open(api::AnimeStatus::Finished, 1, 3));
         QVERIFY(f.repo->setWatchedThrough(QStringLiteral("a"), 2));
-        QVERIFY(f.keep(1) && f.keep(3));
+        QVERIFY(f.store(1) && f.store(3));
         f.show();
         const auto action = [&on_disk](const Fixture& of) {
             for (const auto& figure : of.view->figures()) {
@@ -952,16 +974,17 @@ private slots:
         Fixture q;
         QVERIFY(q.open(api::AnimeStatus::Finished, 1, 3));
         QVERIFY(q.repo->setWatchedThrough(QStringLiteral("a"), 3));
-        QVERIFY(q.keep(1) && q.keep(3) && q.add(2, TaskState::Paused));
+        QVERIFY(q.store(1) && q.store(3) && q.add(2, TaskState::Paused));
         q.show();
         QCOMPARE(action(q), QString());
         QCOMPARE(value(q.view->figures(), on_disk), QStringLiteral("2/3 · 2,0 GB"));
 
-        // Of one that still airs, all there is is not all there will be.
+        // Of one that still airs, all there is is not all there will be; nor is it when as many as
+        // it will have are watched, as a special may be one of them.
         Fixture g;
-        QVERIFY(g.open(api::AnimeStatus::Airing, 1, 3));
-        QVERIFY(g.repo->setWatchedThrough(QStringLiteral("a"), 3));
-        QVERIFY(g.keep(3));
+        QVERIFY(g.open(api::AnimeStatus::Airing, 0, 2));
+        QVERIFY(g.repo->setWatchedThrough(QStringLiteral("a"), 2));
+        QVERIFY(g.store(2));
         auto anime = g.repo->anime(QStringLiteral("a"))->value();
         QVERIFY(g.db->run(QStringLiteral("UPDATE anime SET episode_count = NULL"))); // nor known
         g.show();
@@ -970,10 +993,75 @@ private slots:
         QVERIFY(g.repo->saveSnapshot(anime));
         g.library->announce(QStringLiteral("a"));
         QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/4 · 1,0 GB"));
-        anime.episodeCount = 3; // its last one is out, though it is not said to be over yet
+        anime.episodeCount = 3;
         QVERIFY(g.repo->saveSnapshot(anime));
         g.library->announce(QStringLiteral("a"));
-        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3"));
+        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3 · 1,0 GB"));
+        QCOMPARE(action(g), QString());
+        anime.status = api::AnimeStatus::Finished;
+        QVERIFY(g.repo->saveSnapshot(anime));
+        g.library->announce(QStringLiteral("a"));
+        QCOMPARE(action(g), QStringLiteral("Mover a la Papelera · 1,0 GB"));
+
+        // What is not there cannot be moved: a disk that is out, for one.
+        QVERIFY(QFile::rename(g.root.filePath(QStringLiteral("a2.mkv")),
+                              g.root.filePath(QStringLiteral("away.mkv"))));
+        g.library->announce(QStringLiteral("a"));
+        QCOMPARE(action(g), QString());
+        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3 · 1,0 GB"));
+    }
+
+    // One file with several episodes is one file: once in what it takes, and back once. While
+    // another anime has it too, it stays.
+    void cleansAFileOfSeveralEpisodesOnce() {
+        const auto slug = QStringLiteral("a");
+        const auto on_disk = QStringLiteral("En disco");
+        const auto one = QStringLiteral("1-2.mkv");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 2));
+        const auto bin = f.root.filePath(QStringLiteral("bin"));
+        QVERIFY(QDir().mkpath(bin));
+        f.binIn(bin);
+        QVERIFY(f.repo->setWatchedThrough(slug, 2));
+        QVERIFY(f.store(1, one, 2048) && f.store(2, one, 2048));
+        const auto whole = everythingIn(*f.db);
+        f.show();
+        const auto action = [&] {
+            for (const auto& figure : f.view->figures()) {
+                if (figure.toMap().value(QStringLiteral("caption")).toString() == on_disk) {
+                    return figure.toMap().value(QStringLiteral("action")).toString();
+                }
+            }
+            return QString();
+        };
+        QCOMPARE(action(), QStringLiteral("Mover a la Papelera · 2 KB"));
+        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        QSignalSpy said(f.view.get(), &AnimeView::message);
+        f.view->trashWatched();
+        QVERIFY(offers.size() == 1 && offers.first().first().toString().startsWith(
+                                          QStringLiteral("2 episodios en la Papelera · ")));
+        f.view->undo();
+        QCOMPARE(said.size(), 0);
+        COMPARE_LIBRARY(everythingIn(*f.db), whole);
+        QCOMPARE(action(), QStringLiteral("Mover a la Papelera · 2 KB"));
+
+        library::AnimeRecord other;
+        other.slug = QStringLiteral("b");
+        other.title = QStringLiteral("Other");
+        QVERIFY(f.repo->saveSnapshot(other) && f.repo->setInLibrary(other.slug, true));
+        api::Episode episode;
+        episode.number = 1;
+        QVERIFY(f.repo->syncEpisodes(other.slug, {episode}, false));
+        QVERIFY(f.repo->setEpisodeFile(other.slug, 1, f.root.filePath(one), 2048));
+        f.library->announce(slug);
+        QCOMPARE(action(), QString());
+        QCOMPARE(value(f.view->figures(), on_disk), QStringLiteral("2/2 · 2 KB"));
+        // From the menu, which offers the watched ones of any anime: it says why it stays.
+        f.view->trashWatched();
+        QCOMPARE(said.size(), 1);
+        QCOMPARE(said.first().first().toString(),
+                 QStringLiteral("Un archivo sigue en el disco: contiene otros episodios."));
+        QVERIFY(QFile::exists(f.root.filePath(one)));
     }
 
     // It counts on what the anime will have, as the cards of the library: not whole while some are
@@ -1627,15 +1715,7 @@ private slots:
         f.downloads = f.root.filePath(QStringLiteral("Anime"));
         const auto bin = f.root.filePath(QStringLiteral("bin"));
         QVERIFY(QDir().mkpath(bin) && QDir().mkpath(f.downloads));
-        f.library = std::make_unique<library::LibraryService>(
-            *f.repo, *f.api, nullptr,
-            [&bin](const QString& path,
-                   qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
-                const auto to = QDir(bin).filePath(QFileInfo(path).fileName());
-                return QFile::rename(path, to) ? std::expected<QString, platform::TrashProblem>(to)
-                                               : std::unexpected(platform::TrashProblem::Refused);
-            },
-            [](const QString& from, const QString& path) { return QFile::rename(from, path); });
+        f.binIn(bin);
         const auto slug = QStringLiteral("a");
         const auto path = [&f](int number) {
             return QDir(f.downloads).filePath(QStringLiteral("a%1.mkv").arg(number));

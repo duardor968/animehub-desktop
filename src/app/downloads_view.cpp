@@ -2553,7 +2553,8 @@ void DownloadsView::trashSeries(const QString& slug) {
     completed_dirty_ = true;
     // What did go can come back, also when something stayed.
     const auto rows = kept.isEmpty() ? manager_.removeAll(finishedOf(slug)) : QList<Task>();
-    const auto text = count(trashed->count, QStringLiteral("1 episodio movido a la Papelera"),
+    const auto text = count(library::episodesIn(trashed->files),
+                            QStringLiteral("1 episodio movido a la Papelera"),
                             QStringLiteral("%1 episodios movidos a la Papelera")) +
                       QStringLiteral(" · ") + display::bytes(trashed->bytes) +
                       (kept.isEmpty() ? QString() : QStringLiteral(". ") + kept);
@@ -2573,7 +2574,7 @@ void DownloadsView::trashSeries(const QString& slug) {
             return;
         }
         manager_.putBack(rows);
-        sayMissingInBin(files.size() - *restored);
+        sayMissingInBin(library::filesIn(files) - *restored);
     };
     emit undoable(text);
 }
@@ -2644,7 +2645,7 @@ void DownloadsView::tellBinned() {
                              true);
                 continue;
             }
-            missing += binned.files.size() - *restored;
+            missing += library::filesIn(binned.files) - *restored;
         }
         invalidateDiskCache();
         completed_dirty_ = true;

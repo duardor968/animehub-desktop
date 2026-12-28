@@ -13,6 +13,7 @@
 #include "schedule.h"
 
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
@@ -464,6 +465,7 @@ private:
         int onDisk = 0;
         qint64 diskBytes = 0;
         bool watchedOnDisk = false;
+        bool canBeCleaned = false; // watched whole, and all of it can go to the bin
         bool watching = false;
         bool running = false;
         bool paused = false;
@@ -502,7 +504,7 @@ private:
     [[nodiscard]] QString folderPath() const;
     [[nodiscard]] Summary summarize() const;
     // Seen to its end, with files that only take room: all of them can go.
-    [[nodiscard]] bool canBeCleaned() const;
+    [[nodiscard]] bool canBeCleaned(const QSet<QString>& files) const;
     // The numbers in the queue: what is on its way back is not cleaned.
     [[nodiscard]] QList<double> queuedNumbers() const;
     // How many episodes it has or will have: those announced, or those there are if they are more.
@@ -541,7 +543,8 @@ private:
     [[nodiscard]] QList<double> everyNumber() const;
     void offerRestore(const QString& text, QList<library::TrashedFile> files);
     // Of `files` in the bin, those that did not come back.
-    void sayRestored(const library::Stored<int>& restored, qsizetype files);
+    void sayRestored(const library::Stored<int>& restored,
+                     const QList<library::TrashedFile>& files);
     // Says it when a change of the person's record (a mark, a score) brought it in.
     void announceJoined(bool was_in_library);
 

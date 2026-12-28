@@ -55,6 +55,10 @@ struct Trashed {
     QList<TrashedFile> files;
 };
 
+// How many files and episodes they are: a file with several episodes is there once for each.
+[[nodiscard]] qsizetype filesIn(const QList<TrashedFile>& files);
+[[nodiscard]] int episodesIn(const QList<TrashedFile>& files);
+
 // The paths of the library that may lead to one same file through a link on their way: those of
 // one same file name. Which ones do, the disk says.
 class NameSakes {

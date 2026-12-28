@@ -248,6 +248,8 @@ public:
     Stored<void> removeEpisodeFile(const QString& slug, double number, const QString& path);
     [[nodiscard]] Stored<QList<std::tuple<QString, double>>>
     episodeFileMappings(const QString& path) const;
+    // Whether a file of `slug` holds an episode not watched, or one of another anime.
+    [[nodiscard]] Stored<bool> sharesFiles(const QString& slug) const;
     // Explicit episode mapping only. Importing an unwatched duplicate cannot erase watch state.
     Stored<void> importEpisodeFile(const QString& slug, double number, const QString& path,
                                    qint64 size, bool watched);

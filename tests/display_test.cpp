@@ -20,6 +20,8 @@ private slots:
                  QStringLiteral("2 archivos siguen en el disco: no caben en la Papelera."));
         QCOMPARE(display::leftOnDisk({{Kept::NoBin, 1}}),
                  QStringLiteral("Un archivo sigue en el disco: está en un disco sin Papelera."));
+        QCOMPARE(display::leftOnDisk({{Kept::Shared, 2}}),
+                 QStringLiteral("2 archivos siguen en el disco: contienen otros episodios."));
         QCOMPARE(display::leftOnDisk({{Kept::InUse, 2}, {Kept::TooBig, 1}}),
                  QStringLiteral("3 archivos siguen en el disco: 2 en uso, 1 no cabe en la "
                                 "Papelera."));
