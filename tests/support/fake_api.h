@@ -4,6 +4,7 @@
 #include "http_test_server.h"
 
 #include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -96,15 +97,17 @@ public:
         works.insert(slug, {.status = status, .episodes = episodes});
         const auto path = "/api/v1/anime/" + slug.toUtf8();
         server_.route("GET", path, [this, slug](const Request& request) {
-            refreshes.append({.slug = slug, .asOf = valueOf(request, "asOf")});
+            refreshes.append({.slug = slug,
+                              .asOf = valueOf(request, "asOf"),
+                              .episodesAsOf = early_.take(slug)});
             return work(slug, false, 1);
         });
         server_.route("GET", path + "/episodes", [this, slug](const Request& request) {
             const auto last =
                 std::ranges::find(refreshes.rbegin(), refreshes.rend(), slug, &Refresh::slug);
-            if (last != refreshes.rend()) {
-                last->episodesAsOf = valueOf(request, "asOf");
-            }
+            // Both are asked for at once: either may arrive first.
+            (last != refreshes.rend() ? last->episodesAsOf : early_[slug]) =
+                valueOf(request, "asOf");
             return work(slug, true, std::max(1, valueOf(request, "page").toInt()));
         });
         return works[slug];
@@ -233,6 +236,7 @@ private:
                 .headers = {{"Content-Type", "application/json"}}};
     }
 
+    QHash<QString, QString> early_; // the asOf of episodes that came before their work
     HttpTestServer server_;
 };
 
