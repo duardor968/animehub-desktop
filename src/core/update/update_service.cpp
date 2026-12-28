@@ -1,11 +1,13 @@
 #include "update_service.h"
 
 #include "backup/backup_archive.h"
+#include "platform/file_use.h"
 #include "release_notes.h"
 #include "util/file_names.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -18,6 +20,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QThread>
 #include <QUuid>
 
 #include <algorithm>
@@ -27,6 +30,7 @@
 #include "platform/native_path_win.h"
 
 #include <tlhelp32.h>
+#include <wtsapi32.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -41,6 +45,8 @@ constexpr int kKeepPreUpdateBackups = 3;
 // The updater, and the copy of it that runs from the work folder, so that it can change itself too.
 const auto kHelper = QStringLiteral("AnimeHubUpdater.exe");
 const auto kRunningHelper = QStringLiteral("AnimeHubUpdater-run.exe");
+// Another copy, that waits for that one to end and opens AnimeHub.
+const auto kOpener = QStringLiteral("AnimeHubOpener.exe");
 
 QString workFolder(const QString& install_dir) {
     return QDir(install_dir).filePath(QStringLiteral(".update"));
@@ -306,8 +312,20 @@ bool UpdateService::isEarlierCopyStarting(const QString& install_dir) {
 #endif
 }
 
+bool UpdateService::isEarlierCopy(const QString& install_dir, qint64 process) {
+#ifdef Q_OS_WIN
+    return anyEarlierCopy(install_dir,
+                          [process](DWORD running) { return qint64{running} == process; });
+#else
+    Q_UNUSED(install_dir);
+    Q_UNUSED(process);
+    return false;
+#endif
+}
+
 void UpdateService::removeEarlierCopy(const QString& install_dir) {
     QDir(asideFolder(install_dir)).removeRecursively();
+    QFile::remove(QDir(workFolder(install_dir)).filePath(kOpener));
 }
 
 std::optional<UpdateService::RunningUpdate>
@@ -334,6 +352,60 @@ UpdateService::runningUpdate(const QString& install_dir) {
 #else
     Q_UNUSED(install_dir);
     return std::nullopt;
+#endif
+}
+
+void UpdateService::openOnceUpdated(const QString& install_dir, const QString& new_version,
+                                    const QStringList& arguments, bool quiet) {
+#ifdef Q_OS_WIN
+    using namespace std::chrono_literals;
+    const QDir work(workFolder(install_dir));
+    const auto opener = work.filePath(kOpener);
+    QStringList order{QStringLiteral("--open-once-updated"), new_version};
+    if (quiet) {
+        order << QStringLiteral("--quiet");
+    }
+    order << QStringLiteral("--") << arguments;
+    // One that waits already gives way: this one tells from the start again when it takes long.
+    const auto replace = [folder = QFileInfo(work.path()).canonicalFilePath()](
+                             DWORD process, const QString& running) {
+        if (util::isInside(running, folder)) {
+            platform::endProcess(process);
+        }
+        return false;
+    };
+    // An antivirus may hold it for a moment. Not for long: the updater insists for 3 s on a file
+    // that this AnimeHub has loaded.
+    const QDeadlineTimer limit(1500ms);
+    while (true) {
+        (void)anyProcess(kOpener, replace);
+        QFile::remove(opener);
+        if (QFile::copy(QDir(install_dir).filePath(kHelper), opener) &&
+            QProcess::startDetached(opener, order, work.path())) {
+            return;
+        }
+        if (limit.hasExpired()) {
+            break;
+        }
+        QThread::sleep(50ms);
+    }
+    if (!quiet) {
+        // Of the system, and not of this AnimeHub, that has to end.
+        std::wstring title = L"AnimeHub";
+        std::wstring text = L"AnimeHub se está actualizando.\n\nVuelve a abrirlo en un momento.";
+        const auto bytes = [](const std::wstring& string) {
+            return static_cast<DWORD>(string.size() * sizeof(wchar_t));
+        };
+        DWORD answer = 0;
+        WTSSendMessageW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, title.data(), bytes(title),
+                        text.data(), bytes(text), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND, 0,
+                        &answer, FALSE);
+    }
+#else
+    Q_UNUSED(install_dir);
+    Q_UNUSED(new_version);
+    Q_UNUSED(arguments);
+    Q_UNUSED(quiet);
 #endif
 }
 

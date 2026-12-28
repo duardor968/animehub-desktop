@@ -168,7 +168,7 @@ if(WIN32)
     platform/link_scheme_win.cpp
     platform/process_job_win.cpp platform/system_proxy_win.cpp platform/trash_win.cpp)
   target_link_libraries(animehub-core PRIVATE bcrypt advapi32 dxgi ole32 oleaut32 rstrtmgr
-    runtimeobject shell32 shlwapi user32 winhttp)
+    runtimeobject shell32 shlwapi user32 winhttp wtsapi32)
 elseif(LINUX)
   # AES from OpenSSL's libcrypto and secrets in the desktop's keyring (Secret Service).
   find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)

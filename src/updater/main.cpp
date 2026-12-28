@@ -1,6 +1,7 @@
 // Zero-Qt, zero-network Win32 updater helper for AnimeHub Desktop.
 // Applies a verified staging plan, monitors post-update startup health via a Win32 Named Event,
 // and rolls back both binaries and SQLite library backup automatically on crash or timeout.
+// Also opens AnimeHub once an update ends, for whoever opened it meanwhile.
 
 #include <windows.h>
 
@@ -10,14 +11,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -1131,6 +1135,86 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
     return 10;
 }
 
+// --- Opening AnimeHub once an update ends ---
+
+// An AnimeHub opened while its folder is updated ends at once, and a copy of this program in
+// `.update` opens it later: as long as it ran, the updater could not put back the files it has
+// loaded. The version that asks for it may be the one before or after this one: what it is called
+// with stays as it is.
+struct Opening {
+    std::string newVersion;
+    bool quiet = false; // nobody is waiting for it at the screen
+    ULONGLONG tellAfterMs = 10'000;
+    ULONGLONG giveUpAfterMs = 600'000;
+    std::vector<std::wstring> args;
+};
+
+void tell(const wchar_t* text) {
+    MessageBoxW(nullptr, text, L"AnimeHub", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+}
+
+std::string installedVersion(const fs::path& install) {
+    std::ifstream in(install / L"installed-manifest.json", std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+    const auto manifest = JsonParser(content).parse();
+    const auto* version = manifest ? manifest->field("version") : nullptr;
+    return version != nullptr ? version->asString() : std::string{};
+}
+
+int runOpenOnceUpdated(const Opening& opening) {
+    std::array<wchar_t, 32768> self{};
+    GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+    const fs::path work = fs::path(self.data()).parent_path();
+    const fs::path install = work.parent_path();
+    const auto updating = [&] {
+        return isExecutableRunningAtPath(work / L"AnimeHubUpdater-run.exe") ||
+               isExecutableRunningAtPath(install / L"AnimeHubUpdater.exe");
+    };
+    const auto since = GetTickCount64();
+    bool told = opening.quiet;
+    static std::atomic_bool on_screen = false; // the box goes with this process
+    while (updating()) {
+        const auto waited = GetTickCount64() - since;
+        if (waited >= opening.giveUpAfterMs && !on_screen) { // read, or with nobody to read it
+            return 11;
+        }
+        if (!told && waited >= opening.tellAfterMs) {
+            told = on_screen = true;
+            std::thread([] {
+                tell(L"AnimeHub se está actualizando.\n\nSe abrirá en cuanto termine. Si no "
+                     L"termina, reinicia el equipo: tu biblioteca y tus descargas se conservan.");
+                on_screen = false;
+            }).detach();
+        }
+        Sleep(kFileOpRetryDelayMs);
+    }
+
+    // Gone back, the updater may have opened the version before: that one, opened twice at once,
+    // would not know of the other. The one that asked for this may still be ending. Its options may
+    // be unknown to that version.
+    const fs::path app = install / L"AnimeHub.exe";
+    const bool updated = installedVersion(install) == opening.newVersion;
+    for (int attempt = 0; !updated && isExecutableRunningAtPath(app); ++attempt) {
+        if (attempt == kFileOpRetries) {
+            return 0;
+        }
+        Sleep(kFileOpRetryDelayMs);
+    }
+    PROCESS_INFORMATION process{};
+    for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
+        if (launchProcess(app, updated ? opening.args : std::vector<std::wstring>{}, process)) {
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            return 0;
+        }
+        Sleep(kFileOpRetryDelayMs);
+    }
+    tell(L"No se pudo abrir AnimeHub: faltan archivos del programa o están dañados.\n\nVuelve a "
+         L"instalar AnimeHub: tu biblioteca y tus descargas se conservan.");
+    return 12;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -1147,10 +1231,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool no_relaunch = false;
     bool no_rollback_relaunch = false;
     DWORD health_timeout_ms = kDefaultHealthWaitMs;
+    std::optional<Opening> opening;
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view arg(argv[i]);
-        if (arg == L"--apply" && i + 1 < argc) {
+        if (arg == L"--open-once-updated" && i + 1 < argc) {
+            opening = Opening{.newVersion = wideToUtf8(argv[++i])};
+        } else if (opening && arg == L"--quiet") {
+            opening->quiet = true;
+        } else if (opening && arg == L"--tell-after-ms" && i + 1 < argc) {
+            opening->tellAfterMs = std::wcstoull(argv[++i], nullptr, 10);
+        } else if (opening && arg == L"--give-up-after-ms" && i + 1 < argc) {
+            opening->giveUpAfterMs = std::wcstoull(argv[++i], nullptr, 10);
+        } else if (opening && arg == L"--") {
+            opening->args.assign(argv + i + 1, argv + argc);
+            break;
+        } else if (arg == L"--apply" && i + 1 < argc) {
             plan_path = fs::path(argv[++i]);
         } else if (arg == L"--no-relaunch") {
             no_relaunch = true;
@@ -1167,6 +1263,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     LocalFree(argv);
 
+    if (opening) {
+        return runOpenOnceUpdated(*opening);
+    }
     if (plan_path.empty()) {
         return 1;
     }

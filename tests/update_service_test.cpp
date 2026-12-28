@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -23,6 +24,7 @@
 
 #include <array>
 #include <functional>
+#include <thread>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -130,6 +132,22 @@ QString readSampleSqliteMarker(const QString& db_path) {
 // Handles `--post-update-verify <token>` when this test binary is copied as a fake AnimeHub.exe
 // inside a QTemporaryDir during real AnimeHubUpdater.exe end-to-end swap & rollback tests.
 int maybeRunStubVerifyMode(int argc, char** argv) {
+    // As the AnimeHub that is opened once an update ends: writes down how, one line per start.
+    if (QFileInfo(QString::fromLocal8Bit(argv[0])).fileName() == u"AnimeHub.exe" &&
+        (argc < 2 || QByteArrayView(argv[1]) != "--post-update-verify")) {
+        const QCoreApplication app(argc, argv);
+        const QDir folder(QCoreApplication::applicationDirPath());
+        QFile opened(folder.filePath(QStringLiteral("opened.txt")));
+        if (!opened.open(QIODevice::Append)) {
+            return 1;
+        }
+        opened.write(QCoreApplication::arguments().sliced(1).join(u'|').toUtf8() + '\n');
+        opened.close();
+        while (QFileInfo::exists(folder.filePath(QStringLiteral("stay-open")))) {
+            QThread::sleep(std::chrono::milliseconds(20));
+        }
+        return 0;
+    }
     QString token;
     QString data_dir;
     for (int i = 1; i < argc; ++i) {
@@ -207,6 +225,115 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
 }
 
 #ifdef Q_OS_WIN
+// A folder that an updater is at work in, and the program that opens AnimeHub once it ends.
+class UpdatedFolder {
+public:
+    explicit UpdatedFolder(const QString& installed)
+        : folder_(temp_.filePath(QStringLiteral("install"))) {
+        const auto self = QCoreApplication::applicationFilePath();
+        writeFileBytes(path(QStringLiteral(".update/stub-behavior.txt")), "stay");
+        writeFileBytes(path(QStringLiteral("installed-manifest.json")),
+                       QJsonDocument(QJsonObject{{QStringLiteral("version"), installed}}).toJson());
+        ready_ = QFile::copy(self, path(QStringLiteral("AnimeHub.exe"))) &&
+                 QFile::copy(self, path(QStringLiteral(".update/AnimeHubUpdater-run.exe"))) &&
+                 QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE),
+                             path(QStringLiteral("AnimeHubUpdater.exe")));
+        updater_.start(path(QStringLiteral(".update/AnimeHubUpdater-run.exe")),
+                       {QStringLiteral("--post-update-verify"), QStringLiteral("updating")});
+        ready_ = updater_.waitForStarted() && ready_;
+    }
+    ~UpdatedFolder() {
+        endUpdate();
+        QFile::remove(path(QStringLiteral("stay-open")));
+    }
+    UpdatedFolder(const UpdatedFolder&) = delete;
+    UpdatedFolder& operator=(const UpdatedFolder&) = delete;
+
+    [[nodiscard]] bool isReady() const {
+        return ready_;
+    }
+    [[nodiscard]] QString path(const QString& name = {}) const {
+        return QDir(folder_).filePath(name);
+    }
+    // How AnimeHub was opened, one line per start.
+    [[nodiscard]] QByteArrayList opened() const {
+        auto lines = readFileBytes(path(QStringLiteral("opened.txt"))).split('\n');
+        lines.removeLast();
+        return lines;
+    }
+    bool endUpdate() {
+        updater_.closeWriteChannel();
+        return updater_.state() == QProcess::NotRunning || updater_.waitForFinished();
+    }
+    void startOpener(QProcess& opener, const QStringList& options,
+                     const QStringList& arguments) const {
+        const auto program = path(QStringLiteral(".update/AnimeHubOpener.exe"));
+        QVERIFY(QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE), program));
+        opener.start(program,
+                     QStringList{QStringLiteral("--open-once-updated"), QStringLiteral("0.5.0")} +
+                         options + QStringList(QStringLiteral("--")) + arguments);
+        QVERIFY(opener.waitForStarted());
+    }
+
+private:
+    QTemporaryDir temp_;
+    QString folder_;
+    QProcess updater_;
+    bool ready_ = false;
+};
+
+// A desktop that nobody sees, for a program that shows a message.
+class UnseenDesktop {
+public:
+    explicit UnseenDesktop(QProcess& program)
+        : name_(QStringLiteral("animehub-test-%1").arg(GetCurrentProcessId()).toStdWString()),
+          desktop_(CreateDesktopW(name_.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr)) {
+        program.setCreateProcessArgumentsModifier([this](QProcess::CreateProcessArguments* with) {
+            with->startupInfo->lpDesktop = name_.data();
+        });
+    }
+    ~UnseenDesktop() {
+        CloseDesktop(desktop_);
+    }
+    UnseenDesktop(const UnseenDesktop&) = delete;
+    UnseenDesktop& operator=(const UnseenDesktop&) = delete;
+
+    // What the message there says, once there is one; empty without any.
+    QString message(int within_ms, bool close) {
+        QString said;
+        std::thread([&] { // only a thread without windows can go to another desktop
+            if (SetThreadDesktop(desktop_) == FALSE) {
+                return;
+            }
+            const QDeadlineTimer limit(within_ms);
+            HWND box = nullptr;
+            // Its text comes after the box, and before it is seen.
+            while (((box = FindWindowW(L"#32770", L"AnimeHub")) == nullptr ||
+                    IsWindowVisible(box) == FALSE) &&
+                   !limit.hasExpired()) {
+                QThread::sleep(std::chrono::milliseconds(20));
+            }
+            // Its icon is a label too.
+            for (HWND label = nullptr;
+                 box != nullptr &&
+                 (label = FindWindowExW(box, label, L"Static", nullptr)) != nullptr;) {
+                std::array<wchar_t, 512> text{};
+                SendMessageW(label, WM_GETTEXT, text.size(), reinterpret_cast<LPARAM>(text.data()));
+                said += QString::fromWCharArray(text.data());
+            }
+            if (box != nullptr && close) {
+                PostMessageW(box, WM_CLOSE, 0, 0);
+            }
+        })
+            .join();
+        return said;
+    }
+
+private:
+    std::wstring name_;
+    HDESK desktop_;
+};
+
 // The files of an update whose new version, that has changed the library, does not say it is well.
 class WayBack {
 public:
@@ -844,6 +971,136 @@ private slots:
         UpdateService::removeEarlierCopy(folder);
         QVERIFY(!QFileInfo::exists(aside));
         QVERIFY(QFileInfo::exists(folder + QStringLiteral("/stub-behavior.txt")));
+    }
+
+    void whoWaitsForAnUpdateOpensAnimeHub_data() {
+        QTest::addColumn<QString>("installed");
+        QTest::addColumn<int>("open"); // for how long one runs in the folder, in ms; -1 all along
+        QTest::addColumn<QByteArrayList>("opened");
+        const auto updated = QStringLiteral("0.5.0");
+        const auto back = QStringLiteral("0.4.0");
+        const QByteArray asked = "--sign-in|animehub://a b\"c#d=e|";
+        QTest::newRow("updated") << updated << 0 << QByteArrayList{asked};
+        // That one tells the other, which has the lock of the library.
+        QTest::newRow("updated, and open") << updated << -1 << QByteArrayList{{}, asked};
+        // What it is called with may be unknown to the version before.
+        QTest::newRow("gone back") << back << 0 << QByteArrayList{{}};
+        QTest::newRow("gone back, and open") << back << -1 << QByteArrayList{{}};
+        QTest::newRow("gone back, and closing") << back << 1'500 << QByteArrayList{{}, {}};
+    }
+    void whoWaitsForAnUpdateOpensAnimeHub() {
+        QFETCH(QString, installed);
+        QFETCH(int, open);
+        QFETCH(QByteArrayList, opened);
+        UpdatedFolder folder(installed);
+        QVERIFY(folder.isReady());
+        const auto stay = folder.path(QStringLiteral("stay-open"));
+        QProcess running;
+        if (open != 0) {
+            writeFileBytes(stay, {});
+            running.start(folder.path(QStringLiteral("AnimeHub.exe")), QStringList());
+            QTRY_COMPARE(folder.opened().size(), 1);
+        }
+        QProcess opener;
+        folder.startOpener(
+            opener, {},
+            {QStringLiteral("--sign-in"), QStringLiteral("animehub://a b\"c#d=e"), QString()});
+        QVERIFY(!opener.waitForFinished(700));
+        QCOMPARE(folder.opened().size(), open != 0 ? 1 : 0); // not while the updater works
+        QVERIFY(folder.endUpdate());
+        if (open > 0) {
+            QVERIFY(!opener.waitForFinished(open));
+            QVERIFY(QFile::remove(stay));
+        }
+        QVERIFY(opener.waitForFinished(10'000));
+        QCOMPARE(opener.exitCode(), 0);
+        QTRY_COMPARE(folder.opened(), opened);
+        QFile::remove(stay);
+        QVERIFY(running.state() == QProcess::NotRunning || running.waitForFinished());
+        QTest::qWait(300);
+        QCOMPARE(folder.opened(), opened);
+    }
+
+    void anUpdateThatDoesNotEndIsToldAndGivenUp() {
+        UpdatedFolder folder(QStringLiteral("0.5.0"));
+        QVERIFY(folder.isReady());
+        const auto text = QStringLiteral("AnimeHub se está actualizando.\n\nSe abrirá en cuanto "
+                                         "termine. Si no termina, reinicia el equipo: tu "
+                                         "biblioteca y tus descargas se conservan.");
+        QProcess opener;
+        UnseenDesktop desktop(opener);
+        const auto start = [&](const QStringList& options) {
+            QFile::remove(folder.path(QStringLiteral(".update/AnimeHubOpener.exe")));
+            folder.startOpener(opener, options, {});
+        };
+        const QStringList limits{QStringLiteral("--tell-after-ms"), QStringLiteral("300"),
+                                 QStringLiteral("--give-up-after-ms"), QStringLiteral("900")};
+        // With nobody at the screen.
+        start(limits + QStringList(QStringLiteral("--quiet")));
+        QCOMPARE(desktop.message(800, true), QString());
+        QVERIFY(opener.waitForFinished(5'000));
+        QCOMPARE(opener.exitCode(), 11);
+        // What it says stays until it is read.
+        start(limits);
+        QCOMPARE(desktop.message(5'000, false), text);
+        QVERIFY(!opener.waitForFinished(1'500));
+        QCOMPARE(desktop.message(5'000, true), text);
+        QVERIFY(opener.waitForFinished(5'000));
+        QCOMPARE(opener.exitCode(), 11);
+        QVERIFY(folder.opened().isEmpty());
+        // Told once; it opens AnimeHub all the same.
+        start(limits.first(2));
+        QCOMPARE(desktop.message(5'000, true), text);
+        QTest::qWait(500);
+        QCOMPARE(desktop.message(500, true), QString());
+        QVERIFY(opener.state() == QProcess::Running);
+        QVERIFY(folder.endUpdate());
+        QVERIFY(opener.waitForFinished(5'000));
+        QCOMPARE(opener.exitCode(), 0);
+        QTRY_COMPARE(folder.opened(), QByteArrayList{{}});
+    }
+
+    void whoCannotOpenAnimeHubSaysSo() {
+        UpdatedFolder folder(QStringLiteral("0.5.0"));
+        QVERIFY(folder.isReady());
+        QVERIFY(QFile::remove(folder.path(QStringLiteral("AnimeHub.exe"))));
+        QVERIFY(folder.endUpdate());
+        QProcess opener;
+        UnseenDesktop desktop(opener);
+        folder.startOpener(opener, {}, {});
+        QCOMPARE(desktop.message(10'000, true),
+                 QStringLiteral("No se pudo abrir AnimeHub: faltan archivos del programa o están "
+                                "dañados.\n\nVuelve a instalar AnimeHub: tu biblioteca y tus "
+                                "descargas se conservan."));
+        QVERIFY(opener.waitForFinished(5'000));
+        QCOMPARE(opener.exitCode(), 12);
+    }
+
+    // Pressed twice, AnimeHub opens once, with what it was called with last.
+    void aNewStartTakesThePlaceOfTheOneThatWaits() {
+        UpdatedFolder folder(QStringLiteral("0.5.0"));
+        QVERIFY(folder.isReady());
+        const auto opener = folder.path(QStringLiteral(".update/AnimeHubOpener.exe"));
+        const UpdatedFolder other(QStringLiteral("0.5.0"));
+        QVERIFY(other.isReady());
+        QProcess elsewhere;
+        other.startOpener(elsewhere, {}, {});
+        for (const auto* arguments : {"--first", "--second"}) {
+            UpdateService::openOnceUpdated(folder.path(), QStringLiteral("0.5.0"),
+                                           {QString::fromLatin1(arguments)}, true);
+            QVERIFY(QFileInfo::exists(opener));
+            QTest::qWait(300);
+        }
+        QVERIFY(folder.opened().isEmpty());
+        QVERIFY(folder.endUpdate());
+        QTRY_COMPARE(folder.opened(), QByteArrayList{"--second"});
+        QTest::qWait(500);
+        QCOMPARE(folder.opened(), QByteArrayList{"--second"});
+        QVERIFY(elsewhere.state() == QProcess::Running);
+        elsewhere.kill();
+        QVERIFY(elsewhere.waitForFinished());
+        UpdateService::removeEarlierCopy(folder.path());
+        QVERIFY(!QFileInfo::exists(opener));
     }
 
     void theWayBackKeepsWhatTheNewVersionLeft() {

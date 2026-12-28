@@ -24,6 +24,9 @@ set_target_properties(animehub-updater PROPERTIES
   AUTOMOC OFF
   AUTOUIC OFF
   AUTORCC OFF
+  # It runs from `.update`, away from the runtime that is beside AnimeHub.exe: with its own, it needs
+  # none in the system.
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
 
 if(MSVC)

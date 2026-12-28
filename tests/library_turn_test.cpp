@@ -4,14 +4,15 @@
 #include "platform/file_use.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -151,6 +152,24 @@ public:
 private:
     QProcess process_;
 };
+
+#ifdef Q_OS_WIN
+// In the place of the program that opens AnimeHub once an update ends: writes what it is asked.
+int beTheOpener(int argc, char** argv) {
+    const QCoreApplication app(argc, argv);
+    QSaveFile asked(QCoreApplication::applicationDirPath() + QStringLiteral("/asked.txt"));
+    const auto order = QCoreApplication::arguments().sliced(1).join(u'\n').toUtf8();
+    return asked.open(QIODevice::WriteOnly) && asked.write(order) == order.size() && asked.commit()
+               ? 0
+               : 1;
+}
+
+// The message that the system shows for an AnimeHub that has ended.
+HWND systemMessage() {
+    const auto box = FindWindowW(L"#32770", L"AnimeHub");
+    return box != nullptr && IsWindowVisible(box) != FALSE ? box : nullptr;
+}
+#endif
 
 void write(const QString& path, const QByteArray& content) {
     QFile file(path);
@@ -465,6 +484,7 @@ private slots:
         QTest::addColumn<bool>("updated");
         QTest::newRow("before 1.0, by the icon") << QByteArray("open") << false;
         QTest::newRow("with the lock, by the updater") << QByteArray("lock") << true;
+        QTest::newRow("with the lock, by the icon") << QByteArray("lock") << false;
     }
     void aCopyThatTheUpdaterMovedAsideIsToldToQuit() {
         QFETCH(QByteArray, has);
@@ -484,6 +504,26 @@ private slots:
         start.updated = updated;
         QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
         QVERIFY(earlier.hears("got quit"));
+    }
+
+    // The new version has the library already, and the one before is still leaving.
+    void theNewOneBesideACopyMovedAsideGoesOn() {
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto aside = install + QStringLiteral("/.update/backup");
+        QVERIFY(QDir().mkpath(aside));
+        const auto program = QStringLiteral("/AnimeHub.exe");
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), aside + program));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), install + program));
+        Another earlier(data_, aside + program);
+        QVERIFY(earlier.does("show"));
+        Another first(data_, install + program);
+        QVERIFY(first.does("lock"));
+        QVERIFY(first.does("listen"));
+        FileLock lock(app::lockPath(data_));
+        auto start = opened();
+        start.installFolder = install;
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Elsewhere);
+        QVERIFY(first.hears("got show"));
     }
 
     // It has another profile, or could not open the library and says so: 0.7.1 opened twice.
@@ -512,79 +552,111 @@ private slots:
         QVERIFY(!QFileInfo::exists(aside));
     }
 
-    void aStartWhileTheFolderIsUpdatedWaitsForTheUpdater_data() {
-        QTest::addColumn<QString>("installs"); // the version of the plan
-        QTest::addColumn<QString>("leaves");   // the version in the folder once it ends
-        QTest::addColumn<bool>("ends");
-        QTest::addColumn<Turn>("turn");
+    // It ends at once, with the updater still at work, and has AnimeHub opened later: as long as it
+    // waited, the updater could not put back the files that it has loaded.
+    void aStartWhileTheFolderIsUpdatedIsLeftForLater_data() {
+        QTest::addColumn<bool>("asks");
+        QTest::addColumn<bool>("possible");
+        QTest::addColumn<QStringList>("options");
+        QTest::addColumn<QStringList>("extra");
+        QTest::addColumn<QString>("installs");
+        const QStringList quiet(QStringLiteral("--quiet"));
+        const QStringList hidden(QStringLiteral("--tray"));
         const auto mine = QStringLiteral("1.0.0");
-        const auto other = QStringLiteral("0.7.1");
-        QTest::newRow("the new one") << mine << mine << true << Turn::Mine;
-        QTest::newRow("it goes back") << mine << other << true << Turn::Elsewhere;
-        QTest::newRow("it goes back, held by this one")
-            << mine << other << false << Turn::Elsewhere;
-        QTest::newRow("the one before")
-            << QStringLiteral("1.0.1") << QStringLiteral("1.0.1") << true << Turn::Again;
+        const auto next = QStringLiteral("1.0.1");
+        QTest::newRow("the one before") << true << true << QStringList() << QStringList() << next;
+        QTest::newRow("the new one") << true << true << QStringList() << QStringList() << mine;
+        QTest::newRow("with the computer") << false << true << quiet << hidden << next;
+        QTest::newRow("without the program that does it")
+            << true << false << QStringList() << QStringList() << next;
     }
-    void aStartWhileTheFolderIsUpdatedWaitsForTheUpdater() {
+    void aStartWhileTheFolderIsUpdatedIsLeftForLater() {
+        QFETCH(bool, asks);
+        QFETCH(bool, possible);
+        QFETCH(QStringList, options);
+        QFETCH(QStringList, extra);
         QFETCH(QString, installs);
-        QFETCH(QString, leaves);
-        QFETCH(bool, ends);
-        QFETCH(Turn, turn);
-        const auto install = temp_->filePath(QStringLiteral("install"));
-        const auto helper = install + QStringLiteral("/.update/AnimeHubUpdater-run.exe");
         const auto token = QStringLiteral("turn-test-%1").arg(QCoreApplication::applicationPid());
-        write(install + QStringLiteral("/.update/plan.json"),
-              QJsonDocument(QJsonObject{{QStringLiteral("newVersion"), installs},
-                                        {QStringLiteral("verifyToken"), token}})
-                  .toJson());
-        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), helper));
-        Another updater(data_, helper);
-        QVERIFY(updater.does("updating"));
         const auto name = (QStringLiteral("Local\\AnimeHubUpdateHealthy_") + token).toStdWString();
         const HANDLE healthy = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
         QVERIFY(healthy != nullptr);
-        bool open = false;
-        QTimer::singleShot(600ms, this, [&] {
-            open = !isFree(); // before the updater ends nobody has it
-            write(install + QStringLiteral("/installed-manifest.json"),
-                  QJsonDocument(QJsonObject{{QStringLiteral("schemaVersion"), 1},
-                                            {QStringLiteral("version"), leaves},
-                                            {QStringLiteral("releaseSeq"), 1},
-                                            {QStringLiteral("files"), QJsonObject()}})
-                      .toJson());
-            if (ends) {
-                updater.tell("exit");
-            }
+        const auto close = qScopeGuard([healthy] { CloseHandle(healthy); });
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto self = QCoreApplication::applicationFilePath();
+        write(install + QStringLiteral("/.update/plan.json"),
+              QStringLiteral(R"({"newVersion":"%1","verifyToken":"%2"})")
+                  .arg(installs, token)
+                  .toUtf8());
+        QVERIFY(QFile::copy(self, install + QStringLiteral("/.update/AnimeHubUpdater-run.exe")));
+        QVERIFY(!possible || QFile::copy(self, install + QStringLiteral("/AnimeHubUpdater.exe")));
+        Another updater(data_, install + QStringLiteral("/.update/AnimeHubUpdater-run.exe"));
+        QVERIFY(updater.does("updating"));
+        QVERIFY(systemMessage() == nullptr);
+        FileLock lock(app::lockPath(data_));
+        auto start = opened();
+        start.installFolder = install;
+        start.asks = asks;
+        QElapsedTimer took;
+        took.start();
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Elsewhere);
+        QVERIFY2(took.durationElapsed() < 2500ms, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(updater.runs());
+        QVERIFY(isFree());
+        QCOMPARE(WaitForSingleObject(healthy, 0) == WAIT_OBJECT_0, installs == u"1.0.0");
+        const auto asked = install + QStringLiteral("/.update/asked.txt");
+        if (!possible) {
+            QTRY_VERIFY(systemMessage() != nullptr);
+            PostMessageW(systemMessage(), WM_CLOSE, 0, 0);
+            QTRY_VERIFY(systemMessage() == nullptr);
+            QVERIFY(!QFileInfo::exists(asked));
+            return;
+        }
+        QTRY_VERIFY(QFileInfo::exists(asked));
+        QFile file(asked);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto own = backup::restartArguments(QCoreApplication::arguments().sliced(1));
+        QCOMPARE(QString::fromUtf8(file.readAll()).split(u'\n'),
+                 QStringList({QStringLiteral("--open-once-updated"), installs}) + options +
+                     QStringList(QStringLiteral("--")) + own + extra);
+    }
+    // The one with the library closes, and the update that it had ready begins.
+    void aStartThatWaitedForTheOneThatUpdatesIsLeftForLater() {
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto self = QCoreApplication::applicationFilePath();
+        const auto helper = install + QStringLiteral("/.update/AnimeHubUpdater-run.exe");
+        write(install + QStringLiteral("/.update/plan.json"), R"({"newVersion":"1.0.1"})");
+        QVERIFY(QFile::copy(self, helper));
+        QVERIFY(QFile::copy(self, install + QStringLiteral("/AnimeHubUpdater.exe")));
+        Another first(data_);
+        QVERIFY(first.does("lock"));
+        std::unique_ptr<Another> updater;
+        QTimer::singleShot(400ms, this, [&] {
+            updater = std::make_unique<Another>(data_, helper);
+            QVERIFY(updater->does("updating"));
+            first.tell("exit");
         });
         FileLock lock(app::lockPath(data_));
         auto start = opened();
         start.installFolder = install;
-        QCOMPARE(app::takeLibrary(lock, start), turn);
-        QVERIFY(!open);
-        const bool told = WaitForSingleObject(healthy, 0) == WAIT_OBJECT_0;
-        CloseHandle(healthy);
-        QCOMPARE(told, installs == u"1.0.0");
-        QCOMPARE(start.updated, turn == Turn::Mine);
-        QCOMPARE(isFree(), turn != Turn::Mine);
-        // One that came back before the updater was told to end would wait here in vain.
-        QVERIFY(ends ? updater.ends() : updater.runs());
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Elsewhere);
+        QVERIFY(updater);
+        QTRY_VERIFY(QFileInfo::exists(install + QStringLiteral("/.update/asked.txt")));
+        QTRY_VERIFY(isFree());
     }
-    // As AnimeHub closes: at the end of the update nobody is started.
-    void anUpdateThatStartsNobodyIsWaitedFor() {
+    // Were it to end too, nobody would open AnimeHub.
+    void theOneTheUpdaterStartsOpens() {
         const auto install = temp_->filePath(QStringLiteral("install"));
         const auto helper = install + QStringLiteral("/.update/AnimeHubUpdater-run.exe");
-        write(install + QStringLiteral("/.update/plan.json"),
-              R"({"newVersion":"1.0.0","verifyToken":"nobody"})");
+        write(install + QStringLiteral("/.update/plan.json"), R"({"newVersion":"1.0.0"})");
         QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), helper));
         Another updater(data_, helper);
         QVERIFY(updater.does("updating"));
-        QTimer::singleShot(900ms, this, [&updater] { updater.tell("exit"); });
         FileLock lock(app::lockPath(data_));
         auto start = opened();
         start.installFolder = install;
-        QCOMPARE(app::takeLibrary(lock, start, {.updating = 300ms}), Turn::Mine);
-        QVERIFY(!start.updated);
+        start.updated = true;
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
+        QVERIFY(updater.runs());
     }
     // A plan that nobody applies was left by an update that was cut short.
     void anUpdateThatWasCutShortIsNotWaitedFor() {
@@ -594,7 +666,6 @@ private slots:
         auto start = opened();
         start.installFolder = install;
         QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
-        QVERIFY(!start.updated);
     }
 #endif
 };
@@ -603,6 +674,11 @@ int main(int argc, char** argv) {
     if (argc > 2 && std::string_view(argv[1]) == "--another") {
         return beAnother(argc, argv);
     }
+#ifdef Q_OS_WIN
+    if (argc > 2 && std::string_view(argv[1]) == "--open-once-updated") {
+        return beTheOpener(argc, argv);
+    }
+#endif
     QApplication app(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
     QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));

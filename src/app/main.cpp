@@ -644,9 +644,6 @@ int main(int argc, char* argv[]) {
         break;
     case animehub::app::Turn::Elsewhere:
         return smoke ? 6 : 0;
-    case animehub::app::Turn::Again:
-        restart.wanted = true;
-        return 0;
     case animehub::app::Turn::Failed: {
         const auto problem = QStringLiteral("No se pudo abrir la biblioteca: ") +
                              animehub::app::display::storageError(

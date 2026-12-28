@@ -86,7 +86,9 @@ public:
     [[nodiscard]] static bool isEarlierCopyRunning(const QString& install_dir);
     // One of those that shows nothing on the screen yet.
     [[nodiscard]] static bool isEarlierCopyStarting(const QString& install_dir);
-    // Removes what the updater could not take away while one of them ran.
+    // Whether this process is one of them.
+    [[nodiscard]] static bool isEarlierCopy(const QString& install_dir, qint64 process);
+    // Removes what the updater could not take away while one of them ran, and what opened this one.
     static void removeEarlierCopy(const QString& install_dir);
     // The update that the updater is applying to this folder at this moment.
     struct RunningUpdate {
@@ -94,6 +96,12 @@ public:
         QString verifyToken;
     };
     [[nodiscard]] static std::optional<RunningUpdate> runningUpdate(const QString& install_dir);
+    // Has AnimeHub opened once that update ends, however it ends, by a program that holds nothing
+    // of this folder: the updater cannot put back what an AnimeHub that waits here has loaded. With
+    // `arguments` if it is `new_version` that is there then. Unless `quiet`, when it takes long or
+    // cannot be done it says so on the screen.
+    static void openOnceUpdated(const QString& install_dir, const QString& new_version,
+                                const QStringList& arguments, bool quiet);
     // Tells the updater that the new version can run here, so that it keeps it: without a word in
     // 15 s, it puts back the version before and the library as it was. False when nobody waits.
     static bool signalHealthy(const QString& verify_token);

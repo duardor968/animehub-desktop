@@ -2,7 +2,6 @@
 
 #include "backup/restore.h"
 #include "platform/file_use.h"
-#include "update/ahpack.h"
 #include "update/update_service.h"
 
 #include <QCoreApplication>
@@ -16,6 +15,7 @@
 #include <QPushButton>
 #include <QTimer>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 
@@ -26,7 +26,6 @@ using update::UpdateService;
 
 // Whom a start waits for.
 enum class Wait {
-    Updater,
     Earlier, // a version before 1.0, or the one an update replaces: it has no lock, or has to go
     Other,   // the one with the lock
 };
@@ -70,26 +69,30 @@ public:
 
 private:
     std::optional<Turn> attempt() {
-        if (const auto turn = afterUpdater(); turn || wait_ == Wait::Updater) {
-            return turn;
-        }
         const bool earlier = !request_.installFolder.isEmpty() &&
                              UpdateService::isEarlierCopyRunning(request_.installFolder);
-        switch (lock_.take()) {
-        case platform::FileLock::Take::Failed:
-            return Turn::Failed;
-        case platform::FileLock::Take::Busy: {
+        const auto taken = lock_.take();
+        if (taken == platform::FileLock::Take::Busy) {
             waitFor(Wait::Other);
 #ifdef Q_OS_WIN
-            const bool leaves = request_.updated && earlier;
+            const bool leaves = earlier && (request_.updated || hasLockEarlier());
 #else
             const bool leaves = request_.updated; // the version that started this one
 #endif
-            const bool told = tell(leaves ? kQuitMessage : request_.message);
-            return told && !leaves ? std::optional(Turn::Elsewhere) : std::nullopt;
+            if (tell(leaves ? kQuitMessage : request_.message) && !leaves) {
+                return Turn::Elsewhere;
+            }
         }
-        case platform::FileLock::Take::Taken:
-            break;
+        // Only now: whoever had the lock may have started an update as it left.
+        if (leavesItToTheUpdate()) {
+            lock_.release();
+            return Turn::Elsewhere;
+        }
+        if (taken == platform::FileLock::Take::Failed) {
+            return Turn::Failed;
+        }
+        if (taken == platform::FileLock::Take::Busy) {
+            return std::nullopt;
         }
         // Whoever listens without the lock is a version before 1.0. After an update it has to
         // leave; opened from another folder, it goes on.
@@ -117,41 +120,38 @@ private:
         return Turn::Mine;
     }
 
-    // A start from the icon while the folder is being updated. The version that is already the
-    // new one tells the updater so, in case the one it started is slow; the one before only waits.
-    std::optional<Turn> afterUpdater() {
-        if (request_.updated || request_.installFolder.isEmpty() ||
-            request_.message == kQuitMessage) {
-            return std::nullopt;
+    // Whether the one with the lock is a copy that the updater moved aside, and not the new version
+    // beside it: opened again, that one has only to show itself.
+    [[nodiscard]] bool hasLockEarlier() const {
+        return std::ranges::any_of(
+            platform::processesUsing(lock_.path(), QStringLiteral("AnimeHub.exe")),
+            [this](qint64 process) {
+                return UpdateService::isEarlierCopy(request_.installFolder, process);
+            });
+    }
+
+    // Whether this folder is being updated: then AnimeHub is opened later, from outside, and this
+    // start has to end. Were it to wait, the updater could not put back what it has loaded.
+    [[nodiscard]] bool leavesItToTheUpdate() const {
+        if (request_.updated || request_.installFolder.isEmpty()) {
+            return false;
         }
-        const auto version = QCoreApplication::applicationVersion();
-        if (const auto update = UpdateService::runningUpdate(request_.installFolder)) {
-            waitFor(Wait::Updater);
-            if (update->newVersion != version) {
-                outdated_ = true;
-                return std::nullopt;
-            }
-            vouched_ = UpdateService::signalHealthy(update->verifyToken) || vouched_;
-            // One that was told has started this version. Before that nobody may: an update as
-            // AnimeHub closes opens nothing.
-            return hasWaited(vouched_ ? limits_.updating : limits_.starting)
-                       ? std::optional(Turn::Elsewhere)
-                       : std::nullopt;
+        const auto update = UpdateService::runningUpdate(request_.installFolder);
+        if (!update) {
+            return false;
         }
-        if (wait_ != Wait::Updater) {
-            return std::nullopt;
+        // This one has run as far as the updater asks of the new version, and the one it started
+        // may be slow.
+        if (update->newVersion == QCoreApplication::applicationVersion()) {
+            UpdateService::signalHealthy(update->verifyToken);
         }
-        wait_.reset();
-        if (outdated_) {
-            return Turn::Again;
+        auto arguments = backup::restartArguments(QCoreApplication::arguments().sliced(1));
+        if (!request_.asks) {
+            arguments << QStringLiteral("--tray");
         }
-        const auto installed = update::loadInstalledManifest(
-            QDir(request_.installFolder).filePath(QStringLiteral("installed-manifest.json")));
-        if (installed && installed->version != version) {
-            return Turn::Elsewhere; // it went back, and has opened the version before
-        }
-        request_.updated = vouched_;
-        return std::nullopt;
+        UpdateService::openOnceUpdated(request_.installFolder, update->newVersion, arguments,
+                                       !request_.asks);
+        return true;
     }
 
     void waitFor(Wait whom) {
@@ -254,8 +254,6 @@ private:
     QByteArray said_;
     bool has_library_ = false; // the earlier version, for sure
     bool replaced_ = false;    // there was a copy the updater moved aside
-    bool outdated_ = false;    // this one is the version before
-    bool vouched_ = false;     // the updater was told that the new version is well
 };
 
 } // namespace
