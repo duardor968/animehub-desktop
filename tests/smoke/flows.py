@@ -1685,6 +1685,10 @@ def playlist_long(app):
     # console.time() reads a clock of its own: the app's stands still in a walk.
     app.js("console.time('playlist open'); libraryPage.openPlaylist(); console.timeEnd('playlist open')")
     app.settle()
+    app.click(name="downloadPlaylist")
+    folder = app.js("app.settings.nativeDownloadDirectory")
+    expect(app.sees(like=f" animes, en {folder}."), "where, as this system writes a folder")
+    app.key("Esc")
     same = app.js("""(() => {
         const before = [0, 1, 2, 3].map(index => itemAtIndex(index))
         console.time('playlist move')

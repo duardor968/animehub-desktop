@@ -56,7 +56,7 @@ Item {
         // Of its line, what the title leaves, or all of it with the title over it.
         readonly property real line: root.width - 2 * Theme.section
         readonly property real room: line < 760 ? line
-                                     : line - 28 - titled.advanceWidth("Lista de reproducción" + root.list.count)
+                                     : line - 28 - titled.advanceWidth("Lista de reproducción" + Theme.count(root.list.count))
         FontMetrics { id: titled; font.family: Tokens.display; font.pixelSize: Tokens.titleSize; font.weight: Font.DemiBold }
 
         function enter(reason) { shown.find(item => item.enabled)?.forceActiveFocus(reason) }
