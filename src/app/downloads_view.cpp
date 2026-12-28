@@ -2180,13 +2180,6 @@ void DownloadsView::resumeAll() {
     settings_.setQueueRunning(manager_.queueRunning());
 }
 
-QString DownloadsView::spaceProblem(const QString& slug) const {
-    const auto missing = manager_.missingSpace(slug);
-    return missing > 0 ? QStringLiteral("No cabe todo en el disco · Faltan aprox. ") +
-                             display::bytes(missing)
-                       : QString();
-}
-
 void DownloadsView::retryAllFailed() {
     const auto tasks = this->tasks();
     QSet<QString> slugs;

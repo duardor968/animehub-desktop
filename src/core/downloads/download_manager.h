@@ -113,6 +113,8 @@ public:
     ~DownloadManager() override;
 
     [[nodiscard]] static bool isNative(api::Provider provider);
+    // The bytes on disk of what is half downloaded to `target`.
+    [[nodiscard]] static qint64 heldBy(const QString& target);
 
     // Read-only startup presents a cloned queue without resolving or controlling either engine.
     void start(bool transfers = true);
@@ -222,9 +224,14 @@ public:
     [[nodiscard]] std::optional<Task> activeTaskFor(const QString& slug, double number) const;
     [[nodiscard]] std::optional<MegaQuota> megaQuota() const;
     // The bytes missing to finish everything in line for the disk the series goes to; of the one
-    // that misses the most when it goes to several. 0 when it fits, or when the disk cannot be
-    // told. A disk without the room every download leaves free says so before any size is known.
+    // that misses the most when it goes to several. 0 when it fits, or when the disk or its room is
+    // not known. A disk without the room every download leaves free says so before any size is
+    // known. By what readRoom() found: it does not look at the disk.
     [[nodiscard]] qint64 missingSpace(const QString& slug) const;
+    // Looks, off this thread, at the room of the disks the line goes to, and runs `then` while
+    // `receiver` lives: with what was found or, when a disk does not answer in a second, knowing
+    // nothing of any.
+    void readRoom(QObject* receiver, std::function<void()> then);
     [[nodiscard]] bool queueRunning() const;
     [[nodiscard]] bool scheduleBlocked() const;
     [[nodiscard]] bool scheduleAllowsNormal() const;
@@ -399,6 +406,8 @@ private:
     // The free bytes the task's transfer into `partial` needs, with room to decrypt what MEGA
     // sends.
     [[nodiscard]] static qint64 neededSpace(const QString& partial, qint64 size);
+    // The rest of readRoom(): one look at a time, for all who asked before it began.
+    void lookAtRoom();
     // Their partial files are gone, or a task's again: nothing left to do at the next start.
     void settlePartials(const QList<AbandonedPartials>& left);
     // The folder under `directory` for the series' new episodes.
@@ -492,6 +501,15 @@ private:
     quint64 discard_search_ = 0;
     // Files deleted to make room that aria2 has not let go of yet.
     QSet<QString> releasing_;
+    // What readRoom() found.
+    struct Room {
+        QHash<QString, QString> disks; // by the folder: those that could be told
+        QHash<QString, qint64> free;   // by the disk: those that said it
+        QHash<QString, qint64> taken;  // by the partial file that makeRoom() would give back
+    };
+    Room room_;
+    QList<std::function<void()>> room_askers_;
+    bool reading_room_ = false;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;

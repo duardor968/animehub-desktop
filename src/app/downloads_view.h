@@ -359,11 +359,6 @@ public:
     void previewOffer(Offer kind, const QString& title, double number,
                       const QList<api::Provider>& servers);
 
-    // What the line has now does not fit on the disk `slug` is downloaded to, and how much is
-    // missing; empty when it does. For who adds something, once it is in line: it goes in anyway,
-    // and the way out is Almacenamiento.
-    [[nodiscard]] Q_INVOKABLE QString spaceProblem(const QString& slug) const;
-
     // Resuming all brings back what pausing all stopped; with nothing left of that, all that is
     // paused goes on, what was added for later included (DownloadManager::resumeAll).
     Q_INVOKABLE void pauseAll();

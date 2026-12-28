@@ -50,6 +50,9 @@ namespace animehub::app::display {
 [[nodiscard]] QString issue(downloads::TaskIssue issue);
 // As above, naming the server a connection issue is about: "Se cortó la conexión con MEGA.".
 [[nodiscard]] QString issue(const downloads::Task& task);
+// What the line has does not fit on the disk, and how much is missing (DownloadManager::
+// missingSpace); empty when it does. For who adds something: it goes in anyway.
+[[nodiscard]] QString spaceProblem(qint64 missing);
 // Where a download is, worded the same in every view: "En pausa · 143 MB de 348 MB".
 [[nodiscard]] QString download(const downloads::Task& task);
 // Dates and times, worded one way across the app: "27 oct" this year, "27 oct 2025" before;

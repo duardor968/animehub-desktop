@@ -526,6 +526,12 @@ QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile) 
     return parts.join(QStringLiteral(" · "));
 }
 
+QString spaceProblem(qint64 missing) {
+    return missing > 0
+               ? QStringLiteral("No cabe todo en el disco · Faltan aprox. ") + bytes(missing)
+               : QString();
+}
+
 QString download(const downloads::Task& task) {
     using downloads::TaskState;
     const auto size = task.bytesTotal > 0 ? amount(task.bytesDone, task.bytesTotal) : QString();

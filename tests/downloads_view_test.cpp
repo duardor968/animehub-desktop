@@ -20,14 +20,24 @@
 #include <QQmlExpression>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
+#include <QThreadPool>
 #include <QTimeZone>
 
 #include <algorithm>
+#include <atomic>
+#include <limits>
 #include <numeric>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#endif
 
 using namespace animehub;
 using animehub::app::SpeedHistory;
@@ -106,6 +116,13 @@ struct Fixture {
         services.saveRetryInterval = saveRetryInterval;
         services.freeSpace = freeSpace;
         return services;
+    }
+
+    // With the disk read now; -1 when the manager never says that it has.
+    qint64 missingSpace(const QString& slug) {
+        bool read = false;
+        manager->readRoom(manager.get(), [&read] { read = true; });
+        return QTest::qWaitFor([&read] { return read; }, 20'000) ? manager->missingSpace(slug) : -1;
     }
 
     bool open() {
@@ -1527,9 +1544,9 @@ private slots:
         QVERIFY(add(b, 1, State::Queued, 0, 0));
         f.reloadManager();
         // Nothing is known of it: a disk that is full says so all the same.
-        QCOMPARE(f.manager->missingSpace(b), kMargin);
+        QCOMPARE(f.missingSpace(b), kMargin);
         room = kMargin;
-        QCOMPARE(f.manager->missingSpace(b), 0);
+        QCOMPARE(f.missingSpace(b), 0);
         room = 0;
         QVERIFY(add(a, 1, State::Completed, 400 * kMb, 400 * kMb));
         QVERIFY(add(a, 2, State::Queued, 100 * kMb, 400 * kMb));
@@ -1539,26 +1556,21 @@ private slots:
         // 300 of A's second, and the ones without a size as the other three: (400 + 400 + 900) / 3.
         const qint64 needed = 300 * kMb + 2 * (1700 * kMb / 3) + kMargin;
         room = needed;
-        QCOMPARE(f.manager->missingSpace(a), 0);
-        const app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
-        QCOMPARE(view.spaceProblem(a), QString());
+        QCOMPARE(f.missingSpace(a), 0);
         room = needed - 500 * kMb;
-        QCOMPARE(f.manager->missingSpace(a), 500 * kMb);
-        QCOMPARE(f.manager->missingSpace(b), 500 * kMb);
-        QCOMPARE(view.spaceProblem(b),
-                 QStringLiteral("No cabe todo en el disco · Faltan aprox. 500 MB"));
-        QCOMPARE(view.spaceProblem(QStringLiteral("other")), QString());
+        QCOMPARE(f.missingSpace(a), 500 * kMb);
+        QCOMPARE(f.missingSpace(b), 500 * kMb);
+        QCOMPARE(f.missingSpace(QStringLiteral("other")), 0);
 
         // MEGA's bytes stay beside the video while it is written from them.
         auto mega = f.addFor(b, QStringLiteral("B"), 2, State::Queued);
         mega->bytesTotal = 100 * kMb;
         QVERIFY(f.queue->save(*mega));
         room = 0;
-        const qint64 before = f.manager->missingSpace(b);
+        const qint64 before = f.missingSpace(b);
         f.reloadManager();
         // B's unknown one is now as its own series': 100 instead of 566.
-        QCOMPARE(f.manager->missingSpace(b),
-                 before - 1700 * kMb / 3 + 100 * kMb + 100 * kMb + 100 * kMb);
+        QCOMPARE(f.missingSpace(b), before - 1700 * kMb / 3 + 100 * kMb + 100 * kMb + 100 * kMb);
 
         // What an episode taken out left behind is given back before a download goes without room.
         auto gone = f.addFor(QStringLiteral("c"), QStringLiteral("C"), 1, State::Paused);
@@ -1567,14 +1579,13 @@ private slots:
         gone->bytesTotal = 10 * kMb;
         QVERIFY(f.queue->save(*gone));
         QVERIFY(QDir().mkpath(QFileInfo(gone->targetPath).absolutePath()));
-        QFile partial(gone->targetPath + QStringLiteral(".part"));
-        QVERIFY(partial.open(QIODevice::WriteOnly) && partial.resize(3 * kMb));
-        partial.close();
+        animehub::testing::FakeTransferEngine::writeBytes(
+            gone->targetPath + QStringLiteral(".part"), QByteArray(3 * kMb, 'v'));
         f.reloadManager(true);
-        const auto with_it = f.manager->missingSpace(b);
+        const auto with_it = f.missingSpace(b);
         QCOMPARE(f.manager->removeAll({gone->id}).size(), 1);
         // The 7 it had left, and the 3 it had.
-        QCOMPARE(f.manager->missingSpace(b), with_it - 7 * kMb - 3 * kMb);
+        QCOMPARE(f.missingSpace(b), with_it - 7 * kMb - 3 * kMb);
     }
 
     // The folder downloads go to was changed with a series half way: it has episodes on two disks,
@@ -1609,15 +1620,132 @@ private slots:
         QVERIFY(add(b, 1, f.root.path(), 50 * kMb));
         f.reloadManager();
         room = {{f.root.path(), 1000 * kMb}, {other.path(), 1000 * kMb}};
-        QCOMPARE(f.manager->missingSpace(a), 0);
+        QCOMPARE(f.missingSpace(a), 0);
         room.insert(other.path(), kMargin + 100 * kMb);
-        QCOMPARE(f.manager->missingSpace(a), 200 * kMb);
-        QCOMPARE(f.manager->missingSpace(b), 0); // nothing of it goes there
+        QCOMPARE(f.missingSpace(a), 200 * kMb);
+        QCOMPARE(f.missingSpace(b), 0); // nothing of it goes there
         room.insert(f.root.path(), kMargin);
-        QCOMPARE(f.manager->missingSpace(a), 200 * kMb);
-        QCOMPARE(f.manager->missingSpace(b), 150 * kMb);
+        QCOMPARE(f.missingSpace(a), 200 * kMb);
+        QCOMPARE(f.missingSpace(b), 150 * kMb);
         room.insert(f.root.path(), 0);
-        QCOMPARE(f.manager->missingSpace(a), kMargin + 150 * kMb);
+        QCOMPARE(f.missingSpace(a), kMargin + 150 * kMb);
+    }
+
+    // The figure is made with what was read of the disk, away from the window's thread.
+    void theRoomIsReadAwayFromTheWindow() {
+        using State = downloads::TaskState;
+        constexpr qint64 kMargin = 256LL * 1024 * 1024;
+        const auto a = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open());
+        std::atomic<int> looks = 0;
+        std::atomic<bool> in_window = false;
+        std::atomic<bool> answers = true;
+        QSemaphore disk;
+        f.freeSpace = [&, window = QThread::currentThread()](const QString&) -> qint64 {
+            ++looks;
+            in_window = in_window || QThread::currentThread() == window;
+            if (!answers) {
+                disk.acquire();
+            }
+            return 0;
+        };
+        QVERIFY(f.addFor(a, QStringLiteral("A"), 1, State::Queued));
+        f.reloadManager();
+        QCOMPARE(f.manager->missingSpace(a), 0); // nobody has looked
+        QCOMPARE(looks, 0);
+        QCOMPARE(f.missingSpace(a), kMargin);
+        QCOMPARE(f.manager->missingSpace(a), kMargin);
+        QCOMPARE(looks, 1);
+        QVERIFY(!in_window);
+
+        // A disk that does not answer keeps nobody waiting, and its room is not known.
+        answers = false;
+        const auto answer_all = qScopeGuard([&] {
+            answers = true;
+            disk.release(2);
+            QThreadPool::globalInstance()->waitForDone();
+        });
+        int told = 0;
+        const auto tell = [&told] { ++told; };
+        QObject receiver;
+        f.manager->readRoom(&receiver, tell);
+        f.manager->readRoom(&receiver, tell);
+        QCOMPARE(told, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(told, 2, 20'000);
+        QCOMPARE(f.manager->missingSpace(a), 0);
+        // One look at a time: the second one waited for the first.
+        QCOMPARE(looks, 2);
+        answers = true;
+        disk.release();
+        QTRY_COMPARE_WITH_TIMEOUT(looks, 3, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(f.manager->missingSpace(a), kMargin, 20'000);
+        QCOMPARE(told, 2);
+    }
+
+    // What the person left for later does not go until they say so.
+    void whatIsForLaterTakesNoRoom() {
+        constexpr qint64 kMargin = 256LL * 1024 * 1024;
+        const auto a = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open());
+        f.freeSpace = [](const QString&) { return 0; };
+        f.directory = f.root.path();
+        f.starts = false;
+        QVERIFY(f.manager->enqueue(a, 1, QStringLiteral("A"), downloads::TaskOrigin::Manual));
+        QVERIFY(f.manager->tasks().first().held);
+        QCOMPARE(f.missingSpace(a), 0);
+        f.starts = true;
+        QVERIFY(f.manager->enqueue(a, 2, QStringLiteral("A"), downloads::TaskOrigin::Manual));
+        QCOMPARE(f.missingSpace(a), kMargin);
+    }
+
+    // What an episode taken out left is worth what it takes on the disk, and is not taken from a
+    // room nobody knows.
+    void whatWasTakenOutGivesBackWhatItTakes() {
+        using State = downloads::TaskState;
+        constexpr qint64 kMb = 1'000'000;
+        constexpr qint64 kMargin = 256LL * 1024 * 1024;
+        const auto a = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open());
+        qint64 room = 0;
+        f.freeSpace = [&room](const QString&) { return room; };
+        QVERIFY(f.addFor(a, QStringLiteral("A"), 1, State::Queued));
+        const auto left = [&f](double number, const auto& write) {
+            auto gone = f.addFor(QStringLiteral("c"), QStringLiteral("C"), number, State::Paused);
+            gone->targetPath += QStringLiteral(".mp4");
+            gone->bytesDone = kMb;
+            QDir().mkpath(QFileInfo(gone->targetPath).absolutePath());
+            write(gone->targetPath + QStringLiteral(".part"));
+            return f.queue->save(*gone) ? gone->id : 0;
+        };
+        // Four hundred megabytes with nothing in them, and three with all of theirs.
+        const auto hollow = left(1, [](const QString& path) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.resize(400 * kMb));
+        });
+        const auto whole = left(2, [](const QString& path) {
+            animehub::testing::FakeTransferEngine::writeBytes(path, QByteArray(3 * kMb, 'v'));
+        });
+#ifdef Q_OS_LINUX
+        // More than all that is missing.
+        const auto heavy = left(3, [](const QString& path) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(posix_fallocate(file.handle(), 0, 300 * kMb), 0);
+        });
+#endif
+        f.reloadManager(true, false);
+        QCOMPARE(f.manager->removeAll({hollow, whole}).size(), 2);
+#ifdef Q_OS_LINUX
+        room = 100 * kMb;
+        QCOMPARE(f.missingSpace(a), kMargin - room - 3 * kMb);
+        QCOMPARE(f.manager->removeAll({heavy}).size(), 1);
+        QCOMPARE(f.missingSpace(a), 0);
+#endif
+        room = std::numeric_limits<qint64>::max();
+        QCOMPARE(f.missingSpace(a), 0);
     }
 
     // A file being checked is all there: nothing of it is left, and no figure is said of it.
