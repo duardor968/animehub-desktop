@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
@@ -517,39 +518,51 @@ Item {
         }
     }
 
-    // What is chosen, or how the moving goes, over the foot of the list.
+    // What is chosen, or how the moving goes, floating over the foot of the list.
     Item {
         id: foot
 
         readonly property bool wanted: page.choosing || page.storage.busy
+        readonly property Bar line: page.storage.busy ? moving : choice
 
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.leftMargin: page.margin
-        anchors.rightMargin: page.margin
+        anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 16
-        height: 60
+        width: line.implicitWidth
+        height: line.implicitHeight
         visible: opacity > 0
         opacity: wanted ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
         Accessible.role: Accessible.ToolBar
         Accessible.name: page.storage.busy ? page.storage.activityText : chosen.text
 
+        RectangularShadow {
+            anchors.fill: parent
+            visible: !Tokens.contrast
+            radius: Tokens.controlRadius
+            blur: 28
+            offset: Qt.vector2d(0, 10)
+            color: Tokens.shadow
+            opacity: Tokens.dark ? 0.55 : 0.22
+        }
+        // A bar lets a little of what is behind it through, and here rows go by.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Tokens.controlRadius - 1
+            color: Tokens.overlay
+        }
         // The rows under it are not pressed through it.
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
             onWheel: wheel => wheel.accepted = false
         }
-        Surface { anchors.fill: parent }
 
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            visible: !page.storage.busy
-            spacing: 6
+        Bar {
+            id: choice
+            wanted: !page.storage.busy
+            available: page.width - 2 * page.margin
 
             ToolButton {
                 display: AbstractButton.IconOnly
@@ -564,11 +577,18 @@ Item {
             }
             Label {
                 id: chosen
-                Layout.fillWidth: true
+                height: parent.height
+                readonly property real fullWidth: implicitWidth
+                width: fullWidth - choice.lacking
+                leftPadding: 16
+                rightPadding: 16
+                verticalAlignment: Text.AlignVCenter
                 text: (page.storage.selectedCount === 1 ? "1 seleccionado"
                                                         : page.storage.selectedCount + " seleccionados")
                       + (page.storage.selectedText !== "" ? " · " + page.storage.selectedText + " vistos"
                                                           : " · Sin episodios vistos")
+                font.weight: Font.DemiBold
+                font.features: ({ "tnum": 1 })
                 elide: Text.ElideRight
             }
             Button {
@@ -579,34 +599,44 @@ Item {
                 onClicked: page.storage.cleanSelected()
             }
         }
+        Bar {
+            id: moving
+            wanted: page.storage.busy
+            available: page.width - 2 * page.margin
 
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 20
-            anchors.rightMargin: 12
-            visible: page.storage.busy
-            spacing: 20
+            Bar {
+                Item {
+                    height: parent.height
+                    readonly property real fullWidth: 420
+                    width: fullWidth - moving.lacking
 
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                RowLayout {
-                    Layout.fillWidth: true
                     Label {
-                        Layout.fillWidth: true
+                        anchors.left: parent.left
+                        anchors.right: figure.left
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 12
+                        y: 8
                         text: page.storage.activityText
                         elide: Text.ElideRight
                     }
                     Label {
+                        id: figure
+                        anchors.right: parent.right
+                        anchors.rightMargin: 18
+                        y: 8
                         text: page.storage.busyText
                         color: Tokens.secondary
                     }
-                }
-                ProgressBar {
-                    Layout.fillWidth: true
-                    value: page.storage.progress
-                    Accessible.name: page.storage.activityText
+                    ProgressBar {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 8
+                        value: page.storage.progress
+                        Accessible.name: page.storage.activityText
+                    }
                 }
             }
             Button {
