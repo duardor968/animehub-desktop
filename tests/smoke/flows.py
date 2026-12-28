@@ -1964,8 +1964,7 @@ def franchise_hand(app):
         expect(app.js("hovered", label=beyond["labels"][0], type="PosterCard"), f"the next one has it, {way}")
         app.send("away")
         app.settle()
-        # So quick that it is so too where a frame takes long to draw.
-        app.glide([x - 60, middle], [x + width - 10, middle], speed=4000)
+        app.glide([x - 60, middle], [x + width - 10, middle], speed=900)
         expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}")
         app.send("away")
         app.settle()

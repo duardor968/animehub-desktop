@@ -64,19 +64,36 @@ Item {
 
     property bool open: false
     readonly property bool opens: wanted && !selecting && shown > 0
-    // A pointer on its way to somewhere else opens nothing: it has to slow down first.
-    Timer {
-        property point last
-
-        interval: 60
-        repeat: true
+    // A pointer on its way to somewhere else opens nothing: it has to slow down first. Told by the frames
+    // and not by a Timer: one that comes late brings with it all that the pointer moved.
+    NumberAnimation {
+        target: pace
+        property: "now"
+        from: 0
+        to: 3600000
+        duration: 3600000
         running: root.opens && !root.open
-        onRunningChanged: last = root.hand
-        onTriggered: {
-            const moved = Math.hypot(root.hand.x - last.x, root.hand.y - last.y)
-            last = root.hand
-            if (moved < 27)
+        onStarted: {
+            pace.last = root.hand
+            pace.since = 0
+        }
+    }
+    QtObject {
+        id: pace
+
+        property point last
+        property real since: 0
+        // Milliseconds.
+        property real now: 0
+        onNowChanged: {
+            const ms = now - since
+            if (ms < 60)
+                return
+            // Under 450 px in a second.
+            if (Math.hypot(root.hand.x - last.x, root.hand.y - last.y) < 0.45 * ms)
                 root.open = true
+            last = root.hand
+            since = now
         }
     }
     // From the poster to its works it leaves the one before it is over the other.
