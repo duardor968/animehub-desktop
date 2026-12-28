@@ -112,7 +112,7 @@ Item {
         readonly property bool roomy: width >= 760
         // How far down its actions end.
         readonly property real toolsEnd: height - bottomPadding
-        function enterTools(reason) { (roomy ? beside : below).enter(reason) }
+        function enterTools(reason) { tools.enter(reason) }
 
         topPadding: Tokens.topBarHeight + 8
         bottomPadding: 18
@@ -129,9 +129,25 @@ Item {
             count: root.empty ? "" : root.list.count
             detail: [root.list.blocked, root.list.totalText].filter(part => part !== "").join(" · ")
 
-            Tools { id: beside; wanted: head.roomy && !root.empty }
+            Item {
+                id: aside
+                visible: head.roomy && !root.empty
+                width: tools.width
+                height: tools.height
+
+                // One in both places, for the keyboard to go with it.
+                Tools {
+                    id: tools
+                    parent: head.roomy ? aside : under
+                }
+            }
         }
-        Tools { id: below; wanted: !head.roomy && !root.empty }
+        Item {
+            id: under
+            visible: !head.roomy && !root.empty
+            width: tools.width
+            height: tools.height
+        }
     }
     component Lead: Item {
         readonly property Head head: heading
@@ -292,13 +308,16 @@ Item {
         Accessible.name: "Lista de reproducción"
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
         // At its top it stays there when what is over the rows takes another height.
-        property real start: 0
+        property bool started: true
         onOriginYChanged: {
-            if (Math.abs(contentY - start) < 1)
+            if (started)
                 contentY = originY
-            start = originY
         }
-        onContentYChanged: if (carrying) follow(sorter.activeTranslation.y)
+        onContentYChanged: {
+            started = contentY < originY + 1
+            if (carrying)
+                follow(sorter.activeTranslation.y)
+        }
 
         header: Lead { width: rows.width }
 

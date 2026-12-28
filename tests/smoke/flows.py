@@ -988,6 +988,35 @@ def playlist_keyboard(app):
                f"«{stop}» after {key}, not {app.focus()}")  # fmt: skip
 
 
+@flow("playlist-sizes", prepare=lambda run, profile: write_playlist(
+    profile, [("Hibari Station", number) for number in range(1, 12)]))
+def playlist_sizes(app):
+    """It opens at its top in a large window, and its actions change place with the keyboard on them."""
+    rows, play = {"name": "playlistRows"}, "Reproducir"
+
+    def at_its_top(size):
+        app.settle()
+        expect(app.js("contentY === originY", **rows), f"its top at {size}")
+        expect(len(app.find(play, role="Button")) == 1, f"«{play}» once at {size}")
+
+    app.js("window.width = 1920; window.height = 1080")
+    app.click("Ver toda la lista de reproducción")
+    at_its_top("1920x1080")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=play, type="Button")
+    for width in (820, 1366):
+        app.js(f"window.width = {width}")
+        at_its_top(width)
+        focus = app.focus()
+        expect(focus and play in focus["labels"] and focus["shown"], f"the keyboard on «{play}» at {width}, not {focus}")
+    # And down the list it stays where it was.
+    app.js("currentIndex = 8; positionViewAtIndex(7, 0); forceActiveFocus(Qt.TabFocusReason)", **rows)
+    down = "contentY - originY - headerItem.height"
+    before = app.js(down, **rows)
+    app.js("window.width = 820")
+    app.settle()
+    expect(app.js(down, **rows) == before, f"the same row on top, not {before} and {app.js(down, **rows)}")
+
+
 @flow("playlist-shelf", prepare=lambda run, profile: write_playlist(
     profile, [("Hibari Station", 10), (SERIES, 3), ("Inu to Densha", 1), ("Ō", 9)]))
 def playlist_shelf(app):
