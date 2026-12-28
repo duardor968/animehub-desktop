@@ -1899,7 +1899,29 @@ def franchise_posters(app):
         x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
         app.step(at=[x + width * 0.8, y + width], ms=300)
         expect(app.js("fan.pointed", like=title, type="PosterCard") == -1, f"the poster is all its own, {name}")
-        app.step(at=[x + width + 5, y + width], ms=300)
+        seen = app.js("fan.shown", like=title, type="PosterCard")
+        for number in range(1, seen + 1):
+            app.step(at=[x + 40, y + width], ms=300)
+            app.step(at=work_place(app, title, number), ms=300)
+            ahead = app.js("fan.pointed", like=title, type="PosterCard")
+            expect(ahead == number - 1, f"the work pointed at, {number}, not {ahead + 1}, {name}")
+        order = [seen - 1]
+        for left in range(0, int(width / 2), 5):
+            app.step(at=[work_place(app, title, seen)[0] - left, y + width])
+            now = app.js("fan.pointed", like=title, type="PosterCard")
+            order += [now] if now != order[-1] else []
+        back = list(range(seen - 1, -1, -1))
+        expect(order in (back, [*back, -1]), f"one after another back to the poster, not {order}, {name}")
+        app.step(at=[x + 40, y + width], ms=300)
+        app.step(at=work_place(app, title, 2), ms=300)
+        app.step(button="down", held="Ctrl")
+        app.step(button="up", held="Ctrl")
+        app.settle()
+        expect(app.js("Object.keys(picked)", type="LibraryGrid") == [works[1]], f"that work alone with Ctrl, {name}")
+        expect(app.js("partly", like=title, type="PosterCard"), f"a part of the franchise, {name}")
+        app.key("Esc")
+        app.step(at=[x + 40, y + width], ms=300)
+        app.wait("fan.open", like=title, type="PosterCard")
         app.step(at=work_place(app, title, 2), ms=300)
         app.step(button="down")
         app.step(button="up")
@@ -1929,10 +1951,10 @@ def franchise_posters(app):
 
 
 def work_place(app, title, number):
-    """Where in the window a press goes to so many a work behind the poster of a franchise."""
+    """Where in the window so many a work behind the poster of a franchise is seen, once open."""
     x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
-    start, band = app.js("[fan.start, fan.band]", like=title, type="PosterCard")
-    return [x + start + band * (number - 0.5), y + width]
+    edge, strip = app.js("[fan.edge, fan.strip]", like=title, type="PosterCard")
+    return [x + edge + strip * (number - 0.7), y + width]
 
 
 @flow("franchise-hand")

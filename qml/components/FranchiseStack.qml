@@ -7,10 +7,10 @@ import AnimeHub.Controls
 // The works of a franchise behind its poster, in their order: "side", the next ones look out from
 // behind it; "books", they stand by it as volumes on a shelf. Under the pointer or with the keyboard
 // they open into the gap beside the poster, never over the next card, and the poster stays where it is
-// with its corner. Their ground is what looks out and the gap and, once the pointer has come in by there,
-// the right side of the poster under its corner; until then the poster is all of the franchise. Each has
-// a band of it, always the same one however they are drawn, so that none runs away from the pointer.
-// The one pointed at comes forward, and a press goes to it.
+// with its corner. They are entered by what is seen of them, and the one that is pressed there comes
+// forward. From then on the right side of the poster under its corner is their ground too, until the
+// pointer leaves them: those after it stay where they are seen, and those before it share what there is
+// to its left, so that none runs away from the pointer. Until then the poster is all of the franchise.
 //
 // As large as the poster's place, and under it: the poster is `frontWidth` wide. `above`, an item over
 // the poster that goes on over the gap, holds what comes forward and what is pressed. It is a child of
@@ -58,6 +58,8 @@ Item {
     // A press on the franchise itself, where its works are closed or while choosing.
     signal pressed(int modifiers)
     signal opened(int index)
+    // It alone, with Ctrl or Shift.
+    signal workChosen(int index, int modifiers)
     // -1, the franchise's; the anchor, from the keyboard.
     signal menuRequested(int index, Item anchor)
     // The keyboard goes back to the card.
@@ -67,7 +69,7 @@ Item {
     onSelectingChanged: if (selecting && focused >= 0) leave()
 
     property bool open: false
-    onOpenChanged: open ? area.enter() : area.entered = false
+    onOpenChanged: open ? area.enter() : area.came = -1
     readonly property bool opens: wanted && !selecting && shown > 0
     // A pointer on its way to somewhere else opens nothing: it has to slow down first. Told by the frames
     // and not by a Timer: one that comes late brings with it all that the pointer moved.
@@ -140,13 +142,15 @@ Item {
     readonly property real frontWidth: shown === 0 ? width : books ? width + peek - shown * spine - 1 : width - peek
 
     // Their ground, from here to the end. On the shelf it is room enough to see what is in a cover.
-    readonly property real start: books ? Math.round(width * 0.54) : Math.min(frontWidth, end - 24 * shown)
-    readonly property real band: (end - start) / Math.max(1, shown)
+    readonly property real start: books ? Math.round(width * 0.58) : Math.min(frontWidth, end - 24 * shown)
+
+    // Where the first of them is seen from once open, and how much of each.
+    readonly property real edge: books ? frontWidth + 1 : frontWidth
+    readonly property real strip: books ? (end - edge) / Math.max(1, shown) : Math.max(peek, (end - edge) / Math.max(1, shown))
 
     // How far to the side each looks out from behind the poster.
     function asideAt(place: int): real {
-        const room = end - frontWidth
-        return mix(peek * Math.min(place, 2), Math.min(room, place * Math.max(peek, room / shown)), spread)
+        return mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread)
     }
 
     component Cover: Picture {
@@ -201,8 +205,7 @@ Item {
         id: shelf
 
         // The volumes at rest, a little apart once open, and over the poster.
-        readonly property real apart: (root.end - root.frontWidth - 1) / Math.max(1, root.shown)
-        readonly property real begins: root.mix(root.frontWidth + 1, root.start, root.unfold)
+        readonly property real begins: root.mix(root.edge, root.start, root.unfold)
 
         parent: root.unfold > 0 ? root.above : root
         width: root.width
@@ -230,17 +233,11 @@ Item {
                 id: volume
 
                 required property int index
-                // The one pointed at takes the most of the ground.
-                readonly property real share: {
-                    if (root.pointed < 0 || root.shown === 1)
-                        return root.band
-                    const ground = root.end - root.start
-                    const picked = Math.min(ground * 0.72, 78)
-                    return root.pointed === index ? picked : (ground - picked) / (root.shown - 1)
-                }
-                property real wide: share
-                Behavior on wide { enabled: root.open; NumberAnimation { duration: Tokens.fast * 1.2; easing.type: Easing.OutCubic } }
-                readonly property real taken: root.mix(root.spine, root.mix(shelf.apart, wide, root.unfold), root.spread)
+                // The one pointed at, or the last one while the shelf goes back, has all that the poster
+                // gives: those after it do not move.
+                property real wide: root.strip + (root.latest === index ? root.edge - root.start : 0)
+                Behavior on wide { enabled: root.unfold > 0; NumberAnimation { duration: Tokens.fast * 1.2; easing.type: Easing.OutCubic } }
+                readonly property real taken: root.mix(root.spine, root.mix(root.strip, wide, root.unfold), root.spread)
 
                 x: {
                     // A card that scrolls in has every spine the same.
@@ -312,21 +309,18 @@ Item {
         }
     }
 
-    // What does not fit, unless one before the last is in front.
+    // How many more there are, in the last one when it is in front: what looks out of it is too little.
     Loader {
         parent: root.above
         z: 2
-        active: root.remaining > 0 && root.spread > 0
+        active: root.remaining > 0 && root.latest === root.shown - 1 && (root.ahead > 0 || root.unfold > 0)
         x: root.end - width - 4
         y: root.height - height - 6
         sourceComponent: Rectangle {
-            property real told: root.pointed < 0 || root.pointed === root.shown - 1 ? 1 : 0
-            Behavior on told { NumberAnimation { duration: Tokens.fast } }
-
             implicitWidth: more.implicitWidth + 12
             implicitHeight: more.implicitHeight + 4
             radius: height / 2
-            opacity: told * root.spread
+            opacity: Math.max(root.ahead, root.unfold)
             color: Tokens.contrast ? Tokens.contrastBase : Qt.rgba(0, 0, 0, 0.78)
             border.width: Tokens.contrast ? 1 : 0
             border.color: Tokens.contrastInk
@@ -382,16 +376,24 @@ Item {
     MouseArea {
         id: area
 
-        // The pointer came to them, and is still with them.
-        property bool entered: false
+        // The one by which the pointer came to them, while it is with them, or -1.
+        property int came: -1
         function enter() {
-            if (containsMouse && root.open && mouseX + x >= root.frontWidth)
-                entered = true
+            if (came < 0 && containsMouse && root.open && mouseX + x >= root.frontWidth)
+                came = seen(mouseX + x)
+        }
+        function seen(at: real): int {
+            return Math.max(0, Math.min(root.shown - 1, Math.floor((at - root.edge) / root.strip)))
         }
         onMouseXChanged: enter()
-        onContainsMouseChanged: containsMouse ? enter() : entered = false
+        onContainsMouseChanged: containsMouse ? enter() : came = -1
 
-        readonly property int under: containsMouse && root.open ? Math.min(root.shown - 1, Math.floor(mouseX / root.band)) : -1
+        readonly property int under: {
+            if (!containsMouse || !root.open || came < 0)
+                return -1
+            const left = root.edge + came * root.strip - x
+            return mouseX >= left ? seen(mouseX + x) : Math.max(0, Math.floor(mouseX / left * came))
+        }
 
         parent: root.above
         z: 4
@@ -403,7 +405,7 @@ Item {
         containmentMask: QtObject {
             function contains(at: point): bool {
                 return at.x >= 0 && at.x < area.width && at.y >= 0 && at.y < area.height
-                        && (at.x + area.x >= root.frontWidth || (area.entered && at.y >= root.corner && !root.selecting))
+                        && (at.x + area.x >= root.frontWidth || (area.came >= 0 && at.y >= root.corner && !root.selecting))
             }
         }
         hoverEnabled: true
@@ -411,8 +413,10 @@ Item {
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
                 root.menuRequested(under, null)
-            else if (under < 0 || root.selecting || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+            else if (under < 0 || root.selecting)
                 root.pressed(mouse.modifiers)
+            else if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                root.workChosen(under, mouse.modifiers)
             else
                 root.opened(under)
         }
