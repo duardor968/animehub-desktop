@@ -8,7 +8,7 @@ from pathlib import Path
 from app import Failure, rows_of
 from anilist import RETURN
 from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, lose_videos, move_videos,
-                     queue_more_than_fits, slugify, speeds, versions, write_playlist)  # fmt: skip
+                     queue_more_than_fits, slugify, some_files, speeds, versions, write_playlist)  # fmt: skip
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -314,6 +314,12 @@ def everywhere(app, shot):
     app.type("z")
     app.wait("!search.searching", name="searchPanel")
     shot(app, "nothing-offline")
+    app.run.broken = False
+    for name, text in {"filters": "sin", "franchise": "hoshikuzu", "genre": "misterio"}.items():
+        app.key("Ctrl+A")
+        app.type(text)
+        app.wait("!search.searching", name="searchPanel")
+        shot(app, name)
 
 
 @group("list")
@@ -322,7 +328,9 @@ def works_list(app, shot):
     app.click("Lista")
     shot(app, "all")
     app.scroll(GRID, 0.1)  # its row is made ahead, and placed once it is near
-    app.click(like="Hoshikuzu Ferry,", in_=GRID)
+    app.hover(like="Hoshikuzu Ferry,", in_=GRID)  # whole on view, as a press brings it
+    app.press_again("Expandir Hoshikuzu Ferry", in_=GRID)
+    app.send("away")
     shot(app, "unfolded")
     app.scroll(GRID, 0.5)
     shot(app, "middle")
@@ -1356,7 +1364,7 @@ def updates(app, shot):
 
 def pages(app, shot):
     shot(app, "library")
-    app.click("Animes", role="ListItem")
+    app.js("libraryPage.restore({ slug: '', group: 0, grid: true, history: '', playlist: false, archive: false })")
     shot(app, "grid")
     for tab in ("history", "statistics", "year"):
         app.js(f"libraryPage.openHistory('{tab}')")
@@ -1376,9 +1384,18 @@ def pages(app, shot):
         shot(app, name)
 
 
-@group("empty", variant="empty")
+@group("empty", variant="empty", prepare=some_files)
 def empty(app, shot):
+    app.first_files()
+    shot(app, "files")
+    app.key("Esc")
     pages(app, shot)
+    app.page("Biblioteca")
+    app.js("libraryPage.home()")
+    app.click("Asagao no Rakugo", role="Button", right=True)
+    app.choose("Añadir a la biblioteca")
+    app.until("a home of its own", lambda: app.sees("Animes", role="ListItem"))
+    shot(app, "first-anime")
 
 
 @group("one", variant="one")

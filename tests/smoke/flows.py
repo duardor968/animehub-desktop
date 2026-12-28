@@ -15,7 +15,7 @@ import traceback
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
 from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos,
-                     queue_more_than_fits, slugify, speeds, true_sizes, versions, write_playlist)  # fmt: skip
+                     queue_more_than_fits, slugify, some_files, speeds, true_sizes, versions, write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -1183,8 +1183,11 @@ def anime_record(app):
 
     app.key("Home")
     app.click("Más opciones")
-    app.choose("Ver más tarde")
+    app.choose("Añadir a Ver más tarde")
     expect(app.js("page.view.watchLater", **rows_of("Episodios")), "it kept for later")
+    app.click("Más opciones")
+    expect(app.sees("Quitar de Ver más tarde", role="MenuItem"), "and what takes it out")
+    app.key("Esc")
     app.click("Más opciones")
     app.choose("Avisos y descargas…")
     expect(app.sees("Audio"), "what is set for the series")
@@ -1398,6 +1401,8 @@ def playlist_missing(app):
               and "El archivo no está" in listed(app)[1])  # fmt: skip
     expect(app.sees(like="Volver a descargar, Inu to Densha"), "the way to have it again")
     expect(app.sees("Descargar 3 episodios"), "all of them at once")
+    said = app.js("text", name="downloadPlaylist")
+    expect(said == "Descargar 3 episodios", f"what it downloads for the eye too, not «{said}»")
     app.click("Reproducir")
     left = [f"{SERIES} 6", "Inu to Densha 4", "Kinmokusei"]
     app.until("only what can be played is, and leaves", lambda: app.js("app.upNext.count") == 3)
@@ -2097,18 +2102,144 @@ def home_places(app):
 
 @flow("first-start", variant="empty")
 def first_start(app):
-    """With nothing in it, the home says where to begin; the first steps, once hidden, stay so."""
+    """With nothing in it, the home says where to begin, whole on the first view and with nothing
+    beside it; the first steps, once hidden, stay so."""
     expect(app.sees("Tu biblioteca está vacía") and app.sees("Hoy se emite"), "where to begin")
     app.until("the episodes added last", lambda: app.sees("Episodios recientes"))
-    before = app.js("app.settings.notifications")
-    app.click("Notificaciones", role="CheckBox")
-    expect(app.js("app.settings.notifications") is not before, "the notices the other way")
+    steps = [app.find(like=f"{number}. ")[0]["box"] for number in (1, 2, 3)]
+    foot = app.js("window.contentItem.height")
+    expect(steps[0][1] < steps[1][1] < steps[2][1] and steps[2][1] + steps[2][3] < foot, f"the three steps: {steps}")
+    expect(not app.sees(type="LibraryList"), "no list with nothing to list")
+    app.key("Ctrl+F")  # nothing to search in either
+    app.js("indexOfValue('system') >= 0 && activated(currentIndex = indexOfValue('system'))",
+           label="Reproductor", role="ComboBox")  # fmt: skip
+    expect(app.js("app.settings.player") == "system", "the player chosen in its step")
+    # Its order for the keyboard is that of the steps, and ends in what others follow.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label="Ocultar los primeros pasos", type="Button")
+    walked = []
+    for _ in range(4):
+        app.key("Tab")
+        walked.append(app.focus()["labels"][0])
+    expect(walked == ["Buscar tus episodios…", "Explorar el catálogo", "Cambiar…", "Reproductor"],
+           f"step by step, not {walked}")  # fmt: skip
     app.click("Ocultar los primeros pasos")
-    expect(not app.sees("Primeros pasos"), "the first steps away")
+    expect(not app.sees(like="1. "), "the first steps away")
+    expect(app.sees("Tu biblioteca está vacía"), "and still why there is nothing")
     kept = "String(app.settings.value('library/firstStepsHidden'))"
     expect(app.js(kept) == "true", "it kept")
     app.click("Explorar el catálogo")
     app.until("the catalogue", lambda: app.sees("Asagao no Rakugo", role="Button"))
+
+
+@flow("first-day", variant="empty", transfers=True, prepare=slow_downloads)
+def first_day(app):
+    """From the first window to the first episode downloading, in three presses."""
+    app.click("Explorar el catálogo")
+    app.until("the catalogue", lambda: app.sees("Asagao no Rakugo", role="Button"))
+    app.click("Asagao no Rakugo", role="Button", nth=0)
+    app.until("its page with its episodes", lambda: app.sees(like="Descargar", type="Button"))
+    offered = [text for row in app.find(like="Descargar", type="Button") for text in row["labels"][:1]]
+    app.click(offered[0], type="Button")
+    app.until("it on its way", lambda: "downloading" in states(app, "Asagao no Rakugo").values())
+    app.page("Biblioteca")
+    app.click("Inicio", role="ListItem")
+    expect(not app.sees("Tu biblioteca está vacía"), "the home of a library with an anime")
+    expect(app.sees("Episodios recientes"), "and what others follow, under the little it has")
+
+
+@flow("first-files", variant="empty", prepare=some_files)
+def first_files(app):
+    """Who comes with files: the folder says which anime they are of, and they join the library."""
+    dialog = {"type": "EpisodeSearchDialog"}
+    app.first_files()
+    expect(app.sees("3 episodios encontrados · 2 vídeos no reconocidos"), "how many")
+    said = [text for row in app.find(like="Se añade a tu biblioteca") for text in row["labels"][:1]]
+    expect(len(said) >= 2, f"what joins the library, not {said}")
+    app.click("Añadir 3 episodios")
+    app.until("the home with them", lambda: app.js("app.library.readyCount") == 2 and app.sees(like="Para ver"))
+    expect(not app.sees(**dialog), "the question gone")
+    expect(app.js("app.library.total") >= 2, "both in the library")
+    expect(not app.sees("Tu biblioteca está vacía") and app.sees("Animes", role="ListItem"), "its list with it")
+
+
+@flow("first-one", variant="one")
+def first_one(app):
+    """A home with one anime is not left empty under it."""
+    app.until("what others follow", lambda: app.sees("Episodios recientes"))
+
+
+@flow("order-kept", settings={"ui/library/order": "3", "ui/library/orderReversed": "true", "ui/library/view": "list"})
+def order_kept(app):
+    """The order it was left in, with its direction, after closing AnimeHub."""
+    app.click("Animes", role="ListItem")
+    left = app.js("[Number(app.library.order), app.library.reversed].join()")
+    expect(left == "3,true", f"by what is seen, the least first, not {left}")
+    app.click("Ordenar por Vistos")
+    expect(app.js("String(app.settings.value('library/orderReversed'))") == "false", "that kept too")
+
+
+@flow("order")
+def order_by_columns(app):
+    """Every heading of the list sorts by it, and the other way round when pressed again."""
+
+    def head(name):
+        return app.js("Accessible.description", label=f"Ordenar por {name}", role="ColumnHeader")
+
+    def titles():
+        return [app.js(f"itemAtIndex({row})?.text ?? ''", **WORKS) for row in range(6)]
+
+    app.js("window.width = 1366")  # with all its columns
+    app.click("Animes", role="ListItem")
+    app.click("Lista")
+    app.js("app.library.grouped = false")
+    app.settle()
+    expect(head("Título") == "Orden ascendente", f"by title from the start, not «{head('Título')}»")
+    first = titles()
+    for name in ("Vistos", "En disco", "Emisión"):
+        app.click(f"Ordenar por {name}")
+        one, way = titles(), head(name)
+        app.click(f"Ordenar por {name}")
+        other = titles()
+        expect(one != other and way != head(name), f"by {name}, both ways: {one}, {other}")
+        expect(head("Título") == "", "and no other column says it sorts")
+    # With the keyboard, and from the posters too.
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label="Ordenar por Título", role="ColumnHeader")
+    app.key("Return")
+    expect(titles() == first, "the titles again with Return")
+    app.key("Space")
+    expect(titles() != first and head("Título") == "Orden descendente",
+           f"from the last one with Space, not {titles()}, «{head('Título')}», with {app.focus()}")  # fmt: skip
+    app.click("Portadas")
+    expect(app.sees(like="Ordenar: Título ↓"), "the posters say the same order")
+    app.click("Ordenar por", role="ComboBox")
+    app.key("Return")
+    expect(app.sees(like="Ordenar: Título ↑"), "chosen again, the other way")
+    expect("Ordenar por" in app.focus()["labels"], f"the keyboard where it was, not in {app.focus()}")
+
+
+@flow("fold")
+def fold(app):
+    """Unfolding a franchise opens room for its works; what follows is moved, not swapped."""
+    app.click("Animes", role="ListItem")
+    app.click("Lista")
+    title = "Hoshikuzu Ferry"
+    place = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row)?.text ?? '')"
+                   f".indexOf('{title}')", **WORKS)  # fmt: skip
+    app.js(f"positionViewAtIndex({place}, ListView.Center)", **WORKS)
+    app.settle()
+    after = app.js(f"itemAtIndex({place + 1}).text", **WORKS)
+    where = (f"Array.from({{ length: count }}, (_, row) => itemAtIndex(row)).find(row => row?.text === '{after}')?.y"
+             f" - itemAtIndex({place}).y")  # fmt: skip
+    start = app.js(where, **WORKS)
+    app.press_again(f"Expandir {title}", in_=WORKS)
+    way = app.frames(where, 30, **WORKS)
+    end = start + 60 * app.js(f"itemAtIndex({place}).works.length", **WORKS)
+    seen = {y for y in way if start < y < end}
+    expect(way == sorted(way) and way[-1] == end and len(seen) >= 8, f"the row that follows to go down, not {way}")
+    # Another order is another list: nothing slides.
+    app.js("app.library.sortBy(app.library.order)")
+    ys = app.frames("Array.from({ length: 4 }, (_, row) => itemAtIndex(row)?.y ?? -1).join()", 6, **WORKS)
+    expect(len(set(ys)) == 1, f"the rows in their place at once, not {ys}")
 
 
 @flow("works")
@@ -2302,7 +2433,7 @@ def chosen_filter(app):
     field = app.find(like="Filtrar la biblioteca: ")[0]
     said = next(text for text in field["labels"] if text.startswith("Filtrar la biblioteca: "))
     name, amount = said.removeprefix("Filtrar la biblioteca: ").rsplit(", ", 1)
-    return name, int(amount)
+    return name, int(amount.replace(".", ""))
 
 
 def choose_filter(app, *entries):
@@ -2415,6 +2546,17 @@ def choose_all(app):
     app.click("Inicio", role="ListItem")
     app.key("Ctrl+A")
     expect(not app.sees(in_=CHOSEN), "nothing chosen out of the posters")
+    # The bar rises from the foot of the page, and leaves the same way with what it said.
+    app.click("Animes", role="ListItem")
+    where = "[y, facts.chosen].join('|')"
+    foot = app.js("parent.height", **CHOSEN)
+    for keys, coming in (("Ctrl+A", True), ("Esc", False)):
+        app.send("key", text=keys, quick=True)
+        way = app.frames(where, 24, **CHOSEN)
+        ys = [float(step.split("|")[0]) for step in way]
+        expect(ys == sorted(ys, reverse=coming) and len(set(ys)) >= 8, f"the bar to move, not {ys}")
+        expect((ys[-1] if coming else ys[0]) < foot - 50 and (ys[0] if coming else ys[-1]) > foot - 50, f"all of it: {ys}")
+        expect(all(step.endswith(f"{total} animes") for step in way), f"saying {total}, not {way}")
 
 
 @flow("chosen")
@@ -2699,17 +2841,21 @@ def library_menus(app):
     expect(app.js("tabs.currentIndex") == 2, "and the schedule before it")
     app.page("Biblioteca")
 
-    common = ["Añadir anime…", "Copiar título", "Quitar de la biblioteca…"]
+    common = ["Añadir a favoritos", "Añadir a Ver más tarde", "Añadir anime…", "Copiar título",
+              "Quitar de la biblioteca…"]  # fmt: skip
     title = "Amefuri Techō"
     app.scroll(rows_of("Biblioteca"), 0)
     app.click(title, role="ListItem", right=True)
-    expect(entries() == ["Ver franquicia", "Expandir todas las franquicias", *common], f"in the list, not {entries()}")
+    goes_on = entries()[0]
+    expect(entries() == [goes_on, "Ver franquicia", *common], f"in the list, not {entries()}")
+    expect(goes_on in ("Continuar", "Ver") or " ep. " in goes_on, f"first what it goes on with, not {goes_on}")
     app.choose("Añadir anime…")
     app.js("currentIndex = indexOfValue('kinmokusei')", id="FranchiseMenu.choices")
     app.click("Añadir", role="Button")
     app.click("Animes", role="ListItem")
     app.click(like=title, role="Button", in_=WORKS, right=True)
-    expect(entries() == ["Ver franquicia", "Seleccionar", *common], f"on the posters, not {entries()}")
+    expect(entries() == [goes_on, "Ver franquicia", *common[:3], "Seleccionar", *common[3:]],
+           f"on the posters, not {entries()}")  # fmt: skip
     app.choose("Ver franquicia")
     expect(app.js("count", **rows_of("Animes de la franquicia")) == 4, "the one just added in it")
     app.click("Más opciones")
@@ -2778,7 +2924,8 @@ def work_menu(app):
     def ask():
         app.click(like="Asagao no Rakugo, episodio", role="Button", in_=schedule, right=True)
 
-    new = ["Ver ficha", "Descargar ep. 10", "Añadir a la biblioteca", "Ver más tarde", "Copiar título", "Copiar enlace"]
+    new = ["Ver ficha", "Descargar ep. 10", "Añadir a la biblioteca", "Añadir a Ver más tarde", "Copiar título",
+           "Copiar enlace"]  # fmt: skip
     app.page("Catálogo")
     app.click("Asagao no Rakugo", role="Button", nth=0, right=True)
     expect(entries() == new, f"what can be done with a new work, not {entries()}")
@@ -3596,9 +3743,12 @@ def where(app):
         return "Ajustes, " + app.js(f"window.settings().categories[{chosen}].key")
     tab = app.js("tabs.currentIndex")
     if tab == 1:
-        return "an anime of the catalogue" if app.js("catalogPage.depth") > 1 else "Catálogo"
+        genre = app.js("app.catalog.genre")
+        return "an anime of the catalogue" if app.js("catalogPage.depth") > 1 else f"Catálogo{genre and ', ' + genre}"
     if tab:
         return ("Horario", "Descargas")[tab - 2]
+    if app.js("Boolean(libraryPage.selectedGroup)"):
+        return "a franchise"
     place = app.js("JSON.stringify(libraryPage.location())")
     kept = app.js("[app.library.archivedOnly, app.library.filter, app.library.search,"
                   " app.library.onDiskOnly].join()")  # fmt: skip
@@ -3623,6 +3773,14 @@ def everywhere_places(app):
         "historial": library(history="history"),
         "estadisticas": library(history="statistics"),
         "resumen del": library(history="year"),
+        "viendo": library(grid=True, chosen=1),
+        "en emision": library(grid=True, chosen=2),
+        "sin empezar": library(grid=True, chosen=3),
+        "vistos": library(grid=True, chosen=4),
+        "favoritos": library(grid=True, chosen=5),
+        "solo en disco": library(grid=True).replace(",,false", ",,true"),
+        "drama": "Catálogo, drama",
+        "hoshikuzu ferry": "a franchise",
         "para ver": library(grid=True, chosen=6),
         "ver mas tarde": library(grid=True, chosen=7),
         "archivo": library(archive=True),
@@ -3659,7 +3817,7 @@ def everywhere_places(app):
         for text, end in ends.items():
             app.js("catalogPage?.home(); tabs.currentIndex = 0; libraryPage.select('');"
                    " app.library.archivedOnly = false; app.library.search = '';"
-                   " app.library.onDiskOnly = false; app.library.filter = 0")  # fmt: skip
+                   " app.library.onDiskOnly = false; app.library.filter = 0; app.catalog.genre = ''")  # fmt: skip
             enter()
             name = go(text)
             found = where(app)
@@ -3726,6 +3884,34 @@ def everywhere_queue(app):
     expect(in_hand(app, "resumed meanwhile") == "Pausar cola", "the row to follow the queue")
     told("Cola en pausa")
     expect(not app.js("app.downloads.queueRunning"), "it paused")
+
+
+@flow("everywhere-size")
+def everywhere_size(app):
+    """The panel is as tall as what it finds, its top edge always in the same place, and only the
+    row in hand says what it does."""
+
+    def box(text):
+        app.key("Ctrl+A")
+        app.type(text)
+        app.wait("!search.searching", **PANEL)
+        app.settle()
+        return [int(part) for part in app.js("[x, y, width, height].join()", **PANEL).split(",")]
+
+    app.key("Ctrl+K")
+    whole, few, none = box("ho"), box("kinmokusei"), box("qwxyz")
+    expect(whole[1] == few[1] == none[1], f"the same top edge: {whole}, {few}, {none}")
+    expect(max(none[3], few[3]) < whole[3] <= 560, f"as tall as what there is: {none}, {few}, {whole}")
+    foot = box("kinmokusei")[3]
+    last = app.js("itemAtIndex(count - 1).y + itemAtIndex(count - 1).height - contentY + y", **RESULTS)
+    expect(0 <= foot - last <= 12, f"its foot right under the last row, at {last}, not at {foot}")
+    lit = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row))"
+                 ".filter(row => row && row.contentItem.children[3].opacity > 0).length", **RESULTS)  # fmt: skip
+    expect(lit == 1, f"what it does on one row, not on {lit}")
+    box("hoshikuzu")
+    both = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row)).filter(row => row"
+                  " && row.contentItem.children[0].visible === row.contentItem.children[1].visible).length", **RESULTS)  # fmt: skip
+    expect(both == 0, "a poster or a symbol on every row, never both")
 
 
 @flow("everywhere")

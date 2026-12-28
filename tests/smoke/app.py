@@ -242,6 +242,12 @@ class App:
         self.js(f"app.library.createFranchise('{title}', app.library.allWorks().slice(0, 24))")
         self.settle()
 
+    def first_files(self):
+        """What «Buscar tus episodios…» of the first steps does once the folder is chosen."""
+        folder = (self.profile / "Anime de antes").as_uri()
+        self.js(f"Array.from(data).find(each => each.search).search('{folder}')", type="FirstSteps")
+        self.until("what they are", lambda: self.sees("Añadir 3 episodios"))
+
     def key(self, *keys):
         for key in keys:
             self.send("key", text=key)

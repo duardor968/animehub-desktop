@@ -569,6 +569,14 @@ def write_settings(folder, values):
     )
 
 
+def some_files(run, profile):
+    """A folder with episodes of two anime of the catalogue, and two videos of nobody."""
+    folder = profile / "Anime de antes"
+    folder.mkdir()
+    for name in ("Hoshikuzu Ferry - 01", "Hoshikuzu Ferry - 02", "Kinmokusei - 01", "Vacaciones", "Nadie - 03"):
+        (folder / f"{name}.mp4").write_bytes(b"video")
+
+
 def write_playlist(folder, episodes):
     """The playlist of a profile already written, in order: (title of the work, episode)."""
     with sqlite3.connect(folder / "library.sqlite3") as db:
