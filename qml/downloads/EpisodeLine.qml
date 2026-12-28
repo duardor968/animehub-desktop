@@ -274,7 +274,7 @@ FocusScope {
                 play: ["Ver", Theme.icon.play, () => root.downloads.play(root.taskId)],
                 retry: [root.canRetryNow ? "Reintentar ahora" : "Reintentar", Theme.icon.retry, root.retry],
                 start: ["Descargar", Theme.icon.download, () => root.later.startEpisode(root.taskId)],
-                resume: ["Reanudar", Theme.icon.download, () => root.downloads.resume(root.taskId)],
+                resume: ["Reanudar", Theme.icon.play, () => root.downloads.resume(root.taskId)],
                 pause: ["Pausar", Theme.icon.pause, () => root.downloads.pause(root.taskId)]
             })[root.mainAction] ?? ["", "", null]
 

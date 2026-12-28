@@ -248,8 +248,8 @@ Item {
                     Button {
                         id: episodes
                         objectName: "heroEpisodesToggle"
-                        text: root.expanded ? "Ocultar episodios" : "Episodios (" + root.downloads.headerTaskCount + ")"
-                        Accessible.name: (root.expanded ? "Ocultar episodios de " : "Episodios de ") + root.title
+                        text: root.expanded ? "Ocultar episodios" : "Ver episodios"
+                        Accessible.name: text + " de " + root.title
                         Accessible.checkable: true
                         Accessible.checked: root.expanded
                         onClicked: root.toggled()

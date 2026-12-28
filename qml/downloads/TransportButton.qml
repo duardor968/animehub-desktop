@@ -14,7 +14,7 @@ Button {
 
     wanted: pauses || resumes
     text: pauses ? "Pausar" : "Reanudar"
-    icon.source: Theme.source(pauses ? Theme.icon.pause : Theme.icon.download)
+    icon.source: Theme.source(pauses ? Theme.icon.pause : Theme.icon.play)
     icon.width: 14
     icon.height: 14
     Accessible.name: text + ", " + title

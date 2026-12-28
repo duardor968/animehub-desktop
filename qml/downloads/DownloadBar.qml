@@ -16,8 +16,10 @@ FocusScope {
     readonly property bool active: downloads.barState === "active"
     readonly property bool failed: downloads.barState === "error"
     readonly property string headline: downloads.barBannerText !== "" ? downloads.barBannerText : downloads.barText
+    // Where there is no room for everything, how many run at once is the first to go: the page has it.
+    readonly property bool roomy: width >= 1000
     readonly property string figures: active
-        ? [downloads.activeSlotsText, downloads.barSpeedText, downloads.barPercentText]
+        ? [roomy ? downloads.activeSlotsText : "", downloads.barSpeedText, downloads.barPercentText]
           .filter(part => part !== "").join(" · ") : ""
 
     implicitHeight: Tokens.downloadBarHeight
@@ -61,19 +63,30 @@ FocusScope {
                        : Theme.icon.download
                 color: root.failed ? Tokens.danger : Tokens.secondary
             }
+            // Only the anime's title is cut: its episodes and what they do stay.
             Label {
                 id: words
                 anchors.left: mark.right
                 anchors.leftMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(Math.ceil(implicitWidth), Math.max(0, side.x - x - 20))
-                text: root.headline
+                width: Math.min(Math.ceil(implicitWidth), Math.max(0, side.x - x - 20 - tail.width))
+                text: root.headline.slice(0, root.headline.length - root.downloads.barTail.length)
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Accessible.ignored: true
                 ToolTip.visible: bar.hovered && truncated
                 ToolTip.delay: Tokens.tooltipDelay
                 ToolTip.timeout: Tokens.tooltipTimeout
-                ToolTip.text: text
+                ToolTip.text: root.headline
+            }
+            Label {
+                id: tail
+                // Right after the last letter: a cut title may end before its width does.
+                x: words.x + Math.min(words.width, Math.ceil(words.contentWidth))
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.downloads.barTail
+                textFormat: Text.PlainText
+                Accessible.ignored: true
             }
             Row {
                 id: side
@@ -85,7 +98,7 @@ FocusScope {
                 Label {
                     id: notice
                     visible: text !== ""
-                    width: Math.min(Math.ceil(implicitWidth), Math.round(root.width * 0.32))
+                    width: Math.min(Math.ceil(implicitWidth), Math.round(root.width * 0.4))
                     text: root.downloads.barNotice
                     elide: Text.ElideRight
                     color: Tokens.warning

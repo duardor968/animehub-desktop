@@ -421,8 +421,9 @@ private slots:
         QCOMPARE(view.barNotice(), said);
         QCOMPARE(view.current()->rows().first().notice, said);
         QCOMPARE(view.current()->rows().first().episodes.first().detail, said);
-        // In the bar, the episode without a second time: the notice says it.
+        // In the bar, without a second time: the notice says it.
         QCOMPARE(view.barText(), QStringLiteral("A · Ep. 1 · En espera"));
+        QCOMPARE(view.barTail(), QStringLiteral(" · Ep. 1 · En espera"));
         // Waiting, it can try now, from its row and from its episode.
         QVERIFY(view.current()->rows().first().canRetryNow);
         QVERIFY(view.current()->rows().first().episodes.first().canRetryNow);
@@ -430,6 +431,57 @@ private slots:
         QCOMPARE(
             app::display::megaQuota(quota->until, false, QStringLiteral("sigue con Pixeldrain")),
             QStringLiteral("MEGA llegó a su límite · sigue con Pixeldrain"));
+    }
+
+    // The bar counts everything that waits, not only the first one, and says until when.
+    void theBarSaysAllThatWaits() {
+        const auto waits = [](Fixture& f, const char* slug, int from, int to, const QString& detail,
+                              downloads::TaskIssue issue, qint64 seconds) {
+            for (int number = from; number <= to; ++number) {
+                const auto name = QString::fromLatin1(slug);
+                auto task = f.addFor(name, name.toUpper(), number, downloads::TaskState::Waiting);
+                task->issue = issue;
+                task->issueDetail = detail;
+                task->retryAt = QDateTime::currentDateTimeUtc().addSecs(seconds);
+                QVERIFY(f.queue->save(*task));
+            }
+        };
+        using downloads::TaskIssue;
+        const auto at = [](qint64 seconds) {
+            return QStringLiteral("Se reintenta a las ") +
+                   app::display::time(QDateTime::currentDateTimeUtc().addSecs(seconds));
+        };
+        Fixture mega;
+        QVERIFY(mega.open());
+        waits(mega, "a", 1, 10, downloads::kMegaStatedTime, TaskIssue::Quota, 3600);
+        mega.manager->start(false);
+        app::DownloadsView one(*mega.manager, *mega.library, *mega.player, *mega.settings);
+        QCOMPARE(one.barText(), QStringLiteral("A · Ep. 1 a 10 · En espera"));
+        QVERIFY(one.barNotice().contains(QStringLiteral("se libera a las ")));
+
+        waits(mega, "b", 1, 2, downloads::kMegaStatedTime, TaskIssue::Quota, 3600);
+        mega.reloadManager();
+        app::DownloadsView two(*mega.manager, *mega.library, *mega.player, *mega.settings);
+        QCOMPARE(two.barText(), QStringLiteral("12 episodios · En espera"));
+
+        // transfer.it's quota has no notice: its time goes with it.
+        Fixture transfer_it;
+        QVERIFY(transfer_it.open());
+        waits(transfer_it, "a", 1, 2, downloads::kTransferItQuota, TaskIssue::Quota, 600);
+        const auto soon = at(600);
+        transfer_it.manager->start(false);
+        app::DownloadsView held(*transfer_it.manager, *transfer_it.library, *transfer_it.player,
+                                *transfer_it.settings);
+        QCOMPARE(held.barText(), QStringLiteral("A · Ep. 1 y 2 · ") + soon);
+
+        Fixture away;
+        QVERIFY(away.open());
+        waits(away, "a", 3, 3, {}, TaskIssue::Network, 600);
+        const auto back = at(600);
+        away.manager->start(false);
+        app::DownloadsView off(*away.manager, *away.library, *away.player, *away.settings);
+        QCOMPARE(off.barText(), QStringLiteral("Sin conexión · A · Ep. 3 · ") + back);
+        QVERIFY(off.offline());
     }
 
     // One time for one wait: an episode waiting for its own retry does not borrow another
@@ -1944,6 +1996,41 @@ private slots:
         left.toggleQueueRunning();
         QVERIFY(failed.manager->task(lost->id)->state != State::Failed);
         QTRY_COMPARE(left.queueActionText(), QStringLiteral("Pausar cola"));
+    }
+
+    // What its servers no longer have is not there for trying again: nothing offers it for all of
+    // the failures, and the ones that may go well are the ones that try. From its own row the
+    // episode can still be looked for.
+    void onlyWhatMayGoWellIsRetriedAllTogether() {
+        using State = downloads::TaskState;
+        using downloads::TaskIssue;
+        Fixture f;
+        QVERIFY(f.open());
+        const auto fail = [&f](double number, TaskIssue issue) {
+            auto task = f.add(number, State::Failed);
+            task->issue = issue;
+            return f.queue->save(*task) ? task->id : 0;
+        };
+        const auto removed = fail(1, TaskIssue::SourceRemoved);
+        const auto nowhere = fail(2, TaskIssue::NoSource);
+        QVERIFY(removed && nowhere);
+        f.manager->start(true);
+        {
+            app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+            QVERIFY(!view.canRetryFailed());
+            QVERIFY(view.queueAction() != app::DownloadsView::QueueAction::Retry);
+            QCOMPARE(view.barText(), QStringLiteral("2 descargas con error"));
+            QVERIFY(view.current()->rows().first().canRetry);
+        }
+        const auto cut = fail(3, TaskIssue::Connection);
+        QVERIFY(cut);
+        f.reloadManager(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QCOMPARE(view.queueAction(), app::DownloadsView::QueueAction::Retry);
+        view.toggleQueueRunning();
+        QVERIFY(f.manager->task(cut)->state != State::Failed);
+        QCOMPARE(f.manager->task(removed)->state, State::Failed);
+        QCOMPARE(f.manager->task(nowhere)->state, State::Failed);
     }
 
     // Under a kilobyte nothing has begun: its size is said, never "0 KB de".

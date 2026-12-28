@@ -509,7 +509,7 @@ def moving_to_later(app):
     app.until("back in its place", lambda: held(THIRD) == 0 and line_of(app) == [SECOND, THIRD])
 
     # The one that transfers stops with what it has, and the next one goes.
-    app.click(f"Episodios de {FIRST}")
+    app.click(f"Ver episodios de {FIRST}")
     app.click(like="Episodio 1", role="ListItem", right=True)
     app.choose(move)
     app.until("it says so", lambda: told(app) == "Movido a Más tarde")

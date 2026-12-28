@@ -43,6 +43,13 @@ bool retryable(const Task& task) {
     return task.state == TaskState::Failed && !task.unconfirmed();
 }
 
+// Whether trying it again may end otherwise: a file that its servers do not have is not there for
+// having asked twice. The episode can still be looked for from its own row.
+bool worthRetrying(const Task& task) {
+    return retryable(task) && task.issue != downloads::TaskIssue::NoSource &&
+           task.issue != downloads::TaskIssue::SourceRemoved;
+}
+
 // Waiting to try again by itself: "Reintentar ahora" does not wait for its time.
 bool retryableNow(const Task& task) {
     return task.state == TaskState::Waiting && !task.unconfirmed();
@@ -1251,7 +1258,7 @@ void DownloadsView::rebuild() {
             ++pending_count;
         }
         can_pause = can_pause || pausable(task, queue_running, schedule_blocked);
-        can_retry = can_retry || retryable(task);
+        can_retry = can_retry || worthRetrying(task);
         if (notice.isEmpty()) {
             notice = noticeFor(task, quota);
         }
@@ -1385,20 +1392,39 @@ void DownloadsView::rebuild() {
                                                             QStringLiteral("%1 episodios")),
                .moves = true};
     } else if (next) {
-        const auto ep = display::episodeNumber(next->number);
-        QString text;
-        if (native(*next)) {
-            text = next->issue == downloads::TaskIssue::Quota
-                       ? next->animeTitle + QStringLiteral(" · Ep. ") + ep +
-                             QStringLiteral(" · En espera")
-                       : next->animeTitle + QStringLiteral(" · Ep. ") + ep + QStringLiteral(" · ") +
-                             display::retry(next->retryAt);
-        } else {
-            text = QStringLiteral("En espera · ") +
-                   count(pending_count, QStringLiteral("1 episodio pendiente"),
-                         QStringLiteral("%1 episodios pendientes"));
+        // All of what waits, and until when for the soonest; MEGA's time is in the notice.
+        QList<double> numbers;
+        QDateTime at;
+        bool one_series = true;
+        bool noticed = !notice.isEmpty();
+        bool timed = true; // JDownloader's own waits have no time
+        for (const auto& task : tasks) {
+            if (task.state != TaskState::Waiting) {
+                continue;
+            }
+            numbers.append(task.number);
+            one_series = one_series && task.slug == next->slug;
+            noticed = noticed && !noticeFor(task, quota).isEmpty();
+            timed = timed && native(task);
+            if (task.retryAt.isValid() && (!at.isValid() || task.retryAt < at)) {
+                at = task.retryAt;
+            }
         }
-        bar = {.mode = Mode::Waiting, .text = text, .moves = true};
+        QStringList tail;
+        if (one_series) {
+            tail.append(episodesText(numbers));
+        }
+        tail.append(noticed || !timed || !at.isValid() ? QStringLiteral("En espera")
+                                                       : display::retry(at));
+        QString text =
+            one_series ? next->animeTitle : QStringLiteral("%1 episodios").arg(numbers.size());
+        if (unconnected) {
+            text.prepend(QStringLiteral("Sin conexión · "));
+        }
+        bar = {.mode = Mode::Waiting,
+               .text = text,
+               .tail = QStringLiteral(" · ") + tail.join(QStringLiteral(" · ")),
+               .moves = true};
     } else if (failed > 0) {
         bar = {.mode = Mode::Failed,
                .text = count(failed, QStringLiteral("1 descarga con error"),
@@ -1990,13 +2016,13 @@ void DownloadsView::retryAllFailed() {
     const auto tasks = this->tasks();
     QSet<QString> slugs;
     for (const auto& task : tasks) {
-        if (task.state == TaskState::Failed) {
+        if (worthRetrying(task)) {
             slugs.insert(task.slug);
         }
     }
     QList<qint64> ids;
     for (const auto& task : tasks) {
-        if (slugs.contains(task.slug)) {
+        if (slugs.contains(task.slug) && (task.state != TaskState::Failed || worthRetrying(task))) {
             ids.append(task.id);
         }
     }
