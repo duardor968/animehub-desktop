@@ -1177,6 +1177,20 @@ private slots:
         write(wrecked, QByteArray(20000, 'x'));
         QCOMPARE(checkCopy(wrecked).error().issue, BackupIssue::Damaged);
         QVERIFY(QFile::remove(wrecked));
+        // One of another place is a copy too, even with its name.
+        const auto elsewhere = path(u"usb"_s);
+        QVERIFY(QDir().mkpath(elsewhere));
+        write(libraryPath(elsewhere), QByteArray(20000, 'x'));
+        BackupService service(data_, {});
+        std::optional<BackupIssue> said;
+        for (const auto& [file, issue] : {std::pair(libraryPath(elsewhere), BackupIssue::Damaged),
+                                          std::pair(library, BackupIssue::LibraryDamaged)}) {
+            said.reset();
+            service.check(file, [&said](const auto& read) { said = read.error().issue; });
+            QTRY_VERIFY(said);
+            QCOMPARE(*said, issue);
+            QCOMPARE(stageRestore(data_, file).error().issue, issue);
+        }
         QVERIFY(!QDir(data_).entryList().filter(u"check-"_s).size());
 
         // The one kept when AnimeHub was updated, as an older version left it.

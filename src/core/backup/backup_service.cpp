@@ -136,10 +136,11 @@ QList<BackupCopy> copiesIn(const QString& data) {
     return copies;
 }
 
-Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop) {
+Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop,
+                                 std::optional<bool> in_use) {
     if (isLibrary(path)) {
         const QTemporaryDir work(QFileInfo(path).dir().filePath(QStringLiteral("check-XXXXXX")));
-        return recoverLibrary(path, work.filePath(QStringLiteral("library.sqlite3")), stop);
+        return recoverLibrary(path, work.filePath(QStringLiteral("library.sqlite3")), stop, in_use);
     }
     auto manifest = readArchive(path, {}, stop);
     if (manifest && manifest->schema > currentSchema())
@@ -276,7 +277,10 @@ void BackupService::list(Done<QList<BackupCopy>> done) {
 
 void BackupService::check(const QString& path, Done<BackupManifest> done) {
     run<BackupManifest>(
-        personal(), [path](std::stop_token stop) { return checkCopy(path, stop); },
+        personal(),
+        [data = data_, path](std::stop_token stop) {
+            return checkCopy(path, stop, QFileInfo(path) == QFileInfo(libraryPath(data)));
+        },
         std::move(done));
 }
 

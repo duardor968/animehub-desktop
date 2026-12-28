@@ -5,6 +5,8 @@
 
 #include <QList>
 
+#include <optional>
+
 // The damaged libraries that restores put aside, in the folder of the copies: each one as it was
 // (`library-before-restore-<id>.sqlite3` and its journal), with the settings of that moment in
 // `<same name>.json`. Nothing deletes them by itself: they are all there is of that library.
@@ -30,9 +32,10 @@ struct Aside {
 
 // Builds in `target` a library with all that can still be read of `damaged`, which is not touched,
 // and says what it holds. When nothing of it can be read, LibraryDamaged for the one in use and
-// Damaged for the others: they are copies.
+// Damaged for the others: they are copies. `in_use` tells which it is; without it, its name does.
 Backed<BackupManifest> recoverLibrary(const QString& damaged, const QString& target,
-                                      std::stop_token stop = {});
+                                      std::stop_token stop = {},
+                                      std::optional<bool> in_use = std::nullopt);
 
 } // namespace animehub::backup
 

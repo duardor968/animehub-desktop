@@ -131,7 +131,7 @@ public:
     // Why something failed, in a full sentence.
     [[nodiscard]] static QString describe(const backup::BackupError& error);
     // What is offered when the library does not open.
-    [[nodiscard]] static QString rescueText(const backup::Rescue& rescue);
+    [[nodiscard]] static QString rescueText(const backup::Rescue& rescue, bool copies = false);
 
 signals:
     void activityChanged();

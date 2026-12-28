@@ -135,10 +135,10 @@ Backed<void> rebuild(const QString& damaged, const QString& target, std::stop_to
     return stored ? Backed<void>() : unwritable(stored.error());
 }
 
-// The one in use is "the library", by its name; of any other, kept beside it or among the copies,
+// The one in use is "the library"; of any other, kept beside it, among the copies or anywhere else,
 // it is the copy that is damaged or that cannot be read, and whoever chose it chooses another.
-BackupError about(const QString& file, BackupError error) {
-    if (QFileInfo(file).fileName() == kLibrary)
+BackupError about(bool in_use, BackupError error) {
+    if (in_use)
         return error;
     if (error.issue == BackupIssue::LibraryDamaged)
         error.issue = BackupIssue::Damaged;
@@ -186,7 +186,8 @@ QList<Aside> librariesAside(const QString& data) {
 }
 
 Backed<BackupManifest> recoverLibrary(const QString& damaged, const QString& target,
-                                      std::stop_token stop) {
+                                      std::stop_token stop, std::optional<bool> in_use) {
+    const bool library_itself = in_use.value_or(QFileInfo(damaged).fileName() == kLibrary);
     if (!QFileInfo::exists(damaged))
         return failed(BackupIssue::CannotRead, damaged);
     // On a copy: opening it with its journal writes in both.
@@ -199,14 +200,15 @@ Backed<BackupManifest> recoverLibrary(const QString& damaged, const QString& tar
     }
     QFile::remove(target);
     if (auto rebuilt = rebuild(source, target, stop); !rebuilt)
-        return std::unexpected(about(damaged, rebuilt.error()));
+        return std::unexpected(about(library_itself, rebuilt.error()));
     const auto library = Database::open(target); // brings it to this version's schema
     auto manifest = library ? describeLibrary(**library) : std::unexpected(library.error());
     if (!manifest)
         return failed(BackupIssue::CannotWrite, manifest.error().message);
     if (manifest->works == 0)
-        return std::unexpected(about(
-            damaged, {BackupIssue::LibraryDamaged, QStringLiteral("nothing can be read"), {}}));
+        return std::unexpected(
+            about(library_itself,
+                  {BackupIssue::LibraryDamaged, QStringLiteral("nothing can be read"), {}}));
     if (const auto closed = closeJournal(**library); !closed)
         return std::unexpected(closed.error());
     manifest->kind = BackupKind::Damaged;

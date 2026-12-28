@@ -45,7 +45,8 @@ Step press(const QString& name) {
     return [name](QWidget& dialog) {
         for (auto* button : dialog.findChildren<QAbstractButton*>()) {
             if (button->text() == name) {
-                button->click();
+                // Out of here: what it opens runs until it is closed, and its steps come after.
+                QTimer::singleShot(0, button, &QAbstractButton::click);
                 return;
             }
         }
@@ -75,8 +76,8 @@ class RescueTest final : public QObject {
             QVERIFY(library.setInLibrary(anime.slug, true));
         }
     }
-    // A copy of a library with that many works, `days` ago.
-    QString copy(const QString& name, int works, int days) {
+    // A copy of a library with that many works, `days` ago, made by a version `ahead` of this one.
+    QString copy(const QString& name, int works, int days, int ahead = 0) {
         const auto source = temp_->filePath(u"from-"_s + name);
         fill(source, works);
         const auto file = backup::copiesFolder(data_) + u'/' + name + u".ahbackup"_s;
@@ -88,6 +89,12 @@ class RescueTest final : public QObject {
         if (!manifest)
             return {};
         manifest->createdAt = manifest->createdAt.addDays(-days);
+        if (ahead > 0) {
+            manifest->schema += ahead;
+            const auto database = storage::Database::open(library);
+            if (!database || !(*database)->run(u"PRAGMA user_version = %1"_s.arg(manifest->schema)))
+                return {};
+        }
         return backup::writeArchive(file, *manifest, library) ? file : QString();
     }
     static void wreck(const QString& file) {
@@ -183,6 +190,94 @@ private slots:
         const auto database = storage::Database::open(backup::libraryPath(data_));
         QVERIFY(database);
         QCOMPARE(library::LibraryRepository(**database).entries()->size(), 5);
+    }
+
+    // Two of the same day are told apart by their hour, the later one first.
+    void copiesOfOneDayAreToldApart() {
+        QVERIFY(!copy(u"new"_s, 1, 1).isEmpty());
+        const auto noon = QDateTime(QDate(2026, 3, 4), QTime(12, 0));
+        for (const auto& [name, at] : {std::pair(u"morning"_s, noon.addSecs(-3600)),
+                                       std::pair(u"evening"_s, noon.addSecs(3600))}) {
+            const auto file = copy(name, 2, 0);
+            const auto library = temp_->filePath(name + u".sqlite3"_s);
+            auto manifest = backup::readManifest(file);
+            QVERIFY(manifest);
+            manifest->createdAt = at.toUTC();
+            QVERIFY(backup::writeArchive(file, *manifest, library));
+        }
+        wreck(backup::libraryPath(data_));
+        QVERIFY(!offer({press(u"Elegir otra copia…"_s),
+                        [](QWidget& dialog) {
+                            const auto* list = dialog.findChild<QListWidget*>();
+                            QVERIFY(list);
+                            QCOMPARE(list->count(), 2);
+                            QVERIFY(list->item(0)->text().contains(u"13:00"));
+                            QVERIFY(list->item(1)->text().contains(u"11:00"));
+                            press(u"Cancelar"_s)(dialog);
+                        },
+                        press(u"Cerrar"_s)}));
+    }
+
+    // The only copy is of a version ahead: none is offered, so there is no other one to choose; it
+    // says why it does not do, and going back from the file dialog asks again.
+    void aCopyOfAVersionAheadIsNotOffered() {
+        QVERIFY(!copy(u"ahead"_s, 2, 1, 1).isEmpty());
+        wreck(backup::libraryPath(data_));
+        QVERIFY(!offer({[](QWidget& box) {
+                            QCOMPARE(words(box), u"No se pudo abrir la biblioteca.\n"_s);
+                            QCOMPARE(buttons(box),
+                                     (QStringList{u"Cerrar"_s, u"Elegir una copia…"_s}));
+                            press(u"Elegir una copia…"_s)(box);
+                        },
+                        press(u"Restaurar copia"_s),
+                        [](QWidget& box) {
+                            QVERIFY(words(box).contains(u"una versión más reciente"));
+                            box.close();
+                        },
+                        press(u"Elegir una copia…"_s), press(u"Elegir un archivo…"_s),
+                        [](QWidget& files) {
+                            QVERIFY(qobject_cast<QFileDialog*>(&files));
+                            files.close();
+                        },
+                        press(u"Cancelar"_s), press(u"Cerrar"_s)}));
+        QCOMPARE(backup::applyPendingRestore(data_).state, backup::RestoreOutcome::State::None);
+    }
+
+    // What can still be read of the library, with copies that do not do: it does not say that there
+    // are none.
+    void whatCanBeReadIsOfferedBesideCopies() {
+        QVERIFY(!copy(u"ahead"_s, 2, 1, 1).isEmpty());
+        QVERIFY(QFile::rename(backup::libraryPath(data_),
+                              backup::libraryPath(data_) + u".schema-3.bak"_s));
+        wreck(backup::libraryPath(data_));
+        QVERIFY(offer({[](QWidget& box) {
+            QVERIFY(words(box).contains(u"Se puede restaurar la biblioteca que se guardó"));
+            QVERIFY(!words(box).contains(u"No hay copias"));
+            QCOMPARE(buttons(box),
+                     (QStringList{u"Cerrar"_s, u"Elegir una copia…"_s, u"Restaurar copia"_s}));
+            press(u"Restaurar copia"_s)(box);
+        }}));
+        QCOMPARE(backup::applyPendingRestore(data_).state, backup::RestoreOutcome::State::Restored);
+    }
+
+    // A damaged library from another place is a copy, whatever its name.
+    void aDamagedLibraryFromAnywhereIsACopy() {
+        const auto file = temp_->filePath(u"usb/library.sqlite3"_s);
+        QVERIFY(QDir().mkpath(temp_->filePath(u"usb"_s)));
+        wreck(file);
+        wreck(backup::libraryPath(data_));
+        QVERIFY(!offer({press(u"Elegir un archivo…"_s),
+                        [&file](QWidget& dialog) {
+                            auto* files = qobject_cast<QFileDialog*>(&dialog);
+                            QVERIFY(files);
+                            files->findChild<QLineEdit*>()->setText(file);
+                            QMetaObject::invokeMethod(files, "accept");
+                        },
+                        [](QWidget& box) {
+                            QVERIFY(words(box).startsWith(u"La copia está dañada"));
+                            box.close();
+                        },
+                        press(u"Cerrar"_s)}));
     }
 
     // Closed, nothing is done.

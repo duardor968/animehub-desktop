@@ -194,7 +194,7 @@ QString BackupView::copyText(const backup::BackupCopy& copy) {
         .join(QStringLiteral(" · "));
 }
 
-QString BackupView::rescueText(const backup::Rescue& rescue) {
+QString BackupView::rescueText(const backup::Rescue& rescue, bool copies) {
     using From = backup::Rescue::From;
     const auto aside = QStringLiteral(" El archivo dañado se guarda aparte.");
     switch (rescue.from) {
@@ -203,13 +203,16 @@ QString BackupView::rescueText(const backup::Rescue& rescue) {
                    .arg(momentText(rescue.manifest), contentText(rescue.manifest)) +
                aside;
     case From::BeforeUpdate:
-        return QStringLiteral("No hay copias de seguridad, pero sí la biblioteca que se guardó al "
-                              "actualizar AnimeHub, del %1: %2.")
+        return (copies ? QStringLiteral("Se puede restaurar la biblioteca que se guardó al "
+                                        "actualizar AnimeHub, del %1: %2.")
+                       : QStringLiteral("No hay copias de seguridad, pero sí la biblioteca que se "
+                                        "guardó al actualizar AnimeHub, del %1: %2."))
                    .arg(momentText(rescue.manifest), contentText(rescue.manifest)) +
                aside;
     case From::Damaged:
-        return QStringLiteral("No hay copias de seguridad, pero parte de la biblioteca se puede "
-                              "leer: %1.")
+        return (copies ? QStringLiteral("Parte de la biblioteca se puede leer: %1.")
+                       : QStringLiteral("No hay copias de seguridad, pero parte de la biblioteca "
+                                        "se puede leer: %1."))
                    .arg(contentText(rescue.manifest)) +
                aside;
     }

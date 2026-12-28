@@ -326,7 +326,9 @@ Backed<BackupManifest> stageRestore(const QString& data, const QString& copy, st
     };
     const auto library = stagedLibrary(data);
     auto manifest =
-        isLibrary(copy) ? recoverLibrary(copy, library, stop) : readArchive(copy, library, stop);
+        isLibrary(copy)
+            ? recoverLibrary(copy, library, stop, QFileInfo(copy) == QFileInfo(libraryPath(data)))
+            : readArchive(copy, library, stop);
     if (!manifest)
         return give_up(manifest.error());
     step("unpacked");

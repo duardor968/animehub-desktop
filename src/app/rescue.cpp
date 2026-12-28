@@ -27,7 +27,7 @@ QString chooseFile() {
 // One of `copies`, or a file from anywhere; nothing when the person goes back.
 QString chooseCopy(const QList<backup::BackupCopy>& copies) {
     QDialog dialog;
-    dialog.setWindowTitle(QStringLiteral("Elegir otra copia"));
+    dialog.setWindowTitle(QStringLiteral("Elegir una copia"));
     auto* list = new QListWidget;
     list->setAccessibleName(QStringLiteral("Copias"));
     for (const auto& copy : copies) {
@@ -50,8 +50,10 @@ QString chooseCopy(const QList<backup::BackupCopy>& copies) {
     QString chosen;
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        chosen = list->currentItem()->data(Qt::UserRole).toString();
-        dialog.accept();
+        if (const auto* line = list->currentItem()) {
+            chosen = line->data(Qt::UserRole).toString();
+            dialog.accept();
+        }
     });
     QObject::connect(list, &QListWidget::itemActivated, restore, &QPushButton::click);
     QObject::connect(file, &QPushButton::clicked, &dialog, [&] {
@@ -79,14 +81,16 @@ bool offerRescue(const QString& data, const QString& problem) {
         QMessageBox box(QMessageBox::Critical, name, problem);
         const QPushButton* restore = nullptr;
         if (rescue) {
-            box.setInformativeText(BackupView::rescueText(*rescue));
+            box.setInformativeText(BackupView::rescueText(*rescue, !others.isEmpty()));
             restore = box.addButton(rescue->from == backup::Rescue::From::Damaged
                                         ? QStringLiteral("Recuperar biblioteca")
                                         : QStringLiteral("Restaurar copia"),
                                     QMessageBox::AcceptRole);
         }
+        const bool offered = rescue && rescue->from == backup::Rescue::From::Copy;
         const auto* other = box.addButton(others.isEmpty() ? QStringLiteral("Elegir un archivo…")
-                                                           : QStringLiteral("Elegir otra copia…"),
+                                          : offered        ? QStringLiteral("Elegir otra copia…")
+                                                           : QStringLiteral("Elegir una copia…"),
                                           QMessageBox::ActionRole);
         box.addButton(QStringLiteral("Cerrar"), QMessageBox::RejectRole);
         box.exec();

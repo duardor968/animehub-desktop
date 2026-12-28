@@ -110,7 +110,9 @@ private:
 Backed<BackupManifest> createCopy(const QString& data, const QString& path, BackupKind kind,
                                   std::stop_token stop = {});
 [[nodiscard]] QList<BackupCopy> copiesIn(const QString& data);
-[[nodiscard]] Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop = {});
+// `in_use`, as in recoverLibrary().
+[[nodiscard]] Backed<BackupManifest> checkCopy(const QString& path, std::stop_token stop = {},
+                                               std::optional<bool> in_use = std::nullopt);
 void pruneCopies(const QString& data, const Retention& retention);
 
 // What a library that is damaged can be replaced with: the newest copy that is whole and, without
