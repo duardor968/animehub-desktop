@@ -18,7 +18,7 @@ ModalDialog {
 
     readonly property var versions: updater.releaseNotesHistory
 
-    // Of the badges: what is new stands out.
+    // Of the badges, in the list: what is new stands out.
     function badgeOf(row) { return row.isCurrent ? "Actual" : row.isNew ? "Nueva" : "" }
 
     width: Math.min(760, parent ? parent.width - 48 : 760)
@@ -220,7 +220,6 @@ ModalDialog {
 
                 required property int index
                 readonly property var row: dialog.versions[index] ?? ({})
-                readonly property string badge: dialog.badgeOf(row)
 
                 width: notes.width - 14
                 height: body.height + (index < notes.count - 1 ? 36 : ring)
@@ -244,17 +243,7 @@ ModalDialog {
                             font.pixelSize: Tokens.sectionSize
                             font.weight: Font.DemiBold
                             Accessible.role: Accessible.Heading
-                            Accessible.name: "Versión " + text + (section.badge !== "" ? ", " + section.badge : "")
-                        }
-                        Label {
-                            anchors.left: number.right
-                            anchors.leftMargin: 10
-                            anchors.baseline: number.baseline
-                            text: section.badge
-                            color: section.badge === "Nueva" ? Tokens.accentText : Tokens.muted
-                            font.pixelSize: Tokens.metaSize
-                            font.weight: section.badge === "Nueva" ? Font.DemiBold : Font.Normal
-                            Accessible.ignored: true
+                            Accessible.name: "Versión " + text
                         }
                         Label {
                             anchors.right: parent.right
