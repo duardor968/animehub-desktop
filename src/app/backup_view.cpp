@@ -4,7 +4,6 @@
 
 #include <QDir>
 #include <QFileInfo>
-#include <QLocale>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -19,13 +18,8 @@ using backup::BackupManifest;
 
 constexpr qsizetype kMaxDetails = 1000;
 
-QString number(qint64 value) {
-    static const QLocale kSpanish(QLocale::Spanish, QLocale::Spain);
-    return kSpanish.toString(value);
-}
-
 QString counted(qint64 count, const QString& one, const QString& many) {
-    return number(count) + u' ' + (count == 1 ? one : many);
+    return display::count(count) + u' ' + (count == 1 ? one : many);
 }
 
 QString episodes(qint64 count) {
@@ -78,9 +72,10 @@ QString unreadText(const QStringList& folders, const QString& folder) {
     if (folders.size() == 1)
         return QStringLiteral("No se pudo leer la carpeta ") + names.first();
     const auto more = folders.size() - names.size();
-    const auto last = more > 0 ? QStringLiteral("%1 más").arg(number(more)) : names.takeLast();
+    const auto last =
+        more > 0 ? QStringLiteral("%1 más").arg(display::count(more)) : names.takeLast();
     return QStringLiteral("No se pudieron leer %1 carpetas: %2 y %3")
-        .arg(number(folders.size()), names.join(QStringLiteral(", ")), last);
+        .arg(display::count(folders.size()), names.join(QStringLiteral(", ")), last);
 }
 
 // One line per work of a list sorted by work.
@@ -164,12 +159,12 @@ QString BackupView::activityText() const {
     case Activity::Searching:
         return progress_ == 0
                    ? QStringLiteral("Buscando episodios…")
-                   : QStringLiteral("Buscando episodios… %1 vídeos").arg(number(progress_));
+                   : QStringLiteral("Buscando episodios… %1 vídeos").arg(display::count(progress_));
     case Activity::Linking:
         return progress_ == 0 || !search_
                    ? QStringLiteral("Enlazando episodios…")
                    : QStringLiteral("Enlazando episodios… %1 de %2")
-                         .arg(number(progress_), number(search_->found.size()));
+                         .arg(display::count(progress_), display::count(search_->found.size()));
     case Activity::Undoing:
         return QStringLiteral("Deshaciendo…");
     }
@@ -397,7 +392,7 @@ QString BackupView::missingText() const {
     return missing_ == 0   ? QString()
            : missing_ == 1 ? QStringLiteral("1 episodio descargado ya no está en su carpeta")
                            : QStringLiteral("%1 episodios descargados ya no están en su carpeta")
-                                 .arg(number(missing_));
+                                 .arg(display::count(missing_));
 }
 
 void BackupView::searchIn(const QUrl& folder) {
@@ -431,7 +426,7 @@ QVariantMap BackupView::search() const {
                         : QStringLiteral("ningún episodio por enlazar"));
     if (missing > 0)
         summary << (missing == 1 ? QStringLiteral("1 no está")
-                                 : QStringLiteral("%1 no están").arg(number(missing)));
+                                 : QStringLiteral("%1 no están").arg(display::count(missing)));
     if (unknown > 0)
         summary << counted(unknown, QStringLiteral("vídeo no reconocido"),
                            QStringLiteral("vídeos no reconocidos"));

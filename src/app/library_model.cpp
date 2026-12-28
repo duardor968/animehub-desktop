@@ -93,7 +93,8 @@ QString episodesText(QList<double> numbers) {
 }
 
 QString animes(qsizetype count) {
-    return count == 1 ? QStringLiteral("1 anime") : QStringLiteral("%1 animes").arg(count);
+    return count == 1 ? QStringLiteral("1 anime")
+                      : QStringLiteral("%1 animes").arg(display::count(count));
 }
 
 } // namespace
@@ -193,12 +194,8 @@ QString LibraryModel::problemOf(const QList<double>& episodes, bool single) {
     if (episodes.isEmpty()) {
         return {};
     }
-    if (single) {
-        return QStringLiteral("No se pudo descargar");
-    }
-    return episodes.size() == 1
-               ? QStringLiteral("No se pudo descargar · ") + display::shortEpisode(episodes.first())
-               : QStringLiteral("No se pudieron descargar %1 episodios").arg(episodes.size());
+    return single ? QStringLiteral("Con error")
+                  : QStringLiteral("Con error · ") + episodesText(episodes);
 }
 
 void LibraryModel::start() {
@@ -526,7 +523,7 @@ QString LibraryModel::captionOf(const LibraryEntry& entry) {
     if (entry.newEpisodes > 0) {
         return entry.newEpisodes == 1
                    ? QStringLiteral("1 episodio nuevo")
-                   : QStringLiteral("%1 episodios nuevos").arg(entry.newEpisodes);
+                   : QStringLiteral("%1 episodios nuevos").arg(display::count(entry.newEpisodes));
     }
     if (entry.resumeNumber && entry.resumePositionMs > 0) {
         return isSingle(entry)
@@ -585,7 +582,7 @@ QString LibraryModel::factsOf(const LibraryEntry& entry) {
         facts.append(QString::number(*entry.startYear));
     }
     if (const int count = episodesOf(entry); count > 1) {
-        facts.append(QStringLiteral("%1 ep.").arg(count));
+        facts.append(QStringLiteral("%1 ep.").arg(display::count(count)));
     }
     return facts.join(QStringLiteral(" · "));
 }
@@ -601,12 +598,13 @@ std::pair<QString, QString> LibraryModel::lineOf(const LibraryEntry& entry) cons
         }
         const auto told = what + QStringLiteral(" · ");
         return {told + episodesText(numbers),
-                numbers.size() > 1 ? told + QStringLiteral("%1 ep.").arg(numbers.size())
-                                   : QString()};
+                numbers.size() > 1
+                    ? told + QStringLiteral("%1 ep.").arg(display::count(numbers.size()))
+                    : QString()};
     };
     const auto transfers = transfers_.value(entry.slug);
     if (!transfers.failed.isEmpty()) {
-        return {problemOf(transfers.failed, single), {}};
+        return line(QStringLiteral("Con error"), transfers.failed);
     }
     if (!transfers.running.isEmpty()) {
         return line(QStringLiteral("Descargando"), transfers.running);
@@ -1584,7 +1582,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         const bool group_named = named(group->title);
         bool group_ready = false;
         Row row;
-        QList<double> group_failures;
+        int failures = 0;
+        QString problem;
         for (const auto& slug : group->members) {
             const auto idx = entry_index_.constFind(slug);
             if (idx == entry_index_.cend()) {
@@ -1595,7 +1594,15 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             }
             if (shown(entries_[*idx], group_named)) {
                 matched.append(*idx);
-                group_failures.append(transfers_.value(slug).failed);
+                if (const auto failed = transfers_.value(slug).failed; !failed.isEmpty()) {
+                    // Of several works, how many: their numbers would be of no one in particular.
+                    problem =
+                        failures == 0
+                            ? problemOf(failed, isSingle(entries_[*idx]))
+                            : QStringLiteral("Con error · ") +
+                                  display::episodes(failures + static_cast<int>(failed.size()));
+                    failures += static_cast<int>(failed.size());
+                }
             }
         }
         std::ranges::sort(matched);
@@ -1633,7 +1640,6 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             status = std::min(status, std::ranges::find(kAiring, entry.status));
         }
         const bool open = unfolded(group->id);
-        const auto problem = problemOf(group_failures);
         row.title = group->title;
         row.posterUrl = entries_[ordered[front]].posterUrl;
         row.caption = animes(matched.size());
@@ -1955,14 +1961,16 @@ QVariant LibraryModel::data(const QModelIndex& index, int role) const {
     case NewsRole:
         return row.news;
     case SeenTextRole:
-        return row.episodes > 0 ? QStringLiteral("%1/%2").arg(row.seen).arg(row.episodes)
+        return row.episodes > 0 ? QStringLiteral("%1/%2").arg(display::count(row.seen),
+                                                              display::count(row.episodes))
                                 : QString();
     case SeenRole:
         return row.episodes > 0 ? static_cast<double>(row.seen) / row.episodes : 0.0;
     case DiskCountRole:
         return row.disk;
     case DiskTextRole:
-        return row.disk > 0 ? QStringLiteral("%1 · %2").arg(row.disk).arg(display::bytes(row.bytes))
+        return row.disk > 0 ? QStringLiteral("%1 · %2").arg(display::count(row.disk),
+                                                            display::bytes(row.bytes))
                             : QString();
     case StatusRole:
         return row.status;
@@ -2223,11 +2231,12 @@ void LibraryModel::rebuildFranchise() {
         // Episodes, as an anime's page counts them: "30/52 vistos · 4 en disco · 532 MB".
         QStringList figures;
         if (started_works > 0 && episodes > 0) {
-            figures.append(QStringLiteral("%1/%2 vistos").arg(watched).arg(episodes));
+            figures.append(QStringLiteral("%1/%2 vistos")
+                               .arg(display::count(watched), display::count(episodes)));
         }
         if (files > 0) {
-            figures.append(
-                QStringLiteral("%1 en disco · %2").arg(files).arg(display::bytes(bytes)));
+            figures.append(QStringLiteral("%1 en disco · %2")
+                               .arg(display::count(files), display::bytes(bytes)));
         }
         value = {{QStringLiteral("id"), it->id},
                  {QStringLiteral("title"), it->title},
@@ -2497,8 +2506,9 @@ QVariantMap LibraryModel::selection(const QStringList& slugs) const {
                    return chosen.contains(slug);
                });
     });
-    const auto animes = slugs.size() == 1 ? QStringLiteral("1 anime")
-                                          : QStringLiteral("%1 animes").arg(slugs.size());
+    const auto animes = slugs.size() == 1
+                            ? QStringLiteral("1 anime")
+                            : QStringLiteral("%1 animes").arg(display::count(slugs.size()));
     return {{QStringLiteral("animes"), animes},
             {QStringLiteral("chosen"),
              franchises == 0   ? animes

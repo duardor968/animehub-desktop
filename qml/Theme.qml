@@ -36,6 +36,8 @@ QtObject {
 
     // Of what was downloaded and is not on disk any more.
     readonly property string againLabel: addsForLater ? downloadLabel() : "Volver a descargar"
+    // How many there are of something, as `display::count` writes it: "2.214".
+    function count(n: real): string { return String(n).replace(/\B(?=(\d{3})+$)/g, ".") }
 
     // An icon of the app's font (Segoe Fluent Icons, or the one with the same codes on Linux) or of
     // its own drawing, for a control's `icon.source`.

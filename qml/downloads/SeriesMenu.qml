@@ -73,7 +73,7 @@ ActionMenu {
     MenuEntry {
         id: drop
         wanted: root.broken > 0
-        text: root.broken === 1 ? "Quitar 1 episodio con error" : "Quitar " + root.broken + " episodios con error"
+        text: root.broken === 1 ? "Quitar 1 episodio con error" : "Quitar " + Theme.count(root.broken) + " episodios con error"
         onTriggered: root.downloads.fixProblem(root.slug, "remove")
     }
     MenuEntry {
@@ -142,7 +142,7 @@ ActionMenu {
     MenuEntry {
         id: cancel
         wanted: !root.finished
-        text: (root.series.count === 1 ? "Cancelar 1 episodio" : "Cancelar " + root.series.count + " episodios")
+        text: (root.series.count === 1 ? "Cancelar 1 episodio" : "Cancelar " + Theme.count(root.series.count) + " episodios")
               + (root.series.consequence ? "…" : "")
         onTriggered: root.cancelRequested(root.slug, root.name, root.series.consequence, root.series.count)
     }

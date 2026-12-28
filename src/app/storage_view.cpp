@@ -34,7 +34,7 @@ StorageView::Disk systemDisk(const QString& directory) {
 }
 
 QString episodes(int count) {
-    return count == 1 ? QStringLiteral("1 episodio") : QStringLiteral("%1 episodios").arg(count);
+    return display::episodes(count);
 }
 
 // Why a file with something watched stays where it is.
@@ -431,9 +431,11 @@ void StorageView::prepare(const std::function<bool(const QString& slug)>& chosen
                                                            display::bytes(it->bytes)}});
         }
     }
-    const auto what = count == 1 ? QStringLiteral("el episodio visto")
-                                 : QStringLiteral("los %1 episodios vistos").arg(count);
-    const auto whose = items.size() == 1 ? only : QStringLiteral("%1 animes").arg(items.size());
+    const auto what = count == 1
+                          ? QStringLiteral("el episodio visto")
+                          : QStringLiteral("los %1 episodios vistos").arg(display::count(count));
+    const auto whose =
+        items.size() == 1 ? only : QStringLiteral("%1 animes").arg(display::count(items.size()));
     pending_ = {{QStringLiteral("question"),
                  QStringLiteral("¿Mover a la Papelera %1 de %2?").arg(what, whose)},
                 {QStringLiteral("detail"),
@@ -536,13 +538,14 @@ void StorageView::restored(int count, int missing, const QString& error,
         emit message(
             QStringLiteral("No se pudo guardar el cambio: ") + display::storageError(error), true);
     } else if (missing > 0) {
-        emit message(missing == 1
-                         ? QStringLiteral("Un archivo ya no está en la Papelera.")
-                         : QStringLiteral("%1 archivos ya no están en la Papelera.").arg(missing),
+        emit message(missing == 1 ? QStringLiteral("Un archivo ya no está en la Papelera.")
+                                  : QStringLiteral("%1 archivos ya no están en la Papelera.")
+                                        .arg(display::count(missing)),
                      true);
     } else if (count > 0) {
-        emit message(count == 1 ? QStringLiteral("1 episodio recuperado")
-                                : QStringLiteral("%1 episodios recuperados").arg(count),
+        emit message(count == 1
+                         ? QStringLiteral("1 episodio recuperado")
+                         : QStringLiteral("%1 episodios recuperados").arg(display::count(count)),
                      false);
     }
 }
@@ -562,7 +565,8 @@ double StorageView::progress() const {
 }
 
 QString StorageView::busyText() const {
-    return busy() ? QStringLiteral("%1 de %2").arg(done_).arg(moving_) : QString();
+    return busy() ? QStringLiteral("%1 de %2").arg(display::count(done_), display::count(moving_))
+                  : QString();
 }
 
 QString StorageView::totalText() const {
@@ -628,8 +632,9 @@ QString StorageView::leftIn(const QString& folder) const {
         parts.append(episodes(kept));
     }
     if (coming > 0) {
-        parts.append(coming == 1 ? QStringLiteral("1 descarga sin terminar")
-                                 : QStringLiteral("%1 descargas sin terminar").arg(coming));
+        parts.append(coming == 1
+                         ? QStringLiteral("1 descarga sin terminar")
+                         : QStringLiteral("%1 descargas sin terminar").arg(display::count(coming)));
     }
     return parts.join(QStringLiteral(" y ")) +
            (kept + coming == 1 ? QStringLiteral(" sigue en ") : QStringLiteral(" siguen en ")) +
@@ -673,8 +678,9 @@ int StorageView::selectedRecoverable() const {
 }
 
 QString StorageView::episodesOf(const Row& row) const {
-    const auto watched =
-        row.watched == 1 ? QStringLiteral("1 visto") : QStringLiteral("%1 vistos").arg(row.watched);
+    const auto watched = row.watched == 1
+                             ? QStringLiteral("1 visto")
+                             : QStringLiteral("%1 vistos").arg(display::count(row.watched));
     return episodes(row.episodes) + (row.watched > 0 ? QStringLiteral(" · ") + watched : QString());
 }
 

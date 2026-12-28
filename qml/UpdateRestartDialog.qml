@@ -25,7 +25,7 @@ ModalDialog {
         color: Tokens.muted
         lineHeight: 1.4
         text: dialog.activeCount === 1 ? "Se detiene 1 descarga y sigue al volver."
-                                       : "Se detienen " + dialog.activeCount + " descargas y siguen al volver."
+                                       : "Se detienen " + Theme.count(dialog.activeCount) + " descargas y siguen al volver."
     }
 
     footer: DialogFoot {

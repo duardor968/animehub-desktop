@@ -132,10 +132,10 @@ Item {
             const count = several ? view.unfinishedCount : 0
             const scope = !several ? "Cancelar la descarga"
                           : count === 0 ? "Cancelar descargas"
-                          : count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"
+                          : count === 1 ? "Cancelar 1 episodio" : "Cancelar " + Theme.count(count) + " episodios"
             const kept = !several || view.onDiskCount === 0 ? ""
                          : view.onDiskCount === 1 ? " El episodio ya completado se queda en disco."
-                         : " Los " + view.onDiskCount + " episodios ya completados se quedan en disco."
+                         : " Los " + Theme.count(view.onDiskCount) + " episodios ya completados se quedan en disco."
             confirm.ask(count > 0 ? "¿" + scope + " de " + view.title + "?" : question, detail + kept, scope,
                         "Seguir descargando", () => {
                 if (number < 0)

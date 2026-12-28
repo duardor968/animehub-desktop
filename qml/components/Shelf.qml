@@ -251,7 +251,7 @@ Item {
             font.weight: Font.DemiBold
             elide: Text.ElideRight
             Accessible.role: Accessible.Heading
-            Accessible.name: root.count >= 0 ? root.title + ", " + root.count : root.title
+            Accessible.name: root.count >= 0 ? root.title + ", " + Theme.count(root.count) : root.title
             ToolTip.visible: titleHover.hovered && truncated
             ToolTip.delay: Tokens.tooltipDelay
             ToolTip.timeout: Tokens.tooltipTimeout
@@ -262,7 +262,7 @@ Item {
         Label {
             id: countLabel
             visible: root.count >= 0
-            text: root.count
+            text: Theme.count(root.count)
             color: Tokens.muted
             font.family: Tokens.display
             font.pixelSize: Tokens.sectionSize

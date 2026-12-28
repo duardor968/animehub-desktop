@@ -141,7 +141,7 @@ public:
         ExpandedRole,
         // Something unwatched is on disk: the row reads bright, as Steam's installed games.
         ReadyRole,
-        // The download that went wrong, for its line: "No se pudo descargar · Ep. 5".
+        // The download that went wrong, for its line: "Con error · Ep. 5".
         ProblemRole,
         // What tells a row apart from any other, folded or not.
         KeyRole,

@@ -498,13 +498,12 @@ private slots:
             return model.data(model.index(row, 0), LibraryModel::ProblemRole).toString();
         };
         downloads.start(true);
-        QTRY_COMPARE(problem(0), QStringLiteral("No se pudieron descargar 2 episodios"));
+        QTRY_COMPARE(problem(0), QStringLiteral("Con error · Ep. 1 a 2"));
 
         downloads.removeAll({ids.first()});
-        QTRY_COMPARE(problem(0), QStringLiteral("No se pudo descargar · Ep. 2"));
+        QTRY_COMPARE(problem(0), QStringLiteral("Con error · Ep. 2"));
         const auto poster = [&model](int role) { return model.posters()->index(0, 0).data(role); };
-        QCOMPARE(poster(LibraryModel::LineRole).toString(),
-                 QStringLiteral("No se pudo descargar · Ep. 2"));
+        QCOMPARE(poster(LibraryModel::LineRole).toString(), QStringLiteral("Con error · Ep. 2"));
         QVERIFY(poster(LibraryModel::BadRole).toBool());
         QCOMPARE(poster(LibraryModel::ActionTextRole).toString(), QStringLiteral("Reintentar"));
 
@@ -513,14 +512,13 @@ private slots:
         model.collapseAll();
         QTRY_COMPARE(model.groupAt(0), model.franchise().value(QStringLiteral("id")).toLongLong());
         QCOMPARE(model.rowCount(), 1);
-        QCOMPARE(problem(0), QStringLiteral("No se pudo descargar · Ep. 2"));
+        QCOMPARE(problem(0), QStringLiteral("Con error · Ep. 2"));
         model.expandAll();
         QTRY_COMPARE(model.rowCount(), 2);
         QCOMPARE(problem(0), QString());
-        QCOMPARE(problem(1), QStringLiteral("No se pudo descargar · Ep. 2"));
+        QCOMPARE(problem(1), QStringLiteral("Con error · Ep. 2"));
         // Its franchise's poster says it whether its works are listed or not.
-        QCOMPARE(poster(LibraryModel::LineRole).toString(),
-                 QStringLiteral("No se pudo descargar · Ep. 2"));
+        QCOMPARE(poster(LibraryModel::LineRole).toString(), QStringLiteral("Con error · Ep. 2"));
 
         downloads.setQueueRunning(false);
         model.retryDownloads(record.slug); // queued again, with the queue held

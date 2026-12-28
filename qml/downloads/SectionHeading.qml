@@ -27,7 +27,7 @@ Item {
         height: Tokens.controlHeight
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.Heading
-        Accessible.name: [root.title + " (" + root.count + ")"].concat(root.details.map(part => part[0]))
+        Accessible.name: [root.title + " (" + Theme.count(root.count) + ")"].concat(root.details.map(part => part[0]))
                          .filter(part => part !== "").join(", ")
         // QML has no expanded state: a toggle reads as one.
         Accessible.checkable: true
@@ -53,7 +53,7 @@ Item {
                     Accessible.ignored: true
                 }
                 Label {
-                    text: root.count
+                    text: Theme.count(root.count)
                     color: Tokens.muted
                     font.family: Tokens.display
                     font.pixelSize: Tokens.sectionSize

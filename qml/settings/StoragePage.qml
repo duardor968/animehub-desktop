@@ -258,7 +258,7 @@ Item {
                 ToolTip.text: every ? "Quitar la selección" : "Seleccionar todos"
             }
             Label {
-                text: page.storage.count === 1 ? "1 anime" : page.storage.count + " animes"
+                text: page.storage.count === 1 ? "1 anime" : Theme.count(page.storage.count) + " animes"
                 font.family: Tokens.display
                 font.pixelSize: Tokens.subSize
                 font.weight: Font.DemiBold
@@ -535,7 +535,7 @@ Item {
                     enabled: row.selectable && !page.storage.busy && !page.storage.diskGone
                     opacity: enabled ? 1 : 0
                     text: row.recoverableCount === 1 ? "Mover a la Papelera el episodio visto…"
-                          : "Mover a la Papelera los " + row.recoverableCount + " episodios vistos…"
+                          : "Mover a la Papelera los " + Theme.count(row.recoverableCount) + " episodios vistos…"
                     onClicked: page.storage.clean([row.slug])
                 }
             }
@@ -605,7 +605,7 @@ Item {
                 id: chosen
                 height: parent.height
                 readonly property string amount: page.storage.selectedCount === 1 ? "1 seleccionado"
-                                                 : page.storage.selectedCount + " seleccionados"
+                                                 : Theme.count(page.storage.selectedCount) + " seleccionados"
                 readonly property string whole: amount + " · " + page.storage.selectedText + " vistos"
                 readonly property real room: choice.available - clearing.fullWidth - moveChosen.fullWidth
                 // Without the room, only how many: how much is in their rows and in what is asked next.

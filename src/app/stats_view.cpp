@@ -64,11 +64,11 @@ QString shortDate(const QDate& day, const QDate& today) {
 
 QString animes(int count) {
     return count == 1 ? QStringLiteral("1 anime")
-                      : spanish().toString(count) + QStringLiteral(" animes");
+                      : display::count(count) + QStringLiteral(" animes");
 }
 
 QString streakText(int days) {
-    return days == 1 ? QStringLiteral("1 día") : spanish().toString(days) + QStringLiteral(" días");
+    return days == 1 ? QStringLiteral("1 día") : display::count(days) + QStringLiteral(" días");
 }
 
 // The bars of `days`, each from a start to the next one.
@@ -285,12 +285,12 @@ QVariantList highlightsOf(const Statistics& statistics, const QVariantList& mont
         // Those of the whole year, as below: one left halfway is of an anime too.
         told.append(
             highlight(QStringLiteral("episodes"), QStringLiteral("Episodios"),
-                      spanish().toString(statistics.episodes),
+                      display::count(statistics.episodes),
                       works.size() > 1 ? animes(static_cast<int>(works.size())) : QString()));
     }
     if (statistics.finishedWorks > 0) {
         told.append(highlight(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
-                              spanish().toString(statistics.finishedWorks)));
+                              display::count(statistics.finishedWorks)));
     }
     if (works.size() > 1) {
         told.append(highlight(QStringLiteral("top"), QStringLiteral("Lo más visto"),
@@ -301,7 +301,7 @@ QVariantList highlightsOf(const Statistics& statistics, const QVariantList& mont
         told.append(highlight(QStringLiteral("genre"), QStringLiteral("Género más visto"),
                               genres.first().name,
                               QStringLiteral("%1 de %2")
-                                  .arg(spanish().toString(genres.first().works),
+                                  .arg(display::count(genres.first().works),
                                        animes(static_cast<int>(works.size())))));
     }
     const auto time_of = [](const QVariant& bar) {
@@ -548,17 +548,16 @@ void StatsView::show(const Answer& answer) {
     period_empty_ = statistics.episodes == 0 && statistics.watchedMs == 0;
 
     const auto undated = [](int count) {
-        return count > 0 ? spanish().toString(count) + QStringLiteral(" sin fecha") : QString();
+        return count > 0 ? display::count(count) + QStringLiteral(" sin fecha") : QString();
     };
     const auto time = timeText(statistics.watchedMs, statistics.estimatedMs);
     const auto streaks = streaksOf(answer.playedDays, today_);
-    figures_ = {
-        figure(QStringLiteral("time"), QStringLiteral("Tiempo"),
-               time.isEmpty() ? display::duration(0) : time),
-        figure(QStringLiteral("episodes"), QStringLiteral("Episodios"),
-               spanish().toString(statistics.episodes), undated(statistics.undatedEpisodes)),
-        figure(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
-               spanish().toString(statistics.finishedWorks), undated(statistics.undatedWorks))};
+    figures_ = {figure(QStringLiteral("time"), QStringLiteral("Tiempo"),
+                       time.isEmpty() ? display::duration(0) : time),
+                figure(QStringLiteral("episodes"), QStringLiteral("Episodios"),
+                       display::count(statistics.episodes), undated(statistics.undatedEpisodes)),
+                figure(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
+                       display::count(statistics.finishedWorks), undated(statistics.undatedWorks))};
     // It is of today: a period that ended before has none.
     if (period_ == Period::All || last() >= today_) {
         figures_.append(figure(QStringLiteral("streak"), QStringLiteral("Racha actual"),

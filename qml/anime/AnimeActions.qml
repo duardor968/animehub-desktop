@@ -414,7 +414,7 @@ Column {
             id: retryAllEntry
             wanted: !root.view.single && root.view.failedCount > 0
                     && root.action !== AnimeView.Failed
-            text: "Reintentar fallidos (" + root.view.failedCount + ")"
+            text: "Reintentar fallidos (" + Theme.count(root.view.failedCount) + ")"
             onTriggered: root.view.retryFailed()
         }
         MenuEntry {

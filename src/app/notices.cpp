@@ -77,7 +77,7 @@ QString episodes(const QList<double>& numbers, const QString& state) {
         return display::episode(numbers.first()) + u' ' + state;
     }
     if (numbers.size() > 3) {
-        return QStringLiteral("%1 episodios %2s").arg(numbers.size()).arg(state);
+        return QStringLiteral("%1 episodios %2s").arg(display::count(numbers.size())).arg(state);
     }
     QStringList names;
     for (const auto number : numbers) {
@@ -93,7 +93,9 @@ QString listed(const QStringList& names) {
     if (names.size() <= 3) {
         return names.join(QStringLiteral(" · "));
     }
-    return QStringLiteral("%1 · %2 y %3 más").arg(names.at(0), names.at(1)).arg(names.size() - 2);
+    return QStringLiteral("%1 · %2 y %3 más")
+        .arg(names.at(0), names.at(1))
+        .arg(display::count(names.size() - 2));
 }
 
 QString named(const QString& title, const QList<double>& numbers, bool single) {
@@ -102,7 +104,7 @@ QString named(const QString& title, const QList<double>& numbers, bool single) {
     }
     return numbers.size() == 1
                ? title + QStringLiteral(" ep. ") + display::episodeNumber(numbers.first())
-               : title + QStringLiteral(" (%1)").arg(numbers.size());
+               : title + QStringLiteral(" (%1)").arg(display::count(numbers.size()));
 }
 
 void insertSorted(QList<double>& numbers, double number) {
@@ -373,7 +375,7 @@ void Notices::tellArrivals() {
         }
     }
     notice.tag = kEpisodesTag;
-    notice.title = QStringLiteral("%1 episodios nuevos").arg(total);
+    notice.title = QStringLiteral("%1 episodios nuevos").arg(display::count(total));
     notice.text = listed(names);
     notice.target = target(Kind::Library);
     if (missing > 1 && missing <= kMaxTargetEpisodes) {
@@ -414,7 +416,8 @@ void Notices::tellAdded() {
         titles.append(anime.title);
     }
     notice.tag = kAddedTag;
-    notice.title = QStringLiteral("%1 animes añadidos a la biblioteca").arg(added.size());
+    notice.title =
+        QStringLiteral("%1 animes añadidos a la biblioteca").arg(display::count(added.size()));
     notice.text = listed(titles);
     notice.target = target(Kind::Library);
     send(std::move(notice), kLibraryPlace);
@@ -474,7 +477,7 @@ void Notices::tellFinished() {
         names.append(named(series.title, series.numbers, found && isSingle(*found)));
     }
     notice.tag = kDownloadsTag;
-    notice.title = QStringLiteral("%1 episodios descargados").arg(total);
+    notice.title = QStringLiteral("%1 episodios descargados").arg(display::count(total));
     notice.text = listed(names);
     notice.target = target(Kind::Downloads);
     notice.actions = {{QStringLiteral("Abrir la carpeta"), target(Kind::Folder)}};
@@ -512,11 +515,10 @@ void Notices::tellFailures() {
     if (!jdownloader.isEmpty()) {
         send({.tag = kJdownloaderTag,
               .title = QStringLiteral("Sin conexión con JDownloader"),
-              .text =
-                  (jdownloader.size() == 1
-                       ? QStringLiteral("1 episodio sin descargar. ")
-                       : QStringLiteral("%1 episodios sin descargar. ").arg(jdownloader.size())) +
-                  jdownloader.first().reason,
+              .text = (jdownloader.size() == 1 ? QStringLiteral("1 episodio sin descargar. ")
+                                               : QStringLiteral("%1 episodios sin descargar. ")
+                                                     .arg(display::count(jdownloader.size()))) +
+                      jdownloader.first().reason,
               .target = target(Kind::Downloads),
               .actions = retry(jdownloader)},
              kDownloadsPlace);
@@ -554,7 +556,7 @@ void Notices::tellFailures() {
         others, [&others](const Failure& one) { return one.reason == others.first().reason; });
     send(
         {.tag = kFailedTag,
-         .title = QStringLiteral("%1 descargas con error").arg(others.size()),
+         .title = QStringLiteral("%1 descargas con error").arg(display::count(others.size())),
          .text = listed(names) + (alike ? QStringLiteral(". ") + others.first().reason : QString()),
          .target = target(Kind::Downloads),
          .actions = retry(others)},

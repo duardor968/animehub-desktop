@@ -19,7 +19,7 @@ constexpr qint64 kClockLook = 60'000;
 constexpr qint64 kLate = 2 * kClockLook;
 
 QString without(qsizetype count) {
-    return QStringLiteral("%1 sin servidores disponibles").arg(count);
+    return QStringLiteral("%1 sin servidores disponibles").arg(display::count(count));
 }
 
 } // namespace
@@ -233,10 +233,9 @@ void LaterView::startThese(const QList<Task>& tasks, bool force, const QString& 
         said.append(why);
     }
     if (some && !missing.isEmpty()) {
-        said.append(
-            missing.size() == 1
-                ? QStringLiteral("1 sin servidores se queda en Más tarde")
-                : QStringLiteral("%1 sin servidores se quedan en Más tarde").arg(missing.size()));
+        said.append(missing.size() == 1 ? QStringLiteral("1 sin servidores se queda en Más tarde")
+                                        : QStringLiteral("%1 sin servidores se quedan en Más tarde")
+                                              .arg(display::count(missing.size())));
     }
     requests_.start(ids, force, said.join(QStringLiteral(". ")));
 }

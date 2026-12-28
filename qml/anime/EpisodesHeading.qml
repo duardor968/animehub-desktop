@@ -27,7 +27,7 @@ RowLayout {
     Label {
         Layout.leftMargin: 6
         visible: root.episodes.total > 0
-        text: root.episodes.total.toLocaleString(Qt.locale("es-ES"), "f", 0)
+        text: Theme.count(root.episodes.total)
         color: Tokens.muted
         font.family: Tokens.display
         font.pixelSize: Tokens.sectionSize
@@ -50,7 +50,7 @@ RowLayout {
             wanted: root.episodes.watchedBefore > 0
             flat: true
             text: (root.episodes.showWatched ? "Ocultar " : "Mostrar ")
-                  + (root.episodes.watchedBefore === 1 ? "el visto" : "los " + root.episodes.watchedBefore + " vistos")
+                  + (root.episodes.watchedBefore === 1 ? "el visto" : "los " + Theme.count(root.episodes.watchedBefore) + " vistos")
             onClicked: root.episodes.showWatched = !root.episodes.showWatched
         }
         ToolButton {

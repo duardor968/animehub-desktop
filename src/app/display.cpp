@@ -26,6 +26,15 @@ QString episodeNumber(double number) {
     return spanish().toString(number, 'g', 6);
 }
 
+QString count(qint64 number) {
+    auto text = QString::number(number);
+    // Every three, four digits included, which Spanish alone would leave without their point.
+    for (auto at = text.size() - 3; at > 0; at -= 3) {
+        text.insert(at, u'.');
+    }
+    return text;
+}
+
 QString episode(double number) {
     return QStringLiteral("Episodio ") + episodeNumber(number);
 }
@@ -257,7 +266,7 @@ QString keptText(const std::map<library::Kept, int>& kept) {
     QStringList parts;
     for (const auto& [reason, count] : kept) {
         if (const auto why = left(reason, count); !why.isEmpty()) {
-            parts.append(QStringLiteral("%1 %2").arg(QString::number(count), why));
+            parts.append(QStringLiteral("%1 %2").arg(display::count(count), why));
         }
     }
     return parts.join(QStringLiteral(", "));
@@ -277,8 +286,9 @@ QString leftOnDisk(const std::map<library::Kept, int>& kept) {
                      : reason == library::Kept::TooBig ? left(reason, count)
                      : count == 1 ? QStringLiteral("está ") + left(reason, count)
                                   : QStringLiteral("están ") + left(reason, count);
-    return (files == 1 ? QStringLiteral("Un archivo sigue en el disco: ")
-                       : QStringLiteral("%1 archivos siguen en el disco: ").arg(files)) +
+    return (files == 1
+                ? QStringLiteral("Un archivo sigue en el disco: ")
+                : QStringLiteral("%1 archivos siguen en el disco: ").arg(display::count(files))) +
            why + u'.';
 }
 
@@ -381,7 +391,7 @@ QString issueCount(downloads::TaskIssue issue, qsizetype count,
         }
         return {};
     }();
-    return QString::number(count) + QLatin1Char(' ') + what;
+    return display::count(count) + QLatin1Char(' ') + what;
 }
 
 namespace {
@@ -489,7 +499,7 @@ QString downloadLabel(bool later, const QString& what, int count) {
     const auto object = what.isEmpty() ? QString() : QLatin1Char(' ') + what;
     return (later ? QStringLiteral("Añadir") + object + QStringLiteral(" a descargas")
                   : QStringLiteral("Descargar") + object) +
-           (count > 0 ? QStringLiteral(" (%1)").arg(count) : QString());
+           (count > 0 ? QStringLiteral(" (%1)").arg(display::count(count)) : QString());
 }
 
 QString startsAt(int count, const QDateTime& at) {
@@ -512,7 +522,7 @@ QString joinsQueueAt(int count, const QDateTime& at, const QDateTime& now) {
 
 QString episodes(int count) {
     return count == 1 ? QStringLiteral("1 episodio")
-                      : spanish().toString(count) + QStringLiteral(" episodios");
+                      : display::count(count) + QStringLiteral(" episodios");
 }
 
 QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile) {

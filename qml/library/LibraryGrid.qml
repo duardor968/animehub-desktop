@@ -142,7 +142,7 @@ FocusScope {
                 width: parent.width
                 height: Tokens.controlHeight
                 title: root.title
-                count: root.library.shownCount
+                count: Theme.count(root.library.shownCount)
 
                 Item {
                     id: aside

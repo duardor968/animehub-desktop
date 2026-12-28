@@ -142,7 +142,7 @@ QString EpisodeModel::countText(const QList<double>& numbers) {
         return {};
     }
     return numbers.size() == 1 ? QStringLiteral("ep. ") + display::episodeNumber(numbers.first())
-                               : QStringLiteral("%1 episodios").arg(numbers.size());
+                               : display::episodes(static_cast<int>(numbers.size()));
 }
 
 int EpisodeModel::rowsOn(qsizetype size, int page) {

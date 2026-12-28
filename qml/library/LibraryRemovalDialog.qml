@@ -41,7 +41,7 @@ ModalDialog {
         Label {
             width: parent.width
             text: !dialog.several ? dialog.name
-                  : (dialog.name !== "" ? dialog.name + " · " : "") + dialog.slugs.length + " animes"
+                  : (dialog.name !== "" ? dialog.name + " · " : "") + Theme.count(dialog.slugs.length) + " animes"
             textFormat: Text.PlainText
             font.weight: Font.DemiBold
             wrapMode: Text.Wrap

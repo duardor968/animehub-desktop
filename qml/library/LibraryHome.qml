@@ -272,7 +272,7 @@ Item {
 
                 Button {
                     id: all
-                    readonly property string whole: Theme.downloadLabel(root.library.pendingCount + " episodios")
+                    readonly property string whole: Theme.downloadLabel(Theme.count(root.library.pendingCount) + " episodios")
                     // As much of it as leaves the title whole.
                     function fits(words) {
                         return all.leftPadding + all.icon.width + all.spacing + Math.ceil(measure.advanceWidth(words))
@@ -280,9 +280,9 @@ Item {
                     }
 
                     visible: root.library.downloadCount > 1
-                    text: [whole, Theme.downloadLabel(root.library.pendingCount)]
-                          .concat(Theme.addsForLater ? "Añadir " + root.library.pendingCount : []).find(words => fits(words))
-                          ?? String(root.library.pendingCount)
+                    text: [whole, Theme.downloadLabel(Theme.count(root.library.pendingCount))]
+                          .concat(Theme.addsForLater ? "Añadir " + Theme.count(root.library.pendingCount) : []).find(words => fits(words))
+                          ?? Theme.count(root.library.pendingCount)
                     Accessible.name: whole
                     ToolTip.visible: hovered && text !== whole
                     ToolTip.delay: Tokens.tooltipDelay

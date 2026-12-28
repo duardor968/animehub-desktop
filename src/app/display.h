@@ -15,9 +15,11 @@
 namespace animehub::app::display {
 
 [[nodiscard]] QString episodeNumber(double number); // "12", "12,5"
-[[nodiscard]] QString episode(double number);       // "Episodio 12"
-[[nodiscard]] QString shortEpisode(double number);  // "Ep. 12"
-[[nodiscard]] QString bytes(qint64 value);          // "350 MB", "1,2 GB"
+// How many there are of something: "12", "2.214". A number that names, as an episode's, is not one.
+[[nodiscard]] QString count(qint64 number);
+[[nodiscard]] QString episode(double number);      // "Episodio 12"
+[[nodiscard]] QString shortEpisode(double number); // "Ep. 12"
+[[nodiscard]] QString bytes(qint64 value);         // "350 MB", "1,2 GB"
 // Enough of a file to be said: less than this reads "0 KB".
 [[nodiscard]] bool begun(qint64 bytes);
 // "76 MB de 183 MB"; only the total while nothing has arrived.

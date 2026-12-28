@@ -55,7 +55,7 @@ Item {
             downloads.cancelSeries(slug)
             return
         }
-        const what = count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"
+        const what = count === 1 ? "Cancelar 1 episodio" : "Cancelar " + Theme.count(count) + " episodios"
         confirm.ask("¿" + what + " de " + name + "?", consequence, what, "Seguir descargando",
                     () => page.downloads.cancelSeries(slug), true)
     }
@@ -425,7 +425,7 @@ Item {
                     Button {
                         visible: page.library.pendingCount > 1
                         highlighted: page.empty
-                        text: Theme.downloadLabel(page.library.pendingCount + " episodios")
+                        text: Theme.downloadLabel(Theme.count(page.library.pendingCount) + " episodios")
                         icon.source: Theme.source(Theme.icon.download)
                         icon.width: 14
                         icon.height: 14

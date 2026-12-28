@@ -178,7 +178,7 @@ QString taskDetail(const Task& task) {
 }
 
 QString count(qsizetype n, const QString& one, const QString& many) {
-    return n == 1 ? one : many.arg(n);
+    return n == 1 ? one : many.arg(display::count(n));
 }
 
 // The order the page shows a series' episodes in: by number, unless the person gave the ones in
@@ -473,7 +473,7 @@ QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
     }
     QStringList parts{percentText(row.progress), row.runningSpeedText};
     if (done == 0 && tasks.size() > 1) {
-        parts.append(QStringLiteral("0 de %1 descargados").arg(tasks.size()));
+        parts.append(QStringLiteral("0 de %1 descargados").arg(display::count(tasks.size())));
     }
     parts.append(row.amountText);
     if (const auto left = leftOf(tasks, manager); !left.stopped) {
@@ -500,7 +500,7 @@ QString episodesText(QList<double> numbers) {
                display::episodeNumber(numbers.last());
     }
     if (count > kNamed) {
-        return QStringLiteral("%1 episodios").arg(count);
+        return QStringLiteral("%1 episodios").arg(display::count(count));
     }
     auto text = display::shortEpisode(numbers.first());
     for (qsizetype index = 1; index < count; ++index) {
@@ -605,10 +605,10 @@ QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_
         parts.append(state + QStringLiteral(" · ") + episodesText(held));
     }
     if (lead && !queued.isEmpty()) {
-        parts.append(QStringLiteral("%1 en cola").arg(queued.size()));
+        parts.append(QStringLiteral("%1 en cola").arg(display::count(queued.size())));
     }
     if (!paused.isEmpty() && (lead || !queued.isEmpty())) {
-        parts.append(QStringLiteral("%1 en pausa").arg(paused.size()));
+        parts.append(QStringLiteral("%1 en pausa").arg(display::count(paused.size())));
     }
     return parts.join(QStringLiteral(" · "));
 }
@@ -1206,7 +1206,8 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
     }
     if (in_line) {
         if (done > 0) {
-            row.amountText = QStringLiteral("%1 de %2 descargados").arg(done).arg(episodes) +
+            row.amountText = QStringLiteral("%1 de %2 descargados")
+                                 .arg(display::count(done), display::count(episodes)) +
                              (size.isEmpty() ? QString() : QStringLiteral(" · "));
         }
         row.amountText += size;
@@ -1236,11 +1237,11 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
                       .arg(display::bytes(partial), display::episodeNumber(partial_numbers.first()))
                 : QStringLiteral("Se borrarán los %1 descargados de %2 episodios.")
                       .arg(display::bytes(partial))
-                      .arg(partial_numbers.size());
+                      .arg(display::count(partial_numbers.size()));
         if (done > 0) {
-            row.cancelText +=
-                done == 1 ? QStringLiteral(" El episodio completo se queda.")
-                          : QStringLiteral(" Los %1 episodios completos se quedan.").arg(done);
+            row.cancelText += done == 1 ? QStringLiteral(" El episodio completo se queda.")
+                                        : QStringLiteral(" Los %1 episodios completos se quedan.")
+                                              .arg(display::count(done));
         }
     }
     row.filesOnDisk = files;
@@ -1508,16 +1509,17 @@ void DownloadsView::rebuild() {
         }
     } else if (!queue_running && (paused > 0 || queued > 0 || waiting > 0)) {
         const int held_count = queued + paused + waiting;
-        const QString banner = QStringLiteral("Cola en pausa · %1 en cola").arg(held_count);
+        const QString banner =
+            QStringLiteral("Cola en pausa · %1 en cola").arg(display::count(held_count));
         bar = {.mode = Mode::Paused, .text = banner, .bannerText = banner, .queuePaused = true};
     } else if (schedule_blocked && (queued > 0 || waiting > 0)) {
         const int waiting_count = queued + waiting;
         const QString banner =
             next_schedule_start.isValid()
                 ? QStringLiteral("Esperando horario (%1) · %2 en cola")
-                      .arg(display::time(next_schedule_start))
-                      .arg(waiting_count)
-                : QStringLiteral("Esperando horario · %1 en cola").arg(waiting_count);
+                      .arg(display::time(next_schedule_start), display::count(waiting_count))
+                : QStringLiteral("Esperando horario · %1 en cola")
+                      .arg(display::count(waiting_count));
         bar = {
             .mode = Mode::Waiting, .text = banner, .bannerText = banner, .waitingSchedule = true};
     } else if (paused > 0) {
@@ -1557,7 +1559,7 @@ void DownloadsView::rebuild() {
         tail.append(noticed || !timed || !at.isValid() ? QStringLiteral("En espera")
                                                        : display::retry(at));
         QString text =
-            one_series ? next->animeTitle : QStringLiteral("%1 episodios").arg(numbers.size());
+            one_series ? next->animeTitle : QStringLiteral("%1 episodios").arg(display::count(numbers.size()));
         if (unconnected) {
             text.prepend(QStringLiteral("Sin conexión · "));
         }
@@ -1590,7 +1592,7 @@ void DownloadsView::rebuild() {
             bar = {.mode = Mode::Done,
                    .text = one_series
                                ? first.title
-                               : QStringLiteral("%1 episodios descargados").arg(ended_.size()),
+                               : QStringLiteral("%1 episodios descargados").arg(display::count(ended_.size())),
                    .tail = !one_series ? QString()
                                        : QStringLiteral(" · ") + episodesText(numbers) +
                                              (ended_.size() == 1 ? QStringLiteral(" descargado")
@@ -1611,7 +1613,7 @@ void DownloadsView::rebuild() {
     bar.activeTaskCount = active_task_count;
     bar.pendingTaskCount = pending_count;
     if (bar.mode != Mode::Failed && failed > 0) {
-        bar.problem = QStringLiteral("%1 con error").arg(failed);
+        bar.problem = QStringLiteral("%1 con error").arg(display::count(failed));
     }
     bar.notice = notice;
 
@@ -1638,7 +1640,7 @@ void DownloadsView::rebuild() {
             line_left_text_ = QStringLiteral("Quedan en total ") + display::bytes(left.bytes);
             if (left.unsized > 0) {
                 line_left_text_ +=
-                    QStringLiteral(" y %1 ep. de tamaño desconocido").arg(left.unsized);
+                    QStringLiteral(" y %1 ep. de tamaño desconocido").arg(display::count(left.unsized));
             }
             if (const auto time = timeLeft(left, shown_speed_.total, manager_); !time.isEmpty()) {
                 line_left_text_ += QStringLiteral(" · ") + time.section(QLatin1Char(' '), 1);
@@ -2099,11 +2101,12 @@ void DownloadsView::presentOffer(Offer kind, const OfferMatch& match) {
     }
     const auto episodes = match.tasks.size();
     const auto& first = match.tasks.first();
-    const auto title = slugs.size() > 1
-                           ? QStringLiteral("%1 episodios").arg(episodes)
-                           : first.animeTitle + QStringLiteral(" · ") +
-                                 (episodes == 1 ? display::episode(first.number)
-                                                : QStringLiteral("%1 episodios").arg(episodes));
+    const auto title =
+        slugs.size() > 1
+            ? QStringLiteral("%1 episodios").arg(display::count(episodes))
+            : first.animeTitle + QStringLiteral(" · ") +
+                  (episodes == 1 ? display::episode(first.number)
+                                 : QStringLiteral("%1 episodios").arg(display::count(episodes)));
     const bool one = match.servers.size() == 1;
     auto text = onlyIn(episodes == 1 ? QStringLiteral("Este episodio solo está")
                                      : QStringLiteral("Estos episodios solo están"),

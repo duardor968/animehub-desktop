@@ -45,21 +45,6 @@ QString decimal(double value, int decimals) {
     return text;
 }
 
-// "1", "842", "1.842", "917.992": Spanish dot-grouped integer for exact vote counts.
-QString groupedInteger(int count) {
-    const auto digits = QString::number(std::max(count, 0));
-    QString out;
-    out.reserve(digits.size() + digits.size() / 3);
-    const auto len = digits.size();
-    for (qsizetype i = 0; i < len; ++i) {
-        if (i > 0 && (len - i) % 3 == 0) {
-            out.append(QLatin1Char('.'));
-        }
-        out.append(digits[i]);
-    }
-    return out;
-}
-
 // Offline fallback slug for a stored Spanish genre label: "Fantasía" -> "fantasia",
 // "Ciencia Ficción" -> "ciencia-ficcion".
 QString slugifyGenre(const QString& text) {
@@ -900,7 +885,7 @@ QString AnimeView::metaLine() const {
     }
     const int count = std::max(anime.episodeCount.value_or(0), episodes_.total());
     if (count > 1) {
-        parts.append(QStringLiteral("%1 episodios").arg(count));
+        parts.append(QStringLiteral("%1 episodios").arg(display::count(count)));
     }
     return parts.join(QStringLiteral(" · "));
 }
@@ -918,7 +903,7 @@ QVariantList AnimeView::details() const {
     if (const int votes = detail_ ? detail_->votes.value_or(0) : 0;
         votes > 0 && !scoreText().isEmpty()) {
         details.append(detail(QStringLiteral("Votos"),
-                              groupedInteger(votes) + QStringLiteral(" en AnimeAV1")));
+                              display::count(votes) + QStringLiteral(" en AnimeAV1")));
     }
     return details;
 }
@@ -1152,9 +1137,9 @@ QString AnimeView::primaryHint() const {
             return QStringLiteral("Reintentar la descarga del episodio ") +
                    display::episodeNumber(summary_.job->number);
         }
-        return summary_.failed == 1
-                   ? QStringLiteral("Reintentar la descarga fallida")
-                   : QStringLiteral("Reintentar %1 descargas fallidas").arg(summary_.failed);
+        return summary_.failed == 1 ? QStringLiteral("Reintentar la descarga fallida")
+                                    : QStringLiteral("Reintentar %1 descargas fallidas")
+                                          .arg(display::count(summary_.failed));
     }
     if (!summary_.target) {
         return {};
@@ -1271,9 +1256,9 @@ QVariantList AnimeView::figures() const {
         figures.append(waiting ? retryable(shown) : shown);
     } else if (summary_.held > 0) {
         const auto state = QStringLiteral("Para más tarde");
-        figures.append(
-            figure(QStringLiteral("Descarga"),
-                   single() ? state : state + QStringLiteral(" · %1").arg(summary_.held)));
+        figures.append(figure(
+            QStringLiteral("Descarga"),
+            single() ? state : state + QStringLiteral(" · %1").arg(display::count(summary_.held))));
     }
     if (single()) {
         if (!list.isEmpty() && list.first().state == WatchState::Watching &&
@@ -1288,7 +1273,8 @@ QVariantList AnimeView::figures() const {
         }
     } else if (started()) {
         figures.append(figure(QStringLiteral("Vistos"),
-                              QStringLiteral("%1/%2").arg(summary_.watched).arg(list.size()),
+                              QStringLiteral("%1/%2").arg(display::count(summary_.watched),
+                                                          display::count(list.size())),
                               watchedProgress()));
     }
     if (summary_.onDisk > 0) {
@@ -1297,12 +1283,15 @@ QVariantList AnimeView::figures() const {
         figures.append(figure(
             QStringLiteral("En disco"),
             single() ? size
-                     : QStringLiteral("%1/%2 · ").arg(summary_.onDisk).arg(list.size()) + size));
+                     : QStringLiteral("%1/%2 · ")
+                               .arg(display::count(summary_.onDisk), display::count(list.size())) +
+                           size));
     }
     if (const int failed = summary_.failed - (alone && own_failed ? 1 : 0); failed > 0) {
         figures.append(figure(QStringLiteral("Con error"),
-                              failed == 1 ? QStringLiteral("1 episodio")
-                                          : QStringLiteral("%1 episodios").arg(failed),
+                              failed == 1
+                                  ? QStringLiteral("1 episodio")
+                                  : QStringLiteral("%1 episodios").arg(display::count(failed)),
                               -1, true));
     }
     // When the next episode comes, once and as text: the header already says it airs.
@@ -1591,13 +1580,12 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
             sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files.size());
         }
     };
-    emit undoable(!binned
-                      ? text
-                      : text + QStringLiteral(". ") +
-                            (binned->count == 1
-                                 ? QStringLiteral("1 movido a la Papelera")
-                                 : QStringLiteral("%1 movidos a la Papelera").arg(binned->count)) +
-                            QStringLiteral(" · ") + display::bytes(binned->bytes));
+    emit undoable(!binned ? text
+                          : text + QStringLiteral(". ") +
+                                (binned->count == 1 ? QStringLiteral("1 movido a la Papelera")
+                                                    : QStringLiteral("%1 movidos a la Papelera")
+                                                          .arg(display::count(binned->count))) +
+                                QStringLiteral(" · ") + display::bytes(binned->bytes));
 }
 
 void AnimeView::mark(const QString& text, WatchState state, const QList<double>& chosen,
@@ -1695,7 +1683,7 @@ void AnimeView::markSelection(bool watched) {
                           .arg(display::episodeNumber(numbers.first()),
                                watched ? QStringLiteral("visto") : QStringLiteral("no visto"))
                     : QStringLiteral("%1 episodios marcados como %2")
-                          .arg(QString::number(count),
+                          .arg(display::count(count),
                                watched ? QStringLiteral("vistos") : QStringLiteral("no vistos")),
          state, numbers, [&] { return services_.library.markEpisodes(slug_, numbers, watched); });
 }
@@ -1763,10 +1751,10 @@ void AnimeView::trashWatched() {
         return;
     }
     // What did go can come back, also when something stayed.
-    offerRestore((single() ? QStringLiteral("Archivo en la Papelera · ")
-                  : trashed->count == 1
-                      ? QStringLiteral("1 episodio en la Papelera · ")
-                      : QStringLiteral("%1 episodios en la Papelera · ").arg(trashed->count)) +
+    offerRestore((single()              ? QStringLiteral("Archivo en la Papelera · ")
+                  : trashed->count == 1 ? QStringLiteral("1 episodio en la Papelera · ")
+                                        : QStringLiteral("%1 episodios en la Papelera · ")
+                                              .arg(display::count(trashed->count))) +
                      display::bytes(trashed->bytes) +
                      (kept.isEmpty() ? QString() : QStringLiteral(". ") + kept),
                  trashed->files);
@@ -1790,9 +1778,9 @@ void AnimeView::sayRestored(const library::Stored<int>& restored, qsizetype file
                          display::storageError(restored.error().message),
                      true);
     } else if (const auto missing = files - *restored; missing > 0) {
-        emit message(missing == 1
-                         ? QStringLiteral("Un archivo ya no está en la Papelera.")
-                         : QStringLiteral("%1 archivos ya no están en la Papelera.").arg(missing),
+        emit message(missing == 1 ? QStringLiteral("Un archivo ya no está en la Papelera.")
+                                  : QStringLiteral("%1 archivos ya no están en la Papelera.")
+                                        .arg(display::count(missing)),
                      true);
     }
 }

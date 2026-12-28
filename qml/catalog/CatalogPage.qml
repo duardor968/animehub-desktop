@@ -103,9 +103,6 @@ StackView {
 
         function focusSearch() { search.forceActiveFocus(InputModality.reason) }
 
-        // "4.489": Spanish leaves four digits without their dot, but here they are read at a glance.
-        function thousands(count) { return String(count).replace(/\B(?=(\d{3})+$)/g, ".") }
-
         // A list of {value, text} that shows the page's choice, whoever makes it.
         component Choice: ComboBox {
             property var current
@@ -509,7 +506,7 @@ StackView {
                     count: stack.catalog.loading && (stack.catalog.refreshing || grid.count === 0)
                            ? (stack.catalog.browsing ? "Buscando…" : "")
                            : grid.failed || (grid.count === 0 && !stack.catalog.browsing) ? ""
-                           : (stack.catalog.capped ? "más de " : "") + browse.thousands(stack.catalog.total)
+                           : (stack.catalog.capped ? "más de " : "") + Theme.count(stack.catalog.total)
 
                     Choice {
                         id: orderBox

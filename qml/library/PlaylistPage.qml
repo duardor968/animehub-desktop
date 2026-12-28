@@ -79,9 +79,9 @@ Item {
             id: ask
             objectName: tools.brief ? "" : "downloadPlaylist"
             wanted: root.list.missingCount > 1 && (!tools.brief || !root.list.playable)
-            text: Theme.downloadLabel(root.list.missingCount)
+            text: Theme.downloadLabel(Theme.count(root.list.missingCount))
             icon.source: Theme.source(Theme.icon.download)
-            Accessible.name: Theme.downloadLabel(root.list.missingCount + " episodios")
+            Accessible.name: Theme.downloadLabel(Theme.count(root.list.missingCount) + " episodios")
             Keys.onTabPressed: event => tools.onward(event)
             onClicked: root.list.downloadMissing()
         }
@@ -114,7 +114,7 @@ Item {
         PageHeading {
             width: parent.width
             title: "Lista de reproducción"
-            count: root.empty ? "" : root.list.count
+            count: root.empty ? "" : Theme.count(root.list.count)
             detail: [root.list.blocked, root.list.totalText].filter(part => part !== "").join(" · ")
 
             Item {

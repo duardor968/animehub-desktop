@@ -105,7 +105,7 @@ void DownloadRequests::ask(QList<Work> works, std::function<void()> then, bool c
         QStringLiteral("¿") + display::downloadLabel(later, what) + QLatin1Char('?'),
         one ? QStringLiteral("Se guardarán en %1.").arg(QDir::toNativeSeparators(folder))
             : QStringLiteral("De %1 animes, en %2.")
-                  .arg(works.size())
+                  .arg(display::count(works.size()))
                   .arg(QDir::toNativeSeparators(folder)),
         display::downloadLabel(later));
 }
@@ -308,7 +308,7 @@ void DownloadRequests::tell(const Moved& moved, bool later, bool force, qint64 m
     const auto what = moved.works.size() == 1 ? moved.works.first()
                                               : QStringLiteral("%1 de %2 animes")
                                                     .arg(display::episodes(moved.episodes))
-                                                    .arg(moved.works.size());
+                                                    .arg(display::count(moved.works.size()));
     const auto any = [&](auto is) {
         return std::ranges::any_of(moved.ids, [&](qint64 id) {
             const auto task = downloads_.task(id);
@@ -349,8 +349,9 @@ void DownloadRequests::tell(const Moved& moved, bool later, bool force, qint64 m
         }
     }
     if (moved.already > 0) {
-        sentences.append(moved.already == 1 ? QStringLiteral("1 ya estaba")
-                                            : QStringLiteral("%1 ya estaban").arg(moved.already));
+        sentences.append(moved.already == 1
+                             ? QStringLiteral("1 ya estaba")
+                             : QStringLiteral("%1 ya estaban").arg(display::count(moved.already)));
     }
     if (!moved.left.isEmpty()) {
         sentences.append(moved.left);

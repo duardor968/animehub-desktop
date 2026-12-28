@@ -304,6 +304,20 @@ private slots:
         QCOMPARE(display::episodes(0), QStringLiteral("0 episodios"));
         QCOMPARE(display::episodes(1), QStringLiteral("1 episodio"));
         QCOMPARE(display::episodes(12'000), QStringLiteral("12.000 episodios"));
+        QCOMPARE(display::episodes(2321), QStringLiteral("2.321 episodios"));
+    }
+
+    // Four digits too, wherever it is said; the number of an episode is its name.
+    void aCountIsReadInThrees() {
+        QCOMPARE(display::count(0), QStringLiteral("0"));
+        QCOMPARE(display::count(842), QStringLiteral("842"));
+        QCOMPARE(display::count(2214), QStringLiteral("2.214"));
+        QCOMPARE(display::count(917'992), QStringLiteral("917.992"));
+        QCOMPARE(display::count(1'000'000), QStringLiteral("1.000.000"));
+        QCOMPARE(display::shortEpisode(1071), QStringLiteral("Ep. 1071"));
+    }
+
+    void aDayGoneByIsAHeading() {
         const QDate today(2026, 1, 2);
         QCOMPARE(display::pastDay(today, today), QStringLiteral("Hoy"));
         QCOMPARE(display::pastDay(today.addDays(-1), today), QStringLiteral("Ayer"));

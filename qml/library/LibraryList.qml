@@ -172,7 +172,7 @@ Item {
                 width: search.width - (toggleGroupsButton.wanted ? toggleGroupsButton.width : 0)
                 text: (root.model.archivedOnly ? "Archivo" : root.filterNames[root.model.filter])
                       + (root.model.onDiskOnly ? " · En disco" : "")
-                count: root.model.filteredCount
+                count: Theme.count(root.model.filteredCount)
                 menu: filterMenu
                 Accessible.name: "Filtrar la biblioteca: " + text + ", " + count
 

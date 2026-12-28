@@ -15,7 +15,7 @@ using anilist::MatchState;
 
 // "1 anime", "3 animes".
 QString counted(int count, const QString& one, const QString& several) {
-    return QStringLiteral("%1 %2").arg(count).arg(count == 1 ? one : several);
+    return QStringLiteral("%1 %2").arg(display::count(count)).arg(count == 1 ? one : several);
 }
 
 QString episodes(int count) {

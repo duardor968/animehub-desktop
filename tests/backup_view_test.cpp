@@ -307,7 +307,7 @@ private slots:
         outcome.restored.episodesSeen = 2310;
         app.view.announce(outcome);
         QCOMPARE(messages.last().first().toString(),
-                 u"Biblioteca restaurada: 185 animes · 2310 episodios vistos"_s);
+                 u"Biblioteca restaurada: 185 animes · 2.310 episodios vistos"_s);
         QCOMPARE(messages.last().last().toBool(), false);
         outcome.damagedLibrary = u"x"_s;
         app.view.announce(outcome);
