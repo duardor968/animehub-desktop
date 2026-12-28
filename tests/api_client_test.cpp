@@ -149,7 +149,7 @@ private slots:
     // Each answer of the API over the network says its time, whatever else it says; what it does
     // not say itself, or a saved copy, says nothing.
     void tellsTheTimeOfTheServer() {
-        QByteArray date = "Thu, 24 Dec 2015 23:00:00 GMT";
+        QByteArray date = "Thu, 24 Dec 2026 23:00:00 GMT";
         int status = 200;
         QByteArray body = R"({"data":[],"meta":{"stale":false}})";
         server_->route("GET", "/api/v1/schedule", [&](const HttpTestServer::Request&) {
@@ -165,9 +165,9 @@ private slots:
             QTRY_COMPARE(schedule.results.size(), policy == CachePolicy::CacheThenNetwork ? 2 : 1);
         };
         ask();
-        const QDateTime first(QDate(2015, 12, 24), QTime(23, 0), QTimeZone::UTC);
+        const QDateTime first(QDate(2026, 12, 24), QTime(23, 0), QTimeZone::UTC);
         QCOMPARE(told, QList{first});
-        date = "Thu, 24 Dec 2015 23:00:07 GMT";
+        date = "Thu, 24 Dec 2026 23:00:07 GMT";
         ask(CachePolicy::CacheThenNetwork); // the copy, and then the answer
         QCOMPARE(told, (QList{first, first.addSecs(7)}));
         status = 404;
@@ -179,12 +179,24 @@ private slots:
         ask(); // the saved copy
         QCOMPARE(told.size(), 3);
         status = 200;
+        body = "<html>Sign in to the Wi-Fi</html>"; // a portal on the way, with a clock of its own
+        ask(CachePolicy::NetworkOnly);
+        QCOMPARE(told.size(), 3);
+        status = 200;
         body = R"({"data":[],"meta":{"stale":false}})";
-        for (const auto* unknown : {"", "soon"}) {
+        for (const auto* unknown :
+             {"", "soon", "Thu, 01 Jan 1970 00:00:00 GMT", "Thu, 01 Jan 1970 00:10:00 GMT",
+              "Wed, 31 Dec 2025 23:59:59 GMT", "Fri, 01 Jan 2100 00:00:00 GMT"}) {
             date = unknown;
             ask();
             QCOMPARE(told.size(), 3);
         }
+        // Whoever gets the answer already knows the time it said.
+        date = "Thu, 24 Dec 2026 23:00:09 GMT";
+        qsizetype known = 0;
+        client_->schedule(
+            this, [&](const Result<Schedule>&) { known = told.size(); }, CachePolicy::NetworkOnly);
+        QTRY_COMPARE(known, 4);
     }
 
     // Both forms of the header; a moment is measured with the clock of the server that says it.

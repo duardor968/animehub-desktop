@@ -6,6 +6,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTimeZone>
 #include <QUrlQuery>
 
 namespace animehub::api {
@@ -65,6 +66,19 @@ std::chrono::seconds retryAfter(const QNetworkReply& reply) {
     }
     return seconds && *seconds > 0 ? std::chrono::seconds(std::min<qint64>(*seconds, 3600))
                                    : std::chrono::seconds(30);
+}
+
+// The time the server gave to its answer; none if it is not one of this century since AnimeHub
+// exists: its clock is not set, or somebody else wrote it.
+QDateTime dateOf(const QNetworkReply& reply) {
+    static const QDateTime kFirst(QDate(2026, 1, 1), QTime(0, 0), QTimeZone::UTC);
+    static const QDateTime kLast(QDate(2100, 1, 1), QTime(0, 0), QTimeZone::UTC);
+    const auto headers = reply.headers();
+    // An answer with no header at all cannot be asked for the value of one.
+    const auto date = headers.isEmpty()
+                          ? std::nullopt
+                          : headers.dateTimeValue(QHttpHeaders::WellKnownHeader::Date);
+    return date && *date >= kFirst && *date < kLast ? *date : QDateTime();
 }
 
 ApiError errorFrom(QNetworkReply& reply, const QByteArray& body) {
@@ -143,9 +157,13 @@ QUrl ApiClient::catalogUrl(const QUrl& base, const CatalogQuery& query) {
 }
 
 template <class T, class Decoder>
-ApiClient::RawCallback ApiClient::decodeWith(Decoder decoder, Callback<T> done) const {
-    return [decoder = std::move(decoder), done = std::move(done)](const Result<QByteArray>& raw) {
+ApiClient::RawCallback ApiClient::decodeWith(Decoder decoder, Callback<T> done) {
+    return [this, decoder = std::move(decoder),
+            done = std::move(done)](const Result<QByteArray>& raw, const QDateTime& date) {
         if (!raw) {
+            if (date.isValid()) {
+                emit answered(date);
+            }
             done(std::unexpected(raw.error()));
             return;
         }
@@ -154,6 +172,9 @@ ApiClient::RawCallback ApiClient::decodeWith(Decoder decoder, Callback<T> done) 
             done(std::unexpected(
                 ApiError{.kind = ApiError::Kind::Contract, .message = decoded.error()}));
             return;
+        }
+        if (date.isValid()) {
+            emit answered(date);
         }
         done(Fetched<T>{.value = std::move(*decoded),
                         .origin = raw->origin,
@@ -240,7 +261,8 @@ void ApiClient::get(const QUrl& url, CachePolicy policy, QObject* context, RawCa
         if (auto entry = cache_.read(url)) {
             done(Fetched<QByteArray>{.value = std::move(entry->body),
                                      .origin = Origin::Cache,
-                                     .savedAt = entry->savedAt});
+                                     .savedAt = entry->savedAt},
+                 {});
         }
     }
     QUrl asked = url;
@@ -281,47 +303,36 @@ void ApiClient::send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, 
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, context,
-            [this, reply, url, policy, done = std::move(done)] {
-                const auto body = reply->isOpen() ? reply->readAll() : QByteArray();
-                const int status =
-                    reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                const auto tell_time = [this, reply] {
-                    constexpr auto kDate = QHttpHeaders::WellKnownHeader::Date;
-                    const auto headers = reply->headers();
-                    // An answer with no header at all cannot be asked for the value of one.
-                    if (const auto date =
-                            headers.isEmpty() ? std::nullopt : headers.dateTimeValue(kDate)) {
-                        emit answered(*date);
-                    }
-                };
-                if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
-                    tell_time();
-                    if (policy != CachePolicy::NetworkOnly) {
-                        cache_.write(url, body);
-                    }
-                    done(Fetched<QByteArray>{.value = body, .origin = Origin::Network});
+    connect(
+        reply, &QNetworkReply::finished, context,
+        [this, reply, url, policy, done = std::move(done)] {
+            const auto body = reply->isOpen() ? reply->readAll() : QByteArray();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
+                if (policy != CachePolicy::NetworkOnly) {
+                    cache_.write(url, body);
+                }
+                // Whether it is the API's, who reads it says.
+                done(Fetched<QByteArray>{.value = body, .origin = Origin::Network}, dateOf(*reply));
+                return;
+            }
+            auto error = errorFrom(*reply, body);
+            const auto date = error.byApi ? dateOf(*reply) : QDateTime();
+            const bool transient =
+                error.kind == ApiError::Kind::Offline || error.kind == ApiError::Kind::Timeout ||
+                error.kind == ApiError::Kind::RateLimited || error.kind == ApiError::Kind::Server;
+            if (policy == CachePolicy::NetworkElseCache && transient) {
+                if (auto entry = cache_.read(url)) {
+                    done(Fetched<QByteArray>{.value = std::move(entry->body),
+                                             .origin = Origin::Cache,
+                                             .savedAt = entry->savedAt,
+                                             .offline = error.offline()},
+                         date);
                     return;
                 }
-                auto error = errorFrom(*reply, body);
-                if (error.byApi) {
-                    tell_time();
-                }
-                const bool transient = error.kind == ApiError::Kind::Offline ||
-                                       error.kind == ApiError::Kind::Timeout ||
-                                       error.kind == ApiError::Kind::RateLimited ||
-                                       error.kind == ApiError::Kind::Server;
-                if (policy == CachePolicy::NetworkElseCache && transient) {
-                    if (auto entry = cache_.read(url)) {
-                        done(Fetched<QByteArray>{.value = std::move(entry->body),
-                                                 .origin = Origin::Cache,
-                                                 .savedAt = entry->savedAt,
-                                                 .offline = error.offline()});
-                        return;
-                    }
-                }
-                done(std::unexpected(std::move(error)));
-            });
+            }
+            done(std::unexpected(std::move(error)), date);
+        });
 }
 
 } // namespace animehub::api

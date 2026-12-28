@@ -101,11 +101,14 @@ public:
 
 signals:
     // The API has just answered, whatever it said, and its clock was at `date`: the header as it
-    // comes, a whole second. Never of a saved copy. It may be early, and never late.
+    // comes, a whole second. Never of a saved copy, nor of an answer that is not the API's, as the
+    // page of a portal on the way; nor a date no server of today can be at. Said before the answer
+    // is given. It may be early, and never late.
     void answered(const QDateTime& date);
 
 private:
-    using RawCallback = std::function<void(const Result<QByteArray>&)>;
+    // With the time the answer said, if there was one.
+    using RawCallback = std::function<void(const Result<QByteArray>&, const QDateTime& date)>;
 
     void get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done,
              const QString& as_of = {});
@@ -114,8 +117,7 @@ private:
               RawCallback done);
     [[nodiscard]] QUrl endpoint(const QString& relative) const;
 
-    template <class T, class Decoder>
-    RawCallback decodeWith(Decoder decoder, Callback<T> done) const;
+    template <class T, class Decoder> RawCallback decodeWith(Decoder decoder, Callback<T> done);
 
     QNetworkAccessManager& network_;
     Options options_;
