@@ -44,6 +44,23 @@ GridView {
             contentY = originY
     }
 
+    // Where it was the last time it went slowly enough to be read: only there do the works behind a
+    // franchise come, not for every one that goes by.
+    property real read: 0
+    Timer {
+        property real last
+
+        interval: 100
+        repeat: true
+        running: root.read !== root.contentY
+        onRunningChanged: last = root.contentY
+        onTriggered: {
+            if (Math.abs(root.contentY - last) < root.cellHeight / 5)
+                root.read = root.contentY
+            last = root.contentY
+        }
+    }
+
     model: library.posters
     clip: true
     boundsBehavior: Flickable.StopAtBounds
@@ -99,7 +116,7 @@ GridView {
         fresh: news
         workCount: works.length
         stacking: root.stacking
-        onView: y + height > root.contentY && y < root.contentY + root.height
+        onView: y + height > root.read && y < root.read + root.height
         quickAction: quick
         quickName: quickText
         selectable: true
