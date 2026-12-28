@@ -6,6 +6,7 @@
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QStringList>
+#include <QTest>
 
 #include <algorithm>
 #include <iterator>
@@ -52,6 +53,12 @@ inline QString missingFrom(const QStringList& rows, const QStringList& others) {
     std::ranges::copy_if(rows, std::back_inserter(gone),
                          [&others](const QString& row) { return !others.contains(row); });
     return gone.join(u'\n');
+}
+
+// Times are kept in milliseconds: what is written after this has a later one.
+inline void aMomentLater() {
+    const auto now = storage::nowMs();
+    QVERIFY(QTest::qWaitFor([now] { return storage::nowMs() > now; }));
 }
 
 } // namespace animehub::testing

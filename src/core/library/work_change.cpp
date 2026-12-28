@@ -357,29 +357,32 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     erase_if(taken, [&](const auto& mark) {
         return after.marks.contains(mark.key()) || unseen(mark.value()[0].toDouble());
     });
-    // Watched then, and marked again since: it has the marks it had, with their dates.
-    QSet<double> dated;
-    for (const auto& mark : std::as_const(taken)) {
-        const auto number = mark[0].toDouble();
-        if (before.episodes.value(number).value(kState).toInt() ==
-            static_cast<int>(WatchState::Watched)) {
-            dated.insert(number);
-        }
-    }
-    for (const auto& [id, mark] : now.marks.asKeyValueRange()) {
-        if (dated.contains(mark[0].toDouble())) {
-            if (auto done = database_.run(QStringLiteral("DELETE FROM viewing WHERE id = ?"), {id});
-                !done) {
-                return std::unexpected(done.error());
-            }
-        }
-    }
     for (const auto& [id, mark] : std::as_const(taken).asKeyValueRange()) {
         if (auto done = database_.run(
                 QStringLiteral("INSERT OR IGNORE INTO viewing (id, slug, %1) VALUES (?, ?, ?, ?, "
                                "?, ?, ?, ?)")
                     .arg(named(kMarkColumns)),
                 QVariantList{id, slug} + mark);
+            !done) {
+            return std::unexpected(done.error());
+        }
+    }
+    // Watched then, and marked again since: that mark is there only because it was taken as not
+    // watched. It goes, unless nothing else says that it was seen.
+    const auto watched = [](const WorkChange::Rows& rows, double number) {
+        return rows.episodes.value(number).value(kState).toInt() ==
+               static_cast<int>(WatchState::Watched);
+    };
+    for (const auto& [id, mark] : now.marks.asKeyValueRange()) {
+        const auto number = mark[0].toDouble();
+        if (before.marks.contains(id) || !watched(before, number) || watched(after, number)) {
+            continue;
+        }
+        if (auto done = database_.run(
+                QStringLiteral("DELETE FROM viewing AS mark WHERE id = ? AND EXISTS (SELECT 1 FROM "
+                               "viewing v WHERE v.slug = mark.slug AND v.number = mark.number AND "
+                               "v.id <> mark.id AND v.finished = 1)"),
+                {id});
             !done) {
             return std::unexpected(done.error());
         }
@@ -447,7 +450,8 @@ WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 
             while (links->next()) {
                 const auto link = links->value(0).toString();
                 linked[other].insert(link);
-                // Not the work itself: taken back, it is not followed.
+                // The work itself, taken back, is not one of these, unless something done since
+                // keeps it followed: then it goes on bringing them.
                 stays = stays || (around.library.contains(link) && followed->contains(link));
             }
             (stays ? reached : others).append(other);

@@ -144,6 +144,21 @@ class HistoryTest final : public QObject {
         return rows;
     }
 
+    // "4 2024" or "4 now", the oldest of each episode first.
+    [[nodiscard]] QStringList years() const {
+        QStringList rows;
+        auto query = database_->run(
+            QStringLiteral("SELECT number, ended_at FROM viewing ORDER BY number, ended_at"));
+        while (query && query->next()) {
+            const auto day = QDateTime::fromMSecsSinceEpoch(query->value(1).toLongLong());
+            rows.append(QStringLiteral("%1 %2")
+                            .arg(query->value(0).toDouble())
+                            .arg(day.date().year() == 2024 ? QStringLiteral("2024")
+                                                           : QStringLiteral("now")));
+        }
+        return rows;
+    }
+
     [[nodiscard]] qint64 only(const char* column) const {
         auto query = database_->run(
             QStringLiteral("SELECT %1, COUNT(*) FROM viewing").arg(QLatin1StringView(column)));
@@ -512,26 +527,13 @@ private slots:
         const auto mark = [&](double number) {
             view(kSlug, number, QStringLiteral("marked"), then, 0, true);
         };
-        const auto marks = [this] {
-            QStringList rows;
-            auto query = database_->run(
-                QStringLiteral("SELECT number, ended_at FROM viewing ORDER BY number, ended_at"));
-            while (query && query->next()) {
-                const auto day = QDateTime::fromMSecsSinceEpoch(query->value(1).toLongLong());
-                rows.append(QStringLiteral("%1 %2")
-                                .arg(query->value(0).toInt())
-                                .arg(day.date().year() == 2024 ? QStringLiteral("2024")
-                                                               : QStringLiteral("now")));
-            }
-            return rows;
-        };
         const auto stateOf = [this](double number) {
             return library_->episode(kSlug, number)->value().state;
         };
         const auto taken = [this](const QList<double>& numbers) {
             const auto change = library_->change(
                 kSlug, [&] { return library_->markEpisodes(kSlug, numbers, false); });
-            QTest::qWait(5); // a later moment
+            testing::aMomentLater();
             return change;
         };
         for (const double number : {4, 5, 8}) {
@@ -546,16 +548,16 @@ private slots:
 
         const auto again = taken({3, 4, 8});
         QVERIFY(again);
-        QCOMPARE(marks(), QStringList{QStringLiteral("5 2024")});
+        QCOMPARE(years(), QStringList{QStringLiteral("5 2024")});
         QVERIFY(library_->markEpisodes(kSlug, {5}, false));
         QVERIFY(library_->markEpisodes(kSlug, {3, 4, 5, 6, 8}, true));
         QVERIFY(library_->undo(*again));
         const QStringList dated{QStringLiteral("3 now"),  QStringLiteral("4 2024"),
                                 QStringLiteral("5 now"),  QStringLiteral("6 now"),
                                 QStringLiteral("8 2024"), QStringLiteral("8 now")};
-        QCOMPARE(marks(), dated);
+        QCOMPARE(years(), dated);
         QVERIFY(library_->undo(*again)); // twice is no more
-        QCOMPARE(marks(), dated);
+        QCOMPARE(years(), dated);
         for (const double number : {3, 4, 5, 6, 8}) {
             QCOMPARE(stateOf(number), WatchState::Watched);
         }
@@ -571,11 +573,11 @@ private slots:
                 library_->setWatchState(kSlug, number, WatchState::Watching, kMinute, kEpisode));
             QVERIFY(library_->undo(*started));
             QCOMPARE(stateOf(4), number == 4 ? WatchState::Watching : WatchState::Unwatched);
-            QCOMPARE(marks(), without);
+            QCOMPARE(years(), without);
         }
         QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watched));
         QVERIFY(library_->undo(*started));
-        QCOMPARE(marks(), dated);
+        QCOMPARE(years(), dated);
 
         // Taken as not watched again since: so it stays.
         const auto twice = taken({4});
@@ -583,7 +585,55 @@ private slots:
         QVERIFY(library_->markEpisodes(kSlug, {4}, false));
         QVERIFY(library_->undo(*twice));
         QCOMPARE(stateOf(4), WatchState::Unwatched);
-        QCOMPARE(marks(), without);
+        QCOMPARE(years(), without);
+    }
+
+    // What a player played then, or 0.7.1 brought with its length, is a date as good as a mark's.
+    // One it did not finish is not: the mark made since says that it was seen.
+    void anOldPlaybackIsTheDateToo() {
+        const auto then = at(2024, 3, 1);
+        const QList<double> numbers{0.5, 1, 2, 3};
+        QVERIFY(library_->markEpisodes(kSlug, numbers, false)); // the first, listed
+        view(kSlug, 0.5, QStringLiteral("imported"), then, kEpisode, true);
+        view(kSlug, 1, QStringLiteral("player"), then, kEpisode, true);
+        view(kSlug, 2, QStringLiteral("player"), then, kEpisode, true);
+        view(kSlug, 2, QStringLiteral("marked"), then + kMinute, 0, true);
+        view(kSlug, 3, QStringLiteral("player"), then, 5 * kMinute, false);
+        QVERIFY(database_->run(QStringLiteral("UPDATE episode SET state = 2, state_at = ? WHERE "
+                                              "number < 4"),
+                               {then}));
+        const auto before = years();
+        const auto unmarked =
+            library_->change(kSlug, [&] { return library_->markEpisodes(kSlug, numbers, false); });
+        QVERIFY(unmarked);
+        testing::aMomentLater();
+        QVERIFY(library_->markEpisodes(kSlug, numbers, true));
+        QVERIFY(library_->undo(*unmarked));
+        const auto after = before + QStringList{QStringLiteral("3 now")};
+        QCOMPARE(years(), after);
+        QVERIFY(library_->undo(*unmarked)); // twice is no more
+        QCOMPARE(years(), after);
+        for (const auto number : numbers) {
+            QCOMPARE(library_->episode(kSlug, number)->value().state, WatchState::Watched);
+        }
+
+        // Another thing taken back leaves the mark made since, and so does a mark of one that was
+        // not seen until then.
+        const auto scored = library_->change(kSlug, [&] { return library_->setScore(kSlug, 9); });
+        QVERIFY(scored);
+        QVERIFY(library_->markEpisodes(kSlug, {1}, false));
+        QVERIFY(library_->markEpisodes(kSlug, {1}, true));
+        QVERIFY(library_->undo(*scored));
+        QVERIFY(years().contains(QStringLiteral("1 now")));
+        view(kSlug, 6, QStringLiteral("player"), then, kEpisode, true);
+        const auto marked =
+            library_->change(kSlug, [&] { return library_->markEpisodes(kSlug, {6}, true); });
+        QVERIFY(marked);
+        testing::aMomentLater();
+        QVERIFY(library_->markEpisodes(kSlug, {6}, false));
+        QVERIFY(library_->markEpisodes(kSlug, {6}, true));
+        QVERIFY(library_->undo(*marked));
+        QCOMPARE(years().last(), QStringLiteral("6 now"));
     }
 
     // Marked, and marked again since: the first mark is what says it. Neither an older time it was
@@ -593,7 +643,7 @@ private slots:
         const auto marked =
             library_->change(kSlug, [&] { return library_->markEpisodes(kSlug, {4, 5}, true); });
         QVERIFY(marked);
-        QTest::qWait(5);
+        testing::aMomentLater();
         view(kSlug, 5, QStringLiteral("player"), QDateTime::currentMSecsSinceEpoch(), kMinute,
              false);
         QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watched));
@@ -624,7 +674,7 @@ private slots:
         QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watching, 5 * kMinute, kEpisode));
         const auto none = library_->change(kSlug, [&] { return library_->setAllUnwatched(kSlug); });
         QVERIFY(none);
-        QTest::qWait(5);
+        testing::aMomentLater();
         QVERIFY(library_->setWatchState(kSlug, 5, WatchState::Watching, kMinute, kEpisode));
         QVERIFY(library_->undo(*none));
         QCOMPARE(episode(4).state, WatchState::Unwatched);
@@ -636,7 +686,7 @@ private slots:
             return library_->setWatchState(kSlug, 4, WatchState::Watching, 9 * kMinute, kEpisode);
         });
         QVERIFY(put);
-        QTest::qWait(5);
+        testing::aMomentLater();
         QVERIFY(library_->markEpisodes(kSlug, {4}, false));
         QVERIFY(library_->undo(*put));
         QCOMPARE(episode(4).state, WatchState::Unwatched);
@@ -647,7 +697,7 @@ private slots:
             return library_->setWatchState(kSlug, 20, WatchState::Watching, kMinute, kEpisode);
         });
         QVERIFY(listed);
-        QTest::qWait(5);
+        testing::aMomentLater();
         QVERIFY(library_->setWatchState(kSlug, 20, WatchState::Watching, 3 * kMinute, kEpisode));
         QVERIFY(library_->undo(*listed));
         QVERIFY(library_->episode(kSlug, 20)->has_value());
@@ -661,7 +711,7 @@ private slots:
             library_->change(kSlug, [&] { return library_->markEpisodes(kSlug, {8, 9}, true); });
         QVERIFY(seen);
         QCOMPARE(library_->upNext().backUp(kSlug)->chosen.size(), 0);
-        QTest::qWait(5);
+        testing::aMomentLater();
         QVERIFY(library_->markEpisodes(kSlug, {9}, true));
         QVERIFY(library_->undo(*seen));
         QCOMPARE(library_->upNext().backUp(kSlug)->chosen,
