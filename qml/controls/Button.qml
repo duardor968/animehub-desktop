@@ -43,10 +43,15 @@ T.Button {
     icon.height: 16
 
     T.ToolTip.visible: (hint !== "" || bare || label.cut) && T.ToolTip.text !== ""
-                       && (hovered || (activeFocus && Tokens.keyboardInUse)) && !down
+                       && (hovered && !worked || (activeFocus && Tokens.keyboardInUse)) && !down
     T.ToolTip.delay: Tokens.tooltipDelay
     T.ToolTip.timeout: Tokens.tooltipTimeout
     T.ToolTip.text: hint !== "" ? hint : text
+
+    // Pressed, it says no more until the pointer comes back: what it opened is over it.
+    property bool worked: false
+    onClicked: worked = true
+    onHoveredChanged: if (!hovered) worked = false
 
     Accessible.onPressAction: click()
     Keys.onReturnPressed: event => {

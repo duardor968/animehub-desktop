@@ -380,8 +380,8 @@ ApplicationWindow {
             icon.source: Theme.source(Theme.icon.settings)
             icon.color: Tokens.ink
             display: AbstractButton.IconOnly
-            text: news ? "Ajustes (hay novedades sin leer)" : "Ajustes (Ctrl+,)"
-            Accessible.name: news ? text : "Ajustes"
+            text: news ? "Ajustes · Novedades" : "Ajustes (Ctrl+,)"
+            Accessible.name: news ? "Ajustes, novedades sin leer" : "Ajustes"
             onClicked: window.settings().open()
 
             Rectangle {
