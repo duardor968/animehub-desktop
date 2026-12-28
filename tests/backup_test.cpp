@@ -1245,6 +1245,26 @@ private slots:
         QCOMPARE(rescue->manifest.works, 2);
     }
 
+    // One work, just added, is something to give back.
+    void aLibraryWithOneWorkIsOffered() {
+        fill(data_, u"Uno"_s, 1, 0);
+        const auto library = libraryPath(data_);
+        QVERIFY(QFile::copy(library, path(u"before"_s)));
+        QVERIFY((*Database::open(library))->run(u"UPDATE anime SET note = 'x'"_s));
+        auto rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::Damaged);
+        QCOMPARE(rescue->manifest.works, 1);
+        for (const auto* suffix : {"", "-wal", "-shm"})
+            QFile::remove(library + QLatin1StringView(suffix));
+        QVERIFY(QFile::copy(path(u"before"_s), library));
+        QVERIFY(QFile::copy(library, library + u".pre-update-0.7.1.bak"_s));
+        rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::BeforeUpdate);
+        QCOMPARE(rescue->manifest.works, 1);
+    }
+
     // The library of right after an update with one page of it lost: the one kept before the
     // update still has what was there.
     void theOneBeforeTheUpdateGivesBackWhatAPageHad_data() {
