@@ -532,6 +532,7 @@ Item {
         anchors.bottomMargin: 16
         width: line.implicitWidth
         height: line.implicitHeight
+        enabled: wanted
         visible: opacity > 0
         opacity: wanted ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
