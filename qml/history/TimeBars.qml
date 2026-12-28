@@ -23,7 +23,7 @@ Item {
     // Over the highest bar there is room for what it says.
     readonly property real most: base - 58
 
-    function barHeight(bar) { return bar.watchedMs > 0 ? Math.max(3, Math.round(most * bar.timeShare)) : 0 }
+    function barHeight(share) { return share > 0 ? Math.max(3, Math.round(most * share)) : 0 }
     function told(bar) { return bar.name + ", " + bar.timeText + ", " + bar.episodesText }
     function walk(to) {
         // What is to come has nothing to say.
@@ -78,15 +78,17 @@ Item {
             Accessible.name: root.told(bar)
 
             Rectangle {
+                // What moves is the share: the room it is a part of is given at once.
+                property real share: place.bar.timeShare
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: root.base - height
                 width: Math.max(2, Math.min(28, root.slot - Math.max(2, root.slot * 0.3)))
-                height: root.barHeight(place.bar)
+                height: root.barHeight(share)
                 topLeftRadius: Math.min(4, width / 2, height)
                 topRightRadius: topLeftRadius
                 color: Tokens.accent
                 opacity: root.shown < 0 || root.shown === place.index ? 1 : 0.45
-                Behavior on height { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+                Behavior on share { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
                 Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
             }
             Label {
@@ -130,7 +132,7 @@ Item {
 
         visible: bar !== null && !bar.future
         x: Math.round(Math.max(0, Math.min(root.width - width, (root.shown + 0.5) * root.slot - width / 2)))
-        y: Math.round(Math.max(0, root.base - (bar ? root.barHeight(bar) : 0) - height - 8))
+        y: Math.round(Math.max(0, root.base - (bar ? root.barHeight(bar.timeShare) : 0) - height - 8))
         width: words.width + 24
         height: words.height + 14
         Accessible.ignored: true

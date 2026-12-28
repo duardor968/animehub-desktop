@@ -64,15 +64,17 @@ Column {
                     Accessible.ignored: true
                 }
                 Rectangle {
+                    // What moves is the share: the room it is a part of is given at once.
+                    property real share: line.genre.share
                     x: root.nameWidth + 16
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(3, (parent.width - x - root.valueWidth - 16) * line.genre.share)
+                    width: Math.max(3, (parent.width - x - root.valueWidth - 16) * share)
                     height: 8
                     visible: line.genre.share > 0
                     topRightRadius: 4
                     bottomRightRadius: 4
                     color: Tokens.accent
-                    Behavior on width { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+                    Behavior on share { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
                 }
                 Label {
                     anchors.right: parent.right
