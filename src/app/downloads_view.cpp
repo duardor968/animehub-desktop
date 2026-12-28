@@ -487,6 +487,11 @@ QString episodesInText(const QList<double>& numbers) {
 // How often JDownloader is asked how far it is.
 constexpr std::chrono::milliseconds kJdownloaderLook = std::chrono::seconds(5);
 
+ConnectionPace::Time steadyNow() {
+    return std::chrono::duration_cast<ConnectionPace::Time>(
+        std::chrono::steady_clock::now().time_since_epoch());
+}
+
 // What transfers and gets nothing for want of connection says; the transfers wait for it on their
 // own.
 const auto kDisconnected = QStringLiteral("Sin conexión · Se reanuda al volver");
@@ -813,22 +818,25 @@ void DownloadsView::setDiskProbe(DiskProbe probe) {
     invalidateDiskCache();
 }
 
-void DownloadsView::setConnectionProbe(ConnectionProbe probe, std::chrono::milliseconds quiet) {
+void DownloadsView::setConnectionProbe(ConnectionProbe probe, ConnectionPace::Times times) {
     connection_probe_ = std::move(probe);
-    quiet_ = quiet;
+    pace_ = ConnectionPace(times);
 }
 
-std::chrono::milliseconds DownloadsView::quiet() const {
-    return native_transfers_ ? quiet_ : quiet_ + kJdownloaderLook;
+void DownloadsView::waitForSilence() {
+    quiet_timer_.start(
+        pace_.wait(steadyNow(), silent_since_,
+                   native_transfers_ ? ConnectionPace::Time::zero() : kJdownloaderLook));
 }
 
 void DownloadsView::askConnection() {
+    pace_.asked(steadyNow());
     connection_probe_([this, question = ++question_](bool online) {
         if (question != question_) {
             return;
         }
-        // Without one, asking costs nothing. A server that sends nothing is asked about less.
-        quiet_timer_.start(online ? 4 * quiet() : quiet());
+        pace_.answered(steadyNow(), online);
+        waitForSilence();
         if (disconnected_ == online) {
             disconnected_ = !online;
             reorderNow();
@@ -838,12 +846,15 @@ void DownloadsView::askConnection() {
 
 void DownloadsView::connectionGoesOn(bool transfers) {
     ++question_;
+    silent_since_ = steadyNow();
     if (transfers) {
-        quiet_timer_.start(quiet());
+        waitForSilence();
     } else {
         quiet_timer_.stop();
     }
-    if (std::exchange(disconnected_, false)) {
+    // What starts again without a connection has none either.
+    const bool cut = transfers && pace_.offline(silent_since_);
+    if (std::exchange(disconnected_, cut) != cut) {
         rebuildLater();
     }
 }
@@ -1813,6 +1824,7 @@ void DownloadsView::taskChanged(qint64 id) {
         if (now > last->bytes) {
             session_bytes_ += now - last->bytes;
             if (connection_probe_) {
+                pace_.arrived(steadyNow());
                 connectionGoesOn(true);
             }
             emit totalChanged();

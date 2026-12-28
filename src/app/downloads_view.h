@@ -2,6 +2,7 @@
 #define ANIMEHUB_APP_DOWNLOADS_VIEW_H
 
 #include "app_settings.h"
+#include "connection_pace.h"
 #include "download_requests.h"
 #include "download_series_model.h"
 #include "downloads/download_manager.h"
@@ -163,12 +164,9 @@ public:
     void setDiskProbe(DiskProbe probe);
 
     // Asks whether the computer has a connection: it is the answer that says there is none, never
-    // the silence. It is asked once nothing has arrived for `quiet`, longer than the cuts a
-    // transfer gets over on its own, and again while nothing does. JDownloader tells what arrived
-    // only every few seconds: its silence takes that much longer.
+    // the silence. It is asked at `times`, while nothing of what downloads arrives.
     using ConnectionProbe = std::function<void(std::function<void(bool online)> answer)>;
-    void setConnectionProbe(ConnectionProbe probe,
-                            std::chrono::milliseconds quiet = std::chrono::seconds(3));
+    void setConnectionProbe(ConnectionProbe probe, ConnectionPace::Times times = {});
 
     [[nodiscard]] DownloadSeriesModel* queue() {
         return &queue_;
@@ -513,7 +511,7 @@ private:
     void askConnection();
     // Something arrived, or nothing transfers any more: there is nothing to ask.
     void connectionGoesOn(bool transfers);
-    [[nodiscard]] std::chrono::milliseconds quiet() const;
+    void waitForSilence(); // JDownloader tells what arrived only every few seconds: it lasts more
     // Of a download that goes: none under a kilobyte a second, nor without a connection.
     [[nodiscard]] qint64 speedOf(const downloads::Task& task) const;
     [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
@@ -597,7 +595,8 @@ private:
     QTimer rebuild_timer_;
     ConnectionProbe connection_probe_;
     QTimer quiet_timer_; // since the last byte
-    std::chrono::milliseconds quiet_{};
+    ConnectionPace pace_{ConnectionPace::Times{}};
+    ConnectionPace::Time silent_since_{};
     int question_ = 0; // the last one asked; an answer to another one comes late
     bool disconnected_ = false;
     bool transfers_ = false; // at the last rebuild

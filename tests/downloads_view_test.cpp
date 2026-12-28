@@ -1,3 +1,4 @@
+#include "app/connection_pace.h"
 #include "app/display.h"
 #include "app/downloads_view.h"
 #include "download_test_support.h"
@@ -32,8 +33,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <limits>
 #include <numeric>
+#include <optional>
 
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
@@ -223,6 +226,53 @@ struct Fixture {
         }
     }
 };
+
+// An hour of a download that gets its bytes as `arrives` says, with the server answering as
+// `online` does (nothing: a byte comes before its answer): when it was asked, and when «Sin
+// conexión» began.
+struct Hour {
+    QList<double> asked;
+    QList<double> cut;
+};
+template <typename Arrives, typename Online>
+Hour hourOf(const Arrives& arrives, const Online& online, double hours = 1) {
+    using Time = app::ConnectionPace::Time;
+    app::ConnectionPace pace{app::ConnectionPace::Times{}};
+    Hour hour;
+    Time since{};
+    bool cut = false;
+    for (Time now{}; now < std::chrono::duration<double, std::ratio<3600>>(hours);
+         now += std::chrono::milliseconds(100)) {
+        const double second = static_cast<double>(now.count()) / 1000;
+        if (arrives(second)) {
+            pace.arrived(now);
+            since = now;
+            cut = false;
+        } else if (pace.wait(now, since, {}) == Time::zero()) {
+            pace.asked(now);
+            hour.asked.append(second);
+            const std::optional<bool> answer = online(second);
+            if (!answer) {
+                continue;
+            }
+            pace.answered(now, *answer);
+            if (!*answer && !cut) {
+                hour.cut.append(second);
+            }
+            cut = !*answer;
+        }
+    }
+    return hour;
+}
+// The most of them in any hour.
+qsizetype mostInAnHour(const QList<double>& asked) {
+    qsizetype most = 0;
+    for (auto first = asked.begin(); first != asked.end(); ++first) {
+        most = std::max(most,
+                        std::distance(first, std::lower_bound(first, asked.end(), *first + 3600)));
+    }
+    return most;
+}
 
 } // namespace
 
@@ -1205,14 +1255,19 @@ private slots:
             bool online = true;
             bool answers = true;
             int asked = 0;
+            QElapsedTimer since;
+            qint64 apart = 0; // of the last two times
             view.setConnectionProbe(
                 [&](const std::function<void(bool)>& answer) {
                     ++asked;
+                    apart = since.isValid() ? since.restart() : (since.start(), 0);
                     if (answers) {
                         answer(online);
                     }
                 },
-                std::chrono::milliseconds(80));
+                {.quiet = std::chrono::milliseconds(80),
+                 .again = std::chrono::milliseconds(800),
+                 .soon = std::chrono::minutes(1)});
             QVERIFY(f.manager->enqueue(slug, 1, animehub::testing::titleOf(slug),
                                        downloads::TaskOrigin::Manual));
             const auto downloading =
@@ -1223,9 +1278,33 @@ private slots:
             QVERIFY(!view.disconnected());
             QCOMPARE(view.barSpeedText(), QStringLiteral("1,0 MB/s"));
 
+            // A byte before the answer does not make it be asked again at once.
+            answers = false;
+            int last = asked;
+            QTRY_COMPARE_WITH_TIMEOUT(asked, last + 1, 20'000);
+            f.engine->setProgress(f.engine->activeGids().first(), 40'100, 100'000, 1'000'000);
+            QTRY_COMPARE_WITH_TIMEOUT(asked, last + 2, 20'000);
+            QVERIFY2(apart >= 750, qPrintable(QString::number(apart)));
+            answers = true;
+
+            // Stopped, there is nothing to ask for.
+            f.manager->pauseSeries(slug);
+            QTRY_VERIFY(view.barPaused());
+            last = asked;
+            QTest::qWait(1'000);
+            QCOMPARE(asked, last);
+
             online = false;
+            f.manager->resumeSeries(slug);
             const auto said = QStringLiteral("Sin conexión · Se reanuda al volver");
             QTRY_COMPARE_WITH_TIMEOUT(view.barText(), said, 20'000);
+            // What starts again right after has none either, and nobody has to ask.
+            last = asked;
+            f.manager->pauseSeries(slug);
+            QTRY_VERIFY(view.barPaused());
+            f.manager->resumeSeries(slug);
+            QTRY_COMPARE_WITH_TIMEOUT(view.barText(), said, 20'000);
+            QCOMPARE(asked, last);
             QVERIFY(view.disconnected());
             QCOMPARE(view.barTail(), QString());
             QCOMPARE(view.barPercent(), QStringLiteral("40 %")); // where it stopped
@@ -1249,15 +1328,66 @@ private slots:
             QVERIFY(!view.disconnected());
             QCOMPARE(view.current()->rows().first().summary, QStringLiteral("Descargando ep. 1"));
             QCOMPARE(view.barSpeedText(), QStringLiteral("1,0 MB/s"));
-
-            // Stopped, there is nothing to ask for.
-            f.manager->pauseSeries(slug);
-            QTRY_VERIFY(view.barPaused());
-            const int last = asked;
-            QTest::qWait(250);
-            QCOMPARE(asked, last);
         }
         f.cleanup();
+    }
+
+    // The server is asked about the connection when it says something, and never often.
+    void theServerIsAskedLittle() {
+        const auto every = [](double period) {
+            return [period](double second) { return std::fmod(second + 1e-6, period) < 0.1; };
+        };
+        const auto always = [](bool is) { return [is](double) { return is; }; };
+
+        // What downloads as usual asks nothing.
+        QCOMPARE(hourOf(every(0.7), always(true)).asked, QList<double>());
+        QCOMPARE(hourOf(every(2.9), always(false)).asked, QList<double>());
+
+        // A silence, once; whatever comes in the minute after the answer is the same one.
+        const auto silent = hourOf(always(false), always(true));
+        QCOMPARE(silent.asked.first(2), (QList<double>{3, 68}));
+        const auto halting = hourOf(every(3.6), always(true));
+        const auto unheard =
+            hourOf(every(3.6), [](double) -> std::optional<bool> { return std::nullopt; });
+        for (const auto& hour : {halting, unheard}) {
+            for (qsizetype index = 1; index < hour.asked.size(); ++index) {
+                QVERIFY(hour.asked[index] - hour.asked[index - 1] >= 60);
+            }
+            QVERIFY(hour.cut.isEmpty());
+        }
+
+        // Without a connection, soon for a minute and then once in a while.
+        const auto gone = hourOf(always(false), always(false));
+        QCOMPARE(gone.asked.first(7), (QList<double>{3, 18, 33, 48, 63, 128, 193}));
+
+        // The server is down and what downloads gets its bytes in fits: it is not the connection.
+        const auto down = hourOf(every(3.6), always(false));
+        QCOMPARE(down.asked, QList<double>{3});
+        QCOMPARE(down.cut, QList<double>{3});
+
+        // A second cut is told as soon as the first one.
+        const auto twice = [](double second) {
+            return second <= 100 || (second > 140 && second <= 400);
+        };
+        QCOMPARE(hourOf(twice, [&twice](double second) { return twice(second); }).cut,
+                 (QList<double>{103, 403}));
+
+        for (const auto& hour : {silent, halting, gone, down}) {
+            QVERIFY(mostInAnHour(hour.asked) <= 60);
+        }
+        // Whatever comes and goes.
+        QRandomGenerator random(20);
+        for (int round = 0; round < 40; ++round) {
+            const double period = 3.1 + random.bounded(60.0);
+            const double share = random.bounded(1.0);
+            const double answers = 1 + random.bounded(600.0);
+            const auto asked =
+                hourOf([&](double second) { return std::fmod(second, period) < period * share; },
+                       [&](double second) { return std::fmod(second, answers) < answers / 2; }, 4)
+                    .asked;
+            QVERIFY2(mostInAnHour(asked) <= 60,
+                     qPrintable(QStringLiteral("%1 %2 %3").arg(period).arg(share).arg(answers)));
+        }
     }
 
     // JDownloader is only asked how far it is every few seconds: until then its silence says
@@ -1278,7 +1408,7 @@ private slots:
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         int asked = 0;
         view.setConnectionProbe([&asked](const std::function<void(bool)>&) { ++asked; },
-                                std::chrono::milliseconds(20));
+                                {.quiet = std::chrono::milliseconds(20)});
         f.settings->setMaxConcurrent(f.settings->maxConcurrent() + 1); // looked at again
         QTRY_COMPARE(view.maxConcurrent(), f.settings->maxConcurrent());
         QCOMPARE(view.barMode(), app::DownloadsView::Mode::Active);
@@ -1690,8 +1820,9 @@ private slots:
         Fixture f;
         QVERIFY(f.open());
         f.freeSpace = [](const QString&) { return 0; };
-        f.directory = f.root.path();
+        f.directory = f.root.filePath(QStringLiteral("Anime"));
         f.starts = false;
+        f.reloadManager(true);
         QVERIFY(f.manager->enqueue(a, 1, QStringLiteral("A"), downloads::TaskOrigin::Manual));
         QVERIFY(f.manager->tasks().first().held);
         QCOMPARE(f.missingSpace(a), 0);
