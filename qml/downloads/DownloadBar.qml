@@ -25,8 +25,7 @@ FocusScope {
         ? [roomy ? downloads.activeSlotsText : "", downloads.barSpeedText, downloads.barPercentText]
           .filter(part => part !== "").join(" · ") : ""
 
-    // Also on its way out.
-    readonly property bool done: downloads.barState === "done" || !downloads.barVisible && downloads.barProgress >= 1
+    readonly property bool done: downloads.barDone
     // It comes up from the edge of the window and goes back under it.
     property real presence: downloads.barVisible ? 1 : 0
     Behavior on presence { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
@@ -77,7 +76,7 @@ FocusScope {
                        : Theme.icon.download
                 color: root.failed ? Tokens.danger : Tokens.secondary
             }
-            // Only the anime's title is cut: its episodes and what they do stay.
+            // The anime's title is the first to be cut: its episodes and what they do stay.
             Label {
                 id: words
                 anchors.left: mark.right
@@ -89,7 +88,7 @@ FocusScope {
                 elide: Text.ElideRight
                 color: root.offline ? Tokens.warning : Tokens.ink
                 Accessible.ignored: true
-                ToolTip.visible: bar.hovered && truncated
+                ToolTip.visible: bar.hovered && (truncated || tail.truncated)
                 ToolTip.delay: Tokens.tooltipDelay
                 ToolTip.timeout: Tokens.tooltipTimeout
                 ToolTip.text: root.headline
@@ -99,8 +98,11 @@ FocusScope {
                 // Right after the last letter: a cut title may end before its width does.
                 x: words.x + Math.min(words.width, Math.ceil(words.contentWidth))
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(Math.ceil(implicitWidth), Math.max(0, side.x - words.x - 20))
                 text: root.downloads.barTail
                 textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: words.color
                 Accessible.ignored: true
             }
             Row {
@@ -119,7 +121,7 @@ FocusScope {
                     color: Tokens.warning
                     font.pixelSize: Tokens.metaSize
                     Accessible.ignored: true
-                    ToolTip.visible: bar.hovered && truncated && !words.truncated
+                    ToolTip.visible: bar.hovered && truncated && !words.truncated && !tail.truncated
                     ToolTip.delay: Tokens.tooltipDelay
                     ToolTip.timeout: Tokens.tooltipTimeout
                     ToolTip.text: text

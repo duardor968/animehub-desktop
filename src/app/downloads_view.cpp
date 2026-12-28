@@ -425,9 +425,11 @@ QString providerTextOf(const Task& task) {
     return native(task) ? QString() : QStringLiteral("JDownloader");
 }
 
-// "42 %"; 100 % stays for what is completed, and nothing for what has not begun.
+// "42 %". Nothing for what has not begun, nor for what is all here and only being checked: 100 %
+// stays for what is completed.
 QString percentText(double progress) {
-    return progress > 0 ? QStringLiteral("%1 %").arg(percentInt(progress)) : QString();
+    return progress > 0 && progress < 1 ? QStringLiteral("%1 %").arg(percentInt(progress))
+                                        : QString();
 }
 
 // The figures of the series on view while something of it runs, all of them of the whole series:
@@ -1526,7 +1528,8 @@ void DownloadsView::rebuild() {
     if (!subject) {
         finished_.clear();
         if (ended_.isEmpty()) {
-            bar = {.text = bar_.text, .tail = bar_.tail, .progress = bar_.progress};
+            bar = {
+                .text = bar_.text, .tail = bar_.tail, .done = bar_.done, .progress = bar_.progress};
         } else {
             QList<double> numbers;
             for (const auto& ended : std::as_const(ended_)) {
@@ -1543,6 +1546,7 @@ void DownloadsView::rebuild() {
                                        : QStringLiteral(" · ") + episodesText(numbers) +
                                              (ended_.size() == 1 ? QStringLiteral(" descargado")
                                                                  : QStringLiteral(" descargados")),
+                   .done = true,
                    .progress = 1};
             if (!ended_timer_.isActive()) {
                 ended_timer_.start();

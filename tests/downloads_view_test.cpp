@@ -440,21 +440,22 @@ private slots:
 
     // The bar counts everything that waits, not only the first one, and says until when.
     void theBarSaysAllThatWaits() {
-        const auto waits = [](Fixture& f, const char* slug, int from, int to, const QString& detail,
-                              downloads::TaskIssue issue, qint64 seconds) {
+        const auto now = QDateTime::currentDateTimeUtc(); // one for what waits and what is expected
+        const auto waits = [now](Fixture& f, const char* slug, int from, int to,
+                                 const QString& detail, downloads::TaskIssue issue,
+                                 qint64 seconds) {
             for (int number = from; number <= to; ++number) {
                 const auto name = QString::fromLatin1(slug);
                 auto task = f.addFor(name, name.toUpper(), number, downloads::TaskState::Waiting);
                 task->issue = issue;
                 task->issueDetail = detail;
-                task->retryAt = QDateTime::currentDateTimeUtc().addSecs(seconds);
+                task->retryAt = now.addSecs(seconds);
                 QVERIFY(f.queue->save(*task));
             }
         };
         using downloads::TaskIssue;
-        const auto at = [](qint64 seconds) {
-            return QStringLiteral("Se reintenta a las ") +
-                   app::display::time(QDateTime::currentDateTimeUtc().addSecs(seconds));
+        const auto at = [now](qint64 seconds) {
+            return QStringLiteral("Se reintenta a las ") + app::display::time(now.addSecs(seconds));
         };
         Fixture mega;
         QVERIFY(mega.open());
@@ -473,19 +474,17 @@ private slots:
         Fixture transfer_it;
         QVERIFY(transfer_it.open());
         waits(transfer_it, "a", 1, 2, downloads::kTransferItQuota, TaskIssue::Quota, 600);
-        const auto soon = at(600);
         transfer_it.manager->start(false);
         app::DownloadsView held(*transfer_it.manager, *transfer_it.library, *transfer_it.player,
                                 *transfer_it.settings);
-        QCOMPARE(held.barText(), QStringLiteral("A · Ep. 1 y 2 · ") + soon);
+        QCOMPARE(held.barText(), QStringLiteral("A · Ep. 1 y 2 · ") + at(600));
 
         Fixture away;
         QVERIFY(away.open());
         waits(away, "a", 3, 3, {}, TaskIssue::Network, 600);
-        const auto back = at(600);
         away.manager->start(false);
         app::DownloadsView off(*away.manager, *away.library, *away.player, *away.settings);
-        QCOMPARE(off.barText(), QStringLiteral("Sin conexión · A · Ep. 3 · ") + back);
+        QCOMPARE(off.barText(), QStringLiteral("Sin conexión · A · Ep. 3 · ") + at(600));
         QVERIFY(off.offline());
     }
 
@@ -1400,6 +1399,17 @@ private slots:
         {
             app::DownloadsView view(*f.manager, library, player, settings);
             QVERIFY(!view.finishedSome());
+            // Taken out with all of it here, it has not finished: the bar goes without saying so.
+            QVERIFY(f.manager->enqueue(slug, 9, title, downloads::TaskOrigin::Manual));
+            QTRY_COMPARE_WITH_TIMEOUT(f.engine->activeGids().size(), 1, 20'000);
+            f.engine->setProgress(f.engine->activeGids().first(), 100'000, 100'000, 0);
+            QTRY_COMPARE_WITH_TIMEOUT(view.barProgress(), 1.0, 20'000);
+            QVERIFY(view.barVisible());
+            view.cancelSeries(slug);
+            QTRY_VERIFY(!view.barVisible());
+            QCOMPARE(view.barProgress(), 1.0);
+            QVERIFY(!view.barDone() && !view.finishedSome());
+
             for (const int number : {1, 2}) {
                 QVERIFY(f.manager->enqueue(slug, number, title, downloads::TaskOrigin::Manual));
             }
@@ -1410,14 +1420,16 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(view.barState(), QStringLiteral("done"), 20'000);
             QCOMPARE(view.barText(), title + QStringLiteral(" · Ep. 1 y 2 descargados"));
             QCOMPARE(view.barProgress(), 1.0);
-            QVERIFY(view.barVisible() && view.finishedSome());
+            QVERIFY(view.barVisible() && view.barDone() && view.finishedSome());
             QCOMPARE(view.headerMode(), app::DownloadsView::Mode::Idle);
             QTRY_VERIFY_WITH_TIMEOUT(!view.barVisible(), 12'000);
             QCOMPARE(view.barText(), title + QStringLiteral(" · Ep. 1 y 2 descargados"));
+            QVERIFY(view.barDone()); // on its way out it still says so
 
             // What comes next starts from nothing, and says only its own end.
             QVERIFY(f.manager->enqueue(slug, 3, title, downloads::TaskOrigin::Manual));
             QTRY_COMPARE_WITH_TIMEOUT(f.engine->activeGids().size(), 1, 20'000);
+            QTRY_VERIFY(view.barVisible() && !view.barDone());
             f.engine->complete(f.engine->activeGids().first(), QByteArray(100'000, 'v'));
             QTRY_COMPARE_WITH_TIMEOUT(view.barText(), title + QStringLiteral(" · Ep. 3 descargado"),
                                       20'000);
@@ -1623,7 +1635,10 @@ private slots:
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.barText(), QStringLiteral("Comprobando A · Ep. 1"));
         QCOMPARE(view.headerProgress(), 1.0);
-        const auto& episode = view.headerTasks()->rows().first();
+        // Nor how far: all of it is here, and 100 % is of what is done.
+        QCOMPARE(view.barPercent(), QString());
+        QCOMPARE(view.headerActiveSummary(), QStringLiteral("300 MB"));
+        const auto episode = view.headerTasks()->rows().first();
         QCOMPARE(episode.progress, 1.0);
         QCOMPARE(episode.stateText, QStringLiteral("Comprobando"));
         QCOMPARE(episode.percentText, QStringLiteral("Comprobando"));
@@ -1863,7 +1878,7 @@ private slots:
             QStringLiteral("75 % · 3 de 4 descargados · 300 MB de 400 MB"));
         row("transferring", downloads::TaskState::Downloading, 20'000'000, 0.8, running);
         row("being checked", downloads::TaskState::Verifying, 20'000'000, 1,
-            QStringLiteral("99 % · 3 de 4 descargados · 400 MB"));
+            QStringLiteral("3 de 4 descargados · 400 MB"));
     }
     void theBarOnTopIsOfWhatItsLineSays() {
         QFETCH(int, state);

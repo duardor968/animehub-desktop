@@ -93,6 +93,8 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(QString barState READ barState NOTIFY barChanged)
     Q_PROPERTY(bool barPaused READ barPaused NOTIFY barChanged)
     Q_PROPERTY(bool barError READ barError NOTIFY barChanged)
+    // It says what has just finished; also on its way out.
+    Q_PROPERTY(bool barDone READ barDone NOTIFY barChanged FINAL)
     Q_PROPERTY(QString barText READ barText NOTIFY barChanged)
     // The end of `barText`, which is not cut when the anime's title does not fit.
     Q_PROPERTY(QString barTail READ barTail NOTIFY barChanged FINAL)
@@ -280,6 +282,9 @@ public:
     [[nodiscard]] bool barError() const {
         return bar_.mode == Mode::Failed;
     }
+    [[nodiscard]] bool barDone() const {
+        return bar_.done;
+    }
     [[nodiscard]] QString barText() const {
         return bar_.text + bar_.tail;
     }
@@ -466,6 +471,7 @@ private:
         bool waitingSchedule = false;
         bool queuePaused = false;
         bool moves = false; // nothing in it is held: it goes on by itself
+        bool done = false;  // what it says has finished
         QString problem;
         QString notice;
         double progress = 0;
