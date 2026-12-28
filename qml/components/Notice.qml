@@ -16,9 +16,9 @@ Rectangle {
 
     signal acted()
 
-    implicitWidth: line.implicitWidth + 22
-    implicitHeight: Math.max(48, line.implicitHeight + 12)
-    radius: Tokens.pictureRadius
+    implicitWidth: line.implicitWidth + line.anchors.leftMargin
+    implicitHeight: Math.max(48, words.implicitHeight + 24)
+    radius: Tokens.controlRadius
     // Reads on the canvas and over art.
     color: Tokens.contrast ? Tokens.canvas
            : Qt.tint(Qt.alpha(Tokens.canvas, 0.74), Qt.alpha(tone, Tokens.dark ? 0.16 : 0.12))
@@ -31,7 +31,6 @@ Rectangle {
         id: line
         anchors.fill: parent
         anchors.leftMargin: 16
-        anchors.rightMargin: 6
         spacing: 12
 
         Glyph {
@@ -39,15 +38,15 @@ Rectangle {
             color: root.tone
         }
         Label {
+            id: words
             Layout.fillWidth: true
-            Layout.topMargin: 6
-            Layout.bottomMargin: 6
+            Layout.rightMargin: root.action !== "" ? 0 : 16
             text: root.text
             wrapMode: Text.Wrap
             Accessible.ignored: true
         }
-        Button {
-            visible: root.action !== ""
+        NoticeAction {
+            Layout.fillHeight: true
             enabled: !root.busy
             text: root.action
             onClicked: root.acted()

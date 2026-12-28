@@ -351,7 +351,6 @@ ApplicationWindow {
             implicitHeight: 30
             leftPadding: 12
             rightPadding: 14
-            onArt: true
             font.pixelSize: Tokens.metaSize
             icon.width: 14
             icon.height: 14

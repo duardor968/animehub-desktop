@@ -57,7 +57,7 @@ Item {
     // How wide what goes beside the title can be with the title whole.
     readonly property real actionsRoom: width - titleLabel.Layout.maximumWidth
                                         - (countLabel.visible ? countLabel.implicitWidth + heading.spacing : 0)
-                                        - (previous.visible ? previous.implicitWidth + next.implicitWidth + 2 * heading.spacing : 0)
+                                        - (arrows.visible ? arrows.implicitWidth + heading.spacing : 0)
                                         - actionsRow.Layout.leftMargin - 2 * heading.spacing
 
     function show(index, animated) {
@@ -277,23 +277,24 @@ Item {
             spacing: 8
         }
         Item { Layout.fillWidth: true }
-        ToolButton {
-            id: previous
-            visible: !root.tiled && list.count > root.columns
-            enabled: root.first > 0
-            icon.source: Theme.source(Theme.icon.chevronLeft)
-            display: AbstractButton.IconOnly
-            text: "Anteriores"
-            onClicked: root.page(-1)
-        }
-        ToolButton {
-            id: next
-            visible: !root.tiled && list.count > root.columns
-            enabled: root.first + root.columns < list.count
-            icon.source: Theme.source(Theme.icon.chevronRight)
-            display: AbstractButton.IconOnly
-            text: "Siguientes"
-            onClicked: root.page(1)
+        Bar {
+            id: arrows
+            wanted: !root.tiled && list.count > root.columns
+
+            ToolButton {
+                enabled: root.first > 0
+                icon.source: Theme.source(Theme.icon.chevronLeft)
+                display: AbstractButton.IconOnly
+                text: "Anteriores"
+                onClicked: root.page(-1)
+            }
+            ToolButton {
+                enabled: root.first + root.columns < list.count
+                icon.source: Theme.source(Theme.icon.chevronRight)
+                display: AbstractButton.IconOnly
+                text: "Siguientes"
+                onClicked: root.page(1)
+            }
         }
     }
 

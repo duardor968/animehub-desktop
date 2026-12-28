@@ -223,6 +223,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/ModalDialog.qml
     qml/components/NewBadge.qml
     qml/components/Notice.qml
+    qml/components/NoticeAction.qml
     qml/components/OfflineNotice.qml
     qml/components/PageHeading.qml
     qml/components/Picture.qml

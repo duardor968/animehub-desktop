@@ -9,7 +9,7 @@ Item {
     id: root
 
     function show(text, problem, actionText, action) {
-        if (!actionText && act.activeFocus)
+        if (!actionText && offer.button.activeFocus)
             giveBack()
         label.text = text
         root.problem = Boolean(problem)
@@ -43,7 +43,7 @@ Item {
     property bool held: false
     readonly property Item focused: Window.activeFocusItem
     onFocusedChanged: {
-        if (focused === act) {
+        if (focused === offer.button) {
             holders = behind ?? holders
             behind = null
             held = true
@@ -96,7 +96,7 @@ Item {
     }
 
     function hide() {
-        if (act.activeFocus)
+        if (offer.button.activeFocus)
             giveBack()
         shown = false
         action = null
@@ -106,8 +106,8 @@ Item {
     x: parent ? Math.round((parent.width - width) / 2) : 0
     y: parent ? parent.height - height - bottomInset : 0
     z: 200
-    width: row.implicitWidth + 18 + (acting ? 8 : 18)
-    height: Math.max(44, row.implicitHeight + (acting ? 12 : 22))
+    width: row.implicitWidth + 18 + (acting ? 14 + offer.width : 18)
+    height: Math.max(Tokens.controlHeight, row.implicitHeight + 22)
     opacity: shown ? 1 : 0
     visible: opacity > 0
     enabled: shown
@@ -136,18 +136,18 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             Accessible.ignored: true
         }
-        Button {
-            id: act
-            objectName: "noticeAction"
-            visible: root.acting
-            text: root.actionText
-            anchors.verticalCenter: parent.verticalCenter
-            onClicked: {
-                const action = root.action
-                root.hide()
-                if (action)
-                    action()
-            }
+    }
+    NoticeAction {
+        id: offer
+        anchors.right: parent.right
+        height: parent.height
+        text: root.actionText
+        button.objectName: "noticeAction"
+        onClicked: {
+            const action = root.action
+            root.hide()
+            if (action)
+                action()
         }
     }
 
