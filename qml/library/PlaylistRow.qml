@@ -80,14 +80,14 @@ FocusScope {
             Keys.onEnterPressed: row.press()
 
             background: Rectangle {
-                radius: Tokens.fieldRadius
+                radius: Tokens.controlRadius
                 color: row.floating ? Tokens.overlay
                        : Tokens.layer(rowButton.down ? 0.035 : hover.hovered ? 0.06 : 0)
                 border.width: row.floating ? 1 : 0
                 border.color: Tokens.overlayEdge
                 Behavior on color { ColorAnimation { duration: Tokens.fast } }
 
-                FocusRing { target: rowButton; radiusInside: Tokens.fieldRadius; inset: true }
+                FocusRing { target: rowButton; radiusInside: Tokens.controlRadius; inset: true }
             }
 
             TapHandler {

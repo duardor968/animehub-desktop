@@ -61,13 +61,11 @@ Item {
     }
 
     // In the header; and the main one alone (`brief`), in the bar that stays once the header is gone.
-    component Tools: Row {
+    component Tools: Bar {
         id: tools
         property bool brief: false
 
-        spacing: 10
-
-        function enter(reason) { (play.visible ? play : ask).forceActiveFocus(reason) }
+        function enter(reason) { shown.find(item => item.enabled)?.forceActiveFocus(reason) }
         // From the bar to the row the list is at, over the header that is out of sight.
         function onward(event) {
             event.accepted = brief
@@ -78,8 +76,7 @@ Item {
         Button {
             id: play
             objectName: tools.brief ? "playPlaylistBar" : "playPlaylistPage"
-            anchors.verticalCenter: parent.verticalCenter
-            visible: !tools.brief || root.list.playable
+            wanted: !tools.brief || root.list.playable
             highlighted: true
             enabled: root.list.playable
             text: "Reproducir"
@@ -93,8 +90,7 @@ Item {
         Button {
             id: ask
             objectName: tools.brief ? "" : "downloadPlaylist"
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.list.missingCount > 1 && (!tools.brief || !root.list.playable)
+            wanted: root.list.missingCount > 1 && (!tools.brief || !root.list.playable)
             text: "Descargar " + root.list.missingCount
             icon.source: Theme.source(Theme.icon.download)
             Accessible.name: "Descargar " + root.list.missingCount + " episodios"
@@ -103,9 +99,7 @@ Item {
         }
         Button {
             objectName: tools.brief ? "" : "clearPlaylist"
-            anchors.verticalCenter: parent.verticalCenter
-            visible: !tools.brief
-            flat: true
+            wanted: !tools.brief
             text: "Vaciar"
             Accessible.name: "Vaciar la lista de reproducción"
             onClicked: root.list.clear()
@@ -134,9 +128,9 @@ Item {
             count: root.empty ? "" : root.list.count
             detail: [root.list.blocked, root.list.totalText].filter(part => part !== "").join(" · ")
 
-            Tools { id: beside; visible: head.roomy && !root.empty }
+            Tools { id: beside; wanted: head.roomy && !root.empty }
         }
-        Tools { id: below; visible: !head.roomy && !root.empty }
+        Tools { id: below; wanted: !head.roomy && !root.empty }
     }
     component Lead: Item {
         readonly property Head head: heading

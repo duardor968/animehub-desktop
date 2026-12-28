@@ -127,8 +127,6 @@ Shelf {
             // Its name whole before the button's text.
             readonly property bool tight: root.width < 600
             display: tight ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
-            leftPadding: tight ? 11 : 18
-            rightPadding: leftPadding
             Accessible.ignored: true
             ToolTip.visible: hovered && tight
             ToolTip.delay: Tokens.tooltipDelay
@@ -138,7 +136,7 @@ Shelf {
             onClicked: playing.press()
         }
 
-        FocusRing { target: playing; radiusInside: playing.height / 2 }
+        FocusRing { target: playing; radiusInside: Tokens.controlRadius }
     }
     Button {
         id: whole

@@ -78,11 +78,8 @@ Item {
 
     // What to do with it: goes on with the work under way (with everything seen, there is none), and
     // the rest. In the header, and in the bar that stays once the header is gone.
-    component Actions: Row {
+    component Actions: Bar {
         id: actions
-        property bool onArt: false
-
-        spacing: 10
 
         function enter(reason) { (main.visible && main.enabled ? main : more).forceActiveFocus(reason) }
 
@@ -90,7 +87,7 @@ Item {
             id: main
             readonly property string step: root.franchise.nextAction ?? ""
 
-            visible: Boolean(root.franchise.nextSlug)
+            wanted: Boolean(root.franchise.nextSlug)
             enabled: step !== "busy"
             highlighted: true
             text: root.franchise.nextText ?? ""
@@ -101,8 +98,6 @@ Item {
         }
         ToolButton {
             id: more
-            anchors.verticalCenter: parent.verticalCenter
-            onArt: actions.onArt
             icon.source: Theme.source(Theme.icon.more)
             display: AbstractButton.IconOnly
             text: "Más opciones"
@@ -198,10 +193,7 @@ Item {
             }
             // As far from the line over them as they were from each other.
             Item { width: 1; height: 2 }
-            Actions {
-                id: tools
-                onArt: head.pictured && !Tokens.contrast
-            }
+            Actions { id: tools }
         }
     }
 
