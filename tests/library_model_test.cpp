@@ -2236,6 +2236,7 @@ private slots:
         add(QStringLiteral("Akira"), Status::Finished, 0, 0, 0, 3000);
         add(QStringLiteral("Bocchi"), Status::Upcoming, 10, 5, 2, 1000);
         add(QStringLiteral("Clannad"), Status::Finished, 4, 4, 0, 5000);
+        add(QStringLiteral("Dororo"), Status::Unknown, 0, 0, 0, 3500); // nothing is known of it
         add(QStringLiteral("Saga 1"), Status::Finished, 2, 2, 2, 2000);
         add(QStringLiteral("Saga 2"), Status::Airing, 2, 1, 1, 4000);
         add(QStringLiteral("Zeta"), Status::Paused, 10, 1, 9, 6000);
@@ -2260,16 +2261,16 @@ private slots:
             QString other;
         };
         const QList<Case> cases{
-            {Order::Seen, false, QStringLiteral("Clannad, Saga, Bocchi, Zeta, Akira"),
-             QStringLiteral("Zeta, Bocchi, Saga, Clannad, Akira")},
-            {Order::Disk, false, QStringLiteral("Zeta, Saga, Bocchi, Akira, Clannad"),
-             QStringLiteral("Bocchi, Saga, Zeta, Akira, Clannad")},
-            {Order::Status, true, QStringLiteral("Saga, Zeta, Bocchi, Akira, Clannad"),
-             QStringLiteral("Akira, Clannad, Bocchi, Zeta, Saga")},
-            {Order::Added, false, QStringLiteral("Zeta, Clannad, Saga, Akira, Bocchi"),
-             QStringLiteral("Bocchi, Akira, Saga, Clannad, Zeta")},
-            {Order::Title, true, QStringLiteral("Akira, Bocchi, Clannad, Saga, Zeta"),
-             QStringLiteral("Zeta, Saga, Clannad, Bocchi, Akira")}};
+            {Order::Seen, false, QStringLiteral("Clannad, Saga, Bocchi, Zeta, Akira, Dororo"),
+             QStringLiteral("Zeta, Bocchi, Saga, Clannad, Akira, Dororo")},
+            {Order::Disk, false, QStringLiteral("Zeta, Saga, Bocchi, Akira, Clannad, Dororo"),
+             QStringLiteral("Bocchi, Saga, Zeta, Akira, Clannad, Dororo")},
+            {Order::Status, true, QStringLiteral("Saga, Zeta, Bocchi, Akira, Clannad, Dororo"),
+             QStringLiteral("Akira, Clannad, Bocchi, Zeta, Saga, Dororo")},
+            {Order::Added, false, QStringLiteral("Zeta, Clannad, Saga, Dororo, Akira, Bocchi"),
+             QStringLiteral("Bocchi, Akira, Dororo, Saga, Clannad, Zeta")},
+            {Order::Title, true, QStringLiteral("Akira, Bocchi, Clannad, Dororo, Saga, Zeta"),
+             QStringLiteral("Zeta, Saga, Dororo, Clannad, Bocchi, Akira")}};
         for (const auto& [order, ascending, own, other] : cases) {
             model.sortBy(order);
             QCOMPARE(titles(), own);
@@ -2285,7 +2286,8 @@ private slots:
         QVERIFY(!model.reversed());
         model.expandAll();
         model.sortBy(Order::Seen);
-        QCOMPARE(titles(), QStringLiteral("Zeta, Bocchi, Saga, Saga 1, Saga 2, Clannad, Akira"));
+        QCOMPARE(titles(),
+                 QStringLiteral("Zeta, Bocchi, Saga, Saga 1, Saga 2, Clannad, Akira, Dororo"));
     }
 
     void backgroundChangesUpdateOneRowInPlace() {

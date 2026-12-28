@@ -1536,7 +1536,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             case Order::Disk:
                 return disk > 0 ? disk : -1;
             case Order::Status:
-                return airing;
+                return airing < std::ssize(kAiring) ? airing : -1;
             case Order::Added:
                 return time(added);
             }
