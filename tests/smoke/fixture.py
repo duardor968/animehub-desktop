@@ -86,6 +86,7 @@ class Library:
         self.now = datetime.fromisoformat(data["now"])
         self.genres = data["genres"]
         self.downloads = data["downloads"]
+        self.later = data["later"]  # only of who asks for it: leave_for_later()
         self.history = data["history"]
         self.works = [self._work(index, work, data) for index, work in enumerate(data["works"])]
         if count == 1:
@@ -574,6 +575,27 @@ def write_playlist(folder, episodes):
             "INSERT INTO up_next (position, slug, number, added_at) VALUES (?, ?, ?, 1)",
             [(turn * 1024, slugify(title), number) for turn, (title, number) in enumerate(episodes, 1)],
         )
+    db.close()
+
+
+def leave_for_later(run, profile, works=None):
+    """For `prepare`: «Más tarde» in Descargas as library.json says, or only some of its works."""
+    library = run.library
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        order = db.execute("SELECT COALESCE(MAX(queue_order), 0) FROM download").fetchone()[0]
+        for row in library.later:
+            if works is not None and row["work"] not in works:
+                continue
+            slug = library.by_title[row["work"]]["slug"]
+            for number in numbers(row["episodes"]):
+                order += 1
+                folder = profile / "downloads" / slug
+                db.execute(
+                    "INSERT INTO download (slug, number, anime_title, state, paused_with_all, target_path, bytes_total,"
+                    " queue_order, created_at, updated_at) VALUES (?, ?, ?, 'paused', 2, ?, ?, ?, ?, ?)",
+                    [slug, number, row["work"], (folder / f"{slug} - {label(number)}.mp4").as_posix(),
+                     row["size"] * MB, order, ms(library.now), ms(library.now)],
+                )  # fmt: skip
     db.close()
 
 

@@ -162,5 +162,11 @@
     {"work": "Kuroshio Delivery", "episodes": "8", "state": "completed", "provider": "TRANSFERIT", "size": 361, "finished": 5},
     {"work": "Hoshikuzu Ferry: El último muelle", "episodes": "1", "state": "completed", "provider": "PIXELDRAIN", "size": 1840, "finished": 26},
     {"work": "Suna no Tokei", "episodes": "21-22", "state": "completed", "provider": "MEGA", "size": 350, "finished": 74}
+  ],
+  "later": [
+    {"work": "Nagisa no Orchestra", "episodes": "6-11", "size": 318},
+    {"work": "Kagami no Naka no Shōnen", "episodes": "11-24", "size": 402},
+    {"work": "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas", "episodes": "20-21", "size": 371},
+    {"work": "Kinmokusei", "episodes": "1", "size": 1730}
   ]
 }

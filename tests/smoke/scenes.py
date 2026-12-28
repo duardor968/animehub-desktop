@@ -7,8 +7,8 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import (JDOWNLOADER, connect_anilist, fill_disk, link_device, move_videos, slugify, speeds,
-                     versions, write_playlist)  # fmt: skip
+from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, move_videos,
+                     slugify, speeds, versions, write_playlist)  # fmt: skip
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -343,8 +343,8 @@ def select(app, shot):
     shot(app, "menu")
     app.key("Esc")
     app.click(like="Hoshikuzu Ferry", in_=GRID)
-    app.click("Elegir qué descargar")
-    shot(app, "download-menu")
+    app.click("Más opciones")
+    shot(app, "watched-menu")
     app.key("Esc")
     app.click("Lista")
     shot(app, "list")
@@ -537,22 +537,21 @@ def long(app, shot):
 @group("anime-downloads")
 def anime_downloads(app, shot):
     app.anime("Origami Senki")
-    app.click("Elegir qué descargar")
+    app.click("Más opciones")
     shot(app, "menu")
-    app.choose("Elegir un rango…")
+    app.choose("Descargar un rango…")
     shot(app, "range")
     app.key("Esc")
-    app.click("Elegir qué descargar")
+    app.click("Más opciones")
     app.choose("Elegir episodios…")
     shot(app, "choosing")
     app.scroll(ANIME, 0.3)
     for number in (8, 9):
         app.click(like=f"Episodio {number},")
     shot(app, "chosen")
-    if app.sees(id="SelectionBar.more"):  # where the bar is narrow
-        app.click(id="SelectionBar.more")
-        shot(app, "chosen-menu")
-        app.key("Esc")
+    app.click(id="SelectionBar.more")
+    shot(app, "chosen-menu")
+    app.key("Esc")
     app.key("Esc")
     app.anime("Tatami to Uchūsen")
     app.click(id="AnimeActions.bell")
@@ -570,7 +569,7 @@ def anime_downloads(app, shot):
     shot(app, "confirm")
     app.key("Esc")
     app.anime("Kaze no Kōkai")
-    app.click("Elegir qué descargar")
+    app.click("Más opciones")
     app.choose("Cancelar descargas")
     shot(app, "cancel")
 
@@ -803,6 +802,83 @@ def downloads_none(app, shot):
     shot(app, "page")
     app.click(like="Descargar 3")
     shot(app, "confirm")
+
+
+LATER = {"downloads/enqueueStartsQueue": "false"}
+
+
+@group("downloads-later", settings=LATER, prepare=leave_for_later)
+def downloads_later(app, shot):
+    """What was added without starting, under the queue."""
+    app.page("Descargas")
+    app.js(f"contentY = {app.js('topOf(parts[2])', name='downloadsPage')} - 120", **DOWNLOADS)
+    app.settle()
+    shot(app, "page")
+    app.click("Más opciones de Más tarde")
+    shot(app, "all-menu")
+    app.key("Esc")
+    app.click("Empezar a las…")
+    shot(app, "hour")
+    app.click("Aplicar la hora")
+    app.click(like="Nagisa no Orchestra,", role="Button", in_={"label": "Más tarde", "role": "List"})
+    shot(app, "episodes")
+    app.click(like="Nagisa no Orchestra,", role="Button", in_={"label": "Más tarde", "role": "List"}, right=True)
+    shot(app, "series-menu")
+    app.key("Esc")
+    app.click(like="Episodio 7,", role="ListItem", right=True)
+    shot(app, "episode-menu")
+    app.key("Esc")
+    app.js("app.settings.downloadEpisodesStyle = 'compact'")
+    app.settle()
+    shot(app, "compact")
+
+
+def without_a_server(run, profile):
+    """Two of what was left for later: the last episode of one is in no server, nor is the other."""
+    leave_for_later(run, profile, ("Nagisa no Orchestra", "Kinmokusei"))
+    for title, number in (("Nagisa no Orchestra", 11), ("Kinmokusei", 1)):
+        run.links[slugify(title), number] = []
+    with contextlib.closing(sqlite3.connect(profile / "library.sqlite3")) as db, db:
+        db.execute("UPDATE download SET bytes_total = 0 WHERE number = 11 OR slug = 'kinmokusei'")
+
+
+@group("downloads-later-missing", transfers=True, settings=LATER, prepare=without_a_server)
+def downloads_later_missing(app, shot):
+    """Nothing else in Descargas, and what no server has."""
+    app.page("Descargas")
+    app.js("app.downloads.windowShown = true")
+    app.until("both are said", lambda: app.sees(like="2 sin servidores disponibles"))
+    shot(app, "page")
+
+
+@group("adding", transfers=True, settings=LATER)
+def adding(app, shot):
+    """What every way of adding says: left for later, from the page of a work and from its card."""
+    app.anime("Nagisa no Orchestra")
+    shot(app, "button")
+    app.click("Más opciones")
+    shot(app, "menu")
+    app.choose("Añadir un rango a descargas…")
+    shot(app, "range")
+    app.key("Esc")
+    app.js("page.view.downloadUnwatched()", **ANIME)
+    app.until("the notice", lambda: app.sees("Deshacer"))
+    shot(app, "notice")
+    app.js("hide()", type="Toast")
+    app.key("Alt+Left")
+    app.click("Animes", role="ListItem")
+    app.js("app.library.search = 'midori'")
+    app.settle()
+    app.click(like="Midori no Senro", in_=GRID, right=True)
+    shot(app, "card-menu")
+
+
+@group("adding-paused", transfers=True, settings={"downloads/queueRunning": "false"})
+def adding_paused(app, shot):
+    """The longest that the notice says: a long title in a paused queue, with its way out."""
+    app.js(f"app.library.downloadWorks(['{slugify(LONG)}'], true)")
+    app.until("the notice", lambda: app.sees("Reanudar cola"))
+    shot(app, "notice")
 
 
 @group("downloads-long", variant="queue")

@@ -7,6 +7,7 @@ that a page can be laid out anew without touching its flow."""
 import contextlib
 import itertools
 import json
+import re
 import sqlite3
 import time
 import traceback
@@ -103,7 +104,7 @@ def queue_three(app):
     """The first one transfers and the others wait, on Descargas."""
     # Watched in part or whole: downloading that again is in the menus, not on the button.
     for title, menu, entry in (
-        (FIRST, "Elegir qué descargar", "Descargar también los vistos (8)"),
+        (FIRST, "Más opciones", "Descargar también los vistos (8)"),
         (SECOND, "Más opciones", "Descargar vistos (4)"),
         (THIRD, "Más opciones", "Descargar vistos (12)"),
     ):
@@ -315,6 +316,172 @@ def downloads_forced(app):
     expect(not app.sees(like="Forzada", in_={"type": "EpisodeLine", "nth": 0}), "only in its line")
 
 
+def told(app):
+    """The notice on view, whole."""
+    return app.js("text", id="Toast.label") if app.sees("Deshacer") else ""
+
+
+@flow("adding", transfers=True, prepare=slow_downloads,
+      settings={"downloads/enqueueStartsQueue": "false", "downloads/concurrent": "1"})  # fmt: skip
+def adding(app):
+    """Added for later from the page of a work: said once with its way out and its undo, and in
+    Descargas under the queue until it is started, one, a series, or all at its hour."""
+    later = series_of("Más tarde")
+
+    def held(title):
+        return count(app, f"SELECT COUNT(*) FROM download WHERE anime_title = '{title}' AND paused_with_all = 2")
+
+    def add(title, entry):
+        app.anime(title)
+        app.click("Más opciones")
+        app.choose(entry)
+
+    add(SECOND, "Añadir vistos a descargas (4)")
+    app.until("it says what went in", lambda: told(app) == f"4 episodios de {SECOND} en Descargas, para más tarde")
+    app.click("Deshacer")
+    app.until("Deshacer takes them out", lambda: not states(app, SECOND))
+    add(SECOND, "Añadir vistos a descargas (4)")
+    app.click("Descargar", name="noticeWayOut")
+    app.until("the way out starts them", lambda: "downloading" in states(app, SECOND).values())
+    expect(told(app) == f"4 episodios de {SECOND} en cola", f"and says so, not {told(app)}")
+    add(FIRST, "Añadir también los vistos a descargas (8)")
+    add(THIRD, "Añadir vistos a descargas (12)")
+
+    app.page("Descargas")
+    app.until("both under the queue", lambda: line_of(app, "Más tarde") == [FIRST, THIRD])
+    app.js("app.downloads.windowShown = true")
+    app.until("how much they take", lambda: re.fullmatch(
+        r"20 episodios · [\d,]+ .B", app.js("app.later.summary")))  # fmt: skip
+    expect(held(FIRST) == 8 and held(THIRD) == 12, "and nothing of them started")
+    app.click("Pausar cola")
+    app.click("Reanudar cola")
+    expect(held(FIRST) == 8 and held(THIRD) == 12, "the queue is another thing")
+
+    # One episode by its menu, forced: that one alone, over the only place there is.
+    app.click(like=f"{FIRST},", role="Button", in_=later)
+    app.click(like="Episodio 2,", role="ListItem", right=True)
+    app.choose("Forzar descarga")
+    app.until("it transfers beside the other", lambda: states(app, FIRST).get(2) == "downloading")
+    expect(held(FIRST) == 7, "and only it")
+    app.js("hide()", type="Toast")  # it covers the next row in this window
+    app.click(like="Episodio 3,", role="ListItem", right=True)
+    app.choose("Quitar de Más tarde")
+    app.until("out", lambda: 3 not in states(app, FIRST))
+    app.click("Deshacer")
+    app.until("and back", lambda: held(FIRST) == 7)
+
+    app.click(f"Descargar, {FIRST}")
+    app.until("the series goes to the queue", lambda: held(FIRST) == 0)
+    app.until("the other one waits", lambda: line_of(app, "Más tarde") == [THIRD])
+    app.click("Empezar a las…")
+    app.click("Aplicar la hora")
+    app.until("its hour is said", lambda: app.sees("Empiezan a las 23:00"))
+    app.click("Empiezan a las 23:00")
+    app.click("Quitar la hora")
+    app.until("without it", lambda: app.sees("Empezar a las…"))
+    app.click("Más opciones de Más tarde")
+    app.choose("Quitar todo")
+    app.until("nothing left there", lambda: not app.sees("Más tarde", role="Heading"))
+    app.click("Deshacer")
+    app.until("all of it back", lambda: held(THIRD) == 12)
+    app.click("Descargar todo (12)")
+    app.until("all in line", lambda: held(THIRD) == 0 and not app.sees("Más tarde", role="Heading"))
+
+
+@flow("adding-keyboard", transfers=True, prepare=slow_downloads,
+      settings={"downloads/enqueueStartsQueue": "false"})  # fmt: skip
+def adding_keyboard(app):
+    """The same without a mouse, from the page of the work to the hour of what waits."""
+    def held(title):
+        return count(app, f"SELECT COUNT(*) FROM download WHERE anime_title = '{title}' AND paused_with_all = 2")
+
+    def to(label):
+        for _ in range(60):
+            if label in app.focus()["labels"]:
+                return
+            app.key("Tab")
+        raise Failure(f"the keyboard never gets to {label}")
+
+    app.anime(FIRST)
+    to("Añadir restantes a descargas (5)")
+    app.key("Return")
+    app.until("for later", lambda: held(FIRST) == 5)
+    app.anime(THIRD)
+    to("Más opciones")
+    app.key("Return")
+    for _ in range(12):
+        if "Añadir vistos a descargas (12)" in app.focus()["labels"]:
+            break
+        app.key("Down")
+    app.key("Return")
+    app.until("the watched ones too", lambda: held(THIRD) == 12)
+
+    app.page("Descargas")
+    app.until("both under the queue", lambda: line_of(app, "Más tarde") == [FIRST, THIRD])
+    to("Empezar a las…")
+    app.key("Return")
+    to("Inicio, hora")
+    app.type("4")
+    app.key("Return")
+    to("Aplicar la hora")
+    app.key("Space")
+    app.until("its hour is said", lambda: app.sees("Empiezan a las 04:00"))
+    to(f"Descargar, {FIRST}")
+    app.key("Space")
+    app.until("the series goes to the queue", lambda: held(FIRST) == 0)
+    expect(held(THIRD) == 12, "the other one waits")
+    app.until("the keyboard on what is left there", lambda: app.focus()["labels"][0].startswith(THIRD))
+    to(f"Más opciones de {THIRD}")
+    app.key("Return")
+    for _ in range(12):
+        if "Quitar de Más tarde" in app.focus()["labels"]:
+            break
+        app.key("Down")
+    app.key("Return")
+    app.until("out of there", lambda: held(THIRD) == 0)
+    app.until("the keyboard on something of the page", lambda: app.focus()["shown"])
+    app.key("Ctrl+z")
+    app.until("and back", lambda: held(THIRD) == 12)
+
+
+@flow("adding-waits", transfers=True, prepare=slow_downloads,
+      settings={"downloads/queueRunning": "false"})  # fmt: skip
+def adding_waits(app):
+    """In a queue the person paused, what goes in says that it waits, and the way to go on."""
+    app.js(f"app.library.downloadPendingOf('{slugify(FIRST)}')")
+    app.until("it says why it waits", lambda: told(app) == f"5 episodios de {FIRST} en cola. La cola está en pausa")
+    expect(set(states(app, FIRST).values()) == {"queued"}, "and it waits")
+    app.click("Reanudar cola", name="noticeWayOut")
+    app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
+
+
+@flow("chosen-to-play")
+def chosen_to_play(app):
+    """The chosen episodes, in their order, to the playlist: first or last, and one undo."""
+    def choose(numbers, entry):
+        app.click("Más opciones")
+        app.choose("Elegir episodios…")
+        for number in numbers:
+            show_episode(app, number)
+            app.key("Space")
+        app.click("Más opciones", in_={"type": "SelectionBar"})
+        app.choose(entry)
+        expect(not app.sees(in_={"type": "SelectionBar"}), "the selection gone once it is used")
+
+    def order_():
+        with contextlib.closing(sqlite3.connect(app.profile / "library.sqlite3")) as db:
+            return [int(number) for number, in db.execute("SELECT number FROM up_next ORDER BY position")]
+
+    app.anime(SERIES)
+    choose((5, 2), "Añadir a la lista de reproducción")
+    app.until("in the order of the series", lambda: order_() == [2, 5])
+    expect(told(app) == "2 episodios añadidos a la lista de reproducción", f"it says so, not {told(app)}")
+    choose((9, 5), "Reproducir a continuación")
+    app.until("ahead of the rest", lambda: order_() == [5, 9, 2])
+    app.click("Deshacer")
+    app.until("as it was", lambda: order_() == [2, 5])
+
+
 @flow("downloads-ends", transfers=True, prepare=slow_downloads,
       settings={"downloads/concurrent": "4"})  # fmt: skip
 def downloads_ends(app):
@@ -323,7 +490,7 @@ def downloads_ends(app):
     for title, menu, entry in (
         (SECOND, "Más opciones", "Descargar vistos (4)"),
         (THIRD, "Más opciones", "Descargar vistos (12)"),
-        (FIRST, "Elegir qué descargar", "Descargar también los vistos (8)"),
+        (FIRST, "Más opciones", "Descargar también los vistos (8)"),
     ):
         app.anime(title)
         app.click(menu)
@@ -690,7 +857,7 @@ def anime_queue(app):
     app.until("Deshacer takes them out of it", lambda: not states(app, FIRST))
 
     app.click("Seleccionar episodios")
-    if not app.sees("Seleccionar todo"):  # a narrow window
+    if not app.sees("Seleccionar todo", role="Button"):  # a narrow window
         app.click("Más opciones", in_={"type": "SelectionBar"})
     app.click("Seleccionar todo")
     app.key("Esc")
@@ -1066,7 +1233,7 @@ def playlist_shelf(app):
             app.settle()
             expect(held(app).startswith(left[1]) and app.focus()["shown"],
                    f"{left[1]} with the keyboard after the menu of one gone, not {app.focus()}")
-            app.js(f"app.upNext.playNext('{slug}', {number})")
+            app.js(f"app.upNext.playNext('{slug}', [{number}])")
             app.js("focusRow(0)", type="PlaylistShelf")
             app.settle()
     app.key("Delete")
@@ -1124,7 +1291,7 @@ def notice_dialog(app):
     app.until("the notice there still, back on it", lambda: held(app) == "Deshacer")
     app.js("hide()", type="Toast")
     app.until("without it, on the row", lambda: held(app) == before)
-    app.js("app.upNext.append('inu-to-densha', 1)")
+    app.js("app.upNext.append('inu-to-densha', [1])")
     app.key("Esc")
     before = noticed()
     app.js("hide()", type="Toast")
@@ -1132,7 +1299,7 @@ def notice_dialog(app):
     app.until("back on the row", lambda: held(app) == before)
 
     # The row that had it leaves too: the list, not the page's tab.
-    app.js("app.upNext.append('inu-to-densha', 1)")
+    app.js("app.upNext.append('inu-to-densha', [1])")
     app.click(like="Inu to Densha, Episodio 1", role="ListItem", right=True)
     app.key("Esc")
     app.js(f"app.upNext.removeEpisode('{slugify(SERIES)}', 3)")
@@ -1173,12 +1340,12 @@ def playlist_blocked(app):
 
     # What can be played comes and goes with the keyboard on the button: it stays there, and works.
     expect(held(app) == play, f"back on it, not {app.focus()}")
-    app.js("app.upNext.append('hibari-station', 10)")
+    app.js("app.upNext.append('hibari-station', [10])")
     app.until("one of them can be played", lambda: app.js("app.upNext.playable"))
     app.js("app.upNext.removeEpisode('hibari-station', 10)")
     app.until("none again", lambda: not app.js("app.upNext.playable"))
     expect(held(app) == play and app.focus()["framed"], f"the keyboard still on it, not {app.focus()}")
-    app.js("app.upNext.append('hibari-station', 10)")
+    app.js("app.upNext.append('hibari-station', [10])")
     app.until("and again one", lambda: app.js("app.upNext.playable"))
     expect(held(app) == play and app.focus()["framed"], f"the keyboard on it all along, not {app.focus()}")
     app.key("Return")
@@ -1901,9 +2068,9 @@ def chosen(app):
     facts = app.js("facts", type="SelectionActions")
     left, whole = int(facts["missing"]), int(facts["whole"])
     expect(0 < left < whole, f"some left and some watched, not {left} and {whole}")
-    app.click("Elegir qué descargar", in_=CHOSEN)
+    app.click("Más opciones", in_=CHOSEN)
     app.choose(f"Descargar también los vistos ({whole})")
-    expect(app.sees(f"¿Descargar {whole} episodios, también los vistos?"), "it asked first")
+    expect(app.sees(f"¿Descargar {whole} episodios?"), "it asked first")
     app.click("Cancelar")
     app.click(f"Descargar restantes ({left})", type="Button", in_=CHOSEN)
     expect(app.sees(like="Las descargas están desactivadas"), "asked for, where nothing downloads")
@@ -2657,8 +2824,8 @@ def dialogs(app):
     title = "Origami Senki"
     app.anime(title)
     for number in ("Esc", "23"):
-        app.click("Elegir qué descargar")
-        app.choose("Elegir un rango…")
+        app.click("Más opciones")
+        app.choose("Descargar un rango…")
         asks("Descargar", "Cancelar")
         if number == "Esc":
             esc()
@@ -3195,7 +3362,7 @@ def keyboard(app):
         app.js(f"libraryPage.openHistory('{part}')")
         app.wait("!app.stats.loading && !app.yearInReview.loading")
         round_of(f"Historial, {part}", least)
-    app.js("app.upNext.append('lemon-soda-detectives', 3); app.upNext.append('lemon-soda-detectives', 5)")
+    app.js("app.upNext.append('lemon-soda-detectives', [3]); app.upNext.append('lemon-soda-detectives', [5])")
     round_of("Inicio, con la lista de reproducción", 12)
     app.js("libraryPage.openPlaylist()")
     round_of(PLAYLIST, 12)
