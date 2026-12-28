@@ -1682,9 +1682,16 @@ private slots:
         QVERIFY(!saw_stale_online);
         QVERIFY(!online_model.scheduleStale());
         // What its card there says, for the page of one of them; nothing of any other.
-        const auto slot = online_model.weeklySchedule().first().toMap();
-        QCOMPARE(online_model.hint(slot.value(QStringLiteral("slug")).toString()).title,
-                 slot.value(QStringLiteral("title")).toString());
+        const auto first = QJsonDocument::fromJson(body)
+                               .object()
+                               .value(QStringLiteral("data"))
+                               .toArray()
+                               .first()
+                               .toObject()
+                               .value(QStringLiteral("anime"))
+                               .toObject();
+        QCOMPARE(online_model.hint(first.value(QStringLiteral("slug")).toString()).title,
+                 first.value(QStringLiteral("title")).toString());
         QCOMPARE(online_model.hint(QStringLiteral("none")).slug, QString());
 
         // A boot with warm disk cache and a server that fails: paints cached schedule, then marks

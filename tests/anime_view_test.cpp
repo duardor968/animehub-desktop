@@ -630,7 +630,7 @@ private slots:
         QVERIFY(f.keep(7) && f.keep(10));
         f.show();
         QTRY_VERIFY(!f.view->refreshing());
-        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 10"));
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Continuar ep. 10"));
         QVERIFY(!f.view->unwatchedBefore(7) && f.view->startedAfter(7));
         QVERIFY(f.view->startedAfter(9) && !f.view->startedAfter(10));
         QVERIFY(f.view->unwatchedBefore(12));
@@ -646,7 +646,7 @@ private slots:
         QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 7"));
         f.view->undo();
         COMPARE_LIBRARY(everythingIn(*f.db), before);
-        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 10"));
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Continuar ep. 10"));
 
         f.view->markUnwatchedFrom(10); // that one alone
         QCOMPARE(offers.last().first().toString(),
@@ -915,7 +915,8 @@ private slots:
                  QStringLiteral("7 episodios"));
     }
 
-    // Watched to its end and still on disk, what it takes can go from its page: that and no other's.
+    // Watched to its end and still on disk, what it takes can go from its page: that and no
+    // other's.
     void offersToCleanWhatWasWatchedWhole() {
         const auto on_disk = QStringLiteral("En disco");
         Fixture f;
@@ -923,8 +924,8 @@ private slots:
         QVERIFY(f.repo->setWatchedThrough(QStringLiteral("a"), 2));
         QVERIFY(f.keep(1) && f.keep(3));
         f.show();
-        const auto action = [&] {
-            for (const auto& figure : f.view->figures()) {
+        const auto action = [&on_disk](const Fixture& of) {
+            for (const auto& figure : of.view->figures()) {
                 const auto map = figure.toMap();
                 if (map.value(QStringLiteral("caption")).toString() == on_disk) {
                     return map.value(QStringLiteral("action")).toString();
@@ -932,25 +933,29 @@ private slots:
             }
             return QString();
         };
-        QCOMPARE(action(), QString()); // the third is still to be watched
+        QCOMPARE(action(f), QString()); // the third is still to be watched
         f.view->markWatched(3);
         QCOMPARE(value(f.view->figures(), on_disk), QStringLiteral("2/3"));
-        QCOMPARE(action(), QStringLiteral("Mover a la Papelera · 2,0 GB"));
+        QCOMPARE(action(f), QStringLiteral("Mover a la Papelera · 2,0 GB"));
 
         // One on its way back is not cleaned, so nothing is offered as if all of them went.
-        QVERIFY(f.add(2, TaskState::Paused));
-        f.show();
-        QCOMPARE(action(), QString());
-        QCOMPARE(value(f.view->figures(), on_disk), QStringLiteral("2/3 · 2,0 GB"));
+        Fixture q;
+        QVERIFY(q.open(api::AnimeStatus::Finished, 1, 3));
+        QVERIFY(q.repo->setWatchedThrough(QStringLiteral("a"), 3));
+        QVERIFY(q.keep(1) && q.keep(3) && q.add(2, TaskState::Paused));
+        q.show();
+        QCOMPARE(action(q), QString());
+        QCOMPARE(value(q.view->figures(), on_disk), QStringLiteral("2/3 · 2,0 GB"));
 
         // Of one that still airs, all there is is not all there will be.
         Fixture g;
         QVERIFY(g.open(api::AnimeStatus::Airing, 1, 3));
         QVERIFY(g.repo->setWatchedThrough(QStringLiteral("a"), 3));
         QVERIFY(g.keep(3));
+        auto anime = g.repo->anime(QStringLiteral("a"))->value();
+        QVERIFY(g.db->run(QStringLiteral("UPDATE anime SET episode_count = NULL"))); // nor known
         g.show();
         QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3 · 1,0 GB"));
-        auto anime = g.repo->anime(QStringLiteral("a"))->value();
         anime.episodeCount = 4;
         QVERIFY(g.repo->saveSnapshot(anime));
         g.library->announce(QStringLiteral("a"));
@@ -2047,14 +2052,14 @@ private slots:
         QTest::addColumn<QString>("change");
         for (const auto* place :
              {"outside", "taken out", "in the library", "for later", "archived"}) {
-            for (const auto* change :
-                 {"mark", "unmark", "range", "back", "all", "none", "selection", "selection unmarked",
-                  "position", "score", "no score", "note", "no note", "for later", "download"}) {
+            for (const auto* change : {"mark", "unmark", "range", "back", "all", "none",
+                                       "selection", "selection unmarked", "position", "score",
+                                       "no score", "note", "no note", "for later", "download"}) {
                 QTest::addRow("%s: %s", place, change)
                     << QString::fromLatin1(place) << QString::fromLatin1(change);
             }
-            const bool inside = QByteArrayView(place) != "outside" &&
-                                QByteArrayView(place) != "taken out";
+            const bool inside =
+                QByteArrayView(place) != "outside" && QByteArrayView(place) != "taken out";
             for (const auto* change : {inside ? "news" : "join", "favourite"}) {
                 QTest::addRow("%s: %s", place, change)
                     << QString::fromLatin1(place) << QString::fromLatin1(change);
@@ -2130,8 +2135,7 @@ private slots:
             {QStringLiteral("favourite"), [&] { f.view->setFavorite(true); }},
             {QStringLiteral("news"), [&] { f.view->setNews(false, true); }}};
         // What the page shows by itself is taken back too, without a notice.
-        const bool quiet =
-            f.view->inLibrary() && (change == u"favourite" || change == u"news");
+        const bool quiet = f.view->inLibrary() && (change == u"favourite" || change == u"news");
         QSignalSpy offers(f.view.get(), &AnimeView::undoable);
         QSignalSpy quietly(f.view.get(), &AnimeView::quietlyUndoable);
         QSignalSpy asked(f.view->requests(), &DownloadRequests::told);
@@ -2342,7 +2346,8 @@ private slots:
         }
     }
 
-    // «¿Dónde te quedaste?» opens on the minute it has, as it is typed: kept again, nothing changes.
+    // «¿Dónde te quedaste?» opens on the minute it has, as it is typed: kept again, nothing
+    // changes.
     void aPositionIsSaidAsItIsTyped() {
         const auto slug = QStringLiteral("a");
         Fixture f;
@@ -2425,8 +2430,9 @@ private slots:
         QTest::addColumn<int>("status"); // 0: nobody answers
         QTest::addColumn<QString>("reason");
         QTest::newRow("offline") << 0 << QStringLiteral("Revisa la conexión.");
-        QTest::newRow("too many")
-            << 429 << QStringLiteral("Demasiadas peticiones seguidas. Espera un momento.");
+        QTest::newRow("too many") << 429
+                                  << QStringLiteral(
+                                         "Demasiadas peticiones seguidas. Espera un momento.");
         QTest::newRow("gone") << 404 << QStringLiteral("Ya no está en el catálogo.");
         QTest::newRow("the server")
             << 503
@@ -2453,8 +2459,7 @@ private slots:
         card.title = QStringLiteral("Sousou no Frieren");
         card.posterUrl = QUrl(QStringLiteral("https://example.org/poster.jpg"));
         f.view->open(card.slug, card);
-        QTRY_COMPARE(f.view->problem(),
-                     QStringLiteral("No se pudo cargar este anime. ") + reason);
+        QTRY_COMPARE(f.view->problem(), QStringLiteral("No se pudo cargar este anime. ") + reason);
         QCOMPARE(f.view->title(), card.title);
         QCOMPARE(f.view->posterUrl(), card.posterUrl);
     }

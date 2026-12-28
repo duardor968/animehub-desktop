@@ -456,13 +456,12 @@ void AnimeView::readSchedule() {
 }
 
 void AnimeView::loadFailed(const api::ApiError& error) {
-    problem_ =
-        episodes_.episodes().isEmpty()
-            ? QStringLiteral("No se pudo cargar este anime. ") +
-                  (error.kind == api::ApiError::Kind::NotFound
-                       ? QStringLiteral("Ya no está en el catálogo.")
-                       : LibraryModel::reasonOf(error))
-            : QString();
+    problem_ = episodes_.episodes().isEmpty()
+                   ? QStringLiteral("No se pudo cargar este anime. ") +
+                         (error.kind == api::ApiError::Kind::NotFound
+                              ? QStringLiteral("Ya no está en el catálogo.")
+                              : LibraryModel::reasonOf(error))
+                   : QString();
     update(groups_.action | groups_.loading);
 }
 
@@ -1308,8 +1307,9 @@ QVariantList AnimeView::figures() const {
                                         display::count(episodeCount()));
         const auto separator = QStringLiteral(" · ");
         figures.append(!canBeCleaned() ? figure(caption, single() ? size : count + separator + size)
-                       : single()      ? actionable(figure(caption, size), clean, bin)
-                                  : actionable(figure(caption, count), clean, bin + separator + size));
+                       : single()
+                           ? actionable(figure(caption, size), clean, bin)
+                           : actionable(figure(caption, count), clean, bin + separator + size));
     }
     if (const int failed = summary_.failed - (alone && own_failed ? 1 : 0); failed > 0) {
         figures.append(figure(QStringLiteral("Con error"),
@@ -1690,10 +1690,9 @@ void AnimeView::markUnwatchedFrom(double number) {
         return;
     }
     const auto first = display::episodeNumber(numbers.first());
-    mark(numbers.size() == 1
-             ? QStringLiteral("Episodio %1 marcado como no visto").arg(first)
-             : QStringLiteral("Episodios %1–%2 marcados como no vistos")
-                   .arg(first, display::episodeNumber(numbers.last())),
+    mark(numbers.size() == 1 ? QStringLiteral("Episodio %1 marcado como no visto").arg(first)
+                             : QStringLiteral("Episodios %1–%2 marcados como no vistos")
+                                   .arg(first, display::episodeNumber(numbers.last())),
          WatchState::Unwatched, numbers,
          [&] { return services_.library.markUnwatchedFrom(slug_, number); });
 }

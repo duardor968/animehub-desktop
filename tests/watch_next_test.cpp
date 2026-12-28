@@ -522,7 +522,7 @@ private slots:
             app.page->setNews(true, false);
             break;
         case 4:
-            app.page->setNews(app.page->notify(), true);
+            app.page->setNews(true, true);
             break;
         default:
             QVERIFY(fixture.repo->setWatchState(kOne, 1, library::WatchState::Watching, 200'000,
