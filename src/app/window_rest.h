@@ -16,11 +16,11 @@ class QQuickWindow;
 
 namespace animehub::app {
 
-// What a window nobody sees gives back. At once, the thread Qt wakes at every refresh of the
-// screen. After a long while hidden, all it holds only to be drawn: its scene, its textures and
-// the graphics device. The pages stay as they were left, with their pictures decoded, so the first
-// frame has all of them. That frame takes a moment to make: until it is on the screen, neither is
-// the window.
+// What a window nobody sees gives back after a long while hidden: all it holds only to be drawn,
+// its scene, its textures and the graphics device, and with it the thread Qt wakes at every refresh
+// of the screen. The pages stay as they were left, with their pictures decoded, so the first frame
+// has all of them. That frame takes a moment to make: until it is on the screen, neither is the
+// window.
 class WindowRest final : public QObject {
     Q_OBJECT
 
@@ -45,7 +45,6 @@ public:
 
 private:
     void follow(bool visible);
-    void followRefresh();
     void rest();
     void rememberLetters(QQuickItem* item);
     void drawLettersFromTheSameFonts();

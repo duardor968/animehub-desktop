@@ -23,8 +23,6 @@
 
 #include <d3d11.h>
 #include <dxgi.h>
-#include <optional>
-#include <private/qdxgivsyncservice_p.h>
 #include <wrl/client.h>
 #endif
 #ifdef Q_OS_LINUX
@@ -94,8 +92,6 @@ struct WindowRest::Graphics {
     // of the way back. Qt does not own it.
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-    // The card whose screen is no longer waited for.
-    std::optional<LUID> unwatched;
 
     static Microsoft::WRL::ComPtr<IDXGIAdapter> cardOf(QQuickWindow* window) {
         const auto* renderer = window->rendererInterface();
@@ -113,26 +109,6 @@ struct WindowRest::Graphics {
         return card;
     }
 
-    // Qt wakes a thread at every refresh for as long as there is a device, seen or not. Its own
-    // switch, QT_D3D_NO_VBLANK_THREAD, is for the whole life of the app, and scrolling loses
-    // frames with it.
-    void watchRefresh(QQuickWindow* window, bool watch) {
-        auto* refresh = QDxgiVSyncService::instance();
-        if (watch) {
-            if (const auto card = std::exchange(unwatched, std::nullopt)) {
-                refresh->refAdapter(*card);
-                refresh->registerWindow(window);
-            }
-        } else if (const auto card = unwatched ? nullptr : cardOf(window)) {
-            DXGI_ADAPTER_DESC described;
-            if (SUCCEEDED(card->GetDesc(&described))) {
-                refresh->unregisterWindow(window);
-                refresh->derefAdapter(described.AdapterLuid);
-                unwatched = described.AdapterLuid;
-            }
-        }
-    }
-
     void giveBack(QQuickWindow* window, const std::function<void()>& release) {
         Microsoft::WRL::ComPtr<ID3D11Device> next;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> next_context;
@@ -143,8 +119,6 @@ struct WindowRest::Graphics {
         release();
         device = std::move(next);
         context = std::move(next_context);
-        // The next device starts to watch the screen by itself.
-        unwatched.reset();
         window->setGraphicsDevice(
             device ? QQuickGraphicsDevice::fromDeviceAndContext(device.Get(), context.Get())
                    : QQuickGraphicsDevice());
@@ -158,9 +132,8 @@ struct WindowRest::Graphics {
     }
 };
 #else
-// Elsewhere there is no such thread, and making the device again is quick.
+// Elsewhere making the device again is quick.
 struct WindowRest::Graphics {
-    void watchRefresh(QQuickWindow* /*window*/, bool /*watch*/) {}
     void giveBack(QQuickWindow* /*window*/, const std::function<void()>& release) {
         release();
     }
@@ -179,7 +152,6 @@ WindowRest::WindowRest(QQuickWindow* window, std::function<bool()> playing)
     connect(&longest_cover_, &QTimer::timeout, this, &WindowRest::uncover);
     // Said before the system shows the window.
     connect(window, &QWindow::visibleChanged, this, &WindowRest::follow);
-    connect(window, &QWindow::windowStateChanged, this, &WindowRest::followRefresh);
     // A window closed for good says it too, when it can no longer be asked anything.
     connect(window->contentItem(), &QObject::destroyed, this,
             [this] { disconnect(window_, nullptr, this, nullptr); });
@@ -188,7 +160,6 @@ WindowRest::WindowRest(QQuickWindow* window, std::function<bool()> playing)
 WindowRest::~WindowRest() = default;
 
 void WindowRest::follow(bool visible) {
-    followRefresh();
     if (!visible) {
         patience_.start(kPatience);
         longest_cover_.stop();
@@ -207,11 +178,6 @@ void WindowRest::follow(bool visible) {
         frames_ = connect(window_, &QQuickWindow::frameSwapped, this, &WindowRest::frameShown,
                           Qt::QueuedConnection);
     }
-}
-
-void WindowRest::followRefresh() {
-    graphics_->watchRefresh(window_, window_->isVisible() &&
-                                         !window_->windowStates().testFlag(Qt::WindowMinimized));
 }
 
 void WindowRest::rest() {

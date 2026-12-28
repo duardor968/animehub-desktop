@@ -365,8 +365,8 @@ elseif(LINUX)
   animehub_add_icon_font(animehub-desktop)
   target_link_libraries(animehub-desktop PRIVATE Qt6::DBus)
 endif()
-# Only for src/app/window_rest.cpp, which finds the texts already drawn and stops the thread Qt
-# wakes at every refresh, and for src/app/smoke_driver.h, which draws a window never on the screen.
+# Only for src/app/window_rest.cpp, which finds the texts already drawn, and for
+# src/app/smoke_driver.h, which draws a window that is never on the screen.
 find_package(Qt6 6.12 REQUIRED COMPONENTS QuickPrivate)
 target_link_libraries(animehub-desktop PRIVATE Qt6::QuickPrivate)
 target_link_libraries(animehub-desktop
