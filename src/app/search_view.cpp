@@ -138,15 +138,19 @@ SearchView::Name SearchView::nameOf(const QString& text) {
     return name;
 }
 
-int SearchView::score(const Name& asked, const Name& name, bool loose) {
+// Between two equally good, the shorter one says less besides what was asked.
+int SearchView::lengthOf(const Name& name) {
+    return static_cast<int>(std::min<qsizetype>(name.text.size(), 90)) / 2;
+}
+
+int SearchView::score(const Name& asked, const Name& name) {
     if (asked.text.isEmpty() || name.text.isEmpty()) {
         return 0;
     }
     if (name.compact == asked.compact) {
         return kExact;
     }
-    // Between two equally good, the shorter one says less besides what was asked.
-    const int length = static_cast<int>(std::min<qsizetype>(name.text.size(), 90)) / 2;
+    const int length = lengthOf(name);
     if (name.text.startsWith(asked.text)) {
         return 900 - length;
     }
@@ -171,9 +175,14 @@ int SearchView::score(const Name& asked, const Name& name, bool loose) {
         name.compact.contains(asked.compact)) {
         return 500 - length;
     }
-    if (!loose) {
+    return 0;
+}
+
+int SearchView::looseScore(const Name& asked, const Name& name) {
+    if (asked.text.isEmpty() || name.text.isEmpty()) {
         return 0;
     }
+    const int length = lengthOf(name);
     int all = 0;
     for (const auto& word : asked.tokens) {
         const auto found = typos(word, name.tokens, name.letters);
@@ -255,22 +264,27 @@ QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
     };
     const auto& entries = library_.entries();
     QList<Found> found;
-    const auto look = [&](bool loose) {
-        for (const auto& work : works_) {
-            const auto& entry = entries[work.entry];
-            const int title = score(asked, work.title, loose);
-            const int alternative = score(asked, work.alternative, loose);
-            const int best = std::max(title, alternative - (alternative < kExact ? 10 : 0));
-            if (best > 0 && (!loose || best <= kLooseTop)) {
-                found.append({.score = best,
-                              .entry = &entry,
-                              .alternative = alternative > title && title < kExact});
-            }
+    const auto look = [&](const Work& work, const auto& scored) {
+        const int title = scored(asked, work.title);
+        const int alternative = scored(asked, work.alternative);
+        const int best = std::max(title, alternative - (alternative < kExact ? 10 : 0));
+        if (best > 0) {
+            found.append({.score = best,
+                          .entry = &entries[work.entry],
+                          .alternative = alternative > title && title < kExact});
         }
+        return best > 0;
     };
-    look(false);
+    QList<const Work*> others;
+    for (const auto& work : std::as_const(works_)) {
+        if (!look(work, &SearchView::score)) {
+            others.append(&work);
+        }
+    }
     if (found.size() < kEnough) {
-        look(true);
+        for (const auto* work : std::as_const(others)) {
+            look(*work, &SearchView::looseScore);
+        }
     }
     // A franchise goes above its works: by its own name, or by that of two of them.
     QHash<QString, int> found_works;
@@ -286,7 +300,7 @@ QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
                 ++named;
             }
         }
-        const int own = score(asked, franchise.name, false);
+        const int own = score(asked, franchise.name);
         if (own > 0 || named > 1) {
             found.append({.score = std::max(own, best), .franchise = &franchise});
         }
@@ -491,8 +505,9 @@ QList<SearchView::Row> SearchView::actionRows(const Name& asked) {
     const bool whole = asked.compact.size() >= 3;
     const auto look = [&](const QList<Choice>& choices) {
         for (const auto& choice : choices) {
-            const int title = score(asked, choice.name, true);
-            const int words = whole ? score(asked, choice.words, false) : 0;
+            const int written = score(asked, choice.name);
+            const int title = written > 0 ? written : looseScore(asked, choice.name);
+            const int words = whole ? score(asked, choice.words) : 0;
             const int best = std::max(title, words / 2);
             if (best > 0 && (choice.id != u"settings.anilist" || anilist_())) {
                 found.append({best, row(choice)});
@@ -563,7 +578,8 @@ void SearchView::setQuery(const QString& query) {
         const auto asked = nameOf(text);
         auto still = shown_works_;
         still.removeIf([&asked](const api::AnimeSummary& anime) {
-            return score(asked, nameOf(anime.title), true) == 0;
+            const auto name = nameOf(anime.title);
+            return score(asked, name) == 0 && looseScore(asked, name) == 0;
         });
         searching_ = true;
         startWith(compose(still));

@@ -181,8 +181,12 @@ private:
     };
 
     [[nodiscard]] static Name nameOf(const QString& text);
-    // How well a name answers `asked`, 0 for not at all; `loose` forgives typos.
-    [[nodiscard]] static int score(const Name& asked, const Name& name, bool loose);
+    // What a longer name takes off its score.
+    [[nodiscard]] static int lengthOf(const Name& name);
+    // How well a name answers `asked` as it is written, 0 for not at all.
+    [[nodiscard]] static int score(const Name& asked, const Name& name);
+    // The same with its typos forgiven, for one that does not answer it otherwise.
+    [[nodiscard]] static int looseScore(const Name& asked, const Name& name);
     void readTitles();
     [[nodiscard]] QList<Row> libraryRows(const Name& asked);
     [[nodiscard]] QList<Row> recentRows() const;
