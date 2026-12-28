@@ -26,7 +26,6 @@ constexpr std::array<qsizetype, 2> kGoingOn = {6, 10};
 // The columns of an episode the person's marks write.
 constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_ms", "is_new"};
 constexpr qsizetype kState = 0;
-constexpr qsizetype kPosition = 1;
 constexpr qsizetype kStateColumns = 3; // what a playback writes too
 
 constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
@@ -349,16 +348,14 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
             }
         }
     }
-    // Taken as not watched again since, that took its marks too.
-    const auto unmarked = [&](double number) {
-        const auto row = now.episodes.value(number);
-        return played(number) &&
-               row.value(kState).toInt() == static_cast<int>(WatchState::Unwatched) &&
-               row.value(kPosition).toLongLong() == 0;
+    // Started since, or taken as not watched again, it is not seen: the history says so too.
+    const auto unseen = [&](double number) {
+        return played(number) && now.episodes.value(number).value(kState).toInt() !=
+                                     static_cast<int>(WatchState::Watched);
     };
     auto taken = before.marks;
     erase_if(taken, [&](const auto& mark) {
-        return after.marks.contains(mark.key()) || unmarked(mark.value()[0].toDouble());
+        return after.marks.contains(mark.key()) || unseen(mark.value()[0].toDouble());
     });
     // Watched then, and marked again since: it has the marks it had, with their dates.
     QSet<double> dated;

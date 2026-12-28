@@ -560,23 +560,29 @@ private slots:
             QCOMPARE(stateOf(number), WatchState::Watched);
         }
 
-        // Started since and left for another one: the mark is what it was, as if never taken.
+        // Started since, and then left for another one: it is not seen, and the history does not
+        // say otherwise. Seen to its end, it has its date again.
+        auto without = dated;
+        without.removeOne(QStringLiteral("4 2024"));
         const auto started = taken({4});
         QVERIFY(started);
-        QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watching, kMinute, kEpisode));
-        QVERIFY(library_->setWatchState(kSlug, 7, WatchState::Watching, kMinute, kEpisode));
-        QVERIFY(library_->undo(*started));
-        QVERIFY(marks().contains(QStringLiteral("4 2024")));
-
-        // Taken as not watched again since: so it stays, and the history does not say otherwise.
+        for (const double number : {4, 7}) {
+            QVERIFY(
+                library_->setWatchState(kSlug, number, WatchState::Watching, kMinute, kEpisode));
+            QVERIFY(library_->undo(*started));
+            QCOMPARE(stateOf(4), number == 4 ? WatchState::Watching : WatchState::Unwatched);
+            QCOMPARE(marks(), without);
+        }
         QVERIFY(library_->setWatchState(kSlug, 4, WatchState::Watched));
+        QVERIFY(library_->undo(*started));
+        QCOMPARE(marks(), dated);
+
+        // Taken as not watched again since: so it stays.
         const auto twice = taken({4});
         QVERIFY(twice);
         QVERIFY(library_->markEpisodes(kSlug, {4}, false));
         QVERIFY(library_->undo(*twice));
         QCOMPARE(stateOf(4), WatchState::Unwatched);
-        auto without = dated;
-        without.removeOne(QStringLiteral("4 2024"));
         QCOMPARE(marks(), without);
     }
 
