@@ -204,9 +204,10 @@ void PlaybackSession::save(bool final_save) {
     if (seen) {
         watchSharing();
     }
-    // 3. Seen already, by this playback or because the person said so meanwhile: it stays so.
+    // 3. Seen already, by this playback or because the person said so meanwhile: it stays so. Seen
+    // to its end after that, it is this playback that says it: taking the mark back leaves it so.
     const QString key = episodeKey(slug, number);
-    if (watched_.contains(key) || marked.value_or(false)) {
+    if (watched_.contains(key) || (!seen && marked.value_or(false))) {
         if (final_save) {
             emit progressChanged(slug, number); // how long it was watched
         }

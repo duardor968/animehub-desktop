@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -511,6 +512,35 @@ private slots:
         QCOMPARE(vlc.quits, 0);
         QVERIFY(optionOf(started_.at(1), QStringLiteral("--http-password")) != vlc.password);
         QCOMPARE(problems_, QStringList());
+    }
+
+    // Marked by the person half way and seen to its end: once told, one viewing, and taking the
+    // mark back does not leave what was seen as not seen.
+    void whatIsSeenAfterItsMarkOutlivesIt() {
+        use(platform::PlayerId::Vlc);
+        QVERIFY(player_->play(request(1)));
+        FakeVlc vlc(started_.at(0));
+        vlc.show(0, 130);
+        QVERIFY(vlc.open());
+        QTRY_COMPARE_WITH_TIMEOUT(episode(1).state, library::WatchState::Watching, 10'000);
+        const auto marked =
+            library_->change(kSlug, [this] { return library_->markEpisodes(kSlug, {1}, true); });
+        QVERIFY(marked);
+        QSignalSpy told(player_.get(), &Player::progressChanged);
+        vlc.show(0, 1'439);
+        QTRY_COMPARE_WITH_TIMEOUT(told.size(), 1, 10'000);
+        const int looks = vlc.looks;
+        QTRY_VERIFY_WITH_TIMEOUT(vlc.looks >= looks + 2, 10'000);
+        QCOMPARE(told.size(), 1);
+        QVERIFY(library_->undo(*marked));
+        player_.reset();
+        QCOMPARE(episode(1).state, library::WatchState::Watched);
+        auto viewings = database_->run(
+            QStringLiteral("SELECT COUNT(*), MIN(source), MIN(finished) FROM viewing"));
+        QVERIFY(viewings && viewings->next());
+        QCOMPARE(viewings->value(0).toInt(), 1);
+        QCOMPARE(viewings->value(1).toString(), QStringLiteral("player"));
+        QVERIFY(viewings->value(2).toBool());
     }
 
     // Of several works, each episode has its own title, minute and progress.
