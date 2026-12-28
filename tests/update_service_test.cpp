@@ -18,10 +18,12 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QUuid>
 
 #include <array>
 #include <functional>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -180,6 +182,10 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
     if (behavior == "hand-over") {
         return 0; // as a start that finds another AnimeHub open
     }
+    if (behavior == "slow") {
+        QThread::sleep(std::chrono::seconds(3));
+        return 0;
+    }
     if (behavior == "stay") {
         QFile input;
         if (input.open(stdin, QIODevice::ReadOnly)) {
@@ -199,6 +205,114 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
 #endif
     return 0;
 }
+
+#ifdef Q_OS_WIN
+// The files of an update whose new version, that has changed the library, does not say it is well.
+class WayBack {
+public:
+    explicit WayBack(const QByteArray& behavior = "hand-over") {
+        const auto self = QCoreApplication::applicationFilePath();
+        writeFileBytes(path(QStringLiteral("install/stub-behavior.txt")), behavior);
+        writeFileBytes(path(QStringLiteral("install/obsolete.txt")), "remove-me");
+        writeFileBytes(settings(), "theme=light\n");
+        writeFileBytes(settings() + QStringLiteral(".bak"), "theme=dark\n");
+        QDir().mkpath(path(QStringLiteral("work")));
+        // The change is still beside the library, as SQLite leaves it when a program is ended.
+        const auto connection = QStringLiteral("way-back");
+        {
+            const auto work = path(QStringLiteral("work/library.sqlite3"));
+            ready_ = QFile::copy(self, path(QStringLiteral("install/AnimeHub.exe"))) &&
+                     createSampleSqliteDb(work, QStringLiteral("before")) &&
+                     QFile::copy(work, library() + QStringLiteral(".bak"));
+            auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+            db.setDatabaseName(work);
+            QSqlQuery query(db.open() ? db : QSqlDatabase());
+            ready_ = ready_ && query.exec(QStringLiteral("PRAGMA journal_mode = WAL")) &&
+                     query.exec(QStringLiteral("UPDATE kv SET v = 'new'")) &&
+                     QFile::copy(work, library()) &&
+                     QFile::copy(work + QStringLiteral("-wal"), library() + QStringLiteral("-wal"));
+        }
+        QSqlDatabase::removeDatabase(connection);
+        writeFileBytes(library() + QStringLiteral("-shm"), "stale");
+        const auto native = [this](const QString& name) {
+            return QDir::toNativeSeparators(path(name));
+        };
+        writeFileBytes(
+            path(QStringLiteral("install/.update/plan.json")),
+            QJsonDocument(
+                QJsonObject{
+                    {QStringLiteral("installDir"), native(QStringLiteral("install"))},
+                    {QStringLiteral("backupDir"), native(QStringLiteral("install/.update/backup"))},
+                    {QStringLiteral("stagingDir"), native(QStringLiteral("install/.update/new"))},
+                    {QStringLiteral("oldVersion"), QStringLiteral("0.4.0")},
+                    {QStringLiteral("newVersion"), QStringLiteral("0.5.0")},
+                    {QStringLiteral("verifyToken"), QStringLiteral("way-back")},
+                    {QStringLiteral("dbPath"), native(QStringLiteral("data/library.sqlite3"))},
+                    {QStringLiteral("dbBackupPath"),
+                     native(QStringLiteral("data/library.sqlite3.bak"))},
+                    {QStringLiteral("settingsPath"), native(QStringLiteral("data/settings.ini"))},
+                    {QStringLiteral("settingsBackupPath"),
+                     native(QStringLiteral("data/settings.ini.bak"))},
+                    {QStringLiteral("filesToDelete"), QJsonArray{QStringLiteral("obsolete.txt")}}})
+                .toJson());
+    }
+    [[nodiscard]] bool isReady() const {
+        return ready_;
+    }
+    [[nodiscard]] QString path(const QString& name) const {
+        return temp_.filePath(name);
+    }
+    [[nodiscard]] QString library() const {
+        QDir().mkpath(temp_.filePath(QStringLiteral("data")));
+        return temp_.filePath(QStringLiteral("data/library.sqlite3"));
+    }
+    [[nodiscard]] QString settings() const {
+        return temp_.filePath(QStringLiteral("data/settings.ini"));
+    }
+    [[nodiscard]] QString reason() const {
+        return QJsonDocument::fromJson(
+                   readFileBytes(path(QStringLiteral("install/.update/rollback.json"))))
+            .object()
+            .value(QStringLiteral("reason"))
+            .toString();
+    }
+    void start(QProcess& updater) const {
+        updater.start(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE),
+                      {QStringLiteral("--apply"), path(QStringLiteral("install/.update/plan.json")),
+                       QStringLiteral("--no-rollback-relaunch"),
+                       QStringLiteral("--health-timeout-ms"), QStringLiteral("1500")});
+        QVERIFY(updater.waitForStarted());
+    }
+
+private:
+    QTemporaryDir temp_;
+    bool ready_ = false;
+};
+
+// Keeps a file as another program would, so that nobody can write, move or remove it.
+class Held {
+public:
+    explicit Held(const QString& path)
+        : file_(CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(), GENERIC_READ,
+                            FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr)) {}
+    ~Held() {
+        letGo();
+    }
+    Held(const Held&) = delete;
+    Held& operator=(const Held&) = delete;
+    [[nodiscard]] bool is() const {
+        return file_ != INVALID_HANDLE_VALUE;
+    }
+    void letGo() {
+        if (is()) {
+            CloseHandle(std::exchange(file_, INVALID_HANDLE_VALUE));
+        }
+    }
+
+private:
+    HANDLE file_;
+};
+#endif
 
 } // namespace
 
@@ -730,6 +844,130 @@ private slots:
         UpdateService::removeEarlierCopy(folder);
         QVERIFY(!QFileInfo::exists(aside));
         QVERIFY(QFileInfo::exists(folder + QStringLiteral("/stub-behavior.txt")));
+    }
+
+    void theWayBackKeepsWhatTheNewVersionLeft() {
+        WayBack back;
+        QVERIFY(back.isReady());
+        QCOMPARE(readSampleSqliteMarker(back.library()), QStringLiteral("new"));
+        QProcess updater;
+        back.start(updater);
+        QVERIFY(updater.waitForFinished(20'000));
+        QCOMPARE(updater.exitCode(), 10);
+        QCOMPARE(back.reason(), QStringLiteral("startup_crash_exit_0"));
+        QCOMPARE(readSampleSqliteMarker(back.library()), QStringLiteral("before"));
+        QCOMPARE(readSampleSqliteMarker(back.library() + QStringLiteral(".bak")),
+                 QStringLiteral("before"));
+        QCOMPARE(readSampleSqliteMarker(back.library() + QStringLiteral(".failed-0.5.0")),
+                 QStringLiteral("new"));
+        QCOMPARE(readFileBytes(back.settings()), QByteArray("theme=dark\n"));
+        QVERIFY(QFileInfo::exists(back.path(QStringLiteral("install/obsolete.txt"))));
+        QVERIFY(!QFileInfo::exists(back.library() + QStringLiteral(".restoring")));
+    }
+
+    // Held at each of its steps, and ended there.
+    void theWayBackCutShortLeavesALibrary_data() {
+        QTest::addColumn<QString>("held");
+        QTest::addColumn<QString>("library");
+        QTest::addColumn<QByteArray>("settings");
+        const auto left = QStringLiteral("new");
+        const auto before = QStringLiteral("before");
+        const QByteArray light = "theme=light\n";
+        QTest::newRow("before it begins")
+            << QStringLiteral("data/library.sqlite3") << left << light;
+        QTest::newRow("as the copy is written")
+            << QStringLiteral("data/library.sqlite3.restoring") << left << light;
+        QTest::newRow("with the copy written")
+            << QStringLiteral("data/library.sqlite3-wal") << left << light;
+        QTest::newRow("with the library back")
+            << QStringLiteral("data/settings.ini") << before << light;
+        QTest::newRow("before the program") << QStringLiteral("install/.update/backup/obsolete.txt")
+                                            << before << QByteArray("theme=dark\n");
+    }
+    void theWayBackCutShortLeavesALibrary() {
+        QFETCH(QString, held);
+        QFETCH(QString, library);
+        QFETCH(QByteArray, settings);
+        WayBack back("slow");
+        QVERIFY(back.isReady());
+        QProcess updater;
+        std::unique_ptr<Held> file;
+        if (held.startsWith(u"data")) {
+            file = std::make_unique<Held>(back.path(held));
+        }
+        back.start(updater);
+        if (!file) {
+            QTRY_VERIFY(QFileInfo::exists(back.path(held)));
+            file = std::make_unique<Held>(back.path(held));
+        }
+        QVERIFY(file->is());
+        QVERIFY(!updater.waitForFinished(3'000)); // 1.5 s for the new version, and 3 s for a file
+        updater.kill();
+        QVERIFY(updater.waitForFinished());
+        file->letGo();
+        QVERIFY(!QFileInfo::exists(back.path(QStringLiteral("install/obsolete.txt"))));
+        QCOMPARE(readSampleSqliteMarker(back.library()), library);
+        QCOMPARE(readFileBytes(back.settings()), settings);
+        QCOMPARE(readSampleSqliteMarker(back.library() + QStringLiteral(".bak")),
+                 QStringLiteral("before"));
+    }
+
+    // As with a full disk.
+    void theWayBackWithoutRoomForACopyUsesTheOneThereIs() {
+        WayBack back;
+        QVERIFY(back.isReady());
+        QVERIFY(QDir().mkpath(back.library() + QStringLiteral(".restoring")));
+        QProcess updater;
+        back.start(updater);
+        QVERIFY(updater.waitForFinished(20'000));
+        QCOMPARE(back.reason(), QStringLiteral("startup_crash_exit_0"));
+        QCOMPARE(readSampleSqliteMarker(back.library()), QStringLiteral("before"));
+        QVERIFY(!QFileInfo::exists(back.library() + QStringLiteral(".bak")));
+    }
+
+    void whatDoesNotGoBackIsSaidAndStaysAsItWas_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("held");
+        QTest::addColumn<QString>("library");
+        QTest::newRow("library, open")
+            << QStringLiteral("library.sqlite3") << true << QStringLiteral("new");
+        QTest::newRow("library") << QStringLiteral("library.sqlite3") << false
+                                 << QStringLiteral("new");
+        QTest::newRow("what goes with it")
+            << QStringLiteral("library.sqlite3-wal") << true << QStringLiteral("new");
+        QTest::newRow("settings") << QStringLiteral("settings.ini") << false
+                                  << QStringLiteral("before");
+    }
+    void whatDoesNotGoBackIsSaidAndStaysAsItWas() {
+        QFETCH(QString, name);
+        QFETCH(bool, held);
+        QFETCH(QString, library);
+        WayBack back;
+        QVERIFY(back.isReady());
+        const auto path = back.path(QStringLiteral("data/")) + name;
+        const auto native = QDir::toNativeSeparators(path).toStdWString();
+        std::unique_ptr<Held> file;
+        if (held) {
+            file = std::make_unique<Held>(path);
+            QVERIFY(file->is());
+        } else {
+            QVERIFY(SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_READONLY)); // not replaced
+        }
+        QProcess updater;
+        back.start(updater);
+        QVERIFY(updater.waitForFinished(20'000));
+        QCOMPARE(updater.exitCode(), 10);
+        QCOMPARE(back.reason(), QStringLiteral("startup_crash_exit_0;data_not_restored"));
+        // The program goes back all the same.
+        QVERIFY(QFileInfo::exists(back.path(QStringLiteral("install/obsolete.txt"))));
+        file.reset();
+        QVERIFY(SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_NORMAL));
+        // Another name of it, or none.
+        SetFileAttributesW((native + L".failed-0.5.0").c_str(), FILE_ATTRIBUTE_NORMAL);
+        QCOMPARE(readSampleSqliteMarker(back.library()), library);
+        QCOMPARE(readFileBytes(back.settings()), QByteArray("theme=light\n"));
+        QVERIFY(!QFileInfo::exists(back.library() + QStringLiteral(".restoring")));
+        QVERIFY(!QFileInfo::exists(back.settings() + QStringLiteral(".restoring")));
     }
 #endif
 

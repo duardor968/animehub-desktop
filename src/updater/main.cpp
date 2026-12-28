@@ -588,15 +588,24 @@ bool moveFileWithRetry(const fs::path& src, const fs::path& dst) {
     return false;
 }
 
+// The copy is on the disk, whole, once this returns true.
 bool copyFileWithRetry(const fs::path& src, const fs::path& dst) {
-    std::error_code ec;
-    fs::create_directories(dst.parent_path(), ec);
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
         if (CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE) {
-            return true;
+            const HANDLE file =
+                CreateFileW(dst.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            const bool kept = file != INVALID_HANDLE_VALUE && FlushFileBuffers(file) != FALSE;
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+            }
+            if (kept) {
+                return true;
+            }
         }
         Sleep(kFileOpRetryDelayMs);
     }
+    DeleteFileW(dst.c_str());
     return false;
 }
 
@@ -806,30 +815,92 @@ void pruneEmptyParents(fs::path dir, const fs::path& stop_root) {
     }
 }
 
-void restoreDatabaseAndSettings(const Plan& plan) {
-    std::error_code ec;
-    if (!plan.dbBackupPath.empty() && fs::exists(plan.dbBackupPath, ec) && !plan.dbPath.empty()) {
-        if (fs::exists(plan.dbPath, ec)) {
-            const fs::path failed_db =
-                fs::path(plan.dbPath.wstring() + L".failed-" + utf8ToWide(plan.newVersion));
-            // An AnimeHub has it open: written under it, the library would be damaged.
-            if (!moveFileWithRetry(plan.dbPath, failed_db)) {
-                return;
-            }
+// What is to take the place of `target`: a copy of `backup` beside it, or `backup` itself when
+// there is no room for another.
+fs::path readyBeside(const fs::path& backup, const fs::path& target) {
+    const fs::path ready(target.wstring() + L".restoring");
+    return copyFileWithRetry(backup, ready) ? ready : backup;
+}
+
+// In one step: cut at any moment, `target` is whole, the file that was there or the one put back.
+bool takePlace(const fs::path& ready, const fs::path& target) {
+    if (moveFileWithRetry(ready, target)) {
+        return true;
+    }
+    DeleteFileW((target.wstring() + L".restoring").c_str());
+    return false;
+}
+
+// Whether an AnimeHub has the library open: written under it, it would be damaged.
+bool isInUse(const fs::path& library) {
+    for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
+        const HANDLE file = CreateFileW(library.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+            return false;
         }
-        // Remove stale WAL/SHM sidecars so SQLite never replays new-schema WAL onto old DB.
-        deleteFileWithRetry(fs::path(plan.dbPath.wstring() + L"-wal"));
-        deleteFileWithRetry(fs::path(plan.dbPath.wstring() + L"-shm"));
-        copyFileWithRetry(plan.dbBackupPath, plan.dbPath);
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+            return false;
+        }
+        Sleep(kFileOpRetryDelayMs);
     }
-    if (!plan.settingsBackupPath.empty() && fs::exists(plan.settingsBackupPath, ec) &&
-        !plan.settingsPath.empty()) {
-        copyFileWithRetry(plan.settingsBackupPath, plan.settingsPath);
+    return true;
+}
+
+// The library of the version before in the place of the one that the new version left, which is
+// kept as `library.sqlite3.failed-<version>`. There is always one with its name: without it,
+// AnimeHub would start with an empty one.
+bool restoreDatabase(const Plan& plan) {
+    if (isInUse(plan.dbPath)) {
+        return false;
     }
-    if (!plan.stateBackupPath.empty() && fs::exists(plan.stateBackupPath, ec) &&
-        !plan.statePath.empty()) {
-        copyFileWithRetry(plan.stateBackupPath, plan.statePath);
+    const auto beside = [&plan](const std::wstring& suffix) {
+        return fs::path(plan.dbPath.wstring() + suffix);
+    };
+    const fs::path ready = readyBeside(plan.dbBackupPath, plan.dbPath);
+    const std::wstring failed = L".failed-" + utf8ToWide(plan.newVersion);
+    DeleteFileW(beside(failed).c_str());
+    // Another name of the same file; the disks that know nothing of that, a copy if it fits.
+    if (CreateHardLinkW(beside(failed).c_str(), plan.dbPath.c_str(), nullptr) == FALSE) {
+        CopyFileW(plan.dbPath.c_str(), beside(failed).c_str(), FALSE);
     }
+    // What the new version had still to put in its library goes with it: SQLite would put it in the
+    // one before.
+    std::error_code ec;
+    const fs::path wal = beside(L"-wal");
+    const fs::path failed_wal = beside(failed + L"-wal");
+    const bool has_wal = fs::exists(wal, ec);
+    if (has_wal && !moveFileWithRetry(wal, failed_wal)) {
+        DeleteFileW(beside(L".restoring").c_str());
+        return false;
+    }
+    if (!takePlace(ready, plan.dbPath)) {
+        if (has_wal) {
+            moveFileWithRetry(failed_wal, wal);
+        }
+        return false;
+    }
+    deleteFileWithRetry(beside(L"-shm"));
+    return true;
+}
+
+// The person's data as it was before the new version; false when something stays as that one left
+// it.
+bool restoreData(const Plan& plan) {
+    std::error_code ec;
+    if (!plan.dbBackupPath.empty() && !plan.dbPath.empty() && fs::exists(plan.dbBackupPath, ec) &&
+        !restoreDatabase(plan)) {
+        return false;
+    }
+    bool restored = true;
+    for (const auto& [backup, target] : {std::pair(plan.settingsBackupPath, plan.settingsPath),
+                                         std::pair(plan.stateBackupPath, plan.statePath)}) {
+        if (!backup.empty() && !target.empty() && fs::exists(backup, ec)) {
+            restored = takePlace(readyBeside(backup, target), target) && restored;
+        }
+    }
+    return restored;
 }
 
 int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relaunch,
@@ -840,7 +911,6 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
     }
     Plan plan = *plan_opt;
     const fs::path work_dir = plan.installDir / L".update";
-    const fs::path journal_path = work_dir / L"journal.json";
     const fs::path rollback_path = work_dir / L"rollback.json";
 
     // 1. Wait for parent AnimeHub.exe to exit.
@@ -864,12 +934,7 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         }
     }
 
-    // 3. Write journal (applying).
-    writeTextFile(journal_path, "{\"state\":\"applying\",\"oldVersion\":\"" +
-                                    jsonEscape(plan.oldVersion) + "\",\"newVersion\":\"" +
-                                    jsonEscape(plan.newVersion) + "\"}\n");
-
-    // 4. Detect running mpv.exe: NEVER kill it; defer only engines/mpv/* to pending-engines.
+    // 3. Detect running mpv.exe: NEVER kill it; defer only engines/mpv/* to pending-engines.
     const fs::path mpv_exe = plan.installDir / L"engines" / L"mpv" / L"mpv.exe";
     const bool mpv_running = isExecutableRunningAtPath(mpv_exe);
 
@@ -901,7 +966,12 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
     std::vector<fs::path> newly_created;
 
     bool new_version_ran = false;
-    auto perform_rollback = [&](const std::string& reason, bool relaunch_old) {
+    auto perform_rollback = [&](std::string reason, bool relaunch_old) {
+        // Until the new version starts, nobody has changed them. Before the program: cut halfway,
+        // the new version opens the library of the one before, and not the other way round.
+        if (new_version_ran && !restoreData(plan)) {
+            reason += ";data_not_restored";
+        }
         for (const auto& p : newly_created) {
             deleteFileWithRetry(p);
             pruneEmptyParents(p.parent_path(), plan.installDir);
@@ -912,10 +982,6 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         if (plan.installedMode && !plan.oldVersion.empty()) {
             updateInnoDisplayVersion(plan.oldVersion);
         }
-        // Until the new version starts, nobody has changed them.
-        if (new_version_ran) {
-            restoreDatabaseAndSettings(plan);
-        }
 
         writeTextFile(rollback_path, "{\"failedVersion\":\"" + jsonEscape(plan.newVersion) +
                                          "\",\"restoredVersion\":\"" + jsonEscape(plan.oldVersion) +
@@ -924,7 +990,6 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         std::error_code clean_ec;
         fs::remove_all(plan.backupDir, clean_ec);
         fs::remove_all(plan.stagingDir, clean_ec);
-        fs::remove(journal_path, clean_ec);
         fs::remove(plan_path, clean_ec);
 
         if (relaunch_old && !no_rollback_relaunch) {
@@ -943,7 +1008,7 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         }
     };
 
-    // 5. Move replaced targets to backupDir and install staged files.
+    // 4. Move replaced targets to backupDir and install staged files.
     for (const auto& f : to_swap) {
         const fs::path rel_w = fs::path(utf8ToWide(f.relativePath));
         const fs::path dst = plan.installDir / rel_w;
@@ -963,7 +1028,7 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         }
     }
 
-    // 6. Delete obsolete files (backing them up first for rollback).
+    // 5. Delete obsolete files (backing them up first for rollback).
     for (const auto& rel : plan.filesToDelete) {
         if (mpv_running && startsWithCaseInsensitive(rel, "engines/mpv/")) {
             continue;
@@ -981,7 +1046,7 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         }
     }
 
-    // 7. Atomically swap installed-manifest.json.
+    // 6. Atomically swap installed-manifest.json.
     if (!plan.newInstalledManifestPath.empty() && fs::exists(plan.newInstalledManifestPath, ec)) {
         const fs::path manifest_dst = plan.installDir / L"installed-manifest.json";
         const fs::path manifest_bak = plan.backupDir / L"installed-manifest.json";
@@ -996,24 +1061,19 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         moveFileWithRetry(plan.newInstalledManifestPath, manifest_dst);
     }
 
-    // 8. Sync HKCU Uninstall DisplayVersion (ONLY when installed via Inno Setup).
+    // 7. Sync HKCU Uninstall DisplayVersion (ONLY when installed via Inno Setup).
     if (plan.installedMode) {
         updateInnoDisplayVersion(plan.newVersion);
     }
 
-    writeTextFile(journal_path, "{\"state\":\"verifying\",\"oldVersion\":\"" +
-                                    jsonEscape(plan.oldVersion) + "\",\"newVersion\":\"" +
-                                    jsonEscape(plan.newVersion) + "\"}\n");
-
     if (no_relaunch) {
         fs::remove_all(plan.backupDir, ec);
         fs::remove_all(plan.stagingDir, ec);
-        fs::remove(journal_path, ec);
         fs::remove(plan_path, ec);
         return 0;
     }
 
-    // 9. Relaunch AnimeHub.exe with `--post-update-verify <token>` and wait for Named Event.
+    // 8. Relaunch AnimeHub.exe with `--post-update-verify <token>` and wait for Named Event.
     const std::wstring event_name = L"Local\\AnimeHubUpdateHealthy_" + utf8ToWide(plan.verifyToken);
     HANDLE healthy_event = CreateEventW(nullptr, TRUE, FALSE, event_name.c_str());
     if (healthy_event == nullptr) {
@@ -1051,7 +1111,6 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         CloseHandle(pi.hProcess);
         fs::remove_all(plan.backupDir, ec);
         fs::remove_all(plan.stagingDir, ec);
-        fs::remove(journal_path, ec);
         fs::remove(plan_path, ec);
         return 0;
     }
