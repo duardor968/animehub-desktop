@@ -145,17 +145,19 @@ SettingsPage {
                  page.app.mpvVersion !== "" ? "mpv " + page.app.mpvVersion : "mpv del sistema",
                  "SQLite " + page.app.sqliteVersion, "GNU GPL 3.0 o posterior"].join(" · ")
 
-        Button {
-            visible: page.licenseFile.toString() !== ""
-            text: "Licencia"
-            Accessible.name: "Ver la licencia"
-            onClicked: page.app.openUrl(page.licenseFile)
-        }
-        Button {
-            visible: page.noticeFile.toString() !== ""
-            text: "Terceros"
-            Accessible.name: "Ver las licencias de terceros"
-            onClicked: page.app.openUrl(page.noticeFile)
+        Bar {
+            Button {
+                wanted: page.licenseFile.toString() !== ""
+                text: "Licencia"
+                Accessible.name: "Ver la licencia"
+                onClicked: page.app.openUrl(page.licenseFile)
+            }
+            Button {
+                wanted: page.noticeFile.toString() !== ""
+                text: "Terceros"
+                Accessible.name: "Ver las licencias de terceros"
+                onClicked: page.app.openUrl(page.noticeFile)
+            }
         }
     }
 }

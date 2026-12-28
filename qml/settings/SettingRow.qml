@@ -25,11 +25,14 @@ Item {
     property alias divided: divider.visible
     default property alias content: slot.data
 
-    // What a name keeps beside a long value.
+    // What a name keeps beside a long value or a long bar.
     readonly property int nameWidth: 180
+    // The widest its controls may be: what a Bar of them has `available`.
+    readonly property real room: below ? width : width - 24 - Math.min(nameWidth, title.implicitWidth
+                                                                       + (mark.visible ? mark.width + 4 : 0))
     readonly property string shownDetail: detail !== "" ? detail : unavailable
     // Rows taller than one control line keep the name level with their first line.
-    readonly property bool tall: end.implicitHeight > Tokens.primaryHeight && shownDetail === ""
+    readonly property bool tall: end.implicitHeight > Tokens.controlHeight && shownDetail === ""
     readonly property real nameLine: title.height / Math.max(1, title.lineCount)
 
     Layout.fillWidth: true
@@ -106,11 +109,7 @@ Item {
         id: end
 
         // A long value gives way down to the room its name keeps.
-        readonly property real room: row.width - 24
-                                     - Math.min(row.nameWidth, title.implicitWidth
-                                                + (mark.visible ? mark.width + 4 : 0))
-
-        width: row.below ? row.width : Math.min(implicitWidth, room)
+        width: row.below ? row.width : Math.min(implicitWidth, row.room)
         x: row.width - width
         y: row.below ? name.y + name.height + 8 : row.tall ? 10 : (row.height - height) / 2
         spacing: 0
@@ -168,7 +167,7 @@ Item {
         ToolTip.timeout: Tokens.tooltipTimeout
         ToolTip.text: row.unavailable
 
-        FocusRing { target: reasonTarget; radiusInside: Tokens.fieldRadius }
+        FocusRing { target: reasonTarget; radiusInside: Tokens.controlRadius }
     }
 
     Rectangle {

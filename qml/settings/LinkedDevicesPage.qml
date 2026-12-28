@@ -44,14 +44,17 @@ SettingsPage {
         id: naming
         visible: !page.remote.registered
         label: "Nombre de este equipo"
+        below: width < 540
 
-        // The field in Ajustes' column of lists and fields, its button under it, as MyJDownloader's
-        // sign-in.
-        ColumnLayout {
-            spacing: 8
+        Bar {
+            id: joining
+            available: naming.room
 
-            SettingField {
+            TextField {
                 id: deviceName
+                // Under the name, from edge to edge.
+                readonly property real fullWidth: naming.below ? naming.room - activate.width : 240
+                width: fullWidth - joining.lacking
                 text: page.remote.suggestedName
                 maximumLength: 80
                 Accessible.name: naming.label
@@ -60,7 +63,6 @@ SettingsPage {
             Button {
                 id: activate
                 highlighted: true
-                Layout.alignment: Qt.AlignRight
                 text: "Activar vinculación"
                 enabled: !page.remote.busy && deviceName.text.trim().length > 0
                 onClicked: page.remote.registerDevice(deviceName.text)
@@ -89,50 +91,52 @@ SettingsPage {
         sentence: true
         below: coded
 
-        Label {
-            visible: pairing.coded
-            text: page.remote.code
-            font.family: Tokens.display
-            font.pixelSize: Tokens.titleSize
-            font.weight: Font.DemiBold
-            font.letterSpacing: 2
-            Accessible.name: "Código de vinculación: " + text
-        }
-        ToolButton {
-            id: copy
-            property bool copied: false
-            visible: pairing.coded
-            text: copied ? "Copiado" : "Copiar el código"
-            display: T.AbstractButton.IconOnly
-            icon.source: Theme.source(copied ? Theme.icon.check : Theme.icon.copy)
-            icon.width: 16
-            icon.height: 16
-            icon.color: copied ? Tokens.success : "transparent"
-            ToolTip.visible: hovered || copied || (activeFocus && InputModality.keyboard)
-            ToolTip.delay: copied ? 0 : Tokens.tooltipDelay
-            Accessible.name: text
-            onClicked: {
-                page.remote.copyCode()
-                copied = true
-                copiedTimer.restart()
+        Bar {
+            Label {
+                wanted: pairing.coded
+                height: parent.height
+                leftPadding: 18
+                rightPadding: 10
+                verticalAlignment: Text.AlignVCenter
+                text: page.remote.code
+                font.family: Tokens.display
+                font.pixelSize: Tokens.titleSize
+                font.weight: Font.DemiBold
+                font.letterSpacing: 2
+                Accessible.name: "Código de vinculación: " + text
             }
-            Timer {
-                id: copiedTimer
-                interval: 1500
-                onTriggered: copy.copied = false
+            ToolButton {
+                id: copy
+                property bool copied: false
+                wanted: pairing.coded
+                text: copied ? "Copiado" : "Copiar el código"
+                display: T.AbstractButton.IconOnly
+                icon.source: Theme.source(copied ? Theme.icon.check : Theme.icon.copy)
+                icon.width: 16
+                icon.height: 16
+                icon.color: copied ? Tokens.success : "transparent"
+                ToolTip.visible: hovered || copied || (activeFocus && InputModality.keyboard)
+                ToolTip.delay: copied ? 0 : Tokens.tooltipDelay
+                Accessible.name: text
+                onClicked: {
+                    page.remote.copyCode()
+                    copied = true
+                    copiedTimer.restart()
+                }
+                Timer {
+                    id: copiedTimer
+                    interval: 1500
+                    onTriggered: copy.copied = false
+                }
             }
-        }
-        Item {
-            visible: pairing.coded
-            Layout.fillWidth: true
-        }
-        Button {
-            id: generate
-            text: pairing.coded ? "Generar otro código" : "Generar código"
-            enabled: !page.remote.busy
-            onClicked: {
-                page.justLinked = false
-                page.remote.generatePairingCode()
+            Button {
+                id: generate
+                text: pairing.coded ? "Generar otro código" : "Generar código"
+                enabled: !page.remote.busy
+                onClicked: {
+                    page.justLinked = false
+                    page.remote.generatePairingCode()
+                }
             }
         }
     }

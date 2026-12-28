@@ -56,44 +56,45 @@ SettingRow {
         Layout.fillWidth: true
     }
 
-    Button {
-        visible: row.updater.state === "uptodate" || row.updater.checking
-        enabled: !row.updater.checking
-        text: "Buscar actualizaciones"
-        onClicked: row.updater.checkNow()
-    }
-    Button {
-        visible: row.updater.downloading
-        enabled: row.updater.state === "downloading"
-        text: "Cancelar"
-        Accessible.name: "Cancelar la descarga de la actualización"
-        onClicked: row.updater.cancelDownload()
-    }
-    Button {
-        highlighted: true
-        visible: row.updater.available && !row.updater.manualOnly
-        text: "Descargar"
-        onClicked: row.updater.downloadNow()
-    }
-    Button {
-        highlighted: visible && !row.updater.error
-        flat: row.updater.error
-        visible: row.updater.error || (row.updater.available && row.updater.manualOnly)
-        text: "Descargar manualmente"
-        Accessible.name: "Descargar la actualización manualmente"
-        onClicked: row.updater.openManualDownload()
-    }
-    Button {
-        highlighted: true
-        visible: row.updater.ready
-        enabled: !row.updater.busy
-        text: "Actualizar y reiniciar"
-        onClicked: row.updater.requestApply()
-    }
-    Button {
-        highlighted: true
-        visible: row.updater.error
-        text: "Reintentar"
-        onClicked: row.updater.checkNow()
+    Bar {
+        Button {
+            wanted: row.updater.state === "uptodate" || row.updater.checking
+            enabled: !row.updater.checking
+            text: "Buscar actualizaciones"
+            onClicked: row.updater.checkNow()
+        }
+        Button {
+            wanted: row.updater.downloading
+            enabled: row.updater.state === "downloading"
+            text: "Cancelar"
+            Accessible.name: "Cancelar la descarga de la actualización"
+            onClicked: row.updater.cancelDownload()
+        }
+        Button {
+            highlighted: true
+            wanted: row.updater.available && !row.updater.manualOnly
+            text: "Descargar"
+            onClicked: row.updater.downloadNow()
+        }
+        Button {
+            highlighted: true
+            wanted: row.updater.ready
+            enabled: !row.updater.busy
+            text: "Actualizar y reiniciar"
+            onClicked: row.updater.requestApply()
+        }
+        Button {
+            highlighted: true
+            wanted: row.updater.error
+            text: "Reintentar"
+            onClicked: row.updater.checkNow()
+        }
+        Button {
+            highlighted: !row.updater.error
+            wanted: row.updater.error || (row.updater.available && row.updater.manualOnly)
+            text: "Descargar manualmente"
+            Accessible.name: "Descargar la actualización manualmente"
+            onClicked: row.updater.openManualDownload()
+        }
     }
 }

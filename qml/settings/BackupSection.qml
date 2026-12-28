@@ -116,23 +116,26 @@ ColumnLayout {
         detailColor: Tokens.warning
         sentence: true
 
-        ToolButton {
-            visible: section.backup.missingEpisodes > 0
-            display: AbstractButton.IconOnly
-            icon.source: Theme.source(Theme.icon.cancel)
-            icon.width: 14
-            icon.height: 14
-            text: "Descartar el aviso"
-            onClicked: {
-                finding.forceActiveFocus(InputModality.reason)
-                section.backup.dismissMissing()
+        Bar {
+            Button {
+                id: finding
+                text: "Buscar en este equipo…"
+                Accessible.name: "Buscar tus episodios en este equipo"
+                enabled: section.idle
+                onClicked: folderDialog.open()
             }
-        }
-        Button {
-            id: finding
-            text: "Buscar tus episodios en este equipo…"
-            enabled: section.idle
-            onClicked: folderDialog.open()
+            ToolButton {
+                wanted: section.backup.missingEpisodes > 0
+                display: AbstractButton.IconOnly
+                icon.source: Theme.source(Theme.icon.cancel)
+                icon.width: 14
+                icon.height: 14
+                text: "Descartar el aviso"
+                onClicked: {
+                    finding.forceActiveFocus(InputModality.reason)
+                    section.backup.dismissMissing()
+                }
+            }
         }
     }
 
@@ -140,27 +143,29 @@ ColumnLayout {
         visible: section.backup.linkedText !== ""
         label: section.backup.linkedText
 
-        ToolButton {
-            display: AbstractButton.IconOnly
-            icon.source: Theme.source(Theme.icon.cancel)
-            icon.width: 14
-            icon.height: 14
-            enabled: section.idle
-            text: "Conservar los enlaces"
-            onClicked: {
-                finding.forceActiveFocus(InputModality.reason)
-                section.backup.keepLink()
+        Bar {
+            Button {
+                id: undoLink
+                text: "Deshacer"
+                onVisibleChanged: if (visible && finding.activeFocus && searchDialog.linked) searchDialog.leave()
+                enabled: section.idle
+                onClicked: {
+                    finding.forceActiveFocus(InputModality.reason)
+                    section.askedHere = true
+                    section.backup.undoLink()
+                }
             }
-        }
-        Button {
-            id: undoLink
-            text: "Deshacer"
-            onVisibleChanged: if (visible && finding.activeFocus && searchDialog.linked) searchDialog.leave()
-            enabled: section.idle
-            onClicked: {
-                finding.forceActiveFocus(InputModality.reason)
-                section.askedHere = true
-                section.backup.undoLink()
+            ToolButton {
+                display: AbstractButton.IconOnly
+                icon.source: Theme.source(Theme.icon.cancel)
+                icon.width: 14
+                icon.height: 14
+                enabled: section.idle
+                text: "Conservar los enlaces"
+                onClicked: {
+                    finding.forceActiveFocus(InputModality.reason)
+                    section.backup.keepLink()
+                }
             }
         }
     }

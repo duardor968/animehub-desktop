@@ -66,56 +66,63 @@ SettingsPage {
             visible: page.signingIn
             running: visible
         }
-        // One button for the three: what it does changes, and the keyboard stays in it.
-        Button {
-            id: session
-            highlighted: !page.signingIn && (!page.connected || page.expired)
-            text: page.signingIn ? "Cancelar" : highlighted ? "Iniciar sesión" : "Cerrar sesión"
-            onClicked: {
-                if (page.signingIn)
-                    page.anilist.cancelSignIn()
-                else if (highlighted)
-                    page.anilist.signIn()
-                else
-                    page.leave()
+        Bar {
+            // One button for the three: what it does changes, and the keyboard stays in it.
+            Button {
+                id: session
+                highlighted: !page.signingIn && (!page.connected || page.expired)
+                text: page.signingIn ? "Cancelar" : highlighted ? "Iniciar sesión" : "Cerrar sesión"
+                onClicked: {
+                    if (page.signingIn)
+                        page.anilist.cancelSignIn()
+                    else if (highlighted)
+                        page.anilist.signIn()
+                    else
+                        page.leave()
+                }
             }
-        }
-        Button {
-            visible: page.expired
-            text: "Cerrar sesión"
-            onClicked: page.leave()
+            Button {
+                wanted: page.expired
+                text: "Cerrar sesión"
+                onClicked: page.leave()
+            }
         }
     }
 
     SettingRow {
+        id: lostRow
         visible: page.signingIn && page.lost
         label: "¿El navegador no ha vuelto a AnimeHub?"
         detail: "Pega aquí la dirección en la que se quedó."
         below: true
 
-        SettingField {
-            id: address
-            room: 420
-            placeholderText: "animehub://anilist#access_token=…"
-            Accessible.name: "Dirección en la que se quedó el navegador"
-            onAccepted: if (paste.enabled) paste.click()
-        }
-        Button {
-            id: paste
-            text: "Iniciar sesión"
-            enabled: address.text.trim() !== ""
-            onClicked: {
-                page.anilist.finishSignIn(address.text)
-                address.clear()
+        Bar {
+            id: pasting
+            available: lostRow.room
+
+            TextField {
+                id: address
+                readonly property real fullWidth: 420
+                width: fullWidth - pasting.lacking
+                placeholderText: "animehub://anilist#access_token=…"
+                Accessible.name: "Dirección en la que se quedó el navegador"
+                onAccepted: if (paste.enabled) paste.click()
             }
-        }
-        Item { Layout.fillWidth: true }
-        Button {
-            flat: true
-            visible: page.anilist.signInPage.toString() !== ""
-            text: "Abrir otra vez"
-            Accessible.name: "Abrir otra vez la página de AniList en el navegador"
-            onClicked: page.app.openUrl(page.anilist.signInPage)
+            Button {
+                id: paste
+                text: "Iniciar sesión"
+                enabled: address.text.trim() !== ""
+                onClicked: {
+                    page.anilist.finishSignIn(address.text)
+                    address.clear()
+                }
+            }
+            Button {
+                wanted: page.anilist.signInPage.toString() !== ""
+                text: "Abrir otra vez"
+                Accessible.name: "Abrir otra vez la página de AniList en el navegador"
+                onClicked: page.app.openUrl(page.anilist.signInPage)
+            }
         }
     }
 
@@ -188,23 +195,25 @@ SettingsPage {
             visible: page.anilist.checkingIncoming
             running: visible
         }
-        Button {
-            visible: page.anilist.canUndoIncoming
-            text: "Deshacer"
-            onClicked: {
-                bring.forceActiveFocus(InputModality.reason)
-                page.anilist.undoIncoming()
-                page.brought = ""
+        Bar {
+            Button {
+                wanted: page.anilist.canUndoIncoming
+                text: "Deshacer"
+                onClicked: {
+                    bring.forceActiveFocus(InputModality.reason)
+                    page.anilist.undoIncoming()
+                    page.brought = ""
+                }
             }
-        }
-        Button {
-            id: bring
-            text: "Comprobar"
-            enabled: !page.anilist.checkingIncoming
-            Accessible.name: "Comprobar si hay progreso que traer de AniList"
-            onClicked: {
-                page.asked = true
-                page.anilist.checkIncoming()
+            Button {
+                id: bring
+                text: "Comprobar"
+                enabled: !page.anilist.checkingIncoming
+                Accessible.name: "Comprobar si hay progreso que traer de AniList"
+                onClicked: {
+                    page.asked = true
+                    page.anilist.checkIncoming()
+                }
             }
         }
     }

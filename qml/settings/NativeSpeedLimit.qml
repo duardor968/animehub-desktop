@@ -1,11 +1,10 @@
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// The speed limit in one line, in Ajustes and in the popup of Descargas: its switch, how much and in
+// The speed limit as one bar, in Ajustes and in the popup of Descargas: its switch, how much and in
 // which unit. Every edit applies at once.
-Item {
+Bar {
     id: editor
 
     required property AppSettings settings
@@ -69,9 +68,6 @@ Item {
         syncFromSettings(true)
     }
 
-    implicitWidth: line.implicitWidth
-    implicitHeight: line.implicitHeight
-
     Component.onCompleted: resetFromSettings()
 
     Connections {
@@ -82,46 +78,41 @@ Item {
         }
     }
 
-    RowLayout {
-        id: line
-        anchors.fill: parent
-        spacing: 8
-
-        Switch {
-            id: toggle
-            Accessible.name: "Límite de velocidad"
-            onToggled: editor.settings.nativeLimitEnabled = checked
+    Switch {
+        id: toggle
+        height: parent.height
+        leftPadding: 14
+        rightPadding: 14
+        Accessible.name: "Límite de velocidad"
+        onToggled: editor.settings.nativeLimitEnabled = checked
+    }
+    TextField {
+        id: valueField
+        width: 88
+        enabled: toggle.checked
+        horizontalAlignment: Text.AlignRight
+        selectByMouse: true
+        inputMethodHints: Qt.ImhFormattedNumbersOnly
+        validator: RegularExpressionValidator {
+            regularExpression: /[0-9]*([.,][0-9]{0,2})?/
         }
+        Accessible.name: "Velocidad máxima"
+        onEditingFinished: editor.commit()
+        onAccepted: editor.commit()
+    }
+    SegmentedControl {
+        enabled: toggle.checked
+        Accessible.name: "Unidad"
 
-        TextField {
-            id: valueField
-            Layout.preferredWidth: 88
-            enabled: toggle.checked
-            horizontalAlignment: Text.AlignRight
-            selectByMouse: true
-            inputMethodHints: Qt.ImhFormattedNumbersOnly
-            validator: RegularExpressionValidator {
-                regularExpression: /[0-9]*([.,][0-9]{0,2})?/
-            }
-            Accessible.name: "Velocidad máxima"
-            onEditingFinished: editor.commit()
-            onAccepted: editor.commit()
+        SegmentButton {
+            text: "MB/s"
+            selected: editor.inMB
+            onClicked: editor.choose(true)
         }
-
-        SegmentedControl {
-            enabled: toggle.checked
-            Accessible.name: "Unidad"
-
-            SegmentButton {
-                text: "MB/s"
-                selected: editor.inMB
-                onClicked: editor.choose(true)
-            }
-            SegmentButton {
-                text: "KB/s"
-                selected: !editor.inMB
-                onClicked: editor.choose(false)
-            }
+        SegmentButton {
+            text: "KB/s"
+            selected: !editor.inMB
+            onClicked: editor.choose(false)
         }
     }
 }

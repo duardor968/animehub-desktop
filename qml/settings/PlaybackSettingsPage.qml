@@ -97,19 +97,20 @@ SettingsPage {
                 color: Tokens.secondary
                 wrapMode: Text.Wrap
             }
-            Button {
-                flat: true
-                text: page.suggestion.action ?? ""
-                onClicked: suggested.answer(true)
-            }
-            ToolButton {
-                display: T.AbstractButton.IconOnly
-                icon.source: Theme.source(Theme.icon.cancel)
-                icon.width: 12
-                icon.height: 12
-                text: page.suggestion.dismiss ?? ""
-                Accessible.name: text
-                onClicked: suggested.answer(false)
+            Bar {
+                Button {
+                    text: page.suggestion.action ?? ""
+                    onClicked: suggested.answer(true)
+                }
+                ToolButton {
+                    display: T.AbstractButton.IconOnly
+                    icon.source: Theme.source(Theme.icon.cancel)
+                    icon.width: 12
+                    icon.height: 12
+                    text: page.suggestion.dismiss ?? ""
+                    Accessible.name: text
+                    onClicked: suggested.answer(false)
+                }
             }
         }
         Rectangle {

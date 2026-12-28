@@ -200,29 +200,31 @@ SettingsPage {
         visible: root.selectedMode === ProxyView.Manual
         label: "Servidor y puerto"
 
-        TextField {
-            id: hostField
-            objectName: "proxyHostField"
-            Layout.preferredWidth: 210
-            placeholderText: "proxy.ejemplo.com"
-            Accessible.name: "Servidor proxy"
-            onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
-            onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
-        }
-        TextField {
-            id: portField
-            objectName: "proxyPortField"
-            Layout.preferredWidth: 80
-            placeholderText: "8080"
-            horizontalAlignment: Text.AlignHCenter
-            inputMethodHints: Qt.ImhDigitsOnly
-            validator: IntValidator {
-                bottom: 1
-                top: 65535
+        Bar {
+            TextField {
+                id: hostField
+                objectName: "proxyHostField"
+                width: 210
+                placeholderText: "proxy.ejemplo.com"
+                Accessible.name: "Servidor proxy"
+                onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
+                onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
             }
-            Accessible.name: "Puerto del proxy"
-            onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
-            onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
+            TextField {
+                id: portField
+                objectName: "proxyPortField"
+                width: 84
+                placeholderText: "8080"
+                horizontalAlignment: Text.AlignHCenter
+                inputMethodHints: Qt.ImhDigitsOnly
+                validator: IntValidator {
+                    bottom: 1
+                    top: 65535
+                }
+                Accessible.name: "Puerto del proxy"
+                onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
+                onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
+            }
         }
     }
 
@@ -243,32 +245,34 @@ SettingsPage {
         info: Qt.platform.os === "windows" ? "Se guardan en el Administrador de credenciales de Windows."
                                            : "Se guardan en el llavero del sistema."
 
-        TextField {
-            id: userField
-            objectName: "proxyUserField"
-            Layout.preferredWidth: 150
-            placeholderText: "Usuario"
-            Accessible.name: "Usuario del proxy"
-            onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
-            onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
-        }
-        TextField {
-            id: passField
-            objectName: "proxyPasswordField"
-            readonly property bool kept: root.proxy.hasStoredPassword && root.keepExistingPassword
+        Bar {
+            TextField {
+                id: userField
+                objectName: "proxyUserField"
+                width: 150
+                placeholderText: "Usuario"
+                Accessible.name: "Usuario del proxy"
+                onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
+                onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
+            }
+            TextField {
+                id: passField
+                objectName: "proxyPasswordField"
+                readonly property bool kept: root.proxy.hasStoredPassword && root.keepExistingPassword
 
-            Layout.preferredWidth: 150
-            echoMode: TextInput.Password
-            placeholderText: kept ? "Guardada" : "Contraseña"
-            Accessible.name: "Contraseña del proxy"
-            Accessible.description: kept ? "Guardada; vacía, se mantiene" : ""
-            ToolTip.visible: kept && text.length === 0
-                             && (hovered || (activeFocus && InputModality.keyboard))
-            ToolTip.delay: Tokens.tooltipDelay
-            ToolTip.timeout: Tokens.tooltipTimeout
-            ToolTip.text: "Déjala vacía para mantener la guardada"
-            onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
-            onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
+                width: 150
+                echoMode: TextInput.Password
+                placeholderText: kept ? "Guardada" : "Contraseña"
+                Accessible.name: "Contraseña del proxy"
+                Accessible.description: kept ? "Guardada; vacía, se mantiene" : ""
+                ToolTip.visible: kept && text.length === 0
+                                 && (hovered || (activeFocus && InputModality.keyboard))
+                ToolTip.delay: Tokens.tooltipDelay
+                ToolTip.timeout: Tokens.tooltipTimeout
+                ToolTip.text: "Déjala vacía para mantener la guardada"
+                onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
+                onAccepted: if (saveManualButton.enabled) root.saveManualDraft()
+            }
         }
     }
 
@@ -310,22 +314,24 @@ SettingsPage {
             Accessible.role: root.proxy.testState === "error" ? Accessible.AlertMessage
                                                               : Accessible.StaticText
         }
-        Button {
-            objectName: "proxyTestButton"
-            text: "Probar conexión"
-            enabled: !root.proxy.testing
-            onClicked: root.selectedMode === ProxyView.Manual ? root.runManualTest()
-                                                              : root.proxy.testConnection()
-        }
-        Button {
-            id: saveManualButton
-            visible: root.selectedMode === ProxyView.Manual
-            highlighted: true
-            objectName: "proxySaveButton"
-            text: "Guardar"
-            enabled: !root.proxy.testing && root.manualDirty && root.manualInputsPlausible
-            Accessible.name: "Guardar el proxy manual"
-            onClicked: root.saveManualDraft()
+        Bar {
+            Button {
+                id: saveManualButton
+                wanted: root.selectedMode === ProxyView.Manual
+                highlighted: true
+                objectName: "proxySaveButton"
+                text: "Guardar"
+                enabled: !root.proxy.testing && root.manualDirty && root.manualInputsPlausible
+                Accessible.name: "Guardar el proxy manual"
+                onClicked: root.saveManualDraft()
+            }
+            Button {
+                objectName: "proxyTestButton"
+                text: "Probar conexión"
+                enabled: !root.proxy.testing
+                onClicked: root.selectedMode === ProxyView.Manual ? root.runManualTest()
+                                                                  : root.proxy.testConnection()
+            }
         }
     }
 }

@@ -80,17 +80,19 @@ SettingsPage {
         label: "Carpeta"
         detail: page.settings.nativeDownloadDirectory
 
-        Button {
-            text: "Abrir"
-            onClicked: if (!page.app.openDownloadFolder()) page.app.message("La carpeta de descargas no está disponible.", true)
-            Accessible.name: "Abrir la carpeta de descargas"
-        }
-        Button {
-            // A profile opened with --data-dir keeps its downloads inside it.
-            enabled: !page.settings.isolated
-            text: "Cambiar…"
-            onClicked: folderDialog.open()
-            Accessible.name: "Cambiar la carpeta de descargas"
+        Bar {
+            Button {
+                text: "Abrir"
+                onClicked: if (!page.app.openDownloadFolder()) page.app.message("La carpeta de descargas no está disponible.", true)
+                Accessible.name: "Abrir la carpeta de descargas"
+            }
+            Button {
+                // A profile opened with --data-dir keeps its downloads inside it.
+                enabled: !page.settings.isolated
+                text: "Cambiar…"
+                onClicked: folderDialog.open()
+                Accessible.name: "Cambiar la carpeta de descargas"
+            }
         }
     }
 
@@ -279,16 +281,18 @@ SettingsPage {
         label: "Aplicación JDownloader"
         detail: page.settings.jdExecutable ? page.nativePath(page.settings.jdExecutable) : "Sin elegir"
 
-        Button {
-            visible: page.settings.jdExecutable !== ""
-            text: "Abrir"
-            onClicked: page.jd.launch()
-            Accessible.name: "Abrir JDownloader"
-        }
-        Button {
-            text: "Elegir…"
-            onClicked: jdFile.open()
-            Accessible.name: "Elegir la aplicación JDownloader"
+        Bar {
+            Button {
+                wanted: page.settings.jdExecutable !== ""
+                text: "Abrir"
+                onClicked: page.jd.launch()
+                Accessible.name: "Abrir JDownloader"
+            }
+            Button {
+                text: "Elegir…"
+                onClicked: jdFile.open()
+                Accessible.name: "Elegir la aplicación JDownloader"
+            }
         }
     }
 
