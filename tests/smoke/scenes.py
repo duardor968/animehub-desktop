@@ -822,6 +822,8 @@ def downloads_offline(app, shot):
     app.click("Descargar, Nagisa no Orchestra")
     app.until("it waits for the connection", lambda: app.sees(like="Sin conexión"))
     shot(app, "page")
+    app.page("Biblioteca")
+    shot(app, "bar")
 
 
 @group("downloads-cut", transfers=True, prepare=lambda run, profile: run.gate.clear())

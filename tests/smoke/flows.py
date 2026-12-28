@@ -75,8 +75,11 @@ def count(app, query):
 
 def files(app, title):
     """The episodes of a work on the disk, whole: {file name: size}."""
-    folder = app.profile / "downloads" / title
-    return {file.name: file.stat().st_size for file in folder.glob("*.mp4")}
+    found = {}
+    for file in (app.profile / "downloads" / title).glob("*.mp4"):
+        with contextlib.suppress(FileNotFoundError):  # the app may take it away meanwhile
+            found[file.name] = file.stat().st_size
+    return found
 
 
 # ---- Downloads
