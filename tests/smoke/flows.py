@@ -1726,6 +1726,7 @@ def home(app):
     # The queue is read once the page is there, and takes from the row what it already holds.
     app.until("the queue is read", lambda: "Hibari Station" not in shelf(app, "Para descargar"))
     expect(shelf(app, "Para ver")[0] == "Hibari Station", "what goes on first")
+    expect(not app.sees(type="HomeDiscovery", hidden=True), "what others follow not even asked for")
 
 
 @flow("home-changes", transfers=True, prepare=slow_downloads)
@@ -2166,6 +2167,7 @@ def first_files(app):
 def first_one(app):
     """A home with one anime is not left empty under it."""
     app.until("what others follow", lambda: app.sees("Episodios recientes"))
+    expect(app.sees(type="HomeDiscovery"), "in its own part")
 
 
 @flow("order-kept", settings={"ui/library/order": "3", "ui/library/orderReversed": "true", "ui/library/view": "list"})
@@ -2195,7 +2197,9 @@ def order_by_columns(app):
     app.settle()
     expect(head("Título") == "Orden ascendente", f"by title from the start, not «{head('Título')}»")
     first = titles()
-    for name in ("Vistos", "En disco", "Emisión"):
+    # A smaller screen keeps the window narrower, and there «Emisión» has no column.
+    airing = ["Emisión"] if app.js("window.width") >= 1366 else []
+    for name in ["Vistos", "En disco", *airing]:
         app.click(f"Ordenar por {name}")
         one, way = titles(), head(name)
         app.click(f"Ordenar por {name}")
@@ -2547,15 +2551,16 @@ def choose_all(app):
     app.key("Ctrl+A")
     expect(not app.sees(in_=CHOSEN), "nothing chosen out of the posters")
     # The bar rises from the foot of the page, and leaves the same way with what it said.
+    app.js("app.library.search = ''")
     app.click("Animes", role="ListItem")
-    where = "[y, facts.chosen].join('|')"
-    foot = app.js("parent.height", **CHOSEN)
+    where = "[parent.y, facts.chosen].join('|')"
+    foot, tall = (app.js(what, hidden=True, **CHOSEN) for what in ("parent.parent.height", "height"))
     for keys, coming in (("Ctrl+A", True), ("Esc", False)):
         app.send("key", text=keys, quick=True)
-        way = app.frames(where, 24, **CHOSEN)
+        way = app.frames(where, 24, hidden=True, **CHOSEN)
         ys = [float(step.split("|")[0]) for step in way]
         expect(ys == sorted(ys, reverse=coming) and len(set(ys)) >= 8, f"the bar to move, not {ys}")
-        expect((ys[-1] if coming else ys[0]) < foot - 50 and (ys[0] if coming else ys[-1]) > foot - 50, f"all of it: {ys}")
+        expect((ys[-1] if coming else ys[0]) <= foot - tall < (ys[0] if coming else ys[-1]), f"all of it: {ys}")
         expect(all(step.endswith(f"{total} animes") for step in way), f"saying {total}, not {way}")
 
 

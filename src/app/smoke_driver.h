@@ -649,6 +649,12 @@ private:
         const auto sequence = QKeySequence::fromString(keys, QKeySequence::PortableText);
         if (sequence.isEmpty())
             return fail(QStringLiteral("no such key: ") + keys);
+        const auto done = [this, quick]() -> QJsonValue {
+            if (!quick)
+                return settle();
+            stage_.draw();
+            return true;
+        };
         const auto combination = sequence[0];
         const auto code = combination.key();
         // What has the keyboard may keep the keys for itself, as a text does Ctrl+A.
@@ -671,15 +677,12 @@ private:
             });
             if (matches) {
                 QMetaObject::invokeMethod(object, "activated");
-                return settle();
+                return done();
             }
         }
         key(code, combination.keyboardModifiers(),
             code == Qt::Key_Space ? QStringLiteral(" ") : QString());
-        if (!quick)
-            return settle();
-        stage_.draw();
-        return true;
+        return done();
     }
 
     // JavaScript in the scope of an object of the interface (the window by default); a wait
