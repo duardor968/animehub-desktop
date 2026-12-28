@@ -2931,6 +2931,24 @@ def browse_one_year(app):
     expect(not app.sees("Quitar filtros"), "nothing to take away")
 
 
+@flow("tooltip-under-dialog")
+def tooltip_under_dialog(app):
+    """What a button says goes away with a dialog opened by the keyboard, or never comes."""
+    button = {"like": "Ajustes", "type": "ToolButton"}
+    said = "ToolTip.toolTip.visible"
+    app.hover(**button)
+    app.wait(f"{said} && ToolTip.toolTip.text.startsWith('Ajustes')", **button)
+    app.key("Ctrl+,")
+    expect(app.sees("Apariencia", type="ItemDelegate"), "Ajustes open")
+    expect(not app.js(said, **button), "nothing of it over Ajustes")
+    app.key("Esc")
+    app.send("away")
+    app.hover(**button)
+    app.key("Ctrl+,")
+    time.sleep(1.2)
+    expect(not app.js(said, **button), "nor once its time comes")
+
+
 @flow("storage-choice")
 def storage_choice(app):
     """Only what has something to move is chosen, one by one or all of them."""
