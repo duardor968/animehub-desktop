@@ -104,14 +104,17 @@ Bar {
         enabled: toggle.checked
         Accessible.name: "Unidad"
 
+        // Off, none of them looks on.
         SegmentButton {
             text: "MB/s"
             selected: editor.inMB
+            checked: selected && enabled
             onClicked: editor.choose(true)
         }
         SegmentButton {
             text: "KB/s"
             selected: !editor.inMB
+            checked: selected && enabled
             onClicked: editor.choose(false)
         }
     }
