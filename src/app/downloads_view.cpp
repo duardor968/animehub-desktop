@@ -482,6 +482,9 @@ QString episodesInText(const QList<double>& numbers) {
     return text.isEmpty() ? text : text.first(1).toLower() + text.sliced(1);
 }
 
+// How often JDownloader is asked how far it is.
+constexpr std::chrono::milliseconds kJdownloaderLook = std::chrono::seconds(5);
+
 // What transfers and gets nothing for want of connection says; the transfers wait for it on their
 // own.
 const auto kDisconnected = QStringLiteral("Sin conexión · Se reanuda al volver");
@@ -813,16 +816,17 @@ void DownloadsView::setConnectionProbe(ConnectionProbe probe, std::chrono::milli
     quiet_ = quiet;
 }
 
+std::chrono::milliseconds DownloadsView::quiet() const {
+    return native_transfers_ ? quiet_ : quiet_ + kJdownloaderLook;
+}
+
 void DownloadsView::askConnection() {
-    if (shown_speed_.total > 0) {
-        quiet_timer_.start(SpeedHistory::kInterval); // still the average of what did arrive
-        return;
-    }
     connection_probe_([this, question = ++question_](bool online) {
         if (question != question_) {
             return;
         }
-        quiet_timer_.start(quiet_);
+        // Without one, asking costs nothing. A server that sends nothing is asked about less.
+        quiet_timer_.start(online ? 4 * quiet() : quiet());
         if (disconnected_ == online) {
             disconnected_ = !online;
             reorderNow();
@@ -833,7 +837,7 @@ void DownloadsView::askConnection() {
 void DownloadsView::connectionGoesOn(bool transfers) {
     ++question_;
     if (transfers) {
-        quiet_timer_.start(quiet_);
+        quiet_timer_.start(quiet());
     } else {
         quiet_timer_.stop();
     }
@@ -1220,6 +1224,8 @@ void DownloadsView::rebuild() {
     // first task in that order.
     auto tasks = this->tasks();
     const bool transfers = connection_probe_ && std::ranges::any_of(tasks, movingTransfer);
+    native_transfers_ = std::ranges::any_of(
+        tasks, [](const Task& task) { return native(task) && movingTransfer(task); });
     if (transfers != transfers_) {
         transfers_ = transfers;
         connectionGoesOn(transfers);
@@ -1811,24 +1817,38 @@ void DownloadsView::taskChanged(qint64 id) {
     seen_.insert(id, {.state = task->state, .bytes = task->bytesDone});
 }
 
+qint64 DownloadsView::speedOf(const Task& task) const {
+    return task.state == TaskState::Downloading && !disconnected_ &&
+                   display::begun(task.bytesPerSecond)
+               ? task.bytesPerSecond
+               : 0;
+}
+
 // The speed is looked at every two seconds, and before that when what it says is not so any more:
-// something downloads and it says nothing, or a series that stopped is still in it.
+// something downloads and it says nothing, or what stopped, or was taken out, is still in it. An
+// episode that ends in a series that goes on keeps its part until the next look: the series does
+// not slow down for it.
 bool DownloadsView::speedIsOld(const QList<Task>& tasks) const {
+    if (shown_speed_.total == 0) {
+        return std::ranges::any_of(tasks, [this](const Task& task) { return speedOf(task) > 0; });
+    }
+    if (disconnected_) {
+        return true;
+    }
     QSet<QString> going;
-    bool downloads = false;
     for (const auto& task : tasks) {
         if (running(task.state)) {
             going.insert(task.slug);
-            downloads =
-                downloads || (task.state == TaskState::Downloading && task.bytesPerSecond > 0);
         }
     }
-    if (shown_speed_.total == 0) {
-        return downloads;
+    qsizetype right = 0;
+    for (const auto& task : tasks) {
+        right += (running(task.state) || task.state == TaskState::Completed) &&
+                         going.contains(task.slug) && task_speeds_.contains(task.id)
+                     ? 1
+                     : 0;
     }
-    return std::ranges::any_of(tasks, [this, &going](const Task& task) {
-        return task_speeds_.value(task.id) > 0 && !going.contains(task.slug);
-    });
+    return right < task_speeds_.size();
 }
 
 // The graph's newest reading, every figure and «Máx.» are one look at the speed. It stops once
@@ -1837,10 +1857,10 @@ void DownloadsView::lookAtSpeed(const QList<Task>& tasks) {
     SpeedReading reading{.at = QDateTime::currentMSecsSinceEpoch()};
     QHash<qint64, qint64> speeds;
     for (const auto& task : tasks) {
-        if (task.state == TaskState::Downloading && task.bytesPerSecond > 0) {
-            speeds.insert(task.id, task.bytesPerSecond);
-            reading.total += task.bytesPerSecond;
-            reading.native += native(task) ? task.bytesPerSecond : 0;
+        if (const auto speed = speedOf(task); speed > 0) {
+            speeds.insert(task.id, speed);
+            reading.total += speed;
+            reading.native += native(task) ? speed : 0;
         }
     }
     if (reading.total == 0 && shown_speed_.total == 0) {

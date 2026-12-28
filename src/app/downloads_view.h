@@ -160,11 +160,13 @@ public:
     using DiskProbe = std::function<bool(const QString& path, bool directory)>;
     void setDiskProbe(DiskProbe probe);
 
-    // Asks whether the computer has a connection. It is asked once nothing has arrived for `quiet`,
-    // and again while nothing does.
+    // Asks whether the computer has a connection: it is the answer that says there is none, never
+    // the silence. It is asked once nothing has arrived for `quiet`, longer than the cuts a
+    // transfer gets over on its own, and again while nothing does. JDownloader tells what arrived
+    // only every few seconds: its silence takes that much longer.
     using ConnectionProbe = std::function<void(std::function<void(bool online)> answer)>;
     void setConnectionProbe(ConnectionProbe probe,
-                            std::chrono::milliseconds quiet = std::chrono::seconds(10));
+                            std::chrono::milliseconds quiet = std::chrono::seconds(3));
 
     [[nodiscard]] DownloadSeriesModel* queue() {
         return &queue_;
@@ -510,6 +512,9 @@ private:
     void askConnection();
     // Something arrived, or nothing transfers any more: there is nothing to ask.
     void connectionGoesOn(bool transfers);
+    [[nodiscard]] std::chrono::milliseconds quiet() const;
+    // Of a download that goes: none under a kilobyte a second, nor without a connection.
+    [[nodiscard]] qint64 speedOf(const downloads::Task& task) const;
     [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
                               bool in_line, const Context& context);
     [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks) const;
@@ -595,6 +600,7 @@ private:
     int question_ = 0; // the last one asked; an answer to another one comes late
     bool disconnected_ = false;
     bool transfers_ = false; // at the last rebuild
+    bool native_transfers_ = false;
 
     bool can_pause_all_ = false;
     bool can_resume_all_ = false;

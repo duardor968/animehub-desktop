@@ -1158,7 +1158,8 @@ private slots:
     }
 
     // Without connection what transfers says so, once nothing has arrived for a while and the
-    // computer cannot be told to have one, and goes back to its own words with the first byte.
+    // answer is that there is none, whatever the average of what did arrive still says; and it goes
+    // back to its own words with the first byte.
     void whatTransfersSaysThatThereIsNoConnection() {
         using animehub::testing::FakeTransferEngine;
         animehub::testing::FakeDownloadFixture f;
@@ -1175,6 +1176,7 @@ private slots:
         f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
             entry.totalBytes = 100'000;
             entry.completedBytes = 40'000;
+            entry.bytesPerSecond = 1'000'000; // the engine's average outlives the last byte
             return std::nullopt;
         });
         library::LibraryService library(*f.library, *f.api);
@@ -1185,11 +1187,14 @@ private slots:
         {
             app::DownloadsView view(*f.manager, library, player, settings);
             bool online = true;
+            bool answers = true;
             int asked = 0;
             view.setConnectionProbe(
                 [&](const std::function<void(bool)>& answer) {
                     ++asked;
-                    answer(online);
+                    if (answers) {
+                        answer(online);
+                    }
                 },
                 std::chrono::milliseconds(80));
             QVERIFY(f.manager->enqueue(slug, 1, animehub::testing::titleOf(slug),
@@ -1200,6 +1205,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(asked >= 2, 20'000);
             QCOMPARE(view.barText(), downloading);
             QVERIFY(!view.disconnected());
+            QCOMPARE(view.barSpeedText(), QStringLiteral("1,0 MB/s"));
 
             online = false;
             const auto said = QStringLiteral("Sin conexión · Se reanuda al volver");
@@ -1212,12 +1218,21 @@ private slots:
             QCOMPARE(lead.problemText, said);
             QCOMPARE(lead.problems.first().action, QString());
             QCOMPARE(lead.episodes.first().stateText, QStringLiteral("Sin conexión"));
+            // Nothing goes, in any of the places, nor is there a time for it.
+            QCOMPARE(view.totalSpeedText(), QStringLiteral("0 KB/s"));
+            QCOMPARE(view.barSpeedText(), QString());
+            QCOMPARE(lead.runningSpeedText, QString());
+            QCOMPARE(lead.episodes.first().speedText, QStringLiteral("—"));
+            QCOMPARE(lead.episodes.first().etaText, QString());
+            QCOMPARE(view.headerActiveSummary(), QStringLiteral("40 % · 40 KB de 100 KB"));
 
+            answers = false; // it is the byte that says it is back
             const auto gid = f.engine->activeGids().first();
             f.engine->setProgress(gid, 50'000, 100'000, 1'000'000);
             QTRY_COMPARE_WITH_TIMEOUT(view.barText(), downloading, 20'000);
             QVERIFY(!view.disconnected());
             QCOMPARE(view.current()->rows().first().summary, QStringLiteral("Descargando ep. 1"));
+            QCOMPARE(view.barSpeedText(), QStringLiteral("1,0 MB/s"));
 
             // Stopped, there is nothing to ask for.
             f.manager->pauseSeries(slug);
@@ -1225,6 +1240,134 @@ private slots:
             const int last = asked;
             QTest::qWait(250);
             QCOMPARE(asked, last);
+        }
+        f.cleanup();
+    }
+
+    // JDownloader is only asked how far it is every few seconds: until then its silence says
+    // nothing, and nobody asks about the connection.
+    void whatJdownloaderBringsIsNotAskedAboutBeforeItTells() {
+        Fixture f;
+        QVERIFY(f.open());
+        auto task = f.add(1, downloads::TaskState::Downloading,
+                          downloads::DownloadEngine::JDownloaderLocal);
+        QVERIFY(task);
+        task->engineSubmission = QStringLiteral("intent");
+        task->enginePhase = QStringLiteral("transferring");
+        task->engineJobId = 42;
+        task->bytesDone = 40'000'000;
+        task->bytesTotal = 100'000'000;
+        QVERIFY(f.queue->save(*task));
+        f.manager->start(false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        int asked = 0;
+        view.setConnectionProbe([&asked](const std::function<void(bool)>&) { ++asked; },
+                                std::chrono::milliseconds(20));
+        f.settings->setMaxConcurrent(f.settings->maxConcurrent() + 1); // looked at again
+        QTRY_COMPARE(view.maxConcurrent(), f.settings->maxConcurrent());
+        QCOMPARE(view.barMode(), app::DownloadsView::Mode::Active);
+        QTest::qWait(300);
+        QCOMPARE(asked, 0);
+    }
+
+    // What is taken out takes its speed with it, everywhere and at once, whether the others of its
+    // series go on or not; and what is left says a size and a time of the same episodes, none of
+    // them paused.
+    void whatIsTakenOutTakesItsSpeedWithIt() {
+        using animehub::testing::FakeTransferEngine;
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        f.maxConcurrent = 3;
+        const auto frieren = animehub::testing::kFrieren;
+        const auto bebop = animehub::testing::kBebop;
+        const auto dandadan = animehub::testing::kDandadan;
+        QHash<QString, qint64> ids;
+        const auto add = [&f, &ids](const QString& slug, int number, downloads::TaskState state) {
+            auto task = f.repository->create(
+                slug, number, animehub::testing::titleOf(slug), api::Audio::Sub,
+                downloads::TaskOrigin::Manual,
+                f.root->filePath(QStringLiteral("Anime/%1/%2").arg(slug).arg(number)));
+            QVERIFY(task);
+            task->state = state;
+            task->bytesTotal = 100'000'000;
+            QVERIFY(f.repository->save(*task));
+            ids.insert(slug + QString::number(number), task->id);
+        };
+        add(frieren, 1, downloads::TaskState::Queued);
+        add(frieren, 2, downloads::TaskState::Queued);
+        add(bebop, 1, downloads::TaskState::Queued);
+        add(bebop, 2, downloads::TaskState::Paused);
+        add(dandadan, 1, downloads::TaskState::Paused);
+        for (const auto& slug : {frieren, bebop}) {
+            f.server->route(
+                "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+                [](const HttpTestServer::Request&) {
+                    return HttpTestServer::Response{
+                        .body = animehub::testing::resolution(
+                            {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/e")}})};
+                });
+        }
+        f.server->json("/api/file/e/info", R"({"name":"e.mp4","size":100000000})");
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 100'000'000;
+            entry.completedBytes = 40'000'000;
+            entry.bytesPerSecond = 1'000'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), QStringLiteral("3,0 MB/s"), 20'000);
+            // Three of 60 MB each; the two paused are not on their way.
+            QTRY_COMPARE(view.lineLeftText(), QStringLiteral("Quedan en total 180 MB · 1 min"));
+
+            // What each place said the first time the page no longer had it.
+            QString total;
+            QString foot;
+            QString row;
+            const auto rows = [&view](const QString& slug) {
+                for (auto* section : {view.current(), view.active(), view.queue()}) {
+                    for (const auto& series : section->rows()) {
+                        if (series.slug == slug) {
+                            return std::optional(series);
+                        }
+                    }
+                }
+                return std::optional<app::DownloadSeriesRow>();
+            };
+            const auto take = [&](const QString& slug, int number) {
+                const auto had = rows(slug)->episodes.size();
+                total.clear();
+                const auto look = connect(&view, &app::DownloadsView::barChanged, this, [&] {
+                    const auto now = rows(slug);
+                    if (total.isEmpty() && (!now || now->episodes.size() < had)) {
+                        total = view.totalSpeedText();
+                        foot = view.barSpeedText();
+                        row = now ? now->runningSpeedText : QString();
+                    }
+                });
+                view.cancel(ids.value(slug + QString::number(number)));
+                QTRY_VERIFY(!total.isEmpty());
+                disconnect(look);
+            };
+            take(frieren, 1); // the other one goes on
+            QCOMPARE(total, QStringLiteral("2,0 MB/s"));
+            QCOMPARE(foot, total);
+            QCOMPARE(row, QStringLiteral("1,0 MB/s"));
+            QCOMPARE(view.lineLeftText(), QStringLiteral("Quedan en total 120 MB · 1 min"));
+            take(bebop, 1); // nothing else of it was going
+            QCOMPARE(total, QStringLiteral("1,0 MB/s"));
+            QCOMPARE(foot, total);
+            // One series goes: its own figures say it.
+            QCOMPARE(view.lineLeftText(), QString());
+            take(frieren, 2);
+            QCOMPARE(total, QStringLiteral("0 KB/s"));
+            QCOMPARE(foot, QString());
+            QCOMPARE(view.lineLeftText(), QString()); // two series, both paused
         }
         f.cleanup();
     }
