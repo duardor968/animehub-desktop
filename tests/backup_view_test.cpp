@@ -162,7 +162,9 @@ private slots:
         QVERIFY(damaged.value(u"date"_s).toString().endsWith(u"3:04"));
         QCOMPARE(damaged.value(u"content"_s).toString(), u"Se recupera lo que se pueda leer"_s);
         app.view.openCopyAt(damaged.value(u"path"_s).toString());
-        QTRY_COMPARE(app.view.problem(), u"No se pudo leer la biblioteca: está dañada."_s);
+        // Of the copy, not of the library in use.
+        QTRY_COMPARE(app.view.problem(),
+                     u"La copia está dañada o incompleta y no se puede restaurar."_s);
         emit app.service.automaticFailed({backup::BackupIssue::CannotWrite, {}, {}});
         QCOMPARE(app.view.automaticProblem(),
                  u"No se pudo hacer la copia automática. No se pudo guardar. Comprueba que queda "

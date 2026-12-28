@@ -1141,9 +1141,9 @@ private slots:
         }
         QCOMPARE(damaged, (QStringList{second.damagedLibrary, first.damagedLibrary}));
 
-        QCOMPARE(checkCopy(second.damagedLibrary).error().issue, BackupIssue::LibraryDamaged);
-        QCOMPARE(stageRestore(data_, second.damagedLibrary).error().issue,
-                 BackupIssue::LibraryDamaged);
+        // It is that file that is damaged: the library in use opens.
+        QCOMPARE(checkCopy(second.damagedLibrary).error().issue, BackupIssue::Damaged);
+        QCOMPARE(stageRestore(data_, second.damagedLibrary).error().issue, BackupIssue::Damaged);
         const auto before = read(first.damagedLibrary);
         const auto readable = checkCopy(first.damagedLibrary);
         QVERIFY2(readable, readable ? "" : qPrintable(readable.error().detail));
@@ -1171,6 +1171,12 @@ private slots:
         QVERIFY(!findRescue(data_));
         write(library, QByteArray(20000, 'x'));
         QVERIFY(!findRescue(data_));
+        // Of the one in use it is said that it is the library, and of one kept, that it is a copy.
+        QCOMPARE(checkCopy(library).error().issue, BackupIssue::LibraryDamaged);
+        const auto wrecked = library + u".wrecked.bak"_s;
+        write(wrecked, QByteArray(20000, 'x'));
+        QCOMPARE(checkCopy(wrecked).error().issue, BackupIssue::Damaged);
+        QVERIFY(QFile::remove(wrecked));
         QVERIFY(!QDir(data_).entryList().filter(u"check-"_s).size());
 
         // The one kept when AnimeHub was updated, as an older version left it.

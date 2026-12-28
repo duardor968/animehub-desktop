@@ -29,7 +29,8 @@ struct Aside {
 [[nodiscard]] QList<Aside> librariesAside(const QString& data);
 
 // Builds in `target` a library with all that can still be read of `damaged`, which is not touched,
-// and says what it holds. LibraryDamaged when nothing of it can be read.
+// and says what it holds. When nothing of it can be read, LibraryDamaged for the one in use and
+// Damaged for the others: they are copies.
 Backed<BackupManifest> recoverLibrary(const QString& damaged, const QString& target,
                                       std::stop_token stop = {});
 
