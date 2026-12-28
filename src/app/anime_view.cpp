@@ -1339,13 +1339,14 @@ QVariantList AnimeView::figures() const {
     return figures;
 }
 
-void AnimeView::report(const storage::Stored<void>& result) {
+bool AnimeView::report(const storage::Stored<void>& result) {
     if (!result) {
         qWarning("library change: %s", qPrintable(result.error().message));
         emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                          display::storageError(result.error().message),
                      true);
     }
+    return result.has_value();
 }
 
 // What the page knows of the anime: its saved record, the card it was opened from, or the answer
@@ -2174,10 +2175,12 @@ void AnimeView::setAudio(Audio audio) {
     if (audio == this->audio()) {
         return;
     }
-    report(services_.library.setAudio(slug_, audio == Audio::FromSettings ? std::nullopt
-                                             : audio == Audio::Dubbed
-                                                 ? std::optional(api::Audio::Dub)
-                                                 : std::optional(api::Audio::Sub)));
+    if (report(services_.library.setAudio(slug_, audio == Audio::FromSettings ? std::nullopt
+                                                 : audio == Audio::Dubbed
+                                                     ? std::optional(api::Audio::Dub)
+                                                     : std::optional(api::Audio::Sub)))) {
+        emit doneForGood();
+    }
 }
 
 QString AnimeView::shareUrl() const {
@@ -2223,7 +2226,9 @@ void AnimeView::setKeepAhead(int episodes) {
     }
     auto rule = services_.keepAhead->rule(slug_);
     rule.episodes = episodes;
-    report(services_.keepAhead->setRule(slug_, rule));
+    if (report(services_.keepAhead->setRule(slug_, rule))) {
+        emit doneForGood();
+    }
 }
 
 void AnimeView::setBinWatched(bool value) {
@@ -2232,7 +2237,9 @@ void AnimeView::setBinWatched(bool value) {
     }
     auto rule = services_.keepAhead->rule(slug_);
     rule.binWatched = value;
-    report(services_.keepAhead->setRule(slug_, rule));
+    if (report(services_.keepAhead->setRule(slug_, rule))) {
+        emit doneForGood();
+    }
 }
 
 } // namespace animehub::app

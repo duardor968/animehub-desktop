@@ -2508,6 +2508,9 @@ bool LibraryModel::removePersonal(const QStringList& slugs) {
         ids.append(task.id);
     }
     downloads_.cancelAll(ids);
+    if (!removed.isEmpty()) {
+        emit doneForGood();
+    }
     reload();
     if (removed.size() < slugs.size()) {
         return false;

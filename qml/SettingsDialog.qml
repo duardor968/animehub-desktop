@@ -32,6 +32,8 @@ ModalDialog {
         { key: "about", name: "Acerca de", page: aboutPage }
     ].filter(category => category.page || category.file)
     readonly property Item currentPage: (sheets.itemAt(nav.currentIndex) as Loader)?.item as Item
+    // The category in front, by its key; empty while it is closed.
+    readonly property string place: visible ? categories[nav.currentIndex].key : ""
     // At both sides of a page and of its title.
     readonly property int margin: pages.width < 560 ? 24 : 36
 

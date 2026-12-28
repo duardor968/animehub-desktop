@@ -487,6 +487,8 @@ signals:
     void entriesChanged();
     // Something that `undo` reverts.
     void undoable(const QString& text);
+    // A change that nothing takes back.
+    void doneForGood();
 
 private:
     // Reads the whole list again: works joined or left, franchises changed.

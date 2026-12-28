@@ -443,6 +443,8 @@ signals:
     void undoable(const QString& text);
     // The same of one the page shows by itself, which needs no notice.
     void quietlyUndoable(const QString& text);
+    // One that nothing takes back: what came before it is not the last any more.
+    void doneForGood();
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
     void addedToLibrary(const QString& slug, const QString& title);
@@ -493,8 +495,7 @@ private:
     void updateFromQueue(bool removed = false);
     // Announces the groups of properties that changed since the last time.
     void notifyChanges();
-    void report(const storage::Stored<void>& result);
-    library::Stored<void> join();
+    bool report(const storage::Stored<void>& result); // whether it went well
     void request(const QList<double>& numbers, std::function<void()> then = {},
                  bool confirmed = false);
     [[nodiscard]] const library::AnimeRecord& source() const;

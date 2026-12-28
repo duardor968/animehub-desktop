@@ -511,7 +511,12 @@ ApplicationWindow {
                 window.lastChange = null
                 model.undo()
             })
-        else if (toast.undoable) // of the one before
+        else
+            withdraw()
+    }
+    // The notice of a change that is no longer the last one.
+    function withdraw() {
+        if (toast.undoable)
             toast.hide()
     }
     function undoLast() {
@@ -519,7 +524,9 @@ ApplicationWindow {
         if (model === window.app.storage && model.busy)
             return // still moving what came before
         lastChange = null
-        toast.show("Deshecho · " + text) // first: what does not come back is said over it
+        // First: what does not come back is said over it. Almacenamiento tells what did, once back.
+        if (model !== window.app.storage)
+            toast.show("Deshecho · " + text)
         model.undo()
     }
 
@@ -538,6 +545,10 @@ ApplicationWindow {
         }
         function onUndoable(text) { window.changed(model, text, !quiet) }
         function onQuietlyUndoable(text) { window.changed(model, text, false) }
+        function onDoneForGood() {
+            window.lastChange = null
+            window.withdraw()
+        }
         function onAddedToLibrary(slug, title) {
             if (window.app.place !== "anime/" + slug)
                 toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
@@ -554,12 +565,12 @@ ApplicationWindow {
     Voice { model: window.app.history }
     Voice { model: window.app.stats }
     Voice { model: window.app.yearInReview }
-    Voice { model: window.app.storage; quiet: window.settingsDialog?.visible ?? false }
+    Voice { model: window.app.storage; quiet: window.settingsDialog?.place === "storage" }
     Connections {
         target: window.app.storage
-        // Taken back from Ajustes.
+        // Taken back from Ajustes; one more is told after this.
         function onUndoChanged() {
-            if (window.lastChange?.model === target && window.lastChange.text !== target.undoText)
+            if (window.lastChange?.model === target)
                 window.lastChange = null
         }
     }

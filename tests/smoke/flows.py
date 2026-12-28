@@ -1819,6 +1819,21 @@ def undo_key(app):
     app.key("Ctrl+z")
     app.until("then it is", lambda: episode(app, 3))
 
+    # What nothing takes back is the last change too: nothing before it is offered any more.
+    mark(3)
+    app.js("page.view.setAudio(AnimeView.Dubbed)", **rows_of("Episodios"))
+    app.settle()
+    expect(not app.sees("Deshacer"), "the notice gone with the audio")
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "and nothing to take back")
+    mark(4)
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    app.click("Eliminar", role="Button")
+    app.until("it is gone", lambda: app.sees("Eliminado de la biblioteca"))
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "nothing said to come back of what is deleted")
+
 
 @flow("undo-joined")
 def undo_joined(app):
@@ -3865,6 +3880,39 @@ def storage(app):
     app.click("Deshacer", type="Button", in_=rows)
     app.until("they are back", lambda: len(files(app, "Yoru no Zakkaya")) == 2)
     app.until("the same figures", lambda: app.js("app.storage.totalText") == before)
+
+    # Ctrl+Z here: the page says what came back, and the window nothing on top of it.
+    def videos():
+        return len(list((app.profile / "downloads").glob("*/*.mp4")))
+
+    def clean(title):
+        had, total = videos(), app.js("app.storage.totalText")
+        app.js("app.storage.selectAll(false)")
+        app.settle()
+        app.click(like=f"{title},", role="CheckBox", in_=rows)
+        app.click("Mover seleccionados a la Papelera…")
+        app.key("Return")
+        app.until("two in the bin", lambda: videos() == had - 2)
+        app.until("and read again", lambda: app.js("app.storage.totalText") != total)
+
+    clean("Yoru no Zakkaya")
+    app.key("Ctrl+z")
+    app.until("back with Ctrl+Z", lambda: len(files(app, "Yoru no Zakkaya")) == 2)
+    app.until("told once", lambda: len(app.find("2 episodios recuperados", type="Toast")) == 1)
+    expect(len(app.find(type="Toast")) == 1, "and nothing else")
+    app.until("the same figures again", lambda: app.js("app.storage.totalText") == before)
+    # Taken back with its button, the one before is not it, though it says the same.
+    clean("El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas")
+    left = videos()
+    said = app.js("app.storage.undoText")
+    clean("Yoru no Zakkaya")
+    expect(app.js("app.storage.undoText") == said, "the same said of both")
+    app.click("Deshacer", type="Button", in_=rows)
+    app.until("back with the button", lambda: len(files(app, "Yoru no Zakkaya")) == 2)
+    app.until("the other to take back", lambda: app.js("app.storage.undoText") == said)
+    app.key("Ctrl+z")
+    app.settle()
+    expect(not app.js("app.storage.busy") and videos() == left, "the other one still in the bin")
 
 
 def with_years(*years):
