@@ -236,7 +236,8 @@ Column {
                         font.features: ({ "tnum": 1 })
                         Accessible.ignored: true
                     }
-                    // «Reintentar ahora», while a download waits for its turn to try again.
+                    // «Reintentar ahora», while a download waits for its turn to try again; and
+                    // «Mover a la Papelera», once all of it is watched.
                     LinkText {
                         anchors.verticalCenter: parent.verticalCenter
                         height: 20
@@ -244,7 +245,14 @@ Column {
                         text: figure.modelData.action ?? ""
                         color: Tokens.accentText
                         font.weight: Font.DemiBold
-                        onClicked: root.view.retryWaiting()
+                        onClicked: {
+                            if (activeFocus) // it goes with what it does
+                                root.enter(InputModality.reason)
+                            if (figure.modelData.kind === "clean")
+                                root.view.trashWatched()
+                            else
+                                root.view.retryWaiting()
+                        }
                     }
                 }
                 ProgressBar {

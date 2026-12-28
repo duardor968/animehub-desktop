@@ -500,6 +500,10 @@ private:
     [[nodiscard]] const library::AnimeRecord& source() const;
     [[nodiscard]] QString folderPath() const;
     [[nodiscard]] Summary summarize() const;
+    // Seen to its end, with files that only take room: all of them can go.
+    [[nodiscard]] bool canBeCleaned() const;
+    // The numbers in the queue: what is on its way back is not cleaned.
+    [[nodiscard]] QList<double> queuedNumbers() const;
     // How many episodes it has or will have: those announced, or those there are if they are more.
     [[nodiscard]] int episodeCount() const;
     // The main action once everything is watched.

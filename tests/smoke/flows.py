@@ -967,6 +967,50 @@ def finished(app):
         "its next season opens",
         lambda: app.sees("Hoshikuzu Ferry: Segunda travesía", name="pageTitle"),
     )
+@flow("finished-clean", transfers=True)
+def finished_clean(app):
+    """Watched to its end, its files go to the bin from its page, by keyboard too, and come back."""
+    title = "Inu to Densha"
+    app.anime(title)
+    offer = {"like": "Mover a la Papelera · ", "type": "LinkText"}
+    expect(not app.sees(**offer), "nothing to clean of one to watch")
+    app.click("Más opciones")
+    app.choose("Marcar todo como visto")
+    app.until("it is offered with its size", lambda: app.sees(**offer))
+    top = app.find(name="pageTitle")[0]["box"][1]
+    others = {name: files(app, name) for name in ("Yoru no Zakkaya", "Tōdai no Futari")}
+    whole = files(app, title)
+    expect(len(whole) == 12, f"twelve files, not {len(whole)}")
+
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **offer)
+    app.key("Return")
+    app.until("they leave its folder", lambda: not files(app, title))
+    expect(len(list((app.profile / "trash").rglob("*.mp4"))) == 12, "the twelve in the bin")
+    expect({name: files(app, name) for name in others} == others, "and nothing of any other anime")
+    expect(app.sees(like="12 episodios en la Papelera · "), "it says so")
+    app.until("nothing left to clean", lambda: not app.sees(**offer))
+    expect(app.focus()["framed"], f"the keyboard on what there is to do, not {app.focus()}")
+    expect(app.find(name="pageTitle")[0]["box"][1] == top, "the title in its place")
+    app.click("Deshacer")
+    app.until("all of them back", lambda: files(app, title) == whole)
+    app.until("and offered again", lambda: app.sees(**offer))
+
+
+@flow("anime-header")
+def anime_header(app):
+    """The header stands still whatever its buttons and its figures say."""
+
+    def tops():
+        return [app.find(name="pageTitle")[0]["box"][1], app.js("mapToItem(null, 0, 0).y", type="AnimeActions", nth=0)]
+
+    app.anime(SERIES)
+    before = tops()
+    for number in (2, 3, 4):
+        app.js(f"page.view.markWatched({number})", **rows_of("Episodios"))
+        app.settle()
+        expect(tops() == before, f"the header where it was after episode {number}: {before}, not {tops()}")
+
+
 def episode(app, number):
     """What the card or the row of an episode says: its date, where it stands."""
     found = app.find(like=f"Episodio {number},")

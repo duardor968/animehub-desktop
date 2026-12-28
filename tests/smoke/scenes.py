@@ -455,6 +455,10 @@ def anime(app, shot):
     shot(app, "next-season")
     app.anime("Shiroi Kiro")
     shot(app, "finished")
+    app.anime("Inu to Densha")
+    app.js("page.view.markAllWatched()", **ANIME)
+    app.js("hide()", type="Toast")
+    shot(app, "finished-on-disk")
 
 
 @group("anime-kinds")

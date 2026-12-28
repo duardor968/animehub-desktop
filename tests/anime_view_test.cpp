@@ -915,6 +915,52 @@ private slots:
                  QStringLiteral("7 episodios"));
     }
 
+    // Watched to its end and still on disk, what it takes can go from its page: that and no other's.
+    void offersToCleanWhatWasWatchedWhole() {
+        const auto on_disk = QStringLiteral("En disco");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 3));
+        QVERIFY(f.repo->setWatchedThrough(QStringLiteral("a"), 2));
+        QVERIFY(f.keep(1) && f.keep(3));
+        f.show();
+        const auto action = [&] {
+            for (const auto& figure : f.view->figures()) {
+                const auto map = figure.toMap();
+                if (map.value(QStringLiteral("caption")).toString() == on_disk) {
+                    return map.value(QStringLiteral("action")).toString();
+                }
+            }
+            return QString();
+        };
+        QCOMPARE(action(), QString()); // the third is still to be watched
+        f.view->markWatched(3);
+        QCOMPARE(value(f.view->figures(), on_disk), QStringLiteral("2/3"));
+        QCOMPARE(action(), QStringLiteral("Mover a la Papelera · 2,0 GB"));
+
+        // One on its way back is not cleaned, so nothing is offered as if all of them went.
+        QVERIFY(f.add(2, TaskState::Paused));
+        f.show();
+        QCOMPARE(action(), QString());
+        QCOMPARE(value(f.view->figures(), on_disk), QStringLiteral("2/3 · 2,0 GB"));
+
+        // Of one that still airs, all there is is not all there will be.
+        Fixture g;
+        QVERIFY(g.open(api::AnimeStatus::Airing, 1, 3));
+        QVERIFY(g.repo->setWatchedThrough(QStringLiteral("a"), 3));
+        QVERIFY(g.keep(3));
+        g.show();
+        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3 · 1,0 GB"));
+        auto anime = g.repo->anime(QStringLiteral("a"))->value();
+        anime.episodeCount = 4;
+        QVERIFY(g.repo->saveSnapshot(anime));
+        g.library->announce(QStringLiteral("a"));
+        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/4 · 1,0 GB"));
+        anime.episodeCount = 3; // its last one is out, though it is not said to be over yet
+        QVERIFY(g.repo->saveSnapshot(anime));
+        g.library->announce(QStringLiteral("a"));
+        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3"));
+    }
+
     // It counts on what the anime will have, as the cards of the library: not whole while some are
     // to come, and with nothing to mark as watched.
     void countsOnWhatItWillHave() {

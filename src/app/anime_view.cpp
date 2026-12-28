@@ -163,10 +163,16 @@ QVariantMap figure(const QString& caption, const QString& value, double progress
             {QStringLiteral("problem"), problem}};
 }
 
-// A download that only waits to try again can try now.
-QVariantMap retryable(QVariantMap figure) {
-    figure.insert(QStringLiteral("action"), QStringLiteral("Reintentar ahora"));
+// With something to do about it beside: `kind` for the page, `text` for who reads it.
+QVariantMap actionable(QVariantMap figure, const QString& kind, const QString& text) {
+    figure.insert(QStringLiteral("kind"), kind);
+    figure.insert(QStringLiteral("action"), text);
     return figure;
+}
+
+// A download that only waits to try again can try now.
+QVariantMap retryable(const QVariantMap& figure) {
+    return actionable(figure, QStringLiteral("retry"), QStringLiteral("Reintentar ahora"));
 }
 
 // A typed position: complete and valid, still incomplete, or wrong (with what is wrong).
@@ -1292,15 +1298,18 @@ QVariantList AnimeView::figures() const {
                               watchedProgress()));
     }
     if (summary_.onDisk > 0) {
+        const auto caption = QStringLiteral("En disco");
         const auto size = display::bytes(summary_.diskBytes);
-        // Counted as "Vistos" is: "12/13 · 2,3 GB".
-        figures.append(figure(
-            QStringLiteral("En disco"),
-            single() ? size
-                     : QStringLiteral("%1/%2 · ")
-                               .arg(display::count(summary_.onDisk),
-                                    display::count(episodeCount())) +
-                           size));
+        const auto clean = QStringLiteral("clean");
+        const auto bin = QStringLiteral("Mover a la Papelera");
+        // Counted as "Vistos" is: "12/13 · 2,3 GB". The size goes with what frees it, once.
+        const auto count =
+            QStringLiteral("%1/%2").arg(display::count(summary_.onDisk),
+                                        display::count(episodeCount()));
+        const auto separator = QStringLiteral(" · ");
+        figures.append(!canBeCleaned() ? figure(caption, single() ? size : count + separator + size)
+                       : single()      ? actionable(figure(caption, size), clean, bin)
+                                  : actionable(figure(caption, count), clean, bin + separator + size));
     }
     if (const int failed = summary_.failed - (alone && own_failed ? 1 : 0); failed > 0) {
         figures.append(figure(QStringLiteral("Con error"),
@@ -1796,15 +1805,26 @@ void AnimeView::trashFile(double number) {
     }
 }
 
-void AnimeView::trashWatched() {
-    // What is in the queue is on its way back: its file, if it has one, is not touched.
+QList<double> AnimeView::queuedNumbers() const {
     QList<double> queued;
-    for (const auto& task : std::as_const(tasks_)) {
+    for (const auto& task : tasks_) {
         if (task.state != TaskState::Completed && task.state != TaskState::Cancelled) {
             queued.append(task.number);
         }
     }
-    const auto trashed = services_.library.trashWatched(slug_, queued);
+    return queued;
+}
+
+bool AnimeView::canBeCleaned() const {
+    // Without how many it will have, one still airing is not whole.
+    const bool whole = summary_.watched > 0 && summary_.watched >= episodeCount() &&
+                       (source().episodeCount || !airing());
+    return whole && summary_.onDisk > 0 && queuedNumbers().isEmpty();
+}
+
+void AnimeView::trashWatched() {
+    // Of those in the queue, their file, if they have one, is not touched.
+    const auto trashed = services_.library.trashWatched(slug_, queuedNumbers());
     if (!trashed) {
         emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                          display::storageError(trashed.error().message),
