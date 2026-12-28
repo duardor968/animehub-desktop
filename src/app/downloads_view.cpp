@@ -226,25 +226,27 @@ int percentInt(double fraction) {
     return std::clamp(static_cast<int>(std::lround(fraction * 100.0)), 0, 99);
 }
 
-// What a series, or the whole line, still has to download.
+// What a series, or the whole line, still has to download of what goes on by itself: what is
+// paused, or held by the queue, is not on its way.
 struct Left {
     Left& operator+=(const Left& other) {
         bytes += other.bytes;
         unsized += other.unsized;
-        coming += other.coming;
-        guessed = guessed || other.guessed;
+        guess += other.guess;
         unknown = unknown || other.unknown;
         return *this;
+    }
+    [[nodiscard]] bool any() const {
+        return bytes > 0 || unsized > 0;
     }
 
     qint64 bytes = 0;     // of the episodes whose size is known
     int unsized = 0;      // episodes whose size is not known yet
-    qint64 coming = 0;    // of what goes on by itself; one without a size, as its series' others
-    bool guessed = false; // some of `coming` is
-    bool unknown = false; // or cannot be: nothing is known of its series
+    qint64 guess = 0;     // of those, each as its series' others
+    bool unknown = false; // or cannot be guessed: nothing is known of its series
 };
 
-Left leftOf(const QList<Task>& tasks, bool queue_goes) {
+Left leftOf(const QList<Task>& tasks, const downloads::DownloadManager& manager) {
     qint64 sizes = 0;
     int sized = 0;
     for (const auto& task : tasks) {
@@ -255,22 +257,17 @@ Left leftOf(const QList<Task>& tasks, bool queue_goes) {
     }
     Left left;
     for (const auto& task : tasks) {
-        if (!inLine(task.state) || task.state == TaskState::Failed) {
+        if (!inLine(task.state) || !manager.goes(task)) {
             continue;
         }
-        const bool goes =
-            running(task.state) || (task.state != TaskState::Paused && (queue_goes || task.forced));
         if (task.bytesTotal > 0) {
-            const auto rest = std::max<qint64>(0, task.bytesTotal - downloadedBytes(task));
-            left.bytes += rest;
-            left.coming += goes ? rest : 0;
+            left.bytes += std::max<qint64>(0, task.bytesTotal - downloadedBytes(task));
             continue;
         }
         ++left.unsized;
-        if (goes && sized > 0) {
-            left.coming += std::max<qint64>(0, sizes / sized - downloadedBytes(task));
-            left.guessed = true;
-        } else if (goes) {
+        if (sized > 0) {
+            left.guess += std::max<qint64>(0, sizes / sized - downloadedBytes(task));
+        } else {
             left.unknown = true;
         }
     }
@@ -280,11 +277,12 @@ Left leftOf(const QList<Task>& tasks, bool queue_goes) {
 // "quedan 4 min", or "quedan aprox. 25 min" when some of it is guessed. Nothing without a speed or
 // with something that cannot be told.
 QString timeLeft(const Left& left, qint64 speed) {
-    if (left.unknown || left.coming <= 0 || speed <= 0) {
+    const auto bytes = left.bytes + left.guess;
+    if (left.unknown || bytes <= 0 || speed <= 0) {
         return {};
     }
-    auto text = display::shortRemainingPhrase(std::max<qint64>(1, left.coming / speed));
-    if (left.guessed) {
+    auto text = display::shortRemainingPhrase(std::max<qint64>(1, bytes / speed));
+    if (left.unsized > 0 && !text.isEmpty()) {
         text.insert(text.indexOf(QLatin1Char(' ')) + 1, QStringLiteral("aprox. "));
     }
     return text;
@@ -434,7 +432,8 @@ QString percentText(double progress) {
 
 // The figures of the series on view while something of it runs, all of them of the whole series:
 // "15 % · 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min".
-QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks, bool queue_goes) {
+QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
+                      const downloads::DownloadManager& manager) {
     const auto done = std::ranges::count(tasks, TaskState::Completed, &Task::state);
     qint64 speed = 0;
     for (const auto& task : tasks) {
@@ -445,7 +444,7 @@ QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks, bo
         parts.append(QStringLiteral("0 de %1 descargados").arg(tasks.size()));
     }
     parts.append(row.amountText);
-    parts.append(timeLeft(leftOf(tasks, queue_goes), speed));
+    parts.append(timeLeft(leftOf(tasks, manager), speed));
     parts.removeAll(QString());
     return parts.join(QStringLiteral(" · "));
 }
@@ -1379,7 +1378,6 @@ void DownloadsView::rebuild() {
     Header header;
     Bar bar;
     const auto* subject = shown ? shown : next ? next : held ? held : broken;
-    const bool queue_goes = queue_running && !schedule_blocked;
     const QList<Task>* hero = nullptr; // the episodes of the series on view
     if (subject) {
         hero = &groups[places.value(subject->slug)].tasks;
@@ -1406,7 +1404,7 @@ void DownloadsView::rebuild() {
         if (subject && it->slug == subject->slug) {
             header.progress = it->progress;
             if (shown) {
-                header.activeSummary = seriesFigures(*it, *hero, queue_goes);
+                header.activeSummary = seriesFigures(*it, *hero, manager_);
             }
             current.append(std::move(*it));
         } else if (it->running) {
@@ -1564,16 +1562,20 @@ void DownloadsView::rebuild() {
     jd_downloading_ = jd_downloading;
     const bool jd_active = computeJdActive();
     const bool can_resume = paused > 0 || (!queue_running && queued > 0);
-    // With one series, the figures under its title say it.
+    // With one series on its way, the figures under its title say it.
     line_left_text_.clear();
     if (line_order_.size() > 1) {
         Left left;
+        int series = 0;
         for (const auto& group : groups) {
-            if (group.inLine) {
-                left += leftOf(group.tasks, queue_goes);
+            if (!group.inLine) {
+                continue;
             }
+            const auto its = leftOf(group.tasks, manager_);
+            left += its;
+            series += its.any() ? 1 : 0;
         }
-        if (left.bytes > 0) {
+        if (series > 1 && left.bytes > 0) {
             line_left_text_ = QStringLiteral("Quedan en total ") + display::bytes(left.bytes);
             if (left.unsized > 0) {
                 line_left_text_ +=

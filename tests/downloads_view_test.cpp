@@ -190,12 +190,13 @@ struct Fixture {
         return queue->save(*task) ? std::optional(*task) : std::nullopt;
     }
 
-    void reloadManager(bool transfers = false) {
+    void reloadManager(bool transfers = false, bool queue_running = true) {
         if (manager) {
             manager->shutdown([] {});
         }
         manager = std::make_unique<downloads::DownloadManager>(
             services(), [this] { return downloadSettings(); });
+        manager->setQueueRunning(queue_running);
         manager->start(transfers);
     }
 
@@ -1287,9 +1288,10 @@ private slots:
         using State = downloads::TaskState;
         Fixture f;
         QVERIFY(f.open());
-        const auto add = [&f](const char* slug, double number, qint64 done, qint64 total) {
+        const auto add = [&f](const char* slug, double number, qint64 done, qint64 total,
+                              State state = State::Queued) {
             const auto name = QString::fromLatin1(slug);
-            auto task = f.addFor(name, name.toUpper(), number, State::Queued);
+            auto task = f.addFor(name, name.toUpper(), number, state);
             task->bytesDone = done;
             task->bytesTotal = total;
             QVERIFY(f.queue->save(*task));
@@ -1305,6 +1307,35 @@ private slots:
         QCOMPARE(left(), QStringLiteral("Quedan en total 300 MB y 1 ep. de tamaño desconocido"));
         add("b", 2, 0, 500'000'000);
         QCOMPARE(left(), QStringLiteral("Quedan en total 800 MB y 1 ep. de tamaño desconocido"));
+        // What is paused waits for the person, and does not count.
+        add("b", 3, 0, 700'000'000, State::Paused);
+        add("c", 1, 0, 900'000'000, State::Paused);
+        QCOMPARE(left(), QStringLiteral("Quedan en total 800 MB y 1 ep. de tamaño desconocido"));
+        {
+            f.reloadManager(true);
+            app::DownloadsView held(*f.manager, *f.library, *f.player, *f.settings);
+            QVERIFY(!held.lineLeftText().isEmpty());
+            held.pauseQueue(); // nor does what the queue holds
+            QTRY_COMPARE(held.lineLeftText(), QString());
+            QCOMPARE(held.queue()->rows().size(), 2);
+        }
+        // What JDownloader has goes on whatever the queue does.
+        for (const auto& slug : {QStringLiteral("d"), QStringLiteral("e")}) {
+            auto task = f.addFor(slug, slug.toUpper(), 1, State::Waiting,
+                                 downloads::DownloadEngine::JDownloaderLocal);
+            task->engineSubmission = QStringLiteral("intent");
+            task->enginePhase = QStringLiteral("transferring");
+            task->engineJobId = 42;
+            task->issue = downloads::TaskIssue::Engine;
+            task->bytesTotal = 50'000'000;
+            QVERIFY(f.queue->save(*task));
+        }
+        {
+            f.reloadManager(false, false);
+            const app::DownloadsView held(*f.manager, *f.library, *f.player, *f.settings);
+            QVERIFY(!held.queueRunning());
+            QCOMPARE(held.lineLeftText(), QStringLiteral("Quedan en total 100 MB"));
+        }
 
         Fixture unknown;
         QVERIFY(unknown.open());

@@ -75,8 +75,8 @@ class DownloadsView final : public QObject {
     // 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min". Empty when nothing does.
     Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
     Q_PROPERTY(double headerProgress READ headerProgress NOTIFY headerChanged)
-    // What is left of the whole line, with several series in it: "Quedan en total 38 GB · 2 h".
-    // An episode whose size is not known is counted apart, never given one.
+    // What is left of what goes on by itself, with several series in it: "Quedan en total 38 GB ·
+    // 2 h". An episode whose size is not known is counted apart, never given one.
     Q_PROPERTY(QString lineLeftText READ lineLeftText NOTIFY headerChanged FINAL)
     // Real backdrop URL of the hero anime when available (different from poster); empty otherwise.
     Q_PROPERTY(QString headerBackdrop READ headerBackdrop NOTIFY headerChanged)
