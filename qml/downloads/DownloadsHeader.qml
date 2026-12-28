@@ -11,12 +11,9 @@ Item {
 
     required property DownloadsView downloads
     required property AppSettings settings
-    // Over the art of the series on top.
-    property bool onArt: false
 
     signal folderRequested()
 
-    readonly property bool narrow: width < 900
     function openLimit() { limit.open() }
     // With nothing in line the queue has no button to press.
     function focusFirst(reason) { (queueButton.enabled ? queueButton : scheduleButton).forceActiveFocus(reason) }
@@ -40,18 +37,18 @@ Item {
         Accessible.role: Accessible.Heading
     }
 
-    Row {
+    // Where it does not fit, the speed limit and the hours stay as their icons, the one that is on last.
+    Bar {
         id: strip
         y: title.height + 22
-        height: Tokens.primaryHeight
-        spacing: root.narrow ? 8 : 12
+        available: root.width
+        yields: limitButton.checked && !scheduleButton.checked ? [scheduleButton, limitButton]
+                                                               : [limitButton, scheduleButton]
 
         Button {
             id: queueButton
-            anchors.verticalCenter: parent.verticalCenter
-            height: Tokens.primaryHeight
+            width: implicitWidth - strip.lacking
             highlighted: root.downloads.queueStarts
-            onArt: root.onArt
             enabled: root.downloads.queueStarts || root.downloads.pendingTaskCount > 0
             text: root.downloads.queueActionText
             icon.source: Theme.source(root.downloads.queueAction === DownloadsView.Retry ? Theme.icon.retry
@@ -60,24 +57,20 @@ Item {
             icon.height: 14
             onClicked: root.downloads.toggleQueueRunning()
         }
-
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            leftPadding: root.narrow ? 4 : 8
-            rightPadding: root.narrow ? 4 : 8
-            spacing: 2
-
-            Label {
-                anchors.verticalCenter: parent.verticalCenter
-                rightPadding: 6
-                text: "Paralelas"
-                Accessible.ignored: true
-            }
+        Bar {
             component Step: ToolButton {
-                onArt: root.onArt
                 display: AbstractButton.IconOnly
                 icon.width: 12
                 icon.height: 12
+            }
+            Label {
+                height: parent.height
+                leftPadding: 18
+                rightPadding: 8
+                verticalAlignment: Text.AlignVCenter
+                text: "Paralelas"
+                font.weight: Font.DemiBold
+                Accessible.ignored: true
             }
             Step {
                 text: "Reducir descargas paralelas"
@@ -86,9 +79,10 @@ Item {
                 onClicked: root.settings.maxConcurrent -= 1
             }
             Label {
-                anchors.verticalCenter: parent.verticalCenter
                 width: 26
+                height: parent.height
                 horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
                 text: root.settings.maxConcurrent
                 font.weight: Font.DemiBold
                 font.features: ({ "tnum": 1 })
@@ -101,12 +95,9 @@ Item {
                 onClicked: root.settings.maxConcurrent += 1
             }
         }
-
         Button {
             id: scheduleButton
             objectName: "scheduleTriggerButton"
-            anchors.verticalCenter: parent.verticalCenter
-            onArt: root.onArt
             text: root.downloads.scheduleSummary
             checked: root.settings.scheduleMode !== 0
             icon.source: Theme.source(Theme.icon.clock)
@@ -124,8 +115,6 @@ Item {
         Button {
             id: limitButton
             objectName: "nativeLimitButton"
-            anchors.verticalCenter: parent.verticalCenter
-            onArt: root.onArt
             text: root.settings.nativeLimitEnabled ? "Límite: " + root.settings.speedLimitText : "Limitar velocidad"
             checked: root.settings.nativeLimitEnabled
             icon.source: Theme.source(Theme.icon.speed)
@@ -140,23 +129,8 @@ Item {
                 settings: root.settings
             }
         }
-        // Narrow, a line of the menu.
-        Switch {
-            visible: !root.narrow
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Encolar e iniciar"
-            ToolTip.visible: hovered || (activeFocus && Tokens.keyboardInUse)
-            ToolTip.delay: Tokens.tooltipDelay
-            ToolTip.timeout: Tokens.tooltipTimeout
-            ToolTip.text: "Lo que añades empieza solo cuando le toca"
-            onToggled: root.settings.enqueueStartsQueue = checked
-
-            Binding on checked { value: root.settings.enqueueStartsQueue }
-        }
         ToolButton {
             id: stripMoreButton
-            anchors.verticalCenter: parent.verticalCenter
-            onArt: root.onArt
             display: AbstractButton.IconOnly
             text: "Más opciones"
             icon.source: Theme.source(Theme.icon.more)
@@ -200,16 +174,8 @@ Item {
     ActionMenu {
         id: pageMenu
 
-        entries: [startsEntry, queueEntry, resumeEntry, pauseEntry, retryEntry, folderEntry]
+        entries: [queueEntry, resumeEntry, pauseEntry, retryEntry, folderEntry]
 
-        MenuEntry {
-            id: startsEntry
-            wanted: root.narrow
-            ticks: true
-            on: root.settings.enqueueStartsQueue
-            text: "Encolar e iniciar"
-            onTriggered: root.settings.enqueueStartsQueue = !root.settings.enqueueStartsQueue
-        }
         // What the button does not do now.
         MenuEntry {
             id: queueEntry

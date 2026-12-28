@@ -133,9 +133,7 @@ ModalDialog {
             spacing: 12
 
             Line { text: "JDownloader no está instalado en este equipo." }
-            RowLayout {
-                spacing: 8
-
+            Bar {
                 Button {
                     text: "Descargar JDownloader"
                     icon.source: Theme.source(Theme.icon.openExternal)

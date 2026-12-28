@@ -109,7 +109,7 @@ FocusScope {
         }
         Rectangle {
             anchors.fill: parent
-            radius: Tokens.fieldRadius
+            radius: Tokens.controlRadius
             color: Tokens.layer(over.hovered ? 0.05 : 0)
             FocusRing { target: line; radiusInside: parent.radius; inset: true }
         }
@@ -228,7 +228,7 @@ FocusScope {
 
     component Action: Button {
         anchors.verticalCenter: parent?.verticalCenter
-        height: root.compact ? 30 : Tokens.quietHeight
+        height: root.compact ? 32 : Tokens.quietHeight
         flat: true
         icon.width: 13
         icon.height: 13
@@ -237,7 +237,7 @@ FocusScope {
     }
     component Tool: ToolButton {
         anchors.verticalCenter: parent?.verticalCenter
-        height: root.compact ? 30 : Tokens.quietHeight
+        height: root.compact ? 32 : Tokens.quietHeight
         display: AbstractButton.IconOnly
         icon.width: 14
         icon.height: 14

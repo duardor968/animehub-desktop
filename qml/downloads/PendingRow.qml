@@ -35,7 +35,7 @@ Item {
         onClicked: root.opened()
 
         background: Rectangle {
-            radius: Tokens.fieldRadius
+            radius: Tokens.controlRadius
             color: Tokens.layer(row.down ? 0.035 : over.hovered ? 0.06 : 0)
             Behavior on color { ColorAnimation { duration: Tokens.fast } }
 

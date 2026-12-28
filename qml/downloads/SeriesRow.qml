@@ -158,7 +158,7 @@ FocusScope {
             onClicked: root.toggled()
 
             background: Rectangle {
-                radius: Tokens.fieldRadius
+                radius: Tokens.controlRadius
                 color: root.dragging ? Tokens.overlay
                        : Tokens.layer(headerTrigger.down ? 0.035 : over.hovered ? 0.06 : 0)
                 border.width: root.dragging ? 1 : 0
@@ -360,7 +360,6 @@ FocusScope {
                 }
             }
             ProblemButton {
-                visible: problem !== ""
                 flat: true
                 downloads: root.downloads
                 slug: root.slug

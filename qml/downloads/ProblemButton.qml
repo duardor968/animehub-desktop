@@ -12,7 +12,7 @@ Button {
     property string problem // DownloadProblem::action
     property string actionText
 
-    visible: problem !== ""
+    wanted: problem !== ""
     text: actionText
     icon.source: Theme.source(({ retry: Theme.icon.retry, wait: Theme.icon.retry,
                                  remove: Theme.icon.cancel })[problem] ?? "")

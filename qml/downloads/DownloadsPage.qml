@@ -283,7 +283,6 @@ Item {
                 width: parent.width
                 downloads: page.downloads
                 settings: page.app.settings
-                onArt: page.led
                 onFolderRequested: page.app.openDownloadFolder()
             }
 

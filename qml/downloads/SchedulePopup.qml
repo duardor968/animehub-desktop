@@ -135,10 +135,12 @@ Popup {
         }
     }
     // An hour and its minutes: any of them written, by fives in the list.
-    component Clock: Row {
+    component Clock: Bar {
         id: clock
 
         property string name
+        // What goes before it, where there are two.
+        property string word
         property int value: 0
         readonly property int minute: value % 60
         readonly property list<int> fives: {
@@ -149,8 +151,11 @@ Popup {
         }
         signal chosen(int value)
 
-        spacing: 6
-
+        Word {
+            wanted: text !== ""
+            leftPadding: 16
+            text: clock.word
+        }
         Digits {
             number: Math.floor(clock.value / 60)
             numbers: Array.from({ length: 24 }, (_, i) => i)
@@ -192,55 +197,45 @@ Popup {
                     text: modelData
                     selected: root.mode === index
                     onClicked: root.mode = index
-                    Keys.onRightPressed: (kinds.itemAt(index + 1) as Item)?.forceActiveFocus(Qt.TabFocusReason)
-                    Keys.onLeftPressed: (kinds.itemAt(index - 1) as Item)?.forceActiveFocus(Qt.BacktabFocusReason)
                 }
             }
         }
 
-        Row {
-            visible: root.mode === 1
-            spacing: 10
+        Bar {
+            wanted: root.mode === 1
 
-            Word { text: "De" }
             Clock {
                 name: "Inicio"
+                word: "De"
                 value: root.from
                 onChosen: value => root.from = value
             }
-            Word { text: "a" }
             Clock {
                 name: "Fin"
+                word: "a"
                 value: root.to
                 onChosen: value => root.to = value
             }
         }
-        Row {
-            visible: root.mode === 1
-            spacing: 6
+        Bar {
+            wanted: root.mode === 1
 
             Repeater {
                 model: ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
                 Button {
-                    id: day
                     required property string modelData
                     required property int index
                     readonly property int bit: 1 << index
 
-                    width: Tokens.controlHeight
-                    leftPadding: 0
-                    rightPadding: 0
+                    flat: true
                     text: ["L", "M", "X", "J", "V", "S", "D"][index]
+                    hint: modelData
                     checked: (root.days & bit) !== 0
                     Accessible.role: Accessible.CheckBox
                     Accessible.name: modelData
                     Accessible.checkable: true
                     Accessible.checked: checked
-                    ToolTip.visible: hovered
-                    ToolTip.delay: Tokens.tooltipDelay
-                    ToolTip.timeout: Tokens.tooltipTimeout
-                    ToolTip.text: modelData
                     // One day at least stays: with none it would never download.
                     onClicked: if (root.days !== bit) root.days ^= bit
                 }
@@ -248,7 +243,7 @@ Popup {
         }
 
         Clock {
-            visible: root.mode === 2
+            wanted: root.mode === 2
             name: "Inicio"
             value: root.at
             onChosen: value => {
@@ -256,9 +251,8 @@ Popup {
                 root.later = 0
             }
         }
-        Row {
-            visible: root.mode === 2
-            spacing: 6
+        Bar {
+            wanted: root.mode === 2
 
             Repeater {
                 model: [{ text: "+1 h", later: 60 }, { text: "+2 h", later: 120 },
@@ -267,8 +261,6 @@ Popup {
                 Button {
                     required property var modelData
                     text: modelData.text
-                    leftPadding: 14
-                    rightPadding: 14
                     Accessible.name: "Empezar: " + text
                     onClicked: {
                         root.later = modelData.later ?? 0

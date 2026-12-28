@@ -207,61 +207,61 @@ Item {
                 HoverHandler { id: asideOver }
             }
 
-            Flow {
-                id: actions
+            Item {
                 width: parent.width
-                topPadding: 6
-                spacing: 8
+                height: actions.y + actions.height
 
-                ProblemButton {
-                    onArt: true
-                    downloads: root.downloads
-                    slug: root.downloads.headerSlug
-                    title: root.title
-                    problem: root.problemAction
-                    actionText: root.row?.problemActionText ?? ""
-                }
-                TransportButton {
-                    onArt: true
-                    downloads: root.downloads
-                    slug: root.downloads.headerSlug
-                    title: root.title
-                    pauses: root.canPause && (root.runs || root.problemAction === "")
-                    resumes: !pauses && (root.row?.canResume ?? false) && root.problemAction === ""
-                }
-                Button {
-                    visible: (root.row?.hasForceable ?? false) && !root.canPause && root.problemAction === ""
-                             && !(root.row?.canResume ?? false)
-                    onArt: true
-                    text: "Forzar descarga"
-                    icon.source: Theme.source(Theme.icon.force)
-                    icon.width: 14
-                    icon.height: 14
-                    Accessible.name: text + ", " + root.title
-                    ToolTip.visible: hovered
-                    ToolTip.delay: Tokens.tooltipDelay
-                    ToolTip.timeout: Tokens.tooltipTimeout
-                    ToolTip.text: "Empieza ya, sin esperar a la cola ni al horario"
-                    onClicked: root.downloads.forceSeries(root.downloads.headerSlug)
-                }
-                Button {
-                    id: episodes
-                    objectName: "heroEpisodesToggle"
-                    onArt: true
-                    text: root.expanded ? "Ocultar episodios" : "Episodios (" + root.downloads.headerTaskCount + ")"
-                    Accessible.name: (root.expanded ? "Ocultar episodios de " : "Episodios de ") + root.title
-                    Accessible.checkable: true
-                    Accessible.checked: root.expanded
-                    onClicked: root.toggled()
-                }
-                ToolButton {
-                    id: more
-                    onArt: true
-                    display: AbstractButton.IconOnly
-                    text: "Más opciones"
-                    icon.source: Theme.source(Theme.icon.more)
-                    Accessible.name: "Más opciones de " + root.title
-                    onClicked: root.menuRequested(root.row, more)
+                // Beside the speed there may be no room for a problem's too: this one stays as its icon.
+                Bar {
+                    id: actions
+                    y: 6
+                    available: words.width
+                    yields: [transport]
+
+                    ProblemButton {
+                        width: implicitWidth - actions.lacking
+                        downloads: root.downloads
+                        slug: root.downloads.headerSlug
+                        title: root.title
+                        problem: root.problemAction
+                        actionText: root.row?.problemActionText ?? ""
+                    }
+                    TransportButton {
+                        id: transport
+                        downloads: root.downloads
+                        slug: root.downloads.headerSlug
+                        title: root.title
+                        pauses: root.canPause && (root.runs || root.problemAction === "")
+                        resumes: !pauses && (root.row?.canResume ?? false) && root.problemAction === ""
+                    }
+                    Button {
+                        wanted: (root.row?.hasForceable ?? false) && !root.canPause && root.problemAction === ""
+                                && !(root.row?.canResume ?? false)
+                        text: "Forzar descarga"
+                        icon.source: Theme.source(Theme.icon.force)
+                        icon.width: 14
+                        icon.height: 14
+                        Accessible.name: text + ", " + root.title
+                        hint: "Empieza ya, sin esperar a la cola ni al horario"
+                        onClicked: root.downloads.forceSeries(root.downloads.headerSlug)
+                    }
+                    Button {
+                        id: episodes
+                        objectName: "heroEpisodesToggle"
+                        text: root.expanded ? "Ocultar episodios" : "Episodios (" + root.downloads.headerTaskCount + ")"
+                        Accessible.name: (root.expanded ? "Ocultar episodios de " : "Episodios de ") + root.title
+                        Accessible.checkable: true
+                        Accessible.checked: root.expanded
+                        onClicked: root.toggled()
+                    }
+                    ToolButton {
+                        id: more
+                        display: AbstractButton.IconOnly
+                        text: "Más opciones"
+                        icon.source: Theme.source(Theme.icon.more)
+                        Accessible.name: "Más opciones de " + root.title
+                        onClicked: root.menuRequested(root.row, more)
+                    }
                 }
             }
         }

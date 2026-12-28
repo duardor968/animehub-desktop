@@ -14,7 +14,7 @@ Item {
 
     signal toggled()
 
-    implicitHeight: 40
+    implicitHeight: Tokens.controlHeight
 
     AbstractButton {
         id: fold
@@ -32,7 +32,7 @@ Item {
         Keys.onEnterPressed: click()
         onClicked: root.toggled()
 
-        background: Item { FocusRing { target: fold; radiusInside: Tokens.fieldRadius; inset: true } }
+        background: Item { FocusRing { target: fold; radiusInside: Tokens.controlRadius; inset: true } }
         contentItem: Item {
             Row {
                 id: line

@@ -12,7 +12,7 @@ Button {
     property bool pauses
     property bool resumes
 
-    visible: pauses || resumes
+    wanted: pauses || resumes
     text: pauses ? "Pausar" : "Reanudar"
     icon.source: Theme.source(pauses ? Theme.icon.pause : Theme.icon.download)
     icon.width: 14
