@@ -24,6 +24,13 @@ Card {
     property var inside: []
     property int workCount: inside.length + 1
     property string stacking: "side"
+    // How far past its right side they may open, over the next cards.
+    property real room: 0
+    readonly property bool fanned: fan?.fanned ?? false
+    // Those of the card before it are over this one.
+    property bool covered: false
+    // Which of `inside` are chosen, where not all of them are.
+    property var picks: []
     // Theirs come after the poster, and only on view.
     property bool onView: true
     // It does not go by under the pointer, as with the wheel: a franchise that does is not opened.
@@ -60,7 +67,7 @@ Card {
     }
 
     // The shadow of what comes forward, over the cards beside it.
-    z: (fan?.spread ?? 0) > 0 ? 2 : 0
+    z: (fan?.fan ?? 0) > 0 ? 3 : (fan?.spread ?? 0) > 0 ? 2 : 0
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
             fan?.walk(event)
@@ -106,6 +113,8 @@ Card {
                                                : root.onView && ((root.focusShown && root.still) || focused >= 0)
                 hand: pointer.point.scenePosition
                 selecting: root.selecting
+                picks: root.picks
+                room: root.room
                 loads: root.onView && frame.settled
                 away: root.away
                 onPressed: modifiers => {
@@ -158,8 +167,8 @@ Card {
                 visible: root.fresh && opacity > 0
                 x: 8
                 y: 8
-                // One in front of the poster would leave a piece of it.
-                opacity: 1 - (root.fan?.ahead ?? 0)
+                // What comes over the poster would leave a piece of it.
+                opacity: root.covered ? 0 : 1 - (root.fan?.ahead ?? 0)
             }
             PlayDisc {
                 id: disc
@@ -224,11 +233,11 @@ Card {
         }
     }
 
-    // What of a franchise goes over its poster, and over the gap beside it.
+    // What of a franchise goes over its poster, and over what is beside it.
     Item {
         id: over
         z: 1
-        width: root.width + Theme.posterGap
+        width: root.width * 2
         height: art.tall
     }
 

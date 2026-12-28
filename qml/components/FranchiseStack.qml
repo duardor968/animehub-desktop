@@ -6,8 +6,9 @@ import AnimeHub.Controls
 
 // The works of a franchise behind its poster, in their order: "side", the next ones look out from
 // behind it; "books", they stand by it as volumes on a shelf. Under the pointer or with the keyboard
-// they open into the gap beside the poster, never over the next card, and the poster stays where it is
-// with its corner. They are entered by what is seen of them, and the one that is pressed there comes
+// they open into the gap beside the poster, and the poster stays where it is with its corner. Those at
+// the side open again as a fan, over the next card, for a pointer that stays on them or the keyboard
+// inside, until it leaves them: one on its way to the next card never meets it. They are entered by what is seen of them, and the one that is pressed there comes
 // forward. From then on the right side of the poster under its corner is their ground too, until the
 // pointer leaves them: those after it stay where they are seen, and those before it share what there is
 // to its left, so that none runs away from the pointer. Until then the poster is all of the franchise.
@@ -26,6 +27,8 @@ Item {
     property string way: "side"
     // The room beside the poster's place, which is of no card.
     property real gap: Theme.posterGap
+    // How far past the poster's place the fan may go.
+    property real room: 0
     // How far down the right side of the poster is of its corner.
     property real corner: 0
     // How far that corner is turned down: there what is behind it is seen.
@@ -33,8 +36,11 @@ Item {
     // The card is under the pointer or has the keyboard; and where in the window the pointer is.
     property bool wanted: false
     property point hand
-    // Others are chosen: a press is the franchise's, wherever it is.
+    // Others are chosen: a press is the franchise's, wherever it is, but with Ctrl or Shift that of the one
+    // that is seen there. None comes forward.
     property bool selecting: false
+    // Which of its works are, where not all.
+    property var picks: []
     // The poster has come and is on view: the ones behind may come too.
     property bool loads: false
     // The card is becoming another, out of view: closed, with no motion.
@@ -70,7 +76,12 @@ Item {
 
     property bool open: false
     onOpenChanged: open ? area.enter() : area.came = -1
-    readonly property bool opens: wanted && !selecting && shown > 0
+    readonly property bool opens: wanted && shown > 0 && (!selecting || pointing)
+    // The pointer or the keyboard is with the works.
+    readonly property bool inside: open && (pointing ? area.came >= 0 : focused >= 0)
+    property bool fanned: false
+    readonly property bool fans: inside && !books && wing > strip + 4
+    onFansChanged: fanned = fans && !pointing
     // A pointer on its way to somewhere else opens nothing: it has to slow down first. Told by the frames
     // and not by a Timer: one that comes late brings with it all that the pointer moved.
     NumberAnimation {
@@ -79,28 +90,40 @@ Item {
         from: 0
         to: 3600000
         duration: 3600000
-        running: root.opens && !root.open
-        onStarted: {
-            pace.last = root.hand
-            pace.since = 0
-        }
+        running: root.open ? root.fans && !root.fanned : root.opens
+        onStarted: pace.begins = true
     }
     QtObject {
         id: pace
 
+        readonly property point hand: area.containsMouse ? area.mapToItem(null, area.mouseX, area.mouseY) : root.hand
         property point last
-        property real since: 0
+        // Until its first frame: when it starts the hand may still be told where it left the card before.
+        property bool begins: false
         // Milliseconds.
         property real now: 0
+        property real before: 0
+        property real spent: 0
         onNowChanged: {
-            const ms = now - since
-            if (ms < 60)
+            if (now === 0)
                 return
-            // Under 450 px in a second.
-            if (Math.hypot(root.hand.x - last.x, root.hand.y - last.y) < 0.45 * ms)
-                root.open = true
-            last = root.hand
-            since = now
+            // A frame that comes late may do so before what the pointer moved meanwhile: it says little.
+            spent = begins ? 0 : spent + Math.min(34, now - before)
+            before = now
+            if (begins)
+                last = hand
+            begins = false
+            if (spent < (root.open ? 120 : 60))
+                return
+            // Under 450 px in a second to open, 250 for the fan.
+            if (Math.hypot(hand.x - last.x, hand.y - last.y) < (root.open ? 0.25 : 0.45) * spent) {
+                if (root.open)
+                    area.fan()
+                else
+                    root.open = true
+            }
+            last = hand
+            spent = 0
         }
     }
     // From the poster to its works it leaves the one before it is over the other.
@@ -111,6 +134,8 @@ Item {
     }
     property real spread: open ? 1 : 0
     Behavior on spread { enabled: !root.away; NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
+    property real fan: fanned ? 1 : 0
+    Behavior on fan { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
     // The shelf goes over the poster while one of its volumes is pointed at.
     property real unfold: books && pointed >= 0 ? 1 : 0
     Behavior on unfold { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
@@ -148,9 +173,13 @@ Item {
     readonly property real edge: books ? frontWidth + 1 : frontWidth
     readonly property real strip: books ? (end - edge) / Math.max(1, shown) : Math.max(peek, (end - edge) / Math.max(1, shown))
 
+    // How much of each once fanned, as there was room when they were entered.
+    property real wing: 0
+    onInsideChanged: if (inside) wing = Math.min(40, (width + room - edge) / shown)
+
     // How far to the side each looks out from behind the poster.
     function asideAt(place: int): real {
-        return mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread)
+        return mix(mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread), place * wing, fan)
     }
 
     component Cover: Picture {
@@ -196,7 +225,7 @@ Item {
                 source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.posters[back.at] ?? "" : ""
                 // Its rounded corners show some more, and the poster's own corner turned down.
                 covered: Math.max(0, width - back.out - 10 - (back.place === 1 ? 1.2 * root.fold : 0))
-                shade: root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread)
+                shade: root.mix(root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread), back.place === root.shown && root.remaining > 0 ? 0.64 : 0, root.fan)
             }
         }
     }
@@ -282,6 +311,51 @@ Item {
         }
     }
 
+    // Fanned, the last one says how many more there are after it, in the middle of what is seen of it.
+    Loader {
+        active: root.remaining > 0 && root.fan > 0
+        x: root.edge + root.asideAt(root.shown) - (root.wing + width) / 2
+        y: (root.height - height) / 2
+        opacity: root.fan
+        sourceComponent: Label {
+            text: "+" + root.remaining
+            font.pixelSize: Tokens.metaSize
+            font.weight: Font.DemiBold
+            color: Tokens.artInk
+            Accessible.ignored: true
+        }
+    }
+
+    // On each that is chosen, where it is seen.
+    Repeater {
+        model: root.picks.length
+
+        Rectangle {
+            required property int index
+            readonly property Item volume: root.books ? volumes.itemAt(index) : null
+            readonly property real begins: volume?.x ?? root.edge + root.asideAt(index)
+            readonly property real seen: volume?.width ?? root.edge + root.asideAt(index + 1) - begins
+
+            z: 1
+            visible: root.picks[index] === true && index < root.shown && seen >= 4
+            x: begins + (seen - width) / 2
+            y: 8 + (root.books ? 0 : root.height * 0.028 * (index + 1))
+            width: Math.min(20, seen - 1)
+            height: 20
+            radius: Math.min(4, width / 4)
+            color: Tokens.accentFill
+            border.width: Tokens.contrast ? 1 : 0
+            border.color: Tokens.contrastInk
+
+            Glyph {
+                anchors.centerIn: parent
+                glyph: Theme.icon.check
+                size: Math.min(12, parent.width)
+                color: Tokens.accentInk
+            }
+        }
+    }
+
     // ---- Over the poster
 
     // The one pointed at, whole. From one to the next it changes at once, as the pages of a book under
@@ -314,7 +388,7 @@ Item {
         parent: root.above
         z: 2
         active: root.remaining > 0 && root.latest === root.shown - 1 && (root.ahead > 0 || root.unfold > 0)
-        x: root.end - width - 4
+        x: root.mix(root.end, root.edge + root.shown * root.wing, root.fan) - width - 4
         y: root.height - height - 6
         sourceComponent: Rectangle {
             implicitWidth: more.implicitWidth + 12
@@ -378,12 +452,22 @@ Item {
 
         // The one by which the pointer came to them, while it is with them, or -1.
         property int came: -1
+        // Where: it stays the one there when they fan out.
+        property real cameAt: 0
         function enter() {
-            if (came < 0 && containsMouse && root.open && mouseX + x >= root.frontWidth)
-                came = seen(mouseX + x)
+            if (came < 0 && containsMouse && root.open && mouseX + x >= root.frontWidth) {
+                cameAt = mouseX + x
+                came = seen(cameAt)
+            }
+        }
+        function fan() {
+            const now = under
+            cameAt = mouseX + x
+            root.fanned = true
+            came = now
         }
         function seen(at: real): int {
-            return Math.max(0, Math.min(root.shown - 1, Math.floor((at - root.edge) / root.strip)))
+            return Math.max(0, Math.min(root.shown - 1, Math.floor((at - root.edge) / (root.fanned ? root.wing : root.strip))))
         }
         onMouseXChanged: enter()
         onContainsMouseChanged: containsMouse ? enter() : came = -1
@@ -391,15 +475,18 @@ Item {
         readonly property int under: {
             if (!containsMouse || !root.open || came < 0)
                 return -1
-            const left = root.edge + came * root.strip - x
-            return mouseX >= left ? seen(mouseX + x) : Math.max(0, Math.floor(mouseX / left * came))
+            const at = mouseX + x
+            if (root.selecting)
+                return seen(at)
+            const left = Math.min(root.edge + came * (root.fanned ? root.wing : root.strip), cameAt - 3) - x
+            return mouseX >= left ? Math.max(came, seen(at)) : Math.max(0, Math.floor(mouseX / left * came))
         }
 
         parent: root.above
         z: 4
         visible: root.shown > 0
         x: root.start
-        width: (root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)) - x
+        width: (root.fanned ? root.edge + root.shown * root.wing : root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)) - x
         height: root.height
         // Of the poster, only once they have the pointer, and not its corner.
         containmentMask: QtObject {
@@ -413,10 +500,10 @@ Item {
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
                 root.menuRequested(under, null)
+            else if (under >= 0 && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                root.workChosen(under, mouse.modifiers)
             else if (under < 0 || root.selecting)
                 root.pressed(mouse.modifiers)
-            else if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
-                root.workChosen(under, mouse.modifiers)
             else
                 root.opened(under)
         }

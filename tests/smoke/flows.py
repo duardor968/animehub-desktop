@@ -2740,27 +2740,33 @@ def franchise_posters(app):
         expect(app.js("fan.pointed", like=title, type="PosterCard") == -1, f"the poster is all its own, {name}")
         seen = app.js("fan.shown", like=title, type="PosterCard")
         for number in range(1, seen + 1):
-            app.step(at=[x + 40, y + width], ms=300)
+            rest_on(app, title)
             app.step(at=work_place(app, title, number), ms=300)
             ahead = app.js("fan.pointed", like=title, type="PosterCard")
             expect(ahead == number - 1, f"the work pointed at, {number}, not {ahead + 1}, {name}")
         order = [seen - 1]
+        last, _ = work_place(app, title, seen)
         for left in range(0, int(width / 2), 5):
-            app.step(at=[work_place(app, title, seen)[0] - left, y + width])
+            app.step(at=[last - left, y + width])
             now = app.js("fan.pointed", like=title, type="PosterCard")
             order += [now] if now != order[-1] else []
         back = list(range(seen - 1, -1, -1))
         expect(order in (back, [*back, -1]), f"one after another back to the poster, not {order}, {name}")
-        app.step(at=[x + 40, y + width], ms=300)
+        rest_on(app, title)
         app.step(at=work_place(app, title, 2), ms=300)
         app.step(button="down", held="Ctrl")
         app.step(button="up", held="Ctrl")
         app.settle()
         expect(app.js("Object.keys(picked)", type="LibraryGrid") == [works[1]], f"that work alone with Ctrl, {name}")
         expect(app.js("partly", like=title, type="PosterCard"), f"a part of the franchise, {name}")
+        app.step(at=work_place(app, title, 1), ms=300)
+        app.step(button="down", held="Ctrl")
+        app.step(button="up", held="Ctrl")
+        app.settle()
+        chosen = app.js("Object.keys(picked).sort()", type="LibraryGrid")
+        expect(chosen == sorted(works[:2]), f"another of them with Ctrl, not {chosen}, {name}")
         app.key("Esc")
-        app.step(at=[x + 40, y + width], ms=300)
-        app.wait("fan.open", like=title, type="PosterCard")
+        rest_on(app, title)
         app.step(at=work_place(app, title, 2), ms=300)
         app.step(button="down")
         app.step(button="up")
@@ -2774,6 +2780,7 @@ def franchise_posters(app):
         app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
         app.key("Right", "Left", "Ctrl+Right", "Ctrl+Right")
         expect(", 3 de 24" in app.focus()["labels"][0], f"the third by the keyboard, not {app.focus()}")
+        expect(app.js("fan.fanned", like=title, type="PosterCard") == (way == "side"), f"fanned, {name}")
         app.key("Esc")
         expect(app.focus()["labels"][0].startswith(title), "Esc back to the franchise")
         app.key("Ctrl+Right", "Return")
@@ -2789,10 +2796,17 @@ def franchise_posters(app):
         expect(app.sees(like=title, in_=WORKS), f"nothing opened by it, {name}")
 
 
+def rest_on(app, title):
+    """The pointer on the poster of a franchise, until it opens."""
+    x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
+    app.step(at=[x + 40, y + width])
+    app.wait("fan.open", like=title, type="PosterCard")
+
+
 def work_place(app, title, number):
     """Where in the window so many a work behind the poster of a franchise is seen, once open."""
     x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
-    edge, strip = app.js("[fan.edge, fan.strip]", like=title, type="PosterCard")
+    edge, strip = app.js("[fan.edge, fan.fanned ? fan.wing : fan.strip]", like=title, type="PosterCard")
     return [x + edge + strip * (number - 0.7), y + width]
 
 
@@ -2829,10 +2843,33 @@ def franchise_hand(app):
         expect(app.js("hovered", label=beyond["labels"][0], type="PosterCard"), f"the next one has it, {way}")
         app.send("away")
         app.settle()
+        for time in ("first", "second"):
+            app.glide([x - 60, middle], [x + width - 10, middle], speed=2500)
+            expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}, the {time} time")
+            app.send("away")
+            app.settle()
         app.glide([x - 60, middle], [x + width - 10, middle], speed=900)
         expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}")
         app.send("away")
         app.settle()
+
+        # Over the works at its side it opens over the next one, for a hand that stays.
+        if way == "side":
+            app.glide([x + 40, middle], [beside + 30, middle], speed=300)
+            app.settle()
+            expect(not app.js("fan.fanned", **opened), "no fan for a hand that goes by")
+            app.step(at=[x + 40, middle], ms=300)
+            app.step(at=work_place(app, title, 1), ms=100)
+            app.wait("fan.fan === 1", **opened)
+            expect(app.js("fan.pointed", **opened) == 0, "the work the hand was on")
+            app.step(at=work_place(app, title, 3), ms=100)
+            expect(app.js("fan.pointed", **opened) == 2, "one that is over the next poster")
+            expect(not app.js("hovered", label=beyond["labels"][0], type="PosterCard"), "which has no pointer")
+            app.step(at=[beside + width - 20, middle], ms=300)
+            app.wait("!fan.open", **opened)
+            expect(not app.js("fan.fanned", **opened), "closed once left")
+            app.send("away")
+            app.settle()
 
         # The last to move opens, the pointer or the keyboard.
         app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
