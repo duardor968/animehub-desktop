@@ -350,6 +350,9 @@ public:
     Q_INVOKABLE void downloadRange(double from, double to);
     Q_INVOKABLE int missingBetween(double from, double to) const;
     Q_INVOKABLE void pauseSeries();
+    // As in Descargas: all of it, or one episode.
+    [[nodiscard]] Q_INVOKABLE bool canMoveToLater(double number = -1) const;
+    Q_INVOKABLE void moveToLater(double number = -1);
     Q_INVOKABLE void resumeSeries();
     Q_INVOKABLE void retryFailed();
     // "Reintentar ahora": the series' waiting downloads try again without waiting for their time.
@@ -454,6 +457,7 @@ private:
     };
     void readLibrary();
     void readTasks();
+    [[nodiscard]] QList<qint64> movableToLater(double number) const;
     void fetchDetail();
     void readSchedule();
     void loadFailed();

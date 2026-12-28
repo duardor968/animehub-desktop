@@ -339,6 +339,10 @@ public:
 
     Q_INVOKABLE void pauseSeries(const QString& slug);
     Q_INVOKABLE void resumeSeries(const QString& slug);
+    // Out of the queue, to wait in "Más tarde" with what it has downloaded: the series, or only one
+    // episode of it.
+    [[nodiscard]] Q_INVOKABLE bool canMoveToLater(const QString& slug, qint64 only = 0) const;
+    Q_INVOKABLE void moveToLater(const QString& slug, qint64 only = 0);
     Q_INVOKABLE void retryFailed(const QString& slug);
     // "Reintentar ahora": what waits tries again at once; what waits for MEGA's quota lifts it
     // for every episode (DownloadManager::retryWaiting).
@@ -483,6 +487,7 @@ private:
     void follow(const QString& slug);
     // All but what was left for later.
     [[nodiscard]] QList<downloads::Task> tasks() const;
+    [[nodiscard]] QList<qint64> movableToLater(const QString& slug, qint64 only) const;
     [[nodiscard]] QList<downloads::Task> tasksOf(const QString& slug) const;
 
     // The failed episodes an offer of that kind is about, and the servers it names.

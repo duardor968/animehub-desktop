@@ -21,11 +21,6 @@ QString without(qsizetype count) {
     return QStringLiteral("%1 sin servidores disponibles").arg(count);
 }
 
-QString startsText(int count, const QDateTime& at) {
-    return (count == 1 ? QStringLiteral("Empieza a las ") : QStringLiteral("Empiezan a las ")) +
-           display::time(at);
-}
-
 } // namespace
 
 LaterView::LaterView(downloads::DownloadManager& downloads, library::LibraryService& library,
@@ -143,18 +138,20 @@ DownloadSeriesRow LaterView::rowOf(const QList<Task>& tasks) const {
     row.cancelCount = static_cast<int>(tasks.size());
     for (const auto& task : tasks) {
         const auto answer = sizes_.answer(task);
-        DownloadEpisodeRow episode{.id = task.id,
-                                   .number = task.number,
-                                   .episode = display::episodeNumber(task.number),
-                                   .label = display::episode(task.number),
-                                   .stateGroup = QStringLiteral("later"),
-                                   .stateText = answer == Answer::Missing
-                                                    ? QStringLiteral("Sin servidores disponibles")
-                                                    : sizeText({task}),
-                                   .problem = answer == Answer::Missing,
-                                   .canRetry = answer == Answer::Missing,
-                                   .canCancel = true,
-                                   .canForce = answer != Answer::Missing};
+        DownloadEpisodeRow episode{
+            .id = task.id,
+            .number = task.number,
+            .episode = display::episodeNumber(task.number),
+            .label = display::episode(task.number),
+            .stateGroup = QStringLiteral("later"),
+            .stateText = answer == Answer::Missing ? QStringLiteral("Sin servidores disponibles")
+                         : task.bytesTotal > 0 && display::begun(task.bytesDone)
+                             ? display::amount(task.bytesDone, task.bytesTotal)
+                             : sizeText({task}),
+            .problem = answer == Answer::Missing,
+            .canRetry = answer == Answer::Missing,
+            .canCancel = true,
+            .canForce = answer != Answer::Missing};
         if (episodes) {
             const auto known =
                 std::ranges::find(*episodes, task.number, &library::EpisodeRecord::number);
@@ -277,7 +274,7 @@ int LaterView::startMinute() const {
 
 QString LaterView::startText() const {
     const auto at = settings_.laterStart();
-    return at.isValid() ? startsText(count_, at) : QString();
+    return at.isValid() ? display::startsAt(count_, at) : QString();
 }
 
 void LaterView::setStart(int minute) {

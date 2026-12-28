@@ -436,6 +436,50 @@ private slots:
                            QStringLiteral("… en cola. La cola está en pausa"));
     }
 
+    // From the queue to "Más tarde", the series or an episode, with either value of the setting:
+    // said, and taken back with every table as it was.
+    void whatIsInTheQueueIsMovedToLater() {
+        for (const bool later : {false, true}) {
+            for (const auto queue : {Queue::Running, Queue::Paused, Queue::OutOfHours}) {
+                World w;
+                QVERIFY(w.open(later, queue));
+                QVERIFY(!w.page->canMoveToLater());
+                w.page->moveToLater();
+                QCOMPARE(w.told.size(), 0);
+                w.page->downloadUnwatched();
+                if (later) {
+                    w.asked->proceed();
+                }
+                QCOMPARE(w.line(), QStringLiteral("before 1 queued, run 2 queued, run 3 queued"));
+                QTRY_VERIFY(w.page->canMoveToLater());
+                QVERIFY(w.page->canMoveToLater(3) && !w.page->canMoveToLater(1));
+                const auto before = w.everything();
+                w.told.clear();
+
+                w.page->moveToLater();
+                QCOMPARE(w.told, (QList<QVariantList>{{QStringLiteral("2 episodios movidos a "
+                                                                      "Más tarde"),
+                                                       QString(), true, false}}));
+                QCOMPARE(w.line(), QStringLiteral("before 1 queued, run 2 held, run 3 held"));
+                QTRY_VERIFY(!w.page->canMoveToLater());
+                w.asked->undo();
+                COMPARE_LIBRARY(w.everything(), before);
+
+                w.f.heldStart = QDateTime(QDate(2026, 12, 28), QTime(23, 0));
+                QTRY_VERIFY(w.page->canMoveToLater(3));
+                w.page->moveToLater(3);
+                QCOMPARE(w.told.last().first().toString(),
+                         QStringLiteral("Movido a Más tarde. Empieza a las 23:00"));
+                QCOMPARE(w.line(), QStringLiteral("before 1 queued, run 2 queued, run 3 held"));
+                w.asked->undo();
+                COMPARE_LIBRARY(w.everything(), before);
+                w.asked->undo();
+                COMPARE_LIBRARY(w.everything(), before);
+                QCOMPARE(w.f.manager->queueRunning(), queue != Queue::Paused);
+            }
+        }
+    }
+
     // With an hour for what is left for later, the notice says it.
     void theHourIsSaid() {
         World w;

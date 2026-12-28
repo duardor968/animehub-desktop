@@ -858,6 +858,115 @@ private slots:
         QCOMPARE(queue(), u"d1 s3 c7"_s);
     }
 
+    // Out of the queue to wait for the person, stopped with what it has; the rest goes on, in its
+    // order. Taken back, each is what it was in the place it had.
+    void movedToLaterItWaitsWithWhatItHas() {
+        servePixeldrain(64 * 1024);
+        f_.engine->setAutoHold(32 * 1024, 64 * 1024);
+        const auto queue = [this] {
+            QStringList rows;
+            for (const auto& task : f_.manager->tasks()) {
+                rows.append(task.slug.left(1) + QString::number(task.number) +
+                            (task.held ? u"h"_s : QString()));
+            }
+            return rows.join(u' ');
+        };
+        const auto goes = [this](const QString& slug, double number) {
+            const auto task = f_.taskFor(slug, number);
+            return task->state == TaskState::Downloading && task->bytesDone == 32 * 1024;
+        };
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 2, 3}));
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QVERIFY(f_.enqueueMany(kDandadan, {1, 2}));
+        f_.manager->pause(f_.taskFor(kDandadan, 1)->id);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 1) && goes(kFrieren, 2), kDownloadTestTimeout);
+        QCOMPARE(queue(), u"s1 s2 s3 c1 d1 d2"_s);
+        QList<qint64> ids;
+        QList<Task> before;
+        for (const auto& [slug, number] :
+             {Episode{kFrieren, 1}, {kFrieren, 3}, {kDandadan, 1}, {kDandadan, 2}}) {
+            before.append(*f_.taskFor(slug, number));
+            ids.append(before.last().id);
+        }
+
+        f_.manager->moveToLater(ids);
+        QCOMPARE(queue(), u"s2 c1 s1h s3h d1h d2h"_s);
+        QCOMPARE(f_.engine->pausedGids().size(), 1);
+        QVERIFY(goes(kFrieren, 2));                                      // nothing else stops
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kBebop, 1), kDownloadTestTimeout); // and the next one goes
+        QCOMPARE(f_.taskFor(kFrieren, 1)->bytesDone, 32 * 1024);
+        f_.manager->setQueueRunning(false);
+        f_.manager->setQueueRunning(true);
+        QCOMPARE(f_.manager->heldCount(), 4);
+        for (const auto id : ids) {
+            QCOMPARE(**f_.repository->task(id), *f_.taskOf(id));
+        }
+
+        const auto added = f_.engine->addCount();
+        f_.manager->moveBack(before);
+        QCOMPARE(queue(), u"s1 s2 s3 c1 d1 d2"_s);
+        QCOMPARE(f_.manager->heldCount(), 0);
+        QCOMPARE(f_.taskFor(kDandadan, 1)->state, TaskState::Paused);
+        for (const auto id : ids) {
+            QCOMPARE(**f_.repository->task(id), *f_.taskOf(id));
+        }
+        // It goes on from the bytes it had.
+        f_.manager->pause(f_.taskFor(kFrieren, 2)->id);
+        QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 1), kDownloadTestTimeout);
+        QCOMPARE(f_.engine->addCount(), added);
+
+        // Taken back after it was started, or taken out: it stays as it is.
+        f_.manager->moveToLater(ids);
+        f_.manager->release({ids.first()});
+        f_.manager->removeAll({ids.at(1)});
+        const auto now = queue();
+        f_.manager->moveBack({before.first(), before.at(1)});
+        QCOMPARE(queue(), now);
+        // Started, it is new in line: with those of its series, or last.
+        QCOMPARE(now, u"s1 s2 c1 d1h d2h"_s);
+        f_.manager->release({ids.at(3)});
+        QCOMPARE(queue(), u"s1 s2 c1 d2 d1h"_s);
+    }
+
+    // One that failed is looked for anew once it is started. What is being checked, what
+    // JDownloader has, what waits already and what ended are not moved.
+    void onlyWhatIsInTheQueueIsMovedToLater() {
+        f_.resolveTo(resolution({}), kBebop);
+        QVERIFY(f_.enqueueMany(kBebop, {1}));
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state, TaskState::Failed,
+                                  kDownloadTestTimeout);
+        const auto before = *f_.taskFor(kBebop, 1);
+        f_.manager->moveToLater({before.id});
+        const auto held = *f_.taskFor(kBebop, 1);
+        QVERIFY(held.held);
+        QCOMPARE(held.issue, TaskIssue::None);
+        f_.manager->moveBack({before});
+        QCOMPARE(f_.taskFor(kBebop, 1)->state, TaskState::Failed);
+        QCOMPARE(f_.taskFor(kBebop, 1)->issue, before.issue);
+        f_.manager->moveToLater({before.id});
+        const auto asked = f_.resolved().size();
+        f_.manager->release({before.id});
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kBebop, 1)->state, TaskState::Failed,
+                                  kDownloadTestTimeout);
+        QVERIFY(f_.resolved().size() > asked);
+
+        QVERIFY(DownloadManager::canMoveToLater(before));
+        QVERIFY(!DownloadManager::canMoveToLater(held));
+        auto other = before;
+        for (const auto state :
+             {TaskState::Verifying, TaskState::Completed, TaskState::Cancelled}) {
+            other.state = state;
+            QVERIFY(!DownloadManager::canMoveToLater(other));
+        }
+        other = before;
+        other.state = TaskState::Queued;
+        QVERIFY(DownloadManager::canMoveToLater(other));
+        other.engine = DownloadEngine::JDownloaderLocal;
+        QVERIFY(DownloadManager::canMoveToLater(other));
+        other.engineSubmission = u"sent"_s;
+        QVERIFY(!DownloadManager::canMoveToLater(other));
+    }
+
     // Held is kept with the queue: closing and opening leaves every row as it was.
     void whatIsHeldOutlivesAClose() {
         const auto tz = QTimeZone::fromSecondsAheadOfUtc(2 * 3600);

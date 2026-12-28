@@ -31,7 +31,7 @@ ActionMenu {
             jdownloader: problems["jdownloader"]?.actionText ?? "",
             servers: problems["servers"]?.actionText ?? "",
             broken: problems["remove"]?.count ?? 0,
-            force: !done && row.hasForceable, first: row.first, last: row.last,
+            force: !done && row.hasForceable, first: row.first, last: row.last, later: !done && downloads.canMoveToLater(row.slug),
             pause: !done && row.canPause, resume: !done && row.canResume,
             watch: done && !row.filesGone ? row.watchText : "", again: done && row.filesGone,
             folder: row.hasFolder, consequence: row.cancelText, count: row.cancelCount,
@@ -43,7 +43,7 @@ ActionMenu {
             showAtPointer()
     }
 
-    entries: [now, retry, jdownloader, servers, drop, force, first, last, pause, resume, watch,
+    entries: [now, retry, jdownloader, servers, drop, force, first, last, later, pause, resume, watch,
         again, folder, anime, line, cancel, remove]
 
     MenuEntry {
@@ -93,6 +93,12 @@ ActionMenu {
         wanted: !root.finished && root.series.last === false
         text: "Mover al final"
         onTriggered: root.downloads.move(root.slug, DownloadsView.Last)
+    }
+    MenuEntry {
+        id: later
+        wanted: root.series.later === true
+        text: "Mover a Más tarde"
+        onTriggered: root.downloads.moveToLater(root.slug)
     }
     MenuEntry {
         id: pause

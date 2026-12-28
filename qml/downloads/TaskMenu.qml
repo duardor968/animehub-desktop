@@ -9,6 +9,7 @@ ActionMenu {
     required property DownloadsView downloads
     // Of the episode it was opened for, as it was then.
     property var taskId: 0
+    property string slug
     property var task: ({})
 
     signal cancelRequested(var taskId, string label, string partial)
@@ -16,10 +17,11 @@ ActionMenu {
     // Without an anchor, at the pointer.
     function showFor(episode: EpisodeLine, anchor: Item) {
         taskId = episode.taskId
+        slug = episode.slug
         task = {
             label: episode.label, partial: episode.partial, completed: episode.completed, file: episode.hasFile,
             retry: episode.canRetry, retryNow: episode.canRetryNow, force: episode.canForce && !episode.completed,
-            up: episode.canMoveUp, down: episode.canMoveDown, pause: episode.canPause, resume: episode.canResume,
+            up: episode.canMoveUp, down: episode.canMoveDown, later: downloads.canMoveToLater(episode.slug, episode.taskId), pause: episode.canPause, resume: episode.canResume,
             cancel: episode.canCancel, remove: episode.canRemove || episode.completed
         }
         if (anchor)
@@ -28,7 +30,7 @@ ActionMenu {
             showAtPointer()
     }
 
-    entries: [watch, folder, now, retry, force, first, last, pause, resume, line, cancel, remove]
+    entries: [watch, folder, now, retry, force, first, last, later, pause, resume, line, cancel, remove]
 
     MenuEntry {
         id: watch
@@ -71,6 +73,12 @@ ActionMenu {
         wanted: root.task.down === true
         text: "Mover al final"
         onTriggered: root.downloads.moveEpisode(root.taskId, DownloadsView.Last)
+    }
+    MenuEntry {
+        id: later
+        wanted: root.task.later === true
+        text: "Mover a Más tarde"
+        onTriggered: root.downloads.moveToLater(root.slug, root.taskId)
     }
     MenuEntry {
         id: pause

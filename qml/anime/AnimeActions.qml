@@ -165,6 +165,7 @@ Flow {
             Accessible.role: Accessible.ButtonMenu
             onClicked: {
                 moreMenu.folderExists = !folder.visible && root.view.hasFolder()
+                moreMenu.movable = root.view.canMoveToLater()
                 moreMenu.show(moreButton, true)
             }
         }
@@ -298,10 +299,11 @@ Flow {
 
         // Looked for when the menu opens: the folder appears with the first download.
         property bool folderExists: false
+        property bool movable: false
 
         entries: [watchedEntry, unwatchedEntry, positionEntry, laterEntry, favoriteEntry,
                   downloadsSeparator, missingEntry, rangeEntry, chooseEntry, automaticEntry, pauseAllEntry,
-                  resumeAllEntry, retryAllEntry,
+                  resumeAllEntry, retryAllEntry, asideEntry,
                   otherSeparator, folderEntry, trailerEntry, sourceEntry, linkEntry, titleEntry,
                   removalSeparator, cancelAllEntry, trashWatchedEntry, trashFilmEntry, removeEntry]
 
@@ -390,6 +392,12 @@ Flow {
                     && root.action !== AnimeView.Failed
             text: "Reintentar fallidos (" + root.view.failedCount + ")"
             onTriggered: root.view.retryFailed()
+        }
+        MenuEntry {
+            id: asideEntry
+            wanted: moreMenu.movable
+            text: "Mover a Más tarde"
+            onTriggered: root.view.moveToLater()
         }
         MenuSeparator {
             id: otherSeparator

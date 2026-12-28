@@ -73,6 +73,8 @@ namespace animehub::app::display {
 // What a button that asks for episodes says: "Descargar ep. 5", "Descargar todo (12)"; when that
 // leaves them for later, "Añadir ep. 5 a descargas", "Añadir todo a descargas (12)".
 [[nodiscard]] QString downloadLabel(bool later, const QString& what = {}, int count = 0);
+// When what waits for its hour starts: "Empieza a las 23:00", "Empiezan a las 23:00".
+[[nodiscard]] QString startsAt(int count, const QDateTime& at);
 // "1 episodio", "12 episodios".
 [[nodiscard]] QString episodes(int count);
 // MEGA's quota and what the episode does meanwhile: "MEGA llegó a su límite · se libera a las

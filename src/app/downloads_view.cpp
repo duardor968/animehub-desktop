@@ -2076,6 +2076,24 @@ void DownloadsView::resumeSeries(const QString& slug) {
     manager_.resumeSeries(slug);
 }
 
+QList<qint64> DownloadsView::movableToLater(const QString& slug, qint64 only) const {
+    QList<qint64> ids;
+    for (const auto& task : tasksOf(slug)) {
+        if ((only == 0 || task.id == only) && downloads::DownloadManager::canMoveToLater(task)) {
+            ids.append(task.id);
+        }
+    }
+    return ids;
+}
+
+bool DownloadsView::canMoveToLater(const QString& slug, qint64 only) const {
+    return !movableToLater(slug, only).isEmpty();
+}
+
+void DownloadsView::moveToLater(const QString& slug, qint64 only) {
+    requests_.moveToLater(movableToLater(slug, only));
+}
+
 void DownloadsView::retryFailed(const QString& slug) {
     manager_.retryFailed(slug);
 }

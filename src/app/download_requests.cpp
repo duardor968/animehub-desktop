@@ -210,13 +210,37 @@ void DownloadRequests::start(const QList<qint64>& ids, bool force, const QString
     tell(std::move(moved), false, force);
 }
 
+void DownloadRequests::moveToLater(const QList<qint64>& ids) {
+    QList<Task> before;
+    QList<qint64> movable;
+    for (const auto id : ids) {
+        if (const auto task = downloads_.task(id);
+            task && downloads::DownloadManager::canMoveToLater(*task)) {
+            before.append(*task);
+            movable.append(id);
+        }
+    }
+    downloads_.moveToLater(movable);
+    if (movable.isEmpty() || !downloads_.task(movable.first()).value_or(Task{}).held) {
+        return;
+    }
+    const auto count = static_cast<int>(movable.size());
+    auto text = count == 1 ? QStringLiteral("Movido a Más tarde")
+                           : display::episodes(count) + QStringLiteral(" movidos a Más tarde");
+    if (const auto start = downloads_.settings().heldStart; start.isValid()) {
+        text += QStringLiteral(". ") + display::startsAt(count, start);
+    }
+    proceed_ = {};
+    undo_ = [this, before = std::move(before)] { downloads_.moveBack(before); };
+    emit told(text, {}, true, false);
+}
+
 // The queue as it is now says why what went in waits, if it does.
 void DownloadRequests::tell(Moved moved, bool later, bool force) {
     const auto settings = downloads_.settings();
     const bool one = moved.episodes == 1;
-    const auto hour = [one](const QDateTime& at) {
-        return (one ? QStringLiteral("Empieza a las ") : QStringLiteral("Empiezan a las ")) +
-               display::time(at);
+    const auto hour = [&moved](const QDateTime& at) {
+        return display::startsAt(moved.episodes, at);
     };
     undo_ = {};
     proceed_ = {};

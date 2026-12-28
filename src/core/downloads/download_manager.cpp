@@ -532,7 +532,7 @@ void DownloadManager::setQueueRunning(bool running, bool override_schedule) {
                     ids.append(id);
                 }
             }
-            pauseBatch(ids, true); // applies even when it cannot be saved
+            pauseBatch(ids, Stop::WithAll); // applies even when it cannot be saved
         } else {
             for (const auto id : tasks_.keys()) {
                 const auto it = tasks_.constFind(id);
@@ -2656,7 +2656,7 @@ void DownloadManager::pause(qint64 id) {
     }
 }
 
-bool DownloadManager::pauseTask(qint64 id, bool with_all) {
+bool DownloadManager::pauseTask(qint64 id) {
     if (!transfers_enabled_) {
         return false;
     }
@@ -2669,17 +2669,33 @@ bool DownloadManager::pauseTask(qint64 id, bool with_all) {
         prev != TaskState::Queued && prev != TaskState::Waiting) {
         return false;
     }
-    return pauseBatch({id}, with_all);
+    return pauseBatch({id}, Stop::Alone);
 }
 
-bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
+bool DownloadManager::canMoveToLater(const Task& task) {
+    return inLine(task) && !task.held && !task.handedOver() && task.state != TaskState::Verifying;
+}
+
+bool DownloadManager::pauseBatch(const QList<qint64>& ids, Stop how) {
     if (!transfers_enabled_) {
         return false;
     }
     struct PlannedPause {
         Task task;
-        bool wasDownloading = false;
+        TaskState was;
     };
+    // The held ones of a series share a place, after what was held before.
+    qint64 last = 0;
+    QHash<QString, qint64> places;
+    if (how == Stop::Held) {
+        for (const auto& task : std::as_const(tasks_)) {
+            last = std::max(last, task.queueOrder);
+            if (inLine(task) && task.held) {
+                auto& place = places[task.slug];
+                place = std::max(place, task.queueOrder);
+            }
+        }
+    }
     QList<PlannedPause> planned;
     QList<Task> to_save;
     for (const auto id : ids) {
@@ -2687,19 +2703,28 @@ bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
         if (it == tasks_.cend() || it->handedOver()) {
             continue;
         }
-        if (it->state != TaskState::Downloading && it->state != TaskState::Resolving &&
-            it->state != TaskState::Queued && it->state != TaskState::Waiting) {
+        if (how == Stop::Held
+                ? !canMoveToLater(*it)
+                : it->state != TaskState::Downloading && it->state != TaskState::Resolving &&
+                      it->state != TaskState::Queued && it->state != TaskState::Waiting) {
             continue;
         }
         Task next = *it;
-        const bool downloading = (it->state == TaskState::Downloading);
-        if (downloading) {
-            next.bytesPerSecond = 0;
+        next.bytesPerSecond = 0;
+        if (how == Stop::Held) {
+            // What went wrong is over: it is new in line when it is started.
+            clearForRetry(next);
+            auto& place = places[next.slug];
+            if (place == 0) {
+                place = ++last;
+            }
+            next.queueOrder = place;
+            next.held = true;
         }
-        next.pausedWithAll = with_all;
+        next.pausedWithAll = how == Stop::WithAll;
         next.forced = false;
         next.state = TaskState::Paused;
-        planned.append({next, downloading});
+        planned.append({next, it->state});
         to_save.append(next);
     }
     if (to_save.isEmpty()) {
@@ -2709,11 +2734,13 @@ bool DownloadManager::pauseBatch(const QList<qint64>& ids, bool with_all) {
     keep({.changed = to_save});
     for (const auto& item : planned) {
         const auto id = item.task.id;
-        if (item.wasDownloading) {
+        if (item.was == TaskState::Downloading) {
             if (const auto live = live_.find(id); live != live_.end() && !live->gid.isEmpty()) {
                 services_.transfer.pause(live->gid);
             }
-        } else {
+        } else if (item.was == TaskState::Failed) {
+            live_[id].refresh = true; // the API may have stale links for it
+        } else if (item.was != TaskState::Paused) {
             ++live_[id].generation;
         }
         tasks_[id] = item.task;
@@ -2730,6 +2757,43 @@ void DownloadManager::resume(qint64 id) {
     if (resumeBatch({id})) {
         pump();
     }
+}
+
+void DownloadManager::moveToLater(const QList<qint64>& ids) {
+    if (pauseBatch(ids, Stop::Held)) {
+        pump();
+    }
+}
+
+void DownloadManager::moveBack(const QList<Task>& before) {
+    if (!transfers_enabled_ || stopping_) {
+        return;
+    }
+    act([this, &before](bool resume) {
+        Plan plan;
+        for (const auto& was : before) {
+            const auto it = tasks_.constFind(was.id);
+            if (it == tasks_.cend() || !it->held) {
+                continue; // started or taken out since
+            }
+            auto next = was;
+            next.bytesDone = it->bytesDone;
+            next.bytesTotal = it->bytesTotal;
+            next.bytesPerSecond = 0;
+            if (was.state == TaskState::Resolving || was.state == TaskState::Downloading) {
+                next.state = TaskState::Queued;
+            }
+            if (next.state == TaskState::Queued || next.state == TaskState::Waiting) {
+                if (!resume) {
+                    continue;
+                }
+                plan.resumed.insert(was.id);
+            }
+            edit(plan, was.id) = next;
+        }
+        return plan;
+    });
+    pump();
 }
 
 void DownloadManager::release(const QList<qint64>& ids, bool force) {
@@ -3152,7 +3216,7 @@ void DownloadManager::dropRows(const QList<qint64>& ids) {
 }
 
 void DownloadManager::pauseAll() {
-    if (pauseBatch(tasks_.keys(), true)) {
+    if (pauseBatch(tasks_.keys(), Stop::WithAll)) {
         pump();
     }
 }
@@ -3185,7 +3249,7 @@ void DownloadManager::resumeAll() {
 }
 
 void DownloadManager::pauseSeries(const QString& slug) {
-    if (pauseBatch(idsOf(slug), false)) {
+    if (pauseBatch(idsOf(slug), Stop::Alone)) {
         pump();
     }
 }

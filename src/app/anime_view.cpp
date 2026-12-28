@@ -1479,6 +1479,25 @@ void AnimeView::pauseSeries() {
     services_.downloads.pauseSeries(slug_);
 }
 
+QList<qint64> AnimeView::movableToLater(double number) const {
+    QList<qint64> ids;
+    for (const auto& task : tasks_) {
+        if ((number < 0 || task.number == number) &&
+            downloads::DownloadManager::canMoveToLater(task)) {
+            ids.append(task.id);
+        }
+    }
+    return ids;
+}
+
+bool AnimeView::canMoveToLater(double number) const {
+    return !movableToLater(number).isEmpty();
+}
+
+void AnimeView::moveToLater(double number) {
+    requests_.moveToLater(movableToLater(number));
+}
+
 void AnimeView::resumeSeries() {
     services_.downloads.resumeSeries(slug_);
 }

@@ -477,6 +477,11 @@ QString downloadLabel(bool later, const QString& what, int count) {
            (count > 0 ? QStringLiteral(" (%1)").arg(count) : QString());
 }
 
+QString startsAt(int count, const QDateTime& at) {
+    return (count == 1 ? QStringLiteral("Empieza a las ") : QStringLiteral("Empiezan a las ")) +
+           time(at);
+}
+
 QString episodes(int count) {
     return count == 1 ? QStringLiteral("1 episodio")
                       : spanish().toString(count) + QStringLiteral(" episodios");

@@ -43,6 +43,8 @@ HeldSizes::HeldSizes(DownloadManager& manager, api::ApiClient& api, mega::Api& m
         if (const auto task = manager_.task(id); !task || !task->held) {
             answers_.remove(id);
             links_.remove(id);
+        } else if (answer(*task) == Answer::Pending) {
+            next(); // held since
         }
     });
     connect(&manager_, &DownloadManager::taskRemoved, this, [this](qint64 id) {

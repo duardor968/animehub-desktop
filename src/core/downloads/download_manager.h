@@ -173,6 +173,12 @@ public:
     // Nothing else puts it there: neither resuming the queue, all that is paused or its series,
     // nor AnimeHub asking for it by itself.
     void release(const QList<qint64>& ids, bool force = false);
+    // Whether it can be held: in the queue, not yet being checked nor in JDownloader's hands.
+    [[nodiscard]] static bool canMoveToLater(const Task& task);
+    // Out of the queue and held, stopped with what it has downloaded; the rest of the queue stays
+    // as it is. moveBack() undoes it: each goes on as it was, given as it was before.
+    void moveToLater(const QList<qint64>& ids);
+    void moveBack(const QList<Task>& before);
     // How much a held one takes, once somebody asked its server.
     void noteSize(qint64 id, qint64 size);
     void cancel(qint64 id);
@@ -399,8 +405,13 @@ private:
     [[nodiscard]] int running(bool native) const;
 
     // The single-task steps behind the public calls; the callers pump once at the end.
-    bool pauseTask(qint64 id, bool with_all = false);
-    bool pauseBatch(const QList<qint64>& ids, bool with_all);
+    enum class Stop {
+        Alone,
+        WithAll, // resumeAll() brings it back
+        Held,    // see moveToLater()
+    };
+    bool pauseTask(qint64 id);
+    bool pauseBatch(const QList<qint64>& ids, Stop how);
     bool resumeBatch(const QList<qint64>& ids);
     void forceBatch(const QList<qint64>& ids);
     // `forget`: they leave the list too, with `also`, in the same transaction.

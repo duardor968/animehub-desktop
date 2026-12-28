@@ -455,6 +455,45 @@ def adding_waits(app):
     app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
 
 
+@flow("moving-to-later", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def moving_to_later(app):
+    """Out of the queue without losing what they have: a series, an episode, or all from its page."""
+    def held(title):
+        return count(app, f"SELECT COUNT(*) FROM download WHERE anime_title = '{title}' AND paused_with_all = 2")
+
+    move = "Mover a Más tarde"
+    queue_three(app)
+    app.click(like=f"{THIRD},", role="Button", in_=series_of("A continuación"), right=True)
+    app.choose(move)
+    app.until("it says so", lambda: told(app) == "12 episodios movidos a Más tarde")
+    expect(held(THIRD) == 12 and line_of(app) == [SECOND], "only that one out of the queue")
+    app.click("Deshacer")
+    app.until("back in its place", lambda: held(THIRD) == 0 and line_of(app) == [SECOND, THIRD])
+
+    # The one that transfers stops with what it has, and the next one goes.
+    app.click(f"Episodios de {FIRST}")
+    app.click(like="Episodio 1", role="ListItem", right=True)
+    app.choose(move)
+    app.until("it says so", lambda: told(app) == "Movido a Más tarde")
+    app.until("another one goes", lambda: states(app, FIRST).get(2) == "downloading")
+    expect(states(app, FIRST).get(1) == "paused" and held(FIRST) == 1, "and it waits")
+    app.click("Deshacer")
+    app.until("back", lambda: held(FIRST) == 0)
+
+    app.anime(FIRST)
+    app.click("Más opciones")
+    app.choose(move)
+    app.until("all of it", lambda: held(FIRST) == 8)
+    expect(told(app) == "8 episodios movidos a Más tarde", f"said the same, not {told(app)}")
+    app.until("the next series goes", lambda: "downloading" in states(app, SECOND).values())
+    app.click("Más opciones")
+    expect(not app.sees(move, role="MenuItem"), "nothing more to move")
+    app.key("Esc")
+    app.key("Ctrl+z")
+    app.until("back in the queue", lambda: held(FIRST) == 0)
+
+
 def left_with_an_hour(run, profile):
     slow_downloads(run, profile)
     leave_for_later(run, profile, ("Nagisa no Orchestra", "Kinmokusei"))

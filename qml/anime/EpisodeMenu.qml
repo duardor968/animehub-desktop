@@ -15,12 +15,14 @@ Item {
 
     // A card or a row: number, label, watched, hasFile, first and downloadState.
     property var episode: null
+    property bool movable: false
 
     signal selectRequested(real number)
 
     // Without an `anchor`, at the pointer.
     function show(episode, anchor) {
         root.episode = episode
+        movable = view.canMoveToLater(episode.number)
         queued = playlist?.rowOf(view.slug, episode.number) ?? -1
         if (anchor)
             options.show(anchor, true)
@@ -42,7 +44,7 @@ Item {
 
         // What removes things, last and apart.
         entries: [watchedEntry, throughEntry, positionEntry, selectEntry, playlistSeparator, nextEntry,
-                  queueEntry, unqueueEntry, fileSeparator, revealEntry, removalSeparator, cancelEntry,
+                  queueEntry, unqueueEntry, fileSeparator, revealEntry, laterEntry, removalSeparator, cancelEntry,
                   trashEntry]
 
         MenuEntry {
@@ -98,6 +100,12 @@ Item {
             wanted: root.episode?.hasFile ?? false
             text: "Mostrar en la carpeta"
             onTriggered: root.view.showFile(options.number)
+        }
+        MenuEntry {
+            id: laterEntry
+            wanted: root.movable
+            text: "Mover a Más tarde"
+            onTriggered: root.view.moveToLater(options.number)
         }
         MenuSeparator {
             id: removalSeparator
