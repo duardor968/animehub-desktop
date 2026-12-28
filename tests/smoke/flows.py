@@ -740,6 +740,26 @@ def anime_record(app):
     expect(app.sees("Enlace copiado"), "the link copied")
 
 
+@flow("anime-folds")
+def anime_folds(app):
+    """What has no room leaves for «⋯», and the keyboard goes there with it."""
+    folder, more = "Abrir la carpeta", "Más opciones"
+    actions = {"id": "AnimeActions.buttons"}
+    app.js("window.width = 1366")
+    app.anime("Inu to Densha")
+    app.js("forceActiveFocus(Qt.TabFocusReason)", label=folder, type="Button")
+    width = app.js("width", **actions)
+    while app.sees(folder, type="Button"):
+        expect(width > 200, "it leaves before the main one is alone")
+        expect(folder in app.focus()["labels"], f"the keyboard on it at {width}, not {app.focus()}")
+        width -= 20
+        app.js(f"available = {width}", **actions)
+        app.settle()
+    expect(more in app.focus()["labels"], f"on «{more}» at {width}, not {app.focus()}")
+    app.key("Return")
+    expect(app.sees(folder, role="MenuItem"), "and it in there")
+
+
 @flow("anime-bar")
 def anime_bar(app):
     """What to do with the anime stays at hand down its page, for the pointer and the keyboard."""
@@ -2410,6 +2430,10 @@ def storage(app):
     app.key("Up")
     app.click(like="Yoru no Zakkaya,", role="CheckBox", in_=rows)
     expect(app.js("app.storage.selectedCount") == 1, "it chosen")
+    # Two actions of the same kind, and one of them the page's.
+    blue = {"every": app.js("highlighted", label="Mover a la Papelera…", type="Button"),
+            "chosen": app.js("highlighted", label="Mover seleccionados a la Papelera…", type="Button")}  # fmt: skip
+    expect(blue == {"every": False, "chosen": True}, f"only that of what is chosen in blue: {blue}")
     app.key("Delete")
     expect(app.sees("Mover a la Papelera", type="Button"), "the question")
     app.key("Esc")
@@ -2417,6 +2441,12 @@ def storage(app):
     app.key("Esc")
     expect(app.js("app.storage.selectedCount") == 0 and app.sees(name="settingsDialog"),
            "Esc to leave the selection before Ajustes")  # fmt: skip
+    expect(app.js("highlighted", label="Mover a la Papelera…", type="Button"), "the page's own in blue again")
+    bar = {"id": "StoragePage.foot", "hidden": True}
+    expect(app.js("page.storage.selectAll(true); enabled", **bar) is True, "a bar for all of them")
+    expect(app.js("page.storage.selectAll(false); enabled", **bar) is False, "no clicks in it while it goes")
+    app.settle()
+    expect(not app.sees(**{"id": "StoragePage.foot"}), "and it gone")
     before = app.js("app.storage.totalText")
     app.key("Space")
     app.click("Mover seleccionados a la Papelera…")
