@@ -16,7 +16,7 @@ Column {
     Accessible.name: [caption + ", " + value.replace("≈", "unas"), detail].filter(part => part !== "").join(", ")
 
     Row {
-        spacing: 6
+        spacing: 2
 
         Label {
             id: number
@@ -33,8 +33,8 @@ Column {
 
             anchors.verticalCenter: parent.verticalCenter
             visible: root.value.startsWith("≈")
-            width: 24
-            height: 24
+            width: 32
+            height: 32
             padding: 0
             icon.source: Theme.source(Theme.icon.info)
             icon.width: 14

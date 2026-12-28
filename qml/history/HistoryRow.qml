@@ -50,7 +50,7 @@ ItemDelegate {
     contentItem: null
 
     background: Rectangle {
-        radius: Tokens.fieldRadius
+        radius: Tokens.controlRadius
         color: Tokens.layer(root.down ? 0.035 : root.lit ? 0.06 : 0)
 
         FocusRing {

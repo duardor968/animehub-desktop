@@ -68,22 +68,17 @@ Flickable {
             readonly property bool oneLine: column.width >= 620
 
             width: parent.width
-            height: oneLine ? 40 : 40 + 12 + periods.height
+            height: (oneLine ? 0 : periods.height + 12) + Tokens.controlHeight
             visible: root.read && !root.stats.empty
 
-            Row {
+            Bar {
                 id: steps
-                // The arrow, not its circle, begins at the margin.
-                x: before.visible ? -13 : 0
                 y: parent.oneLine ? 0 : periods.height + 12
-                height: 40
-                spacing: 4
+                wanted: root.stats.period !== StatsView.All
 
                 // One that has nowhere left to go gives the keyboard to the other.
                 component Step: ToolButton {
                     required property Item other
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: root.stats.period !== StatsView.All
                     display: AbstractButton.IconOnly
                     icon.width: 14
                     icon.height: 14
@@ -105,20 +100,19 @@ Flickable {
                     text: "Siguiente"
                     onClicked: root.stats.next()
                 }
-                Label {
-                    leftPadding: before.visible ? 8 : 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.stats.periodText
-                    font.family: Tokens.display
-                    font.pixelSize: Tokens.titleSize
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.Heading
-                }
+            }
+            Label {
+                x: steps.visible ? steps.width + 16 : 0
+                y: steps.y + Math.round((Tokens.controlHeight - height) / 2)
+                text: root.stats.periodText
+                font.family: Tokens.display
+                font.pixelSize: Tokens.titleSize
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
             }
             ViewSwitch {
                 id: periods
                 x: parent.oneLine ? parent.width - width : 0
-                y: parent.oneLine ? (40 - height) / 2 : 0
                 name: "Periodo"
                 options: [{ text: "Semana", value: StatsView.Week }, { text: "Mes", value: StatsView.Month },
                           { text: "Año", value: StatsView.Year }, { text: "Todo", value: StatsView.All }]
