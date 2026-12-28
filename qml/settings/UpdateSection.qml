@@ -91,6 +91,7 @@ SettingRow {
         }
         Button {
             highlighted: !row.updater.error
+            flat: row.updater.error
             wanted: row.updater.error || (row.updater.available && row.updater.manualOnly)
             text: "Descargar manualmente"
             Accessible.name: "Descargar la actualización manualmente"

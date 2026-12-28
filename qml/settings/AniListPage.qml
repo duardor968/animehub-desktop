@@ -119,6 +119,7 @@ SettingsPage {
             }
             Button {
                 wanted: page.anilist.signInPage.toString() !== ""
+                flat: true
                 text: "Abrir otra vez"
                 Accessible.name: "Abrir otra vez la página de AniList en el navegador"
                 onClicked: page.app.openUrl(page.anilist.signInPage)

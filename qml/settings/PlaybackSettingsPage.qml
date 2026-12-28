@@ -99,6 +99,7 @@ SettingsPage {
             }
             Bar {
                 Button {
+                    flat: true
                     text: page.suggestion.action ?? ""
                     onClicked: suggested.answer(true)
                 }

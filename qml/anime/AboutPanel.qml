@@ -176,11 +176,13 @@ Item {
         Item { width: 1; height: 2 }
         Bar {
             Button {
+                flat: true
                 text: root.view.note !== "" ? "Editar la nota" : "Añadir una nota"
                 onClicked: root.editNote()
             }
             Button {
                 wanted: root.view.history.count > 0
+                flat: true
                 text: "Historial"
                 onClicked: root.showHistory()
             }

@@ -100,6 +100,7 @@ Item {
         Button {
             objectName: tools.brief ? "" : "clearPlaylist"
             wanted: !tools.brief
+            flat: true
             text: "Vaciar"
             Accessible.name: "Vaciar la lista de reproducción"
             onClicked: root.list.clear()

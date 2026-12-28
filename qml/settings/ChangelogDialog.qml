@@ -300,6 +300,7 @@ ModalDialog {
     footer: DialogFoot {
         Button {
             objectName: "changelogGithubButton"
+            flat: true
             text: "Ver en GitHub"
             Accessible.name: "Ver las versiones en GitHub"
             // That of the version being read, once it is there.
