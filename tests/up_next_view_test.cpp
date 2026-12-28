@@ -183,6 +183,15 @@ private slots:
         QCOMPARE(changed.size(), 0);
         QCOMPARE(reset.size(), 0);
 
+        QSignalSpy quietly(view_.get(), &UpNextView::quietlyUndoable);
+        view_->move(0, 2);
+        QCOMPARE(quietly.size(), 1);
+        QCOMPARE(quietly.first().first().toString(),
+                 QStringLiteral("Episodio 4 movido en la lista de reproducción"));
+        view_->undo();
+        QCOMPARE(order(), QStringLiteral("dandadan4 frieren1 film1"));
+        QCOMPARE(savedOrder(), order());
+
         view_->remove(1);
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodio 1 quitado de la lista de reproducción"));

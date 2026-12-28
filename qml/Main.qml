@@ -474,17 +474,9 @@ ApplicationWindow {
         readonly property bool selectionBarVisible:
             (tabs.currentIndex === 0 && libraryPage?.selectionBarVisible === true)
             || (tabs.currentIndex === 1 && catalogPage?.selectionBarVisible === true)
-        // Over a dialog it goes to the top of the window: a dialog has its buttons at its foot. It
-        // stays there until it leaves, should the dialog close before.
-        property bool above: false
-        function settle() {
-            if (window.modalLayers > 0)
-                above = true
-            else if (!visible)
-                above = false
-        }
-        Component.onCompleted: window.modalLayersChanged.connect(settle)
-        onVisibleChanged: settle()
+        // Over a dialog it goes to the top of the window: a dialog has its buttons at its foot.
+        readonly property bool above: window.modalLayers > 0
+        onAboveChanged: reappear()
         bottomInset: above ? (parent?.height ?? 0) - height - 8
                            : (downloadBar.visible ? downloadBar.height : 0) + (selectionBarVisible ? 68 : 0) + 24
     }
@@ -505,20 +497,53 @@ ApplicationWindow {
         function onOpenAboutRequested() { window.settings().openAt("about") }
         function onRestartConfirmationRequested() { updateRestartDialog.open() }
     }
+    // The last change that can be taken back, for Ctrl+Z: also once its notice has gone, or without
+    // one. `lastLayers`: the dialogs it was made under, as long as they are there; from one of
+    // those it is taken back too, and from any other it is not.
+    property var lastChange: null // {model, text}
+    property int lastLayers: 0
+    onModalLayersChanged: lastLayers = Math.min(lastLayers, modalLayers)
+    function changed(model, text, told) {
+        lastChange = { model: model, text: text }
+        lastLayers = modalLayers
+        if (told)
+            toast.show(text, false, "Deshacer", () => {
+                window.lastChange = null
+                model.undo()
+            })
+        else if (toast.undoable) // of the one before
+            toast.hide()
+    }
+    function undoLast() {
+        const { model, text } = lastChange
+        if (model === window.app.storage && model.busy)
+            return // still moving what came before
+        lastChange = null
+        toast.show("Deshecho · " + text) // first: what does not come back is said over it
+        model.undo()
+    }
+
     // What a model tells the user: how something went, with the way to undo it or to open what was
     // added (watched, starred).
     component Voice: Connections {
         required property var model
+        // Its page is in front and says it itself.
+        property bool quiet: false
 
         target: model
         ignoreUnknownSignals: true
-        function onMessage(text, problem) { toast.show(text, problem) }
-        function onUndoable(text) {
-            const asked = model // the action runs later, out of this scope
-            toast.show(text, false, "Deshacer", () => asked.undo())
+        function onMessage(text, problem) {
+            if (!quiet)
+                toast.show(text, problem)
         }
+        function onUndoable(text) { window.changed(model, text, !quiet) }
+        function onQuietlyUndoable(text) { window.changed(model, text, false) }
         function onAddedToLibrary(slug, title) {
-            toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
+            if (window.app.place !== "anime/" + slug)
+                toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
+            else if (model === window.app.library)
+                toast.show("Añadido a la biblioteca")
+            // From its own page: that one says it, with the way back.
         }
     }
     Voice { model: window.app.library }
@@ -529,8 +554,15 @@ ApplicationWindow {
     Voice { model: window.app.history }
     Voice { model: window.app.stats }
     Voice { model: window.app.yearInReview }
-    // Ajustes says it itself while it is open.
-    Voice { model: window.app.storage; enabled: !window.settingsDialog?.visible }
+    Voice { model: window.app.storage; quiet: window.settingsDialog?.visible ?? false }
+    Connections {
+        target: window.app.storage
+        // Taken back from Ajustes.
+        function onUndoChanged() {
+            if (window.lastChange?.model === target && window.lastChange.text !== target.undoText)
+                window.lastChange = null
+        }
+    }
     // The notice of what was asked to download, the same from every page, and the question before many.
     component Asked: Connections {
         required property DownloadRequests model
@@ -679,8 +711,12 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+4"; enabled: window.modalLayers === 0; onActivated: window.showPage(3) }
     Shortcut { sequence: "Ctrl+K"; enabled: window.modalLayers === 0; onActivated: window.everywhere().open() }
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: window.lastChange !== null && window.modalLayers <= window.lastLayers
+        onActivated: window.undoLast()
+    }
     Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
-    // From a dialog too. A page may be too long to reach the notice with Tab before it leaves.
-    Shortcut { sequences: [StandardKey.Undo]; enabled: toast.undoable; onActivated: toast.undo() }
+    // From a dialog too.
     Shortcut { sequence: "Ctrl+Q"; onActivated: window.app.requestQuit() }
 }

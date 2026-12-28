@@ -270,8 +270,7 @@ Column {
             askAutoDownload(notify)
             return
         }
-        view.setNotify(notify)
-        view.setAutoDownload(downloads)
+        view.setNews(notify, downloads)
     }
 
     ActionMenu {

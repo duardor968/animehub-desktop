@@ -2007,6 +2007,12 @@ private slots:
                 QTest::addRow("%s: %s", place, change)
                     << QString::fromLatin1(place) << QString::fromLatin1(change);
             }
+            const bool inside = QByteArrayView(place) != "outside" &&
+                                QByteArrayView(place) != "taken out";
+            for (const auto* change : {inside ? "news" : "join", "favourite"}) {
+                QTest::addRow("%s: %s", place, change)
+                    << QString::fromLatin1(place) << QString::fromLatin1(change);
+            }
         }
     }
     void undoLeavesTheLibraryAsItWas() {
@@ -2073,15 +2079,23 @@ private slots:
             {QStringLiteral("note"), [&] { f.view->setNote(QStringLiteral("Otra cosa.")); }},
             {QStringLiteral("no note"), [&] { f.view->setNote(QString()); }},
             {QStringLiteral("for later"), [&] { f.view->setWatchLater(!f.view->watchLater()); }},
-            {QStringLiteral("download"), [&] { f.view->download(5); }}};
+            {QStringLiteral("download"), [&] { f.view->download(5); }},
+            {QStringLiteral("join"), [&] { f.view->joinLibrary(); }},
+            {QStringLiteral("favourite"), [&] { f.view->setFavorite(true); }},
+            {QStringLiteral("news"), [&] { f.view->setNews(false, true); }}};
+        // What the page shows by itself is taken back too, without a notice.
+        const bool quiet =
+            f.view->inLibrary() && (change == u"favourite" || change == u"news");
         QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        QSignalSpy quietly(f.view.get(), &AnimeView::quietlyUndoable);
         QSignalSpy asked(f.view->requests(), &DownloadRequests::told);
         const auto undo = [&] {
             change == u"download" ? f.view->requests()->undo() : f.view->undo();
         };
         changes.value(change)();
         QVERIFY(everythingIn(*f.db) != before);
-        QCOMPARE(offers.size() + asked.size(), 1);
+        QCOMPARE(offers.size() + asked.size(), quiet ? 0 : 1);
+        QCOMPARE(quietly.size(), quiet ? 1 : 0);
         undo();
         COMPARE_LIBRARY(everythingIn(*f.db), before);
         // And the page says so.
@@ -2201,7 +2215,7 @@ private slots:
         QVERIFY(f.repo->setInLibrary(slug, false));
         f.show();
         f.view->markWatched(1);
-        f.view->setFavorite(true);
+        QVERIFY(f.library->setFlag(slug, library::Flag::Favorite, true)); // from its card
         f.view->undo();
         QVERIFY(f.view->inLibrary()); // a favourite of the library
         QVERIFY(f.view->favorite());

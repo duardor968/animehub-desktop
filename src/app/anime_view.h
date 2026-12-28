@@ -401,8 +401,8 @@ public:
     // Joins the library when it is not there yet, saying so; saved for later, it is followed.
     Q_INVOKABLE void joinLibrary();
     Q_INVOKABLE void setFavorite(bool value);
-    Q_INVOKABLE void setNotify(bool value);
-    Q_INVOKABLE void setAutoDownload(bool value);
+    // What happens when an episode comes out: a notice, its download, both or nothing.
+    Q_INVOKABLE void setNews(bool notify, bool download);
     // 1 to 10; 0 takes it away. A score or a note brings the anime into the library.
     Q_INVOKABLE void setOwnScore(int score);
     Q_INVOKABLE void setNote(const QString& note);
@@ -417,7 +417,7 @@ public:
     // The title of another anime the library knows of, or nothing.
     Q_INVOKABLE QString titleOf(const QString& slug) const;
     Q_INVOKABLE void reload();
-    // Reverts the change last announced with `undoable`.
+    // Reverts the change last announced with `undoable` or `quietlyUndoable`.
     Q_INVOKABLE void undo();
 
 signals:
@@ -441,6 +441,8 @@ signals:
     void message(const QString& text, bool problem);
     // A change that did not ask first; `undo()` reverts it.
     void undoable(const QString& text);
+    // The same of one the page shows by itself, which needs no notice.
+    void quietlyUndoable(const QString& text);
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
     void addedToLibrary(const QString& slug, const QString& title);
@@ -524,6 +526,9 @@ private:
     [[nodiscard]] std::optional<library::WorkChange>
     change(const std::function<library::Stored<void>()>& act);
     void offerUndo(const QString& text, library::WorkChange change);
+    void keepUndo(const QString& text, library::WorkChange change);
+    // Into the library when it is not there yet, saying so; saved for later, it is followed.
+    library::Stored<void> join();
     // `act` leaves the chosen episodes in that state; `text` says it, with the way to undo it, when
     // any of them was not in it already.
     void mark(const QString& text, library::WatchState state, const QList<double>& chosen,

@@ -1367,7 +1367,11 @@ library::Stored<void> AnimeView::join() {
 }
 
 void AnimeView::joinLibrary() {
-    report(join());
+    const bool was_in_library = inLibrary();
+    auto done = change([this] { return join(); });
+    if (done && !was_in_library && inLibrary()) {
+        offerUndo(QStringLiteral("Añadido a la biblioteca"), std::move(*done));
+    }
 }
 
 void AnimeView::primary() {
@@ -1435,7 +1439,11 @@ void AnimeView::play(double number) {
         emit message(display::storageError(started.error()), true);
         return;
     }
-    joinLibrary();
+    const bool was_in_library = inLibrary();
+    report(join());
+    if (!was_in_library && inLibrary()) {
+        emit message(QStringLiteral("Añadido a la biblioteca"), false);
+    }
 }
 
 void AnimeView::download(double number) {
@@ -1603,6 +1611,11 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
                                 QStringLiteral(" · ") + display::bytes(binned->bytes));
 }
 
+void AnimeView::keepUndo(const QString& text, library::WorkChange change) {
+    undo_ = [this, change = std::move(change)] { report(services_.library.undo(change)); };
+    emit quietlyUndoable(text);
+}
+
 void AnimeView::mark(const QString& text, WatchState state, const QList<double>& chosen,
                      const std::function<library::Stored<void>()>& act) {
     const bool changes = std::ranges::any_of(episodes_.episodes(), [&](const auto& episode) {
@@ -1610,7 +1623,9 @@ void AnimeView::mark(const QString& text, WatchState state, const QList<double>&
     });
     auto done = change([&] {
         if (state == WatchState::Watched) {
-            joinLibrary();
+            if (auto joined = join(); !joined) {
+                return joined;
+            }
         }
         return act();
     });
@@ -1756,7 +1771,9 @@ void AnimeView::continueFrom(double number, const QString& clock) {
         return; // the dialog does not let an invalid position through
     }
     auto done = change([&] {
-        joinLibrary();
+        if (auto joined = join(); !joined) {
+            return joined;
+        }
         return services_.library.markWatching(slug_, number, parsed.ms);
     });
     if (done) {
@@ -1896,9 +1913,20 @@ void AnimeView::openSource() {
 }
 
 void AnimeView::setFavorite(bool value) {
+    if (value == favorite()) {
+        return;
+    }
     const bool was_in_library = inLibrary();
-    report(services_.library.setFlag(slug_, library::Flag::Favorite, value));
+    auto done =
+        change([&] { return services_.library.setFlag(slug_, library::Flag::Favorite, value); });
     announceJoined(was_in_library); // marking something is a way of keeping it
+    if (done && !was_in_library && inLibrary()) {
+        offerUndo(QStringLiteral("Añadido a la biblioteca"), std::move(*done));
+    } else if (done) {
+        keepUndo(value ? QStringLiteral("Añadido a favoritos")
+                       : QStringLiteral("Quitado de favoritos"),
+                 std::move(*done)); // the star says it
+    }
 }
 
 void AnimeView::announceJoined(bool was_in_library) {
@@ -1907,12 +1935,18 @@ void AnimeView::announceJoined(bool was_in_library) {
     }
 }
 
-void AnimeView::setNotify(bool value) {
-    report(services_.library.setFlag(slug_, library::Flag::Notify, value));
-}
-
-void AnimeView::setAutoDownload(bool value) {
-    report(services_.library.setFlag(slug_, library::Flag::AutoDownload, value));
+void AnimeView::setNews(bool notify, bool download) {
+    if (notify == this->notify() && download == autoDownload()) {
+        return;
+    }
+    auto done = change([&] {
+        auto kept = services_.library.setFlag(slug_, library::Flag::Notify, notify);
+        return kept ? services_.library.setFlag(slug_, library::Flag::AutoDownload, download)
+                    : kept;
+    });
+    if (done) {
+        keepUndo(QStringLiteral("Aviso de episodios nuevos cambiado"), std::move(*done));
+    }
 }
 
 // The person's own record: score and note.
@@ -2165,7 +2199,7 @@ void AnimeView::setKeepAhead(int episodes) {
         return;
     }
     if (episodes > 0) {
-        joinLibrary();
+        report(join());
     }
     auto rule = services_.keepAhead->rule(slug_);
     rule.episodes = episodes;

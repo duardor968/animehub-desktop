@@ -50,8 +50,7 @@ ModalDialog {
             Accessible.name: "Episodios nuevos"
             onActivated: index => {
                 const value = values[index]
-                root.view.setNotify(value === 1 || value === 2)
-                root.view.setAutoDownload(value >= 2)
+                root.view.setNews(value === 1 || value === 2, value >= 2)
             }
         }
 

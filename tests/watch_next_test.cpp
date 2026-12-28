@@ -519,10 +519,10 @@ private slots:
             app.page->markWatched(1);
             break;
         case 3:
-            app.page->setNotify(true);
+            app.page->setNews(true, false);
             break;
         case 4:
-            app.page->setAutoDownload(true);
+            app.page->setNews(app.page->notify(), true);
             break;
         default:
             QVERIFY(fixture.repo->setWatchState(kOne, 1, library::WatchState::Watching, 200'000,

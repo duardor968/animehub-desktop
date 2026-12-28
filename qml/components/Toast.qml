@@ -114,6 +114,22 @@ Item {
         action?.()
     }
 
+    // It has another place: it shows up there, instead of crossing the window.
+    function reappear() {
+        if (shown)
+            arrival.restart()
+    }
+    onShownChanged: arrival.stop()
+    NumberAnimation {
+        id: arrival
+        target: root
+        property: "opacity"
+        from: 0.01 // never out of sight: it may have the keyboard
+        to: 1
+        duration: Tokens.medium
+        easing.type: Easing.OutCubic
+    }
+
     parent: Overlay.overlay
     x: parent ? Math.round((parent.width - width) / 2) : 0
     y: parent ? parent.height - height - bottomInset : 0

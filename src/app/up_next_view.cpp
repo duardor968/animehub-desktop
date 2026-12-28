@@ -473,14 +473,30 @@ void UpNextView::move(int from, int to) {
     if (from < 0 || from >= rows_.size() || to < 0 || to >= rows_.size() || from == to) {
         return;
     }
+    auto& list = library_.repository().upNext();
+    const auto key = rows_.at(from).episode.key;
+    const auto backup = list.backUp(key.slug, {key.number});
+    if (!backup) {
+        report(std::unexpected(backup.error()));
+        return;
+    }
     // The one it goes before, once it has left its place.
     const int next = to > from ? to + 1 : to;
-    if (report(library_.repository().upNext().move(
-            rows_.at(from).episode.key,
-            next < rows_.size() ? std::optional(rows_.at(next).episode.key) : std::nullopt))) {
+    if (report(list.move(key, next < rows_.size() ? std::optional(rows_.at(next).episode.key)
+                                                  : std::nullopt))) {
         moveRow(from, to);
         summarize();
+        keepUndo(*backup);
+        emit quietlyUndoable(named(key, QStringLiteral("Movido en la lista de reproducción"),
+                                   QStringLiteral(" movido en la lista de reproducción")));
     }
+}
+
+void UpNextView::keepUndo(const library::UpNextBackup& backup) {
+    undo_ = [this, backup] {
+        report(library_.repository().upNext().restore(backup));
+        reload();
+    };
 }
 
 void UpNextView::taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text) {
@@ -492,10 +508,7 @@ void UpNextView::taken(const storage::Stored<library::UpNextBackup>& backup, con
     if (backup->empty()) {
         return;
     }
-    undo_ = [this, backup = *backup] {
-        report(library_.repository().upNext().restore(backup));
-        reload();
-    };
+    keepUndo(*backup);
     emit undoable(text);
 }
 

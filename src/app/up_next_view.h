@@ -107,7 +107,7 @@ public:
     Q_INVOKABLE void move(int from, int to);
     Q_INVOKABLE void remove(int row);
     Q_INVOKABLE void clear();
-    // Reverts what was last announced with `undoable`.
+    // Reverts what was last announced with `undoable` or `quietlyUndoable`.
     Q_INVOKABLE void undo();
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
@@ -120,6 +120,8 @@ signals:
     void activeChanged();
     void message(const QString& text, bool problem);
     void undoable(const QString& text);
+    // The same of what the list shows by itself: one that changed place.
+    void quietlyUndoable(const QString& text);
 
 private:
     friend struct RowReconcile;
@@ -164,6 +166,8 @@ private:
                                 const QString& after) const;
     void put(const QString& slug, const QList<double>& numbers, library::UpNext::Place place);
     void moveRow(int from, int to);
+    // Puts the list back as `backup` has it, when it is asked for.
+    void keepUndo(const library::UpNextBackup& backup);
     void taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text);
     void playRows(int first, bool skipping);
     [[nodiscard]] DownloadRequests::Work askedOf(const library::UpNextEpisode& episode,

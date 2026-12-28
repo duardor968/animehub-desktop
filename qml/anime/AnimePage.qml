@@ -518,10 +518,8 @@ Item {
         }
         onAskAutoDownload: notify => confirm.ask("¿Descargar los episodios nuevos?",
             "Cuando salga un episodio de " + page.view.title + ", se descargará en " + page.view.downloadFolder
-            + ". Se quita en este mismo menú.", "Activar", "Cancelar", () => {
-                page.view.setNotify(notify)
-                page.view.setAutoDownload(true)
-            })
+            + ". Se quita en este mismo menú.", "Activar", "Cancelar",
+            () => page.view.setNews(notify, true))
         onEditSettings: settings.open()
         onAskPosition: episodeMenu.askPosition(page.view.firstNumber, page.view.title)
         onAskRemoval: removal.show([page.view.slug], page.view.title, page.view.archived)

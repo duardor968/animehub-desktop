@@ -1656,6 +1656,96 @@ def nothing_here(run, profile):
     write_playlist(profile, [("Kinmokusei", 1), (SERIES, 6), (SERIES, 7), ("Lemon Soda Detectives", 8)])
 
 
+@flow("undo-key")
+def undo_key(app):
+    """Ctrl+Z takes back the last change, with its notice there, gone or without one; and a notice
+    does not offer to take back what is not the last."""
+
+    def mark(number):
+        app.click(f"Opciones de episodio {number}")
+        app.choose("Marcar como visto")
+        app.until(f"episode {number} is watched", lambda: not episode(app, number))
+
+    app.anime(SERIES)
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "nothing yet to take back")
+    mark(2)
+    app.js("hide()", type="Toast")
+    app.key("Ctrl+z")
+    app.until("back without its notice", lambda: episode(app, 2))
+    expect(app.sees("Deshecho · Episodio 2 marcado como visto"), "it says what it took back")
+    expect(not app.sees("Deshacer"), "and nothing else to take back")
+    app.js("hide()", type="Toast")
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "once")
+
+    mark(2)
+    app.click("Deshacer")
+    app.until("back with its button", lambda: episode(app, 2))
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "what its button took back is done with")
+
+    mark(2)
+    expect(app.sees("Deshacer"), "the mark can be taken back")
+    app.click("Añadir a favoritos")
+    app.until("its notice goes with the next change", lambda: not app.sees("Deshacer"))
+    app.page("Catálogo")
+    app.key("Ctrl+z")
+    expect(app.sees("Deshecho · Añadido a favoritos"), "the star, from another page")
+    app.page("Biblioteca")
+    app.until("no favourite", lambda: app.sees("Añadir a favoritos"))
+    expect(not episode(app, 2), "and the mark stays")
+
+    # Where a text is written, Ctrl+Z is of the text; and what was done behind a dialog waits.
+    mark(3)
+    app.key("Ctrl+f")
+    app.type("abc")
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "the search takes its own text back")
+    app.key("Esc")
+    app.key("Ctrl+,")
+    app.key("Ctrl+z")
+    expect(not app.sees(like="Deshecho"), "nothing taken back from behind Ajustes")
+    app.key("Esc")
+    app.key("Ctrl+z")
+    app.until("then it is", lambda: episode(app, 3))
+
+
+@flow("undo-joined")
+def undo_joined(app):
+    """Added from its own page, the way back is what there is to offer; from elsewhere, its page."""
+    app.page("Catálogo")
+    app.anime("Mizu no Kioku")
+    app.click("Añadir a la biblioteca")
+    app.until("it says so, with the way back", lambda: app.sees("Añadido a la biblioteca") and app.sees("Deshacer"))
+    expect(not app.sees("Abrir"), "not to open the page it is on")
+    app.click("Deshacer")
+    app.until("it can be added again", lambda: app.sees("Añadir a la biblioteca", type="Button"))
+    app.js("const slot = app.library.weeklySchedule.find(slot => !slot.inLibrary);"
+           "app.library.addWork(slot.slug, slot.title, slot.posterUrl)")
+    app.until("from another place, its page", lambda: app.sees("Añadido a la biblioteca") and app.sees("Abrir"))
+
+
+@flow("notice-place")
+def notice_place(app):
+    """Over a dialog the notice is above; once the last one closes it is at the foot again."""
+
+    def at():
+        x, y, width, height = app.find(type="Toast")[0]["box"]
+        return "above" if y < 100 else "foot" if y > 500 else y
+
+    app.anime(SERIES)
+    app.click("Opciones de episodio 2")
+    app.choose("Marcar como visto")
+    app.until("the notice", lambda: app.sees("Deshacer"))
+    expect(at() == "foot", f"at the foot, not {at()}")
+    app.key("Ctrl+,")
+    app.until("over Ajustes, above", lambda: at() == "above")
+    app.key("Esc")
+    app.until("and back at the foot", lambda: at() == "foot")
+    expect(app.sees("Deshacer"), "with its button still")
+
+
 @flow("playlist-blocked", prepare=nothing_here)
 def playlist_blocked(app):
     """On Inicio too, why nothing of it plays: beside the button, or on it where that does not fit."""
