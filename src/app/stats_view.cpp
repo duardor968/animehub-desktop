@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <optional>
 #include <tuple>
 #include <utility>
 
@@ -156,19 +157,45 @@ QList<Span> yearSpans(const QDate& from, const QDate& to) {
     return spans;
 }
 
-// "24 h 17 min", or "≈ 30 h" when nobody timed all of it: an estimate of hours has no minutes.
+// The time told of what was played and what nobody timed: an estimate of hours has no minutes.
+qint64 toldMs(qint64 watched_ms, qint64 estimated_ms) {
+    const qint64 total = watched_ms + estimated_ms;
+    return estimated_ms > 0 && total >= 10 * kHourMs ? (total + kHourMs / 2) / kHourMs * kHourMs
+                                                     : total;
+}
+
+// "24 h 17 min", or "≈ 30 h" when nobody timed all of it.
 QString timeText(qint64 watched_ms, qint64 estimated_ms) {
     if (watched_ms + estimated_ms <= 0) {
         return {}; // played some other time
     }
-    const qint64 total = watched_ms + estimated_ms;
-    if (estimated_ms == 0) {
-        return display::duration(total);
-    }
-    constexpr qint64 hour = 3'600'000;
-    return QStringLiteral("≈ ") +
-           display::duration(total >= 10 * hour ? (total + hour / 2) / hour * hour : total);
+    return (estimated_ms > 0 ? QStringLiteral("≈ ") : QString()) +
+           display::duration(toldMs(watched_ms, estimated_ms));
 }
+
+// A week against the one before it: "1 h 20 min más que la semana pasada". One still going on is
+// not told to be less: what the last one was, "La semana pasada, 6 h". The figures are those each
+// week shows, so that they add up; with nothing before there is nothing to compare.
+struct Weeks {
+    bool goesOn = false;
+
+    [[nodiscard]] QString compare(qint64 now, qint64 before, const auto& text,
+                                  const QString& before_text) const {
+        if (before <= 0) {
+            return {};
+        }
+        const auto name =
+            goesOn ? QStringLiteral("la semana pasada") : QStringLiteral("la anterior");
+        if (now == before) {
+            return QStringLiteral("Lo mismo que ") + name;
+        }
+        if (now > before) {
+            return text(now - before) + QStringLiteral(" más que ") + name;
+        }
+        return goesOn ? QStringLiteral("La semana pasada, ") + before_text
+                      : text(before - now) + QStringLiteral(" menos que ") + name;
+    }
+};
 
 struct Genre {
     QString name;
@@ -463,6 +490,7 @@ struct StatsView::Answer {
     Statistics statistics;
     QDate firstDay;
     QList<QDate> playedDays;
+    std::optional<Statistics> weekBefore; // of a week
     bool empty = false;
 };
 
@@ -484,10 +512,19 @@ void StatsView::refresh() {
     const auto to = all ? QDate() : last();
     library_.repository().history().ask<Answer>(
         this,
-        [from, to](const library::History& history) -> storage::Stored<Answer> {
+        [from, to, week = period_ == Period::Week](
+            const library::History& history) -> storage::Stored<Answer> {
             auto statistics = history.statistics(from, to);
             if (!statistics) {
                 return std::unexpected(statistics.error());
+            }
+            std::optional<Statistics> before;
+            if (week) {
+                auto last = history.statistics(from.addDays(-7), from.addDays(-1));
+                if (!last) {
+                    return std::unexpected(last.error());
+                }
+                before = std::move(*last);
             }
             const auto first_day = history.firstDay();
             if (!first_day) {
@@ -508,6 +545,7 @@ void StatsView::refresh() {
             return Answer{.statistics = std::move(*statistics),
                           .firstDay = *first_day,
                           .playedDays = std::move(*played),
+                          .weekBefore = std::move(before),
                           .empty = empty};
         },
         [this, request = ++request_](const storage::Stored<Answer>& answer) {
@@ -552,10 +590,25 @@ void StatsView::show(const Answer& answer) {
     };
     const auto time = timeText(statistics.watchedMs, statistics.estimatedMs);
     const auto streaks = streaksOf(answer.playedDays, today_);
+    QString time_detail;
+    auto episodes_detail = undated(statistics.undatedEpisodes);
+    if (const auto& before = answer.weekBefore) {
+        const Weeks weeks{.goesOn = last() >= today_};
+        const auto minutes = [](const Statistics& week) {
+            return (toldMs(week.watchedMs, week.estimatedMs) + 30'000) / 60'000;
+        };
+        time_detail = weeks.compare(
+            minutes(statistics), minutes(*before),
+            [](qint64 more) { return display::duration(more * 60'000); },
+            timeText(before->watchedMs, before->estimatedMs));
+        const auto count = [](qint64 episodes) { return display::count(episodes); };
+        episodes_detail =
+            weeks.compare(statistics.episodes, before->episodes, count, count(before->episodes));
+    }
     figures_ = {figure(QStringLiteral("time"), QStringLiteral("Tiempo"),
-                       time.isEmpty() ? display::duration(0) : time),
+                       time.isEmpty() ? display::duration(0) : time, time_detail),
                 figure(QStringLiteral("episodes"), QStringLiteral("Episodios"),
-                       display::count(statistics.episodes), undated(statistics.undatedEpisodes)),
+                       display::count(statistics.episodes), episodes_detail),
                 figure(QStringLiteral("finished"), QStringLiteral("Animes terminados"),
                        display::count(statistics.finishedWorks), undated(statistics.undatedWorks))};
     // It is of today: a period that ended before has none.
@@ -599,7 +652,10 @@ void StatsView::show(const Answer& answer) {
     for (const auto& genre : genres) {
         genres_.append(QVariantMap{
             {QStringLiteral("name"), genre.name},
-            {QStringLiteral("timeText"), timeText(genre.watchedMs, genre.estimatedMs)},
+            // Without «≈»: the total over them says it, and explains it.
+            {QStringLiteral("timeText"),
+             genre.timeMs() > 0 ? display::duration(toldMs(genre.watchedMs, genre.estimatedMs))
+                                : QString()},
             {QStringLiteral("episodesText"), display::episodes(genre.episodes)},
             {QStringLiteral("share"),
              most > 0 ? static_cast<double>(genre.timeMs()) / static_cast<double>(most) : 0.0}});

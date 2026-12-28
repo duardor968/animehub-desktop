@@ -10,12 +10,15 @@ Column {
     property string caption
     property string detail
     property bool large: false
+    // What it needs for its figure and its caption, each in one line; the detail wraps.
+    readonly property real least: Math.max(head.implicitWidth, name.implicitWidth)
 
     spacing: 2
     Accessible.role: Accessible.StaticText
-    Accessible.name: [caption + ", " + value.replace("≈", "unas"), detail].filter(part => part !== "").join(", ")
+    Accessible.name: [caption + ", " + value, detail].filter(part => part !== "").join(", ").replace(/≈/g, "unas")
 
     Row {
+        id: head
         spacing: 2
 
         Label {
@@ -51,13 +54,16 @@ Column {
         }
     }
     Label {
+        id: name
         text: root.caption
         color: Tokens.secondary
         Accessible.ignored: true
     }
     Label {
         visible: text !== ""
+        width: Math.min(implicitWidth, root.width)
         text: root.detail
+        wrapMode: Text.Wrap
         color: Tokens.muted
         font.pixelSize: Tokens.metaSize
         Accessible.ignored: true

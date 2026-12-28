@@ -40,7 +40,7 @@ class StatsView final : public QObject {
     Q_PROPERTY(bool empty READ empty NOTIFY changed FINAL)
     Q_PROPERTY(bool periodEmpty READ periodEmpty NOTIFY changed FINAL)
     // [{key, caption, value, detail}]: time, episodes, finished, streak. `detail` may be empty:
-    // "1963 sin fecha", "La más larga, 12 días".
+    // "1963 sin fecha", "La más larga, 12 días", "1 h 20 min más que la semana pasada".
     Q_PROPERTY(QVariantList figures READ figures NOTIFY changed FINAL)
     // The period by days, months or, when it is long, years: [{label, name, timeText,
     // episodesText, watchedMs, episodes, timeShare, episodeShare, current, future}]; the shares

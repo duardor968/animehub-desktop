@@ -534,7 +534,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(stats.works().last().toMap().value(QStringLiteral("timeText")).toString(),
                  QStringLiteral("≈ 48 min"));
         QCOMPARE(stats.genres().last().toMap().value(QStringLiteral("timeText")).toString(),
-                 QStringLiteral("≈ 48 min"));
+                 QStringLiteral("48 min")); // the total says what is an estimate
         QCOMPARE(figure("episodes", "value"), QStringLiteral("6"));
         QCOMPARE(figure("episodes", "detail"), QStringLiteral("1 sin fecha"));
         QCOMPARE(figure("finished", "value"), QStringLiteral("1"));
@@ -617,6 +617,64 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(stats.period(), StatsView::Period::Year);
         QCOMPARE(stats.periodText(), QString::number(today.addYears(-3).year()));
         QCOMPARE(stats.figures(), figures);
+    }
+
+    // A week says how it stands against the one before, with the figures each of them shows.
+    void aWeekAgainstTheLast() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 28, QStringLiteral("Drama"));
+        const auto monday = QDate::currentDate().addDays(1 - QDate::currentDate().dayOfWeek());
+        int number = 0;
+        const auto play = [&](const QDate& day, int episodes) {
+            for (int i = 0; i < episodes; ++i) {
+                f.play(QStringLiteral("frieren"), ++number, at(day, 0, 1 + i));
+            }
+        };
+        play(monday.addDays(-15), 2); // two weeks before the last
+        play(monday.addDays(-7), 3);
+        play(monday, 1);
+        StatsView stats(*f.service);
+        const auto detail = [&stats](const char* key) {
+            return named(stats.figures(), QString::fromLatin1(key))
+                .value(QStringLiteral("detail"))
+                .toString();
+        };
+        const auto details = [&detail] { return std::pair(detail("time"), detail("episodes")); };
+        const auto both = [](const char* time, const char* episodes) {
+            return std::pair(QString::fromUtf8(time), QString::fromUtf8(episodes));
+        };
+        stats.setActive(true);
+        QTRY_VERIFY(!stats.loading());
+        // Not over: it is no less yet.
+        QCOMPARE(details(), both("La semana pasada, 1 h 12 min", "La semana pasada, 3"));
+        const auto again = [&] {
+            f.service->announce(QStringLiteral("frieren"));
+            QTest::qWait(400);
+        };
+        play(monday, 2);
+        again();
+        QTRY_COMPARE(details(),
+                     both("Lo mismo que la semana pasada", "Lo mismo que la semana pasada"));
+        play(monday, 2);
+        again();
+        QTRY_COMPARE(details(),
+                     both("48 min más que la semana pasada", "2 más que la semana pasada"));
+        stats.previous();
+        QTRY_VERIFY(!stats.loading());
+        QCOMPARE(details(), both("", "")); // nothing in the one before it
+        stats.previous();
+        QTRY_VERIFY(!stats.loading());
+        QVERIFY(stats.periodEmpty());
+        stats.previous();
+        QTRY_VERIFY(!stats.loading());
+        play(monday.addDays(-22), 3); // over, it can be less
+        again();
+        QTRY_COMPARE(details(), both("24 min menos que la anterior", "1 menos que la anterior"));
+        // Of no other period.
+        stats.setPeriod(StatsView::Period::Month);
+        QTRY_VERIFY(!stats.loading());
+        QCOMPARE(details(), both("", ""));
     }
 
     // Hours nobody timed are told without minutes.

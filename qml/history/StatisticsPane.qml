@@ -139,7 +139,7 @@ Flickable {
                 readonly property real widest: {
                     let most = 0
                     for (let i = 0; i < cells.count; ++i)
-                        most = Math.max(most, cells.itemAt(i)?.implicitWidth ?? 0)
+                        most = Math.max(most, (cells.itemAt(i) as Figure)?.least ?? 0)
                     return most
                 }
 
