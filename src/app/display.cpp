@@ -14,6 +14,9 @@ const QLocale& spanish() {
     return kSpanish;
 }
 
+// A download that would take longer than this is not said to: it hardly goes.
+constexpr qint64 kLongestWait = 100LL * 3600;
+
 } // namespace
 
 QString episodeNumber(double number) {
@@ -121,7 +124,7 @@ QString remainingPhrase(qint64 seconds, bool capitalized) {
 }
 
 QString shortRemainingPhrase(qint64 seconds) {
-    if (seconds <= 0) {
+    if (seconds <= 0 || seconds > kLongestWait) {
         return {};
     }
     if (seconds < 60) {
@@ -534,14 +537,17 @@ QString download(const downloads::Task& task) {
         return task.enginePhase == u"launching" ? QStringLiteral("Abriendo JDownloader…")
                                                 : QStringLiteral("Buscando el archivo…");
     case TaskState::Downloading: {
-        QStringList parts;
-        if (!size.isEmpty()) {
-            parts.append(size);
+        // Nothing is said of a speed that is none, nor of the time it would take.
+        const bool moves = begun(task.bytesPerSecond);
+        QStringList parts{moves ? QString() : QStringLiteral("Descargando"), size};
+        if (moves) {
+            parts.append(speed(task.bytesPerSecond));
+            if (const auto seconds = (task.bytesTotal - task.bytesDone) / task.bytesPerSecond;
+                task.bytesTotal > task.bytesDone && seconds <= kLongestWait) {
+                parts.append(remainingPhrase(seconds));
+            }
         }
-        parts.append(speed(task.bytesPerSecond));
-        if (task.bytesPerSecond > 0 && task.bytesTotal > task.bytesDone) {
-            parts.append(remainingPhrase((task.bytesTotal - task.bytesDone) / task.bytesPerSecond));
-        }
+        parts.removeAll(QString());
         return parts.join(QStringLiteral(" · "));
     }
     case TaskState::Verifying:

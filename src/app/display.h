@@ -31,7 +31,8 @@ namespace animehub::app::display {
 [[nodiscard]] QString remainingPhrase(qint64 seconds, bool capitalized = false);
 // An anime's public page on AnimeHub Web, to share it.
 [[nodiscard]] QString webPage(const QString& slug);
-// "queda 1 s", "quedan 45 s", "queda 1 min", "quedan 4 min", "queda 1 h"; empty when <= 0.
+// "queda 1 s", "quedan 45 s", "queda 1 min", "quedan 4 min", "queda 1 h"; empty when <= 0, or
+// past the hundred hours, which is no time to wait for a download.
 [[nodiscard]] QString shortRemainingPhrase(qint64 seconds);
 // Translates raw English SQLite / repository / queue errors into Spanish while keeping Spanish
 // messages intact.

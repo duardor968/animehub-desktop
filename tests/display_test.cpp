@@ -98,8 +98,39 @@ private slots:
             task.state = downloads::TaskState::Paused;
             QCOMPARE(display::download(task), QStringLiteral("En pausa · 30 MB"));
             task.state = downloads::TaskState::Downloading;
-            QVERIFY(display::download(task).startsWith(QStringLiteral("30 MB · ")));
+            QCOMPARE(display::download(task), QStringLiteral("Descargando · 30 MB"));
         }
+    }
+
+    // Under a kilobyte a second nothing goes: neither a speed of none nor the days it would take.
+    void whatHardlyGoesSaysNoSpeedNorTime() {
+        downloads::Task task;
+        task.state = downloads::TaskState::Downloading;
+        task.bytesDone = 5'000'000;
+        task.bytesTotal = 10'000'000;
+        for (const qint64 speed : {0, 60, 999}) {
+            task.bytesPerSecond = speed;
+            QCOMPARE(display::download(task), QStringLiteral("Descargando · 5,0 MB de 10 MB"));
+        }
+        task.bytesPerSecond = 1'000;
+        QCOMPARE(display::download(task),
+                 QStringLiteral("5,0 MB de 10 MB · 1 KB/s · queda 1 h 23 min"));
+        task.bytesTotal = 0;
+        QCOMPARE(display::download(task), QStringLiteral("1 KB/s"));
+        task.bytesPerSecond = 0;
+        QCOMPARE(display::download(task), QStringLiteral("Descargando"));
+
+        // The longest that is still told is a hundred hours.
+        task.bytesDone = 0;
+        task.bytesPerSecond = 1'000;
+        task.bytesTotal = 360'000'000;
+        QCOMPARE(display::download(task), QStringLiteral("360 MB · 1 KB/s · quedan 100 h"));
+        task.bytesTotal = 2'000'000'000;
+        QCOMPARE(display::download(task), QStringLiteral("2,0 GB · 1 KB/s"));
+        QCOMPARE(display::shortRemainingPhrase(100 * 3600), QStringLiteral("quedan 100 h"));
+        QCOMPARE(display::shortRemainingPhrase(100 * 3600 + 1), QString());
+        // What is left to watch of a long series is as long as it is.
+        QCOMPARE(display::remainingPhrase(120 * 3600), QStringLiteral("quedan 120 h"));
     }
 
     // The agenda's day headings and lines, by the same rule.
