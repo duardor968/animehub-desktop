@@ -757,10 +757,11 @@ Item {
     SelectionBar {
         id: selectionBar
         anchors.horizontalCenter: parent.horizontalCenter
-        // Rises from the foot of the page.
-        y: page.selecting ? page.height - height - 20 : page.height + 10
-        visible: y < page.height
-        Behavior on y { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+        // Rises from the foot of the page, wherever the foot is.
+        property real raised: page.selecting ? 1 : 0
+        y: page.height + 10 - raised * (height + 30)
+        visible: raised > 0
+        Behavior on raised { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
         view: page.view
         available: page.width - 40
         onCleared: page.clearSelection()
