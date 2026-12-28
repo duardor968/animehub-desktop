@@ -509,13 +509,14 @@ private slots:
         const QTime past_time = now_local.addSecs(-120).time();
         settings.setScheduleStartAtLocalTime(past_time.hour(), past_time.minute());
         QCOMPARE(settings.scheduleMode(), 2);
-        const QDateTime past_target =
-            QDateTime::fromMSecsSinceEpoch(settings.scheduleStartAtMs(), QTimeZone::UTC)
-                .toLocalTime();
-        QVERIFY(past_target > now_local);
-        QCOMPARE(past_target.time().hour(), past_time.hour());
-        QCOMPARE(past_target.time().minute(), past_time.minute());
-        QVERIFY(past_target <= now_local.addDays(1)); // 23 or 25 hours when the clock changes
+        // The hour a change of the clocks skips is the one after it.
+        const QTime asked(past_time.hour(), past_time.minute());
+        QDateTime target(now_local.date(), asked);
+        if (target <= now_local) {
+            target = QDateTime(now_local.date().addDays(1), asked);
+        }
+        QVERIFY(target > now_local);
+        QCOMPARE(QDateTime::fromMSecsSinceEpoch(settings.scheduleStartAtMs()), target);
 
         // clearOneShotSchedule resets StartAt back to Always cleanly.
         const int signals_before_clear = changed_spy.size();

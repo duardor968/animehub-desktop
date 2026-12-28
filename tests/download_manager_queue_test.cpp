@@ -195,8 +195,11 @@ private slots:
         task.targetPath += QStringLiteral(".mp4");
         task.bytesTotal = 64;
         QVERIFY(f_.repository->save(task));
-        QTest::qWait(20); // the clock of the disk goes behind
         FakeTransferEngine::writeBytes(task.targetPath, QByteArray(64, 'v'));
+        QFile video(task.targetPath);
+        QVERIFY(video.open(QIODevice::ReadWrite));
+        QVERIFY(video.setFileTime(task.createdAt.addSecs(1), QFile::FileModificationTime));
+        video.close();
         f_.restart();
         QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(task.id)->state, TaskState::Completed,
                                   kDownloadTestTimeout);

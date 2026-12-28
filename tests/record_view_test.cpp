@@ -141,13 +141,16 @@ private slots:
 
         f.add(QStringLiteral("Frieren"), 28);
         f.add(QStringLiteral("Perfect Blue"), 1, {}, QStringLiteral("Película"));
-        // Today's at its very start: whatever the hour, what is marked now comes later.
+        // Today's at its very start, an hour later where the clocks change at midnight: whatever
+        // the hour, what is marked now comes later.
         const auto today = QDate::currentDate();
+        const auto start = today.startOfDay();
+        const auto first = start.time().toString(QStringLiteral("HH:mm"));
         f.play(QStringLiteral("frieren"), 1, at(today.addDays(-400)));
         f.play(QStringLiteral("frieren"), 3, at(today.addDays(-1)));
         f.play(QStringLiteral("frieren"), 4, at(today.addDays(-1), 22, 0), 8 * kMinute, false);
-        f.play(QStringLiteral("perfect blue"), 1, at(today, 0, 0), 81 * kMinute);
-        f.play(QStringLiteral("frieren"), 5, at(today, 0, 0), 9'000, false);
+        f.play(QStringLiteral("perfect blue"), 1, start.toMSecsSinceEpoch(), 81 * kMinute);
+        f.play(QStringLiteral("frieren"), 5, start.toMSecsSinceEpoch(), 9'000, false);
         // Not one by one: what is on view is read again once.
         QSignalSpy counts(&view, &HistoryView::countChanged);
         f.service->announce(QStringLiteral("frieren"));
@@ -156,9 +159,9 @@ private slots:
         QCOMPARE(counts.size(), 1);
         const auto lines = linesOf(view);
         QCOMPARE(lines[0],
-                 QStringLiteral("Hoy | Frieren | Episodio 5 | Menos de 1 min · sin terminar | "
-                                "00:00"));
-        QCOMPARE(lines[1], QStringLiteral("Hoy | Perfect Blue | Película | 1 h 21 min | 00:00"));
+                 QStringLiteral("Hoy | Frieren | Episodio 5 | Menos de 1 min · sin terminar | ") +
+                     first);
+        QCOMPARE(lines[1], QStringLiteral("Hoy | Perfect Blue | Película | 1 h 21 min | ") + first);
         QCOMPARE(lines[2],
                  QStringLiteral("Ayer | Frieren | Episodio 4 | 8 min · sin terminar | 22:00"));
         QCOMPARE(lines[3], QStringLiteral("Ayer | Frieren | Episodio 3 | 24 min | 21:30"));

@@ -2168,7 +2168,7 @@ private slots:
         };
         const auto before = besides(QLatin1StringView("number=4 "));
         f.view->markWatchedThrough(4);
-        QTest::qWait(5); // a later moment
+        testing::aMomentLater();
         QVERIFY(f.library->markWatched(slug, 4));
         QCOMPARE(history().size(), 4);
         f.view->undo();
@@ -2179,7 +2179,7 @@ private slots:
         // Taken out and marked again: once too.
         f.view->markUnwatched(4);
         QCOMPARE(history(), QStringList());
-        QTest::qWait(5);
+        testing::aMomentLater();
         QVERIFY(f.library->markWatched(slug, 4));
         f.view->undo();
         QVERIFY(watched(4));
@@ -2187,7 +2187,7 @@ private slots:
 
         // Seen since, what was played says it.
         f.view->markWatched(5);
-        QTest::qWait(5);
+        testing::aMomentLater();
         const auto now = QDateTime::currentMSecsSinceEpoch();
         QVERIFY(f.db->run(QStringLiteral("INSERT INTO viewing (slug, number, source, started_at, "
                                          "ended_at, watched_ms, finished) VALUES ('a', 5, "
