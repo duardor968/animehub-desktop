@@ -2806,8 +2806,10 @@ def rest_on(app, title):
 def work_place(app, title, number):
     """Where in the window so many a work behind the poster of a franchise is seen, once open."""
     x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
-    edge, strip = app.js("fan.fanned ? [fan.edge - fan.missing, fan.wing] : [fan.edge, fan.strip]", like=title, type="PosterCard")
-    return [x + edge + strip * (number - 0.7), y + width]
+    before = number - 1
+    begins, seen = app.js(f"fan.fanned ? [fan.edge + fan.asideAt({before}), fan.asideAt({number}) - fan.asideAt({before})]"
+                          f" : [fan.edge + fan.strip * {before}, fan.strip]", like=title, type="PosterCard")
+    return [x + begins + seen * 0.3, y + width]
 
 
 @flow("franchise-hand")
@@ -2865,6 +2867,21 @@ def franchise_hand(app):
             app.step(at=work_place(app, title, 3), ms=100)
             expect(app.js("fan.pointed", **opened) == 2, "one that is over the next poster")
             expect(not app.js("hovered", label=beyond["labels"][0], type="PosterCard"), "which has no pointer")
+            # Entered by the last one too, each is in front where it is seen, there and back.
+            app.send("away")
+            app.settle()
+            rest_on(app, title)
+            app.step(at=work_place(app, title, 3), ms=100)
+            app.wait("fan.fan === 1", **opened)
+            seen = []
+            here = app.js("fan.edge + fan.strip * 2.3", **opened) + x
+            for place in (here, x + width * 0.8, x + width * 1.6):
+                app.glide([here, middle], [place, middle], speed=200)
+                here = place
+                ahead, first, last = app.js("[fan.pointed, fan.edge + fan.asideAt(fan.pointed), fan.edge + fan.asideAt(fan.pointed + 1)]", **opened)
+                expect(first <= here - x < last or here - x < first and ahead == 0, f"the one under the hand, not {ahead + 1}")
+                seen.append(ahead)
+            expect(seen == [2, 0, 2], f"from the last to the first and back, not {seen}")
             app.step(at=[beside + width - 20, middle], ms=300)
             app.wait("!fan.open", **opened)
             expect(not app.js("fan.fanned", **opened), "closed once left")
@@ -2919,6 +2936,14 @@ def franchise_edge(app):
         app.step(at=work_place(app, title, number), ms=100)
         expect(app.js("fan.pointed", **card) == number - 1, f"back along them, {number}")
 
+    # The hand turns: what it goes to is where it was seen.
+    place = fan(1)
+    turn = [place[0] - 20, place[1]]
+    app.glide(place, turn, speed=300)
+    near, far = app.js("[fan.edge + fan.asideAt(1), fan.edge + fan.asideAt(2)]", **card)
+    app.glide(turn, [x + near + (far - near) * 0.9, place[1]], speed=300)
+    expect(app.js("fan.pointed", **card) == 1, "the one it went to did not move away")
+
     # Its corner is where it is seen, and so is the poster before.
     place = fan(3)
     left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
@@ -2941,7 +2966,7 @@ def franchise_edge(app):
     app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
     app.key(*["Right"] * (columns - 1), "Ctrl+Right")
     app.wait("fan.fan === 1", **card)
-    expect(app.js("fan.freed === fan.shown", **card), "open whole by the keyboard")
+    expect(app.js("[1, 2, 3].every(place => Math.abs(fan.asideAt(place) - fan.asideAt(place - 1) - fan.wing) < 0.5)", **card), "open whole by the keyboard")
 
 
 @flow("way-back")
