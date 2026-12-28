@@ -73,19 +73,18 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
-        defaultButton: createButton
+    footer: DialogFoot {
         Button {
             id: createButton
+            highlighted: true
             objectName: "createFranchiseConfirm"
             text: "Crear franquicia"
             enabled: groupTitle.text.trim().length > 0
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: root.submit()
         }
         Button {
             text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: root.reject()
         }
     }
 }

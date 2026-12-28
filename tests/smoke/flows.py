@@ -2562,6 +2562,73 @@ def leave(app):
     expect(app.process.wait(20) == 0, "AnimeHub to leave")
 
 
+@flow("dialogs", transfers=True, prepare=slow_downloads)
+def dialogs(app):
+    """The buttons of a dialog go in one order: the main one, the others and the way out, which Esc
+    takes too. Enter works the main one from where the keyboard is when it opens."""
+
+    def foot():
+        """Its buttons, as they are read."""
+        rows = app.find(role="Button", in_={"type": "DialogFoot"})
+        return [row["labels"][0] for row in sorted(rows, key=lambda row: row["box"][0])]
+
+    def asks(*buttons):
+        app.settle()
+        expect(foot() == list(buttons), f"{buttons}, and it was {foot()}")
+
+    def esc():
+        app.key("Esc")
+        app.settle()
+        expect(foot() == [], "Esc to close it")
+
+    title = "Origami Senki"
+    app.anime(title)
+    for number in ("Esc", "23"):
+        app.click("Elegir qué descargar")
+        app.choose("Elegir un rango…")
+        asks("Descargar", "Cancelar")
+        if number == "Esc":
+            esc()
+            expect(states(app, title) == {}, "nothing asked for")
+        else:  # a number written and not yet given
+            app.key("Ctrl+A")
+            app.type(number)
+            app.key("Return")
+            app.until("23 and 24 in the queue", lambda: sorted(states(app, title)) == [23, 24])
+            expect(foot() == [], "the dialog closed")
+
+    app.js("app.closeDecisionNeeded()")
+    asks("Seguir en la bandeja", "Salir", "Cancelar")
+    esc()
+    app.anime("Aoi Rensa")
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    asks("Archivar", "Eliminar", "Cancelar")
+    esc()
+
+    # In every step of the assistant the buttons are in the same place, and Atrás apart.
+    places = set()
+    for step in range(3):
+        app.js(f"begin({step}, false)", name="jdSetup", hidden=True)
+        asks("Probar" if step == 2 else "Siguiente", "Cancelar")
+        expect(app.sees("Atrás", role="Button") is (step > 0), "a way back from the second step on")
+        way_out = app.find("Cancelar", role="Button")[0]["box"]
+        places.add(way_out[0])
+        esc()
+    expect(len(places) == 1, f"one place for the way out: {places}")
+
+    app.scroll(rows_of("Biblioteca"), 0)
+    app.click("Amefuri Techō", role="ListItem", right=True)
+    app.choose("Añadir anime…")
+    asks("Añadir", "Cancelar")
+    app.js("currentIndex = indexOfValue('kinmokusei')", id="FranchiseMenu.choices")
+    app.key("Return")
+    asks()
+    app.click("Amefuri Techō", role="ListItem", right=True)
+    app.choose("Ver franquicia")
+    app.until("the anime added", lambda: app.js("count", **rows_of("Animes de la franquicia")) == 4)
+
+
 # ---- What was watched
 
 HISTORY = rows_of("Historial")

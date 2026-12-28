@@ -297,28 +297,24 @@ ModalDialog {
         detail: "Esta copia de AnimeHub no trae las notas de sus versiones."
     }
 
-    // Windows order: the main action, then the other one.
-    footer: DialogButtonBox {
-        defaultButton: closeButton
-        Button {
-            id: closeButton
-            objectName: "changelogCloseButton"
-            text: "Cerrar"
-            Accessible.name: "Cerrar novedades"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-        }
+    footer: DialogFoot {
         Button {
             objectName: "changelogGithubButton"
-            flat: true
             text: "Ver en GitHub"
             Accessible.name: "Ver las versiones en GitHub"
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             // That of the version being read, once it is there.
             onClicked: {
                 const row = dialog.versions[list.currentIndex]
                 dialog.openExternalRequested(!row?.changesUrl ? dialog.releasesUrl : dialog.releasesUrl.toString()
                                                                     .replace(/v[^/]*$/, "v" + row.version))
             }
+        }
+        Button {
+            id: closeButton
+            objectName: "changelogCloseButton"
+            text: "Cerrar"
+            Accessible.name: "Cerrar novedades"
+            onClicked: dialog.reject()
         }
     }
 }

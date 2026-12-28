@@ -77,17 +77,17 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
-        defaultButton: acceptButton
+    footer: DialogFoot {
         Button {
             id: acceptButton
+            highlighted: true
             text: dialog.jdownloader ? "Usar JDownloader" : "Activar y reintentar"
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            onClicked: dialog.accept()
         }
         Button {
             id: closeButton
             text: "Cerrar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

@@ -109,10 +109,10 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
+    footer: DialogFoot {
         Button {
             text: "Cerrar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: root.reject()
         }
     }
 }

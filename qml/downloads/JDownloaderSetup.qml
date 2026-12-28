@@ -279,28 +279,35 @@ ModalDialog {
         }
     }
 
-    // Windows' wizard order: Atrás, the main action, Cancelar.
-    footer: DialogButtonBox {
-        defaultButton: primary
+    // Atrás, apart: the buttons at the right are where every dialog has them, in every step.
+    footer: Item {
+        implicitHeight: foot.implicitHeight
+
         Button {
             id: backButton
-            visible: dialog.step > dialog.first
+            x: 24
+            y: 4
+            wanted: dialog.step > dialog.first
             text: "Atrás"
             enabled: !dialog.jd.testing
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: dialog.step -= 1
         }
-        Button {
-            id: primary
-            text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
-            enabled: dialog.canGoOn && !dialog.jd.testing
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-            onClicked: dialog.forward()
-        }
-        Button {
-            id: cancelButton
-            text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+        DialogFoot {
+            id: foot
+            anchors.right: parent.right
+
+            Button {
+                id: primary
+                highlighted: true
+                text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
+                enabled: dialog.canGoOn && !dialog.jd.testing
+                onClicked: dialog.forward()
+            }
+            Button {
+                id: cancelButton
+                text: "Cancelar"
+                onClicked: dialog.reject()
+            }
         }
     }
 

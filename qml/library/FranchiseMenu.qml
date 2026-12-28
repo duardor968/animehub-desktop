@@ -118,6 +118,17 @@ Item {
                     textRole: "title"
                     valueRole: "slug"
                     Accessible.name: "Anime de la biblioteca"
+                    // Closed, Enter works the main button from here too.
+                    Keys.onReturnPressed: event => {
+                        event.accepted = !popup.visible
+                        if (event.accepted)
+                            addButton.click()
+                    }
+                    Keys.onEnterPressed: event => {
+                        event.accepted = !popup.visible
+                        if (event.accepted)
+                            addButton.click()
+                    }
                 }
                 Label {
                     width: parent.width
@@ -133,13 +144,12 @@ Item {
                     text: dialog.failure
                 }
             }
-            footer: DialogButtonBox {
-                defaultButton: addButton
+            footer: DialogFoot {
                 Button {
                     id: addButton
+                    highlighted: true
                     text: "Añadir"
                     enabled: choices.currentIndex >= 0
-                    DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                     onClicked: {
                         if (root.library.setFranchiseMember(root.group.id, choices.currentValue, true))
                             dialog.close()
@@ -150,7 +160,7 @@ Item {
                 Button {
                     id: cancelButton
                     text: "Cancelar"
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                    onClicked: dialog.reject()
                 }
             }
         }

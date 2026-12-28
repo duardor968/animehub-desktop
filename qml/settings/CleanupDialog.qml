@@ -65,16 +65,16 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
-        defaultButton: accept
+    footer: DialogFoot {
         Button {
             id: accept
+            highlighted: true
             text: "Mover a la Papelera"
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            onClicked: dialog.accept()
         }
         Button {
             text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

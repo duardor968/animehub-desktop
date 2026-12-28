@@ -72,25 +72,23 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
-        defaultButton: dialog.archived ? null : archiveButton
+    footer: DialogFoot {
         Button {
             id: archiveButton
             highlighted: true
-            visible: !dialog.archived
+            wanted: !dialog.archived
             text: "Archivar"
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: dialog.finish(dialog.model.archive(dialog.slugs, true))
         }
         Button {
+            destructive: true
             text: "Eliminar"
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: dialog.finish(dialog.model.removePersonal(dialog.slugs))
         }
         Button {
             id: cancelButton
             text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

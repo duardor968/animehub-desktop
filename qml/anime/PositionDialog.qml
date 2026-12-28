@@ -54,17 +54,17 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
-        defaultButton: saveButton
+    footer: DialogFoot {
         Button {
             id: saveButton
+            highlighted: true
             text: "Guardar"
             enabled: root.valid
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            onClicked: root.accept()
         }
         Button {
             text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: root.reject()
         }
     }
 }

@@ -33,16 +33,16 @@ ModalDialog {
         text: dialog.detail
     }
 
-    footer: DialogButtonBox {
-        defaultButton: acceptButton
+    footer: DialogFoot {
         Button {
             id: acceptButton
+            highlighted: true
             text: dialog.acceptText
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            onClicked: dialog.accept()
         }
         Button {
             text: dialog.rejectText
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

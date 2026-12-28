@@ -27,10 +27,25 @@ ModalDialog {
     onOpened: start.contentItem.forceActiveFocus(InputModality.reason)
     onAccepted: if (!inverted && count > 0) view.downloadRange(start.value, end.value)
 
+    // Enter works the main button from a number too, but for one half written, as the 2 of 24 where
+    // the first episode is the 13.
+    function submit() {
+        if (downloadButton.enabled && [start, end].every(box => box.valueFromText(box.displayText, box.locale) === box.value))
+            accept()
+    }
+
     // Fixed widths: a Dialog loops when its content follows it.
     ColumnLayout {
         width: 372
         spacing: 16
+        Keys.onReturnPressed: event => {
+            event.accepted = true
+            dialog.submit()
+        }
+        Keys.onEnterPressed: event => {
+            event.accepted = true
+            dialog.submit()
+        }
 
         RowLayout {
             spacing: 16
@@ -46,6 +61,7 @@ ModalDialog {
                 SpinBox {
                     id: start
                     editable: true
+                    live: true
                     Layout.preferredWidth: 150
                     Accessible.name: "Desde el episodio"
                 }
@@ -62,6 +78,7 @@ ModalDialog {
                 SpinBox {
                     id: end
                     editable: true
+                    live: true
                     Layout.preferredWidth: 150
                     Accessible.name: "Hasta el episodio"
                 }
@@ -88,18 +105,17 @@ ModalDialog {
         }
     }
 
-    // Windows order: primary action on the left, Cancel on the right.
-    footer: DialogButtonBox {
-        defaultButton: downloadButton
+    footer: DialogFoot {
         Button {
             id: downloadButton
+            highlighted: true
             text: "Descargar"
             enabled: !dialog.inverted && dialog.count > 0
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            onClicked: dialog.accept()
         }
         Button {
             text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

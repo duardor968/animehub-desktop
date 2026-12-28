@@ -82,6 +82,15 @@ ModalDialog {
     ColumnLayout {
         width: dialog.availableWidth
         spacing: 14
+        // Enter works the main button from here too.
+        Keys.onReturnPressed: event => {
+            event.accepted = true
+            if (accept.visible && accept.enabled) accept.click()
+        }
+        Keys.onEnterPressed: event => {
+            event.accepted = true
+            if (accept.visible && accept.enabled) accept.click()
+        }
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -164,7 +173,7 @@ ModalDialog {
     footer: DialogFoot {
         Button {
             id: accept
-            visible: dialog.answered && dialog.found.found > 0
+            wanted: dialog.answered && dialog.found.found > 0
             enabled: !dialog.linking
             highlighted: true
             text: dialog.found.found === 1 ? "Enlazar 1 episodio" : "Enlazar " + (dialog.found.found ?? 0) + " episodios"
@@ -172,7 +181,7 @@ ModalDialog {
         }
         Button {
             id: other
-            visible: !dialog.searching && !dialog.linking
+            wanted: !dialog.searching && !dialog.linking
             text: "Elegir otra carpeta…"
             onClicked: dialog.folderAsked()
         }

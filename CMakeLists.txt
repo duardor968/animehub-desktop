@@ -206,6 +206,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/Card.qml
     qml/components/CardBones.qml
     qml/components/ConfirmDialog.qml
+    qml/components/DialogFoot.qml
     qml/components/EdgeProgress.qml
     qml/components/EmptyState.qml
     qml/components/EpisodeCard.qml
@@ -301,7 +302,6 @@ qt_add_qml_module(animehub-desktop
     qml/settings/BackupSection.qml
     qml/settings/ChangelogDialog.qml
     qml/settings/CleanupDialog.qml
-    qml/settings/DialogFoot.qml
     qml/settings/DiskBar.qml
     qml/settings/DownloadsSettingsPage.qml
     qml/settings/EpisodeSearchDialog.qml

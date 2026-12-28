@@ -48,26 +48,22 @@ ModalDialog {
         }
     }
 
-    // Windows order: the main action, the other one, then Cancelar.
-    footer: DialogButtonBox {
-        defaultButton: stay
+    footer: DialogFoot {
         Button {
             id: stay
             highlighted: true
             text: "Seguir en la bandeja"
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: dialog.choose(AppSettings.Tray)
         }
         Button {
             id: quitButton
             text: "Salir"
-            DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
             onClicked: dialog.choose(AppSettings.Quit)
         }
         Button {
             id: cancelButton
             text: "Cancelar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

@@ -31,23 +31,20 @@ ModalDialog {
                 + "vídeo abierto en el reproductor, no se detendrá."
     }
 
-    // Windows order: primary action on the left, secondary on the right.
-    footer: DialogButtonBox {
-        defaultButton: confirmButton
+    footer: DialogFoot {
         Button {
             id: confirmButton
             highlighted: true
             objectName: "updateRestartConfirmButton"
             text: "Actualizar y reiniciar"
             icon.source: Theme.source(Theme.icon.update)
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            onClicked: dialog.accept()
         }
-
         Button {
             id: laterButton
             text: "Más tarde"
             Accessible.name: "Más tarde"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: dialog.reject()
         }
     }
 }

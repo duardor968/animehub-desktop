@@ -218,7 +218,7 @@ ModalDialog {
     footer: DialogFoot {
         Button {
             id: accept
-            visible: dialog.summed && !dialog.restoring
+            wanted: dialog.summed && !dialog.restoring
             highlighted: true
             text: "Restaurar"
             onClicked: {
@@ -227,19 +227,18 @@ ModalDialog {
             }
         }
         Button {
-            visible: dialog.summed && !dialog.restoring
+            wanted: dialog.summed && !dialog.restoring
             text: "Elegir otra copia"
             onClicked: dialog.back()
         }
         Button {
             id: choose
-            visible: !dialog.summed && !dialog.restoring
+            wanted: !dialog.summed && !dialog.restoring
             enabled: dialog.backup.activity === BackupView.None
             text: "Elegir un archivo…"
             onClicked: dialog.fileAsked()
         }
         Button {
-            visible: !dialog.summed || dialog.restoring
             enabled: !dialog.leaving
             text: "Cancelar"
             onClicked: dialog.restoring ? dialog.backup.cancel() : dialog.close()

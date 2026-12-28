@@ -276,7 +276,7 @@ ModalDialog {
 
     footer: DialogFoot {
         Button {
-            visible: dialog.work !== null && (dialog.work.manual || dialog.work.state === "excluded")
+            wanted: dialog.work !== null && (dialog.work.manual || dialog.work.state === "excluded")
             text: "Volver a buscarlo solo"
             onClicked: {
                 dialog.anilist.lookAgain(dialog.slug)
@@ -284,7 +284,7 @@ ModalDialog {
             }
         }
         Button {
-            visible: dialog.work !== null && dialog.work.state !== "excluded"
+            wanted: dialog.work !== null && dialog.work.state !== "excluded"
             text: "No vincular"
             onClicked: {
                 dialog.anilist.exclude(dialog.slug)
@@ -292,13 +292,13 @@ ModalDialog {
             }
         }
         Button {
-            visible: dialog.work !== null
+            wanted: dialog.work !== null
             text: "Todos los animes"
             onClicked: dialog.back()
         }
         Button {
             id: closing
-            visible: dialog.work === null
+            wanted: dialog.work === null
             text: "Cerrar"
             onClicked: dialog.close()
         }

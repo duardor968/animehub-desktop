@@ -486,17 +486,16 @@ Item {
             wrapMode: Text.Wrap
         }
 
-        footer: DialogButtonBox {
-            defaultButton: removeButton
+        footer: DialogFoot {
             Button {
                 id: removeButton
+                highlighted: true
                 text: "Quitar de la lista"
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                onClicked: removeDialog.accept()
             }
             Button {
                 id: trashSeriesButton
                 text: "Mover a la Papelera"
-                DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
                 onClicked: {
                     removeDialog.close()
                     page.downloads.trashSeries(removeDialog.slug)
@@ -505,7 +504,7 @@ Item {
             Button {
                 id: removeCancelButton
                 text: "Cancelar"
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                onClicked: removeDialog.reject()
             }
         }
     }

@@ -74,13 +74,12 @@ ModalDialog {
         }
     }
 
-    footer: DialogButtonBox {
-        defaultButton: save
+    footer: DialogFoot {
         Button {
             id: save
+            highlighted: true
             text: "Guardar imagen"
             enabled: root.view.imageReady
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: {
                 file.currentFile = root.view.suggestedFile
                 file.open()
@@ -89,12 +88,11 @@ ModalDialog {
         Button {
             text: "Copiar imagen"
             enabled: root.view.imageReady
-            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: root.view.copyImage()
         }
         Button {
             text: "Cerrar"
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: root.reject()
         }
     }
 
