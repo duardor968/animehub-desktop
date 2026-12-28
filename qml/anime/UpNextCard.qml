@@ -146,7 +146,9 @@ Card {
             anchors.top: name.bottom
             anchors.topMargin: 3
             width: parent.width
-            text: root.caption
+            // What fits in a line stays in one, and «·» goes with what is before it.
+            text: root.caption.split(" · ").map(part => metrics.advanceWidth(part + " ·") <= width
+                                                        ? part.replace(/ /g, "\u00a0") : part).join("\u00a0· ")
             textFormat: Text.PlainText
             // A failure says why, whole.
             wrapMode: Text.Wrap
@@ -156,6 +158,7 @@ Card {
             font.pixelSize: Tokens.metaSize
             font.features: ({ "tnum": 1 })
             Accessible.ignored: true
+            FontMetrics { id: metrics; font: line.font }
         }
         ToolButton {
             id: more
