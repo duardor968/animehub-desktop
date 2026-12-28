@@ -85,7 +85,7 @@ struct LinkOrigin {
     QString folder;
     QString downloads;               // the download folder there was, when linking also changes it
     QList<library::AddedWork> added; // the works that joined the library for them
-    library::WorkChange::Around around; // the library before
+    library::WorkChange::Around around; // the library but for them and what they brought
 };
 
 // Links the episodes found to their files, one by one while the library is in use, leaving out
@@ -102,6 +102,9 @@ struct LastLink {
     int added = 0;    // of the works that joined for them, those still in the library
 };
 [[nodiscard]] Backed<LastLink> lastLink(const QString& data);
+
+// This work is in the library because the person put it there, whatever the last links brought.
+Backed<void> keepFromUndo(const QString& data, const QString& slug);
 
 struct UndoneLink {
     QStringList works;

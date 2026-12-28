@@ -172,6 +172,7 @@ Stored<void> LibraryService::move(const QString& slug, const std::function<Store
     auto moved = changed(std::move(done), slug, listed(before) != listed(now));
     if (moved && log.joins(slug) != joins) {
         refresh(slug); // what it lacks, and the seasons it did not bring while it was not followed
+        emit joined(slug);
     }
     return moved;
 }
@@ -349,11 +350,39 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
 }
 
 Stored<void> LibraryService::takeOut(const QList<AddedWork>& works, WorkChange::Around around) {
-    // Each one answers for itself: none is what another one brought.
+    QList<AddedWork> going;
     for (const auto& work : works) {
+        const auto change = repository_.joinOf(work, around);
+        if (!change) {
+            return std::unexpected(change.error());
+        }
+        if (*change) {
+            going.append(work);
+        } else {
+            around.library.insert(work.slug);
+        }
+    }
+    // One that stays keeps those it brings, and these, others.
+    for (bool more = true; more;) {
+        more = false;
+        for (const auto& work : std::exchange(going, {})) {
+            const auto brought = repository_.comesWithOthers(work.slug, around);
+            if (!brought) {
+                return std::unexpected(brought.error());
+            }
+            if (*brought) {
+                around.library.insert(work.slug);
+                more = true;
+            } else {
+                going.append(work);
+            }
+        }
+    }
+    // Each one answers for itself: none is what another one brought.
+    for (const auto& work : std::as_const(going)) {
         around.library.insert(work.slug);
     }
-    for (const auto& work : works | std::views::reverse) {
+    for (const auto& work : going | std::views::reverse) {
         const auto change = repository_.joinOf(work, around);
         if (!change) {
             return std::unexpected(change.error());

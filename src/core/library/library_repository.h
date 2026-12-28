@@ -209,6 +209,12 @@ public:
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
     // Answers the works that go out of the library with it: those it brought.
     Stored<QStringList> undo(const WorkChange& change);
+    // The rest of the library now, for what joins it from here on.
+    [[nodiscard]] Stored<WorkChange::Around> around() const;
+    // Whether a work of `around` that is followed brings this one, by a link learnt since: out of
+    // the library, the next refresh of that one would put it back.
+    [[nodiscard]] Stored<bool> comesWithOthers(const QString& slug,
+                                               const WorkChange::Around& around) const;
     // How `work` joined, to undo it, `around` being the library before; nothing once it is out of
     // it, or the person has done anything to it.
     [[nodiscard]] Stored<std::optional<WorkChange>> joinOf(const AddedWork& work,
@@ -276,7 +282,6 @@ private:
                                  qint64 position_ms, qint64 duration_ms);
     Stored<void> touch(const QString& slug);
     [[nodiscard]] Stored<WorkChange::Rows> rowsOf(const QString& slug) const;
-    [[nodiscard]] Stored<WorkChange::Around> around() const;
     Stored<void> undoEpisodes(const WorkChange& change, const WorkChange::Rows& now,
                               const std::function<bool(double)>& played, QList<double>& restored);
     Stored<void> takeOutBrought(const WorkChange& change, QStringList& out);

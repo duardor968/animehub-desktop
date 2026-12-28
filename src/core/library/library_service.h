@@ -144,8 +144,8 @@ public:
     // What `act` does to a work, kept to take it back whole: what it was, and what it brought.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
     Stored<void> undo(const WorkChange& change);
-    // Out of the library again, with what they brought, those the person has done nothing to.
-    // `around`: the library before any of them joined.
+    // Out of the library again, with what they brought, those the person has done nothing to and
+    // no work that stays brings. `around`: the library but for what joined with them.
     Stored<void> takeOut(const QList<AddedWork>& works, WorkChange::Around around);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
 
@@ -246,6 +246,8 @@ signals:
     // The library's shape changed: works joined or left it, were archived, or franchises and their
     // titles changed. A batch of changes (files checked at startup) says it once.
     void listChanged();
+    // The person put this work in the library, and not another one of its franchise.
+    void joined(const QString& slug);
     // Something left the history, or came back to it, and nothing else changed.
     void historyChanged();
     // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, without saying

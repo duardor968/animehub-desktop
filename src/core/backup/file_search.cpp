@@ -739,6 +739,17 @@ Backed<LastLink> lastLink(const QString& data) {
     return LastLink{(*linking)->origin.folder, static_cast<int>(episodes.size()), added};
 }
 
+Backed<void> keepFromUndo(const QString& data, const QString& slug) {
+    auto linking = readLinking(data);
+    if (!linking)
+        return std::unexpected(linking.error());
+    if (!*linking || (*linking)->origin.added.isEmpty() ||
+        (*linking)->origin.around.library.contains(slug))
+        return {};
+    (*linking)->origin.around.library.insert(slug);
+    return writeLinking(data, **linking);
+}
+
 Backed<UndoneLink> undoLink(const QString& data) {
     const auto linking = readLinking(data);
     if (!linking)

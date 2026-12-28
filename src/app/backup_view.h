@@ -174,6 +174,8 @@ private:
     // The ones it added that none of the videos were linked to leave the library again: why, for
     // the person, with the others that were found and are not linked.
     [[nodiscard]] QString takeOutUnlinked(const QStringList& linked);
+    // The person put it in the library: undoing the last links leaves it there.
+    void keepFromUndo(const QString& slug);
     // These leave the library again.
     void takeOut(const QList<library::AddedWork>& works, const library::WorkChange::Around& around);
     // Tells the pages of the works whose files changed.
@@ -206,7 +208,8 @@ private:
     QList<library::AnimeRecord> new_works_; // recognised, and not in the library
     std::unique_ptr<QObject> adding_;       // while they join; gone, nothing goes on
     QList<library::AddedWork> added_;
-    library::WorkChange::Around around_; // the library before them
+    QString joining_;                    // the one being added now
+    library::WorkChange::Around around_; // the library but for them and what they bring
     bool download_there_ = false;
     int missing_ = 0;
     backup::LastLink last_link_;

@@ -220,6 +220,29 @@ Stored<WorkChange> LibraryRepository::change(const QString& slug,
     return change;
 }
 
+Stored<bool> LibraryRepository::comesWithOthers(const QString& slug,
+                                                const WorkChange::Around& around) const {
+    const auto followed = followedSlugs();
+    if (!followed) {
+        return std::unexpected(followed.error());
+    }
+    auto links = database_.run(QStringLiteral("SELECT source_slug, target_slug FROM anime_relation "
+                                              "WHERE source_slug = ? OR target_slug = ?"),
+                               {slug, slug});
+    if (!links) {
+        return std::unexpected(links.error());
+    }
+    while (links->next()) {
+        const std::pair link{links->value(0).toString(), links->value(1).toString()};
+        const auto& other = link.first == slug ? link.second : link.first;
+        if (!around.relations.contains(link) && around.library.contains(other) &&
+            followed->contains(other)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Stored<std::optional<WorkChange>>
 LibraryRepository::joinOf(const AddedWork& work, const WorkChange::Around& around) const {
     auto untouched = database_.run(

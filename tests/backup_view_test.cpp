@@ -600,6 +600,105 @@ private slots:
         }
     }
 
+    // What it took to the library, and no more: neither the seasons their franchise brings pass for
+    // somebody else's, nor what the person adds meanwhile, or later, for one of them.
+    void undoesOnlyWhatItAdded() {
+        Catalog catalog({{u"uno"_s, u"Uno"_s},
+                         {u"uno-2"_s, u"Uno 2"_s},
+                         {u"uno-3"_s, u"Uno 3"_s},
+                         {u"dos"_s, u"Dos"_s},
+                         {u"tres"_s, u"Tres"_s},
+                         {u"tres-2"_s, u"Tres 2"_s},
+                         {u"zeta"_s, u"Zeta"_s},
+                         {u"zeta-2"_s, u"Zeta 2"_s},
+                         {u"aparte"_s, u"Aparte"_s}});
+        catalog.sequels = {{u"uno"_s, u"uno-2"_s},
+                           {u"uno-2"_s, u"uno-3"_s}, // of which there is no file
+                           {u"tres"_s, u"tres-2"_s},
+                           {u"zeta"_s, u"zeta-2"_s}};
+        const auto folder = path(u"anime"_s);
+        const auto video = [&folder](const QString& name) {
+            return folder + u'/' + name + u".mp4"_s;
+        };
+        for (const auto& name : {u"Uno - 01"_s, u"Uno 2 - 01"_s, u"Dos - 01"_s})
+            write(video(name), "video");
+        const auto works = [](App& app) {
+            QStringList slugs;
+            const auto entries = app.repository.entries();
+            for (const auto& entry : *entries)
+                slugs.append(entry.slug);
+            slugs.sort();
+            return slugs;
+        };
+        const auto record = [&catalog](const QString& slug) {
+            library::AnimeRecord anime;
+            anime.slug = slug;
+            anime.title = catalog.titles.value(slug);
+            return anime;
+        };
+        const auto import = [&folder](App& app) {
+            QSignalSpy linked(&app.view, &BackupView::linked);
+            if (app.view.search().isEmpty())
+                app.view.searchIn(QUrl::fromLocalFile(folder));
+            QTRY_VERIFY(!app.view.search().isEmpty());
+            app.view.linkFound(false);
+            QTRY_COMPARE(linked.size(), 1);
+            QTRY_VERIFY(!app.view.linkedText().isEmpty());
+        };
+        const auto undo = [](App& app) {
+            app.view.undoLink();
+            QTRY_COMPARE(app.view.linkedText(), QString());
+        };
+        const auto from = u" desde "_s + QDir::toNativeSeparators(folder);
+        App app(data_, {}, catalog.url());
+
+        // The second season came with the first one, before its turn.
+        import(app);
+        QCOMPARE(app.view.linkedText(), u"3 episodios enlazados y 3 animes añadidos"_s + from);
+        QTRY_COMPARE(works(app), (QStringList{u"dos"_s, u"uno"_s, u"uno-2"_s, u"uno-3"_s}));
+        undo(app);
+        QCOMPARE(works(app), QStringList());
+
+        // Only the second one could be linked: they stay together, and leave together.
+        app.view.searchIn(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(!app.view.search().isEmpty());
+        QVERIFY(QFile::remove(video(u"Uno - 01"_s)));
+        import(app);
+        QCOMPARE(app.view.linkedText(), u"2 episodios enlazados y 3 animes añadidos"_s + from);
+        undo(app);
+        QCOMPARE(works(app), QStringList());
+
+        // Added by hand meanwhile: one of those found, before its turn, and one of none.
+        write(video(u"Tres - 01"_s), "video");
+        write(video(u"Zeta 2 - 01"_s), "video");
+        const auto middle = connect(&app.view, &BackupView::activityChanged, &app.view, [&] {
+            if (app.view.activityText().startsWith(u"Añadiendo animes… 1 de"_s)) {
+                QVERIFY(app.library.add(record(u"zeta"_s)));
+                QVERIFY(app.library.add(record(u"aparte"_s)));
+                QVERIFY(app.library.add(record(u"tres"_s)));
+            }
+        });
+        import(app);
+        disconnect(middle);
+        // «Zeta 2» came with «Zeta», which is not the linking's either.
+        QCOMPARE(app.view.linkedText(), u"4 episodios enlazados y 2 animes añadidos"_s + from);
+        QTRY_COMPARE(works(app), (QStringList{u"aparte"_s, u"dos"_s, u"tres"_s, u"tres-2"_s,
+                                              u"uno-2"_s, u"uno-3"_s, u"zeta"_s, u"zeta-2"_s}));
+        undo(app);
+        QCOMPARE(works(app),
+                 (QStringList{u"aparte"_s, u"tres"_s, u"tres-2"_s, u"zeta"_s, u"zeta-2"_s}));
+
+        // By hand once linked, what one of them had brought: it stays, with those it brings.
+        import(app);
+        QCOMPARE(app.view.linkedText(), u"4 episodios enlazados y 2 animes añadidos"_s + from);
+        QTRY_VERIFY(works(app).contains(u"uno-3"_s));
+        QVERIFY(app.library.remove(u"uno-3"_s));
+        QVERIFY(app.library.add(record(u"uno-3"_s)));
+        undo(app);
+        QCOMPARE(works(app), (QStringList{u"aparte"_s, u"tres"_s, u"tres-2"_s, u"uno-2"_s,
+                                          u"uno-3"_s, u"zeta"_s, u"zeta-2"_s}));
+    }
+
     // Stopped half way, or without the catalog, the library stays as it was.
     void addsNothingWhenStopped() {
         Catalog catalog({{u"uno"_s, u"Uno"_s}, {u"dos"_s, u"Dos"_s}});

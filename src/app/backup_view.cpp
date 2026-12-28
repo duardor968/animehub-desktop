@@ -160,6 +160,15 @@ BackupView::BackupView(backup::BackupService& service, library::LibraryService& 
                     QStringLiteral("No se pudo hacer la copia automática. ") + describe(error);
                 emit copiesChanged();
             });
+    connect(&library_, &library::LibraryService::joined, this, &BackupView::keepFromUndo);
+}
+
+void BackupView::keepFromUndo(const QString& slug) {
+    if (slug == joining_)
+        return;
+    if (activity_ == Activity::Linking)
+        around_.library.insert(slug);
+    service_.keepFromUndo(slug);
 }
 
 bool BackupView::begin(Activity activity) {
@@ -675,6 +684,13 @@ void BackupView::linkFound(bool download_there) {
         link();
         return;
     }
+    auto around = library_.repository().around();
+    if (!around) {
+        const BackupError error{BackupIssue::LibraryUnavailable, around.error().message, {}};
+        finish(&error);
+        return;
+    }
+    around_ = std::move(*around);
     adding_ = std::make_unique<QObject>();
     // Queued: joining says it changed before its episodes are asked for.
     const auto told = [this](const QString& slug) {
@@ -700,7 +716,11 @@ void BackupView::addNext() {
         return;
     }
     const auto& record = new_works_[progress_];
+    const auto known = library_.repository().anime(record.slug);
+    const bool there = !known || (*known && (*known)->inLibrary);
+    joining_ = record.slug;
     auto added = library_.change(record.slug, [&] { return library_.add(record); });
+    joining_.clear();
     if (!added) {
         const BackupError error{BackupIssue::LibraryUnavailable, added.error().message, {}};
         adding_.release()->deleteLater();
@@ -708,10 +728,11 @@ void BackupView::addNext() {
         finish(&error);
         return;
     }
-    if (!added->around)
-        return; // it joined by itself since the search
-    if (added_.isEmpty())
-        around_ = std::move(*added->around);
+    // Its franchise may have brought it already, with one of these. Not added here: one the person
+    // put there since the search, or that another work of theirs brings.
+    if (there && (around_.library.contains(record.slug) ||
+                  library_.repository().comesWithOthers(record.slug, around_).value_or(true)))
+        return;
     added_.append(added->joined());
 }
 
@@ -766,7 +787,9 @@ QString BackupView::takeOutUnlinked(const QStringList& linked) {
     unread.subtract(gone);
     auto out = added_;
     out.removeIf([&linked](const library::AddedWork& work) { return linked.contains(work.slug); });
-    takeOut(out, around_);
+    auto around = around_;
+    around.library.unite({linked.begin(), linked.end()});
+    takeOut(out, around);
     const auto anime = [](qsizetype count) {
         return counted(count, QStringLiteral("anime"), QStringLiteral("animes"));
     };
