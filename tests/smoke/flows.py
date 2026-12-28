@@ -1844,7 +1844,8 @@ def search(app):
 
 @flow("browse")
 def browse(app):
-    """The catalogue from deep in it: an anime and back, another width, a search, no network."""
+    """The catalogue from deep in it: an anime and back, another width, a search, each filter and no
+    network."""
     grid = rows_of("Catálogo")
 
     def place():
@@ -1874,8 +1875,16 @@ def browse(app):
     app.type("yuki")
     app.until("only its results", lambda: not app.sees("Buscando…"))
     expect(app.sees("Yuki no Meikyū", role="Button"), "the result, from its top")
-    app.click("Quitar filtros", role="Button", nth=0)
+    order = {"label": "Orden", "role": "ComboBox"}
+    expect(app.js("displayText", **order) == "Más populares", "a search by what is best known")
+    expect(not app.sees("Quitar filtros"), "no filter to take away")
+    app.type("zz")
+    app.until("nothing found", lambda: app.sees("Ningún anime coincide con «yukizz»"))
+    # The one in the box, and the one under what is said.
+    app.click("Limpiar búsqueda", role="Button", nth=1)
     app.until("the whole catalogue", lambda: app.sees("Episodios recientes"))
+    expect(app.js("displayText", **order) == "Recién añadidos", "and the last ones added out of it")
+    expect("Buscar en el catálogo" in app.focus()["labels"], "the keyboard in the search")
 
     for state, one, other in (("Finalizado", "Hoshikuzu Ferry", "Fuyu no Denwa"),
                               ("Próximamente o en pausa", "Fuyu no Denwa", "Hoshikuzu Ferry")):  # fmt: skip
@@ -1883,16 +1892,35 @@ def browse(app):
         app.click(state, role="ListItem")
         app.until(f"only what is {state}", lambda: app.js("!app.catalog.loading")
                   and app.sees(one, role="Button") and not app.sees(other, role="Button"))  # fmt: skip
-    app.click("Quitar filtros", role="Button", nth=0)
+    app.click("Quitar filtros", role="Button")
     app.until("the whole catalogue", lambda: app.sees("Episodios recientes"))
 
-    had = app.js("count", **grid)
     app.run.broken = True
-    app.scroll(grid)
-    app.until("why no more came", lambda: app.sees(like="No se pudieron cargar más animes."))
+
+    def failed():
+        app.scroll(grid)  # past the pages it had saved
+        return app.sees(like="No se pudieron cargar más animes.")
+
+    app.until("why no more came", failed)
+    had = app.js("count", **grid)
     app.run.broken = False
     app.click("Reintentar")
     app.until("the next page", lambda: app.js("count", **grid) > had)
+
+    # By the keyboard: two formats, the years from one on, and all of it back at once.
+    app.click(like="Formato: ")
+    app.key("Tab", "Space", "Tab", "Space", "Esc")
+    expect(app.sees("Formato: Película, OVA"), "the formats chosen, on their field")
+    app.key("Tab", "Tab", "Tab", "Return")
+    expect(app.sees("Desde", role="ComboBox"), "the years, after the genre")
+    app.key(*["Down"] * 4, "Esc")  # past «Cualquiera», from 2026 back
+    expect(app.sees("Año: Desde 2023"), "from 2023 on")
+    app.until("films and OVAs since 2023", lambda: app.js("!app.catalog.loading")
+              and app.js("count", **grid) == 3)  # fmt: skip
+    app.click("Quitar filtros", role="Button")
+    app.until("the whole catalogue", lambda: app.sees("Episodios recientes"))
+    app.wait("!app.catalog.loading")
+    expect(app.sees("Formato: Todos los formatos") and app.sees("Año: Cualquier año"), "none on")
 
 
 # ---- The library

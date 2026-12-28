@@ -2,12 +2,15 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// A field that opens a menu to choose what a list shows: the current choice and how many it leaves.
+// A field that opens a menu, or a panel, to choose what a list shows: the current choice and how many
+// it leaves.
 AbstractButton {
     id: root
 
     property string count
     property ActionMenu menu: null
+    // In place of the menu: a Popup written in the field.
+    property Popup panel: null
 
     // As a piece of a Bar, which says what they are.
     property bool wanted: true
@@ -26,12 +29,19 @@ AbstractButton {
     Keys.onReturnPressed: click()
     Keys.onEnterPressed: click()
     Keys.onDownPressed: click()
-    onClicked: menu.show(root)
+    onClicked: {
+        if (panel === null)
+            menu.show(root)
+        else if (panel.visible)
+            panel.close()
+        else
+            panel.open()
+    }
 
     background: Face {
         target: root
         over: root.hovered
-        down: root.down || (root.menu?.visible ?? false)
+        down: root.down || (root.menu?.visible ?? false) || (root.panel?.visible ?? false)
 
         Glyph {
             x: parent.width - width - 15

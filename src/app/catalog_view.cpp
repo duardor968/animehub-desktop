@@ -10,8 +10,18 @@
 namespace animehub::app {
 namespace {
 
-constexpr auto kDefaultOrder = api::CatalogOrder::LatestAdded;
+// The API's own, until it says which years it has.
+constexpr int kFirstYear = 1900;
 constexpr auto kClockInterval = std::chrono::minutes(1);
+
+QVariantList choicesOf(const QList<api::Category>& categories) {
+    QVariantList choices;
+    for (const auto& category : categories) {
+        choices.append(QVariantMap{{QStringLiteral("slug"), category.slug},
+                                   {QStringLiteral("name"), category.name}});
+    }
+    return choices;
+}
 
 } // namespace
 
@@ -36,8 +46,9 @@ QHash<int, QByteArray> CatalogCards::roleNames() const {
 }
 
 CatalogView::CatalogView(api::ApiClient& api, const LibraryModel& library, QObject* parent)
-    : QObject(parent), api_(api), results_(library), recent_episodes_(library) {
-    query_.order = kDefaultOrder;
+    : QObject(parent), api_(api), first_year_(kFirstYear), last_year_(QDate::currentDate().year()),
+      results_(library), recent_episodes_(library) {
+    query_.order = defaultOrder();
     debounce_.setSingleShot(true);
     debounce_.setInterval(350);
     connect(&debounce_, &QTimer::timeout, this, [this] {
@@ -203,14 +214,34 @@ QString CatalogView::since() const {
 bool CatalogView::upToDate() const {
     return shown_ && shown_->search.simplified() == query_.search.simplified() &&
            shown_->status == query_.status && shown_->genres == query_.genres &&
-           shown_->order == query_.order;
+           shown_->categories == query_.categories && shown_->minYear == query_.minYear &&
+           shown_->maxYear == query_.maxYear && shown_->order == query_.order;
+}
+
+// As in the web: by what was added last, "naru" would bury Naruto.
+api::CatalogOrder CatalogView::defaultOrder() const {
+    return query_.search.simplified().isEmpty() ? api::CatalogOrder::LatestAdded
+                                                : api::CatalogOrder::Popular;
+}
+
+void CatalogView::setText(const QString& search) {
+    query_.search = search;
+    query_.order = chosen_order_.value_or(defaultOrder());
+}
+
+void CatalogView::dropFilters() {
+    query_.status.reset();
+    query_.genres.clear();
+    query_.categories.clear();
+    query_.minYear.reset();
+    query_.maxYear.reset();
 }
 
 void CatalogView::setSearch(const QString& search) {
     if (query_.search == search) {
         return;
     }
-    query_.search = search;
+    setText(search);
     // An answer still on its way is for another search, and no page follows until this one's.
     ++generation_;
     loading_ = true;
@@ -223,9 +254,16 @@ void CatalogView::setSearch(const QString& search) {
 }
 
 void CatalogView::searchFor(const QString& text) {
-    query_.search = text;
-    query_.status.reset();
-    query_.genres.clear();
+    setText(text);
+    dropFilters();
+    emit queryChanged();
+    reload();
+}
+
+void CatalogView::showGenre(const QString& slug) {
+    setText({});
+    dropFilters();
+    query_.genres = {slug};
     emit queryChanged();
     reload();
 }
@@ -275,12 +313,45 @@ void CatalogView::setGenre(const QString& genre) {
     reload();
 }
 
+void CatalogView::setFormat(const QString& slug, bool wanted) {
+    if (query_.categories.contains(slug) == wanted) {
+        return;
+    }
+    if (wanted) {
+        query_.categories.append(slug);
+        // One list whatever order they were chosen in: the same question.
+        query_.categories.sort();
+    } else {
+        query_.categories.removeAll(slug);
+    }
+    emit queryChanged();
+    reload();
+}
+
+void CatalogView::setYears(int from, int to) {
+    if (from > to) {
+        std::swap(from, to);
+    }
+    // At its ends it narrows nothing, and what has no date shows too.
+    const auto low = from > first_year_ ? std::optional(from) : std::nullopt;
+    const auto high = to < last_year_ ? std::optional(to) : std::nullopt;
+    if (query_.minYear == low && query_.maxYear == high) {
+        return;
+    }
+    query_.minYear = low;
+    query_.maxYear = high;
+    emit queryChanged();
+    reload();
+}
+
 void CatalogView::setOrder(int order) {
     const auto value = static_cast<api::CatalogOrder>(
         std::clamp(order, 0, static_cast<int>(api::CatalogOrder::LatestReleased)));
     if (query_.order == value) {
         return;
     }
+    // Back to the one it has by itself, it goes on following the search.
+    chosen_order_ = value == defaultOrder() ? std::nullopt : std::optional(value);
     query_.order = value;
     emit queryChanged();
     reload();
@@ -288,16 +359,35 @@ void CatalogView::setOrder(int order) {
 
 // The order is the whole catalog's own: it does not take the recent episodes away.
 bool CatalogView::browsing() const {
-    return !query_.search.simplified().isEmpty() || query_.status.has_value() ||
-           !query_.genres.isEmpty();
+    return !query_.search.simplified().isEmpty() || filtered();
+}
+
+bool CatalogView::filtered() const {
+    return query_.status || !query_.genres.isEmpty() || !query_.categories.isEmpty() ||
+           query_.minYear || query_.maxYear;
 }
 
 void CatalogView::clearFilters() {
-    query_.search.clear();
-    query_.status.reset();
-    query_.genres.clear();
+    dropFilters();
     emit queryChanged();
     reload();
+}
+
+// Told again only when it changes: a new year, or a genre the catalog did not have.
+void CatalogView::readChoices(const api::CatalogPage& page) {
+    const auto genres = page.genres.isEmpty() ? genres_ : choicesOf(page.genres);
+    const auto formats = page.categories.isEmpty() ? formats_ : choicesOf(page.categories);
+    const auto [first, last] = page.years.isEmpty() ? std::pair(first_year_, last_year_)
+                                                    : std::pair(std::ranges::min(page.years),
+                                                                std::ranges::max(page.years));
+    if (genres == genres_ && formats == formats_ && first == first_year_ && last == last_year_) {
+        return;
+    }
+    genres_ = genres;
+    formats_ = formats;
+    first_year_ = first;
+    last_year_ = last;
+    emit choicesChanged();
 }
 
 // The results on view stay until the new ones arrive, with their count.
@@ -383,13 +473,7 @@ void CatalogView::fetch(int page) {
             } else {
                 results_.append(cards);
             }
-            if (genres_.isEmpty() && !value.genres.isEmpty()) {
-                for (const auto& genre : value.genres) {
-                    genres_.append(QVariantMap{{QStringLiteral("slug"), genre.slug},
-                                               {QStringLiteral("name"), genre.name}});
-                }
-                emit genresChanged();
-            }
+            readChoices(value);
             emit stateChanged();
             if (page == 1) {
                 emit resultsReplaced();

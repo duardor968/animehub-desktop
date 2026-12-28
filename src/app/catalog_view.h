@@ -43,11 +43,23 @@ class CatalogView final : public QObject {
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY queryChanged)
     Q_PROPERTY(int status READ status WRITE setStatus NOTIFY queryChanged)
     Q_PROPERTY(QString genre READ genre WRITE setGenre NOTIFY queryChanged)
-    // Only the whole catalog follows it; the recent episodes keep theirs.
+    // The slugs of the formats asked for: any of them, or all when there is none.
+    Q_PROPERTY(QStringList formats READ formats NOTIFY queryChanged FINAL)
+    // The years asked for; the catalog's own first and last while they are not narrowed.
+    Q_PROPERTY(int fromYear READ fromYear NOTIFY queryChanged FINAL)
+    Q_PROPERTY(int toYear READ toYear NOTIFY queryChanged FINAL)
+    // Only the whole catalog follows it; the recent episodes keep theirs. Until one is chosen, what
+    // was added last goes first, and in a search, what is best known.
     Q_PROPERTY(int order READ order WRITE setOrder NOTIFY queryChanged)
     // A search or a filter narrows the catalog: the recent episodes give way to the results.
     Q_PROPERTY(bool browsing READ browsing NOTIFY queryChanged)
-    Q_PROPERTY(QVariantList genres READ genres NOTIFY genresChanged)
+    // Something other than the search narrows it.
+    Q_PROPERTY(bool filtered READ filtered NOTIFY queryChanged FINAL)
+    // What there is to filter by: {slug, name}, and the years of what is in the catalog.
+    Q_PROPERTY(QVariantList genres READ genres NOTIFY choicesChanged)
+    Q_PROPERTY(QVariantList allFormats READ allFormats NOTIFY choicesChanged FINAL)
+    Q_PROPERTY(int firstYear READ firstYear NOTIFY choicesChanged FINAL)
+    Q_PROPERTY(int lastYear READ lastYear NOTIFY choicesChanged FINAL)
     Q_PROPERTY(bool loading READ loading NOTIFY stateChanged)
     // A new search or filter is on its way, or failed: the results on view are the previous ones.
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY stateChanged)
@@ -79,13 +91,35 @@ public:
     void setStatus(int status);
     [[nodiscard]] QString genre() const;
     void setGenre(const QString& genre);
+    [[nodiscard]] QStringList formats() const {
+        return query_.categories;
+    }
+    Q_INVOKABLE void setFormat(const QString& slug, bool wanted);
+    [[nodiscard]] int fromYear() const {
+        return query_.minYear.value_or(first_year_);
+    }
+    [[nodiscard]] int toYear() const {
+        return query_.maxYear.value_or(last_year_);
+    }
+    // In any order.
+    Q_INVOKABLE void setYears(int from, int to);
     [[nodiscard]] int order() const {
         return static_cast<int>(query_.order);
     }
     void setOrder(int order);
     [[nodiscard]] bool browsing() const;
+    [[nodiscard]] bool filtered() const;
     [[nodiscard]] QVariantList genres() const {
         return genres_;
+    }
+    [[nodiscard]] QVariantList allFormats() const {
+        return formats_;
+    }
+    [[nodiscard]] int firstYear() const {
+        return first_year_;
+    }
+    [[nodiscard]] int lastYear() const {
+        return last_year_;
     }
     [[nodiscard]] bool loading() const {
         return loading_;
@@ -142,13 +176,16 @@ public:
     Q_INVOKABLE void start();
     Q_INVOKABLE void loadMore();
     Q_INVOKABLE void reload();
+    // The search stays.
     Q_INVOKABLE void clearFilters();
     // The whole catalog searched for `text`, without the filters.
     Q_INVOKABLE void searchFor(const QString& text);
+    // The whole catalog of a genre, without the search and the other filters.
+    Q_INVOKABLE void showGenre(const QString& slug);
 
 signals:
     void queryChanged();
-    void genresChanged();
+    void choicesChanged();
     void stateChanged();
     // The results start over, for another question or the same one: the page goes to their start.
     void resultsReplaced();
@@ -159,13 +196,21 @@ private:
     void followClock();
     void fetch(int page);
     void remember(const api::AnimeSummary& anime);
+    void dropFilters();
+    void setText(const QString& search);
+    [[nodiscard]] api::CatalogOrder defaultOrder() const;
+    void readChoices(const api::CatalogPage& page);
     // The results on view are this query's; a space more in the search changes nothing.
     [[nodiscard]] bool upToDate() const;
 
     api::ApiClient& api_;
     api::CatalogQuery query_;
-    std::optional<api::CatalogQuery> shown_; // whose results are on view
+    std::optional<api::CatalogOrder> chosen_order_; // by hand
+    std::optional<api::CatalogQuery> shown_;        // whose results are on view
     QVariantList genres_;
+    QVariantList formats_;
+    int first_year_ = 0;
+    int last_year_ = 0;
     CatalogCards results_;
     CatalogCards recent_episodes_;
     QList<api::RecentEpisode> recent_;

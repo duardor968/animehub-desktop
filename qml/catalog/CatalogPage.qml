@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
@@ -75,12 +74,7 @@ StackView {
     function filterByGenre(slug) {
         home()
         catalog.start()
-        if (catalog.search !== "" || catalog.status !== 0)
-            catalog.clearFilters()
-        if (catalog.genre !== slug)
-            catalog.genre = slug
-        else
-            catalog.reload()
+        catalog.showGenre(slug)
     }
 
     function focusSearch() {
@@ -103,8 +97,8 @@ StackView {
         id: browse
 
         readonly property bool underTabs: true
-        // The search and the filters, under the tabs.
-        readonly property real barHeight: 52
+        // The search and the filters, under the tabs: in two lines where one is too short for them.
+        readonly property real barHeight: filters.apart ? 108 : 56
         readonly property int side: Theme.section
 
         function focusSearch() { search.forceActiveFocus(InputModality.reason) }
@@ -120,9 +114,26 @@ StackView {
 
             textRole: "text"
             valueRole: "value"
+            // Its list says each one whole, however short the field is.
+            property real listWidth: width
+            popup.width: listWidth
             onCurrentChanged: sync()
             onModelChanged: sync()
             Component.onCompleted: sync()
+        }
+        component Panel: Popup {
+            y: (parent?.height ?? 0) + 6
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        }
+
+        // With nothing found, it is where that is said.
+        component ClearFilters: Button {
+            readonly property bool due: stack.catalog.filtered && !grid.empty
+            text: "Quitar filtros"
+            icon.source: Theme.source(Theme.icon.cancel)
+            icon.width: 12
+            icon.height: 12
         }
 
         // Always at hand: the page scrolls under them.
@@ -150,27 +161,84 @@ StackView {
                     GradientStop { position: 1; color: Qt.alpha(Tokens.canvas, 0) }
                 }
             }
-            RowLayout {
+            SearchField {
+                id: search
                 x: browse.side
                 y: Tokens.topBarHeight + 10
-                width: Math.min(implicitWidth, parent.width - 2 * browse.side)
-                spacing: 10
+                width: Math.min(380, filters.apart ? filters.available : filters.beside)
+                placeholderText: "Buscar en el catálogo"
+                text: stack.catalog.search
+                onTextChanged: stack.catalog.search = text
+            }
+            ClearFilters {
+                x: search.x + search.width + 10
+                y: search.y
+                visible: filters.apart && due
+                onClicked: {
+                    browse.focusSearch()
+                    stack.catalog.clearFilters()
+                }
+            }
+            Bar {
+                id: filters
 
-                SearchField {
-                    id: search
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 380
-                    Layout.minimumWidth: 180
-                    Layout.maximumWidth: 380
-                    placeholderText: "Buscar en el catálogo"
-                    text: stack.catalog.search
-                    onTextChanged: stack.catalog.search = text
+                // What it leaves for the search, the way out of the filters counted: nothing moves
+                // when that one comes.
+                readonly property real beside: parent.width - 2 * browse.side - 10 - formatField.width
+                                               - status.width - genreBox.width - yearField.width
+                                               - clearFiltersButton.fullWidth
+                readonly property bool apart: beside < 180
+
+                x: apart ? browse.side : search.x + search.width + 10
+                y: search.y + (apart ? 52 : 0)
+                available: parent.width - 2 * browse.side
+
+                MenuField {
+                    id: formatField
+
+                    readonly property var chosen: stack.catalog.allFormats.filter(
+                                                      format => stack.catalog.formats.includes(format.slug))
+
+                    width: 190
+                    text: chosen.length === 0 ? "Todos los formatos"
+                          : chosen.length === 1 ? chosen[0].name : chosen.length + " formatos"
+                    panel: formatPanel
+                    Accessible.name: "Formato: " + (chosen.map(format => format.name).join(", ") || text)
+
+                    Panel {
+                        id: formatPanel
+
+                        contentItem: Column {
+                            spacing: 4
+
+                            Repeater {
+                                model: stack.catalog.allFormats
+
+                                CheckBox {
+                                    id: format
+                                    required property var modelData
+                                    required property int index
+
+                                    // The panel opens with the keyboard on the first.
+                                    focus: index === 0
+                                    text: modelData.name
+                                    onToggled: stack.catalog.setFormat(modelData.slug, checked)
+
+                                    Binding on checked {
+                                        value: stack.catalog.formats.includes(format.modelData.slug)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 Choice {
                     id: status
                     // AnimeAV1's "próximamente" also holds series between seasons.
-                    Layout.preferredWidth: 220
-                    Layout.minimumWidth: 140
+                    readonly property bool narrow: filters.available < 780
+                    width: narrow ? 190 : 226
+                    listWidth: 226
+                    displayText: narrow && current === 3 ? "Próximamente" : currentText
                     model: [
                         { value: 0, text: "Cualquier estado" },
                         { value: 1, text: "En emisión" },
@@ -183,19 +251,70 @@ StackView {
                 }
                 Choice {
                     id: genreBox
-                    Layout.preferredWidth: 190
-                    Layout.minimumWidth: 140
+                    width: 210
+                    listWidth: 226
                     model: [{ value: "", text: "Todos los géneros" }]
                            .concat(stack.catalog.genres.map(genre => ({ value: genre.slug, text: genre.name })))
                     current: stack.catalog.genre
                     onActivated: stack.catalog.genre = currentValue
                     Accessible.name: "Género"
                 }
-                Button {
+                MenuField {
+                    id: yearField
+
+                    readonly property int from: stack.catalog.fromYear
+                    readonly property int to: stack.catalog.toYear
+
+                    readonly property bool since: from > stack.catalog.firstYear
+                    readonly property bool until: to < stack.catalog.lastYear
+
+                    width: 152
+                    text: from === to ? from : since && until ? from + "–" + to
+                          : since ? "Desde " + from : until ? "Hasta " + to : "Cualquier año"
+                    panel: yearPanel
+                    Accessible.name: "Año: " + text
+
+                    Panel {
+                        id: yearPanel
+
+                        // `any`, which leaves that end open, and the others from the last one back:
+                        // the most looked for.
+                        function years(any) {
+                            const all = Array.from(
+                                { length: stack.catalog.lastYear - stack.catalog.firstYear + 1 },
+                                (_, back) => stack.catalog.lastYear - back)
+                            return [{ value: any, text: "Cualquiera" }]
+                                .concat(all.filter(year => year !== any).map(year => ({ value: year, text: String(year) })))
+                        }
+
+                        contentItem: Grid {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 6
+
+                            Label { text: "Desde"; color: Tokens.secondary }
+                            Label { text: "Hasta"; color: Tokens.secondary }
+                            Choice {
+                                focus: true
+                                width: 136
+                                model: yearPanel.years(stack.catalog.firstYear)
+                                current: yearField.from
+                                onActivated: stack.catalog.setYears(currentValue, yearField.to)
+                                Accessible.name: "Desde"
+                            }
+                            Choice {
+                                width: 136
+                                model: yearPanel.years(stack.catalog.lastYear)
+                                current: yearField.to
+                                onActivated: stack.catalog.setYears(yearField.from, currentValue)
+                                Accessible.name: "Hasta"
+                            }
+                        }
+                    }
+                }
+                ClearFilters {
                     id: clearFiltersButton
-                    visible: stack.catalog.browsing
-                    flat: true
-                    text: "Quitar filtros"
+                    wanted: due && !filters.apart
                     onClicked: stack.catalog.clearFilters()
                 }
             }
@@ -430,10 +549,19 @@ StackView {
                     title: !stack.catalog.browsing ? "El catálogo no tiene animes todavía"
                            : wanted === "" ? "Ningún anime coincide con los filtros"
                            : "Ningún anime coincide con «" + wanted + "»"
-                             + (stack.catalog.status !== 0 || stack.catalog.genre !== "" ? " y los filtros" : "")
-                    action: stack.catalog.browsing ? "Quitar filtros" : "Reintentar"
+                             + (stack.catalog.filtered ? " y los filtros" : "")
+                    action: stack.catalog.filtered ? "Quitar filtros"
+                            : stack.catalog.browsing ? "Limpiar búsqueda" : "Reintentar"
                     primary: false
-                    onActed: stack.catalog.browsing ? stack.catalog.clearFilters() : stack.catalog.reload()
+                    onActed: {
+                        if (stack.catalog.filtered)
+                            stack.catalog.clearFilters()
+                        else if (stack.catalog.browsing) {
+                            stack.catalog.search = ""
+                            browse.focusSearch()
+                        } else
+                            stack.catalog.reload()
+                    }
                 }
             }
 

@@ -33,6 +33,13 @@ int pageOf(const HttpTestServer::Request& request) {
         .toInt();
 }
 
+// Whether it was asked exactly that: one given up on the way may arrive after the one that counts.
+bool wasAsked(const HttpTestServer& server, QByteArrayView query) {
+    return std::ranges::any_of(server.requests(), [query](const auto& request) {
+        return request.path == "/api/v1/catalog" && request.query == query;
+    });
+}
+
 // A page of the catalog with `count` anime, numbered from `first`.
 HttpTestServer::Response catalogPage(int page, int pages, int first, int count) {
     QJsonArray data;
@@ -304,6 +311,132 @@ private slots:
         QTRY_VERIFY(!view.refreshing());
         QVERIFY(!view.loading());
         QCOMPARE(f.server.count("/api/v1/catalog"), 3);
+    }
+
+    // A search lists what is best known first, as the web does; the order chosen by hand is kept in
+    // a search and out of it, until it is the one that would come by itself.
+    void aSearchIsOrderedByWhatIsBestKnown() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        app::CatalogView view(*f.api, *f.library);
+        const auto order = [&view] { return static_cast<api::CatalogOrder>(view.order()); };
+        view.start();
+        QTRY_VERIFY(!view.loading());
+        QVERIFY(wasAsked(f.server, "order=latest_added&page=1"));
+
+        view.setSearch(QStringLiteral("naru"));
+        QCOMPARE(order(), api::CatalogOrder::Popular);
+        QTRY_VERIFY(wasAsked(f.server, "search=naru&order=popular&page=1"));
+        view.setSearch(QStringLiteral(" "));
+        QCOMPARE(order(), api::CatalogOrder::LatestAdded);
+        QTRY_VERIFY(!view.loading());
+        view.searchFor(QStringLiteral("naru"));
+        QCOMPARE(order(), api::CatalogOrder::Popular);
+
+        view.setOrder(static_cast<int>(api::CatalogOrder::Title));
+        view.setSearch({});
+        QCOMPARE(order(), api::CatalogOrder::Title);
+        view.setSearch(QStringLiteral("naruto"));
+        QCOMPARE(order(), api::CatalogOrder::Title);
+        view.setOrder(static_cast<int>(api::CatalogOrder::Popular));
+        view.setSearch({});
+        QCOMPARE(order(), api::CatalogOrder::LatestAdded);
+    }
+
+    // Formats, any of them, and years, both included: with the catalog's own first and last nothing
+    // is asked, and what has no date shows too.
+    void formatsAndYearsNarrowTheCatalog() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        app::CatalogView view(*f.api, *f.library);
+        view.start();
+        QTRY_VERIFY(!view.loading());
+        QCOMPARE(view.allFormats().size(), 5);
+        QCOMPARE(view.firstYear(), 1990);
+        QCOMPARE(view.lastYear(), 2026);
+        QCOMPARE(view.fromYear(), 1990);
+        QCOMPARE(view.toYear(), 2026);
+        QVERIFY(!view.filtered());
+
+        view.setFormat(QStringLiteral("pelicula"), true);
+        view.setFormat(QStringLiteral("ova"), true);
+        QVERIFY(view.filtered() && view.browsing());
+        view.setYears(2024, 2020);
+        QCOMPARE(view.fromYear(), 2020);
+        QCOMPARE(view.toYear(), 2024);
+        QTRY_VERIFY(!view.loading());
+        QVERIFY(wasAsked(f.server, "category=ova&category=pelicula&minYear=2020&maxYear=2024"
+                                   "&order=latest_added&page=1"));
+
+        // Put back to what is on view, there is nothing to ask; with another format, there is.
+        view.setFormat(QStringLiteral("ova"), true);
+        view.setYears(2020, 2024);
+        QVERIFY(!view.loading());
+        view.setFormat(QStringLiteral("ova"), false);
+        QVERIFY(view.loading());
+        QTRY_VERIFY(!view.loading());
+        QVERIFY(wasAsked(f.server, "category=pelicula&minYear=2020&maxYear=2024"
+                                   "&order=latest_added&page=1"));
+
+        view.setYears(1990, 2026);
+        QVERIFY(view.loading());
+        QTRY_VERIFY(!view.loading());
+        QVERIFY(wasAsked(f.server, "category=pelicula&order=latest_added&page=1"));
+        QVERIFY(view.filtered());
+        view.setFormat(QStringLiteral("pelicula"), false);
+        QVERIFY(!view.filtered());
+    }
+
+    // A filter changed before the search typed settles is not taken for what is on view.
+    void whatIsOnViewCountsEveryFilter() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        app::CatalogView view(*f.api, *f.library);
+        view.start();
+        QTRY_VERIFY(!view.loading());
+        f.server.route("GET", "/api/v1/catalog", [](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{.status = 500, .body = "{}"};
+        });
+        view.setFormat(QStringLiteral("ova"), true);
+        QTRY_VERIFY(!view.problem().isEmpty());
+        view.setSearch(QStringLiteral("a"));
+        view.setSearch({});
+        const auto before = f.server.count("/api/v1/catalog");
+        QTRY_COMPARE(f.server.count("/api/v1/catalog"), before + 1);
+        QTRY_VERIFY(!view.loading());
+        QVERIFY(view.refreshing());
+    }
+
+    // Without the filters the search stays; a genre from an anime's page comes alone.
+    void eachWayOutClearsWhatItSays() {
+        Fixture f;
+        QVERIFY(f.open(QStringLiteral("someone")));
+        app::CatalogView view(*f.api, *f.library);
+        const auto narrow = [&view] {
+            view.setSearch(QStringLiteral("naru"));
+            view.setStatus(1);
+            view.setGenre(QStringLiteral("accion"));
+            view.setFormat(QStringLiteral("ova"), true);
+            view.setYears(2020, 2024);
+        };
+        view.start();
+        QTRY_VERIFY(!view.loading());
+        narrow();
+        view.clearFilters();
+        QCOMPARE(view.search(), QStringLiteral("naru"));
+        QVERIFY(!view.filtered() && view.browsing());
+        QTRY_VERIFY(wasAsked(f.server, "search=naru&order=popular&page=1"));
+
+        narrow();
+        view.searchFor(QStringLiteral("one"));
+        QCOMPARE(view.search(), QStringLiteral("one"));
+        QVERIFY(!view.filtered());
+
+        narrow();
+        view.showGenre(QStringLiteral("drama"));
+        QCOMPARE(view.genre(), QStringLiteral("drama"));
+        QVERIFY(view.search().isEmpty());
+        QTRY_VERIFY(wasAsked(f.server, "genre=drama&order=latest_added&page=1"));
     }
 
     // Without connection, what was saved says since when; the network takes the notice away.
