@@ -170,10 +170,13 @@ SettingsPage {
     }
 
     SettingRow {
+        // Up to date, the state over it already counts them.
+        readonly property int doubtful: page.step === AniListView.Synced && page.anilist.refused.length === 0
+                                        ? 0 : page.anilist.doubtfulCount
+
         visible: page.running
         label: "Animes en AniList"
-        detail: page.anilist.doubtfulCount === 0 ? ""
-                : page.anilist.doubtfulCount === 1 ? "1 por confirmar" : page.anilist.doubtfulCount + " por confirmar"
+        detail: doubtful === 0 ? "" : doubtful + " por confirmar"
         detailColor: Tokens.warning
 
         Button {
