@@ -38,8 +38,10 @@ struct DownloadSettings {
     DownloadEngine otherServers = DownloadEngine::Native;
     QUrl jdEndpoint{QStringLiteral("http://127.0.0.1:3128")};
     QString jdDeviceId;
-    // Whether what the person adds goes in line at once; if not, it is held (see Task::held).
+    // Whether what the person adds here goes in line at once; if not, it is held (Task::held).
     bool enqueueStartsQueue = true;
+    // When what is held is released, if the person set an hour: whoever keeps it releases it.
+    QDateTime heldStart;
     // Extra concurrent slots above maxConcurrent reserved for forced downloads (JD2 default: 5).
     int maxExtraForced = kDefaultMaxExtraForced;
     DownloadSchedule schedule;
@@ -120,6 +122,13 @@ public:
     // Removes what transfers and decryptions cut half-way left in AnimeHub's own folders, once
     // their episode is no longer in the queue (see findLeftovers); says so with leftoversSwept().
     void sweepLeftovers();
+    [[nodiscard]] DownloadSettings settings() const {
+        return settings_();
+    }
+    // Whether this profile downloads at all (see start()).
+    [[nodiscard]] bool transfersEnabled() const {
+        return transfers_enabled_;
+    }
     // Re-evaluates queued slots after concurrency settings change without stopping active
     // transfers.
     void reconcileConcurrency();
@@ -147,7 +156,8 @@ public:
                                            const QString& anime_title, TaskOrigin origin,
                                            EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
     // Queues the episodes without a task and restarts the paused or failed ones. Neither pauses
-    // the queue, whatever the policy.
+    // the queue, whatever the policy. One with `sourceRequestId` comes from another device: it is
+    // never held, and the first time it releases those of its episodes that are.
     std::expected<Enqueued, QString>
     enqueueMany(const QString& slug, const QList<double>& numbers, const QString& anime_title,
                 TaskOrigin origin, const QString& sourceRequestId = {},
@@ -155,6 +165,12 @@ public:
                 EnqueuePolicy policy = EnqueuePolicy::FollowSettings);
     void pause(qint64 id);
     void resume(qint64 id);
+    // What is held goes in line, last or with the episodes of its series there, or is forced.
+    // Nothing else puts it there: neither resuming the queue, all that is paused or its series,
+    // nor AnimeHub asking for it by itself.
+    void release(const QList<qint64>& ids, bool force = false);
+    // How much a held one takes, once somebody asked its server.
+    void noteSize(qint64 id, qint64 size);
     void cancel(qint64 id);
     void retry(qint64 id);
     void retryAll(const QList<qint64>& ids);
@@ -169,10 +185,10 @@ public:
     // how many came back.
     int putBack(const QList<Task>& tasks);
     void pauseAll();
-    // What pausing all stopped goes on; with nothing left of that, all that is paused, held ones
-    // included.
+    // What pausing all stopped goes on; with nothing left of that, all that is paused.
     void resumeAll();
 
+    // Of a series, what is in the queue: not what is held.
     void pauseSeries(const QString& slug);
     void resumeSeries(const QString& slug);
     void retryFailed(const QString& slug); // failed and waiting tasks of the series
@@ -189,8 +205,8 @@ public:
     // order. In the order of their numbers again, new episodes find their place by number.
     void reorderEpisodes(const QString& slug, const QList<qint64>& ids);
 
-    // In queue order the tasks still in line (waiting, running, paused or failed), then the
-    // completed and cancelled ones, newest first.
+    // In queue order the tasks still in line (waiting, running, paused or failed), the held ones
+    // in the order they were left, then the completed and cancelled ones, newest first.
     [[nodiscard]] QList<Task> tasks() const;
     [[nodiscard]] std::optional<Task> task(qint64 id) const;
     [[nodiscard]] std::optional<Task> activeTaskFor(const QString& slug, double number) const;
@@ -201,6 +217,8 @@ public:
     [[nodiscard]] QDateTime nextScheduleStart() const;
     [[nodiscard]] bool scheduleOverridden() const;
     [[nodiscard]] int forcedActiveCount() const;
+    // In progress, over or next in line: nothing has to happen before it but its turn.
+    [[nodiscard]] bool goes(const Task& task) const;
     [[nodiscard]] int heldCount() const; // see Task::held
     // Completed, but the library could not record its video yet: that is tried again.
     [[nodiscard]] bool recordPending(qint64 id) const;
@@ -217,6 +235,8 @@ signals:
     void dismissed(const QString& slug, const QList<double>& numbers);
     void megaQuotaChanged();
     void queueStateChanged();
+    // The settings hold what is added, or no longer do: whoever has them says so.
+    void addingChanged();
     void scheduleStateChanged();
     void oneShotScheduleExpired();
     // The queue could not be saved; emitted once until a save goes through again.
@@ -244,6 +264,7 @@ private:
     struct Plan {
         QMap<qint64, Task> tasks; // as they end
         QSet<qint64> resumed;     // go on only if the plan can be saved
+        QSet<qint64> released;    // of those, the ones that were held: new in line
         QSet<qint64> refreshed;   // ask the API to look again
         bool liftsQuotas = false;
     };
@@ -263,8 +284,6 @@ private:
     // The audio of the work's downloads: its own, or the one the settings ask for.
     [[nodiscard]] api::Audio audioFor(const QString& slug, const DownloadSettings& settings) const;
     void pump();
-    // In progress, over or next in line: nothing has to happen before it but its turn.
-    [[nodiscard]] bool goes(const Task& task) const;
     void resolve(qint64 id);
     void tryCandidate(qint64 id, quint64 generation, QList<api::ResolvedLink> candidates, int index,
                       TaskIssue last_issue);
@@ -390,6 +409,8 @@ private:
     // The task in the plan, taken from memory the first time.
     Task& edit(Plan& plan, qint64 id) const;
     void planResume(Plan& plan, qint64 id) const;
+    // Where one of the series goes when it joins the queue: the place its series has, or the end.
+    [[nodiscard]] qint64 lastPlace(const Plan& plan, const QString& slug) const;
     void planRetry(Plan& plan, qint64 id) const;
     void planRestart(Plan& plan, qint64 id, bool resume) const;
     // A paused or failed episode that is added again: it goes on, or is `held` as a new one is.
@@ -419,8 +440,8 @@ private:
 
     [[nodiscard]] QList<qint64> idsOf(const QString& slug) const;
     void sortByQueue(QList<Task>& tasks) const;
-    // The tasks in line, in queue order.
-    [[nodiscard]] QList<Task> line() const;
+    // The tasks in line, in queue order; `held`, those kept out of it.
+    [[nodiscard]] QList<Task> line(bool held = false) const;
     [[nodiscard]] QStringList seriesOrder() const;
 
     Services services_;

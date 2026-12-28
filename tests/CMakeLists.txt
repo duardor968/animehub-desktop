@@ -13,6 +13,7 @@ qt_add_library(animehub-test-support STATIC
   support/http_test_server.h
   support/library_dump.h
   support/library_test_support.h
+  support/sized_videos.h
 )
 target_include_directories(animehub-test-support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support")
 target_link_libraries(animehub-test-support PUBLIC animehub-core Qt6::Core Qt6::Network Qt6::Test)
@@ -75,6 +76,7 @@ animehub_add_test(release-notes-test release_notes_test.cpp)
 animehub_add_test(proxy-config-test proxy_config_test.cpp)
 animehub_add_test(download-scheduler-test download_scheduler_test.cpp)
 animehub_add_test(download-manager-queue-test download_manager_queue_test.cpp)
+animehub_add_test(held-sizes-test held_sizes_test.cpp)
 animehub_add_test(keep-ahead-test keep_ahead_test.cpp)
 animehub_add_test(leftovers-test leftovers_test.cpp)
 animehub_add_test(download-manager-providers-test download_manager_providers_test.cpp)

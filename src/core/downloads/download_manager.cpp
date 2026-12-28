@@ -675,13 +675,13 @@ QList<Task> DownloadManager::tasks() const {
     }
     std::ranges::sort(done,
                       [](const Task& a, const Task& b) { return a.finishedAt > b.finishedAt; });
-    return line() + done;
+    return line() + line(true) + done;
 }
 
-QList<Task> DownloadManager::line() const {
+QList<Task> DownloadManager::line(bool held) const {
     QList<Task> line;
     for (const auto& task : tasks_) {
-        if (inLine(task)) {
+        if (inLine(task) && task.held == held) {
             line.append(task);
         }
     }
@@ -689,12 +689,13 @@ QList<Task> DownloadManager::line() const {
     return line;
 }
 
-// A series takes the place of its earliest task in line. Inside it, episodes go by number, or by
-// their own place once someone put them in another order.
+// A series takes the place of its earliest task in line, those held apart. Inside it, episodes go
+// by number, or by their own place once someone put them in another order.
 void DownloadManager::sortByQueue(QList<Task>& tasks) const {
+    const bool held = !tasks.isEmpty() && tasks.first().held;
     QHash<QString, qint64> places;
     for (const auto& task : tasks_) {
-        if (!inLine(task)) {
+        if (!inLine(task) || task.held != held) {
             continue;
         }
         const auto place = places.find(task.slug);
@@ -796,7 +797,7 @@ void DownloadManager::placeNew(const QString& slug, const QList<Task>& added) {
 QList<qint64> DownloadManager::idsOf(const QString& slug) const {
     QList<qint64> ids;
     for (const auto& task : tasks_) {
-        if (task.slug == slug) {
+        if (task.slug == slug && !task.held) {
             ids.append(task.id);
         }
     }
@@ -1006,7 +1007,6 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     wanted.erase(std::ranges::unique(wanted).begin(), wanted.end());
     const auto settings = fixedSettings.value_or(settings_());
     const bool forced = (policy == EnqueuePolicy::Force);
-    const bool held = holdsAdded(origin, policy, settings);
     if (!settleEpisodes(slug, wanted)) {
         return std::unexpected(kQueueNotSaved);
     }
@@ -1020,9 +1020,13 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         QList<std::pair<double, QString>> episodes;
         for (const auto number : wanted)
             episodes.append({number, util::downloadBasePath(*folder, anime_title, number)});
+        const auto delivered = services_.repository.remoteTaskIds(sourceRequestId);
+        if (!delivered)
+            return std::unexpected(delivered.error().message);
+        // Never held: it is wanted now, whatever this device does with what is added here.
         auto created = services_.repository.createMany(
             slug, episodes, anime_title, audioFor(slug, settings), origin, settings.engine,
-            settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId, forced, {}, held);
+            settings.jdEndpoint.toString(), settings.jdDeviceId, sourceRequestId, forced);
         if (!created)
             return std::unexpected(created.error().message);
         auto ids = services_.repository.remoteTaskIds(sourceRequestId);
@@ -1054,6 +1058,11 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
             }
         }
         placeNew(slug, *created);
+        // Left for later here, it starts too; not when the same request comes again.
+        auto released = known;
+        released.removeIf(
+            [&](qint64 id) { return delivered->contains(id) || !tasks_.value(id).held; });
+        release(released);
         if (forced) {
             forceBatch(known);
         }
@@ -1063,6 +1072,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
                         .started = std::ranges::all_of(
                             *ids, [this](qint64 id) { return goes(tasks_.value(id)); })};
     }
+    const bool held = holdsAdded(origin, policy, settings);
     QList<qint64> known;
     QList<qint64> stopped;
     QSet<qint64> waited;
@@ -2177,6 +2187,13 @@ bool DownloadManager::act(const std::function<Plan(bool resume)>& build) {
         }
     }
     apply(plan);
+    QHash<QString, QList<Task>> released;
+    for (const auto id : std::as_const(plan.released)) {
+        released[plan.tasks.value(id).slug].append(plan.tasks.value(id));
+    }
+    for (auto it = released.cbegin(); it != released.cend(); ++it) {
+        placeNew(it.key(), it.value());
+    }
     return !refused;
 }
 
@@ -2715,6 +2732,53 @@ void DownloadManager::resume(qint64 id) {
     }
 }
 
+void DownloadManager::release(const QList<qint64>& ids, bool force) {
+    const QSet<qint64> asked(ids.cbegin(), ids.cend());
+    QList<qint64> held; // in the order they have
+    for (const auto& task : line(true)) {
+        if (asked.contains(task.id)) {
+            held.append(task.id);
+        }
+    }
+    if (held.isEmpty()) {
+        return;
+    }
+    if (force) {
+        forceBatch(held);
+    } else {
+        resumeBatch(held);
+    }
+    pump();
+}
+
+void DownloadManager::noteSize(qint64 id, qint64 size) {
+    const auto known = tasks_.constFind(id);
+    if (known == tasks_.cend() || !known->held || known->bytesTotal > 0 || size <= 0) {
+        return;
+    }
+    auto task = *known;
+    task.bytesTotal = size;
+    store(task);
+}
+
+qint64 DownloadManager::lastPlace(const Plan& plan, const QString& slug) const {
+    qint64 last = 0;
+    std::optional<qint64> own;
+    const auto count = [&](const Task& task) {
+        last = std::max(last, task.queueOrder);
+        if (task.slug == slug && inLine(task) && !task.held) {
+            own = std::max(own.value_or(task.queueOrder), task.queueOrder);
+        }
+    };
+    for (const auto& task : tasks_) {
+        if (!plan.tasks.contains(task.id)) {
+            count(task);
+        }
+    }
+    std::ranges::for_each(plan.tasks, count);
+    return own.value_or(last + 1);
+}
+
 bool DownloadManager::resumeBatch(const QList<qint64>& ids) {
     if (!transfers_enabled_) {
         return false;
@@ -2734,6 +2798,11 @@ void DownloadManager::planResume(Plan& plan, qint64 id) const {
     const auto it = tasks_.constFind(id);
     if (it == tasks_.cend() || it->state != TaskState::Paused) {
         return;
+    }
+    if (it->held) {
+        const auto place = lastPlace(plan, it->slug);
+        edit(plan, id).queueOrder = place;
+        plan.released.insert(id);
     }
     auto& task = edit(plan, id);
     task.pausedWithAll = false;
@@ -3093,13 +3162,14 @@ void DownloadManager::resumeAll() {
         return;
     }
     // What pausing all stopped goes on; what was paused on its own waits, unless nothing still
-    // paused was paused all together (one cancelled since keeps its mark).
+    // paused was paused all together (one cancelled since keeps its mark). What is held is not in
+    // the queue.
     const bool together = std::ranges::any_of(tasks_, [](const Task& task) {
         return task.state == TaskState::Paused && task.pausedWithAll;
     });
     QList<qint64> ids;
     for (const auto id : tasks_.keys()) {
-        if (!together || tasks_.value(id).pausedWithAll) {
+        if (const auto task = tasks_.value(id); !task.held && (!together || task.pausedWithAll)) {
             ids.append(id);
         }
     }

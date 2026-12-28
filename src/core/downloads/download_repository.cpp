@@ -296,10 +296,12 @@ Stored<QList<Task>> DownloadRepository::createMany(
             return written;
         }
         auto order = database_.run(
+            // The held ones of a series have no place in the queue, nor its queued ones theirs.
             QStringLiteral("SELECT COALESCE((SELECT MAX(queue_order) FROM download WHERE slug = ? "
-                           "AND state NOT IN ('completed', 'cancelled')), (SELECT "
+                           "AND state NOT IN ('completed', 'cancelled') "
+                           "AND (paused_with_all = 2) = ?), (SELECT "
                            "COALESCE(MAX(queue_order), 0) + 1 FROM download))"),
-            {slug});
+            {slug, held ? 1 : 0});
         if (!order) {
             return std::unexpected(order.error());
         }

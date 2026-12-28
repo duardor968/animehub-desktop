@@ -601,8 +601,10 @@ private slots:
         QCOMPARE(f_.resolved().size(), 0);
 
         QSignalSpy completed(f_.manager.get(), &DownloadManager::taskCompleted);
-        f_.manager->resumeAll();
+        f_.manager->resumeAll(); // the queue's: not what waits out of it
         QVERIFY(f_.manager->queueRunning());
+        QCOMPARE(f_.manager->heldCount(), 3);
+        f_.manager->release(heldIds());
         QCOMPARE(f_.manager->heldCount(), 0);
         QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, kDownloadTestTimeout);
         for (const double number : {1.0, 2.0, 3.0}) {
@@ -786,7 +788,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 2), kDownloadTestTimeout);
         QVERIFY(f_.taskFor(kFrieren, 2)->forced);
         QCOMPARE(f_.manager->heldCount(), 5);
+        // Nor does what is done to the whole series in the queue.
         f_.manager->resumeSeries(kDandadan);
+        f_.manager->forceSeries(kDandadan);
+        f_.manager->cancelSeries(kDandadan);
+        QCOMPARE(f_.manager->heldCount(), 5);
+        f_.manager->release({f_.taskFor(kDandadan, 1)->id, f_.taskFor(kDandadan, 2)->id});
         QTRY_VERIFY_WITH_TIMEOUT(goes(kDandadan, 1) && goes(kDandadan, 2), kDownloadTestTimeout);
         // Added again with the switch on.
         f_.enqueueStartsQueue = true;
@@ -796,8 +803,59 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 3), kDownloadTestTimeout);
         QCOMPARE(f_.manager->heldCount(), 2);
         f_.manager->resumeAll();
+        QCOMPARE(f_.manager->heldCount(), 2);
+        f_.manager->release(heldIds(), true);
         QTRY_VERIFY_WITH_TIMEOUT(goes(kFrieren, 4) && goes(kFrieren, 5), kDownloadTestTimeout);
+        QVERIFY(f_.taskFor(kFrieren, 4)->forced && f_.taskFor(kFrieren, 5)->forced);
         QCOMPARE(f_.manager->heldCount(), 0);
+    }
+
+    // What is held has no place in the queue: it neither moves a series up nor is moved with it,
+    // and once released it goes last, or with the episodes of its series already in line.
+    void whatIsHeldHasNoPlaceUntilItIsReleased() {
+        servePixeldrain(64 * 1024);
+        f_.manager->setQueueRunning(false);
+        const auto later = [this](const QString& slug, const QList<double>& numbers) {
+            QVERIFY(f_.manager->enqueueMany(slug, numbers, titleOf(slug), TaskOrigin::Manual, {},
+                                            std::nullopt, EnqueuePolicy::EnqueueOnly));
+        };
+        const auto queue = [this] {
+            QStringList rows;
+            for (const auto& task : f_.manager->tasks()) {
+                rows.append(task.slug.left(1) + QString::number(task.number) +
+                            (task.held ? u"h"_s : QString()));
+            }
+            return rows.join(u' ');
+        };
+        later(kFrieren, {1, 2, 3});
+        QVERIFY(f_.enqueueMany(kBebop, {1, 2}));
+        QVERIFY(f_.enqueueMany(kDandadan, {1}));
+        QCOMPARE(queue(), u"c1 c2 d1 s1h s2h s3h"_s);
+        // Its series comes after: at the end, not where the held ones would be.
+        QVERIFY(f_.enqueueMany(kFrieren, {5}));
+        QCOMPARE(queue(), u"c1 c2 d1 s5 s1h s2h s3h"_s);
+        later(kBebop, {7});
+        f_.manager->reorder({kFrieren, kDandadan, kBebop});
+        QCOMPARE(queue(), u"s5 d1 c1 c2 s1h s2h s3h c7h"_s);
+
+        // One goes with the others of its series, by number.
+        f_.manager->resume(f_.taskFor(kFrieren, 2)->id);
+        QCOMPARE(queue(), u"s2 s5 d1 c1 c2 s1h s3h c7h"_s);
+        // In an order of the person's, last of its series.
+        f_.manager->reorderEpisodes(kFrieren,
+                                    {f_.taskFor(kFrieren, 5)->id, f_.taskFor(kFrieren, 2)->id});
+        f_.manager->release({f_.taskFor(kFrieren, 1)->id});
+        QCOMPARE(queue(), u"s5 s2 s1 d1 c1 c2 s3h c7h"_s);
+        f_.manager->cancelSeries(kFrieren);
+        f_.manager->cancelSeries(kBebop);
+        f_.manager->removeAll(
+            idsWhere([](const Task& task) { return task.state == TaskState::Cancelled; }));
+        QCOMPARE(queue(), u"d1 s3h c7h"_s);
+        // Of a series with nothing in line, at the end; several at once keep the order they had.
+        f_.manager->release(heldIds());
+        QCOMPARE(queue(), u"d1 s3 c7"_s);
+        f_.restart(false);
+        QCOMPARE(queue(), u"d1 s3 c7"_s);
     }
 
     // Held is kept with the queue: closing and opening leaves every row as it was.
@@ -841,8 +899,9 @@ private slots:
         QCOMPARE(f_.manager->putBack(out), 2);
         QCOMPARE(f_.manager->heldCount(), 2);
         COMPARE_LIBRARY(everythingIn(*f_.database, {u"updated_at"_s}), held);
+        // Cancelling the series is of the queue.
         f_.manager->cancelSeries(kFrieren);
-        QCOMPARE(f_.manager->heldCount(), 0);
+        COMPARE_LIBRARY(everythingIn(*f_.database, {u"updated_at"_s}), held);
     }
 
     // One that had failed, or that the person had paused, is held when it is added for later. One
@@ -935,9 +994,9 @@ private slots:
         QCOMPARE(f_.taskFor(kFrieren, 5)->state, TaskState::Queued);
     }
 
-    // New episodes and those a rule keeps come with the switch off too; the queue runs or waits
-    // as it did. What another device asks for is the person's: held, and once.
-    void onlyWhatThePersonAddsIsHeld() {
+    // New episodes, those a rule keeps and what another device asks for come with the switch off
+    // too; the queue runs or waits as it did.
+    void onlyWhatThePersonAddsHereIsHeld() {
         servePixeldrain(64 * 1024);
         f_.engine->setAutoHold(32 * 1024, 64 * 1024);
         f_.enqueueStartsQueue = false;
@@ -952,6 +1011,9 @@ private slots:
                                  kDownloadTestTimeout);
         QCOMPARE(f_.taskFor(kBebop, 3)->state, TaskState::Queued);
 
+        // Left for later here before it was asked for there: it starts too.
+        QVERIFY(f_.enqueueMany(kFrieren, {1, 8}));
+        QCOMPARE(f_.manager->heldCount(), 2);
         const DownloadSettings sent{.directory = f_.root->filePath(QStringLiteral("Sent")),
                                     .enqueueStartsQueue = false};
         const auto ask = [&] {
@@ -959,18 +1021,23 @@ private slots:
                                            QStringLiteral("request"), sent);
         };
         const auto first = ask();
-        QCOMPARE(first->added, 2);
-        QVERIFY(!first->started);
-        QCOMPARE(f_.manager->heldCount(), 2);
-        QVERIFY(f_.manager->queueRunning());
-        f_.manager->resume(f_.taskFor(kFrieren, 1)->id);
-        const auto again = ask(); // its answer was lost: the same request again
-        QCOMPARE(again->added, 0);
-        QVERIFY(!again->started); // one of them waits
-        QCOMPARE(f_.manager->heldCount(), 1);
+        QCOMPARE(first->added, 1);
+        QVERIFY(first->started);
         QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Queued);
-        f_.manager->resume(f_.taskFor(kFrieren, 2)->id);
-        QVERIFY(ask()->started);
+        QCOMPARE(f_.taskFor(kFrieren, 2)->state, TaskState::Queued);
+        QVERIFY(f_.taskFor(kFrieren, 8)->held);
+        QVERIFY(f_.manager->queueRunning());
+
+        // Its answer was lost and it comes again: what the person did since stays.
+        f_.manager->removeAll({f_.taskFor(kFrieren, 1)->id});
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        f_.manager->pause(f_.taskFor(kFrieren, 2)->id);
+        QVERIFY(f_.enqueueMany(kFrieren, {2}));
+        QCOMPARE(f_.manager->heldCount(), 3);
+        const auto again = ask();
+        QCOMPARE(again->added, 0);
+        QVERIFY(!again->started);
+        QCOMPARE(f_.manager->heldCount(), 3);
     }
 
     void globalQueuePauseHoldsNormalTasksWhileForcedRunsInForcedOnlyMode() {
@@ -2415,6 +2482,22 @@ private slots:
     }
 
 private:
+    [[nodiscard]] QList<qint64> idsWhere(const std::function<bool(const Task&)>& is) const {
+        QList<qint64> ids;
+        for (const auto& task : f_.manager->tasks()) {
+            if (is(task)) {
+                ids.append(task.id);
+            }
+        }
+        return ids;
+    }
+    [[nodiscard]] QList<qint64> heldIds() const {
+        return idsWhere([](const Task& task) { return task.held; });
+    }
+    [[nodiscard]] QList<qint64> doneIds() const {
+        return idsWhere([](const Task& task) { return task.state == TaskState::Completed; });
+    }
+
     // Episodes of Frieren half done, out of the queue one by one with ten minutes to undo it, and
     // their partial files by number.
     std::pair<QList<Task>, QHash<double, QString>> removeHalfDone(const QList<double>& numbers) {
