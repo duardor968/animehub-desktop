@@ -4,6 +4,7 @@
 #include "platform/file_use.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QLocalServer>
@@ -25,7 +26,9 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 using namespace animehub;
@@ -277,6 +280,41 @@ private slots:
         QCOMPARE(::chmod(QFile::encodeName(app::lockPath(data_)).constData(), 0644), 0);
         QCOMPARE(lock.take(), FileLock::Take::Taken);
         QCOMPARE(mode(), 0666);
+    }
+    // Left by another account in a shared folder, it would open to all of them a file of this one.
+    void aLinkIsNoLock() {
+        const auto own = temp_->filePath(QStringLiteral("own"));
+        write(own, "private");
+        QCOMPARE(::chmod(QFile::encodeName(own).constData(), 0600), 0);
+        QVERIFY(QFile::link(own, app::lockPath(data_)));
+        FileLock lock(app::lockPath(data_));
+        QCOMPARE(lock.take(), FileLock::Take::Failed);
+        QVERIFY(!lock.error().isEmpty());
+        struct stat file{};
+        QCOMPARE(::stat(QFile::encodeName(own).constData(), &file), 0);
+        QCOMPARE(file.st_mode & 0777, 0600U);
+    }
+    // In a folder like /tmp the system refuses to open it as a new file, and a folder of the
+    // network locks nothing for who cannot write.
+    void theLockOfAnotherAccountIsWrittenInAFolderLikeTmp() {
+        const auto path = QFile::encodeName(app::lockPath(data_));
+        write(app::lockPath(data_), {});
+        if (::chown(path.constData(), 65534, 65534) != 0) {
+            QSKIP("only root can give a file away");
+        }
+        QCOMPARE(::chmod(path.constData(), 0666), 0);
+        QCOMPARE(::chmod(QFile::encodeName(data_).constData(), 01777), 0);
+        FileLock lock(app::lockPath(data_));
+        QCOMPARE(lock.take(), FileLock::Take::Taken);
+        const auto files = QDir(QStringLiteral("/proc/self/fd")).entryList(QDir::Files);
+        int how = -1;
+        for (const auto& file : files) {
+            if (QFile::symLinkTarget(QStringLiteral("/proc/self/fd/") + file) ==
+                app::lockPath(data_)) {
+                how = ::fcntl(file.toInt(), F_GETFL);
+            }
+        }
+        QCOMPARE(how & O_ACCMODE, O_RDWR);
     }
 #endif
 

@@ -17,14 +17,19 @@ FileLock::Take FileLock::take() {
     }
     // Not for the programs AnimeHub starts: a player that outlives it would keep the lock.
     const auto path = QFile::encodeName(path_);
-    int file = ::open(path.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    // Never through a link: another account could have left one to a file that is only this one's.
+    constexpr int how = O_CLOEXEC | O_NOFOLLOW;
+    int file = ::open(path.constData(), O_RDWR | O_CREAT | how, 0666);
+    if (file < 0 && errno == EACCES) {
+        file = ::open(path.constData(), O_RDWR | how); // another's, in a folder like /tmp
+    }
     if (file >= 0) {
         // For every account, whatever this one keeps from the others in its files: in a folder of
         // the network only who can write a file can lock it. Refused for one that is another's.
         (void)::fchmod(file, 0666);
     } else if (errno == EACCES) {
         // One that another account left for itself: a disk of this computer asks for no more.
-        file = ::open(path.constData(), O_RDONLY | O_CLOEXEC);
+        file = ::open(path.constData(), O_RDONLY | how);
     }
     if (file < 0) {
         error_ = qt_error_string(errno);
