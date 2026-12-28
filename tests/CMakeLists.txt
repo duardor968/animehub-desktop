@@ -124,6 +124,28 @@ if(WIN32)
 elseif(LINUX)
   target_link_libraries(window-rest-test PRIVATE Qt6::DBus)
 endif()
+animehub_add_test(app-controller-test app_controller_test.cpp
+  ../src/app/app_controller.cpp ../src/app/anilist_view.cpp ../src/app/anime_view.cpp
+  ../src/app/app_settings.cpp ../src/app/backup_view.cpp ../src/app/card_model.cpp
+  ../src/app/catalog_view.cpp ../src/app/display.cpp ../src/app/download_series_model.cpp
+  ../src/app/downloads_view.cpp ../src/app/episode_model.cpp ../src/app/history_view.cpp
+  ../src/app/jdownloader_view.cpp ../src/app/library_model.cpp ../src/app/notice_actions.cpp
+  ../src/app/notice_posters.cpp ../src/app/notices.cpp ../src/app/proxy_view.cpp
+  ../src/app/remote_view.cpp ../src/app/schedule.cpp ../src/app/search_view.cpp
+  ../src/app/shell.cpp ../src/app/stats_view.cpp ../src/app/storage_view.cpp
+  ../src/app/title_search.cpp ../src/app/tray_notifier.cpp ../src/app/up_next_view.cpp
+  ../src/app/update_view.cpp)
+target_include_directories(app-controller-test PRIVATE ../src ../src/app)
+target_compile_definitions(app-controller-test PRIVATE
+  ANIMEHUB_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}"
+  ANIMEHUB_ANILIST_CLIENT_ID=""
+)
+target_link_libraries(app-controller-test PRIVATE animehub-monocypher Qt6::Gui Qt6::Qml Qt6::Widgets)
+if(WIN32)
+  target_link_libraries(app-controller-test PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(app-controller-test PRIVATE Qt6::DBus)
+endif()
 animehub_add_test(ambient-palette-test ambient_palette_test.cpp ../src/app/ambient_palette.cpp)
 target_include_directories(ambient-palette-test PRIVATE ../src)
 # Qt Quick: a real Image loads the posters the colours share.
