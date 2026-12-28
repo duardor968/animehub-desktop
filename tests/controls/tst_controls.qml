@@ -282,18 +282,53 @@ Item {
             // Of a piece made of others, only the outermost.
             verify(!list.background.roundStart && !list.background.roundEnd)
             verify(!covers.background.roundStart && covers.background.roundEnd)
-            // None beside the blue one nor the one that is on.
-            compare(divisions(), [folder.x, star.x])
+            // None beside the blue one nor what is under the pointer; what is on keeps both of its.
+            compare(divisions(), [folder.x, star.x, views.x])
+            star.checked = true
+            compare(divisions(), [folder.x, star.x, views.x])
+            star.checked = false
             mousePress(folder)
-            compare(divisions(), [])
+            compare(divisions(), [views.x])
             mouseRelease(folder)
-            compare(divisions(), [folder.x, star.x])
+            compare(divisions(), [folder.x, star.x, views.x])
+            Tokens.keyboardInUse = true
+            star.forceActiveFocus(Qt.TabFocusReason)
+            compare(divisions(), [folder.x])
+            star.focus = false
+            compare(divisions(), [folder.x, star.x, views.x])
 
             main.wanted = false
             compare(row()[0], download)
             verify(download.button.background.roundStart && !download.arrow.background.roundStart)
             main.wanted = true
             compare(row()[0], main)
+        }
+
+        // Two that are on are two lines, with the joint between them; the options of one choice, none.
+        function test_whatIsOnIsUnderlinedByItself() {
+            const underline = item => {
+                const line = Array.from(item.background.children).find(child => child instanceof Loader && child.active)
+                return line ? [line.x, line.x + line.width] : null
+            }
+            const joints = it => Array.from(it.bar.children).filter(item => item.before !== undefined && item.visible).map(item => item.x)
+            const days = barOf([aText, aText, aText])
+            const [first, second, third] = days.items
+            const joint = days.line.joint
+            verify(joint >= 1)
+            for (const day of days.items)
+                compare(underline(day), null)
+            first.checked = second.checked = true
+            verifyJoined(days, days.items)
+            compare(underline(first), [0, first.width])
+            compare(underline(second), [joint, second.width])
+            compare(underline(third), null)
+            compare(joints(days), [second.x, third.x])
+
+            const choice = createTemporaryObject(threeChoices, root, { y: 280 })
+            compare(choice.shown.length, 3)
+            compare(joints({ bar: choice }), [])
+            choice.shown[1].selected = true
+            compare(joints({ bar: choice }), [])
         }
 
         function test_aBarMakesRoomInOrder() {

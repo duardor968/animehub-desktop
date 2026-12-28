@@ -39,6 +39,8 @@ Item {
     property real available: Infinity
     property list<Item> yields
     property alias overflow: line.overflow
+    // Whether a line goes between its pieces: not between the options of one choice.
+    property bool divided: true
     // What all of them take, whole and as icons. Apart from `fit`, so that a page may measure
     // `available` by it.
     readonly property real fullWidth: sum(item => told(item, "fullWidth") ?? item.width)
@@ -224,7 +226,8 @@ Item {
                 ++bar.turns
         }
     }
-    // Between two that are alike: a fill or a line under one of them divides them by itself.
+    // Between every two, but where a fill divides them by itself: the main one's, and that of what
+    // is under the pointer or has the keyboard.
     Repeater {
         model: Math.max(0, bar.shown.length - 1)
 
@@ -233,11 +236,10 @@ Item {
             readonly property int before: bar.tone(bar.end(bar.shown[index] ?? null, "endPiece"))
             readonly property int after: bar.tone(bar.end(bar.shown[index + 1] ?? null, "startPiece"))
 
-            visible: before === after && before !== Face.Lit && (bar.outer === null || before === Face.Main)
+            visible: before === after && before !== Face.Lit && (before === Face.Main || bar.divided && bar.outer === null)
             x: bar.shown[index + 1]?.x ?? 0
             y: (bar.height - height) / 2
-            // As many of the screen's own pixels at every joint, wherever it is.
-            width: Math.max(1, Math.floor(Screen.devicePixelRatio)) / Screen.devicePixelRatio
+            width: line.joint
             height: Tokens.contrast ? bar.height : 24
             color: before === Face.Main ? Qt.alpha(Tokens.accentInk, Tokens.contrast ? 1 : 0.32)
                    : Tokens.contrast ? Tokens.outlineOf(bar.enabled) : Tokens.division

@@ -16,10 +16,10 @@ BarLine {
 
     Rectangle {
         anchors.verticalCenter: parent.verticalCenter
-        width: 1
+        width: root.joint
         height: Tokens.contrast ? parent.height : 24
-        // Under the pointer the button's own fill divides them.
-        opacity: act.hovered && !Tokens.contrast ? 0 : 1
+        // Under the pointer, or with the keyboard, the button's own fill divides them.
+        opacity: act.background.tone === Face.Lit ? 0 : 1 // qmllint disable missing-property
         color: Tokens.contrast ? Tokens.contrastInk : Tokens.division
     }
     Button {

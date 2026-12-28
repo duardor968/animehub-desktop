@@ -7,8 +7,8 @@ import QtQuick
 Rectangle {
     id: face
 
-    // What a joint is told of each side, the strongest last.
-    enum Tone { Rest, On, Lit, Main }
+    // What a joint is told of each side: whether its fill divides it by itself.
+    enum Tone { Rest, Lit, Main }
 
     required property Item target
     property BarLine barLine: target.parent as BarLine
@@ -25,7 +25,7 @@ Rectangle {
     property bool ringed: true
     // Under high contrast only a full fill does without a line beside it.
     property int tone: main && (enabled || !Tokens.contrast) ? Face.Main : over || down || ring.visible ? Face.Lit
-                       : on && !Tokens.contrast ? Face.On : Face.Rest
+                       : Face.Rest
 
     readonly property bool bodied: barLine === null && !quiet
     readonly property color fill: main ? (enabled ? (down ? Tokens.accentFillPressed : over ? Tokens.accentFillHover : Tokens.accentFill)
@@ -43,11 +43,13 @@ Rectangle {
     antialiasing: true
     Behavior on color { ColorAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
 
-    // The shape again, of which only the foot is seen: the line ends as the corners do.
+    // The shape again, of which only the foot is seen: the line ends as the corners do, and begins
+    // after the joint, for that of a neighbour that is on too to be another.
     Loader {
         active: face.on
         anchors.bottom: parent.bottom
-        width: parent.width
+        x: face.barLine === null || face.roundStart ? 0 : face.barLine.joint
+        width: parent.width - x
         sourceComponent: Item {
             // As many of the screen's own pixels everywhere.
             height: Math.round(3 * Screen.devicePixelRatio) / Screen.devicePixelRatio
@@ -55,7 +57,8 @@ Rectangle {
 
             Rectangle {
                 anchors.bottom: parent.bottom
-                width: parent.width
+                anchors.right: parent.right
+                width: face.width
                 height: face.height
                 topLeftRadius: face.topLeftRadius
                 topRightRadius: face.topRightRadius

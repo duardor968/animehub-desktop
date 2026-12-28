@@ -12,6 +12,8 @@ Row {
     property var folded: []
     property var narrowed: []
     property bool narrow: false
+    // How wide the line between two of them is: as many of the screen's own pixels at every joint.
+    readonly property real joint: Math.max(1, Math.floor(Screen.devicePixelRatio)) / Screen.devicePixelRatio
     // «⋯», there as soon as something went into it.
     property Item overflow: null
 }

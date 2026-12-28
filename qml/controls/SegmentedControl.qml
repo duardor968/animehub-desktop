@@ -4,6 +4,7 @@ import QtQuick
 // choose. The arrows go to the next one that is on; Space or Enter chooses.
 Bar {
     id: group
+    divided: false
 
     function step(by: int): bool {
         let at = shown.findIndex(choice => choice.activeFocus) + by

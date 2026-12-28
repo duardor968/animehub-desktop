@@ -106,6 +106,7 @@ Rectangle {
                     SplitButton { text: "Descargar restantes (19)"; iconSource: Theme.source(Theme.icon.download); menu: menu }
                     Button { text: "Abrir la carpeta"; icon.source: Theme.source("e838") }
                     ToolButton { icon.source: Theme.source(Theme.icon.starFilled); display: AbstractButton.IconOnly; text: "Quitar de favoritos"; checked: true }
+                    ToolButton { icon.source: Theme.source("ea8f"); display: AbstractButton.IconOnly; text: "Sin avisos"; checked: true }
                     ToolButton { icon.source: Theme.source(Theme.icon.more); display: AbstractButton.IconOnly; text: "Más opciones" }
                 }
                 Bar {

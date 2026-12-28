@@ -92,6 +92,6 @@ T.SpinBox {
         target: control
         on: control.activeFocus
         ringed: false
-        tone: control.up.hovered || control.down.hovered ? Face.Lit : on && !Tokens.contrast ? Face.On : Face.Rest
+        tone: control.up.hovered || control.down.hovered ? Face.Lit : Face.Rest
     }
 }
