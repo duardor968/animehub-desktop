@@ -204,6 +204,8 @@ public:
     Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
     // Watched up to `number` included; later episodes stay as they are.
     Stored<void> setWatchedThrough(const QString& slug, double number);
+    // Back to `number`: from it on none is watched nor has a minute kept; those before it stay.
+    Stored<void> setUnwatchedFrom(const QString& slug, double number);
     Stored<void> setAllUnwatched(const QString& slug);
     // Does something of the person's to a work, by hand, so that it can be taken back.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);

@@ -1019,6 +1019,26 @@ def anime(app):
     app.until("and its card plays it", lambda: app.sees("Ver episodio 3"))
 
 
+@flow("anime-go-back")
+def anime_go_back(app):
+    """Watched further than remembered: from an episode on none is, in one go and with one way back."""
+    app.anime("Wasuremono Center")
+    app.click("Mostrar los 6 vistos")
+    app.click(like="Episodio 6,", right=True)
+    expect(not app.sees("Marcar como no visto desde aquí"), "the last one watched, by itself")
+    app.key("Esc")
+    app.click(like="Episodio 3,", right=True)
+    expect(not app.sees("Marcar como visto hasta aquí"), "nothing before it left to mark")
+    app.choose("Marcar como no visto desde aquí")
+    app.until("none from the third on is watched", lambda: "Visto" not in episode(app, 3) + episode(app, 6))
+    expect("Visto" in episode(app, 2), "the second still")
+    expect(app.sees("Episodios 3–6 marcados como no vistos"), "one notice")
+    expect("3" in app.js("page.view.primaryText || page.view.batchDownloadText", **rows_of("Episodios")),
+           "the page offers the third")  # fmt: skip
+    app.click("Deshacer")
+    app.until("all of them back", lambda: "Visto" in episode(app, 3) and "Visto" in episode(app, 6))
+
+
 @flow("anime-keyboard", transfers=True, prepare=slow_downloads)
 def anime_keyboard(app):
     """What has the keyboard goes (its episode is watched, its button gives way): the next has it."""

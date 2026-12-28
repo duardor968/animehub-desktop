@@ -619,6 +619,43 @@ private slots:
         QCOMPARE(joined.size(), 1);
     }
 
+    // Going back several episodes: from the one chosen on, none is watched nor under way, the page
+    // offers that one, and one undo brings all of them back.
+    void goesBackSeveralEpisodes() {
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 12));
+        QVERIFY(f.repo->setWatchedThrough(slug, 9));
+        QVERIFY(f.repo->setWatchState(slug, 10, library::WatchState::Watching, 600'000, 1'440'000));
+        QVERIFY(f.keep(7) && f.keep(10));
+        f.show();
+        QTRY_VERIFY(!f.view->refreshing());
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 10"));
+        QVERIFY(!f.view->unwatchedBefore(7) && f.view->startedAfter(7));
+        QVERIFY(f.view->startedAfter(9) && !f.view->startedAfter(10));
+        QVERIFY(f.view->unwatchedBefore(12));
+        const auto before = everythingIn(*f.db);
+
+        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        f.view->markUnwatchedFrom(7);
+        QCOMPARE(offers.size(), 1);
+        QCOMPARE(offers.first().first().toString(),
+                 QStringLiteral("Episodios 7–10 marcados como no vistos"));
+        QCOMPARE(watchedIn(*f.view), 6);
+        QCOMPARE(f.repo->episode(slug, 10)->value().positionMs, 0);
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 7"));
+        f.view->undo();
+        COMPARE_LIBRARY(everythingIn(*f.db), before);
+        QCOMPARE(f.view->primaryText(), QStringLiteral("Ver ep. 10"));
+
+        f.view->markUnwatchedFrom(10); // that one alone
+        QCOMPARE(offers.last().first().toString(),
+                 QStringLiteral("Episodio 10 marcado como no visto"));
+        offers.clear();
+        f.view->markUnwatchedFrom(11); // nothing there to go back over
+        QCOMPARE(offers.size(), 0);
+    }
+
     // Marks by hand and their undo: the history says each one once, and undone, all of it is as
     // it was, the day an episode was watched included.
     void marksAndTheirUndoLeaveTheHistoryCoherent() {
@@ -1937,7 +1974,7 @@ private slots:
         for (const auto* place :
              {"outside", "taken out", "in the library", "for later", "archived"}) {
             for (const auto* change :
-                 {"mark", "unmark", "range", "all", "none", "selection", "selection unmarked",
+                 {"mark", "unmark", "range", "back", "all", "none", "selection", "selection unmarked",
                   "position", "score", "no score", "note", "no note", "for later", "download"}) {
                 QTest::addRow("%s: %s", place, change)
                     << QString::fromLatin1(place) << QString::fromLatin1(change);
@@ -1989,6 +2026,7 @@ private slots:
             {QStringLiteral("mark"), [&] { f.view->markWatched(4); }},
             {QStringLiteral("unmark"), [&] { f.view->markUnwatched(2); }},
             {QStringLiteral("range"), [&] { f.view->markWatchedThrough(5); }},
+            {QStringLiteral("back"), [&] { f.view->markUnwatchedFrom(2); }},
             {QStringLiteral("all"), [&] { f.view->markAllWatched(); }},
             {QStringLiteral("none"), [&] { f.view->markAllUnwatched(); }},
             {QStringLiteral("selection"),

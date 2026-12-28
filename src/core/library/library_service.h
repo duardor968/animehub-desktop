@@ -139,6 +139,7 @@ public:
     Stored<void> markUnwatched(const QString& slug, double number);
     Stored<void> markWatching(const QString& slug, double number, qint64 position_ms);
     Stored<void> markWatchedThrough(const QString& slug, double number);
+    Stored<void> markUnwatchedFrom(const QString& slug, double number);
     Stored<void> markAllUnwatched(const QString& slug);
     Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
     // What `act` does to a work, kept to take it back whole: what it was, and what it brought.

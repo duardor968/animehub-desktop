@@ -496,8 +496,9 @@ private slots:
             return rows;
         };
         const auto before = everything();
-        const std::array<std::function<Stored<void>()>, 4> marks{
+        const std::array<std::function<Stored<void>()>, 5> marks{
             [&] { return library_->setAllUnwatched(kSlug); },
+            [&] { return library_->setUnwatchedFrom(kSlug, 2); },
             [&] { return library_->setWatchedThrough(kSlug, 12); },
             [&] { return library_->markEpisodes(kSlug, {1, 3, 5}, false); },
             [&] { return library_->markEpisodes(kSlug, {4, 5, 6}, true); }};

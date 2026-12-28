@@ -1410,26 +1410,28 @@ Stored<void> LibraryRepository::setWatchedThrough(const QString& slug, double nu
     return stored;
 }
 
-Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
+Stored<void> LibraryRepository::setUnwatchedFrom(const QString& slug, double number) {
     auto stored = database_.transaction([&]() -> Stored<void> {
-        if (auto unmarked = history_.unmark(slug, std::numeric_limits<double>::lowest(),
-                                            std::numeric_limits<double>::max());
+        if (auto unmarked = history_.unmark(slug, number, std::numeric_limits<double>::max());
             !unmarked) {
             return unmarked;
         }
         auto result = database_.run(QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, "
-                                                   "state_at = ? WHERE slug = ?"),
-                                    {nowMs(), slug});
+                                                   "state_at = ? WHERE slug = ? AND number >= ?"),
+                                    {nowMs(), slug, number});
         if (!result) {
             return std::unexpected(result.error());
         }
         return touch(slug); // like any other change of what is watched
     });
     if (stored) {
-        history_.said(slug, std::numeric_limits<double>::lowest(),
-                      std::numeric_limits<double>::max(), false);
+        history_.said(slug, number, std::numeric_limits<double>::max(), false);
     }
     return stored;
+}
+
+Stored<void> LibraryRepository::setAllUnwatched(const QString& slug) {
+    return setUnwatchedFrom(slug, std::numeric_limits<double>::lowest());
 }
 
 Stored<void> LibraryRepository::setEpisodeFile(const QString& slug, double number,

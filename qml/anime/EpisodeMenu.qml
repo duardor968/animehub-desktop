@@ -12,6 +12,9 @@ Item {
     readonly property UpNextView playlist: ApplicationWindow.window?.app.upNext ?? null // qmllint disable missing-property
     // Its place in the playlist; -1 out of it.
     property int queued: -1
+    // Whether there is one before it to watch, and one after it watched or begun.
+    property bool pendingBefore: false
+    property bool startedAfter: false
 
     // A card or a row: number, label, watched, hasFile, first and downloadState.
     property var episode: null
@@ -24,6 +27,8 @@ Item {
         root.episode = episode
         movable = view.canMoveToLater(episode.number)
         queued = playlist?.rowOf(view.slug, episode.number) ?? -1
+        pendingBefore = view.unwatchedBefore(episode.number)
+        startedAfter = view.startedAfter(episode.number)
         if (anchor)
             options.show(anchor, true)
         else
@@ -43,7 +48,7 @@ Item {
         readonly property real number: root.episode?.number ?? 0
 
         // What removes things, last and apart.
-        entries: [watchedEntry, throughEntry, positionEntry, selectEntry, playlistSeparator, nextEntry,
+        entries: [watchedEntry, throughEntry, backEntry, positionEntry, selectEntry, playlistSeparator, nextEntry,
                   queueEntry, unqueueEntry, fileSeparator, revealEntry, laterEntry, removalSeparator, cancelEntry,
                   trashEntry]
 
@@ -55,9 +60,16 @@ Item {
         }
         MenuEntry {
             id: throughEntry
-            wanted: root.episode !== null && !root.episode.first
+            wanted: root.episode !== null && !root.episode.first && (root.pendingBefore || !root.episode.watched)
             text: "Marcar como visto hasta aquí"
             onTriggered: root.view.markWatchedThrough(options.number)
+        }
+        // Going back to it.
+        MenuEntry {
+            id: backEntry
+            wanted: root.startedAfter && (root.episode?.watched ?? false)
+            text: "Marcar como no visto desde aquí"
+            onTriggered: root.view.markUnwatchedFrom(options.number)
         }
         MenuEntry {
             id: positionEntry

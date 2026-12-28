@@ -370,6 +370,12 @@ public:
     Q_INVOKABLE void markWatched(double number);
     Q_INVOKABLE void markUnwatched(double number);
     Q_INVOKABLE void markWatchedThrough(double number);
+    // Going back several episodes: from `number` on, none is watched nor under way.
+    Q_INVOKABLE void markUnwatchedFrom(double number);
+    // Whether one before `number` is still to be watched, and one after it is watched or begun:
+    // without them, marking up to it or from it on is marking that one.
+    Q_INVOKABLE bool unwatchedBefore(double number) const;
+    Q_INVOKABLE bool startedAfter(double number) const;
     Q_INVOKABLE void markAllWatched();
     Q_INVOKABLE void markAllUnwatched();
     Q_INVOKABLE void markSelection(bool watched);

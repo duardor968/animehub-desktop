@@ -330,6 +330,10 @@ Stored<void> LibraryService::markWatchedThrough(const QString& slug, double numb
     return changed(repository_.setWatchedThrough(slug, number), slug);
 }
 
+Stored<void> LibraryService::markUnwatchedFrom(const QString& slug, double number) {
+    return changed(repository_.setUnwatchedFrom(slug, number), slug);
+}
+
 Stored<void> LibraryService::markAllUnwatched(const QString& slug) {
     return changed(repository_.setAllUnwatched(slug), slug);
 }

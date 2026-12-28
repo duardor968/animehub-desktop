@@ -217,6 +217,11 @@ QString percent(double fraction) {
            QStringLiteral(" %");
 }
 
+// Watched, under way or left halfway for another one.
+bool begun(const library::EpisodeRecord& episode) {
+    return episode.state != WatchState::Unwatched || episode.positionMs > 0;
+}
+
 } // namespace
 
 AnimeView::AnimeView(Services services, QObject* parent)
@@ -1640,6 +1645,37 @@ void AnimeView::markWatchedThrough(double number) {
              .arg(display::episodeNumber(numbers.first()), display::episodeNumber(number)),
          WatchState::Watched, numbers,
          [&] { return services_.library.markWatchedThrough(slug_, number); });
+}
+
+void AnimeView::markUnwatchedFrom(double number) {
+    QList<double> numbers;
+    for (const auto& episode : episodes_.episodes()) {
+        if (episode.number >= number && begun(episode)) {
+            numbers.append(episode.number);
+        }
+    }
+    if (numbers.isEmpty()) {
+        return;
+    }
+    const auto first = display::episodeNumber(numbers.first());
+    mark(numbers.size() == 1
+             ? QStringLiteral("Episodio %1 marcado como no visto").arg(first)
+             : QStringLiteral("Episodios %1–%2 marcados como no vistos")
+                   .arg(first, display::episodeNumber(numbers.last())),
+         WatchState::Unwatched, numbers,
+         [&] { return services_.library.markUnwatchedFrom(slug_, number); });
+}
+
+bool AnimeView::unwatchedBefore(double number) const {
+    return std::ranges::any_of(episodes_.episodes(), [number](const auto& episode) {
+        return episode.number < number && episode.state != WatchState::Watched;
+    });
+}
+
+bool AnimeView::startedAfter(double number) const {
+    return std::ranges::any_of(episodes_.episodes(), [number](const auto& episode) {
+        return episode.number > number && begun(episode);
+    });
 }
 
 QList<double> AnimeView::everyNumber() const {
