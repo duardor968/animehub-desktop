@@ -282,6 +282,7 @@ Stored<void> copyTo(const Database& database, const QString& copy) {
         return held(left.errorString());
     }
     if (auto saved = database.run(QStringLiteral("VACUUM INTO ?"), {partial}); !saved) {
+        QFile::remove(partial); // a full disk needs its room
         return std::unexpected(saved.error());
     }
     // Not QFile::rename(): when it cannot, it copies the file under its new name bit by bit.

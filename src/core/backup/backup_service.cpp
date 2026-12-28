@@ -134,9 +134,12 @@ std::optional<Rescue> findRescue(const QString& data) {
             return Rescue{Rescue::From::Copy, copy.path, *whole};
     }
     std::optional<Rescue> best;
-    const auto consider = [&best](Rescue::From from, const QString& path) {
+    const auto worth = [](const BackupManifest& what) {
+        return std::pair(what.works, what.episodesSeen);
+    };
+    const auto consider = [&best, &worth](Rescue::From from, const QString& path) {
         if (const auto readable = checkCopy(path);
-            readable && (!best || readable->works > best->manifest.works))
+            readable && (!best || worth(*readable) > worth(best->manifest)))
             best = Rescue{from, path, *readable};
     };
     consider(Rescue::From::Damaged, libraryPath(data));

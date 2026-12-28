@@ -1139,6 +1139,16 @@ private slots:
         for (const auto* suffix : {"", "-wal", "-shm"})
             QFile::remove(library + QLatin1StringView(suffix));
         fill(data_, u"Actual"_s, 60, 20);
+        // As many works in both: the one with more episodes seen.
+        const auto newer = library + u".schema-9.bak"_s;
+        QVERIFY(QFile::copy(library, newer));
+        QVERIFY(
+            (*Database::open(library))->run(u"UPDATE episode SET state = 0 WHERE number = 1"_s));
+        rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::BeforeUpdate);
+        QCOMPARE(rescue->manifest.works, 60);
+        QVERIFY(QFile::remove(newer));
         spoil(library);
         rescue = findRescue(data_);
         QVERIFY(rescue);

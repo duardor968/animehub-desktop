@@ -15,8 +15,11 @@ FileLock::Take FileLock::take() {
         return Take::Taken;
     }
     // Not for the programs AnimeHub starts: a player that outlives it would keep the lock.
-    const int file =
-        ::open(QFile::encodeName(path_).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    const auto path = QFile::encodeName(path_);
+    int file = ::open(path.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    if (file < 0 && errno == EACCES) {
+        file = ::open(path.constData(), O_RDONLY | O_CLOEXEC); // one that root left is as good
+    }
     if (file < 0) {
         error_ = qt_error_string(errno);
         return Take::Failed;

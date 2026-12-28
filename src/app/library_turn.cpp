@@ -132,7 +132,11 @@ private:
                 return std::nullopt;
             }
             vouched_ = UpdateService::signalHealthy(update->verifyToken) || vouched_;
-            return hasWaited(limits_.updating) ? std::optional(Turn::Elsewhere) : std::nullopt;
+            // One that was told has started this version. Before that nobody may: an update as
+            // AnimeHub closes opens nothing.
+            return hasWaited(vouched_ ? limits_.updating : limits_.starting)
+                       ? std::optional(Turn::Elsewhere)
+                       : std::nullopt;
         }
         if (wait_ != Wait::Updater) {
             return std::nullopt;

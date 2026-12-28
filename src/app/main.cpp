@@ -224,6 +224,21 @@ bool offerRescue(const QString& data, const QString& problem) {
     return true;
 }
 
+// The files of the program that draw it are missing or damaged: without a word, it would seem not
+// to start.
+int cannotShow(bool smoke) {
+    const auto problem = QStringLiteral("No se pudo abrir AnimeHub: faltan archivos del programa o "
+                                        "están dañados.");
+    qCritical("%s", qPrintable(problem));
+    if (!smoke) {
+        QMessageBox box(QMessageBox::Critical, QStringLiteral("AnimeHub"), problem);
+        box.setInformativeText(QStringLiteral(
+            "Vuelve a instalar AnimeHub: tu biblioteca y tus descargas se conservan."));
+        box.exec();
+    }
+    return 1;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -526,7 +541,7 @@ int main(int argc, char* argv[]) {
         });
     }
     // Before anything that may take long: a slow computer is no reason to go back to the version
-    // before. What comes after, the change of the library first, has its own way back.
+    // before. From here on nobody goes back: what fails has to say so.
     if (parser.isSet(post_update_verify))
         animehub::update::UpdateService::signalHealthy(parser.value(post_update_verify));
     // A notice's button may need no window: the click it was started for says.
@@ -694,12 +709,9 @@ int main(int argc, char* argv[]) {
     engine.setInitialProperties({{QStringLiteral("app"), QVariant::fromValue(&controller)},
                                  {QStringLiteral("smokeHidden"), smokeHidden},
                                  {QStringLiteral("visible"), !hidden && !smokeHidden}});
-    QObject::connect(
-        &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
-        [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     auto* tokens = engine.singletonInstance<QObject*>("AnimeHub.Controls", "Tokens");
     if (!tokens)
-        return 1;
+        return cannotShow(smoke);
     // The theme, for the controls and for what the system draws: the title bar, its dialogs.
     using Theme = animehub::app::AppSettings::Theme;
     auto* settings = controller.settings();
@@ -720,15 +732,14 @@ int main(int argc, char* argv[]) {
     wearTheme();
     QObject::connect(settings, &animehub::app::AppSettings::themeChanged, tokens, wearTheme);
     engine.loadFromModule("AnimeHub", "Main");
-    if (engine.rootObjects().isEmpty()) {
-        return 1;
-    }
+    if (engine.rootObjects().isEmpty())
+        return cannotShow(smoke);
     // Ensure InputModality installs its event filter immediately before the first interaction.
     const auto* modality = engine.singletonInstance<animehub::app::InputModality*>(
         QStringLiteral("AnimeHub"), QStringLiteral("InputModality"));
     auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     if (!window || !modality)
-        return 1;
+        return cannotShow(smoke);
     new animehub::app::FocusPath(window, modality, tokens->property("topBarHeight").toReal());
     if (!smoke)
         new animehub::app::WindowRest(window, [&controller] { return controller.playing(); });

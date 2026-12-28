@@ -651,6 +651,8 @@ private slots:
                     QSqlQuery query(db);
                     QVERIFY(query.exec(QStringLiteral("PRAGMA journal_mode = WAL")));
                     QVERIFY(query.exec(QStringLiteral("CREATE TABLE meanwhile(id INTEGER)")));
+                    // In the file itself: written over with the copy, it would be missed.
+                    QVERIFY(query.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)")));
                 };
                 runScenario(QStringLiteral("hand-over"), 10, temp, install_dir, data_dir);
                 before_helper = {};
@@ -671,6 +673,30 @@ private slots:
                      QByteArray("version-1"));
             QCOMPARE(readSampleSqliteMarker(data_dir + QStringLiteral("/library.sqlite3")),
                      QStringLiteral("v1-intact-row"));
+        }
+
+        // --- Subcase E: the new version never ran: what the person changed meanwhile stays ---
+        {
+            QTemporaryDir temp;
+            QString install_dir;
+            QString data_dir;
+            HANDLE held = INVALID_HANDLE_VALUE;
+            before_helper = [&](const QString& data) {
+                writeFileBytes(data + QStringLiteral("/settings.ini"), QByteArray("theme=light\n"));
+                const auto file =
+                    QDir::toNativeSeparators(install_dir) + QStringLiteral("\\obsolete.txt");
+                held = CreateFileW(file.toStdWString().c_str(), GENERIC_READ, 0, nullptr,
+                                   OPEN_EXISTING, 0, nullptr);
+                QVERIFY(held != INVALID_HANDLE_VALUE);
+            };
+            runScenario(QStringLiteral("healthy"), 7, temp, install_dir, data_dir);
+            before_helper = {};
+            CloseHandle(held);
+            QCOMPARE(readFileBytes(install_dir + QStringLiteral("/resource.txt")),
+                     QByteArray("version-1"));
+            QCOMPARE(readFileBytes(data_dir + QStringLiteral("/settings.ini")),
+                     QByteArray("theme=light\n"));
+            QVERIFY(!QFileInfo::exists(data_dir + QStringLiteral("/library.sqlite3.failed-0.5.0")));
         }
     }
 

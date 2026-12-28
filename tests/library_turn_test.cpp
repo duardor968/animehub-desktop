@@ -229,6 +229,16 @@ private slots:
         QCOMPARE(app::takeLibrary(lock, start), Turn::Failed);
     }
 
+#ifndef Q_OS_WIN
+    void aLockThatRootLeftIsAsGood() {
+        write(app::lockPath(data_), {});
+        QVERIFY(QFile::setPermissions(app::lockPath(data_), QFileDevice::ReadOwner));
+        FileLock lock(app::lockPath(data_));
+        QCOMPARE(lock.take(), FileLock::Take::Taken);
+        QVERIFY(!isFree());
+    }
+#endif
+
     void aSecondStartWaitsForTheFirstToListen() {
         Another first(data_);
         QVERIFY(first.does("lock"));
@@ -364,6 +374,22 @@ private slots:
         QVERIFY(first.ends());
     }
 
+    // No process of AnimeHub that can be seen has it: this one leaves itself out.
+    void theOneOfAnotherAccountCannotBeForced() {
+        FileLock other(app::lockPath(data_));
+        QCOMPARE(other.take(), FileLock::Take::Taken);
+        FileLock lock(app::lockPath(data_));
+        QString said;
+        QObject context;
+        answer(QStringLiteral("Cancelar"), &said, &context);
+        auto start = opened();
+        QCOMPARE(app::takeLibrary(lock, start, {.starting = 300ms}), Turn::Elsewhere);
+        QVERIFY2(said.startsWith(QStringLiteral("AnimeHub está abierto con esta biblioteca en "
+                                                "otra cuenta o en otro equipo.")) &&
+                     !said.contains(QStringLiteral("Forzar cierre")),
+                 qPrintable(said));
+    }
+
     // The dialog goes by itself when there is nothing left to wait for.
     void theDialogGoesWithTheWait() {
         Another first(data_);
@@ -410,6 +436,32 @@ private slots:
         QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
         QVERIFY(left);
         QVERIFY(!QFileInfo::exists(aside));
+    }
+
+    void aCopyThatTheUpdaterMovedAsideIsToldToQuit_data() {
+        QTest::addColumn<QByteArray>("has");
+        QTest::addColumn<bool>("updated");
+        QTest::newRow("before 1.0, by the icon") << QByteArray("open") << false;
+        QTest::newRow("with the lock, by the updater") << QByteArray("lock") << true;
+    }
+    void aCopyThatTheUpdaterMovedAsideIsToldToQuit() {
+        QFETCH(QByteArray, has);
+        QFETCH(bool, updated);
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto aside = install + QStringLiteral("/.update/backup");
+        QVERIFY(QDir().mkpath(aside));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                            aside + QStringLiteral("/AnimeHub.exe")));
+        Another earlier(data_, aside + QStringLiteral("/AnimeHub.exe"));
+        QVERIFY(earlier.does(has));
+        QVERIFY(earlier.does("listen"));
+        QTimer::singleShot(600ms, this, [&earlier] { earlier.tell("exit"); });
+        FileLock lock(app::lockPath(data_));
+        auto start = opened();
+        start.installFolder = install;
+        start.updated = updated;
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
+        QVERIFY(earlier.hears("got quit"));
     }
 
     // It has another profile, or could not open the library and says so: 0.7.1 opened twice.
@@ -495,6 +547,22 @@ private slots:
         QCOMPARE(isFree(), turn != Turn::Mine);
         // One that came back before the updater was told to end would wait here in vain.
         QVERIFY(ends ? updater.ends() : updater.runs());
+    }
+    // As AnimeHub closes: at the end of the update nobody is started.
+    void anUpdateThatStartsNobodyIsWaitedFor() {
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto helper = install + QStringLiteral("/.update/AnimeHubUpdater-run.exe");
+        write(install + QStringLiteral("/.update/plan.json"),
+              R"({"newVersion":"1.0.0","verifyToken":"nobody"})");
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), helper));
+        Another updater(data_, helper);
+        QVERIFY(updater.does("updating"));
+        QTimer::singleShot(900ms, this, [&updater] { updater.tell("exit"); });
+        FileLock lock(app::lockPath(data_));
+        auto start = opened();
+        start.installFolder = install;
+        QCOMPARE(app::takeLibrary(lock, start, {.updating = 300ms}), Turn::Mine);
+        QVERIFY(!start.updated);
     }
     // A plan that nobody applies was left by an update that was cut short.
     void anUpdateThatWasCutShortIsNotWaitedFor() {

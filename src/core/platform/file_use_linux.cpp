@@ -5,7 +5,9 @@
 #include <QFileInfo>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #include <algorithm>
 #include <cctype>
@@ -45,9 +47,14 @@ std::optional<bool> anyProcessUsing(const struct stat& wanted, Matches matches) 
             continue;
         }
         while (const auto* file = readdir(files.get())) {
-            struct stat open{};
-            if (file->d_name[0] != '.' && stat((folder + file->d_name).c_str(), &open) == 0 &&
-                open.st_dev == wanted.st_dev && open.st_ino == wanted.st_ino) {
+            // What the kernel knows already: a network folder that does not answer would hold a
+            // stat() of any program's file in it for good.
+            struct statx open{};
+            if (file->d_name[0] != '.' &&
+                statx(AT_FDCWD, (folder + file->d_name).c_str(), AT_STATX_DONT_SYNC, STATX_INO,
+                      &open) == 0 &&
+                makedev(open.stx_dev_major, open.stx_dev_minor) == wanted.st_dev &&
+                open.stx_ino == wanted.st_ino) {
                 if (matches(QString::fromLatin1(id))) {
                     return true;
                 }
