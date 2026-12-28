@@ -12,8 +12,6 @@ T.Button {
     property string hint
     // What it does cannot be undone: its text in red.
     property bool destructive: false
-    // The pages that still ask for it (every body reads over a picture by itself).
-    property bool onArt: false
 
     // As a piece of a Bar, which says what they are; `narrowed`, down to its icon.
     property bool wanted: true

@@ -5,7 +5,7 @@ import "." as Own
 // An icon button, quiet until the pointer is on it. Its text names it for screen readers and shows
 // as its tooltip.
 Own.Button {
-    flat: !onArt
+    flat: true
     icon.width: 18
     icon.height: 18
 }

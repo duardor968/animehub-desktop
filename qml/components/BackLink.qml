@@ -11,7 +11,7 @@ Button {
     onPressed: used = true
     onHoveredChanged: if (!hovered) used = false
 
-    flat: !onArt
+    flat: true
     leftPadding: 10
     icon.source: Theme.source(Theme.icon.chevronLeft)
     icon.width: 12

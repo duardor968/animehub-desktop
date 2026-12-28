@@ -37,7 +37,7 @@ T.ItemDelegate {
 
     background: Rectangle {
         implicitHeight: 40
-        radius: Tokens.fieldRadius
+        radius: Tokens.rowRadius
         color: Tokens.layer(control.highlighted ? (control.hovered ? 0.12 : 0.09)
                             : control.down ? 0.035 : control.hovered ? 0.06 : 0)
         border.width: control.highlighted ? Tokens.outline : 0

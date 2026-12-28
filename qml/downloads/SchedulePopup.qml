@@ -290,7 +290,6 @@ Popup {
             spacing: 8
 
             Button {
-                height: Tokens.primaryHeight
                 text: "Cancelar"
                 onClicked: root.close()
             }

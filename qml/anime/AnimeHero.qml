@@ -33,9 +33,9 @@ Item {
     function focusTitle(reason) { title.forceActiveFocus(reason) }
 
     BackLink {
-        onArt: root.overArt
+        flat: !root.overArt
         visible: root.origin !== null
-        x: onArt ? 0 : -leftPadding
+        x: flat ? -leftPadding : 0
         y: root.clear + 8
         width: Math.min(implicitWidth, root.width, 340)
         text: root.origin?.text ?? ""

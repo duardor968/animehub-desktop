@@ -9,7 +9,7 @@ T.DialogButtonBox {
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     contentWidth: (contentItem as ListView)?.contentWidth ?? 0
-    contentHeight: Tokens.primaryHeight
+    contentHeight: Tokens.controlHeight
     spacing: 8
     padding: 24
     topPadding: 4

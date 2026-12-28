@@ -5,8 +5,6 @@ import QtQuick
 Bar {
     id: group
 
-    property bool onArt: false
-
     function step(by: int): bool {
         let at = shown.findIndex(choice => choice.activeFocus) + by
         while (shown[at]?.enabled === false)

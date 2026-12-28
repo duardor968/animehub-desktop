@@ -9,7 +9,6 @@ Bar {
     property string text
     property string iconSource
     property bool highlighted: false
-    property bool onArt: false
     property T.Menu menu: null
     property string menuText: "Más opciones"
     // What the action's half says of itself, and its name where its text is cut short.

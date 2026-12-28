@@ -859,8 +859,8 @@ Item {
         function test_dialogButtons() {
             dialog.open()
             tryVerify(() => dialog.opened)
-            compare(accept.height, Tokens.primaryHeight)
-            compare(cancel.height, Tokens.primaryHeight)
+            compare(accept.height, Tokens.controlHeight)
+            compare(cancel.height, Tokens.controlHeight)
             // The action, then Cancelar, against the right edge.
             const first = accept.mapToItem(root, 0, 0).x
             const second = cancel.mapToItem(root, 0, 0).x

@@ -121,8 +121,8 @@ Item {
         height: Math.max(300, Tokens.topBarHeight + 60 + Math.max(poster.height, words.height)) + 30
 
         BackLink {
-            onArt: head.pictured && !Tokens.contrast
-            x: onArt ? 0 : -leftPadding
+            flat: !head.pictured || Tokens.contrast
+            x: flat ? -leftPadding : 0
             y: Tokens.topBarHeight + 8
             text: root.origin?.text ?? ""
             onClicked: root.origin.go()

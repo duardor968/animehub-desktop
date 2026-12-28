@@ -117,10 +117,8 @@ QtObject {
     readonly property int controlHeight: 44
     readonly property int quietHeight: 36
     readonly property int controlRadius: 12
-    // The pages that still tell them apart.
-    readonly property int primaryHeight: controlHeight
-    // A row's fill under the pointer.
-    readonly property int fieldRadius: 8
+    // The fill of a row under the pointer.
+    readonly property int rowRadius: 8
     readonly property int overlayRadius: 12
     readonly property int pictureRadius: 10
 

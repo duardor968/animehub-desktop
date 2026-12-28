@@ -109,6 +109,6 @@ Item {
         width: parent.width - x
         height: parent.height + 1
 
-        FocusRing { target: root; radiusInside: Tokens.fieldRadius; inset: true }
+        FocusRing { target: root; radiusInside: Tokens.rowRadius; inset: true }
     }
 }
