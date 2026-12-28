@@ -17,6 +17,7 @@ ColumnLayout {
 
     visible: !hidden
     spacing: 0
+    Component.onCompleted: if (visible) app.storage.readDisk()
 
     RowLayout {
         Layout.fillWidth: true
@@ -42,6 +43,7 @@ ColumnLayout {
     SettingRow {
         label: "Carpeta de descargas"
         detail: root.settings.nativeDownloadDirectory
+        value: root.app.storage.freeText
 
         Button {
             text: "Cambiar…"
@@ -102,6 +104,6 @@ ColumnLayout {
         id: folder
         title: "Carpeta de descargas"
         currentFolder: (root.windows ? "file:///" : "file://") + root.settings.downloadDirectory
-        onAccepted: root.settings.downloadDirectory = root.app.localPath(selectedFolder)
+        onAccepted: root.app.changeDownloadFolder(root.app.localPath(selectedFolder))
     }
 }

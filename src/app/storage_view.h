@@ -41,6 +41,8 @@ class StorageView final : public QAbstractListModel {
     // is not and what is free, and the shares of it that the first two take (0 to 1). Empty and 0
     // until it is read, or if it is gone.
     Q_PROPERTY(QString diskText READ diskText NOTIFY changed)
+    // Only what it has free, "120 GB libres", told with the view closed too.
+    Q_PROPERTY(QString freeText READ freeText NOTIFY freeTextChanged FINAL)
     Q_PROPERTY(QString diskOwnText READ diskOwnText NOTIFY changed)
     Q_PROPERTY(QString diskOtherText READ diskOtherText NOTIFY changed)
     // Of the total, what is on other disks: "3,2 GB en otros discos"; empty with nothing.
@@ -118,6 +120,10 @@ public:
     }
     [[nodiscard]] QString keptText() const;
     [[nodiscard]] QString diskText() const;
+    [[nodiscard]] QString freeText() const;
+    // What stays in a folder that is no longer the downloads one, since nothing is moved: "23
+    // episodios y 4 descargas sin terminar siguen en D:\Anime"; empty with nothing.
+    [[nodiscard]] QString leftIn(const QString& folder) const;
     [[nodiscard]] QString diskOwnText() const;
     [[nodiscard]] QString diskOtherText() const;
     [[nodiscard]] QString elsewhereText() const;
@@ -168,6 +174,7 @@ public:
 signals:
     void activeChanged();
     void changed();
+    void freeTextChanged();
     void sortChanged();
     void busyChanged();
     void pendingChanged();

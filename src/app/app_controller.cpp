@@ -1309,6 +1309,18 @@ void AppController::quit() {
     });
 }
 
+void AppController::changeDownloadFolder(const QString& folder) {
+    const auto before = settings_->downloadDirectory();
+    settings_->setDownloadDirectory(folder);
+    if (settings_->downloadDirectory() == before) {
+        return;
+    }
+    storage_view_->readDisk();
+    if (const auto left = storage_view_->leftIn(before); !left.isEmpty()) {
+        emit message(left, false);
+    }
+}
+
 bool AppController::openDownloadFolder() {
     if (paths_.isolated || paths_.smoke) {
         return true; // a test opens nothing outside itself

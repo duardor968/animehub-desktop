@@ -234,6 +234,8 @@ public:
     // The person leaves: with downloads in progress the window asks first (quitDecisionNeeded).
     Q_INVOKABLE void requestQuit();
     Q_INVOKABLE void quit();
+    // From now on, what is asked for goes there; what is in the one before stays, and it says so.
+    Q_INVOKABLE void changeDownloadFolder(const QString& folder);
     // False when it is not there.
     Q_INVOKABLE bool openDownloadFolder();
     Q_INVOKABLE void openDataDirectory();

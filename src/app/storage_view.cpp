@@ -252,6 +252,7 @@ void StorageView::readDisk() {
                     } else if (receiver->active_) {
                         emit receiver->changed(); // else, with the reading on its return
                     }
+                    emit receiver->freeTextChanged();
                 }
             },
             Qt::QueuedConnection);
@@ -599,6 +600,40 @@ QString StorageView::diskText() const {
     return hasDisk() ? QStringLiteral("%1 libres de %2")
                            .arg(display::bytes(disk_->free), display::bytes(disk_->total))
                      : QString();
+}
+
+QString StorageView::freeText() const {
+    return hasDisk() ? display::bytes(disk_->free) + QStringLiteral(" libres") : QString();
+}
+
+QString StorageView::leftIn(const QString& folder) const {
+    int kept = 0;
+    if (const auto files = library_.repository().episodeFiles()) {
+        kept = static_cast<int>(std::ranges::count_if(*files, [&folder](const auto& file) {
+            return util::isInside(std::get<2>(file), folder);
+        }));
+    }
+    // What is queued keeps the place it was given.
+    const auto tasks = downloads_.tasks();
+    const auto coming = std::ranges::count_if(tasks, [&folder](const downloads::Task& task) {
+        return task.state != downloads::TaskState::Completed &&
+               task.state != downloads::TaskState::Cancelled &&
+               util::isInside(task.targetPath, folder);
+    });
+    if (kept + coming == 0) {
+        return {};
+    }
+    QStringList parts;
+    if (kept > 0) {
+        parts.append(episodes(kept));
+    }
+    if (coming > 0) {
+        parts.append(coming == 1 ? QStringLiteral("1 descarga sin terminar")
+                                 : QStringLiteral("%1 descargas sin terminar").arg(coming));
+    }
+    return parts.join(QStringLiteral(" y ")) +
+           (kept + coming == 1 ? QStringLiteral(" sigue en ") : QStringLiteral(" siguen en ")) +
+           QDir::toNativeSeparators(folder);
 }
 
 double StorageView::diskShare() const {

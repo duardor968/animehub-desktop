@@ -16,6 +16,8 @@ SettingsPage {
     readonly property bool jdAccount: settings.jdownloader === AppSettings.Remote
     readonly property bool jdLocal: settings.jdownloader === AppSettings.Local
 
+    onShownChanged: if (shown) app.storage.readDisk()
+
     // Some of the servers, and why the ones that cannot be used cannot, on the same line.
     component Servers: Flow {
         id: servers
@@ -79,6 +81,7 @@ SettingsPage {
     SettingRow {
         label: "Carpeta"
         detail: page.settings.nativeDownloadDirectory
+        value: page.app.storage.freeText
 
         Bar {
             Button {
@@ -324,7 +327,7 @@ SettingsPage {
         title: "Carpeta de descargas"
         // A Windows path starts with its drive, a Linux one with its "/".
         currentFolder: (Qt.platform.os === "windows" ? "file:///" : "file://") + page.settings.downloadDirectory
-        onAccepted: page.settings.downloadDirectory = page.app.localPath(selectedFolder)
+        onAccepted: page.app.changeDownloadFolder(page.app.localPath(selectedFolder))
     }
     FileDialog {
         id: jdFile

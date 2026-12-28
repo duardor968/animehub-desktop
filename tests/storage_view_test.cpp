@@ -452,6 +452,50 @@ private slots:
         QCOMPARE(page.view->selectedCount(), 0);
     }
 
+    // Another folder for the downloads moves nothing: it says what stays in the one before.
+    void saysWhatStaysInTheFolderBefore() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 5, 0));
+        const auto before = fixture.downloads;
+        const auto said = [&](const QString& what) {
+            return what + QDir::toNativeSeparators(before);
+        };
+        page.show();
+        QCOMPARE(page.view->leftIn(before), QString());
+        fixture.keep(kA, 1);
+        QCOMPARE(page.view->leftIn(before), said(QStringLiteral("1 episodio sigue en ")));
+        fixture.keep(kA, 2);
+        QVERIFY(fixture.manager->enqueue(kA, 3, QStringLiteral("Anime"),
+                                         animehub::downloads::TaskOrigin::Manual));
+        QCOMPARE(page.view->leftIn(before),
+                 said(QStringLiteral("2 episodios y 1 descarga sin terminar siguen en ")));
+        QCOMPARE(page.view->leftIn(before + QStringLiteral("/other")), QString());
+
+        // With no episode in it yet, what is queued still counts.
+        Page queued;
+        QVERIFY(queued.fixture.add(kA, QStringLiteral("Anime"), 5, 0));
+        QVERIFY(queued.fixture.manager->enqueue(kA, 1, QStringLiteral("Anime"),
+                                                animehub::downloads::TaskOrigin::Manual));
+        queued.show();
+        const auto folder = queued.fixture.downloads;
+        QCOMPARE(queued.view->leftIn(folder), QStringLiteral("1 descarga sin terminar sigue en ") +
+                                                  QDir::toNativeSeparators(folder));
+    }
+
+    // What is free is said with the page of the disk closed too.
+    void readsWhatIsFreeWithThePageClosed() {
+        Page page;
+        page.show();
+        page.view->setActive(false);
+        QTRY_VERIFY(!page.view->freeText().isEmpty());
+        QSignalSpy told(page.view.get(), &StorageView::freeTextChanged);
+        page.view->readDisk();
+        QVERIFY(told.wait());
+        QCOMPARE(page.view->freeText(),
+                 app::display::bytes(25 * kGigabyte) + QStringLiteral(" libres"));
+    }
+
     void saysWhyNothingCanGo() {
         Page page;
         auto& fixture = page.fixture;
