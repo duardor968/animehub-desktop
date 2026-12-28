@@ -396,9 +396,10 @@ private slots:
         const auto id = *manager_->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
         QTRY_VERIFY_WITH_TIMEOUT(taskOf(id)->bytesDone >= 1024 * 1024, kAria2Timeout);
         // Wait for aria2's auto-save-interval=1 to flush the 1 MiB piece into `.mega.aria2` so
-        // restart resumes past 1 MiB without waiting for forceShutdown's 3 s sleep.
+        // restart resumes past 1 MiB without waiting for forceShutdown's 3 s sleep. On a machine
+        // whose disk is behind it has taken a minute.
         const auto control = taskOf(id)->targetPath + QStringLiteral(".mega.aria2");
-        QTRY_VERIFY_WITH_TIMEOUT(aria2ControlHasCompletedPiece(control), kAria2Timeout);
+        QTRY_VERIFY_WITH_TIMEOUT(aria2ControlHasCompletedPiece(control), 4 * kAria2Timeout);
         const auto resumed_from = taskOf(id)->bytesDone;
         // Quit as AnimeHub does: aria2 is asked to save its session before it exits.
         bool stopped = false;
