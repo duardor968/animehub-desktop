@@ -132,7 +132,8 @@ animehub_add_test(app-controller-test app_controller_test.cpp
   ../src/app/app_settings.cpp ../src/app/backup_view.cpp ../src/app/card_model.cpp
   ../src/app/catalog_view.cpp ../src/app/display.cpp ../src/app/download_series_model.cpp
   ../src/app/downloads_view.cpp ../src/app/episode_model.cpp ../src/app/history_view.cpp
-  ../src/app/jdownloader_view.cpp ../src/app/library_model.cpp ../src/app/notice_actions.cpp
+  ../src/app/jdownloader_view.cpp ../src/app/library_model.cpp ../src/app/library_turn.cpp
+  ../src/app/notice_actions.cpp
   ../src/app/notice_posters.cpp ../src/app/notices.cpp ../src/app/proxy_view.cpp
   ../src/app/remote_view.cpp ../src/app/schedule.cpp ../src/app/search_view.cpp
   ../src/app/shell.cpp ../src/app/speed_history.cpp ../src/app/stats_view.cpp
