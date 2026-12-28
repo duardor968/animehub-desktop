@@ -58,7 +58,8 @@ public:
     enum class Period { Week, Month, Year, All };
     Q_ENUM(Period)
 
-    explicit StatsView(library::LibraryService& library, QObject* parent = nullptr);
+    explicit StatsView(library::LibraryService& library, QObject* parent = nullptr,
+                       std::function<QDate()> today = QDate::currentDate);
 
     [[nodiscard]] bool active() const {
         return active_;
@@ -123,6 +124,7 @@ private:
     Period period_ = Period::Week;
     QDate start_;                    // of the period asked for; not used by All
     std::pair<Period, QDate> shown_; // what the figures are of; not valid before the first ones
+    std::function<QDate()> now_;
     QDate today_;
     QDate first_day_; // of the history; not valid without one
     bool active_ = false;

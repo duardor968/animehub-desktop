@@ -930,6 +930,83 @@ private slots:
         QVERIFY(!days->contains(QDate(2026, 2, 11)));
     }
 
+    // A week is compared with one by its totals: they are those its own page shows, over a change
+    // of the clocks and of year too.
+    void totalsAreThoseOfTheStatistics_data() {
+        QTest::addColumn<QByteArray>("zone");
+        QTest::addColumn<QDate>("monday");
+        QTest::newRow("the clocks go forward") << QByteArray("Europe/Madrid") << QDate(2026, 3, 23);
+        QTest::newRow("the clocks go back") << QByteArray("Europe/Madrid") << QDate(2026, 10, 19);
+        QTest::newRow("at midnight") << QByteArray("America/Havana") << QDate(2026, 3, 2);
+        QTest::newRow("a new year") << QByteArray("Europe/Madrid") << QDate(2025, 12, 29);
+    }
+    void totalsAreThoseOfTheStatistics() {
+        QFETCH(QByteArray, zone);
+        QFETCH(QDate, monday);
+#ifndef Q_OS_WIN // where the zone of a process cannot be changed
+        const auto former = qgetenv("TZ");
+        const auto restore = qScopeGuard([&former] {
+            former.isNull() ? qunsetenv("TZ") : qputenv("TZ", former);
+            tzset();
+        });
+        qputenv("TZ", zone);
+        tzset();
+#endif
+        const auto moment = [](const QDate& day, int hour, int minute) {
+            return QDateTime(day, QTime(hour, minute)).toMSecsSinceEpoch();
+        };
+        const auto player = QStringLiteral("player");
+        const auto marked = QStringLiteral("marked");
+        const auto sunday = monday.addDays(6);
+        const auto film = QStringLiteral("film");
+        const auto gone = QStringLiteral("gone");
+        add(film, 1);
+        QVERIFY(database_->run(
+            QStringLiteral("UPDATE anime SET category = 'Película' WHERE slug = 'film'")));
+        add(gone, 2);
+        view(kSlug, 1, player, moment(monday.addDays(-1), 23, 59), kEpisode, true); // before
+        view(kSlug, 2, player, moment(monday, 3, 0), kEpisode, true);
+        view(kSlug, 2, player, moment(sunday, 20, 0), kEpisode, true); // again: one episode
+        view(kSlug, 3, player, moment(sunday, 23, 59), kEpisode, true);
+        view(kSlug, 4, player, moment(sunday.addDays(1), 0, 30), kEpisode, true); // after
+        view(kSlug, 5, player, moment(sunday, 12, 0), 5 * kMinute, false);        // not to its end
+        view(kSlug, 6, marked, moment(sunday, 13, 0), 0, true);
+        view(film, 1, marked, moment(sunday, 14, 0), 0, true);
+        // Marked at once: nobody knows when. And out of the library, only its time counts.
+        view(kSlug, 7, marked, moment(sunday, 15, 0), 0, true);
+        view(kSlug, 8, marked, moment(sunday, 15, 0), 0, true);
+        view(gone, 1, player, moment(sunday, 16, 0), kEpisode, true);
+        for (const int number : {1, 2, 3, 4, 6, 7, 8}) {
+            QVERIFY(library_->setWatchState(kSlug, number, WatchState::Watched));
+        }
+        QVERIFY(library_->setWatchState(film, 1, WatchState::Watched));
+        QVERIFY(library_->setWatchState(gone, 1, WatchState::Watched));
+        QVERIFY(library_->setInLibrary(gone, false));
+
+        const auto& history = library_->history();
+        const auto same = [&](const QDate& from, const QDate& to) {
+            const auto whole = history.statistics(from, to);
+            const auto totals = history.totals(from, to);
+            return whole && totals &&
+                   *totals == History::Totals{.watchedMs = whole->watchedMs,
+                                              .estimatedMs = whole->estimatedMs,
+                                              .episodes = whole->episodes};
+        };
+        QCOMPARE(*history.totals(monday, sunday),
+                 (History::Totals{.watchedMs = 4 * kEpisode + 5 * kMinute,
+                                  .estimatedMs = kEpisode + 90 * kMinute,
+                                  .episodes = 4}));
+        for (int week = -1; week <= 1; ++week) {
+            QVERIFY(same(monday.addDays(7 * week), sunday.addDays(7 * week)));
+        }
+        // With what the others of its work last.
+        QVERIFY(database_->run(QStringLiteral(
+            "UPDATE episode SET duration_ms = 600000 WHERE slug = 'frieren' AND number = 9")));
+        QCOMPARE(history.totals(monday, sunday)->estimatedMs, 100 * kMinute);
+        QVERIFY(same(monday, sunday));
+        QCOMPARE(*history.totals(monday.addDays(-70), monday.addDays(-64)), History::Totals{});
+    }
+
     // Works that took the same go by title, and by what the number in it is worth.
     void worksOfTheSameTimeGoByTitle() {
         for (const auto* slug : {"saga 10", "saga 9"}) {
@@ -1142,12 +1219,14 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         const auto today = QDate::currentDate();
         const auto next = history.page({}, {}, 5000)->next;
         QVERIFY(next);
-        const std::array<std::pair<const char*, std::function<bool()>>, 8> questions{
+        const std::array<std::pair<const char*, std::function<bool()>>, 9> questions{
             {{"first page", [&] { return history.page({}, {}, 50).has_value(); }},
              {"a page far back", [&] { return history.page({}, next, 50).has_value(); }},
              {"an anime's page",
               [&] { return history.page(QStringLiteral("work-7"), {}, 50).has_value(); }},
              {"week", [&] { return history.statistics(today.addDays(-6), today).has_value(); }},
+             {"the week before",
+              [&] { return history.totals(today.addDays(-13), today.addDays(-7)).has_value(); }},
              {"year", [&] { return history.statistics(today.addDays(-364), today).has_value(); }},
              {"all", [&] { return history.statistics()->episodes == 20'000; }},
              {"days", [&] { return history.playedDays()->size() > 1000; }},

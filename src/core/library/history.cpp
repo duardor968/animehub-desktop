@@ -84,6 +84,26 @@ private:
     QList<qint64> films_;
 };
 
+bool isFilm(const QString& category) {
+    return category == u"Película";
+}
+
+// Every length known.
+Stored<Lengths> lengthsOf(storage::Database& database) {
+    auto known = database.run(QStringLiteral("SELECT e.slug, e.duration_ms, a.category FROM "
+                                             "episode e JOIN anime a ON a.slug = e.slug WHERE "
+                                             "e.duration_ms > 0"));
+    if (!known) {
+        return std::unexpected(known.error());
+    }
+    Lengths lengths;
+    while (known->next()) {
+        lengths.add(known->value(0).toString(), isFilm(known->value(2).toString()),
+                    known->value(1).toLongLong());
+    }
+    return lengths;
+}
+
 QDate localDay(qint64 ms) {
     return QDateTime::fromMSecsSinceEpoch(ms).date();
 }
@@ -576,7 +596,7 @@ WHERE a.in_library = 1 OR a.slug IN (SELECT slug FROM viewing)
         if (!works->value(10).isNull()) {
             tally.last = works->value(10).toDouble();
         }
-        tally.film = works->value(11).toString() == u"Película";
+        tally.film = isFilm(works->value(11).toString());
         entry.backdropUrl = QUrl(works->value(12).toString());
         by_slug.insert(entry.slug, tallies.size());
         tallies.append(std::move(tally));
@@ -597,20 +617,6 @@ WHERE a.in_library = 1 OR a.slug IN (SELECT slug FROM viewing)
     }
     times->finish();
 
-    Lengths lengths;
-    auto known = database_.run(QStringLiteral("SELECT slug, duration_ms FROM episode WHERE "
-                                              "duration_ms > 0"));
-    if (!known) {
-        return std::unexpected(known.error());
-    }
-    while (known->next()) {
-        const auto slug = known->value(0).toString();
-        const auto work = by_slug.constFind(slug);
-        lengths.add(slug, work != by_slug.cend() && tallies.at(*work).film,
-                    known->value(1).toLongLong());
-    }
-    known->finish();
-
     // Every episode the library counts as watched: when it was first finished, ever and within
     // the span, and how long of it was played, ever.
     auto episodes = database_.run(QStringLiteral(R"sql(
@@ -630,9 +636,9 @@ GROUP BY e.slug, e.number
     if (!episodes) {
         return std::unexpected(episodes.error());
     }
+    QList<qsizetype> untimed; // the work of each whose length nobody knows
     while (episodes->next()) {
-        const auto slug = episodes->value(0).toString();
-        const auto work = by_slug.constFind(slug);
+        const auto work = by_slug.constFind(episodes->value(0).toString());
         if (work == by_slug.cend()) {
             continue;
         }
@@ -654,11 +660,24 @@ GROUP BY e.slug, e.number
             }
         }
         if ((everything || in_span) && episodes->value(5).toLongLong() == 0) {
-            const auto length = episodes->value(2).toLongLong();
-            tally.estimatedMs += length > 0 ? length : lengths.of(slug, tally.film);
+            if (const auto length = episodes->value(2).toLongLong(); length > 0) {
+                tally.estimatedMs += length;
+            } else {
+                untimed.append(*work);
+            }
         }
     }
     episodes->finish();
+    if (!untimed.isEmpty()) {
+        auto lengths = lengthsOf(database_);
+        if (!lengths) {
+            return std::unexpected(lengths.error());
+        }
+        for (const auto work : std::as_const(untimed)) {
+            auto& tally = tallies[work];
+            tally.estimatedMs += lengths->of(tally.entry.slug, tally.film);
+        }
+    }
 
     for (const auto& work : std::as_const(tallies)) {
         const int watched = everything ? work.entry.watchedEpisodes : work.inSpan;
@@ -709,6 +728,61 @@ GROUP BY e.slug, e.number
                                              .date = localDay(first->value(2).toLongLong())};
     }
     return statistics;
+}
+
+Stored<History::Totals> History::totals(const QDate& from, const QDate& to) const {
+    const auto start = startOf(from);
+    const auto end = startOf(to.addDays(1));
+    Totals totals;
+    auto time = database_.run(QStringLiteral("SELECT COALESCE(SUM(watched_ms), 0) FROM viewing "
+                                             "WHERE ended_at >= ? AND ended_at < ?"),
+                              {start, end});
+    if (!time) {
+        return std::unexpected(time.error());
+    }
+    time->next();
+    totals.watchedMs = time->value(0).toLongLong();
+    time->finish();
+
+    // The episodes finished in the span, from its few viewings and not from the whole library.
+    auto episodes = database_.run(QStringLiteral(R"sql(
+SELECT e.slug, e.duration_ms, a.category,
+       EXISTS(SELECT 1 FROM viewing o WHERE o.slug = e.slug AND o.number = e.number AND
+              o.watched_ms > 0)
+FROM (SELECT DISTINCT v.slug, v.number FROM viewing v
+      WHERE v.ended_at >= ? AND v.ended_at < ? AND v.finished = 1 AND %1) s
+JOIN episode e ON e.slug = s.slug AND e.number = s.number AND e.state = 2
+JOIN anime a ON a.slug = e.slug AND a.in_library = 1
+)sql")
+                                      .arg(dated()),
+                                  {start, end});
+    if (!episodes) {
+        return std::unexpected(episodes.error());
+    }
+    QList<std::pair<QString, bool>> untimed; // whose length nobody knows: its work, and if a film
+    while (episodes->next()) {
+        ++totals.episodes;
+        if (episodes->value(3).toBool()) {
+            continue;
+        }
+        if (const auto length = episodes->value(1).toLongLong(); length > 0) {
+            totals.estimatedMs += length;
+        } else {
+            untimed.append({episodes->value(0).toString(), isFilm(episodes->value(2).toString())});
+        }
+    }
+    episodes->finish();
+    if (untimed.isEmpty()) {
+        return totals;
+    }
+    auto lengths = lengthsOf(database_);
+    if (!lengths) {
+        return std::unexpected(lengths.error());
+    }
+    for (const auto& [slug, film] : std::as_const(untimed)) {
+        totals.estimatedMs += lengths->of(slug, film);
+    }
+    return totals;
 }
 
 Stored<QList<QDate>> History::playedDays() const {

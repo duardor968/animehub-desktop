@@ -624,7 +624,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         Fixture f;
         QVERIFY(f.open());
         f.add(QStringLiteral("Frieren"), 28, QStringLiteral("Drama"));
-        const auto monday = QDate::currentDate().addDays(1 - QDate::currentDate().dayOfWeek());
+        const QDate monday(2026, 1, 5); // the last one has the new year in it
         int number = 0;
         const auto play = [&](const QDate& day, int episodes) {
             for (int i = 0; i < episodes; ++i) {
@@ -634,7 +634,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         play(monday.addDays(-15), 2); // two weeks before the last
         play(monday.addDays(-7), 3);
         play(monday, 1);
-        StatsView stats(*f.service);
+        StatsView stats(*f.service, nullptr, [monday] { return monday.addDays(2); });
         const auto detail = [&stats](const char* key) {
             return named(stats.figures(), QString::fromLatin1(key))
                 .value(QStringLiteral("detail"))
@@ -648,10 +648,7 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QTRY_VERIFY(!stats.loading());
         // Not over: it is no less yet.
         QCOMPARE(details(), both("La semana pasada, 1 h 12 min", "La semana pasada, 3"));
-        const auto again = [&] {
-            f.service->announce(QStringLiteral("frieren"));
-            QTest::qWait(400);
-        };
+        const auto again = [&f] { f.service->announce(QStringLiteral("frieren")); };
         play(monday, 2);
         again();
         QTRY_COMPARE(details(),

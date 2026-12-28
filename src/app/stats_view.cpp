@@ -382,8 +382,9 @@ QVariantList highlightsOf(const Statistics& statistics, const QVariantList& mont
 
 } // namespace
 
-StatsView::StatsView(library::LibraryService& library, QObject* parent)
-    : QObject(parent), library_(library), today_(QDate::currentDate()) {
+StatsView::StatsView(library::LibraryService& library, QObject* parent,
+                     std::function<QDate()> today)
+    : QObject(parent), library_(library), now_(std::move(today)), today_(now_()) {
     start_ = startOf(today_);
     refresh_timer_.setSingleShot(true);
     refresh_timer_.setInterval(kRefreshDelayMs);
@@ -423,7 +424,7 @@ void StatsView::setPeriod(Period period) {
         return;
     }
     period_ = period;
-    start_ = startOf(QDate::currentDate());
+    start_ = startOf(now_());
     emit periodChanged();
     if (active_) {
         refresh();
@@ -490,13 +491,13 @@ struct StatsView::Answer {
     Statistics statistics;
     QDate firstDay;
     QList<QDate> playedDays;
-    std::optional<Statistics> weekBefore; // of a week
+    std::optional<library::History::Totals> weekBefore; // of a week
     bool empty = false;
 };
 
 void StatsView::refresh() {
     refresh_timer_.stop();
-    const auto now = QDate::currentDate();
+    const auto now = now_();
     // At midnight, the week on view goes on being this one.
     if (now != today_) {
         if (start_ == startOf(today_)) {
@@ -518,13 +519,13 @@ void StatsView::refresh() {
             if (!statistics) {
                 return std::unexpected(statistics.error());
             }
-            std::optional<Statistics> before;
+            std::optional<library::History::Totals> before;
             if (week) {
-                auto last = history.statistics(from.addDays(-7), from.addDays(-1));
+                const auto last = history.totals(from.addDays(-7), from.addDays(-1));
                 if (!last) {
                     return std::unexpected(last.error());
                 }
-                before = std::move(*last);
+                before = *last;
             }
             const auto first_day = history.firstDay();
             if (!first_day) {
@@ -545,7 +546,7 @@ void StatsView::refresh() {
             return Answer{.statistics = std::move(*statistics),
                           .firstDay = *first_day,
                           .playedDays = std::move(*played),
-                          .weekBefore = std::move(before),
+                          .weekBefore = before,
                           .empty = empty};
         },
         [this, request = ++request_](const storage::Stored<Answer>& answer) {
@@ -594,7 +595,7 @@ void StatsView::show(const Answer& answer) {
     auto episodes_detail = undated(statistics.undatedEpisodes);
     if (const auto& before = answer.weekBefore) {
         const Weeks weeks{.goesOn = last() >= today_};
-        const auto minutes = [](const Statistics& week) {
+        const auto minutes = [](const auto& week) {
             return (toldMs(week.watchedMs, week.estimatedMs) + 30'000) / 60'000;
         };
         time_detail = weeks.compare(

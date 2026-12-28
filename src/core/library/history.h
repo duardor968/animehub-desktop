@@ -176,6 +176,15 @@ public:
 
     // From `from` to `to`, both included, in local days; without them, everything.
     [[nodiscard]] Stored<Statistics> statistics(const QDate& from = {}, const QDate& to = {}) const;
+    // Of them, for a span to be compared with: what was played, the estimate and the episodes.
+    struct Totals {
+        qint64 watchedMs = 0;
+        qint64 estimatedMs = 0;
+        int episodes = 0;
+
+        bool operator==(const Totals&) const = default;
+    };
+    [[nodiscard]] Stored<Totals> totals(const QDate& from, const QDate& to) const;
     // The days something was played, in order.
     [[nodiscard]] Stored<QList<QDate>> playedDays() const;
     // The first day with something that has a date; not valid without any.
