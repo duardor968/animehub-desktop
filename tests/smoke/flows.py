@@ -234,10 +234,20 @@ def downloads_order(app):
     app.until("the episodes in a table", lambda: app.sees("Ep. 1"))
     app.click(**head(SECOND))
 
+    # Half set it stops nothing: it counts once it is left.
     app.click(name="scheduleTriggerButton")
     app.click("Franja horaria")
-    app.click("Aplicar horario de descargas")
+    app.settle()
+    expect(not app.js("app.downloads.scheduleBlocked") and not held(), "nothing stops on the way to it")
+    app.key("Esc")
     app.until("out of its hours nothing transfers", held)
+    app.click(name="scheduleTriggerButton")
+    app.click("Siempre", role="RadioButton")
+    app.settle()
+    expect(app.js("app.downloads.scheduleBlocked"), "nor starts")
+    app.click("Franja horaria")
+    app.key("Esc")
+    expect(app.js("app.downloads.scheduleBlocked"), "and the same hours again change nothing")
     app.click("Iniciar ahora")
     app.until("it starts all the same", lambda: not held())
     app.click("Volver al horario")
@@ -671,7 +681,7 @@ def downloads_ends(app):
 
 @flow("downloads-hours")
 def downloads_hours(app):
-    """The hours of the queue to the minute, written; ↑ and ↓ go by fives."""
+    """The hours of the queue, to the minute, taken whole when they are left; ↑ and ↓ go by fives."""
     def part(name):
         return {"like": name, "role": "EditableText"}
 
@@ -680,7 +690,11 @@ def downloads_hours(app):
 
     app.page("Descargas")
     app.click(name="scheduleTriggerButton")
+    app.key("Esc")
+    expect(minutes("scheduleMode") == 0, "opened and closed, it is as it was")
+    app.click(name="scheduleTriggerButton")
     app.click("Franja horaria")
+    expect(minutes("scheduleMode") == 0, "nothing yet")
     app.click(**part("Inicio, hora"))
     app.type("8")
     app.key("Tab")
@@ -691,36 +705,72 @@ def downloads_hours(app):
     app.type("27")
     app.key("Up")
     app.key("Up")
-    app.click("Aplicar horario de descargas")
+    expect(minutes("scheduleMode") == 0, "nothing of it before it is left")
+    app.key("Esc")
+    expect(minutes("scheduleMode") == 1, "within its hours")
     expect(minutes("scheduleStartMinute") == 8 * 60 + 37, "08:37, as written")
     expect(minutes("scheduleEndMinute") % 60 == 20, "from :27 up the list, to :25 and :20")
 
     app.click(name="scheduleTriggerButton")
     app.click(**part("Inicio, minutos"))
     app.key("Down")
-    app.click("Aplicar horario de descargas")
+    app.key("Tab")
+    expect(minutes("scheduleStartMinute") == 8 * 60 + 37, "one end alone is not a window")
+    app.key("Esc")
     expect(minutes("scheduleStartMinute") == 8 * 60 + 40, "the next five")
 
     app.click(name="scheduleTriggerButton")
     app.click(**part("Fin, minutos"))
     app.type("99")  # the second figure does not fit in an hour
-    app.js("apply()", name="schedulePopup")
+    app.key("Esc")
     end = minutes("scheduleEndMinute")
-    expect(end % 60 == 9, f"what was written, without leaving the field, not {end}")
+    expect(end % 60 == 9, f"what was being written as it was closed, not {end}")
 
     app.click(name="scheduleTriggerButton")
     app.click(**part("Fin, minutos"))
     app.key("Space")
     app.until("Space opens the list", lambda: app.sees("20", type="ItemDelegate"))
     app.key("Down", "Return")  # from :09, which is in the list while it is what there is
-    app.click("Aplicar horario de descargas")
-    expect(minutes("scheduleEndMinute") % 60 == 10, "the next one of the list")
-    app.click(name="scheduleTriggerButton")
+    app.until("the next one of the list", lambda: app.js("to % 60", name="schedulePopup") == 10)
     app.click(**part("Fin, minutos"))
     app.key("Space")
     app.click("20", type="ItemDelegate")
-    app.click("Aplicar horario de descargas")
-    expect(minutes("scheduleEndMinute") % 60 == 20, "the one chosen in the list")
+    app.until("the one chosen in the list", lambda: app.js("to % 60", name="schedulePopup") == 20)
+    app.key("Esc")
+    expect(minutes("scheduleEndMinute") % 60 == 20, "and taken")
+
+    # Hours that begin and end at once are said, and the last good ones stay.
+    kept = minutes("scheduleEndMinute")
+    app.click(name="scheduleTriggerButton")
+    app.js("{ from = 480; to = 480; edited = true }", name="schedulePopup")
+    expect(app.sees("El inicio y el fin son la misma hora."), "what is wrong")
+    app.key("Esc")
+    expect(minutes("scheduleEndMinute") == kept, "nothing of it is taken")
+    app.click(name="scheduleTriggerButton")
+    expect(not app.sees("El inicio y el fin son la misma hora."), "opened again, the good ones")
+    app.click("Empezar a las")
+    app.click("Empezar: +2 h")
+    expect(minutes("scheduleMode") == 1, "its hours until this is left")
+    app.key("Esc")
+    expect(minutes("scheduleMode") == 2, "once, from an hour on")
+    ahead = app.js("(app.settings.scheduleStartAtMs - Date.now()) / 60000")
+    expect(118 < ahead <= 121, f"two hours from now, not {ahead}")
+
+    # To the tray with it open: it is left too.
+    app.click(name="scheduleTriggerButton")
+    app.click("Siempre", role="RadioButton")
+    app.js("visibleChanged(false)")  # a walk's window is never on view: this is all that hiding it says
+    app.settle()
+    expect(not app.sees("Horario de descargas", role="Heading"), "closed with it")
+    expect(minutes("scheduleMode") == 0, "and always again")
+
+    # What it says of today follows the clock.
+    app.click(name="scheduleTriggerButton")
+    app.click("Empezar a las")
+    app.js("{ startAt(12 * 60); now = 12 * 60 - 1 }", name="schedulePopup")
+    expect(app.sees(like="Hoy a las 12:00"), "today still")
+    app.js("now = 12 * 60", name="schedulePopup")
+    expect(app.sees(like="Mañana a las 12:00"), "tomorrow, once the minute comes")
 
 
 @flow("downloads-speed")
