@@ -18,14 +18,17 @@ import QtQuick
 //
 // What a piece is, for whoever writes the list:
 // - Any control of this module, a MenuField or another Bar (SplitButton, SegmentedControl), written in
-//   it or made by a Repeater. Anything else (a Loader, a page's own item) goes in a Bar of its own.
+//   it or made by a Repeater. Anything else (a Loader, a page's own item) goes in a Bar of its own, and
+//   is as wide as 0 when it does not apply. «⋯» is a Button. All of them are 44 px high.
 // - `wanted` says when it applies, never `visible`. `folded` says that it left for «⋯».
 // - In `yields` it leaves, unless it `keepsIcon`: then its text goes and its icon stays. So does, by
 //   itself, one with an icon in a bar without `overflow`. A Bar that keeps its icon keeps those of its
 //   pieces, and whole the ones that have none.
 // - What is still missing then is `lacking`. The main one gives it: `width: implicitWidth - bar.lacking`,
 //   and an input, `readonly property real fullWidth: 240; width: fullWidth - bar.lacking`.
-// - What has no body of its own (Label, CheckBox) says its padding and `height: parent.height`.
+// - A Button is as wide as its text: no other width is counted.
+// - What has no body of its own (Label, CheckBox, a Switch without text) says its padding and
+//   `height: parent.height`.
 // - Between the pieces of a Bar in another there is no line: a name and its SpinBox go so.
 // - The keyboard on a piece that leaves goes to «⋯», and on one that no longer applies, to its neighbour.
 // What cannot be done of all this is told in the log.
@@ -54,16 +57,18 @@ Item {
     // How many times its pieces changed places: nothing else tells of it.
     property int turns: 0
     readonly property var shown: onView(turns)
+    // Not before all of them are made: one asked for its width while it is being made says another
+    // at once, and Qt calls that a loop.
+    property bool made: false
     readonly property var fit: {
-        // The page's part first: while a page is being made, asking for it may still set the pieces.
-        const limit = available
-        const order = yields
+        if (!made)
+            return { folded: [], narrowed: [], lacking: 0 }
         let room = fullWidth
         const folded = []
         const narrowed = []
         let opened = overflow === null || told(overflow, "wanted")
-        for (const item of order) {
-            if (room <= limit)
+        for (const item of yields) {
+            if (room <= available)
                 break
             if (!yielding(item) || !item.wanted) // qmllint disable missing-property
                 continue
@@ -80,7 +85,7 @@ Item {
                 opened = true
             }
         }
-        return { folded: folded, narrowed: narrowed, lacking: Math.max(0, room - limit) }
+        return { folded: folded, narrowed: narrowed, lacking: Math.max(0, room - available) }
     }
     // The piece that has the keyboard.
     property Item held: null
@@ -96,7 +101,8 @@ Item {
     function sum(size: var): real {
         let whole = 0
         for (const item of line.children) {
-            if (told(item, "wanted") ?? item.visible)
+            // Never by what is on view: it would take less room for having left.
+            if (told(item, "wanted") ?? true)
                 whole += size(item)
         }
         return whole
@@ -150,8 +156,10 @@ Item {
                 console.warn(`Bar: ${item} yields and has neither an icon to stay as nor «overflow» to leave for`)
         }
         for (const item of line.children) {
-            if (told(item, "wanted") && !item.visible && !told(item, "folded"))
+            if ((told(item, "wanted") ?? item.width > 0) && !item.visible && !told(item, "folded"))
                 console.warn(`Bar: ${item} is hidden by «visible» and its room is still counted: say «wanted»`)
+            if (told(item, "fullWidth") < item.width)
+                console.warn(`Bar: ${item} is wider than what it says and only that is counted: leave it its own width`)
         }
     }
 
@@ -159,6 +167,7 @@ Item {
     implicitWidth: shown.reduce((sum, item) => sum + item.width, 0)
     implicitHeight: Tokens.controlHeight
 
+    Component.onCompleted: made = true
     onShownChanged: {
         Qt.callLater(keepFocus)
         Qt.callLater(check)

@@ -41,12 +41,14 @@ AbstractButton {
         }
     }
     contentItem: Item {
-        implicitWidth: choice.implicitWidth + (counted.visible ? 8 + counted.implicitWidth : 0)
+        // By what there is to say, not by what is on view: folded, it takes the same.
+        readonly property real countRoom: root.count !== "" ? 8 + counted.implicitWidth : 0
+        implicitWidth: choice.implicitWidth + countRoom
 
         Label {
             id: choice
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - (counted.visible ? 8 + counted.implicitWidth : 0))
+            width: Math.min(implicitWidth, parent.width - parent.countRoom)
             text: root.text
             font.weight: root.font.weight
             elide: Text.ElideRight

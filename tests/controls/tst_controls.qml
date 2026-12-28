@@ -131,6 +131,21 @@ Item {
         }
     }
 
+    // Made where there is no room for it, as a page is in a narrow window.
+    Component {
+        id: bornNarrow
+        Bar {
+            id: tight
+            available: 200
+            yields: [seen, order]
+            overflow: others
+            Button { width: implicitWidth - tight.lacking; highlighted: true; text: "Continuar episodio 5" }
+            ComboBox { id: order; model: ["Título", "Última actividad"] }
+            SegmentedControl { id: seen; Repeater { model: ["Lista", "Portadas"]; SegmentButton { required property string modelData; text: modelData } } }
+            ToolButton { id: others; wanted: false; text: "Más opciones"; display: ToolButton.IconOnly; icon.source: "image://glyph/e712" }
+        }
+    }
+
     // Built while hidden, as the pages of a dialog are.
     Item {
         id: later
@@ -466,14 +481,18 @@ Item {
             return [{ tag: "no icon nor overflow", kinds: [aText, aText], says: /neither an icon to stay as/ },
                     { tag: "a field without overflow", kinds: [aText, aCombo], says: /neither an icon to stay as/ },
                     { tag: "no piece", kinds: [aText, anItem], says: /no piece of it that can/ },
-                    { tag: "hidden by the page", kinds: [aText, aText], says: /say «wanted»/, hidden: true }]
+                    { tag: "hidden by the page", kinds: [aText, aText], says: /say «wanted»/, hidden: true },
+                    { tag: "wider than its text", kinds: [aText, aText], says: /leave it its own width/, wide: true }]
         }
         function test_whatCannotYieldIsSaid(data) {
             failOnWarning(/TypeError|ReferenceError|loop/)
             ignoreWarning(data.says)
             const it = barOf(data.kinds)
             const whole = it.bar.fullWidth
-            if (data.hidden) {
+            if (data.wide) {
+                it.items[1].width = 300
+                it.items[0].wanted = false
+            } else if (data.hidden) {
                 it.items[1].visible = false
             } else {
                 it.bar.yields = [it.items[1]]
@@ -527,6 +546,31 @@ Item {
             }
         }
 
+        function test_aBarIsBornWithoutRoom() {
+            failOnWarning(/.*/)
+            const bar = createTemporaryObject(bornNarrow, root, { y: 280 })
+            compare(bar.shown.length, 2)
+            verify(bar.width <= 200)
+            wait(0)
+        }
+        // What a page puts in a bar of its own takes the same once it has left.
+        function test_aPagesOwnItemLeavesAndComesBack() {
+            failOnWarning(/.*/)
+            const it = barOf([aText, frame, anOverflow])
+            const [text, own, others] = it.items
+            const item = add([anItem], own)[0]
+            it.bar.overflow = others
+            it.bar.yields = [own]
+            const whole = it.bar.fullWidth
+            compare(whole, text.width + 60)
+            it.bar.available = whole - 1
+            verify(own.folded && !item.visible)
+            compare(it.bar.fullWidth, whole)
+            verifyJoined(it, [text, others])
+            it.bar.available = whole
+            verifyJoined(it, [text, own])
+            wait(0)
+        }
         // Those of a list that is put in another order.
         function test_theCornersFollowTheOrder() {
             const order = () => {
