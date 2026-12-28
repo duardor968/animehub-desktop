@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -17,8 +18,13 @@ FileLock::Take FileLock::take() {
     // Not for the programs AnimeHub starts: a player that outlives it would keep the lock.
     const auto path = QFile::encodeName(path_);
     int file = ::open(path.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (file < 0 && errno == EACCES) {
-        file = ::open(path.constData(), O_RDONLY | O_CLOEXEC); // one that root left is as good
+    if (file >= 0) {
+        // For every account, whatever this one keeps from the others in its files: in a folder of
+        // the network only who can write a file can lock it. Refused for one that is another's.
+        (void)::fchmod(file, 0666);
+    } else if (errno == EACCES) {
+        // One that another account left for itself: a disk of this computer asks for no more.
+        file = ::open(path.constData(), O_RDONLY | O_CLOEXEC);
     }
     if (file < 0) {
         error_ = qt_error_string(errno);

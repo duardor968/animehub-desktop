@@ -23,6 +23,8 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 using namespace animehub;
@@ -236,6 +238,26 @@ private slots:
         FileLock lock(app::lockPath(data_));
         QCOMPARE(lock.take(), FileLock::Take::Taken);
         QVERIFY(!isFree());
+    }
+    // Whatever that account keeps from the others in the rest of its files.
+    void theLockIsForEveryAccount() {
+        const auto mode = [this] {
+            struct stat file{};
+            return ::stat(QFile::encodeName(app::lockPath(data_)).constData(), &file) == 0
+                       ? int(file.st_mode & 0777)
+                       : -1;
+        };
+        const auto before = ::umask(0027);
+        FileLock lock(app::lockPath(data_));
+        const auto taken = lock.take();
+        ::umask(before);
+        QCOMPARE(taken, FileLock::Take::Taken);
+        QCOMPARE(mode(), 0666);
+        // One made before the lock was for everybody.
+        lock.release();
+        QCOMPARE(::chmod(QFile::encodeName(app::lockPath(data_)).constData(), 0644), 0);
+        QCOMPARE(lock.take(), FileLock::Take::Taken);
+        QCOMPARE(mode(), 0666);
     }
 #endif
 
