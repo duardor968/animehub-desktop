@@ -462,6 +462,9 @@ def downloads_still(app):
         expect(abs(top() - seen) <= 1, f"the row where it was once {what}: {seen}, now {top()}")
 
     queue_three(app)
+    if app.sees(type="Toast"):  # on a slow computer it is still over the last row
+        app.js("hide()", type="Toast")
+        app.until("the notice goes", lambda: not app.sees(type="Toast"))
     app.click(like=f"{THIRD},", role="Button")
     app.until("it unfolds", lambda: app.sees(like="Episodio 6", role="ListItem"))
     time.sleep(0.5)  # nobody reads yet while it unfolds
