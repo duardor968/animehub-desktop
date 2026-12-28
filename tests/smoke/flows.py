@@ -1102,6 +1102,9 @@ def anime(app):
     app.click("Deshacer")
     app.until("Deshacer brings it back", lambda: len(files(app, SERIES)) == 4)
     app.until("and its card plays it", lambda: app.sees("Ver episodio 3"))
+    said = [app.js("text", id="UpNextCard.line", nth=at) for at in range(len(app.find(id="UpNextCard.line")))]
+    expect(said and all("·" not in one or "\u00a0· " in one and " ·" not in one for one in said),
+           f"«·» goes with what is before it: {said}")  # fmt: skip
 
 
 @flow("anime-go-back")
@@ -3764,6 +3767,10 @@ def storage(app):
     settings_page(app, "Almacenamiento")
     app.until("it is read", lambda: app.js("app.storage.loaded"))
     expect(app.js("app.storage.recoverableCount") > 0, "watched episodes on disk")
+    # The disk is as wide as its place on the way too.
+    app.js("window.width = 820")
+    over = app.frames("children[0].width - width", 20, type="DiskBar")
+    expect(max(over) < 1, f"its parts never past it, not {over}")
     # One, with the keyboard: Delete asks, Esc leaves everything as it was.
     app.js("currentIndex = 1; positionViewAtIndex(1, 0); currentItem.forceActiveFocus(Qt.TabFocusReason)",
            **rows)  # fmt: skip

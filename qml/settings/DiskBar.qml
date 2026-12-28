@@ -11,6 +11,10 @@ Item {
     // Not read yet: only its place.
     property bool known: true
 
+    // What moves is the share: the room it is a part of is given at once.
+    Behavior on own { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+    Behavior on other { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+
     // What the gaps between the three leave to share out.
     readonly property int gap: 2
     readonly property real room: width - (own > 0 ? gap : 0) - (other > 0 ? gap : 0)
@@ -28,7 +32,6 @@ Item {
             GradientStop { position: 0; color: piece.upper }
             GradientStop { position: 1; color: piece.lower }
         }
-        Behavior on width { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
 
         // Light on its upper edge.
         Rectangle {
