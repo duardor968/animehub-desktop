@@ -3611,7 +3611,7 @@ def keyboard(app):
     expect(app.focus()["shown"], f"the keyboard in sight in Inicio, not {app.focus()}")
 
     app.key("Ctrl+,")
-    for category in ("Reproducción", "Biblioteca", "Almacenamiento", "Apariencia", "Descargas",
+    for category in ("Apariencia", "Biblioteca", "Reproducción", "Descargas", "Almacenamiento",
                      "Red", "AniList", "Dispositivos vinculados", "Acerca de", "General"):  # fmt: skip
         app.click(category, in_=rows_of("Categorías"))
         # AniList without a session: the categories, its button and the one that closes.

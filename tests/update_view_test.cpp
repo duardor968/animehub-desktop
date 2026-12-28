@@ -151,7 +151,8 @@ private slots:
         // At rest: pill hidden.
         QCOMPARE(view.state(), QStringLiteral("uptodate"));
         QVERIFY(!view.pillVisible());
-        QVERIFY(view.lastCheckedText().contains(QStringLiteral("Automáticas")));
+        // How it updates is in its own row, right under it.
+        QCOMPARE(view.lastCheckedText(), QStringLiteral("Sin comprobar todavía"));
 
         // Preview downloading in Auto mode: NEVER shows pill; clean subtitle with zero filler.
         view.previewState(QStringLiteral("downloading"));
@@ -812,11 +813,11 @@ private slots:
         QCOMPARE(progress_spy.size(), 0);
         QCOMPARE(pill_spy.size(), 0);
 
-        // The update mode is the only setting it shows.
+        // The update mode is the only setting it reads, and it counts once there is a version (see
+        // notifyOnlyInlineDownloadAndActiveDownloadsRestartGate).
         settings.setDubbed(true);
-        QCOMPARE(state_spy.size() + pill_spy.size(), 0);
         settings.setUpdateMode(AppSettings::UpdateMode::Manual);
-        QVERIFY(state_spy.size() + pill_spy.size() > 0);
+        QCOMPARE(state_spy.size() + pill_spy.size(), 0);
     }
 };
 

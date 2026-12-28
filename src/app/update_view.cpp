@@ -33,18 +33,6 @@ QUrl fallbackReleasesUrl() {
     return QUrl(homepage() + QStringLiteral("/releases/latest"));
 }
 
-QString modeDisplayName(AppSettings::UpdateMode mode) {
-    switch (mode) {
-    case AppSettings::UpdateMode::Auto:
-        return QStringLiteral("Automáticas");
-    case AppSettings::UpdateMode::NotifyOnly:
-        return QStringLiteral("Solo avisar");
-    case AppSettings::UpdateMode::Manual:
-        return QStringLiteral("Manuales");
-    }
-    return QStringLiteral("Automáticas");
-}
-
 AppSettings::UpdateMode parsePreviewMode(const QString& mode, AppSettings::UpdateMode fallback) {
     if (mode == u"auto") {
         return AppSettings::UpdateMode::Auto;
@@ -266,18 +254,16 @@ bool UpdateView::everChecked() const {
 }
 
 QString UpdateView::lastCheckedText() const {
-    const QString mode_name = modeDisplayName(effectiveMode());
     const qint64 checked_ms = effectiveLastCheckedAtMs();
     if (checked_ms <= 0) {
-        return QStringLiteral("Sin comprobar todavía · %1").arg(mode_name);
+        return QStringLiteral("Sin comprobar todavía");
     }
     const QDateTime at = QDateTime::fromMSecsSinceEpoch(checked_ms);
     const QDateTime now = QDateTime::currentDateTime();
     if (at.toLocalTime().date() == now.toLocalTime().date()) {
-        return QStringLiteral("Última comprobación: hoy a las %1 · %2")
-            .arg(display::time(at), mode_name);
+        return QStringLiteral("Última comprobación: hoy a las ") + display::time(at);
     }
-    return QStringLiteral("Última comprobación: %1 · %2").arg(display::when(at, now), mode_name);
+    return QStringLiteral("Última comprobación: ") + display::when(at, now);
 }
 
 QString UpdateView::readySubtitleText() const {

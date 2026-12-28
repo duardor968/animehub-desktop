@@ -952,7 +952,7 @@ def downloads_series(app, shot):
 @group("settings")
 def settings(app, shot):
     app.key("Ctrl+,")
-    names = ("general", "playback", "library", "storage", "appearance", "downloads", "network",
+    names = ("general", "appearance", "library", "playback", "downloads", "storage", "network",
              "linked-devices", "about")  # fmt: skip
     for name in names:
         app.js(f"openAt('{name}')", name="settingsDialog")

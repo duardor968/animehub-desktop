@@ -2,19 +2,18 @@ import QtQuick
 import QtQuick.Layouts
 import AnimeHub
 
-// Ajustes › General: how AnimeHub starts, closes, tells and updates itself.
+// Ajustes › General: how AnimeHub starts, closes and tells.
 SettingsPage {
     id: page
 
     readonly property AppSettings settings: app.settings
-    // A profile opened with --data-dir never starts with Windows nor updates.
-    readonly property string isolatedReason: settings.isolated ? "No disponible en un perfil de prueba" : ""
 
     SettingSwitch {
         // A desktop without a tray (GNOME without its extension) shows the window.
         label: (page.app.tray ? "Abrir en la bandeja al iniciar " : "Abrir al iniciar ")
                + (Qt.platform.os === "windows" ? "Windows" : "sesión")
-        unavailable: page.isolatedReason
+        // A profile opened with --data-dir never does.
+        unavailable: page.settings.isolated ? "No disponible en un perfil de prueba" : ""
         on: page.settings.startWithWindows
         onSwitched: on => page.settings.startWithWindows = on
     }
@@ -51,18 +50,5 @@ SettingsPage {
         label: "Descargas completadas"
         on: page.settings.notifyDownloads
         onSwitched: on => page.settings.notifyDownloads = on
-    }
-
-    SettingRow {
-        id: updates
-        label: "Actualizaciones"
-        unavailable: page.isolatedReason
-
-        SettingChoice {
-            model: ["Automáticas", "Solo avisar", "Manuales"]
-            syncedIndex: page.settings.updateMode
-            onActivated: index => page.settings.updateMode = index
-            Accessible.name: updates.label
-        }
     }
 }

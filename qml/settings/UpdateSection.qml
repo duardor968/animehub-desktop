@@ -22,7 +22,7 @@ SettingRow {
         case "ready":       return "Versión " + updater.targetVersion + " lista"
         case "applying":    return "Reiniciando AnimeHub…"
         case "error":       return "No se pudo actualizar"
-        default:            return upToDate ? "Estás al día" : "Actualizaciones"
+        default:            return upToDate ? "Estás al día" : "Versión instalada"
         }
     }
     detail: {

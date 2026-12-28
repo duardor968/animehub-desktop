@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// Ajustes › Acerca de: this copy of AnimeHub, its versions and what it is made of.
+// Ajustes › Acerca de: this copy of AnimeHub, its versions, how it updates and what it is made of.
 SettingsPage {
     id: page
 
@@ -81,6 +81,20 @@ SettingsPage {
             anchors.bottom: parent.bottom
             value: page.updater.progress
             Accessible.name: "Descarga de la actualización"
+        }
+    }
+
+    SettingRow {
+        id: updates
+        label: "Actualizaciones"
+        // A profile opened with --data-dir never updates.
+        unavailable: page.app.settings.isolated ? "No disponible en un perfil de prueba" : ""
+
+        SettingChoice {
+            model: ["Automáticas", "Solo avisar", "Manuales"]
+            syncedIndex: page.app.settings.updateMode
+            onActivated: index => page.app.settings.updateMode = index
+            Accessible.name: updates.label
         }
     }
 

@@ -21,11 +21,11 @@ ModalDialog {
     // any item with SettingsPage's `app`, `shown` and `margin`.
     readonly property var categories: [
         { key: "general", name: "General", page: generalPage },
-        { key: "playback", name: "Reproducción", page: playbackPage },
-        { key: "library", name: "Biblioteca", page: libraryPage },
-        { key: "storage", name: "Almacenamiento", file: fileOf("StoragePage") },
         { key: "appearance", name: "Apariencia", page: appearancePage },
+        { key: "library", name: "Biblioteca", page: libraryPage },
+        { key: "playback", name: "Reproducción", page: playbackPage },
         { key: "downloads", name: "Descargas", page: downloadsPage },
+        { key: "storage", name: "Almacenamiento", file: fileOf("StoragePage") },
         { key: "network", name: "Red", page: networkPage },
         { key: "anilist", name: "AniList", file: app.anilist.available ? fileOf("AniListPage") : "" },
         { key: "linked-devices", name: "Dispositivos vinculados", page: linkedDevicesPage },
