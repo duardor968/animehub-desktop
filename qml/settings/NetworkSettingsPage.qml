@@ -204,7 +204,7 @@ SettingsPage {
             TextField {
                 id: hostField
                 objectName: "proxyHostField"
-                width: 210
+                width: 216 // with the port, as wide as the credentials under them
                 placeholderText: "proxy.ejemplo.com"
                 Accessible.name: "Servidor proxy"
                 onTextEdited: if (!root.syncing) root.proxy.clearFeedback()
