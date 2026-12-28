@@ -654,6 +654,16 @@ private slots:
         offers.clear();
         f.view->markUnwatchedFrom(11); // nothing there to go back over
         QCOMPARE(offers.size(), 0);
+
+        // Not watched, though left at a minute: that minute goes, and comes back.
+        QVERIFY(f.repo->setWatchState(slug, 12, library::WatchState::Unwatched, 60'000, 1'440'000));
+        f.library->announce(slug);
+        const auto left = everythingIn(*f.db);
+        f.view->markUnwatchedFrom(12);
+        QCOMPARE(f.repo->episode(slug, 12)->value().positionMs, 0);
+        QCOMPARE(offers.size(), 1);
+        f.view->undo();
+        COMPARE_LIBRARY(everythingIn(*f.db), left);
     }
 
     // Marks by hand and their undo: the history says each one once, and undone, all of it is as

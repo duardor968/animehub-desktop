@@ -1628,7 +1628,8 @@ void AnimeView::keepUndo(const QString& text, library::WorkChange change) {
 void AnimeView::mark(const QString& text, WatchState state, const QList<double>& chosen,
                      const std::function<library::Stored<void>()>& act) {
     const bool changes = std::ranges::any_of(episodes_.episodes(), [&](const auto& episode) {
-        return chosen.contains(episode.number) && episode.state != state;
+        return chosen.contains(episode.number) &&
+               (episode.state != state || (state == WatchState::Unwatched && begun(episode)));
     });
     auto done = change([&] {
         if (state == WatchState::Watched) {
