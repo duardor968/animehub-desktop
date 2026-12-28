@@ -710,8 +710,12 @@ def anime_record(app):
     app.until("no score again", lambda: app.sees("Sin puntuar"))
     app.key("Tab")
     app.key("Return")
-    app.type("Con subtitulos")
-    app.click("Guardar")
+    # Tab goes on from the text, with nothing to save yet and with something.
+    for key, stop in (("Tab", "Cancelar"), ("Shift+Tab", "Nota"), ("Con subtitulos", "Nota"), ("Tab", "Guardar"),
+                      ("Tab", "Cancelar"), ("Shift+Tab", "Guardar"), ("Shift+Tab", "Nota"), ("Tab", "Guardar")):  # fmt: skip
+        app.type(key) if " " in key else app.key(key)
+        expect(stop in app.focus()["labels"], f"«{stop}» after {key}, not {app.focus()}")
+    app.key("Return")
     app.until("the note on the page", lambda: app.sees("Con subtitulos"))
 
     show_episode(app, 2)

@@ -56,8 +56,8 @@ ModalDialog {
                 Accessible.name: "Nota"
                 Accessible.multiLine: true
                 // Tab is for moving on, as in every other field.
-                KeyNavigation.priority: KeyNavigation.BeforeItem
-                KeyNavigation.tab: saveButton
+                Keys.priority: Keys.BeforeItem
+                Keys.onTabPressed: nextItemInFocusChain(true)?.forceActiveFocus(Qt.TabFocusReason)
                 onCursorRectangleChanged: {
                     if (cursorRectangle.y < scroller.contentY)
                         scroller.contentY = cursorRectangle.y
