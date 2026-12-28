@@ -74,7 +74,6 @@ ModalDialog {
 
     footer: DialogFoot {
         apart: Button {
-            destructive: true
             text: "Eliminar"
             onClicked: dialog.finish(dialog.model.removePersonal(dialog.slugs))
         }

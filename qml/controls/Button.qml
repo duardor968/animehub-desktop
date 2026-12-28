@@ -10,8 +10,6 @@ T.Button {
     // The icon after the text: a chevron.
     property bool trailingIcon: false
     property string hint
-    // What it does cannot be undone: its text in red.
-    property bool destructive: false
 
     // As a piece of a Bar, which says what they are; `narrowed`, down to its icon.
     property bool wanted: true
@@ -70,7 +68,6 @@ T.Button {
         trailingIcon: control.trailingIcon
         color: control.primary ? (control.enabled ? face.ink : Tokens.inkAt(0.45))
                : !control.enabled ? Tokens.inkAt(0.34)
-               : control.destructive ? Tokens.danger
                : control.flat && !control.checked && !control.hovered && !control.down && !(control.bare && control.barLine !== null) ? Tokens.secondary
                : Tokens.ink
     }
