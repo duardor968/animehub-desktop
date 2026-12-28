@@ -37,13 +37,9 @@ constexpr int kFramesUntilSeen = 3;
 // On a computer with nothing to spare the first frame has taken over three seconds.
 constexpr std::chrono::seconds kLongestCover{5};
 
-// The memory the scene left free goes back to the system.
+// On Linux, glibc keeps the memory the scene left free unless asked to give it back.
 void returnFreeMemory() {
-#ifdef Q_OS_WIN
-    HEAP_OPTIMIZE_RESOURCES_INFORMATION all{.Version = HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
-                                            .Flags = 0};
-    HeapSetInformation(nullptr, HeapOptimizeResources, &all, sizeof(all));
-#elifdef Q_OS_LINUX
+#ifdef Q_OS_LINUX
     malloc_trim(0);
 #endif
 }
