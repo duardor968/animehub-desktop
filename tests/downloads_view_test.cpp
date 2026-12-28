@@ -21,6 +21,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
@@ -1339,7 +1340,11 @@ private slots:
         const auto b = QStringLiteral("b");
         QVERIFY(add(b, 1, State::Queued, 0, 0));
         f.reloadManager();
-        QCOMPARE(f.manager->missingSpace(b), 0); // nothing is known of it
+        // Nothing is known of it: a disk that is full says so all the same.
+        QCOMPARE(f.manager->missingSpace(b), kMargin);
+        room = kMargin;
+        QCOMPARE(f.manager->missingSpace(b), 0);
+        room = 0;
         QVERIFY(add(a, 1, State::Completed, 400 * kMb, 400 * kMb));
         QVERIFY(add(a, 2, State::Queued, 100 * kMb, 400 * kMb));
         QVERIFY(add(a, 3, State::Queued, 0, 0));
@@ -1368,6 +1373,65 @@ private slots:
         // B's unknown one is now as its own series': 100 instead of 566.
         QCOMPARE(f.manager->missingSpace(b),
                  before - 1700 * kMb / 3 + 100 * kMb + 100 * kMb + 100 * kMb);
+
+        // What an episode taken out left behind is given back before a download goes without room.
+        auto gone = f.addFor(QStringLiteral("c"), QStringLiteral("C"), 1, State::Paused);
+        gone->targetPath += QStringLiteral(".mp4");
+        gone->bytesDone = 3 * kMb;
+        gone->bytesTotal = 10 * kMb;
+        QVERIFY(f.queue->save(*gone));
+        QVERIFY(QDir().mkpath(QFileInfo(gone->targetPath).absolutePath()));
+        QFile partial(gone->targetPath + QStringLiteral(".part"));
+        QVERIFY(partial.open(QIODevice::WriteOnly) && partial.resize(3 * kMb));
+        partial.close();
+        f.reloadManager(true);
+        const auto with_it = f.manager->missingSpace(b);
+        QCOMPARE(f.manager->removeAll({gone->id}).size(), 1);
+        // The 7 it had left, and the 3 it had.
+        QCOMPARE(f.manager->missingSpace(b), with_it - 7 * kMb - 3 * kMb);
+    }
+
+    // The folder downloads go to was changed with a series half way: it has episodes on two disks,
+    // and the one that misses the most is the one that is told.
+    void everyDiskOfTheSeriesCounts() {
+        constexpr qint64 kMb = 1'000'000;
+        constexpr qint64 kMargin = 256LL * 1024 * 1024;
+        const QTemporaryDir other(QStringLiteral("/dev/shm/animehub-XXXXXX"));
+        Fixture f;
+        QVERIFY(f.open());
+        if (!other.isValid() ||
+            QStorageInfo(other.path()).device() == QStorageInfo(f.root.path()).device()) {
+            QSKIP("there is only one disk");
+        }
+        QHash<QString, qint64> room; // by where the disk is
+        f.freeSpace = [&](const QString& folder) {
+            return room.value(folder.startsWith(other.path()) ? other.path() : f.root.path());
+        };
+        const auto add = [&](const QString& slug, double number, const QString& directory,
+                             qint64 bytes) {
+            auto task = f.queue->create(
+                slug, number, slug.toUpper(), api::Audio::Sub, downloads::TaskOrigin::Manual,
+                QDir(directory).filePath(QStringLiteral("%1/%2").arg(slug).arg(number)));
+            task->bytesTotal = bytes;
+            task->provider = api::Provider::Pixeldrain;
+            return f.queue->save(*task);
+        };
+        const auto a = QStringLiteral("a");
+        const auto b = QStringLiteral("b");
+        QVERIFY(add(a, 1, f.root.path(), 100 * kMb));
+        QVERIFY(add(a, 2, other.path(), 300 * kMb));
+        QVERIFY(add(b, 1, f.root.path(), 50 * kMb));
+        f.reloadManager();
+        room = {{f.root.path(), 1000 * kMb}, {other.path(), 1000 * kMb}};
+        QCOMPARE(f.manager->missingSpace(a), 0);
+        room.insert(other.path(), kMargin + 100 * kMb);
+        QCOMPARE(f.manager->missingSpace(a), 200 * kMb);
+        QCOMPARE(f.manager->missingSpace(b), 0); // nothing of it goes there
+        room.insert(f.root.path(), kMargin);
+        QCOMPARE(f.manager->missingSpace(a), 200 * kMb);
+        QCOMPARE(f.manager->missingSpace(b), 150 * kMb);
+        room.insert(f.root.path(), 0);
+        QCOMPARE(f.manager->missingSpace(a), kMargin + 150 * kMb);
     }
 
     // A file being checked is all there: nothing of it is left, and no figure is said of it.

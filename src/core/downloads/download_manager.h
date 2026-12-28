@@ -221,8 +221,9 @@ public:
     [[nodiscard]] std::optional<Task> task(qint64 id) const;
     [[nodiscard]] std::optional<Task> activeTaskFor(const QString& slug, double number) const;
     [[nodiscard]] std::optional<MegaQuota> megaQuota() const;
-    // The bytes missing on the disk of the series' folder to finish everything in line for that
-    // disk; 0 when it fits, or when nothing is known of its size.
+    // The bytes missing to finish everything in line for the disk the series goes to; of the one
+    // that misses the most when it goes to several. 0 when it fits, or when the disk cannot be
+    // told. A disk without the room every download leaves free says so before any size is known.
     [[nodiscard]] qint64 missingSpace(const QString& slug) const;
     [[nodiscard]] bool queueRunning() const;
     [[nodiscard]] bool scheduleBlocked() const;
@@ -392,6 +393,9 @@ private:
     // Whether the disk of `folder` is getting the `missing` bytes from partial files that only
     // wait for an undo: the oldest go first, and none when all of them would not be enough.
     bool makeRoom(const QString& folder, qint64 missing);
+    // Which disk a folder is on, made or still to be made; empty when that cannot be told, and then
+    // there is no room on it to ask about.
+    [[nodiscard]] static QString diskOf(const QString& folder);
     // The free bytes the task's transfer into `partial` needs, with room to decrypt what MEGA
     // sends.
     [[nodiscard]] static qint64 neededSpace(const QString& partial, qint64 size);

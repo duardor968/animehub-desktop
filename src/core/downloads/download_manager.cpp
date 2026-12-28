@@ -128,12 +128,6 @@ QString existingFolder(QString folder) {
     return folder;
 }
 
-// Which disk a folder is on; empty when that cannot be told.
-QByteArray diskOf(const QString& folder) {
-    const auto real = util::realPath(existingFolder(folder));
-    return real.isEmpty() ? QByteArray() : QStorageInfo(real).device();
-}
-
 // The series whose episodes take places among those of another one.
 QSet<QString> scatteredSeries(const QList<Task>& line) {
     QMap<qint64, QString> places;
@@ -2518,15 +2512,39 @@ qint64 DownloadManager::neededSpace(const QString& partial, qint64 size) {
     return (encrypted ? 2 * size : size) - QFileInfo(partial).size() + kSpaceMargin;
 }
 
+QString DownloadManager::diskOf(const QString& folder) {
+    const auto real = util::realPath(existingFolder(folder));
+    return real.isEmpty() ? QString() : QString::fromUtf8(QStorageInfo(real).device());
+}
+
 qint64 DownloadManager::missingSpace(const QString& slug) const {
-    const auto target = std::ranges::find_if(tasks_, [&slug](const Task& task) {
-        return task.slug == slug && inLine(task) && task.state != TaskState::Failed;
-    });
-    if (target == tasks_.end()) {
-        return 0;
+    QHash<QString, QString> disks; // by the folder
+    const auto disk_of = [&disks](const QString& path) {
+        const auto folder = QFileInfo(path).absolutePath();
+        const auto known = disks.constFind(folder);
+        return known != disks.cend() ? *known : *disks.insert(folder, diskOf(folder));
+    };
+    // What each disk of the series still has to hold. The folder downloads go to may have changed
+    // since it began.
+    struct Need {
+        QString folder; // one on it
+        qint64 bytes = 0;
+        qint64 copy = 0;  // MEGA's bytes stay until the episode is written from them
+        qint64 given = 0; // what makeRoom() would give back
+    };
+    QHash<QString, Need> needs;
+    const auto comes = [](const Task& task) {
+        return inLine(task) && task.state != TaskState::Failed;
+    };
+    for (const auto& task : tasks_) {
+        if (task.slug != slug || !comes(task)) {
+            continue;
+        }
+        if (const auto disk = disk_of(task.targetPath); !disk.isEmpty() && !needs.contains(disk)) {
+            needs[disk].folder = existingFolder(QFileInfo(task.targetPath).absolutePath());
+        }
     }
-    const auto here = diskOf(QFileInfo(target->targetPath).absolutePath());
-    if (here.isEmpty()) {
+    if (needs.isEmpty()) {
         return 0;
     }
     // An episode whose size is not known yet is taken to be as the others of its series or, with
@@ -2545,16 +2563,12 @@ qint64 DownloadManager::missingSpace(const QString& slug) const {
             }
         }
     }
-    QHash<QString, bool> same;
-    qint64 needed = 0;
-    qint64 copy = 0; // MEGA's bytes stay until the episode is written from them
     for (const auto& task : tasks_) {
-        if (!inLine(task) || task.state == TaskState::Failed) {
+        if (!comes(task)) {
             continue;
         }
-        const auto folder = QFileInfo(task.targetPath).absolutePath();
-        const auto known = same.constFind(folder);
-        if (!(known != same.cend() ? *known : *same.insert(folder, diskOf(folder) == here))) {
+        const auto need = needs.find(disk_of(task.targetPath));
+        if (need == needs.end()) {
             continue;
         }
         auto size = task.bytesTotal;
@@ -2563,17 +2577,30 @@ qint64 DownloadManager::missingSpace(const QString& slug) const {
             const auto& like = own.count > 0 ? own : all;
             size = like.count > 0 ? like.bytes / like.count : 0;
         }
-        needed += std::max<qint64>(0, size - downloadedBytes(task));
+        need->bytes += std::max<qint64>(0, size - downloadedBytes(task));
         if (task.engine == DownloadEngine::Native && task.provider != api::Provider::Pixeldrain) {
-            copy = std::max(copy, size);
+            need->copy = std::max(need->copy, size);
         }
     }
-    if (needed == 0) {
-        return 0;
+    auto given = releasing_;
+    for (const auto& target : discarded_.keys()) {
+        for (const auto& partial : partialsOf(target)) {
+            given.insert(partial);
+        }
     }
-    return std::max<qint64>(
-        0, needed + copy + kSpaceMargin -
-               services_.freeSpace(existingFolder(QFileInfo(target->targetPath).absolutePath())));
+    for (const auto& partial : std::as_const(given)) {
+        if (const auto bytes = QFileInfo(partial).size(); bytes > 0) {
+            if (const auto need = needs.find(disk_of(partial)); need != needs.end()) {
+                need->given += bytes;
+            }
+        }
+    }
+    qint64 missing = 0;
+    for (const auto& need : std::as_const(needs)) {
+        missing = std::max(missing, need.bytes + need.copy + kSpaceMargin - need.given -
+                                        services_.freeSpace(need.folder));
+    }
+    return missing;
 }
 
 bool DownloadManager::makeRoom(const QString& folder, qint64 missing) {
