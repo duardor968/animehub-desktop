@@ -375,6 +375,7 @@ def franchise_posters(app, shot):
         shot(app, way, hover=True)
         x, y, width, _ = app.find(like="A media tarde", type="PosterCard", in_=GRID)[0]["box"]
         start, band = app.js("[fan.start, fan.band]", like="A media tarde", type="PosterCard")
+        app.step(at=[x + width + 5, y + width])  # they are entered by what looks out
         app.step(at=[x + start + band * 1.5, y + width])
         shot(app, f"{way}-pointed", hover=True)
         app.send("away")

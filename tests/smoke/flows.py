@@ -1896,6 +1896,10 @@ def franchise_posters(app):
 
         app.hover(title, in_=WORKS)
         app.wait("open", type="FranchiseStack", nth=0)
+        x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
+        app.step(at=[x + width * 0.8, y + width], ms=300)
+        expect(app.js("fan.pointed", like=title, type="PosterCard") == -1, f"the poster is all its own, {name}")
+        app.step(at=[x + width + 5, y + width], ms=300)
         app.step(at=work_place(app, title, 2), ms=300)
         app.step(button="down")
         app.step(button="up")

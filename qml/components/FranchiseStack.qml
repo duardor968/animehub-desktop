@@ -7,7 +7,8 @@ import AnimeHub.Controls
 // The works of a franchise behind its poster, in their order: "side", the next ones look out from
 // behind it; "books", they stand by it as volumes on a shelf. Under the pointer or with the keyboard
 // they open into the gap beside the poster, never over the next card, and the poster stays where it is
-// with its corner. Its right side under that corner, and the gap, are the ground of the works: each has
+// with its corner. Their ground is what looks out and the gap and, once the pointer has come in by there,
+// the right side of the poster under its corner; until then the poster is all of the franchise. Each has
 // a band of it, always the same one however they are drawn, so that none runs away from the pointer.
 // The one pointed at comes forward, and a press goes to it.
 //
@@ -63,6 +64,7 @@ Item {
     onSelectingChanged: if (selecting && focused >= 0) leave()
 
     property bool open: false
+    onOpenChanged: open ? area.enter() : area.entered = false
     readonly property bool opens: wanted && !selecting && shown > 0
     // A pointer on its way to somewhere else opens nothing: it has to slow down first. Told by the frames
     // and not by a Timer: one that comes late brings with it all that the pointer moved.
@@ -179,7 +181,7 @@ Item {
                 drop: 1
                 blur: 12
                 color: Tokens.dark ? Qt.rgba(0, 0, 0, 0.60) : Qt.rgba(0.1, 0.1, 0.16, 0.28)
-                reach: back.out + radius
+                reach: back.out + radius + (back.place === 1 ? 1.2 * root.fold : 0)
             }
             Cover {
                 anchors.fill: parent
@@ -376,6 +378,15 @@ Item {
     MouseArea {
         id: area
 
+        // The pointer came to them, and is still with them.
+        property bool entered: false
+        function enter() {
+            if (containsMouse && root.open && mouseX + x >= root.frontWidth)
+                entered = true
+        }
+        onMouseXChanged: enter()
+        onContainsMouseChanged: containsMouse ? enter() : entered = false
+
         readonly property int under: containsMouse && root.open ? Math.min(root.shown - 1, Math.floor(mouseX / root.band)) : -1
 
         parent: root.above
@@ -384,11 +395,11 @@ Item {
         x: root.start
         width: (root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)) - x
         height: root.height
-        // Not the poster's corner, nor any of the poster while others are chosen.
+        // Of the poster, only once they have the pointer, and not its corner.
         containmentMask: QtObject {
             function contains(at: point): bool {
                 return at.x >= 0 && at.x < area.width && at.y >= 0 && at.y < area.height
-                        && (at.x + area.x >= root.frontWidth || (at.y >= root.corner && !root.selecting))
+                        && (at.x + area.x >= root.frontWidth || (area.entered && at.y >= root.corner && !root.selecting))
             }
         }
         hoverEnabled: true
