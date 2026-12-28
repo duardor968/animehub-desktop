@@ -1042,8 +1042,10 @@ def anime_fold(app):
     """The rows glide as the watched ones are shown and folded away, and nothing else of the page does."""
     rows = rows_of("Episodios")
 
+    place = "itemAtIndex(page.view.episodes.rows.rowOf(9)).mapToItem(null, 0, 0).y"
+
     def way():
-        return app.frames("itemAtIndex(page.view.episodes.rows.rowOf(9)).mapToItem(null, 0, 0).y", 45, **rows)
+        return app.frames(place, 45, **rows)
 
     app.js("window.height = 1100")
     app.anime("Hoshikuzu Ferry: Segunda travesía")
@@ -1055,6 +1057,11 @@ def anime_fold(app):
     expect(app.sees("Ocultar los 4 vistos"), "the way back")
     app.press_again("Ocultar los 4 vistos")
     slid(way(), down[-1], folded, 1600, "folded away")
+    # Turning round halfway, from where they are.
+    app.press_again("Mostrar los 4 vistos")
+    half = app.frames(place, 5, **rows)
+    app.press_again("Ocultar los 4 vistos")
+    slid(way(), half[-1], folded, 1600, "turned round halfway")
     expect(app.find(name="pageTitle")[0]["box"] == title, "the title where it was")
 
     # Where they are further down than what is seen, they come in from its foot.

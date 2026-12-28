@@ -567,7 +567,7 @@ Item {
             return row ? row.y - list.contentY : list.height
         }
         // One that was further down than what is seen comes in from its foot, with no wait.
-        const was = Math.min(list.height, place())
+        const was = Math.min(list.height, place() + list.glide) // it may still be on its way
         view.episodes.showWatched = !view.episodes.showWatched
         list.forceLayout()
         list.turned = 0
