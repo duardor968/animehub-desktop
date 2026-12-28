@@ -114,7 +114,8 @@ Backed<BackupManifest> createCopy(const QString& data, const QString& path, Back
 void pruneCopies(const QString& data, const Retention& retention);
 
 // What a library that is damaged can be replaced with: the newest copy that is whole and, without
-// one, what has more works of what can still be read of it and of the ones kept before an update.
+// one, whichever still has more of what a person puts in it: what can be read of the damaged one or
+// one of those kept before an update, which wins with as much.
 struct Rescue {
     enum class From { Copy, Damaged, BeforeUpdate };
     From from = From::Copy;

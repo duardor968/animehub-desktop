@@ -20,6 +20,8 @@
 namespace animehub::backup {
 namespace {
 
+using storage::Database;
+
 const auto kAutomaticPrefix = QStringLiteral("auto-");
 const auto kExtension = QStringLiteral(".ahbackup");
 
@@ -72,6 +74,28 @@ Backed<BackupManifest> prepare(const QString& data, const WorkFolder& work, Back
                                  QCryptographicHash::Sha256)
             .toHex();
     return manifest;
+}
+
+// How much of what a person puts in a library is in this one, table by table: what AnimeHub looks
+// up again by itself does not count, nor the queue, which no restore brings back.
+int belongings(const QString& library) {
+    const auto opened = Database::open(library);
+    auto rows = opened ? (*opened)->run(QStringLiteral(R"sql(
+SELECT (SELECT COUNT(*) + TOTAL(score IS NOT NULL) + TOTAL(note <> '') + TOTAL(audio IS NOT NULL)
+               + TOTAL(favorite) + TOTAL(archived) + TOTAL(watch_later) + TOTAL(auto_download)
+               + TOTAL(keep_ahead > 0) + TOTAL(notify = 0) FROM anime WHERE in_library = 1)
+     + (SELECT TOTAL(state) FROM episode)
+     + (SELECT COUNT(*) FROM viewing)
+     + (SELECT COUNT(*) FROM up_next)
+     + (SELECT COUNT(*) FROM franchise)
+     + (SELECT COUNT(*) FROM franchise_member)
+     + (SELECT COUNT(*) FROM personal_exclusion)
+     + (SELECT COUNT(*) FROM media_file)
+     + (SELECT COUNT(*) FROM episode_file)
+     + (SELECT COUNT(*) FROM anilist_match WHERE manual = 1)
+)sql"))
+                       : std::unexpected(opened.error());
+    return rows && rows->next() ? rows->value(0).toInt() : 0;
 }
 
 qint64 writtenAt(const QString& path) {
@@ -134,17 +158,22 @@ std::optional<Rescue> findRescue(const QString& data) {
             return Rescue{Rescue::From::Copy, copy.path, *whole};
     }
     std::optional<Rescue> best;
-    const auto worth = [](const BackupManifest& what) {
-        return std::pair(what.works, what.episodesSeen);
-    };
-    const auto consider = [&best, &worth](Rescue::From from, const QString& path) {
-        if (const auto readable = checkCopy(path);
-            readable && (!best || worth(*readable) > worth(best->manifest)))
+    int most = 0;
+    const auto consider = [&best, &most](Rescue::From from, const QString& path) {
+        const QTemporaryDir work(QFileInfo(path).dir().filePath(QStringLiteral("check-XXXXXX")));
+        const auto library = work.filePath(QStringLiteral("library.sqlite3"));
+        const auto readable = recoverLibrary(path, library);
+        if (!readable)
+            return;
+        if (const int holds = belongings(library); holds > most) {
             best = Rescue{from, path, *readable};
+            most = holds;
+        }
     };
-    consider(Rescue::From::Damaged, libraryPath(data));
+    // The damaged one last: with as much in both, the one that is whole.
     for (const auto& library : librariesBeforeUpdates(data))
         consider(Rescue::From::BeforeUpdate, library);
+    consider(Rescue::From::Damaged, libraryPath(data));
     return best;
 }
 

@@ -217,6 +217,61 @@ class BackupTest : public QObject {
         write(library, bytes);
     }
 
+    // One of everything a person puts in a library, and enough of it to fill pages.
+    static void furnish(const QString& data) {
+        fill(data, u"Actual"_s, 60, 20);
+        const auto database = Database::open(libraryPath(data));
+        QVERIFY(database);
+        const auto upTo300 = u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n "
+                             "WHERE i < 300) "_s;
+        for (const auto& sql : {
+                 upTo300 + u"INSERT INTO franchise (title) SELECT 'Franquicia ' || i || "
+                           "' de la biblioteca de siempre' FROM n"_s,
+                 u"INSERT INTO franchise_member (franchise_id, slug) SELECT (SELECT COUNT(*) FROM "
+                 "anime AS before WHERE before.slug < anime.slug) / 3 + 1, slug FROM anime"_s,
+                 u"INSERT INTO media_file (path, path_key) SELECT 'D:/Anime/' || slug || '/' || "
+                 "number || '.mkv', slug || '/' || number FROM episode"_s,
+                 u"INSERT INTO episode_file (slug, number, file_id) SELECT slug, number, id FROM "
+                 "episode JOIN media_file ON path_key = slug || '/' || number"_s,
+                 u"INSERT INTO viewing (slug, number, source, started_at, ended_at) SELECT slug, "
+                 "number, 'player', 1, 2 FROM episode WHERE state = 2"_s,
+                 u"INSERT INTO up_next (slug, number, added_at) SELECT slug, number, 1 FROM "
+                 "episode WHERE state = 0"_s,
+                 u"INSERT INTO personal_exclusion (slug) SELECT slug FROM anime LIMIT 5"_s,
+                 u"INSERT INTO anilist_match (slug, state, manual, checked_at) SELECT slug, "
+                 "'linked', 1, 1 FROM anime"_s,
+                 u"INSERT INTO anime_relation (source_slug, target_slug) SELECT a.slug, b.slug "
+                 "FROM anime AS a, anime AS b LIMIT 900"_s,
+             }) {
+            const auto done = (*database)->run(sql);
+            QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+        }
+    }
+    // Garbage over a page of rows of `table`.
+    static void breakPageOf(const QString& data, const QString& table) {
+        const auto root =
+            ask(data, u"SELECT rootpage FROM sqlite_master WHERE name = '%1'"_s.arg(table))
+                .toLongLong();
+        const auto size = ask(data, u"PRAGMA page_size"_s).toLongLong();
+        QVERIFY(root > 1 && size > 0);
+        auto bytes = read(libraryPath(data));
+        const auto number = [&bytes](qsizetype at, int length) {
+            qint64 value = 0;
+            for (int i = 0; i < length; ++i)
+                value = value << 8 | static_cast<uchar>(bytes.at(at + i));
+            return value;
+        };
+        auto page = (root - 1) * size;
+        while (bytes.at(page) == 5) { // https://sqlite.org/fileformat.html: it points at others
+            const auto middle = number(page + 3, 2) / 2;
+            page = (number(page + number(page + 12 + 2 * middle, 2), 4) - 1) * size;
+        }
+        QCOMPARE(bytes.at(page), '\x0d');
+        for (qsizetype at = page; at < page + size; ++at)
+            bytes[at] = '\xff';
+        write(libraryPath(data), bytes);
+    }
+
     // `library.sqlite3` in the hands of another program: nobody else can open it, or, where the
     // system does not go that far, use it.
     class Held {
@@ -1166,6 +1221,104 @@ private slots:
         rescue = findRescue(data_);
         QCOMPARE(rescue->from, Rescue::From::Copy);
         QCOMPARE(rescue->manifest.works, 2);
+    }
+
+    // The library of right after an update with one page of it lost: the one kept before the
+    // update still has what was there.
+    void theOneBeforeTheUpdateGivesBackWhatAPageHad_data() {
+        QTest::addColumn<QString>("table");
+        for (const auto* table :
+             {"anime", "episode", "franchise", "franchise_member", "media_file", "episode_file",
+              "viewing", "up_next", "personal_exclusion", "anilist_match", "anime_relation"})
+            QTest::newRow(table) << QString::fromLatin1(table);
+    }
+    void theOneBeforeTheUpdateGivesBackWhatAPageHad() {
+        QFETCH(QString, table);
+        furnish(data_);
+        const auto rows = u"SELECT COUNT(*) FROM "_s + table;
+        const auto had = ask(data_, rows).toInt();
+        QVERIFY(had > 0);
+        QVERIFY(QFile::copy(libraryPath(data_), libraryPath(data_) + u".pre-update-0.7.1.bak"_s));
+        {
+            // What was only looked at in the catalogue since, and what AniList's was told by
+            // itself.
+            const auto database = Database::open(libraryPath(data_));
+            QVERIFY((*database)->run(
+                u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) "
+                "INSERT INTO anime (slug, title) SELECT 'visto-' || i, 'Visto' FROM n"_s));
+            QVERIFY((*database)->run(u"INSERT INTO anilist_match (slug, state, checked_at) SELECT "
+                                     "slug, 'missing', 1 FROM anime WHERE in_library = 0"_s));
+        }
+        breakPageOf(data_, table);
+        const auto rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::BeforeUpdate);
+        QCOMPARE(QDir(data_).entryList({u"check-*"_s}, QDir::Dirs), QStringList());
+        QVERIFY(stageRestore(data_, rescue->path));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QCOMPARE(ask(data_, rows).toInt(), had);
+        QCOMPARE(titles(data_).size(), 60);
+    }
+
+    // What a person did since the update counts, whatever it was: the damaged one still has it.
+    void theDamagedOneGivesBackWhatIsSinceTheUpdate_data() {
+        QTest::addColumn<QString>("since");
+        QTest::newRow("a score") << u"UPDATE anime SET score = 9 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("a note") << u"UPDATE anime SET note = 'x' WHERE slug = 'actual-1'"_s;
+        QTest::newRow("a favourite") << u"UPDATE anime SET favorite = 1 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("for later") << u"UPDATE anime SET watch_later = 1 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("archived") << u"UPDATE anime SET archived = 1 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("its audio") << u"UPDATE anime SET audio = 'DUB' WHERE slug = 'actual-1'"_s;
+        QTest::newRow("downloaded by itself")
+            << u"UPDATE anime SET auto_download = 1 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("kept ahead") << u"UPDATE anime SET keep_ahead = 2 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("without notices")
+            << u"UPDATE anime SET notify = 0 WHERE slug = 'actual-1'"_s;
+        QTest::newRow("an episode begun")
+            << u"UPDATE episode SET state = 1 WHERE slug = 'actual-1' AND number = 20"_s;
+        QTest::newRow("an episode seen")
+            << u"UPDATE episode SET state = 2 WHERE slug = 'actual-2' AND number = 20"_s;
+        QTest::newRow("a work")
+            << u"INSERT INTO anime (slug, title, in_library) VALUES ('nueva', 'Nueva', 1)"_s;
+        QTest::newRow("an episode seen again")
+            << u"INSERT INTO viewing (slug, number, source, started_at, ended_at) VALUES "
+               "('actual-1', 1, 'player', 3, 4)"_s;
+        QTest::newRow("up next")
+            << u"INSERT INTO up_next (slug, number, added_at) SELECT slug, number, 1 FROM episode "
+               "WHERE state = 2 LIMIT 1"_s;
+        QTest::newRow("a franchise") << u"INSERT INTO franchise (title) VALUES ('Nueva')"_s;
+        QTest::newRow("out of a franchise")
+            << u"INSERT INTO franchise_member (franchise_id, slug, included) VALUES (300, "
+               "'actual-1', 0)"_s;
+        QTest::newRow("left out") << u"INSERT INTO personal_exclusion (slug) SELECT slug FROM "
+                                     "anime ORDER BY rowid DESC LIMIT 1"_s;
+        QTest::newRow("a file")
+            << u"INSERT INTO media_file (path, path_key) VALUES ('D:/x.mkv', 'x')"_s;
+        QTest::newRow("a file linked")
+            << u"INSERT INTO episode_file (slug, number, file_id) VALUES ('actual-1', 1, 1000)"_s;
+        QTest::newRow("matched by hand")
+            << u"UPDATE anilist_match SET manual = 1 WHERE slug = 'actual-1'"_s;
+    }
+    void theDamagedOneGivesBackWhatIsSinceTheUpdate() {
+        QFETCH(QString, since);
+        furnish(data_);
+        {
+            const auto database = Database::open(libraryPath(data_));
+            QVERIFY((*database)->run(u"UPDATE episode SET state = 1 WHERE slug = 'actual-2' AND "
+                                     "number = 20"_s));
+            QVERIFY(
+                (*database)->run(u"UPDATE anilist_match SET manual = 0 WHERE slug = 'actual-1'"_s));
+        }
+        QVERIFY(QFile::copy(libraryPath(data_), libraryPath(data_) + u".pre-update-0.7.1.bak"_s));
+        {
+            const auto database = Database::open(libraryPath(data_));
+            const auto done = (*database)->run(since);
+            QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+        }
+        breakPageOf(data_, u"anime_relation"_s); // nothing of the person's
+        const auto rescue = findRescue(data_);
+        QVERIFY(rescue);
+        QCOMPARE(rescue->from, Rescue::From::Damaged);
     }
 
     // A whole copy whose library is not one AnimeHub made.
