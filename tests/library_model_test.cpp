@@ -925,7 +925,7 @@ private slots:
         const auto later = days.at(1).toMap();
         QVERIFY(!later.value(QStringLiteral("isToday")).toBool());
         QCOMPARE(later.value(QStringLiteral("name")).toString(),
-                 app::display::day(future_basis.addDays(7).toLocalTime().date(), local_now.date()));
+                 app::display::day(future_basis.toLocalTime().addDays(7).date(), local_now.date()));
         const auto coming = later.value(QStringLiteral("items")).toList().first().toMap();
         QCOMPARE(coming.value(QStringLiteral("slug")).toString(), QStringLiteral("future-show"));
         QCOMPARE(coming.value(QStringLiteral("episodeText")).toString(), QStringLiteral("Ep. 4"));

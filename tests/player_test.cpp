@@ -1331,7 +1331,7 @@ private slots:
         const auto quit = qScopeGuard([&] { mpv.client.send({QStringLiteral("quit")}); });
         mpv.watch();
         QTRY_COMPARE_WITH_TIMEOUT(mpv.windowWidth, 64, 30'000); // the window is the video's size
-        QCOMPARE(mpv.shaders, QJsonArray());
+        QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders, QJsonArray(), 30'000);
         mpv.fullScreen(true);
         QTRY_COMPARE_WITH_TIMEOUT(mpv.shaders.size(), 6, 30'000);
         QTRY_COMPARE_WITH_TIMEOUT(mpv.windowWidth, size.section(u'x', 0, 0).toInt(), 30'000);

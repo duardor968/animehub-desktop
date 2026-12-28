@@ -1890,8 +1890,7 @@ private slots:
             task->issueDetail = detail;
             task->engineSubmission = submission;
             if (task->state == downloads::TaskState::Waiting) {
-                task->retryAt =
-                    QDate::currentDate().addDays(1).startOfDay().addSecs((15 * 60 + 20) * 60);
+                task->retryAt = QDateTime(QDate::currentDate().addDays(1), QTime(15, 20));
             }
             return static_cast<bool>(f.queue->save(*task));
         };
@@ -2039,7 +2038,7 @@ private slots:
         Fixture f;
         QVERIFY(f.open());
         const auto at = [](int hour, int minute) {
-            return QDate::currentDate().addDays(1).startOfDay().addSecs((hour * 60 + minute) * 60);
+            return QDateTime(QDate::currentDate().addDays(1), QTime(hour, minute));
         };
         double number = 0;
         const auto stuck = [&](TaskState state, TaskIssue issue, const QDateTime& retry = {},
@@ -2075,11 +2074,10 @@ private slots:
     void aWaitOfTheNetworkAmongOthersSaysWhenItTriesAgain() {
         Fixture f;
         QVERIFY(f.open());
-        for (const double number : {1, 2}) {
+        for (const int number : {1, 2}) {
             auto task = f.add(number, downloads::TaskState::Waiting);
             task->issue = downloads::TaskIssue::Network;
-            task->retryAt =
-                QDate::currentDate().addDays(1).startOfDay().addSecs((15 + number) * 3600);
+            task->retryAt = QDateTime(QDate::currentDate().addDays(1), QTime(15 + number, 0));
             QVERIFY(f.queue->save(*task));
         }
         auto failed = f.add(3, downloads::TaskState::Failed);
