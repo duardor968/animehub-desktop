@@ -44,7 +44,7 @@ Item {
     property color back: checked || partly
                          ? (area.pressed ? Tokens.accentFillPressed : hovered ? Tokens.accentFillHover : Tokens.accentFill)
                          : Tokens.contrast ? Tokens.contrastBase : area.pressed ? "#d5d8e0" : "#eceef2"
-    readonly property color ink: checked ? Tokens.accentInk : Tokens.contrast ? Tokens.contrastInk : "#30343d"
+    readonly property color ink: checked || partly ? Tokens.accentInk : Tokens.contrast ? Tokens.contrastInk : "#30343d"
     readonly property color rim: Tokens.contrast ? Tokens.contrastInk : Qt.rgba(0, 0, 0, 0.10)
 
     // Shift was held: the click extends the selection over a span.
