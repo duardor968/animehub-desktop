@@ -88,6 +88,7 @@ class Run:
         self.answers = Answers(library, f"{server.url}art/")
         self.library = library
         self.broken = False  # every answer of the API is an error
+        self.away = False  # as without a connection: no answer, and nothing more of the files
         self.lag = 0  # seconds the search's suggestions take to come
         self.links = {}  # (slug, number) -> [(provider, id)]; missing: a file that arrives
         self.files = {}  # Pixeldrain id -> "gone"; missing: a file that arrives
@@ -180,7 +181,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not run:
             self.reply(404)
         elif parts[1:3] == ["api", "v1"]:
-            if run.broken:
+            if run.away:
+                self.close_connection = True
+            elif run.broken:
                 self.problem(500, "Internal Server Error", "Unexpected error.")
             elif parts[3:4] == ["remote"]:
                 self.remote(run, parts[4:], body)
@@ -263,8 +266,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data[start:sent])
         # While the gate is closed, a byte now and then: neither finished nor given up for dead.
         while not run.gate.wait(5) and sent < len(data) - 1:
-            self.wfile.write(data[sent : sent + 1])
-            sent += 1
+            if not run.away:
+                self.wfile.write(data[sent : sent + 1])
+                sent += 1
         self.wfile.write(data[sent:])
 
     def remote(self, run, parts, body):

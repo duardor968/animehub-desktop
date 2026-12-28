@@ -268,7 +268,7 @@ def downloads_lead(app):
 
     queue_three(app)
 
-    app.click(f"Episodios de {FIRST}")
+    app.click(f"Ver episodios de {FIRST}")
     app.until("it unfolds", lambda: app.sees(like="Episodio 8", role="ListItem"))
     app.key("Menu")
     expect(app.sees("Ver ficha", role="MenuItem"), "the menu key opens the menu of the series")
@@ -294,7 +294,7 @@ def downloads_lead(app):
             app.choose("Cancelar 8 episodios")
         else:
             app.js(f"app.downloads.cancelSeries('{slugify(FIRST)}')")
-        app.until("nothing is left", lambda: not app.sees(f"Episodios de {FIRST}"))
+        app.until("nothing is left", lambda: not app.sees(f"Ver episodios de {FIRST}"))
         app.until("the keyboard goes to what is seen", lambda: held("shown"))
         app.click("Deshacer")
         app.until("it comes back", lambda: app.sees(f"Pausar, {FIRST}"))
@@ -304,8 +304,34 @@ def downloads_lead(app):
     app.run.gate.set()
     app.until("it ends", lambda: line_of(app, "Completadas") == [FIRST], 60)
     app.until("the keyboard goes to the first row left", lambda: held("box") in [
-        button["box"] for button in app.find(role="Button", in_={"type": "PendingRow", "nth": 0})
-        if not button["labels"][0].startswith("Descargar")][:1])  # fmt: skip
+        button["box"] for button in app.find(like=f"{FIRST},", role="Button", in_=series_of("Completadas"))])  # fmt: skip
+    top = {name: app.find(like=name, role="Heading")[0]["box"][1] for name in ("Completadas", "Para descargar")}
+    expect(top["Completadas"] < top["Para descargar"], "what has just finished before what is missing")
+
+
+@flow("downloads-foot", transfers=True, prepare=slow_downloads)
+def downloads_foot(app):
+    """The bar at the foot from the first press to the end: without connection it says so and goes on
+    by itself, and what has just finished is said before it goes."""
+    app.js(f"app.library.downloadPendingOf('{slugify(FIRST)}')")
+    foot = {"like": "Descargas: ", "role": "Button"}
+
+    def said():
+        return next((label for row in app.find(**foot) for label in row["labels"]), "")
+
+    app.until("it says what it downloads", lambda: "Descargando " in said())
+    app.run.away = True
+    app.until("it says that there is no connection",
+              lambda: "Sin conexión · Se reanuda al volver" in said(), 60)  # fmt: skip
+    app.page("Descargas")
+    expect(app.sees(like="Sin conexión · Se reanuda al volver"), "the series on top too")
+    app.page("Biblioteca")
+    app.run.away = False
+    app.until("it goes on by itself", lambda: "Descargando " in said())
+    app.run.gate.set()
+    app.until("what has just finished", lambda: said().endswith(("descargado", "descargados")), 60)
+    expect(not app.sees("Pausar cola"), "nothing to pause any more")
+    app.until("and it goes", lambda: not app.find(**foot), 20)
 
 
 @flow("downloads-forced", transfers=True, prepare=slow_downloads,
@@ -313,7 +339,7 @@ def downloads_lead(app):
 def downloads_forced(app):
     """The episode forced says so, with its still and in the table, once in each."""
     queue_three(app)
-    app.click(f"Episodios de {FIRST}")
+    app.click(f"Ver episodios de {FIRST}")
     app.click(like="Episodio 2", role="ListItem", right=True)
     app.choose("Forzar descarga")
     app.until("a second one transfers", lambda: states(app, FIRST).get(2) == "downloading")

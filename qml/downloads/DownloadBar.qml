@@ -17,6 +17,8 @@ FocusScope {
     readonly property bool active: downloads.barState === "active"
     readonly property bool failed: downloads.barState === "error"
     readonly property string headline: downloads.barBannerText !== "" ? downloads.barBannerText : downloads.barText
+    // Nothing goes on for want of connection: neither what transfers nor what is still to be looked for.
+    readonly property bool offline: downloads.disconnected || downloads.offline
     // Where there is no room for everything, how many run at once is the first to go: the page has it.
     readonly property bool roomy: width >= 1000
     readonly property string figures: active
@@ -69,7 +71,7 @@ FocusScope {
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: root.failed ? Theme.icon.warning
                        : root.done ? Theme.icon.check
-                       : root.downloads.disconnected ? Theme.icon.offline
+                       : root.offline ? Theme.icon.offline
                        : root.downloads.barWaitingSchedule ? Theme.icon.clock
                        : !root.active && root.downloads.canResumeAll ? Theme.icon.pause
                        : Theme.icon.download
@@ -85,7 +87,7 @@ FocusScope {
                 text: root.headline.slice(0, root.headline.length - root.downloads.barTail.length)
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: root.downloads.disconnected ? Tokens.warning : Tokens.ink
+                color: root.offline ? Tokens.warning : Tokens.ink
                 Accessible.ignored: true
                 ToolTip.visible: bar.hovered && truncated
                 ToolTip.delay: Tokens.tooltipDelay
@@ -158,7 +160,8 @@ FocusScope {
         anchors.rightMargin: 10
         y: (Tokens.downloadBarHeight - height) / 2
         // Failures that cannot be tried again leave nothing to do from here, nor does the end.
-        visible: !root.done && root.downloads.barVisible && !root.failed || root.downloads.queueAction === DownloadsView.Retry
+        visible: root.downloads.barVisible && !root.done && !root.failed
+                 || root.downloads.queueAction === DownloadsView.Retry
         display: AbstractButton.IconOnly
         text: root.downloads.queueActionText
         icon.source: Theme.source(root.downloads.queueAction === DownloadsView.Retry ? Theme.icon.retry

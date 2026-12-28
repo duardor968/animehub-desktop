@@ -824,6 +824,25 @@ def downloads_offline(app, shot):
     shot(app, "page")
 
 
+@group("downloads-cut", transfers=True, prepare=lambda run, profile: run.gate.clear())
+def downloads_cut(app, shot):
+    """The connection goes while two episodes transfer and, once it is back, they end."""
+    app.js("app.library.downloadPendingOf('paper-moon-highway')")
+    app.until("they transfer", lambda: app.js("app.activity").startswith("Descargando "))
+    app.run.away = True
+    app.until("it says so", lambda: app.js("app.downloads.disconnected"), 60)
+    shot(app, "bar")
+    app.page("Descargas")
+    shot(app, "page")
+    app.page("Biblioteca")
+    app.run.away = False
+    app.run.gate.set()
+    app.until("they end", lambda: app.js("app.downloads.barState") == "done", 60)
+    shot(app, "ended-bar")
+    app.page("Descargas")
+    shot(app, "ended")
+
+
 @group("downloads-none", transfers=True)
 def downloads_none(app, shot):
     app.page("Descargas")
