@@ -37,6 +37,9 @@ Item {
     property bool selecting: false
     // The poster has come and is on view: the ones behind may come too.
     property bool loads: false
+    // The card is becoming another, out of view: closed, with no motion.
+    property bool away: false
+    onAwayChanged: if (away) open = false
 
     readonly property bool books: way === "books"
     readonly property int most: books ? 6 : 3
@@ -105,7 +108,7 @@ Item {
         onTriggered: root.open = false
     }
     property real spread: open ? 1 : 0
-    Behavior on spread { NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
+    Behavior on spread { enabled: !root.away; NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
     // The shelf goes over the poster while one of its volumes is pointed at.
     property real unfold: books && pointed >= 0 ? 1 : 0
     Behavior on unfold { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
@@ -340,11 +343,12 @@ Item {
         }
     }
 
-    // What the keyboard goes to while they are open: one for each, where it is drawn.
+    // What the keyboard goes to while they are open: one for each, where it is drawn. Closed because the
+    // card is out of view, the one it is at stays, and opens them again when it comes back.
     Repeater {
         id: stops
         parent: root.above
-        model: root.open ? root.shown : 0
+        model: root.open || root.focused >= 0 ? root.shown : 0
 
         Item {
             id: stop

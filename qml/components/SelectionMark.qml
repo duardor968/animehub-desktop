@@ -19,6 +19,8 @@ Item {
     property bool pointed: hand.hovered
     property bool focused: false
     property bool selecting: false
+    // Its picture is becoming another's, out of view: it is then as it has to be, with no motion.
+    property bool away: false
     // The sides of the corner once chosen, and how far from what is pressed it feels the pointer.
     property real size: 46
     property real reach: 48
@@ -51,8 +53,8 @@ Item {
     signal chosen(bool extend)
 
     // It ends slowly and never begins so: it goes with the pointer, however it moves.
-    Behavior on fold { NumberAnimation { duration: root.pointed ? Tokens.fast : Tokens.fast * 1.5; easing.type: Easing.OutCubic } }
-    Behavior on back { ColorAnimation { duration: Tokens.fast } }
+    Behavior on fold { enabled: !root.away; NumberAnimation { duration: root.pointed ? Tokens.fast : Tokens.fast * 1.5; easing.type: Easing.OutCubic } }
+    Behavior on back { enabled: !root.away; ColorAnimation { duration: Tokens.fast } }
 
     // The corner that is turned down and, when that is little for a hand, some more of the picture.
     anchors.right: parent?.right

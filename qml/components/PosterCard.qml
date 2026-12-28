@@ -28,6 +28,8 @@ Card {
     property bool onView: true
     // It does not go by under the pointer, as with the wheel: a franchise that does is not opened.
     property bool still: true
+    // It is becoming another anime, out of view, as a grid that reuses its cards does.
+    property bool away: false
     signal workOpened(int index)
     signal workMenuRequested(int index, Item anchor)
     // Of the caption: "bad" for a download that failed.
@@ -100,10 +102,11 @@ Card {
                 fold: frame.fold
                 // By the last to move, the pointer or the keyboard: one at a time is open.
                 wanted: InputModality.pointing ? root.pointed && root.still && root.level(hand)
-                                               : (root.focusShown && root.still) || focused >= 0
+                                               : root.onView && ((root.focusShown && root.still) || focused >= 0)
                 hand: pointer.point.scenePosition
                 selecting: root.selecting
                 loads: root.onView && frame.settled
+                away: root.away
                 onPressed: modifiers => {
                     if (modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
                         root.chosen(modifiers & Qt.ShiftModifier)
@@ -138,6 +141,7 @@ Card {
                 pointed: pointer.hovered && !(root.fan?.hovered ?? false)
                 focused: root.focusShown
                 selecting: root.selecting
+                away: root.away
                 Accessible.name: "Seleccionar " + root.text
                 onChosen: extend => root.chosen(extend)
             }

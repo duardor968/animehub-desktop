@@ -118,6 +118,8 @@ GridView {
         workCount: works.length
         stacking: root.stacking
         still: root.still
+        GridView.onPooled: away = true
+        GridView.onReused: away = false
         onView: y + height > root.read && y < root.read + root.height
         quickAction: quick
         quickName: quickText
