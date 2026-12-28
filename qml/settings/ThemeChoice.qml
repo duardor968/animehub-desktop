@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import AnimeHub
-import AnimeHub.Controls
 
 // The theme, as small pictures of the app in each; the chosen one applies at once. As in any
 // group of radio buttons, the arrows choose the one beside.

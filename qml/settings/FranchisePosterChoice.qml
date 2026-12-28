@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import AnimeHub
-import AnimeHub.Controls
 
 // How a franchise shows its animes behind its poster, each way at work with covers of the library:
 // under the pointer it opens as it does there. The arrows choose the one beside.
@@ -12,14 +11,18 @@ FocusScope {
     required property LibraryModel library
 
     readonly property int gap: 14
-    readonly property var works: library.sampleWorks()
+    // A library with none to show yet has them as plain tiles.
+    readonly property var works: {
+        const some = library.sampleWorks()
+        return some.length > 1 ? some : [1, 2, 3, 4].map(place => ({ title: "", posterUrl: "", place }))
+    }
 
     implicitHeight: choices.height
     Accessible.role: Accessible.Grouping
     Accessible.name: "Portadas de las franquicias"
 
     function choose(index) {
-        choicesRepeater.itemAt(index).click()
+        (choicesRepeater.itemAt(index) as SampleChoice).click()
         choicesRepeater.itemAt(index).forceActiveFocus(InputModality.reason)
     }
 
