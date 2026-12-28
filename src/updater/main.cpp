@@ -592,20 +592,23 @@ bool moveFileWithRetry(const fs::path& src, const fs::path& dst) {
     return false;
 }
 
+// Has the disk keep what was written to `path`.
+bool flushToDisk(const fs::path& path) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const bool flushed = FlushFileBuffers(file) != FALSE;
+    CloseHandle(file);
+    return flushed;
+}
+
 // The copy is on the disk, whole, once this returns true.
 bool copyFileWithRetry(const fs::path& src, const fs::path& dst) {
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
-        if (CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE) {
-            const HANDLE file =
-                CreateFileW(dst.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            const bool kept = file != INVALID_HANDLE_VALUE && FlushFileBuffers(file) != FALSE;
-            if (file != INVALID_HANDLE_VALUE) {
-                CloseHandle(file);
-            }
-            if (kept) {
-                return true;
-            }
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE && flushToDisk(dst)) {
+            return true;
         }
         Sleep(kFileOpRetryDelayMs);
     }
@@ -670,8 +673,10 @@ std::wstring quoteWinArg(const std::wstring& arg) {
     return out;
 }
 
+// Unless somebody waits to see how it goes, Windows says what it lacks to start: this program keeps
+// its own errors to itself, and what it starts would too.
 bool launchProcess(const fs::path& exe, const std::vector<std::wstring>& args,
-                   PROCESS_INFORMATION& pi_out) {
+                   PROCESS_INFORMATION& pi_out, DWORD flags = CREATE_DEFAULT_ERROR_MODE) {
     std::wstring cmdline = quoteWinArg(exe.wstring());
     for (const auto& arg : args) {
         cmdline.push_back(L' ');
@@ -683,7 +688,7 @@ bool launchProcess(const fs::path& exe, const std::vector<std::wstring>& args,
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     pi_out = {};
-    return CreateProcessW(exe.c_str(), cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr,
+    return CreateProcessW(exe.c_str(), cmd_buf.data(), nullptr, nullptr, FALSE, flags, nullptr,
                           exe.parent_path().c_str(), &si, &pi_out) != FALSE;
 }
 
@@ -835,16 +840,18 @@ bool takePlace(const fs::path& ready, const fs::path& target) {
     return false;
 }
 
-// Whether an AnimeHub has the library open: written under it, it would be damaged.
-bool isInUse(const fs::path& library) {
+// Whether somebody has the file open and does not let it go in 3 s. A program that runs from it
+// does not count: it can be moved aside.
+bool isInUse(const fs::path& path) {
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
-        const HANDLE file = CreateFileW(library.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        const HANDLE file = CreateFileW(path.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file != INVALID_HANDLE_VALUE) {
             CloseHandle(file);
             return false;
         }
-        if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+        if (const DWORD error = GetLastError();
+            error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
             return false;
         }
         Sleep(kFileOpRetryDelayMs);
@@ -856,7 +863,7 @@ bool isInUse(const fs::path& library) {
 // kept as `library.sqlite3.failed-<version>`. There is always one with its name: without it,
 // AnimeHub would start with an empty one.
 bool restoreDatabase(const Plan& plan) {
-    if (isInUse(plan.dbPath)) {
+    if (isInUse(plan.dbPath)) { // written under the AnimeHub that has it, it would be damaged
         return false;
     }
     const auto beside = [&plan](const std::wstring& suffix) {
@@ -907,18 +914,115 @@ bool restoreData(const Plan& plan) {
     return restored;
 }
 
-int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relaunch,
-             DWORD health_timeout_ms) {
+std::string installedVersion(const fs::path& install) {
+    std::ifstream in(install / L"installed-manifest.json", std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+    const auto manifest = JsonParser(content).parse();
+    const auto* version = manifest ? manifest->field("version") : nullptr;
+    return version != nullptr ? version->asString() : std::string{};
+}
+
+// What an update that was cut short was doing: the updater writes it before it touches the program,
+// and the next one reads it to end it. Without it, or with that of another update, nothing of this
+// one was touched. The versions before 1.0 write the same one, never with `kGoingBack`.
+constexpr std::string_view kApplying = "applying";
+constexpr std::string_view kGoingBack = "going-back"; // the person's data is as it has to be
+
+std::string readJournal(const fs::path& path, const Plan& plan) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+    const auto journal = JsonParser(content).parse();
+    const auto field = [&journal](const char* key) {
+        const auto* value = journal ? journal->field(key) : nullptr;
+        return value != nullptr ? value->asString() : std::string{};
+    };
+    return field("oldVersion") == plan.oldVersion && field("newVersion") == plan.newVersion
+               ? field("state")
+               : std::string{};
+}
+
+bool writeJournal(const fs::path& path, const Plan& plan, std::string_view state) {
+    const fs::path whole(path.wstring() + L".tmp");
+    writeTextFile(whole, "{\"state\":\"" + std::string(state) + "\",\"oldVersion\":\"" +
+                             jsonEscape(plan.oldVersion) + "\",\"newVersion\":\"" +
+                             jsonEscape(plan.newVersion) + "\"}\n");
+    return flushToDisk(whole) && moveFileWithRetry(whole, path);
+}
+
+// When the files of the program change: first those it starts without, and last, one after the
+// other, the ones that have to be of the same version for it to start.
+int turnOf(const PlanFile& file, const fs::path& install) {
+    const std::string name = toLowerAscii(file.relativePath);
+    if (name == "animehub.exe") {
+        return 3;
+    }
+    if (!name.starts_with("platforms/") &&
+        (name.find('/') != std::string::npos || !name.ends_with(".dll"))) {
+        return 0;
+    }
+    std::error_code ec;
+    return fs::exists(install / fs::path(utf8ToWide(file.relativePath)), ec) ? 2 : 1;
+}
+
+// Puts `ready` in the place of `target`, that stays as `aside`: in one step, so that the program
+// lacks no file at any moment. Not when it is `open`, from which an AnimeHub runs: then it is moved
+// to `running` first, by which that one is known.
+bool replaceProgramFile(const fs::path& ready, const fs::path& target, const fs::path& aside,
+                        const fs::path& running, const fs::path& open) {
+    std::error_code ec;
+    if (fs::exists(target, ec)) {
+        const bool kept = fs::exists(aside, ec);
+        if (kept && target != open &&
+            MoveFileExW(ready.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) {
+            return true;
+        }
+        if (!moveFileWithRetry(target, kept ? running : aside)) {
+            return false;
+        }
+    }
+    return moveFileWithRetry(ready, target);
+}
+
+struct ApplyOptions {
+    bool noRelaunch = false;
+    bool noRollbackRelaunch = false;
+    bool resumes = false; // an update that was cut short: whoever asked for it is gone
+    bool tray = false;    // opens AnimeHub without its window
+    DWORD healthTimeoutMs = kDefaultHealthWaitMs;
+};
+
+int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     const auto plan_opt = loadPlan(plan_path);
     if (!plan_opt) {
+        DeleteFileW(plan_path.c_str()); // the next start would come back to it
         return 2;
     }
     Plan plan = *plan_opt;
+    if (options.tray) {
+        plan.relaunchArgs = {"--tray"};
+    }
     const fs::path work_dir = plan.installDir / L".update";
     const fs::path rollback_path = work_dir / L"rollback.json";
+    const fs::path journal_path = work_dir / L"journal.json";
+    const fs::path manifest_dst = plan.installDir / L"installed-manifest.json";
+    const fs::path manifest_bak = plan.backupDir / L"installed-manifest.json";
+    const auto inPlace = [&plan](const std::string& rel) {
+        return plan.installDir / fs::path(utf8ToWide(rel));
+    };
+    const auto aside = [&plan](const std::string& rel) {
+        return plan.backupDir / fs::path(utf8ToWide(rel));
+    };
+
+    // `AnimeHub.exe` if one runs from it. Asked before the files change: it takes time.
+    const auto openAnimeHub = [&] {
+        const fs::path program = inPlace("AnimeHub.exe");
+        return isExecutableRunningAtPath(program) ? program : fs::path{};
+    };
 
     // 1. Wait for parent AnimeHub.exe to exit.
-    if (plan.parentPid != 0 && plan.parentPid != GetCurrentProcessId()) {
+    if (!options.resumes && plan.parentPid != 0 && plan.parentPid != GetCurrentProcessId()) {
         HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, plan.parentPid);
         if (parent != nullptr) {
             WaitForSingleObject(parent, kDefaultParentWaitMs);
@@ -926,49 +1030,39 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         }
     }
 
-    // 2. Re-verify SHA-256 of every staged file before touching installDir.
-    for (const auto& f : plan.filesToInstall) {
-        std::error_code ec;
-        if (!fs::exists(f.stagedPath, ec)) {
-            return 3;
-        }
-        const auto actual = sha256FileHex(f.stagedPath);
-        if (!actual || *actual != f.sha256) {
-            return 4;
-        }
-    }
-
-    // 3. Detect running mpv.exe: NEVER kill it; defer only engines/mpv/* to pending-engines.
+    // 2. Detect running mpv.exe: NEVER kill it; defer only engines/mpv/* to pending-engines.
     const fs::path mpv_exe = plan.installDir / L"engines" / L"mpv" / L"mpv.exe";
     const bool mpv_running = isExecutableRunningAtPath(mpv_exe);
 
     std::vector<PlanFile> to_swap;
     to_swap.reserve(plan.filesToInstall.size());
     for (const auto& f : plan.filesToInstall) {
-        if (mpv_running && startsWithCaseInsensitive(f.relativePath, "engines/mpv/")) {
-            const fs::path deferred = plan.pendingEnginesDir / fs::path(utf8ToWide(f.relativePath));
-            moveFileWithRetry(f.stagedPath, deferred);
-            continue;
+        if (!mpv_running || !startsWithCaseInsensitive(f.relativePath, "engines/mpv/")) {
+            to_swap.push_back(f);
         }
-        to_swap.push_back(f);
+    }
+    std::stable_sort(to_swap.begin(), to_swap.end(), [&](const PlanFile& a, const PlanFile& b) {
+        return turnOf(a, plan.installDir) < turnOf(b, plan.installDir);
+    });
+    std::vector<std::string> to_delete;
+    for (const auto& rel : plan.filesToDelete) {
+        if (!mpv_running || !startsWithCaseInsensitive(rel, "engines/mpv/")) {
+            to_delete.push_back(rel);
+        }
     }
 
-    // Order swap so DLLs & resources are replaced first and AnimeHub.exe is replaced LAST.
-    std::stable_partition(to_swap.begin(), to_swap.end(), [](const PlanFile& f) {
-        return toLowerAscii(f.relativePath) != "animehub.exe";
-    });
-
     std::error_code ec;
-    fs::remove_all(plan.backupDir, ec);
-    fs::create_directories(plan.backupDir, ec);
-
-    struct BackupRecord {
-        fs::path target;
-        fs::path backup;
+    // The plan first: from then on this update is over, for whoever opens AnimeHub.
+    const auto close_plan = [&] {
+        deleteFileWithRetry(plan_path);
+        fs::remove(journal_path, ec);
+        fs::remove(plan.dbPath.wstring() + L".restoring", ec); // of one that was cut short
+        fs::remove_all(plan.backupDir, ec);
+        fs::remove_all(plan.stagingDir, ec);
     };
-    std::vector<BackupRecord> moved_to_backup;
-    std::vector<fs::path> newly_created;
 
+    const std::string found = readJournal(journal_path, plan);
+    bool touched = !found.empty();
     bool new_version_ran = false;
     auto perform_rollback = [&](std::string reason, bool relaunch_old) {
         // Until the new version starts, nobody has changed them. Before the program: cut halfway,
@@ -976,12 +1070,46 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         if (new_version_ran && !restoreData(plan)) {
             reason += ";data_not_restored";
         }
-        for (const auto& p : newly_created) {
-            deleteFileWithRetry(p);
-            pruneEmptyParents(p.parent_path(), plan.installDir);
-        }
-        for (auto it = moved_to_backup.rbegin(); it != moved_to_backup.rend(); ++it) {
-            moveFileWithRetry(it->backup, it->target);
+        bool whole = true;
+        if (touched) {
+            writeJournal(journal_path, plan, kGoingBack);
+            const fs::path open = openAnimeHub();
+            // Not what had still to change, which is the same file: an AnimeHub may run from it.
+            // The backup stays as it is until the end: a file without one is new, also for whoever
+            // ends this if it is cut.
+            const auto put_back = [&](const fs::path& backup, const fs::path& target) {
+                if (!fs::exists(backup, ec)) {
+                    return false;
+                }
+                if (!fs::equivalent(backup, target, ec)) {
+                    const fs::path again = plan.backupDir / L".again";
+                    DeleteFileW(again.c_str());
+                    const bool twice =
+                        CreateHardLinkW(again.c_str(), backup.c_str(), nullptr) != FALSE ||
+                        CopyFileW(backup.c_str(), again.c_str(), FALSE) != FALSE;
+                    const fs::path running =
+                        plan.backupDir / L".new" / target.lexically_relative(plan.installDir);
+                    whole =
+                        replaceProgramFile(twice ? again : backup, target, backup, running, open) &&
+                        whole;
+                }
+                return true;
+            };
+            for (const auto& rel : to_delete) {
+                put_back(aside(rel), inPlace(rel));
+            }
+            for (auto f = to_swap.rbegin(); f != to_swap.rend(); ++f) {
+                const fs::path target = inPlace(f->relativePath);
+                if (!put_back(aside(f->relativePath), target) && !fs::exists(f->stagedPath, ec) &&
+                    sha256FileHex(target) == f->sha256) {
+                    deleteFileWithRetry(target); // new in this version
+                    pruneEmptyParents(target.parent_path(), plan.installDir);
+                }
+            }
+            if (!put_back(manifest_bak, manifest_dst) &&
+                installedVersion(plan.installDir) == plan.newVersion) {
+                deleteFileWithRetry(manifest_dst);
+            }
         }
         if (plan.installedMode && !plan.oldVersion.empty()) {
             updateInnoDisplayVersion(plan.oldVersion);
@@ -990,15 +1118,13 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         writeTextFile(rollback_path, "{\"failedVersion\":\"" + jsonEscape(plan.newVersion) +
                                          "\",\"restoredVersion\":\"" + jsonEscape(plan.oldVersion) +
                                          "\",\"reason\":\"" + jsonEscape(reason) + "\"}\n");
+        if (whole) { // or the next start goes on with what is left
+            close_plan();
+        }
 
-        std::error_code clean_ec;
-        fs::remove_all(plan.backupDir, clean_ec);
-        fs::remove_all(plan.stagingDir, clean_ec);
-        fs::remove(plan_path, clean_ec);
-
-        if (relaunch_old && !no_rollback_relaunch) {
+        if (relaunch_old && !options.noRollbackRelaunch) {
             const fs::path app_exe = plan.installDir / L"AnimeHub.exe";
-            if (fs::exists(app_exe, clean_ec)) {
+            if (fs::exists(app_exe, ec)) {
                 std::vector<std::wstring> args;
                 for (const auto& a : plan.relaunchArgs) {
                     args.push_back(utf8ToWide(a));
@@ -1011,58 +1137,96 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
             }
         }
     };
+    const auto give_up = [&](const std::string& reason, int code) {
+        perform_rollback(reason, !options.noRelaunch);
+        return code;
+    };
+    if (found == kGoingBack) {
+        return give_up("cut_short", 10);
+    }
 
-    // 4. Move replaced targets to backupDir and install staged files.
-    for (const auto& f : to_swap) {
-        const fs::path rel_w = fs::path(utf8ToWide(f.relativePath));
-        const fs::path dst = plan.installDir / rel_w;
-        const fs::path bak = plan.backupDir / rel_w;
-        if (fs::exists(dst, ec)) {
-            if (!moveFileWithRetry(dst, bak)) {
-                perform_rollback("backup_move_failed:" + f.relativePath, !no_relaunch);
-                return 5;
+    // 3. Whatever is slow or may fail, before the first file of the program changes: from there on
+    // there are only renames. Re-verify SHA-256 of every staged file, and have it on the disk.
+    for (const auto& f : plan.filesToInstall) {
+        const fs::path deferred = plan.pendingEnginesDir / fs::path(utf8ToWide(f.relativePath));
+        if (!fs::exists(f.stagedPath, ec)) {
+            if (touched && (sha256FileHex(inPlace(f.relativePath)) == f.sha256 ||
+                            sha256FileHex(deferred) == f.sha256)) {
+                continue; // done before the cut
             }
-            moved_to_backup.push_back(BackupRecord{.target = dst, .backup = bak});
-        } else {
-            newly_created.push_back(dst);
+            return give_up("staged_missing:" + f.relativePath, 3);
         }
-        if (!moveFileWithRetry(f.stagedPath, dst)) {
-            perform_rollback("stage_move_failed:" + f.relativePath, !no_relaunch);
-            return 6;
+        if (sha256FileHex(f.stagedPath) != f.sha256 || !flushToDisk(f.stagedPath)) {
+            return give_up("staged_damaged:" + f.relativePath, 4);
+        }
+        if (mpv_running && startsWithCaseInsensitive(f.relativePath, "engines/mpv/")) {
+            moveFileWithRetry(f.stagedPath, deferred);
+        }
+    }
+    for (const auto& f : to_swap) {
+        if (isInUse(inPlace(f.relativePath))) {
+            return give_up("backup_move_failed:" + f.relativePath, 5);
+        }
+    }
+    for (const auto& rel : to_delete) {
+        if (isInUse(inPlace(rel))) {
+            return give_up("delete_move_failed:" + rel, 7);
+        }
+    }
+    if (!touched) {
+        for (int attempt = 0; attempt < kFileOpRetries && fs::exists(plan.backupDir, ec);
+             ++attempt) {
+            fs::remove_all(plan.backupDir, ec);
+            Sleep(attempt == 0 ? 0 : kFileOpRetryDelayMs);
+        }
+        // An AnimeHub of an update before may run from there.
+        if (fs::exists(plan.backupDir, ec) || !writeJournal(journal_path, plan, kApplying)) {
+            return give_up("backup_not_ready", 5);
+        }
+        touched = true;
+    }
+    // Another name of each file that is to be replaced, on the disks that know of that.
+    const auto keep = [&ec](const fs::path& target, const fs::path& backup) {
+        fs::create_directories(backup.parent_path(), ec);
+        CreateHardLinkW(backup.c_str(), target.c_str(), nullptr);
+    };
+    for (const auto& f : to_swap) {
+        if (fs::exists(f.stagedPath, ec)) {
+            keep(inPlace(f.relativePath), aside(f.relativePath));
+        }
+    }
+    const bool has_manifest = fs::exists(plan.newInstalledManifestPath, ec);
+    if (has_manifest) {
+        keep(manifest_dst, manifest_bak);
+    }
+
+    // 4. Put each new file in the place of the one before.
+    const fs::path running = plan.backupDir / L"running";
+    const fs::path open = openAnimeHub();
+    for (const auto& f : to_swap) {
+        if (fs::exists(f.stagedPath, ec) &&
+            !replaceProgramFile(f.stagedPath, inPlace(f.relativePath), aside(f.relativePath),
+                                running / fs::path(utf8ToWide(f.relativePath)), open)) {
+            return give_up("stage_move_failed:" + f.relativePath, 6);
         }
     }
 
     // 5. Delete obsolete files (backing them up first for rollback).
-    for (const auto& rel : plan.filesToDelete) {
-        if (mpv_running && startsWithCaseInsensitive(rel, "engines/mpv/")) {
-            continue;
-        }
-        const fs::path rel_w = fs::path(utf8ToWide(rel));
-        const fs::path dst = plan.installDir / rel_w;
-        const fs::path bak = plan.backupDir / rel_w;
-        if (fs::exists(dst, ec)) {
-            if (!moveFileWithRetry(dst, bak)) {
-                perform_rollback("delete_move_failed:" + rel, !no_relaunch);
-                return 7;
+    for (const auto& rel : to_delete) {
+        const fs::path target = inPlace(rel);
+        if (fs::exists(target, ec)) {
+            if (!moveFileWithRetry(target, aside(rel))) {
+                return give_up("delete_move_failed:" + rel, 7);
             }
-            moved_to_backup.push_back(BackupRecord{.target = dst, .backup = bak});
-            pruneEmptyParents(dst.parent_path(), plan.installDir);
+            pruneEmptyParents(target.parent_path(), plan.installDir);
         }
     }
 
-    // 6. Atomically swap installed-manifest.json.
-    if (!plan.newInstalledManifestPath.empty() && fs::exists(plan.newInstalledManifestPath, ec)) {
-        const fs::path manifest_dst = plan.installDir / L"installed-manifest.json";
-        const fs::path manifest_bak = plan.backupDir / L"installed-manifest.json";
-        if (fs::exists(manifest_dst, ec)) {
-            if (moveFileWithRetry(manifest_dst, manifest_bak)) {
-                moved_to_backup.push_back(
-                    BackupRecord{.target = manifest_dst, .backup = manifest_bak});
-            }
-        } else {
-            newly_created.push_back(manifest_dst);
-        }
-        moveFileWithRetry(plan.newInstalledManifestPath, manifest_dst);
+    // 6. Swap installed-manifest.json.
+    if (has_manifest &&
+        !replaceProgramFile(plan.newInstalledManifestPath, manifest_dst, manifest_bak,
+                            running / L"installed-manifest.json", open)) {
+        return give_up("stage_move_failed:installed-manifest.json", 6);
     }
 
     // 7. Sync HKCU Uninstall DisplayVersion (ONLY when installed via Inno Setup).
@@ -1070,10 +1234,8 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
         updateInnoDisplayVersion(plan.newVersion);
     }
 
-    if (no_relaunch) {
-        fs::remove_all(plan.backupDir, ec);
-        fs::remove_all(plan.stagingDir, ec);
-        fs::remove(plan_path, ec);
+    if (options.noRelaunch) {
+        close_plan();
         return 0;
     }
 
@@ -1100,22 +1262,21 @@ int runApply(const fs::path& plan_path, bool no_relaunch, bool no_rollback_relau
     }
 
     PROCESS_INFORMATION pi{};
-    if (!launchProcess(app_exe, launch_args, pi)) {
+    if (!launchProcess(app_exe, launch_args, pi, 0)) {
         perform_rollback("relaunch_failed", true);
         return 9;
     }
     new_version_ran = true;
 
     const std::array<HANDLE, 2> wait_handles = {healthy_event, pi.hProcess};
-    const DWORD wait_res = WaitForMultipleObjects(static_cast<DWORD>(wait_handles.size()),
-                                                  wait_handles.data(), FALSE, health_timeout_ms);
+    const DWORD wait_res =
+        WaitForMultipleObjects(static_cast<DWORD>(wait_handles.size()), wait_handles.data(), FALSE,
+                               options.healthTimeoutMs);
     if (wait_res == WAIT_OBJECT_0) {
         // New version signaled healthy! Clean up staging & backups.
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        fs::remove_all(plan.backupDir, ec);
-        fs::remove_all(plan.stagingDir, ec);
-        fs::remove(plan_path, ec);
+        close_plan();
         return 0;
     }
 
@@ -1153,15 +1314,6 @@ void tell(const wchar_t* text) {
     MessageBoxW(nullptr, text, L"AnimeHub", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 }
 
-std::string installedVersion(const fs::path& install) {
-    std::ifstream in(install / L"installed-manifest.json", std::ios::binary);
-    const std::string content((std::istreambuf_iterator<char>(in)),
-                              std::istreambuf_iterator<char>());
-    const auto manifest = JsonParser(content).parse();
-    const auto* version = manifest ? manifest->field("version") : nullptr;
-    return version != nullptr ? version->asString() : std::string{};
-}
-
 int runOpenOnceUpdated(const Opening& opening) {
     std::array<wchar_t, 32768> self{};
     GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
@@ -1176,9 +1328,6 @@ int runOpenOnceUpdated(const Opening& opening) {
     static std::atomic_bool on_screen = false; // the box goes with this process
     while (updating()) {
         const auto waited = GetTickCount64() - since;
-        if (waited >= opening.giveUpAfterMs && !on_screen) { // read, or with nobody to read it
-            return 11;
-        }
         if (!told && waited >= opening.tellAfterMs) {
             told = on_screen = true;
             std::thread([] {
@@ -1186,6 +1335,11 @@ int runOpenOnceUpdated(const Opening& opening) {
                      L"termina, reinicia el equipo: tu biblioteca y tus descargas se conservan.");
                 on_screen = false;
             }).detach();
+        }
+        // Read, or with nobody to read it. Asked last: a computer that slept may be past both
+        // limits.
+        if (waited >= opening.giveUpAfterMs && !on_screen) {
+            return 11;
         }
         Sleep(kFileOpRetryDelayMs);
     }
@@ -1228,9 +1382,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     fs::path plan_path;
-    bool no_relaunch = false;
-    bool no_rollback_relaunch = false;
-    DWORD health_timeout_ms = kDefaultHealthWaitMs;
+    ApplyOptions options;
     std::optional<Opening> opening;
 
     for (int i = 1; i < argc; ++i) {
@@ -1249,15 +1401,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         } else if (arg == L"--apply" && i + 1 < argc) {
             plan_path = fs::path(argv[++i]);
         } else if (arg == L"--no-relaunch") {
-            no_relaunch = true;
+            options.noRelaunch = true;
         } else if (arg == L"--no-rollback-relaunch") {
-            no_rollback_relaunch = true;
+            options.noRollbackRelaunch = true;
+        } else if (arg == L"--resume") {
+            options.resumes = true;
+        } else if (arg == L"--tray") {
+            options.tray = true;
         } else if (arg == L"--health-timeout-ms" && i + 1 < argc) {
             try {
                 const long parsed = std::stol(std::wstring(argv[++i]));
-                health_timeout_ms = static_cast<DWORD>(std::clamp<long>(parsed, 200L, 60'000L));
+                options.healthTimeoutMs =
+                    static_cast<DWORD>(std::clamp<long>(parsed, 200L, 60'000L));
             } catch (...) {
-                health_timeout_ms = kDefaultHealthWaitMs;
+                options.healthTimeoutMs = kDefaultHealthWaitMs;
             }
         }
     }
@@ -1269,5 +1426,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (plan_path.empty()) {
         return 1;
     }
-    return runApply(plan_path, no_relaunch, no_rollback_relaunch, health_timeout_ms);
+    return runApply(plan_path, options);
 }

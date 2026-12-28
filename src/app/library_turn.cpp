@@ -84,7 +84,7 @@ private:
             }
         }
         // Only now: whoever had the lock may have started an update as it left.
-        if (leavesItToTheUpdate()) {
+        if (leavesItToTheUpdate(taken == platform::FileLock::Take::Taken)) {
             lock_.release();
             return Turn::Elsewhere;
         }
@@ -131,26 +131,32 @@ private:
     }
 
     // Whether this folder is being updated: then AnimeHub is opened later, from outside, and this
-    // start has to end. Were it to wait, the updater could not put back what it has loaded.
-    [[nodiscard]] bool leavesItToTheUpdate() const {
+    // start has to end. Were it to wait, the updater could not put back what it has loaded. An
+    // update that was cut short goes on now, when nobody else has the library.
+    [[nodiscard]] bool leavesItToTheUpdate(bool alone) const {
         if (request_.updated || request_.installFolder.isEmpty()) {
             return false;
         }
-        const auto update = UpdateService::runningUpdate(request_.installFolder);
-        if (!update) {
+        QString version;
+        if (const auto update = UpdateService::runningUpdate(request_.installFolder)) {
+            version = update->newVersion;
+            // This one has run as far as the updater asks of the new version, and the one it
+            // started may be slow.
+            if (version == QCoreApplication::applicationVersion()) {
+                UpdateService::signalHealthy(update->verifyToken);
+            }
+        } else if (const auto cut_short =
+                       alone ? UpdateService::resumeUpdate(request_.installFolder, !request_.asks)
+                             : std::nullopt) {
+            version = *cut_short;
+        } else {
             return false;
-        }
-        // This one has run as far as the updater asks of the new version, and the one it started
-        // may be slow.
-        if (update->newVersion == QCoreApplication::applicationVersion()) {
-            UpdateService::signalHealthy(update->verifyToken);
         }
         auto arguments = backup::restartArguments(QCoreApplication::arguments().sliced(1));
         if (!request_.asks) {
             arguments << QStringLiteral("--tray");
         }
-        UpdateService::openOnceUpdated(request_.installFolder, update->newVersion, arguments,
-                                       !request_.asks);
+        UpdateService::openOnceUpdated(request_.installFolder, version, arguments, !request_.asks);
         return true;
     }
 

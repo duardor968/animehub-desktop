@@ -89,6 +89,8 @@ public:
     // Whether this process is one of them.
     [[nodiscard]] static bool isEarlierCopy(const QString& install_dir, qint64 process);
     // Removes what the updater could not take away while one of them ran, and what opened this one.
+    // Not the program of before while an update that was cut short has still to be ended; from then
+    // on it leaves the library alone, as an AnimeHub is about to use it.
     static void removeEarlierCopy(const QString& install_dir);
     // The update that the updater is applying to this folder at this moment.
     struct RunningUpdate {
@@ -96,6 +98,10 @@ public:
         QString verifyToken;
     };
     [[nodiscard]] static std::optional<RunningUpdate> runningUpdate(const QString& install_dir);
+    // Has the updater end the update that was cut short here, and says to which version: a power
+    // cut leaves files of both. The program has to be let go for that. Nothing when there is none,
+    // or when this AnimeHub was opened after trying.
+    [[nodiscard]] static std::optional<QString> resumeUpdate(const QString& install_dir, bool tray);
     // Has AnimeHub opened once that update ends, however it ends, by a program that holds nothing
     // of this folder: the updater cannot put back what an AnimeHub that waits here has loaded. With
     // `arguments` if it is `new_version` that is there then. Unless `quiet`, when it takes long or

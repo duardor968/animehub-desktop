@@ -47,10 +47,23 @@ const auto kHelper = QStringLiteral("AnimeHubUpdater.exe");
 const auto kRunningHelper = QStringLiteral("AnimeHubUpdater-run.exe");
 // Another copy, that waits for that one to end and opens AnimeHub.
 const auto kOpener = QStringLiteral("AnimeHubOpener.exe");
+// Set for what is started after resuming an update: it is tried once.
+constexpr auto kResumed = "ANIMEHUB_UPDATE_RESUMED";
 
 QString workFolder(const QString& install_dir) {
     return QDir(install_dir).filePath(QStringLiteral(".update"));
 }
+
+QString planPath(const QString& install_dir) {
+    return QDir(workFolder(install_dir)).filePath(QStringLiteral("plan.json"));
+}
+
+QJsonObject readPlan(const QString& install_dir) {
+    QFile file(planPath(install_dir));
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object()
+                                          : QJsonObject();
+}
+
 // Where the updater puts the files it changes until the new version says it is well.
 QString asideFolder(const QString& install_dir) {
     return QDir(workFolder(install_dir)).filePath(QStringLiteral("backup"));
@@ -114,7 +127,7 @@ std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
     if (result && (!flushToDisk(partial) || !backup::replaceFile(partial, backup_path))) {
         result = std::unexpected(
             UpdateError{QStringLiteral("db_backup"),
-                        QStringLiteral("Could not keep a copy of the library before update")});
+                        QStringLiteral("Could not back up the library before update")});
     }
     if (!result) {
         QFile::remove(partial); // a full disk needs its room
@@ -324,21 +337,30 @@ bool UpdateService::isEarlierCopy(const QString& install_dir, qint64 process) {
 }
 
 void UpdateService::removeEarlierCopy(const QString& install_dir) {
-    QDir(asideFolder(install_dir)).removeRecursively();
     QFile::remove(QDir(workFolder(install_dir)).filePath(kOpener));
+    auto plan = readPlan(install_dir);
+    if (plan.isEmpty()) {
+        QDir(asideFolder(install_dir)).removeRecursively();
+        return;
+    }
+    for (const auto& copy : {QStringLiteral("dbBackupPath"), QStringLiteral("settingsBackupPath"),
+                             QStringLiteral("stateBackupPath")}) {
+        plan.remove(copy);
+    }
+    QSaveFile file(planPath(install_dir));
+    const auto text = QJsonDocument(plan).toJson();
+    if (!file.open(QIODevice::WriteOnly) || file.write(text) != text.size() || !file.commit()) {
+        QFile::remove(planPath(install_dir));
+    }
 }
 
 std::optional<UpdateService::RunningUpdate>
 UpdateService::runningUpdate(const QString& install_dir) {
 #ifdef Q_OS_WIN
-    const auto work = workFolder(install_dir);
-    // The updater takes the plan away as the last thing it does.
-    QFile file(QDir(work).filePath(QStringLiteral("plan.json")));
-    if (!file.open(QIODevice::ReadOnly)) {
+    const auto plan = readPlan(install_dir);
+    if (plan.isEmpty()) {
         return std::nullopt;
     }
-    const auto plan = QJsonDocument::fromJson(file.readAll()).object();
-    file.close();
     // A plan alone is of an update that was cut short.
     const auto folder = QFileInfo(install_dir).canonicalFilePath();
     const auto here = [&](DWORD, const QString& running) {
@@ -355,12 +377,57 @@ UpdateService::runningUpdate(const QString& install_dir) {
 #endif
 }
 
+std::optional<QString> UpdateService::resumeUpdate(const QString& install_dir, bool tray) {
+#ifdef Q_OS_WIN
+    const auto plan = readPlan(install_dir);
+    const auto version = plan.value(QStringLiteral("newVersion")).toString();
+    const auto mine = QCoreApplication::applicationVersion();
+    if ((version != mine && plan.value(QStringLiteral("oldVersion")).toString() != mine) ||
+        QDir(plan.value(QStringLiteral("installDir")).toString()) != QDir(install_dir)) {
+        // Whoever installed this AnimeHub, or moved its folder, has done with it since.
+        QFile::remove(planPath(install_dir));
+        return std::nullopt;
+    }
+    if (qEnvironmentVariableIsSet(kResumed)) {
+        return std::nullopt;
+    }
+    // The one of the new version, wherever the cut left it: those before 1.0 cannot end it.
+    const QDir work(workFolder(install_dir));
+    const auto running = work.filePath(kRunningHelper);
+    for (const auto& helper : {work.filePath(QStringLiteral("staging/") + kHelper),
+                               QDir(install_dir).filePath(kHelper)}) {
+        if (QFileInfo::exists(helper)) {
+            QFile::remove(running);
+            QFile::copy(helper, running);
+            break;
+        }
+    }
+    QStringList order{QStringLiteral("--apply"), planPath(install_dir), QStringLiteral("--resume")};
+    if (tray) {
+        order << QStringLiteral("--tray");
+    }
+    qputenv(kResumed, "1");
+    if (!QProcess::startDetached(running, order, work.path())) {
+        qunsetenv(kResumed);
+        return std::nullopt;
+    }
+    return version;
+#else
+    Q_UNUSED(install_dir);
+    Q_UNUSED(tray);
+    return std::nullopt;
+#endif
+}
+
 void UpdateService::openOnceUpdated(const QString& install_dir, const QString& new_version,
                                     const QStringList& arguments, bool quiet) {
 #ifdef Q_OS_WIN
     using namespace std::chrono_literals;
     const QDir work(workFolder(install_dir));
     const auto opener = work.filePath(kOpener);
+    const auto helper = qEnvironmentVariableIsSet(kResumed)
+                            ? work.filePath(kRunningHelper) // the one that ends that update
+                            : QDir(install_dir).filePath(kHelper);
     QStringList order{QStringLiteral("--open-once-updated"), new_version};
     if (quiet) {
         order << QStringLiteral("--quiet");
@@ -380,8 +447,7 @@ void UpdateService::openOnceUpdated(const QString& install_dir, const QString& n
     while (true) {
         (void)anyProcess(kOpener, replace);
         QFile::remove(opener);
-        if (QFile::copy(QDir(install_dir).filePath(kHelper), opener) &&
-            QProcess::startDetached(opener, order, work.path())) {
+        if (QFile::copy(helper, opener) && QProcess::startDetached(opener, order, work.path())) {
             return;
         }
         if (limit.hasExpired()) {
@@ -759,6 +825,8 @@ void UpdateService::confirmPostUpdateHealthy() {
     if (context_.installMode == InstallMode::LinuxAppImage && !context_.executablePath.isEmpty()) {
         QFile::remove(context_.executablePath + QStringLiteral(".prev"));
     }
+    // From here on the library changes: there is no going back, even if the updater was ended.
+    QFile::remove(planPath(context_.installDir));
     // Remove temporary helper copy if left behind.
     QFile::remove(QDir(updateWorkDir()).filePath(kRunningHelper));
     savePersistentState();
@@ -1286,8 +1354,9 @@ std::expected<QString, UpdateError> UpdateService::writePlanJson(const UpdatePla
     }
     root.insert(QStringLiteral("filesToDelete"), del_arr);
 
-    const QString plan_path = QDir(updateWorkDir()).filePath(QStringLiteral("plan.json"));
+    const QString plan_path = planPath(context_.installDir);
     QDir().mkpath(updateWorkDir());
+    QFile::remove(QDir(updateWorkDir()).filePath(QStringLiteral("journal.json"))); // of another one
     QSaveFile out(plan_path);
     if (!out.open(QIODevice::WriteOnly)) {
         return std::unexpected(
@@ -1390,6 +1459,7 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
                         ? context_.hooks.launchUpdater(helper_to_run, helper_args)
                         : defaultLaunchUpdater(helper_to_run, helper_args);
     if (!launched) {
+        QFile::remove(*plan_path); // the next start would go on with it
         error_message_ = launched.error().message;
         setState(UpdateState::Error);
         emit errorOccurred(error_message_);

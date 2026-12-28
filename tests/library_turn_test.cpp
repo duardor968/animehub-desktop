@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMessageBox>
@@ -157,10 +159,11 @@ private:
 };
 
 #ifdef Q_OS_WIN
-// In the place of the program that opens AnimeHub once an update ends: writes what it is asked.
-int beTheOpener(int argc, char** argv) {
+// In the place of the updater, or of the program that opens AnimeHub once an update ends: writes
+// what it is asked.
+int beTheUpdater(int argc, char** argv, const QString& name) {
     const QCoreApplication app(argc, argv);
-    QSaveFile asked(QCoreApplication::applicationDirPath() + QStringLiteral("/asked.txt"));
+    QSaveFile asked(QCoreApplication::applicationDirPath() + u'/' + name);
     const auto order = QCoreApplication::arguments().sliced(1).join(u'\n').toUtf8();
     return asked.open(QIODevice::WriteOnly) && asked.write(order) == order.size() && asked.commit()
                ? 0
@@ -696,14 +699,90 @@ private slots:
         QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
         QVERIFY(updater.runs());
     }
-    // A plan that nobody applies was left by an update that was cut short.
-    void anUpdateThatWasCutShortIsNotWaitedFor() {
+    // A plan that nobody applies was left by an update that was cut short: it is ended now, and
+    // AnimeHub opened later.
+    void anUpdateThatWasCutShortIsEndedFirst_data() {
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("by the icon") << true;
+        QTest::newRow("with the computer") << false;
+    }
+    void anUpdateThatWasCutShortIsEndedFirst() {
+        QFETCH(bool, asks);
+        const auto again = qScopeGuard([] { qunsetenv("ANIMEHUB_UPDATE_RESUMED"); });
         const auto install = temp_->filePath(QStringLiteral("install"));
-        write(install + QStringLiteral("/.update/plan.json"), R"({"newVersion":"1.0.1"})");
+        const auto plan = install + QStringLiteral("/.update/plan.json");
+        const auto kept = install + QStringLiteral("/.update/backup/one.dll");
+        write(plan,
+              QJsonDocument(QJsonObject{{QStringLiteral("oldVersion"), QStringLiteral("1.0.0")},
+                                        {QStringLiteral("newVersion"), QStringLiteral("1.0.1")},
+                                        { QStringLiteral("installDir"),
+                                          install }})
+                  .toJson());
+        write(kept, "old");
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                            install + QStringLiteral("/AnimeHubUpdater.exe")));
+        const auto read = [&install](const QString& name) {
+            QFile file(install + QStringLiteral("/.update/") + name);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split(u'\n')
+                                                  : QStringList();
+        };
+        auto start = opened();
+        start.installFolder = install;
+        start.asks = asks;
+        {
+            FileLock lock(app::lockPath(data_));
+            QCOMPARE(app::takeLibrary(lock, start), Turn::Elsewhere);
+            QVERIFY(isFree());
+        }
+        const auto hidden = asks ? QStringList() : QStringList(QStringLiteral("--tray"));
+        QTRY_COMPARE(read(QStringLiteral("applied.txt")),
+                     (QStringList{QStringLiteral("--apply"), plan, QStringLiteral("--resume")}) +
+                         hidden);
+        QTRY_VERIFY(!read(QStringLiteral("asked.txt")).isEmpty());
+        const auto asked = read(QStringLiteral("asked.txt"));
+        QCOMPARE(asked.first(2),
+                 (QStringList{QStringLiteral("--open-once-updated"), QStringLiteral("1.0.1")}));
+        QCOMPARE(asked.contains(QStringLiteral("--quiet")), !asks);
+        QCOMPARE(asked.last() == u"--tray", !asks);
+        QVERIFY(QFileInfo::exists(plan) && QFileInfo::exists(kept));
+
+        // It did not end it: AnimeHub opens as it is, and keeps the files of before.
+        FileLock lock(app::lockPath(data_));
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
+        QVERIFY(QFileInfo::exists(plan) && QFileInfo::exists(kept));
+    }
+    // The one that has the library runs from the same folder.
+    void anUpdateThatWasCutShortWaitsForTheOneThatIsOpen() {
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto plan = install + QStringLiteral("/.update/plan.json");
+        write(plan,
+              QJsonDocument(QJsonObject{{QStringLiteral("newVersion"), QStringLiteral("1.0.0")},
+                                        { QStringLiteral("installDir"),
+                                          install }})
+                  .toJson());
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                            install + QStringLiteral("/AnimeHubUpdater.exe")));
+        Another first(data_);
+        QVERIFY(first.does("lock"));
+        QVERIFY(first.does("listen"));
+        FileLock lock(app::lockPath(data_));
+        auto start = opened();
+        start.installFolder = install;
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Elsewhere);
+        QVERIFY(first.hears("got show"));
+        QVERIFY(!qEnvironmentVariableIsSet("ANIMEHUB_UPDATE_RESUMED"));
+        QVERIFY(QFileInfo::exists(plan));
+    }
+    // Whoever installed this version has done with it since.
+    void anUpdateOfAnotherVersionIsForgotten() {
+        const auto install = temp_->filePath(QStringLiteral("install"));
+        const auto plan = install + QStringLiteral("/.update/plan.json");
+        write(plan, R"({"newVersion":"1.0.1"})");
         FileLock lock(app::lockPath(data_));
         auto start = opened();
         start.installFolder = install;
         QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
+        QVERIFY(!QFileInfo::exists(plan));
     }
 #endif
 };
@@ -714,7 +793,10 @@ int main(int argc, char** argv) {
     }
 #ifdef Q_OS_WIN
     if (argc > 2 && std::string_view(argv[1]) == "--open-once-updated") {
-        return beTheOpener(argc, argv);
+        return beTheUpdater(argc, argv, QStringLiteral("asked.txt"));
+    }
+    if (argc > 2 && std::string_view(argv[1]) == "--apply") {
+        return beTheUpdater(argc, argv, QStringLiteral("applied.txt"));
     }
 #endif
     QApplication app(argc, argv);
