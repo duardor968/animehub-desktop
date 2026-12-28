@@ -242,6 +242,7 @@ class Answers:
     def __init__(self, library, art):
         self.library = library
         self.art = art  # base URL of the pictures
+        self.years = list(range(2014, 2027))  # the ones the catalogue has, as its filter offers them
 
     def picture(self, kind, work, number=None):
         if not work["art"]:
@@ -416,7 +417,7 @@ class Answers:
                     for name in ("TV Anime", "Película", "OVA", "Especial", "ONA")
                 ],
                 genres=[self.category(name) for name in self.library.genres],
-                years=list(range(2014, 2027)),
+                years=self.years,
             ),
         }
 

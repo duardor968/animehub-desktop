@@ -269,8 +269,8 @@ StackView {
                     readonly property bool until: to < stack.catalog.lastYear
 
                     width: 152
-                    text: from === to ? from : since && until ? from + "–" + to
-                          : since ? "Desde " + from : until ? "Hasta " + to : "Cualquier año"
+                    text: !since && !until ? "Cualquier año" : from === to ? String(from) : since && until ? from + "–" + to
+                          : since ? "Desde " + from : "Hasta " + to
                     panel: yearPanel
                     Accessible.name: "Año: " + text
 

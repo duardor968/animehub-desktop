@@ -2915,6 +2915,22 @@ def storage(app):
     app.until("the same figures", lambda: app.js("app.storage.totalText") == before)
 
 
+def with_years(*years):
+    """For `prepare`: the years the catalogue has."""
+    def prepare(run, _):
+        run.answers.years = list(years)
+    return prepare
+
+
+@flow("browse-one-year", prepare=with_years(2026))
+def browse_one_year(app):
+    """A catalogue of one year has none to choose, and no filter on."""
+    app.page("Catálogo")
+    app.until("its years", lambda: app.js("app.catalog.firstYear") == 2026)
+    expect(app.sees("Año: Cualquier año"), "no year on its field")
+    expect(not app.sees("Quitar filtros"), "nothing to take away")
+
+
 @flow("storage-choice")
 def storage_choice(app):
     """Only what has something to move is chosen, one by one or all of them."""
