@@ -1,5 +1,6 @@
 #include "update_service.h"
 
+#include "backup/backup_archive.h"
 #include "release_notes.h"
 #include "util/file_names.h"
 
@@ -23,9 +24,11 @@
 #include <array>
 
 #ifdef Q_OS_WIN
-#include <qt_windows.h>
+#include "platform/native_path_win.h"
+
 #include <tlhelp32.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -47,14 +50,35 @@ QString asideFolder(const QString& install_dir) {
     return QDir(workFolder(install_dir)).filePath(QStringLiteral("backup"));
 }
 
+// Has the disk keep what was written to `path`, which SQLite does not for a copy: named as the good
+// one before that, a power cut could leave it empty.
+bool flushToDisk(const QString& path) {
+#ifdef Q_OS_WIN
+    const HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(platform::nativePath(path).utf16()),
+                                    GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool flushed = file != INVALID_HANDLE_VALUE && FlushFileBuffers(file) != FALSE;
+    if (file != INVALID_HANDLE_VALUE) {
+        CloseHandle(file);
+    }
+#else
+    const int file = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
+    const bool flushed = file >= 0 && ::fsync(file) == 0;
+    if (file >= 0) {
+        ::close(file);
+    }
+#endif
+    return flushed;
+}
+
+// Stopped halfway, by a full disk or a power cut, what was at `backup_path` is still there.
 std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
                                                          const QString& backup_path) {
     if (!QFileInfo::exists(db_path)) {
         return {};
     }
-    if (QFileInfo::exists(backup_path)) {
-        QFile::remove(backup_path);
-    }
+    const QString partial = backup_path + QStringLiteral(".tmp");
+    QFile::remove(partial); // left by one that was cut short; VACUUM INTO wants no file there
     const QString conn_name =
         QStringLiteral("animehub-update-backup-") + QUuid::createUuid().toString(QUuid::Id128);
     std::expected<void, UpdateError> result{};
@@ -71,7 +95,7 @@ std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
                 result = std::unexpected(
                     UpdateError{QStringLiteral("db_vacuum"), q.lastError().text().trimmed()});
             } else {
-                q.addBindValue(backup_path);
+                q.addBindValue(partial);
                 if (!q.exec()) {
                     result = std::unexpected(
                         UpdateError{QStringLiteral("db_vacuum"), q.lastError().text().trimmed()});
@@ -81,7 +105,27 @@ std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
         }
     }
     QSqlDatabase::removeDatabase(conn_name);
+    if (result && (!flushToDisk(partial) || !backup::replaceFile(partial, backup_path))) {
+        result = std::unexpected(
+            UpdateError{QStringLiteral("db_backup"),
+                        QStringLiteral("Could not keep a copy of the library before update")});
+    }
+    if (!result) {
+        QFile::remove(partial); // a full disk needs its room
+    }
     return result;
+}
+
+// The same for a small file.
+bool copyWhole(const QString& path, const QString& copy) {
+    QFile file(path);
+    QSaveFile whole(copy);
+    if (!file.open(QIODevice::ReadOnly) || !whole.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    const auto content = file.readAll();
+    return file.error() == QFileDevice::NoError && whole.write(content) == content.size() &&
+           whole.commit();
 }
 
 std::expected<void, UpdateError> defaultLaunchUpdater(const QString& helper_path,
@@ -1089,8 +1133,7 @@ UpdateService::createPreUpdateSnapshots(QString& out_db_backup, QString& out_set
         const QString settings_bak =
             QDir(context_.dataDir)
                 .filePath(QStringLiteral("settings.ini.pre-update-%1.bak").arg(old_ver));
-        QFile::remove(settings_bak);
-        if (!QFile::copy(settings_path, settings_bak)) {
+        if (!copyWhole(settings_path, settings_bak)) {
             return std::unexpected(
                 UpdateError{QStringLiteral("settings_backup"),
                             QStringLiteral("Could not back up settings.ini before update")});
@@ -1104,8 +1147,7 @@ UpdateService::createPreUpdateSnapshots(QString& out_db_backup, QString& out_set
         const QString state_bak =
             QDir(context_.dataDir)
                 .filePath(QStringLiteral("update-state.json.pre-update-%1.bak").arg(old_ver));
-        QFile::remove(state_bak);
-        if (!QFile::copy(state_path, state_bak)) {
+        if (!copyWhole(state_path, state_bak)) {
             return std::unexpected(
                 UpdateError{QStringLiteral("state_backup"),
                             QStringLiteral("Could not back up update-state.json before update")});

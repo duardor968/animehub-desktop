@@ -26,6 +26,10 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
+#ifndef Q_OS_WIN // clang-format gets lost in this file with an #else
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 using namespace animehub::update;
 using animehub::testing::HttpTestServer;
@@ -728,6 +732,111 @@ private slots:
         QVERIFY(QFileInfo::exists(folder + QStringLiteral("/stub-behavior.txt")));
     }
 #endif
+
+    // What was kept before an earlier update stays until the new copy is whole.
+    void aCopyThatFailsLeavesTheOneThereWas_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("library") << QStringLiteral("library.sqlite3");
+        QTest::newRow("settings") << QStringLiteral("settings.ini");
+        QTest::newRow("state") << QStringLiteral("update-state.json");
+    }
+    void aCopyThatFailsLeavesTheOneThereWas() {
+        QFETCH(QString, name);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const TestKey key = makeTestKey(0x35);
+        const auto key_file = temp.filePath(QStringLiteral("rel.key"));
+        writeFileBytes(key_file, key.seedHex.toLatin1());
+        const auto stage = temp.filePath(QStringLiteral("stage"));
+        const auto out = temp.filePath(QStringLiteral("out"));
+        const auto install = temp.filePath(QStringLiteral("install"));
+        writeFileBytes(install + QStringLiteral("/AnimeHub.exe"), "exe-v1");
+        writeFileBytes(stage + QStringLiteral("/AnimeHub.exe"), "exe-v2");
+        HttpTestServer server;
+        QVERIFY(server.listen());
+        QString said;
+        QVERIFY2(runUpdateTool({QStringLiteral("pack-win64"), QStringLiteral("--stage"), stage,
+                                QStringLiteral("--version"), QStringLiteral("0.5.0"),
+                                QStringLiteral("--release-seq"), QStringLiteral("5"),
+                                QStringLiteral("--out-dir"), out, QStringLiteral("--base-url"),
+                                server.url(QStringLiteral("/dl")).toString(),
+                                QStringLiteral("--key-file"), key_file, QStringLiteral("--key-id"),
+                                QStringLiteral("release-test"), QStringLiteral("--zstd-level"),
+                                QStringLiteral("1")},
+                               &said),
+                 qPrintable(said));
+        const auto envelope =
+            QJsonDocument::fromJson(readFileBytes(out + QStringLiteral("/update-win64.json")));
+        const QJsonObject release{
+            {QStringLiteral("channel"), QStringLiteral("stable")},
+            {QStringLiteral("paused"), false},
+            {QStringLiteral("manifests"),
+             QJsonObject{{QStringLiteral("win64"),
+                          QJsonObject{{QStringLiteral("envelope"), envelope.object()}}}}}};
+        server.json("/api/v1/desktop/releases/latest", QJsonDocument(release).toJson());
+        server.file("/dl/AnimeHub-0.5.0-win64.ahpack",
+                    readFileBytes(out + QStringLiteral("/AnimeHub-0.5.0-win64.ahpack")));
+
+        // The one that will not fit is much larger than the rest.
+        const auto data = temp.filePath(QStringLiteral("data"));
+        const auto size = [&name](QLatin1StringView file) { return name == file ? 200'000 : 1; };
+        QVERIFY(QDir().mkpath(data));
+        const auto marker = QString(size(QLatin1StringView("library.sqlite3")), u'x');
+        QVERIFY(createSampleSqliteDb(data + QStringLiteral("/library.sqlite3"), marker));
+        writeFileBytes(data + QStringLiteral("/settings.ini"),
+                       QByteArray(size(QLatin1StringView("settings.ini")), 'x'));
+        writeFileBytes(data + QStringLiteral("/update-state.json"),
+                       R"({"lastRollbackReason":")" +
+                           QByteArray(size(QLatin1StringView("update-state.json")), 'x') + R"("})");
+        const auto kept = data + u'/' + name + QStringLiteral(".pre-update-0.4.0.bak");
+        writeFileBytes(kept, "before");
+
+        InstallContext ctx;
+        ctx.installDir = install;
+        ctx.dataDir = data;
+        ctx.currentVersion = SemVer{0, 4, 0};
+        ctx.installMode = InstallMode::WindowsPortable;
+        ctx.apiBaseUrl = server.url(QStringLiteral("/api/v1/"));
+        ctx.keyRing = KeyRing{.keys = {TrustedKey{.id = QStringLiteral("release-test"),
+                                                  .publicKey = key.pub,
+                                                  .isRecovery = false}}};
+        ctx.urlPolicy.allowInsecureLoopback = true;
+        ctx.hooks.launchUpdater = [](const QString&, const QStringList&) {
+            return std::expected<void, UpdateError>{};
+        };
+        QNetworkAccessManager network;
+        UpdateService service(network, ctx);
+        QSignalSpy ready(&service, &UpdateService::readyToApply);
+        service.checkNow(false);
+        QVERIFY(ready.wait(5'000));
+#ifndef Q_OS_WIN
+        // No file can be larger: the disk is full halfway through the copy.
+        rlimit before{};
+        QCOMPARE(::getrlimit(RLIMIT_FSIZE, &before), 0);
+        const auto ignored = std::signal(SIGXFSZ, SIG_IGN);
+        const rlimit full{.rlim_cur = 100'000, .rlim_max = before.rlim_max};
+        QCOMPARE(::setrlimit(RLIMIT_FSIZE, &full), 0);
+        const bool applied = service.applyAndRestart();
+        QCOMPARE(::setrlimit(RLIMIT_FSIZE, &before), 0);
+        std::signal(SIGXFSZ, ignored);
+        QVERIFY(!applied);
+        QVERIFY(!service.errorMessage().isEmpty());
+        QCOMPARE(readFileBytes(kept), QByteArray("before"));
+        QCOMPARE(QDir(data).entryList({name + QStringLiteral(".pre-update-*")}, QDir::Files),
+                 QStringList(QFileInfo(kept).fileName()));
+        service.downloadNow();
+        QVERIFY(ready.wait(5'000));
+#endif
+        // What a cut left halfway is no obstacle.
+        writeFileBytes(kept + QStringLiteral(".tmp"), "half");
+        QVERIFY(service.applyAndRestart());
+        if (name == u"library.sqlite3") {
+            QCOMPARE(readSampleSqliteMarker(kept), marker);
+            QVERIFY(!QFileInfo::exists(kept + QStringLiteral(".tmp")));
+        } else {
+            QCOMPARE(readFileBytes(kept), readFileBytes(data + u'/' + name));
+        }
+    }
 
     void wrappedApiResponsePreservesNotesAndReleaseUrl() {
         QTemporaryDir temp;
