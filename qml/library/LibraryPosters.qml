@@ -47,12 +47,13 @@ GridView {
     // Where it was the last time it went slowly enough to be read: only there do the works behind a
     // franchise come, not for every one that goes by.
     property real read: 0
+    readonly property bool still: read === contentY
     Timer {
         property real last
 
         interval: 100
         repeat: true
-        running: root.read !== root.contentY
+        running: !root.still
         onRunningChanged: last = root.contentY
         onTriggered: {
             if (Math.abs(root.contentY - last) < root.cellHeight / 5)
@@ -116,6 +117,7 @@ GridView {
         fresh: news
         workCount: works.length
         stacking: root.stacking
+        still: root.still
         onView: y + height > root.read && y < root.read + root.height
         quickAction: quick
         quickName: quickText

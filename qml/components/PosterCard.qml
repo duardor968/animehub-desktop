@@ -26,6 +26,8 @@ Card {
     property string stacking: "side"
     // Theirs come after the poster, and only on view.
     property bool onView: true
+    // It does not go by under the pointer, as with the wheel: a franchise that does is not opened.
+    property bool still: true
     signal workOpened(int index)
     signal workMenuRequested(int index, Item anchor)
     // Of the caption: "bad" for a download that failed.
@@ -46,6 +48,13 @@ Card {
     readonly property var workAhead: fan?.pointedWork ?? null
     readonly property bool pointed: hovered || disc.hovered || mark.hovered || ribbonHover.hovered || (fan?.hovered ?? false)
     readonly property bool lit: pointed || focusShown || (fan?.focused ?? -1) >= 0
+
+    // A place of the window is at its height: a card that was scrolled away from under the pointer may not
+    // know it yet.
+    function level(place: point): bool {
+        const at = mapFromItem(null, place).y
+        return at >= 0 && at < height
+    }
 
     // The shadow of what comes forward, over the cards beside it.
     z: (fan?.spread ?? 0) > 0 ? 2 : 0
@@ -90,7 +99,8 @@ Card {
                 corner: root.selectable ? mark.height + mark.reach / 2 : 0
                 fold: frame.fold
                 // By the last to move, the pointer or the keyboard: one at a time is open.
-                wanted: InputModality.pointing ? root.pointed : root.focusShown || focused >= 0
+                wanted: InputModality.pointing ? root.pointed && root.still && root.level(hand)
+                                               : (root.focusShown && root.still) || focused >= 0
                 hand: pointer.point.scenePosition
                 selecting: root.selecting
                 loads: root.onView && frame.settled
