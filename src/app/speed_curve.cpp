@@ -56,7 +56,7 @@ const QSGGeometry::AttributeSet& vertexLayout() {
     return set;
 }
 
-// Speed.frag's block, after the matrix.
+// speed.frag's block, after the matrix.
 struct Uniforms {
     QVector4D box;
     QVector4D motion;

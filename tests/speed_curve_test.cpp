@@ -225,6 +225,15 @@ private slots:
         QVERIFY(!curve->moving());
         curve->setHistory(historyOf({reading(500)}));
         QVERIFY(!curve->moving());
+
+        // Nor on show, with nothing from edge to edge: it would slide and nobody would know.
+        QList<SpeedReading> nothing;
+        for (int i = 0; i <= 95; ++i) {
+            nothing.append({.at = now - (95 - i) * 2000LL});
+        }
+        curve->setHistory(historyOf(nothing));
+        curve->setVisible(true);
+        QVERIFY(!curve->moving());
     }
 
     // Without movement it goes on a second at a time.
