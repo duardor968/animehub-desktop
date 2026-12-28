@@ -2911,10 +2911,11 @@ def year(app):
     app.click(name="shareYear")
     dialog = {"name": "yearImageDialog"}
     app.wait("view.imageReady", **dialog)
-    dark = app.js("String(view.imageUrl)", **dialog)
-    app.click("Claro")
-    app.until("the light one is drawn", lambda: app.js("view.imageReady", **dialog)
-              and app.js("String(view.imageUrl)", **dialog) != dark)  # fmt: skip
+    # It opens in the look of the app: the other one is asked for, or the picture may be the same.
+    first, light = app.js("String(view.imageUrl)", **dialog), app.js("light", **dialog)
+    app.click("Oscuro" if light else "Claro")
+    app.until("the other look is drawn", lambda: app.js("view.imageReady", **dialog)
+              and app.js("String(view.imageUrl)", **dialog) != first)  # fmt: skip
     # What is said of it covers none of what the dialog has.
     app.js("app.message('Imagen copiada', false)")
     app.settle()
