@@ -11,7 +11,6 @@
 #include <QTemporaryDir>
 #include <QTest>
 
-#include <limits>
 #include <utility>
 
 using namespace animehub;
@@ -84,7 +83,8 @@ class LibraryChangesTest final : public QObject {
                 .homeInterval = 1h,
                 .changesInterval = 1h,
                 .changesRetry = 1h,
-                .now = [this] { return QDateTime::currentDateTimeUtc().addMSecs(clock_); }};
+                .now = [this] { return QDateTime::currentDateTimeUtc().addMSecs(clock_); },
+                .uptime = [this] { return server_->now; }}; // the time that goes by is its own
     }
 
     // AnimeHub starts, on the library as it was left.
@@ -1234,6 +1234,7 @@ private slots:
         withoutChanges();
         server_->add(u"new"_s, u"AIRING"_s, 3);
         server_->change(u"new"_s, 1); // out before it is added, and the newest there is
+        server_->now += 1000;         // the server says its time in seconds
         const auto out = server_->works[u"new"_s].publishedAt.value(4);
         server_->onHome = [out] {
             const QJsonObject anime{{u"id"_s, u"stranger"_s},
@@ -1451,17 +1452,28 @@ private slots:
     }
 
     // The look of the net, cut halfway: not another week.
+    void aLookOfTheNetThatIsCutIsRepeated_data() {
+        QTest::addColumn<int>("known");
+        QTest::newRow("at its only page") << 3;
+        QTest::newRow("at the second one") << 60;
+    }
     void aLookOfTheNetThatIsCutIsRepeated() {
-        own(u"eight"_s, u"AIRING"_s, 3, 8 * kDay);
+        QFETCH(const int, known);
+        own(u"eight"_s, u"AIRING"_s, known, 8 * kDay);
         QVERIFY(database_->run(u"UPDATE anime SET episodes_synced_at = refreshed_at"_s));
         upToDate();
-        server_->works[u"eight"_s].episodes = 4;
-        server_->onWork = [](const QString&, bool episodes) -> std::optional<FakeApi::Response> {
-            return episodes ? std::optional(FakeApi::Response{.delayMs = 60'000}) : std::nullopt;
+        server_->works[u"eight"_s].episodes = known + 1;
+        int cuts = 0;
+        const auto last = "page=" + QByteArray::number(known / 50 + 1);
+        server_->onWork = [&](const QString&, bool episodes) -> std::optional<FakeApi::Response> {
+            if (!episodes || !server_->server().requests().last().query.contains(last)) {
+                return std::nullopt;
+            }
+            ++cuts;
+            return FakeApi::Response{.delayMs = 60'000};
         };
         start();
-        QTRY_VERIFY(!server_->refreshes.isEmpty() &&
-                    !server_->refreshes.first().episodesAsOf.isEmpty());
+        QTRY_COMPARE(cuts, 1);
         server_->onWork = {};
         start();
         QTRY_COMPARE(told_.size(), 1);
@@ -1511,6 +1523,28 @@ private slots:
         QCOMPARE(told_.first().second, QList<double>{4});
     }
 
+    // The server knows whose episodes are asked for, though they come before the detail.
+    void theServerTakesBothInAnyOrder() {
+        server_->add(u"one"_s, u"AIRING"_s, 60);
+        QNetworkAccessManager network;
+        const auto ask = [&](const QString& path) {
+            auto* reply = network.get(QNetworkRequest(server_->url().resolved(QUrl(path))));
+            QTRY_VERIFY(reply->isFinished());
+            reply->deleteLater();
+        };
+        ask(u"anime/one/episodes?page=1&asOf=a"_s);
+        ask(u"anime/one?asOf=a"_s);
+        ask(u"anime/one/episodes?page=2&asOf=a"_s);
+        ask(u"anime/one/episodes?page=1&asOf=b"_s);
+        ask(u"anime/one?asOf=b"_s);
+        ask(u"anime/one?asOf=c"_s);
+        ask(u"anime/one/episodes?page=2&asOf=c"_s);
+        QCOMPARE(server_->refreshes.size(), 3);
+        for (const auto& refresh : std::as_const(server_->refreshes)) {
+            QCOMPARE(refresh.episodesAsOf, refresh.asOf);
+        }
+    }
+
     void theLogKeepsWhatTheServerSaid() {
         const api::Instant until{.text = u"2026-12-24T16:30:00+02:00"_s, .ms = 1'798'122'600'000};
         const auto later = [&](qint64 ms) {
@@ -1555,34 +1589,6 @@ private slots:
         QCOMPARE(*ChangeLog(*database_).joined(), QSet<QString>{u"new"_s});
     }
 
-    void theLogKnowsWhatWasOutByTheHome() {
-        const auto after = [this](const QString& slug) {
-            const auto joined = ChangeLog(*database_).joined(slug);
-            return joined ? joined->value_or(-1) : -2;
-        };
-        for (const auto* slug : {"early", "late", "answered"}) {
-            QVERIFY(repository_->saveSnapshot(recordOf(QString::fromLatin1(slug))));
-        }
-        const auto newest = server_->now;
-        ChangeLog log(*database_);
-        QVERIFY(log.join(u"early"_s));
-        QVERIFY(log.saw(QDateTime::fromMSecsSinceEpoch(newest, QTimeZone::UTC)));
-        QCOMPARE(after(u"early"_s), newest);
-        QVERIFY(log.join(u"late"_s));
-        const auto late = after(u"late"_s);
-        QVERIFY(late >= newest && late < newest + 60 * 1000);
-        // What comes out later is news for both.
-        QVERIFY(log.saw(QDateTime::fromMSecsSinceEpoch(newest + kDay, QTimeZone::UTC)));
-        QCOMPARE(after(u"early"_s), newest);
-        QCOMPARE(after(u"late"_s), late);
-        // An `until` says more.
-        const api::Instant until{.text = FakeApi::text(newest), .ms = newest};
-        QVERIFY(log.advance(until, QDateTime::currentDateTimeUtc()));
-        QVERIFY(log.join(u"answered"_s));
-        QVERIFY(after(u"answered"_s) >= newest + FakeApi::kStep);
-        QVERIFY(after(u"answered"_s) < newest + kDay);
-    }
-
     void theLogKeepsWhichWorksJoined() {
         const auto after = [this](const QString& slug) {
             const auto joined = ChangeLog(*database_).joined(slug);
@@ -1592,14 +1598,13 @@ private slots:
         for (const auto* slug : {"new", "back", "never", "there"}) {
             QVERIFY(repository_->saveSnapshot(recordOf(QString::fromLatin1(slug))));
         }
-        QVERIFY(log.join(u"never"_s)); // before any answer: no moment to tell its news by
-        QCOMPARE(after(u"never"_s), std::numeric_limits<qint64>::max());
-
-        const api::Instant until{.text = FakeApi::text(server_->now), .ms = server_->now};
-        QVERIFY(log.advance(until, QDateTime::currentDateTimeUtc().addSecs(-3600)));
+        qint64 uptime = 1000;
+        log.setClocks([] { return QDateTime::currentDateTimeUtc(); }, [&] { return uptime; });
+        const auto now = server_->now;
+        QVERIFY(log.heard(QDateTime::fromMSecsSinceEpoch(now, QTimeZone::UTC)));
+        uptime += 3600 * 1000;
         QVERIFY(log.join(u"new"_s));
-        QVERIFY(after(u"new"_s) >= until.ms + 3600 * 1000 + FakeApi::kStep);
-        QVERIFY(after(u"new"_s) < until.ms + 3700 * 1000 + FakeApi::kStep);
+        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
         // One already there does not join, nor one nobody knows.
         QVERIFY(repository_->setInLibrary(u"there"_s, true));
         QVERIFY(log.join(u"there"_s));
@@ -1607,18 +1612,30 @@ private slots:
         QCOMPARE(after(u"there"_s), -1);
         QVERIFY(log.join(u"stranger"_s));
         QCOMPARE(after(u"stranger"_s), -1);
-        // Back as if it had never left, all of it is news; not of one that never had its list.
+        // Back as if it had never left, all of it is news; of one that never had its list, what
+        // comes out from now on.
         QVERIFY(repository_->syncEpisodes(u"back"_s, {{.id = u"1"_s, .number = 1}}, false));
         QVERIFY(log.rejoin(u"back"_s));
         QCOMPARE(after(u"back"_s), 0);
         QVERIFY(log.endJoin(u"back"_s));
         QCOMPARE(after(u"back"_s), -1);
-        const auto joined = after(u"new"_s);
+        uptime += 60 * 1000;
         QVERIFY(log.rejoin(u"new"_s)); // it goes on with what it had
-        QCOMPARE(after(u"new"_s), joined);
-        QVERIFY(log.endJoin(u"never"_s));
+        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
         QVERIFY(log.rejoin(u"never"_s));
-        QCOMPARE(after(u"never"_s), std::numeric_limits<qint64>::max());
+        QCOMPARE(after(u"never"_s), now + 3660 * 1000);
+        // Undoing ends it for one that is out, or that waits for later with its list.
+        QVERIFY(repository_->setInLibrary(u"new"_s, true));
+        QVERIFY(log.endJoinUndone(u"new"_s));
+        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
+        QVERIFY(log.endJoinUndone(u"never"_s));
+        QCOMPARE(after(u"never"_s), -1);
+        QVERIFY(repository_->setWatchLater(u"new"_s, true));
+        QVERIFY(log.endJoinUndone(u"new"_s));
+        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
+        QVERIFY(repository_->syncEpisodes(u"new"_s, {{.id = u"1"_s, .number = 1}}, false));
+        QVERIFY(log.endJoinUndone(u"new"_s));
+        QCOMPARE(after(u"new"_s), -1);
     }
 };
 

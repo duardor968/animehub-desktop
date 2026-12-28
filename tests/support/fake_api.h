@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QMap>
 #include <QTimeZone>
 #include <QUrlQuery>
@@ -43,7 +44,8 @@ public:
     struct Refresh {
         QString slug;
         QString asOf;
-        QString episodesAsOf;
+        QString episodesAsOf = {};
+        int page = 0; // the last one of its episodes asked for
     };
 
     // 2026-12-24T14:48:59.000Z: between two half hours.
@@ -52,6 +54,11 @@ public:
     QStringList sinces;       // of each question, as it came
     QList<Refresh> refreshes; // of each detail, in order
     int homes = 0;
+    // Of every answer, as Cloudflare gives them: when it was made, by `now`, and the time a copy
+    // has been kept, which that already counts. None when empty.
+    std::function<QByteArray()> date = [this] { return httpDate(now); };
+    int age = 0;
+    int delayMs = 0; // of every answer that does not have its own
     // Answers instead of the above, when they return something.
     std::function<std::optional<Response>(const QString& since)> onChanges;
     std::function<std::optional<Response>(const QString& slug, bool episodes)> onWork;
@@ -63,7 +70,7 @@ public:
                             .body = QJsonDocument(body).toJson(QJsonDocument::Compact),
                             .headers = {{"Content-Type", "application/json"}}};
         };
-        server_.route("GET", "/api/v1/home", [this, json](const Request&) {
+        route("/api/v1/home", [this, json](const Request&) {
             ++homes;
             if (auto other = onHome ? onHome() : std::nullopt) {
                 return *other;
@@ -74,7 +81,7 @@ public:
                                                       {QStringLiteral("recentEpisodes"), none},
                                                       {QStringLiteral("recentAnime"), none}}}});
         });
-        server_.route("GET", "/api/v1/anime/changes", [this, json](const Request& request) {
+        route("/api/v1/anime/changes", [this, json](const Request& request) {
             const auto since = valueOf(request, "since");
             sinces.append(since);
             if (auto other = onChanges ? onChanges(since) : std::nullopt) {
@@ -96,19 +103,25 @@ public:
     Work& add(const QString& slug, const QString& status, int episodes) {
         works.insert(slug, {.status = status, .episodes = episodes});
         const auto path = "/api/v1/anime/" + slug.toUtf8();
-        server_.route("GET", path, [this, slug](const Request& request) {
-            refreshes.append({.slug = slug,
-                              .asOf = valueOf(request, "asOf"),
-                              .episodesAsOf = early_.take(slug)});
+        route(path, [this, slug](const Request& request) {
+            auto refresh = early_.take(slug);
+            refresh.slug = slug;
+            refresh.asOf = valueOf(request, "asOf");
+            refreshes.append(refresh);
             return work(slug, false, 1);
         });
-        server_.route("GET", path + "/episodes", [this, slug](const Request& request) {
+        route(path + "/episodes", [this, slug](const Request& request) {
+            const int page = std::max(1, valueOf(request, "page").toInt());
+            // A page of the app asks for both at once, by two connections: these may come first,
+            // and are of the detail that comes next.
             const auto last =
                 std::ranges::find(refreshes.rbegin(), refreshes.rend(), slug, &Refresh::slug);
-            // Both are asked for at once: either may arrive first.
-            (last != refreshes.rend() ? last->episodesAsOf : early_[slug]) =
-                valueOf(request, "asOf");
-            return work(slug, true, std::max(1, valueOf(request, "page").toInt()));
+            const bool goes_on =
+                last != refreshes.rend() && (last->page == 0 || page == last->page + 1);
+            auto& refresh = goes_on ? *last : early_[slug];
+            refresh.episodesAsOf = valueOf(request, "asOf");
+            refresh.page = page;
+            return work(slug, true, page);
         });
         return works[slug];
     }
@@ -131,6 +144,13 @@ public:
     }
     [[nodiscard]] static QString text(qint64 ms) {
         return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC).toString(Qt::ISODateWithMs);
+    }
+
+    [[nodiscard]] static QByteArray httpDate(qint64 ms) {
+        return QLocale::c()
+            .toString(QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC),
+                      QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"))
+            .toLatin1();
     }
 
     [[nodiscard]] int refreshed(const QString& slug) const {
@@ -173,6 +193,20 @@ public:
     }
 
 private:
+    void route(const QByteArray& path, const std::function<Response(const Request&)>& handler) {
+        server_.route("GET", path, [this, handler](const Request& request) {
+            auto response = handler(request);
+            if (const auto made = date(); !made.isEmpty()) {
+                response.headers.append({"Date", made});
+            }
+            response.delayMs = std::max(response.delayMs, delayMs);
+            if (age > 0) {
+                response.headers.append({"Age", QByteArray::number(age)});
+            }
+            return response;
+        });
+    }
+
     [[nodiscard]] static QString valueOf(const Request& request, const char* name) {
         return QUrlQuery(QString::fromUtf8(request.query))
             .queryItemValue(QLatin1StringView(name), QUrl::FullyDecoded);
@@ -236,8 +270,8 @@ private:
                 .headers = {{"Content-Type", "application/json"}}};
     }
 
-    QHash<QString, QString> early_; // the asOf of episodes that came before their work
     HttpTestServer server_;
+    QHash<QString, Refresh> early_; // whose episodes came before their detail
 };
 
 } // namespace animehub::testing

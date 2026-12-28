@@ -61,10 +61,16 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
             &LibraryService::drainFranchiseExpansion);
     media_repair_timer_.setSingleShot(true);
     connect(&media_repair_timer_, &QTimer::timeout, this, &LibraryService::drainMediaRepairs);
+    connect(&api_, &api::ApiClient::answered, this, [this](const QDateTime& date) {
+        if (const auto heard = repository_.changeLog().heard(date); !heard) {
+            qWarning("library: %s", qPrintable(heard.error().message));
+        }
+    });
 }
 
 void LibraryService::setMaintenancePolicy(MaintenancePolicy policy) {
     policy_ = std::move(policy);
+    repository_.changeLog().setClocks(policy_.now, policy_.uptime);
     recent_timer_.setInterval(policy_.homeInterval);
     sweep_timer_.setInterval(
         static_cast<int>(std::max<qint64>(1000, policy_.sweepInterval.count())));
@@ -199,6 +205,9 @@ Stored<void> LibraryService::follow(const QString& slug) {
     if (!*record || !(*record)->watchLater) {
         return {};
     }
+    if (auto marked = repository_.changeLog().follow(slug); !marked) {
+        return marked;
+    }
     auto followed = changed(repository_.setWatchLater(slug, false), slug);
     if (followed) {
         refresh(slug, false); // the seasons it did not bring while it waited
@@ -324,27 +333,17 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
     if (!before) {
         return std::unexpected(before.error());
     }
-    // Whether it comes back, only undoing it tells.
-    if (auto marked = repository_.changeLog().rejoin(slug); !marked) {
-        return marked;
-    }
     const auto out = repository_.undo(change);
     if (!out) {
         return std::unexpected(out.error());
     }
-    const auto goes_out = [this](const QString& work) {
-        left(work);
-        if (const auto ended = repository_.changeLog().endJoin(work); !ended) {
-            qWarning("library: %s", qPrintable(ended.error().message));
-        }
-    };
     for (const auto& brought : *out) {
-        goes_out(brought);
+        left(brought);
         emit animeChanged(brought);
     }
     const auto now = repository_.anime(slug);
     if (now && *now && !(*now)->inLibrary) {
-        goes_out(slug);
+        left(slug);
     }
     // One it did not follow may have joined, or gone out of "Ver más tarde".
     auto undone = changed({}, slug, change.around || change.moved());
@@ -707,7 +706,8 @@ void LibraryService::refreshShown(const QString& slug, QObject* context,
         if (start.page == 1) {
             full_episodes_refreshing_.insert(slug);
         }
-        fetchEpisodes(slug, start.page, false, as_of);
+        // Followed, what it brings is told as if the watcher had asked.
+        fetchEpisodes(slug, start.page, asksForNews(slug, start, start.followed), as_of);
     }
 }
 
@@ -775,9 +775,7 @@ void LibraryService::store(const api::AnimeDetail& detail, bool flag_new, bool f
     if (first_page == 1) {
         full_episodes_refreshing_.insert(slug);
     }
-    // The first list of a work has no news, but for what came out since it joined.
-    const auto joined = repository_.changeLog().joined(slug);
-    fetchEpisodes(slug, first_page, flag_new && (start.synced || !joined || *joined),
+    fetchEpisodes(slug, first_page, asksForNews(slug, start, flag_new),
                   refresh_as_of_.value(slug).text);
 }
 
@@ -789,7 +787,8 @@ LibraryService::EpisodesStart LibraryService::episodesStart(const QString& slug)
     return {.page = synced && known
                         ? std::max(1, static_cast<int>(known->size()) / kEpisodesPerPage)
                         : 1,
-            .synced = synced};
+            .synced = synced,
+            .followed = record && *record && (*record)->followed()};
 }
 
 void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
@@ -800,10 +799,25 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
             const auto anime = repository_.anime(slug);
             const bool saved = !anime || *anime;
             const bool in_library = !anime || (*anime && (*anime)->inLibrary);
+            // The work may have come in, or gone out as if it had never been there, since it was
+            // asked for.
+            bool news = flag_new;
+            if (saved && anime) {
+                const auto& record = **anime;
+                news = flag_new ? in_library || record.episodesSyncedAt.isValid() || hasJoined(slug)
+                                : record.followed() && hasJoined(slug);
+            }
+            const auto failed = [this, slug](const storage::StorageError& error) {
+                refreshing_.remove(slug);
+                full_episodes_refreshing_.remove(slug);
+                settle(slug);
+                emit refreshFailed(slug, error.message);
+                handleRefreshFailure(slug, {.message = error.message});
+            };
             if (!result) {
                 // The pages that did arrive are written and told together, as all of them are.
                 const auto held = held_.take(slug).episodes;
-                const auto stored = flag_new && in_library && !held.isEmpty()
+                const auto stored = news && in_library && !held.isEmpty()
                                         ? repository_.syncEpisodes(slug, held, true)
                                         : Stored<QList<double>>();
                 refreshing_.remove(slug);
@@ -818,45 +832,66 @@ void LibraryService::fetchEpisodes(const QString& slug, int page, bool flag_new,
                 handleRefreshFailure(slug, result.error());
                 return;
             }
-            if (flag_new && saved && !in_library) {
-                // Taken out meanwhile: stored now, they would not be news if it comes back.
-                held_.remove(slug);
-                full_episodes_refreshing_.remove(slug);
-                finishRefresh(slug, false, {});
-                return;
-            }
             const bool last = page >= result->value.totalPages;
-            if (!saved || (flag_new && !last)) {
-                // They wait for the detail that saves the anime, or, those that may be news, for
-                // the last page: closed before it, the next refresh finds all of them new.
+            if (!saved) {
+                // They wait for the detail that saves the anime.
                 auto& held = held_[slug];
                 held.episodes += result->value.items;
                 held.complete = last;
                 if (last) {
                     storeHeld(slug);
                 } else {
-                    fetchEpisodes(slug, page + 1, flag_new, as_of);
+                    fetchEpisodes(slug, page + 1, news, as_of);
+                }
+                return;
+            }
+            if (news && !(last && in_library)) {
+                // What is news waits for the last page: closed before it, the next refresh finds
+                // all of it. Out of the library nobody is told, and it is not stored: it is news
+                // if the work comes back.
+                if (const auto stored = repository_.syncEpisodes(slug, result->value.items, true,
+                                                                 &held_[slug].episodes);
+                    !stored) {
+                    held_.remove(slug);
+                    failed(stored.error());
+                } else if (last) {
+                    held_.remove(slug);
+                    finishRefresh(slug, false, {});
+                } else {
+                    if (anime && !(*anime)->episodesSyncedAt.isValid()) {
+                        emit refreshed(slug); // a page shows a first list as it arrives
+                    }
+                    fetchEpisodes(slug, page + 1, news, as_of);
                 }
                 return;
             }
             const auto stored = repository_.syncEpisodes(
-                slug, held_.take(slug).episodes + result->value.items, flag_new);
+                slug, held_.take(slug).episodes + result->value.items, news);
             if (!stored) {
-                refreshing_.remove(slug);
-                full_episodes_refreshing_.remove(slug);
-                settle(slug);
-                emit refreshFailed(slug, stored.error().message);
-                handleRefreshFailure(slug, {.message = stored.error().message});
+                failed(stored.error());
                 return;
             }
             if (!last) {
                 emit refreshed(slug); // a page shows the first pages while the rest arrive
-                fetchEpisodes(slug, page + 1, flag_new, as_of);
+                fetchEpisodes(slug, page + 1, news, as_of);
                 return;
             }
-            finishRefresh(slug, flag_new, *stored);
+            finishRefresh(slug, news, *stored);
         },
         api::CachePolicy::NetworkOnly, as_of);
+}
+
+// Whether a refresh asks for what is news: of one that joined, what came out since, whoever asks;
+// of any other, what its first list did not have.
+bool LibraryService::asksForNews(const QString& slug, const EpisodesStart& start,
+                                 bool flag_new) const {
+    return hasJoined(slug) ? start.followed : flag_new && start.synced;
+}
+
+// It cannot be read: whatever is written next fails too, and is asked for again.
+bool LibraryService::hasJoined(const QString& slug) const {
+    const auto joined = repository_.changeLog().joined(slug);
+    return !joined || *joined;
 }
 
 void LibraryService::storeHeld(const QString& slug) {
@@ -1221,15 +1256,6 @@ void LibraryService::checkNow() {
             if (std::exchange(home_offline_, false) && changes_timer_.isActive()) {
                 changes_answered_ = false; // its answer goes on with what the cut left halfway
                 askChanges();              // the connection is back
-            }
-            QDateTime newest;
-            for (const auto& recent : home->value.recentEpisodes) {
-                newest = std::max(newest, recent.episode.publishedAt);
-            }
-            if (newest.isValid()) {
-                if (const auto seen = repository_.changeLog().saw(newest); !seen) {
-                    qWarning("library: %s", qPrintable(seen.error().message));
-                }
             }
             const auto followed = repository_.followedSlugs();
             if (!followed || followed->isEmpty()) {

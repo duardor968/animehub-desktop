@@ -6,6 +6,12 @@
 #include <limits>
 #include <utility>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#else
+#include <ctime>
+#endif
+
 namespace animehub::library {
 namespace {
 
@@ -16,8 +22,9 @@ constexpr auto kPass = "changes.pass/"_L1;
 constexpr auto kWork = "changes.work/"_L1;
 constexpr auto kJoined = "changes.joined/"_L1;
 
-// The server's half hour: `until` is less than one behind the time it was given at.
-constexpr qint64 kStep = 30LL * 60 * 1000;
+// With no clock to go by, how much earlier than it seems a work may have joined: more than one is
+// wrong by. What came out in that day is told even if it was before, and nothing is missed.
+constexpr qint64 kMargin = 24LL * 3600 * 1000;
 
 std::optional<api::Instant> instantFrom(const QString& text) {
     const auto value = QDateTime::fromString(text, Qt::ISODateWithMs);
@@ -52,7 +59,18 @@ void keepEarlier(std::optional<api::Instant>& kept, const std::optional<api::Ins
 
 } // namespace
 
-ChangeLog::ChangeLog(storage::Database& database) : database_(database) {
+qint64 uptimeMs() {
+#ifdef Q_OS_WIN
+    return static_cast<qint64>(GetTickCount64());
+#else
+    timespec time{};
+    clock_gettime(CLOCK_BOOTTIME, &time);
+    return time.tv_sec * 1000LL + time.tv_nsec / 1'000'000;
+#endif
+}
+
+ChangeLog::ChangeLog(storage::Database& database)
+    : database_(database), now_(&QDateTime::currentDateTimeUtc), uptime_(uptimeMs) {
     auto rows =
         database_.run(u"SELECT name, done_at FROM maintenance WHERE substr(name, 1, ?) = ?"_s,
                       {kChangeRows.size(), QString(kChangeRows)});
@@ -72,6 +90,11 @@ ChangeLog::ChangeLog(storage::Database& database) : database_(database) {
             works_.insert(name.sliced(kWork.size()), at);
         }
     }
+}
+
+void ChangeLog::setClocks(std::function<QDateTime()> now, std::function<qint64()> uptime) {
+    now_ = std::move(now);
+    uptime_ = std::move(uptime);
 }
 
 std::optional<api::Instant> ChangeLog::asOf(const QString& slug) const {
@@ -152,44 +175,85 @@ Stored<void> ChangeLog::forget() {
     return {};
 }
 
-Stored<void> ChangeLog::saw(const QDateTime& newest) {
-    const auto moment = newest.toMSecsSinceEpoch();
-    // One that joined with no moment known had, at the most, what is out by now.
-    const auto told = database_.run(
-        u"UPDATE maintenance SET done_at = ? WHERE substr(name, 1, ?) = ? AND done_at = ?"_s,
-        {moment, kJoined.size(), QString(kJoined), kAll});
-    if (!told) {
-        return std::unexpected(told.error());
+qint64 ChangeLog::moment() const {
+    return ahead_ ? uptime_() + *ahead_ : -now_().toMSecsSinceEpoch();
+}
+
+Stored<void> ChangeLog::heard(const QDateTime& date) {
+    const auto ahead = date.toMSecsSinceEpoch() - uptime_();
+    if (!ahead_) {
+        if (auto placed = place(ahead); !placed) {
+            return placed; // the next answer tries again
+        }
     }
-    newest_ = moment;
-    newest_seen_at_ = storage::nowMs();
+    ahead_ = std::max(ahead_.value_or(ahead), ahead);
+    return {};
+}
+
+// Those that joined before the server answered: how long ago tells when. In an earlier run only
+// this computer's clock says it; set back since, it says nothing.
+Stored<void> ChangeLog::place(qint64 ahead) {
+    auto rows = database_.run(u"SELECT name, done_at FROM maintenance WHERE substr(name, 1, ?) = ? "
+                              "AND done_at < 0"_s,
+                              {kJoined.size(), QString(kJoined)});
+    if (!rows) {
+        return std::unexpected(rows.error());
+    }
+    const auto server = uptime_() + ahead;
+    QHash<QString, qint64> moments;
+    while (rows->next()) {
+        const auto name = rows->value(0).toString();
+        const auto early = early_.constFind(name.sliced(kJoined.size()));
+        const auto ago = early != early_.cend()
+                             ? uptime_() - *early
+                             : now_().toMSecsSinceEpoch() + rows->value(1).toLongLong();
+        moments.insert(name, server - (ago < 0 ? kMargin : ago));
+    }
+    rows->finish();
+    for (const auto& [name, at] : std::as_const(moments).asKeyValueRange()) {
+        if (auto placed = put(database_, name, at); !placed) {
+            return placed;
+        }
+    }
+    early_.clear();
+    return {};
+}
+
+Stored<void> ChangeLog::mark(const QString& slug, const QString& insert) {
+    const auto marked = database_.run(insert, {kJoined + slug, moment(), slug});
+    if (!marked) {
+        return std::unexpected(marked.error());
+    }
+    if (!ahead_ && marked->numRowsAffected() > 0) {
+        early_.insert(slug, uptime_());
+    }
     return {};
 }
 
 Stored<void> ChangeLog::join(const QString& slug) {
-    // The server's time now, or a little later: no episode already out may pass for a new one.
-    // Without an `until`, the newest episode of the last home and the time since: only what came
-    // out between that home and now may.
-    const auto since = [](qint64 then) { return std::max<qint64>(0, storage::nowMs() - then); };
-    const auto now = until_    ? until_->ms + kStep + since(asked_at_.toMSecsSinceEpoch())
-                     : newest_ ? *newest_ + since(newest_seen_at_)
-                               : kAll;
-    const auto marked =
-        database_.run(u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
-                      "WHERE slug = ? AND in_library = 0"_s,
-                      {kJoined + slug, now, slug});
-    return marked ? Stored<void>{} : std::unexpected(marked.error());
+    return mark(slug, u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
+                      "WHERE slug = ? AND in_library = 0"_s);
+}
+
+Stored<void> ChangeLog::follow(const QString& slug) {
+    return mark(slug, u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
+                      "WHERE slug = ? AND in_library = 1 AND watch_later = 1"_s);
 }
 
 Stored<void> ChangeLog::rejoin(const QString& slug) {
     // One that left before its first refresh ended goes on with it, and one that never had its
-    // episodes has no news.
-    const auto marked =
-        database_.run(u"INSERT OR IGNORE INTO maintenance(name, done_at) SELECT ?, CASE WHEN "
+    // episodes has none to compare with: news is what comes out from now on.
+    return mark(slug, u"INSERT OR IGNORE INTO maintenance(name, done_at) SELECT ?, CASE WHEN "
                       "episodes_synced_at IS NULL THEN ? ELSE 0 END FROM anime WHERE slug = ? AND "
-                      "in_library = 0"_s,
-                      {kJoined + slug, kAll, slug});
-    return marked ? Stored<void>{} : std::unexpected(marked.error());
+                      "in_library = 0"_s);
+}
+
+Stored<void> ChangeLog::endJoinUndone(const QString& slug) {
+    const auto ended = database_.run(u"DELETE FROM maintenance WHERE name = ? AND NOT EXISTS("
+                                     "SELECT 1 FROM anime WHERE slug = ? AND in_library = 1 AND "
+                                     "(watch_later = 0 OR episodes_synced_at IS NULL))"_s,
+                                     {kJoined + slug, slug});
+    return ended ? Stored<void>{} : std::unexpected(ended.error());
 }
 
 Stored<void> ChangeLog::endJoin(const QString& slug) {
@@ -202,7 +266,12 @@ Stored<std::optional<qint64>> ChangeLog::joined(const QString& slug) const {
     if (!row) {
         return std::unexpected(row.error());
     }
-    return row->next() ? std::optional(row->value(0).toLongLong()) : std::nullopt;
+    if (!row->next()) {
+        return std::nullopt;
+    }
+    const auto at = row->value(0).toLongLong();
+    // No answer has said the time: this computer's stands in.
+    return at < 0 ? std::max<qint64>(0, -at - kMargin) : at;
 }
 
 Stored<QSet<QString>> ChangeLog::joined() const {

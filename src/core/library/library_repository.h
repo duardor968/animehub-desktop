@@ -171,9 +171,10 @@ public:
 
     // Stores the episode list; returns the numbers that were not known before. With `flag_new`,
     // only those that are news, marked new (the watcher found them, the user has not seen them
-    // yet): all of them, but in a work that joined the library (see ChangeLog::joined).
+    // yet): all of them, but in a work that joined the library (see ChangeLog::joined). With
+    // `held` it is not the end of the list: the news goes there instead, not stored.
     Stored<QList<double>> syncEpisodes(const QString& slug, const QList<api::Episode>& episodes,
-                                       bool flag_new);
+                                       bool flag_new, QList<api::Episode>* held = nullptr);
     [[nodiscard]] Stored<QList<EpisodeRecord>> episodes(const QString& slug) const;
     // By slug, in the order of episodes(); as many queries for any number of works.
     [[nodiscard]] Stored<QHash<QString, QList<EpisodeState>>>

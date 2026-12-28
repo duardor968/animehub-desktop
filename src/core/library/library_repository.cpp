@@ -972,8 +972,9 @@ Stored<std::optional<StoredFile>> LibraryRepository::storedFile(const QString& p
 
 Stored<QList<double>> LibraryRepository::syncEpisodes(const QString& slug,
                                                       const QList<api::Episode>& episodes,
-                                                      bool flag_new) {
+                                                      bool flag_new, QList<api::Episode>* held) {
     QList<double> added;
+    QList<api::Episode> news;
     auto stored = database_.transaction([&]() -> Stored<void> {
         // What is stored, read once: an episode the list brings unchanged is not written again.
         struct Known {
@@ -1026,6 +1027,10 @@ ON CONFLICT(slug, number) DO UPDATE SET
             const auto published = nullable(episode.publishedAt);
             const auto current = known.find(episode.number);
             const bool is_known = current != known.end();
+            if (held != nullptr && is_news && !is_known) {
+                news.append(episode);
+                continue;
+            }
             // The same values the upsert below would leave: nothing to write.
             if (is_known && current->title == episode.title && current->image == image &&
                 (published.isNull() ||
@@ -1054,6 +1059,9 @@ ON CONFLICT(slug, number) DO UPDATE SET
                 }
             }
         }
+        if (held != nullptr) {
+            return {};
+        }
         auto synced = database_.run(
             QStringLiteral("UPDATE anime SET episodes_synced_at = ? WHERE slug = ?"), {now, slug});
         if (!synced) {
@@ -1063,6 +1071,9 @@ ON CONFLICT(slug, number) DO UPDATE SET
     });
     if (!stored) {
         return std::unexpected(stored.error());
+    }
+    if (held != nullptr) {
+        *held += news;
     }
     return added;
 }

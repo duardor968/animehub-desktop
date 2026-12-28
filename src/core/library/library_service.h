@@ -166,12 +166,13 @@ public:
 
     // Refreshes metadata and episodes from the API, and the franchises a followed anime grows
     // into. With `flag_new`, episodes unknown so far are new arrivals (the watcher); otherwise
-    // they are simply stored (first sync).
+    // they are simply stored, but for those of a followed work that came out after it joined.
     void refresh(const QString& slug, bool flag_new);
     // The refresh of the anime a page shows: its detail (`shown` gets it, the saved copy first)
     // and its episodes are requested at once. Episodes that arrive first wait for the detail to
     // save the anime they belong to, and are dropped when it fails. Looking at an anime never
-    // adds it, or anything related to it, to the library.
+    // adds it, or anything related to it, to the library; the episodes it finds of a followed one
+    // are new arrivals.
     void refreshShown(const QString& slug, QObject* context,
                       api::ApiClient::Callback<api::AnimeDetail> shown);
     [[nodiscard]] bool isRefreshing(const QString& slug) const {
@@ -205,8 +206,11 @@ public:
         std::chrono::milliseconds changesInterval{std::chrono::minutes(30)};
         std::chrono::milliseconds changesRetry{std::chrono::minutes(5)}; // doubles up to the above
         std::chrono::seconds netRefreshAge{std::chrono::hours(24 * 7)};
-        // This computer's clock, which can be wrong or jump: it only says how old something is.
+        // This computer's clock, which can be wrong or jump: it only says how old something is,
+        // and what no answer of the API was there to date (see ChangeLog::heard).
         std::function<QDateTime()> now = [] { return QDateTime::currentDateTimeUtc(); };
+        // How long ago this computer started, which nothing moves (see uptimeMs).
+        std::function<qint64()> uptime = uptimeMs;
     };
 
     void setMaintenancePolicy(MaintenancePolicy policy);
@@ -251,8 +255,8 @@ signals:
     void newFranchiseMembers(const QStringList& slugs);
 
 private:
-    // Episodes not written yet: of an anime its page's detail is about to save, or of a refresh
-    // that tells what is new, until its last page.
+    // Episodes not written yet: of an anime its page's detail is about to save, or those that are
+    // news, until the last page.
     struct Held {
         QList<api::Episode> episodes;
         bool complete = false; // every page is in
@@ -262,6 +266,7 @@ private:
     struct EpisodesStart {
         int page = 1;
         bool synced = false;
+        bool followed = false;
     };
 
     struct MediaRepairItem {
@@ -287,6 +292,9 @@ private:
     void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
     [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
     void fetchEpisodes(const QString& slug, int page, bool flag_new, const QString& as_of);
+    [[nodiscard]] bool asksForNews(const QString& slug, const EpisodesStart& start,
+                                   bool flag_new) const;
+    [[nodiscard]] bool hasJoined(const QString& slug) const;
     void storeHeld(const QString& slug);
     void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
     void finishJoin(const QString& slug, bool named);

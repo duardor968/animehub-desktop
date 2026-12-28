@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QString>
 
+#include <functional>
 #include <optional>
 
 namespace animehub::library {
@@ -22,11 +23,13 @@ inline constexpr QLatin1StringView kChangeRows("changes.");
 // `changes.until/<moment>`, `changes.pass/<moment>`, `changes.work/<slug>` and
 // `changes.joined/<slug>`. Every work of the library holds what had changed by `until`, except
 // those a pass has not reached yet and those that joined and have not been refreshed since. The
-// moments are the server's; this computer's clock only says how long ago one was heard. What cannot
-// be written is not taken as known.
+// moments are the server's. What cannot be written is not taken as known.
 class ChangeLog {
 public:
     explicit ChangeLog(storage::Database& database);
+
+    // This computer's time, which can be wrong or jump, and how long ago it started.
+    void setClocks(std::function<QDateTime()> now, std::function<qint64()> uptime);
 
     // The `since` of the next question; none before the first answer.
     [[nodiscard]] const std::optional<api::Instant>& until() const {
@@ -57,23 +60,35 @@ public:
     // The server does not take `until`: as before the first answer, but for the works that joined.
     Stored<void> forget();
 
-    // The newest episode of the whole catalogue came out at `newest`, as the home has just said.
-    // It tells what was out when a work joined, for one that joins before the first `until`.
-    Stored<void> saw(const QDateTime& newest);
+    // The server has just answered, and says that its clock is at `date`. From then on it is known
+    // whatever happens to this computer's. An answer can come late, never early: the furthest one
+    // counts.
+    Stored<void> heard(const QDateTime& date);
 
     // The work is about to come into the library, where no answer looked at it: until a refresh
     // begun with it there ends, it is one that joined. Nothing for one already there, nor harm for
     // one that then does not come. The episodes out by now are not news.
     Stored<void> join(const QString& slug);
+    // As above, for one kept for later that is about to be followed.
+    Stored<void> follow(const QString& slug);
     // As above, for one that comes back as if it had never left: all it does not have is news.
     Stored<void> rejoin(const QString& slug);
+    // One that did not come after all, or that waits for later again with its list.
+    Stored<void> endJoinUndone(const QString& slug);
     Stored<void> endJoin(const QString& slug);
-    // Of one that joined, the moment after which an episode it does not have is news.
+    // Of one that joined, when it did: an episode it does not have is news if it came out later.
+    // Zero, before any. The server says the second and not the instant, so it may be up to one
+    // early: an episode of that very second is told, for one that is missed is worse.
     [[nodiscard]] Stored<std::optional<qint64>> joined(const QString& slug) const;
     // Also some that left before their refresh ended.
     [[nodiscard]] Stored<QSet<QString>> joined() const;
 
 private:
+    // The server's time now; before its first answer, this computer's, below zero: it is put right
+    // with that answer, or at the next start.
+    [[nodiscard]] qint64 moment() const;
+    Stored<void> place(qint64 ahead);
+    Stored<void> mark(const QString& slug, const QString& insert);
     Stored<void> write(const api::Instant& until, const std::optional<api::Instant>& pass,
                        const QDateTime& now);
 
@@ -81,10 +96,16 @@ private:
     std::optional<api::Instant> until_;
     std::optional<api::Instant> pass_;
     QDateTime asked_at_;
-    std::optional<qint64> newest_;
-    qint64 newest_seen_at_ = 0; // by this computer's clock
+    std::function<QDateTime()> now_;
+    std::function<qint64()> uptime_;
+    // How far the server's clock is ahead of the uptime, once it answered.
+    std::optional<qint64> ahead_;
+    QHash<QString, qint64> early_; // the uptime at which works joined before that
     QHash<QString, qint64> works_;
 };
+
+// How long ago this computer started, in milliseconds, what it slept included. Nobody moves it.
+[[nodiscard]] qint64 uptimeMs();
 
 } // namespace animehub::library
 

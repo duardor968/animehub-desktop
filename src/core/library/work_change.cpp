@@ -238,12 +238,19 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         QVariantList values;
         for (qsizetype column = goes_on ? kExisting : 0; column < std::ssize(kPersonal); ++column) {
             // Not stored before, it was as a work nobody has touched: out of the library.
+            const bool placed = column == kInLibrary || column == kWatchLater;
             const auto was = !before.anime.isEmpty() ? before.anime[column]
-                             : column == kInLibrary  ? QVariant(0)
+                             : placed                ? QVariant(0)
                                                      : after.anime[column];
             if (was != after.anime[column] && now->anime[column] == after.anime[column]) {
                 columns.append(QLatin1StringView(kPersonal.at(column)) + QStringLiteral(" = ?"));
                 values.append(was);
+            }
+        }
+        const bool returns = !joined && !goes_on && !now->anime[kInLibrary].toBool();
+        if (returns) {
+            if (auto marked = change_log_.rejoin(slug); !marked) {
+                return marked;
             }
         }
         if (!columns.isEmpty()) {
@@ -253,6 +260,37 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                                           values);
                 !done) {
                 return std::unexpected(done.error());
+            }
+        }
+        if (change.moved()) {
+            if (auto ended = change_log_.endJoinUndone(slug); !ended) {
+                return ended;
+            }
+            if (joined && !goes_on) {
+                if (auto seen = clearNew(slug); !seen) {
+                    return seen;
+                }
+            }
+        }
+        // What was seen of it while it was out is forgotten if it would have been news: its refresh
+        // finds it as such.
+        if (returns) {
+            const auto since = change_log_.joined(slug);
+            if (!since) {
+                return std::unexpected(since.error());
+            }
+            const auto moment = since->value_or(0);
+            for (const auto number : now->episodes.keys()) {
+                if (after.episodes.contains(number) || played(number)) {
+                    continue;
+                }
+                if (auto done = database_.run(
+                        QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ? AND "
+                                       "(? = 0 OR published_at > ?)"),
+                        {slug, number, moment, moment});
+                    !done) {
+                    return std::unexpected(done.error());
+                }
             }
         }
         if (!goes_on && before.excluded != after.excluded) {
@@ -472,6 +510,12 @@ WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 AND a.in_library = 
                     {other});
                 !done) {
                 return std::unexpected(done.error());
+            }
+            if (auto ended = change_log_.endJoin(other); !ended) {
+                return ended;
+            }
+            if (auto seen = clearNew(other); !seen) {
+                return seen;
             }
         }
         for (const auto& member : out + QStringList{slug}) {

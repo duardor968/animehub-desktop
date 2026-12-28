@@ -1393,6 +1393,37 @@ private slots:
             std::ranges::none_of(f.view->episodes()->episodes(), &library::EpisodeRecord::isNew));
     }
 
+    // The episode the page itself finds is told as any other, and shown as one already seen.
+    void anEpisodeThePageFindsIsToldAndSeen() {
+        testing::HttpTestServer server;
+        QVERIFY(server.listen());
+        QJsonArray episodes;
+        for (int number = 1; number <= 4; ++number) {
+            episodes.append(QJsonObject{{QStringLiteral("id"), QString::number(number)},
+                                        {QStringLiteral("number"), number}});
+        }
+        server.json("/api/v1/anime/a/episodes",
+                    QJsonDocument(QJsonObject{{QStringLiteral("data"), episodes},
+                                              {QStringLiteral("meta"),
+                                               QJsonObject{{QStringLiteral("page"), 1},
+                                                           {QStringLiteral("perPage"), 50},
+                                                           {QStringLiteral("totalPages"), 1},
+                                                           {QStringLiteral("totalRecords"), 4}}}})
+                        .toJson());
+        Fixture f;
+        f.apiUrl = server.url(QStringLiteral("/api/v1/"));
+        QVERIFY(f.open(api::AnimeStatus::Airing));
+        QCOMPARE(f.repo->episodes(QStringLiteral("a"))->size(), 3);
+        QSignalSpy told(f.library.get(), &library::LibraryService::newEpisodes);
+        f.show();
+        QTRY_COMPARE(told.size(), 1);
+        QCOMPARE(told.first().at(1).value<QList<double>>(), QList<double>{4});
+        QTRY_COMPARE(f.view->episodes()->episodes().size(), 4);
+        QCOMPARE((*f.repo->entry(QStringLiteral("a")))->newEpisodes, 0);
+        QVERIFY(
+            std::ranges::none_of(f.view->episodes()->episodes(), &library::EpisodeRecord::isNew));
+    }
+
     // The page takes the next airing from the home's schedule: opening it asks for none.
     void openingAPageReusesTheHomesSchedule() {
         testing::HttpTestServer server;
