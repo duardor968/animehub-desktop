@@ -236,6 +236,8 @@ public:
     [[nodiscard]] bool scheduleBlocked() const;
     [[nodiscard]] bool scheduleAllowsNormal() const;
     [[nodiscard]] QDateTime nextScheduleStart() const;
+    // Whether what the schedule rules, which goes now, stops for it before those seconds go by.
+    [[nodiscard]] bool scheduleStopsWithin(qint64 seconds) const;
     [[nodiscard]] bool scheduleOverridden() const;
     [[nodiscard]] int forcedActiveCount() const;
     // In progress, over or next in line: nothing has to happen before it but its turn.

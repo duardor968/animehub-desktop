@@ -406,6 +406,12 @@ QDateTime DownloadManager::nextScheduleStart() const {
     return next_schedule_start_;
 }
 
+bool DownloadManager::scheduleStopsWithin(qint64 seconds) const {
+    return !next_schedule_start_.isValid() && next_schedule_change_.isValid() &&
+           currentLocalTime().secsTo(next_schedule_change_) < seconds &&
+           !evaluate(last_schedule_, next_schedule_change_).allowed;
+}
+
 bool DownloadManager::scheduleOverridden() const {
     return schedule_overridden_;
 }

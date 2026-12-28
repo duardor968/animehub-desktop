@@ -106,11 +106,17 @@ struct Fixture {
 
     std::function<qint64(const QString&)> freeSpace; // the disk's when empty
 
+    downloads::DownloadSchedule schedule;
+    std::function<QDateTime()> nowLocal;
+
     // Where new downloads go, and whether they go in line at once.
     QString directory;
     bool starts = true;
     [[nodiscard]] downloads::DownloadSettings downloadSettings() const {
-        return {.directory = directory, .providers = providers, .enqueueStartsQueue = starts};
+        return {.directory = directory,
+                .providers = providers,
+                .enqueueStartsQueue = starts,
+                .schedule = schedule};
     }
 
     [[nodiscard]] downloads::DownloadManager::Services services() const {
@@ -118,6 +124,7 @@ struct Fixture {
                                                       *pixeldrain, *queue, *repo};
         services.saveRetryInterval = saveRetryInterval;
         services.freeSpace = freeSpace;
+        services.nowLocal = nowLocal;
         return services;
     }
 
@@ -1629,6 +1636,19 @@ private slots:
             QTRY_COMPARE(held.lineLeftText(), QString());
             QCOMPARE(held.queue()->rows().size(), 2);
         }
+        // The schedule holds it until an hour that is known: it goes then, and nobody can tell how
+        // long it takes.
+        {
+            QDateTime now(QDate(2026, 12, 28), QTime(14, 30), QTimeZone::LocalTime);
+            f.schedule = {.mode = downloads::ScheduleMode::Window};
+            f.nowLocal = [&now] { return now; };
+            QCOMPARE(left(),
+                     QStringLiteral("Quedan en total 800 MB y 1 ep. de tamaño desconocido"));
+            f.schedule.daysMask = 0; // an hour that never comes
+            QCOMPARE(left(), QString());
+            f.schedule = {};
+            f.nowLocal = {};
+        }
         // What JDownloader has goes on whatever the queue does.
         for (const auto& slug : {QStringLiteral("d"), QStringLiteral("e")}) {
             auto task = f.addFor(slug, slug.toUpper(), 1, State::Waiting,
@@ -1656,6 +1676,130 @@ private slots:
         const app::DownloadsView view(*unknown.manager, *unknown.library, *unknown.player,
                                       *unknown.settings);
         QCOMPARE(view.lineLeftText(), QString());
+    }
+
+    // How much is left is of all that goes by itself, an hour or a limit included; the time, only
+    // when nothing of it waits for one. Two of Frieren download 50 of their 100 MB each, at
+    // 3 MB/s, and there is one more of each of the others.
+    void theTimeIsOnlyOfWhatGoesNow_data() {
+        using State = downloads::TaskState;
+        using downloads::DownloadEngine;
+        using downloads::ScheduleMode;
+        const auto day = [](int hour, int minute) {
+            return QDateTime(QDate(2026, 12, 28), QTime(hour, minute), QTimeZone::LocalTime);
+        };
+        const downloads::DownloadSchedule nights{.mode = ScheduleMode::Window};
+        QTest::addColumn<QList<downloads::Task>>("others");
+        QTest::addColumn<downloads::DownloadSchedule>("schedule");
+        QTest::addColumn<QDateTime>("now");
+        QTest::addColumn<QString>("line");
+        QTest::addColumn<bool>("timed"); // the series and its episodes
+        const auto all = QStringLiteral("Quedan en total 200 MB");
+        const auto timed = QStringLiteral("Quedan en total 200 MB · 2 min");
+        QTest::newRow("its turn") << QList{downloads::Task{}} << downloads::DownloadSchedule{}
+                                  << day(12, 0) << timed << true;
+        QTest::newRow("a limit that ends in five hours")
+            << QList{downloads::Task{.state = State::Waiting,
+                                     .issue = downloads::TaskIssue::Quota,
+                                     .retryAt = QDateTime::currentDateTimeUtc().addSecs(5 * 3600)}}
+            << downloads::DownloadSchedule{} << day(12, 0) << all << true;
+        QTest::newRow("in its hours, for long")
+            << QList{downloads::Task{}} << nights << day(2, 0) << timed << true;
+        QTest::newRow("in its hours, to end in twenty seconds")
+            << QList{downloads::Task{}} << nights << day(6, 59).addSecs(40) << all << false;
+        const downloads::Task waits{.state = State::Downloading,
+                                    .engine = DownloadEngine::JDownloaderLocal,
+                                    .engineJobId = 42,
+                                    .engineSubmission = QStringLiteral("intent")};
+        QTest::newRow("JDownloader waits for something of its own")
+            << QList{waits} << downloads::DownloadSchedule{} << day(12, 0) << all << true;
+        auto moves = waits;
+        moves.engineJobId = 43;
+        QTest::newRow("JDownloader moves another one meanwhile")
+            << QList{waits, moves} << downloads::DownloadSchedule{} << day(12, 0)
+            << QStringLiteral("Quedan en total 300 MB · 2 min") << true;
+    }
+    void theTimeIsOnlyOfWhatGoesNow() {
+        using animehub::testing::FakeTransferEngine;
+        QFETCH(QList<downloads::Task>, others);
+        QFETCH(QString, line);
+        QFETCH(bool, timed);
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        QFETCH(downloads::DownloadSchedule, schedule);
+        f.schedule = schedule;
+        QFETCH(QDateTime, now);
+        f.nowLocal = [&now] { return now; };
+        const auto add = [&f](const QString& slug, double number, const downloads::Task& like) {
+            auto task = f.repository->create(
+                slug, number, animehub::testing::titleOf(slug), api::Audio::Sub,
+                downloads::TaskOrigin::Manual,
+                f.root->filePath(QStringLiteral("Anime/%1/%2").arg(slug).arg(number)));
+            QVERIFY(task);
+            task->bytesTotal = 100'000'000;
+            task->state = like.state;
+            task->issue = like.issue;
+            task->retryAt = like.retryAt;
+            task->engine = like.engine;
+            task->engineEndpoint = f.server->url().toString();
+            task->engineSubmission = like.engineSubmission;
+            task->engineJobId = like.engineJobId;
+            QVERIFY(f.repository->save(*task));
+        };
+        const auto frieren = animehub::testing::kFrieren;
+        add(frieren, 1, {});
+        add(frieren, 2, {});
+        const QStringList series{animehub::testing::kBebop, animehub::testing::kDandadan};
+        for (qsizetype index = 0; index < others.size(); ++index) {
+            add(series[index], 1, others[index]);
+        }
+        f.server->route(
+            "POST", "/api/v1/anime/" + frieren.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .body = animehub::testing::resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/e")}})};
+            });
+        f.server->json("/api/file/e/info", R"({"name":"e.mp4","size":100000000})");
+        // JDownloader moves the 43 while the 42 waits.
+        f.server->route("GET", "/downloadsV2/queryLinks", [](const auto& request) {
+            const QByteArray running =
+                QUrl::fromPercentEncoding(request.query).contains(QStringLiteral("[43]")) ? "true"
+                                                                                          : "false";
+            return HttpTestServer::Response{
+                .body = R"({"data":[{"uuid":9,"name":"a.mp4","bytesTotal":100000000,"running":)" +
+                        running + "}]}"};
+        });
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 100'000'000;
+            entry.completedBytes = 50'000'000;
+            entry.bytesPerSecond = 1'500'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), QStringLiteral("3,0 MB/s"), 20'000);
+            QTRY_COMPARE_WITH_TIMEOUT(view.lineLeftText(), line, 20'000);
+            for (const auto& task : f.manager->tasks()) {
+                if (task.handedOver()) { // as JDownloader told of it
+                    QCOMPARE(task.state, downloads::TaskState::Downloading);
+                    QCOMPARE(task.enginePhase, task.engineJobId == 43
+                                                   ? QStringLiteral("transferring")
+                                                   : QStringLiteral("waiting"));
+                }
+            }
+            QCOMPARE(view.headerActiveSummary(),
+                     QStringLiteral("50 % · 3,0 MB/s · 0 de 2 descargados · 100 MB de 200 MB") +
+                         (timed ? QStringLiteral(" · quedan 33 s") : QString()));
+            QCOMPARE(view.current()->rows().first().episodes.first().etaText,
+                     timed ? QStringLiteral("quedan 33 s") : QString());
+        }
+        f.cleanup();
     }
 
     // What was added goes in line even if it does not fit; how much is missing counts everything

@@ -226,6 +226,13 @@ int percentInt(double fraction) {
     return std::clamp(static_cast<int>(std::lround(fraction * 100.0)), 0, 99);
 }
 
+// Whether it is to download without the person: now, at its turn, or at an hour that is known.
+bool goesByItself(const Task& task, const downloads::DownloadManager& manager) {
+    return manager.goes(task) ||
+           ((task.state == TaskState::Queued || task.state == TaskState::Waiting) &&
+            manager.queueRunning() && manager.nextScheduleStart().isValid());
+}
+
 // What a series, or the whole line, still has to download of what goes on by itself: what is
 // paused, or held by the queue, is not on its way.
 struct Left {
@@ -235,6 +242,10 @@ struct Left {
         guess += other.guess;
         unknown = unknown || other.unknown;
         stopped = stopped || other.stopped;
+        waits = waits || other.waits;
+        byHours = byHours || other.byHours;
+        jdWaits = jdWaits || other.jdWaits;
+        jdMoves = jdMoves || other.jdMoves;
         return *this;
     }
     [[nodiscard]] bool any() const {
@@ -246,6 +257,13 @@ struct Left {
     qint64 guess = 0;     // of those, each as its series' others
     bool unknown = false; // or cannot be guessed: nothing is known of its series
     bool stopped = false; // beside all that, something in line that does not go on by itself
+    // Of what goes on by itself, some waits for an hour or a limit: the speed there is now says
+    // nothing of when it ends.
+    bool waits = false;
+    bool byHours = false; // some stops when the hours of the schedule end
+    // JDownloader does not say what one of its own waits for: its turn, while it moves another.
+    bool jdWaits = false;
+    bool jdMoves = false;
 };
 
 Left leftOf(const QList<Task>& tasks, const downloads::DownloadManager& manager) {
@@ -262,10 +280,14 @@ Left leftOf(const QList<Task>& tasks, const downloads::DownloadManager& manager)
         if (!inLine(task.state)) {
             continue;
         }
-        if (!manager.goes(task)) {
+        if (!goesByItself(task, manager)) {
             left.stopped = true;
             continue;
         }
+        left.waits = left.waits || task.state == TaskState::Waiting || !manager.goes(task);
+        left.byHours = left.byHours || !(task.forced || task.handedOver());
+        left.jdWaits = left.jdWaits || (!native(task) && task.enginePhase == u"waiting");
+        left.jdMoves = left.jdMoves || (!native(task) && movingTransfer(task));
         if (task.bytesTotal > 0) {
             left.bytes += std::max<qint64>(0, task.bytesTotal - downloadedBytes(task));
             continue;
@@ -280,14 +302,18 @@ Left leftOf(const QList<Task>& tasks, const downloads::DownloadManager& manager)
     return left;
 }
 
-// "quedan 4 min", or "quedan aprox. 25 min" when some of it is guessed. Nothing without a speed or
-// with something that cannot be told.
-QString timeLeft(const Left& left, qint64 speed) {
+// "quedan 4 min", or "quedan aprox. 25 min" when some of it is guessed. Nothing without a speed,
+// with something that cannot be told, or with something that waits for more than its turn.
+QString timeLeft(const Left& left, qint64 speed, const downloads::DownloadManager& manager) {
     const auto bytes = left.bytes + left.guess;
-    if (left.unknown || bytes <= 0 || speed <= 0) {
+    if (left.unknown || left.waits || (left.jdWaits && !left.jdMoves) || bytes <= 0 || speed <= 0) {
         return {};
     }
-    auto text = display::shortRemainingPhrase(std::max<qint64>(1, bytes / speed));
+    const auto seconds = std::max<qint64>(1, bytes / speed);
+    if (left.byHours && manager.scheduleStopsWithin(seconds)) {
+        return {};
+    }
+    auto text = display::shortRemainingPhrase(seconds);
     if (left.unsized > 0 && !text.isEmpty()) {
         text.insert(text.indexOf(QLatin1Char(' ')) + 1, QStringLiteral("aprox. "));
     }
@@ -415,13 +441,10 @@ QString sizeTextOf(const Task& task, bool on_disk, qint64 disk_size) {
     return QStringLiteral("—");
 }
 
-QString etaTextOf(const Task& task) {
-    if (task.state == TaskState::Downloading && task.bytesPerSecond > 0 &&
-        task.bytesTotal > task.bytesDone) {
-        return display::shortRemainingPhrase(
-            std::max<qint64>(1, (task.bytesTotal - task.bytesDone) / task.bytesPerSecond));
-    }
-    return {};
+QString etaTextOf(const Task& task, const downloads::DownloadManager& manager) {
+    return task.state == TaskState::Downloading && task.bytesTotal > 0
+               ? timeLeft(leftOf({task}, manager), task.bytesPerSecond, manager)
+               : QString();
 }
 
 QString providerTextOf(const Task& task) {
@@ -454,7 +477,7 @@ QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
     }
     parts.append(row.amountText);
     if (const auto left = leftOf(tasks, manager); !left.stopped) {
-        parts.append(timeLeft(left, speed));
+        parts.append(timeLeft(left, speed, manager));
     }
     parts.removeAll(QString());
     return parts.join(QStringLiteral(" · "));
@@ -1122,7 +1145,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
                               : QStringLiteral("—"),
              .sizeText = sizeTextOf(task, !file_gone,
                                     episode != series.episodes.cend() ? episode->fileSize : 0),
-             .etaText = etaTextOf(task),
+             .etaText = etaTextOf(task, manager_),
              .provider = providerTextOf(task),
              .filePath = on_disk ? episode->filePath : QString(),
              .detail = file_gone ? QStringLiteral("Archivo eliminado") : taskDetail(task),
@@ -1611,7 +1634,7 @@ void DownloadsView::rebuild() {
                 line_left_text_ +=
                     QStringLiteral(" y %1 ep. de tamaño desconocido").arg(left.unsized);
             }
-            if (const auto time = timeLeft(left, shown_speed_.total); !time.isEmpty()) {
+            if (const auto time = timeLeft(left, shown_speed_.total, manager_); !time.isEmpty()) {
                 line_left_text_ += QStringLiteral(" · ") + time.section(QLatin1Char(' '), 1);
             }
         }
