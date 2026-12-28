@@ -341,9 +341,13 @@ Item {
             }
 
             Loader {
+                readonly property bool wanted: (root.empty || root.sparse) && !root.library.unreadable
+
                 width: parent.width
-                active: (root.empty || root.sparse) && !root.library.unreadable
-                visible: active
+                // Once made it stays, out of sight: its cards may still be on their way.
+                active: false
+                onWantedChanged: if (wanted) active = true
+                visible: wanted
                 sourceComponent: HomeDiscovery {
                     app: root.app
                     airingToo: root.empty
