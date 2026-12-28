@@ -232,10 +232,9 @@ private:
             return true;
         }
         if (name == u"update") {
+            updater_->previewState(text);
             if (text == u"confirm-restart")
                 updater_->requestRestartConfirmation();
-            else
-                updater_->previewState(text);
             return true;
         }
         if (name == u"versions") { // the history of versions of an app that has had many

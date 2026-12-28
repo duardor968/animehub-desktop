@@ -20,15 +20,12 @@ ModalDialog {
     // Fixed width: a Dialog loops when its content follows availableWidth.
     Label {
         width: 412
+        visible: dialog.activeCount > 0 // they may end with this open
         wrapMode: Text.Wrap
         color: Tokens.muted
         lineHeight: 1.4
-        text: dialog.activeCount === 1
-              ? "Tienes 1 descarga en curso. Se pausará al reiniciar y continuará sola al "
-                + "volver a abrir AnimeHub. Si hay un vídeo abierto en el reproductor, no se detendrá."
-              : "Tienes " + dialog.activeCount + " descargas en curso. Se pausarán al "
-                + "reiniciar y continuarán solas al volver a abrir AnimeHub. Si hay un "
-                + "vídeo abierto en el reproductor, no se detendrá."
+        text: dialog.activeCount === 1 ? "Se detiene 1 descarga y sigue al volver."
+                                       : "Se detienen " + dialog.activeCount + " descargas y siguen al volver."
     }
 
     footer: DialogFoot {
