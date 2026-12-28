@@ -161,17 +161,15 @@ Item {
         }
 
         // What the list shows and how, in one place: the filter, then the smart expand/collapse all toggle.
-        RowLayout {
-            visible: !root.bare
+        Bar {
+            wanted: !root.bare
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8
-            spacing: 6
 
             MenuField {
                 id: filterButton
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
+                width: search.width - (toggleGroupsButton.wanted ? toggleGroupsButton.width : 0)
                 text: (root.model.archivedOnly ? "Archivo" : root.filterNames[root.model.filter])
                       + (root.model.onDiskOnly ? " · En disco" : "")
                 count: root.model.filteredCount
@@ -296,7 +294,7 @@ Item {
             ToolButton {
                 id: toggleGroupsButton
                 objectName: "toggleGroupsButton"
-                visible: root.model.grouped && root.model.hasGroups
+                wanted: root.model.grouped && root.model.hasGroups
                 display: AbstractButton.IconOnly
                 text: root.model.allExpanded ? "Contraer todas las franquicias"
                                              : "Expandir todas las franquicias"

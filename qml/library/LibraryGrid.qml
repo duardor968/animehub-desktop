@@ -132,25 +132,6 @@ FocusScope {
         }
     }
 
-    component Order: ComboBox {
-        width: 180
-        model: [
-            { text: "Título", value: LibraryModel.Title },
-            { text: "Última actividad", value: LibraryModel.Activity },
-            { text: "Tu puntuación", value: LibraryModel.Score }
-        ]
-        textRole: "text"
-        valueRole: "value"
-        Accessible.name: "Ordenar por"
-        function sync() { currentIndex = Math.max(0, indexOfValue(root.library.order)) }
-        Component.onCompleted: sync()
-        onActivated: root.library.order = currentValue
-        Connections {
-            target: root.library
-            function onOrderChanged() { sync() } // qmllint disable unqualified
-        }
-    }
-
     Component {
         id: gridHeading
 
@@ -168,17 +149,53 @@ FocusScope {
                 title: root.title
                 count: root.library.shownCount
 
-                Order { visible: head.roomy }
-                ViewSwitch {
-                    options: [{ text: "Lista", value: "list" }, { text: "Portadas", value: "posters" }]
-                    value: root.view
-                    onChosen: value => {
-                        root.view = value
-                        root.app.settings.setValue("library/view", value)
+                Item {
+                    id: aside
+                    visible: head.roomy
+                    width: looks.width
+                    height: looks.height
+
+                    // In what order and how they are seen: with little room, under the title.
+                    Bar {
+                        id: looks
+                        parent: head.roomy ? aside : under
+
+                        ComboBox {
+                            id: order
+                            width: 180
+                            model: [
+                                { text: "Título", value: LibraryModel.Title },
+                                { text: "Última actividad", value: LibraryModel.Activity },
+                                { text: "Tu puntuación", value: LibraryModel.Score }
+                            ]
+                            textRole: "text"
+                            valueRole: "value"
+                            Accessible.name: "Ordenar por"
+                            function sync() { currentIndex = Math.max(0, indexOfValue(root.library.order)) }
+                            Component.onCompleted: sync()
+                            onActivated: root.library.order = currentValue
+                            Connections {
+                                target: root.library
+                                function onOrderChanged() { order.sync() }
+                            }
+                        }
+                        ViewSwitch {
+                            options: [{ text: "Lista", value: "list" }, { text: "Portadas", value: "posters" }]
+                            value: root.view
+                            onChosen: value => {
+                                root.view = value
+                                root.app.settings.setValue("library/view", value)
+                            }
+                        }
                     }
                 }
             }
-            Order { visible: !head.roomy }
+            Item {
+                id: under
+                visible: !head.roomy
+                width: looks.width
+                height: looks.height
+            }
             Label {
                 visible: root.library.archivedOnly
                 width: parent.width
@@ -285,18 +302,25 @@ FocusScope {
         veil: root.blank ? 0 : root.listed ? table.item?.veil ?? 0 : posters.item?.veil ?? 0
     }
 
-    SelectionActions {
-        visible: root.selecting
+    // Made with the first choice.
+    Loader {
+        readonly property bool shown: root.selecting
+
+        active: false
+        visible: shown
+        onShownChanged: if (shown) active = true
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 20
-        available: root.width - 2 * Theme.section
-        app: root.app
-        slugs: root.slugs
-        onCleared: root.clearSelection()
-        onEverythingChosen: root.chooseAll()
-        onFranchiseRequested: (slugs, title) => root.createFranchiseRequested(slugs, title)
-        onRemovalRequested: (slugs, title) => root.removeRequested(slugs, title)
+        sourceComponent: SelectionActions {
+            available: root.width - 2 * Theme.section
+            app: root.app
+            slugs: root.slugs
+            onCleared: root.clearSelection()
+            onEverythingChosen: root.chooseAll()
+            onFranchiseRequested: (slugs, title) => root.createFranchiseRequested(slugs, title)
+            onRemovalRequested: (slugs, title) => root.removeRequested(slugs, title)
+        }
     }
 
     WorkMenu {

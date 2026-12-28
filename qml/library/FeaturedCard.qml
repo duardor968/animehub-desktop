@@ -98,10 +98,8 @@ Item {
             value: Math.max(0, root.featured.progress ?? 0)
             Accessible.name: "Progreso del episodio"
         }
-        Row {
-            topPadding: 10
-            spacing: 10
-
+        Item { width: 1; height: 2 }
+        Bar {
             Button {
                 highlighted: true
                 text: root.featured.actionText ?? ""
@@ -111,10 +109,7 @@ Item {
                 Keys.onRightPressed: root.next()
             }
             Button {
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: parent.topPadding / 2
-                visible: root.featured.action === "play" // else the main one opens it
-                onArt: !root.pictured
+                wanted: root.featured.action === "play" // else the main one opens it
                 text: "Ver ficha"
                 Accessible.name: "Ver ficha de " + title.text
                 onClicked: root.opened(root.featured.slug)
