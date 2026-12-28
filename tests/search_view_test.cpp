@@ -692,6 +692,34 @@ private slots:
         QCOMPARE(palette.at(0, SearchView::KindRole), QStringLiteral("work"));
     }
 
+    // Each has ids of its own: the franchise 1 is not the anime of the catalog called just «1».
+    void aFranchiseAndAnAnimeMayHaveTheSameId() {
+        Palette palette;
+        auto& fixture = *palette.fixture;
+        QVERIFY(fixture.add(QStringLiteral("saga-uno"), QStringLiteral("Saga uno")));
+        QVERIFY(fixture.add(QStringLiteral("saga-dos"), QStringLiteral("Saga dos")));
+        const auto id =
+            fixture.repo->createFranchise(QStringLiteral("Saga"), QStringLiteral("saga-uno"));
+        QVERIFY(id);
+        QCOMPARE(*id, 1);
+        QVERIFY(fixture.repo->setFranchiseMember(*id, QStringLiteral("saga-dos"), true));
+        palette.answers.insert(QStringLiteral("saga"), {QStringLiteral("1")});
+        palette.show();
+        auto& search = *palette.search;
+        search.setQuery(QStringLiteral("saga"));
+        QTRY_VERIFY(!search.searching());
+        QCOMPARE(palette.titles(kBest), QStringList{QStringLiteral("Saga")});
+        QCOMPARE(palette.titles(kCatalog), QStringList{QStringLiteral("1")});
+        QSignalSpy franchise(&search, &SearchView::franchiseRequested);
+        QSignalSpy work(&search, &SearchView::workRequested);
+        search.activate(0);
+        search.activate(
+            static_cast<int>(palette.titles(kBest).size() + palette.titles(kLibrary).size()));
+        QCOMPARE(franchise.size(), 1);
+        QCOMPARE(work.size(), 1);
+        QCOMPARE(work.first().first().toString(), QStringLiteral("1"));
+    }
+
     // The library changes while it is open: a work that left it opens in the catalog.
     void followsTheLibrary() {
         Palette palette;

@@ -8,6 +8,7 @@
 #include <QVarLengthArray>
 
 #include <algorithm>
+#include <bit>
 
 namespace animehub::app {
 namespace {
@@ -75,15 +76,29 @@ int typosAllowed(qsizetype letters) {
     return letters >= 8 ? 2 : letters >= 4 ? 1 : 0;
 }
 
-// The typos in `asked` for it to be, or to begin, one of `words`; none when it cannot be.
-std::optional<int> typos(const QString& asked, const QStringList& words) {
+// The letters of a word, a bit for each: two may share one.
+quint64 lettersOf(QStringView word) {
+    quint64 letters = 0;
+    for (const auto letter : word) {
+        letters |= quint64(1) << (letter.unicode() % 64);
+    }
+    return letters;
+}
+
+// The typos in `asked` for it to be, or to begin, one of `words`, of these `letters`; none when it
+// cannot be.
+std::optional<int> typos(const QString& asked, const QStringList& words,
+                         const QList<quint64>& letters) {
     const int limit = typosAllowed(asked.size());
+    const auto own = lettersOf(asked);
     std::optional<int> fewest;
-    for (const auto& word : words) {
+    for (qsizetype at = 0; at < words.size(); ++at) {
+        const auto& word = words[at];
         if (word.startsWith(asked)) {
             return 0;
         }
-        if (limit == 0) {
+        // Each letter it does not have is a typo: most words end here.
+        if (limit == 0 || std::popcount(own & ~letters[at]) > limit) {
             continue;
         }
         int found = distance(asked, word, limit);
@@ -106,6 +121,9 @@ SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
       queue_action_(std::move(queue_action)), anilist_(std::move(anilist)),
       catalog_genres_(std::move(genres)) {
     debounce_.setSingleShot(true);
+    for (const auto& action : actions()) {
+        actions_.append({action.id, action.title, nameOf(action.title), nameOf(action.words)});
+    }
     connect(&debounce_, &QTimer::timeout, this, &SearchView::askCatalog);
     connect(&library_, &LibraryModel::entriesChanged, this, [this] { index_stale_ = true; });
 }
@@ -114,6 +132,9 @@ SearchView::Name SearchView::nameOf(const QString& text) {
     Name name{.text = foldedTitle(text)};
     name.tokens = name.text.split(u' ', Qt::SkipEmptyParts);
     name.compact = name.tokens.join(QString());
+    for (const auto& token : std::as_const(name.tokens)) {
+        name.letters.append(lettersOf(token));
+    }
     return name;
 }
 
@@ -155,7 +176,7 @@ int SearchView::score(const Name& asked, const Name& name, bool loose) {
     }
     int all = 0;
     for (const auto& word : asked.tokens) {
-        const auto found = typos(word, name.tokens);
+        const auto found = typos(word, name.tokens, name.letters);
         if (!found) {
             // Two words written as one, or one as two.
             const int limit = typosAllowed(asked.compact.size());
@@ -204,6 +225,7 @@ void SearchView::readTitles() {
         }
     }
     library_genres_.remove({});
+    genres_stale_ = true;
 }
 
 SearchView::Row SearchView::rowOf(const library::LibraryEntry& entry, Section section) const {
@@ -328,9 +350,9 @@ QList<SearchView::Row> SearchView::recentRows() const {
     return rows;
 }
 
-QList<SearchView::Action> SearchView::actions() const {
+QList<SearchView::Action> SearchView::actions() {
     // The names the app gives them; the words, others they are looked for by.
-    QList<Action> actions{
+    return {
         {.id = QStringLiteral("page.library"),
          .title = QStringLiteral("Biblioteca"),
          .words = QStringLiteral("inicio mis anime")},
@@ -383,7 +405,7 @@ QList<SearchView::Action> SearchView::actions() const {
          .title = QStringLiteral("Archivo"),
          .words = QStringLiteral("archivados")},
         {.id = kToggleQueue,
-         .title = queue_action_(),
+         .title = {}, // what it does now
          .words = QStringLiteral("cola descargas pausar reanudar iniciar detener continuar")},
         {.id = QStringLiteral("downloads.folder"),
          .title = QStringLiteral("Abrir la carpeta de descargas"),
@@ -419,24 +441,23 @@ QList<SearchView::Action> SearchView::actions() const {
          .title = QStringLiteral("Acerca de"),
          .words = QStringLiteral("ajustes versión actualizar novedades")},
     };
-    if (!anilist_()) {
-        actions.removeIf([](const Action& action) { return action.id == u"settings.anilist"; });
-    }
-    return actions;
 }
 
-QList<SearchView::Action> SearchView::genres() const {
-    auto names = library_genres_;
-    for (const auto& genre : catalog_genres_()) {
-        const auto map = genre.toMap();
-        names.insert(map.value(QStringLiteral("slug")).toString(),
-                     map.value(QStringLiteral("name")).toString());
+void SearchView::readGenres() {
+    if (const auto now = catalog_genres_(); genres_stale_ || now != known_genres_) {
+        genres_stale_ = false;
+        known_genres_ = now;
+        auto names = library_genres_;
+        for (const auto& genre : now) {
+            const auto map = genre.toMap();
+            names.insert(map.value(QStringLiteral("slug")).toString(),
+                         map.value(QStringLiteral("name")).toString());
+        }
+        genres_.clear();
+        for (const auto& [slug, name] : names.asKeyValueRange()) {
+            genres_.append({QStringLiteral("genre.") + slug, name, nameOf(name), {}});
+        }
     }
-    QList<Action> genres;
-    for (const auto& [slug, name] : names.asKeyValueRange()) {
-        genres.append({.id = QStringLiteral("genre.") + slug, .title = name, .words = {}});
-    }
-    return genres;
 }
 
 qsizetype SearchView::endOf(const QList<Row>& rows, Section section) {
@@ -444,31 +465,44 @@ qsizetype SearchView::endOf(const QList<Row>& rows, Section section) {
     return last.empty() ? rows.size() : last.begin() - rows.begin() + 1;
 }
 
-QList<SearchView::Row> SearchView::actionRows(const Name& asked) const {
-    const auto row = [](const Action& action) {
-        const bool filter = action.id.startsWith(u"filter.") || action.id.startsWith(u"genre.");
-        const bool page = action.id.startsWith(u"page.") || action.id.startsWith(u"settings.");
+QList<SearchView::Row> SearchView::actionRows(const Name& asked) {
+    const auto row = [](const Choice& choice) {
+        const bool filter = choice.id.startsWith(u"filter.") || choice.id.startsWith(u"genre.");
+        const bool page = choice.id.startsWith(u"page.") || choice.id.startsWith(u"settings.");
         return Row{.section = filter ? Section::Filters
                               : page ? Section::Pages
                                      : Section::Actions,
-                   .id = action.id,
-                   .title = action.title,
+                   .id = choice.id,
+                   .title = choice.title,
                    .kind = Kind::Action};
     };
+    const auto queue = std::ranges::find(actions_, kToggleQueue, &Choice::id);
+    if (const auto title = queue_action_(); title != queue->title) {
+        queue->title = title;
+        queue->name = nameOf(title);
+    }
     QList<std::pair<int, Row>> found;
+    if (asked.text.isEmpty()) {
+        for (const auto& action : std::as_const(actions_).first(kActionRows)) {
+            found.append({0, row(action)});
+        }
+    }
     // A letter or two are the start of half the genres.
-    for (const auto& action : asked.compact.size() < 3 ? actions() : actions() + genres()) {
-        if (asked.text.isEmpty()) {
-            if (found.size() < kActionRows) {
-                found.append({0, row(action)});
+    const bool whole = asked.compact.size() >= 3;
+    const auto look = [&](const QList<Choice>& choices) {
+        for (const auto& choice : choices) {
+            const int title = score(asked, choice.name, true);
+            const int words = whole ? score(asked, choice.words, false) : 0;
+            const int best = std::max(title, words / 2);
+            if (best > 0 && (choice.id != u"settings.anilist" || anilist_())) {
+                found.append({best, row(choice)});
             }
-            continue;
         }
-        const int title = score(asked, nameOf(action.title), true);
-        const int words = asked.compact.size() < 3 ? 0 : score(asked, nameOf(action.words), false);
-        if (const int best = std::max(title, words / 2); best > 0) {
-            found.append({best, row(action)});
-        }
+    };
+    look(actions_);
+    if (whole) {
+        readGenres();
+        look(genres_);
     }
     std::ranges::stable_sort(found, std::ranges::greater(), &std::pair<int, Row>::first);
     // By kind, that of the best first.
@@ -651,7 +685,7 @@ void SearchView::merge(const QList<api::AnimeSummary>& works) {
         setRows(rows, 0);
         return;
     }
-    const auto now = std::ranges::find(rows, rows_[current_].id, &Row::id) - rows.begin();
+    const auto now = std::ranges::find(rows, rows_[current_].key(), &Row::key) - rows.begin();
     // Untouched, the first row may get above it the one called just so.
     if (!touched_ && pointed < 0 && now < rows.size() &&
         std::ranges::all_of(
@@ -669,7 +703,7 @@ void SearchView::merge(const QList<api::AnimeSummary>& works) {
         }
     }
     rows.removeIf([&](const Row& row) {
-        return std::ranges::contains(fixed, row.id, &Row::id) ||
+        return std::ranges::contains(fixed, row.key(), &Row::key) ||
                (row.section != held && std::ranges::contains(fixed, row.section, &Row::section));
     });
     std::ranges::stable_partition(rows, [held](const Row& row) { return row.section == held; });
@@ -684,7 +718,7 @@ void SearchView::setRows(const QList<Row>& rows, int current, bool anew) {
     emit rowsAboutToChange();
     const auto count = rows_.size();
     RowReconcile::apply(
-        *this, rows_, rows, [](const Row& row) { return row.id; },
+        *this, rows_, rows, [](const Row& row) { return row.key(); },
         [](const Row& a, const Row& b) {
             QList<int> roles;
             if (a.section != b.section) {

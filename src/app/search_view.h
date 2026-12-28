@@ -144,12 +144,24 @@ private:
         Kind kind = Kind::Work;
         bool owned = false;
         bool operator==(const Row&) const = default;
+        // Among all the rows: a franchise and an anime may have the same id.
+        [[nodiscard]] QString key() const {
+            return QString::number(static_cast<int>(kind)) + u':' + id;
+        }
     };
     // A title ready to compare: no accents, case or punctuation.
     struct Name {
-        QString text;       // its words, one space apart
-        QString compact;    // without the spaces
-        QStringList tokens; // its words
+        QString text;           // its words, one space apart
+        QString compact;        // without the spaces
+        QStringList tokens;     // its words
+        QList<quint64> letters; // those of each word, a bit for each
+    };
+    // An Action, or a genre of the Catálogo, ready to compare.
+    struct Choice {
+        QString id;
+        QString title;
+        Name name;
+        Name words;
     };
     struct Work {
         int entry = 0; // of LibraryModel::entries()
@@ -176,10 +188,10 @@ private:
     [[nodiscard]] QList<Row> recentRows() const;
     // Where a section takes one more: after its last row, or after all.
     [[nodiscard]] static qsizetype endOf(const QList<Row>& rows, Section section);
-    [[nodiscard]] QList<Row> actionRows(const Name& asked) const;
-    [[nodiscard]] QList<Action> actions() const;
-    // Those of the library's works, and of the catalog once it has been on view.
-    [[nodiscard]] QList<Action> genres() const;
+    [[nodiscard]] QList<Row> actionRows(const Name& asked);
+    [[nodiscard]] static QList<Action> actions();
+    // `genres_` again, if there is anything new in them.
+    void readGenres();
     [[nodiscard]] Row rowOf(const library::LibraryEntry& entry, Section section) const;
     [[nodiscard]] Row rowOf(const api::AnimeSummary& anime) const;
     // Every row for the query, with these works of the catalog.
@@ -207,7 +219,12 @@ private:
     QString problem_;
     QList<Work> works_;
     QList<Franchise> franchises_;
+    QList<Choice> actions_;
     QMap<QString, QString> library_genres_; // by slug
+    QVariantList known_genres_;             // the catalog's, in `genres_`
+    // Those of the library's works, and of the catalog once it has been on view.
+    QList<Choice> genres_;
+    bool genres_stale_ = true;
     bool index_stale_ = true;
     QHash<QString, Answer> answers_;
     QList<api::AnimeSummary> shown_works_; // the catalog's, for the text before this one

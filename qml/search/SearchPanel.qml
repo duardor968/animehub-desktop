@@ -168,6 +168,8 @@ ModalDialog {
     }
 
     contentItem: Item {
+        clip: true // the list goes on under a panel shorter than the tallest
+
         TextField {
             id: field
 

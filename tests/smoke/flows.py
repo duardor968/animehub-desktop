@@ -3933,6 +3933,14 @@ def everywhere_size(app):
     both = app.js("Array.from({ length: count }, (_, row) => itemAtIndex(row)).filter(row => row"
                   " && row.contentItem.children[0].visible === row.contentItem.children[1].visible).length", **RESULTS)  # fmt: skip
     expect(both == 0, "a poster or a symbol on every row, never both")
+    # What is under a short one is not of it, though its list is as tall as the tallest.
+    x, y, width, height = box("kinmokusei")
+    expect(app.js("height", **RESULTS) > height and app.js("contentItem.clip", **PANEL), "its list cut at its foot")
+    app.step(at=[x + width / 2, y + height + 60], ms=200)
+    app.step(button="down")
+    app.step(button="up")
+    app.settle()
+    expect(not app.sees(**PANEL), "a press under it to close it")
 
 
 @flow("everywhere")
