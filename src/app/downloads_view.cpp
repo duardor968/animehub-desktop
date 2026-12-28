@@ -234,6 +234,7 @@ struct Left {
         unsized += other.unsized;
         guess += other.guess;
         unknown = unknown || other.unknown;
+        stopped = stopped || other.stopped;
         return *this;
     }
     [[nodiscard]] bool any() const {
@@ -244,6 +245,7 @@ struct Left {
     int unsized = 0;      // episodes whose size is not known yet
     qint64 guess = 0;     // of those, each as its series' others
     bool unknown = false; // or cannot be guessed: nothing is known of its series
+    bool stopped = false; // beside all that, something in line that does not go on by itself
 };
 
 Left leftOf(const QList<Task>& tasks, const downloads::DownloadManager& manager) {
@@ -257,7 +259,11 @@ Left leftOf(const QList<Task>& tasks, const downloads::DownloadManager& manager)
     }
     Left left;
     for (const auto& task : tasks) {
-        if (!inLine(task.state) || !manager.goes(task)) {
+        if (!inLine(task.state)) {
+            continue;
+        }
+        if (!manager.goes(task)) {
+            left.stopped = true;
             continue;
         }
         if (task.bytesTotal > 0) {
@@ -433,7 +439,8 @@ QString percentText(double progress) {
 }
 
 // The figures of the series on view while something of it runs, all of them of the whole series:
-// "15 % · 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min".
+// "15 % · 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min". With an episode of it
+// stopped no time is said: that of the others is not the series'.
 QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
                       const downloads::DownloadManager& manager) {
     const auto done = std::ranges::count(tasks, TaskState::Completed, &Task::state);
@@ -446,7 +453,9 @@ QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
         parts.append(QStringLiteral("0 de %1 descargados").arg(tasks.size()));
     }
     parts.append(row.amountText);
-    parts.append(timeLeft(leftOf(tasks, manager), speed));
+    if (const auto left = leftOf(tasks, manager); !left.stopped) {
+        parts.append(timeLeft(left, speed));
+    }
     parts.removeAll(QString());
     return parts.join(QStringLiteral(" · "));
 }

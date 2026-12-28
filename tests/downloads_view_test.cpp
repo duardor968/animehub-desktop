@@ -1161,19 +1161,26 @@ private slots:
     // How long the whole series takes, with several of its episodes at once: a size that is not
     // known yet counts as the ones of its series that are, and it says that it does.
     void timeLeftIsOfTheSeries_data() {
+        using State = downloads::TaskState;
         QTest::addColumn<bool>("sized");
+        QTest::addColumn<State>("last"); // of the fourth episode
         QTest::addColumn<QString>("figures");
         QTest::newRow("every size known")
-            << true
+            << true << State::Queued
             << QStringLiteral("25 % · 3,0 MB/s · 0 de 4 descargados · 100 MB de 400 MB · "
                               "quedan 2 min");
         QTest::newRow("two without one")
-            << false
+            << false << State::Queued
             << QStringLiteral("25 % · 3,0 MB/s · 0 de 4 descargados · quedan aprox. 2 min");
+        // The time of the others would be beside the size of all of them.
+        const auto all = QStringLiteral("25 % · 3,0 MB/s · 0 de 4 descargados · 100 MB de 400 MB");
+        QTest::newRow("one paused") << true << State::Paused << all;
+        QTest::newRow("one with an error") << true << State::Failed << all;
     }
     void timeLeftIsOfTheSeries() {
         using animehub::testing::FakeTransferEngine;
         QFETCH(bool, sized);
+        QFETCH(downloads::TaskState, last);
         QFETCH(QString, figures);
         animehub::testing::FakeDownloadFixture f;
         f.init(false);
@@ -1185,6 +1192,7 @@ private slots:
                                      f.root->filePath(QStringLiteral("Anime/f/%1").arg(number)));
             QVERIFY(task);
             task->bytesTotal = sized ? 100'000'000 : 0;
+            task->state = number == 4 ? last : downloads::TaskState::Queued;
             QVERIFY(f.repository->save(*task));
         }
         f.server->route(
