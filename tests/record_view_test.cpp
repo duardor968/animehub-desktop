@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSysInfo>
 #include <QTemporaryDir>
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <utility>
 
 using namespace animehub;
@@ -425,6 +427,66 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         view.setActive(false);
         day.setWindowShown(true);
         QVERIFY(!day.watching());
+    }
+
+    // Returning to the window on another day updates "Hoy" to "Ayer" at once, without waiting for
+    // the 30-second timer. The code is the same everywhere; only here can a test change the day.
+    void theDayUpdatesOnReturn() {
+#ifndef Q_OS_UNIX
+        QSKIP("the day moves with TZ");
+#else
+        const auto saved_tz = qgetenv("TZ");
+        const auto restore = qScopeGuard([&saved_tz] {
+            saved_tz.isNull() ? qunsetenv("TZ") : qputenv("TZ", saved_tz);
+            tzset();
+        });
+        const auto set_zone = [](int offset_hours) {
+            // POSIX TZ reverses the sign: UTC+2 is "XXX-2", UTC-2 is "XXX+2".
+            const QByteArray spec = "XXX" + QByteArray(offset_hours >= 0 ? "-" : "+") +
+                                    QByteArray::number(std::abs(offset_hours));
+            qputenv("TZ", spec);
+            tzset();
+        };
+        // Pick two zones two hours apart whose local hours are 22:xx and 00:xx of the next day,
+        // so both sit at least an hour away from midnight at any time of day.
+        const int utc_hour = QDateTime::currentDateTimeUtc().time().hour();
+        const int before_offset = utc_hour <= 10 ? -2 - utc_hour : 22 - utc_hour;
+        const int after_offset = before_offset + 2;
+        set_zone(before_offset);
+        const auto advance_day = [&] { set_zone(after_offset); };
+        const auto step_back = [&] { set_zone(before_offset); };
+
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 12);
+        // At noon: still the same day once the zone moves two hours.
+        f.play(QStringLiteral("frieren"), 1, at(QDate::currentDate(), 12, 0));
+
+        HistoryView view(*f.service);
+        view.setActive(true);
+        QCOMPARE(view.rowCount(), 1);
+        QCOMPARE(view.data(view.index(0), HistoryView::DayRole).toString(), QStringLiteral("Hoy"));
+
+        QSignalSpy day_changed(&view.day(), &app::DayWatch::changed);
+        QSignalSpy data_changed(&view, &QAbstractItemModel::dataChanged);
+        view.day().setWindowShown(false);
+        advance_day();
+        QCOMPARE(day_changed.size(), 0);
+        QCOMPARE(view.data(view.index(0), HistoryView::DayRole).toString(), QStringLiteral("Hoy"));
+
+        // Showing the window updates what the person reads right away.
+        view.day().setWindowShown(true);
+        QCOMPARE(view.data(view.index(0), HistoryView::DayRole).toString(), QStringLiteral("Ayer"));
+        QVERIFY(!data_changed.isEmpty());
+        QCOMPARE(day_changed.size(), 1);
+
+        // While the page itself is not on view, returning to the window announces nothing.
+        view.setActive(false);
+        view.day().setWindowShown(false);
+        step_back();
+        view.day().setWindowShown(true);
+        QCOMPARE(day_changed.size(), 1);
+#endif
     }
 
     void statisticsOfEachPeriod() {
