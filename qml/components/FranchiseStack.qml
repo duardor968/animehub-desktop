@@ -40,7 +40,7 @@ Item {
     property bool wanted: false
     property point hand
     // Others are chosen: a press is the franchise's, wherever it is, but with Ctrl or Shift that of the one
-    // that is seen there. None comes forward.
+    // that is seen there. At the side none comes forward, over the marks of the others.
     property bool selecting: false
     // Which of its works are, where not all.
     property var picks: []
@@ -61,9 +61,9 @@ Item {
     readonly property int remaining: total - 1 - shown
     readonly property bool hovered: area.containsMouse
     readonly property bool pointing: InputModality.pointing
-    // The one that comes forward, by the pointer or the keyboard, the last of the two that moved: its
-    // place in `works`, or -1.
-    readonly property int pointed: !open || selecting ? -1 : pointing ? area.under : focused
+    // The one pointed at, by the pointer or the keyboard, the last of the two that moved: its place in
+    // `works`, or -1. It comes forward.
+    readonly property int pointed: !open ? -1 : pointing ? area.under : focused
     property int focused: -1
     readonly property var pointedWork: pointed < 0 ? null : works[pointed] ?? null
 
@@ -178,7 +178,7 @@ Item {
     property real unfold: books && pointed >= 0 ? 1 : 0
     Behavior on unfold { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
     // How much the one in front is there, and which it is, or was while it goes.
-    property real ahead: !books && pointed >= 0 ? 1 : 0
+    property real ahead: !books && !selecting && pointed >= 0 ? 1 : 0
     Behavior on ahead { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
     property int latest: 0
     onPointedChanged: if (pointed >= 0) latest = pointed
@@ -375,8 +375,10 @@ Item {
         }
     }
 
-    // On each that is chosen, where it is seen.
+    // On each that is chosen, where it is seen. A volume is too thin for one: each has it at a height of its
+    // own, as the tabs of an index, under the corner of the poster.
     Repeater {
+        parent: root.above
         model: root.picks.length
 
         Rectangle {
@@ -386,11 +388,11 @@ Item {
             readonly property real seen: volume?.width ?? root.edge + root.asideAt(index + 1) - begins
 
             z: 1
-            visible: root.picks[index] === true && index < root.shown && seen >= 4
+            visible: root.picks[index] === true && index < root.shown && (root.books || seen >= 4)
             x: begins + (seen - width) / 2
-            y: 8 + (root.books ? 0 : root.height * 0.028 * (index + 1))
-            width: Math.min(20, seen - 1)
-            height: 20
+            y: root.books ? 52 + 20 * index : 8 + root.height * 0.028 * (index + 1)
+            width: root.books ? 18 : Math.min(20, seen - 1)
+            height: root.books ? 18 : 20
             radius: Math.min(4, width / 4)
             color: Tokens.accentFill
             border.width: Tokens.contrast ? 1 : 0
@@ -587,7 +589,7 @@ Item {
         containmentMask: QtObject {
             function contains(at: point): bool {
                 return at.x >= 0 && at.x < area.width && at.y >= 0 && at.y < area.height
-                        && (at.x >= root.brink || (area.came >= 0 && at.x >= area.ground && at.y >= root.corner && !root.selecting))
+                        && (at.x >= root.brink || (area.came >= 0 && at.x >= area.ground && at.y >= root.corner && (root.books || !root.selecting)))
             }
         }
         hoverEnabled: true

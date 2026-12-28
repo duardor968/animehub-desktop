@@ -2760,6 +2760,8 @@ def franchise_posters(app):
         expect(app.js("Object.keys(picked)", type="LibraryGrid") == [works[1]], f"that work alone with Ctrl, {name}")
         expect(app.js("partly", like=title, type="PosterCard"), f"a part of the franchise, {name}")
         app.step(at=work_place(app, title, 1), ms=300)
+        said = app.js("[workAhead?.place, fan.ahead]", like=title, type="PosterCard")
+        expect(said == [2, 0], f"it says which one is pointed at, with none in front of the marks, not {said}, {name}")
         app.step(button="down", held="Ctrl")
         app.step(button="up", held="Ctrl")
         app.settle()
