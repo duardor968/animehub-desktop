@@ -239,17 +239,21 @@ def main():
     parser.add_argument("--theme", choices=THEMES, default="dark")
     commands = parser.add_subparsers(dest="command", required=True)
     taking = commands.add_parser("capture", help="photograph every page, dialog, menu and state")
-    taking.add_argument("--out", type=Path, default=ROOT / "out/smoke/captures")
+    taking.add_argument("--out", type=Path)
     taking.add_argument("--before", type=Path, help="earlier captures to compare with")
     taking.add_argument("--sizes", nargs="+", default=SIZES, help="WxH or WxH@percent")
     taking.add_argument("--only", nargs="+", help="names of captures or their beginnings")
     walking = commands.add_parser("flows", help="use each page and check what happens")
-    walking.add_argument("--out", type=Path, default=ROOT / "out/smoke/flows")
+    walking.add_argument("--out", type=Path)
     walking.add_argument("--repeat", type=int, default=1)
     walking.add_argument("--only", nargs="+", choices=list(flows.FLOWS))
     options = parser.parse_args()
     if not options.exe.is_file():
         raise SystemExit(f"No Debug build in {options.exe}")
+    if not options.out:  # one folder per look: two of them can run at once
+        folder = "captures" if options.command == "capture" else "flows"
+        look = "" if options.theme == THEMES[0] else f"-{options.theme}"
+        options.out = ROOT / "out/smoke" / (folder + look)
     if options.command == "capture" and options.before:
         options.before = options.before.resolve()
         if not options.before.is_dir() or options.before == options.out.resolve():
