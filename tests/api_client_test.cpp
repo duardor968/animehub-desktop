@@ -146,6 +146,47 @@ private slots:
         QCOMPARE(limited.results[0].error().retryAfter, std::chrono::seconds(12));
     }
 
+    // Each answer of the API over the network says its time, whatever else it says; what it does
+    // not say itself, or a saved copy, says nothing.
+    void tellsTheTimeOfTheServer() {
+        QByteArray date = "Thu, 24 Dec 2015 23:00:00 GMT";
+        int status = 200;
+        QByteArray body = R"({"data":[],"meta":{"stale":false}})";
+        server_->route("GET", "/api/v1/schedule", [&](const HttpTestServer::Request&) {
+            return HttpTestServer::Response{
+                .status = status, .body = body, .headers = {{"Date", date}, {"Age", "120"}}};
+        });
+        QList<QDateTime> told;
+        connect(client_.get(), &ApiClient::answered, this,
+                [&](const QDateTime& at) { told.append(at); });
+        const auto ask = [&](CachePolicy policy = CachePolicy::NetworkElseCache) {
+            Collected<Schedule> schedule;
+            client_->schedule(this, schedule.callback(), policy);
+            QTRY_COMPARE(schedule.results.size(), policy == CachePolicy::CacheThenNetwork ? 2 : 1);
+        };
+        ask();
+        const QDateTime first(QDate(2015, 12, 24), QTime(23, 0), QTimeZone::UTC);
+        QCOMPARE(told, QList{first});
+        date = "Thu, 24 Dec 2015 23:00:07 GMT";
+        ask(CachePolicy::CacheThenNetwork); // the copy, and then the answer
+        QCOMPARE(told, (QList{first, first.addSecs(7)}));
+        status = 404;
+        body = R"({"title":"Not Found"})";
+        ask();
+        QCOMPARE(told.size(), 3);
+        status = 502;
+        body = "<html>Bad gateway</html>";
+        ask(); // the saved copy
+        QCOMPARE(told.size(), 3);
+        status = 200;
+        body = R"({"data":[],"meta":{"stale":false}})";
+        for (const auto* unknown : {"", "soon"}) {
+            date = unknown;
+            ask();
+            QCOMPARE(told.size(), 3);
+        }
+    }
+
     // Both forms of the header; a moment is measured with the clock of the server that says it.
     void waitsWhatTheServerSays_data() {
         using Headers = QList<std::pair<QByteArray, QByteArray>>;

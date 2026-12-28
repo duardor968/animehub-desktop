@@ -99,6 +99,11 @@ public:
 
     [[nodiscard]] static QUrl catalogUrl(const QUrl& base, const CatalogQuery& query);
 
+signals:
+    // The API has just answered, whatever it said, and its clock was at `date`: the header as it
+    // comes, a whole second. Never of a saved copy. It may be early, and never late.
+    void answered(const QDateTime& date);
+
 private:
     using RawCallback = std::function<void(const Result<QByteArray>&)>;
 

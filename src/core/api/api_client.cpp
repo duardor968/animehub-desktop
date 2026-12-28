@@ -286,7 +286,17 @@ void ApiClient::send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, 
                 const auto body = reply->isOpen() ? reply->readAll() : QByteArray();
                 const int status =
                     reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const auto tell_time = [this, reply] {
+                    constexpr auto kDate = QHttpHeaders::WellKnownHeader::Date;
+                    const auto headers = reply->headers();
+                    // An answer with no header at all cannot be asked for the value of one.
+                    if (const auto date =
+                            headers.isEmpty() ? std::nullopt : headers.dateTimeValue(kDate)) {
+                        emit answered(*date);
+                    }
+                };
                 if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
+                    tell_time();
                     if (policy != CachePolicy::NetworkOnly) {
                         cache_.write(url, body);
                     }
@@ -294,6 +304,9 @@ void ApiClient::send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, 
                     return;
                 }
                 auto error = errorFrom(*reply, body);
+                if (error.byApi) {
+                    tell_time();
+                }
                 const bool transient = error.kind == ApiError::Kind::Offline ||
                                        error.kind == ApiError::Kind::Timeout ||
                                        error.kind == ApiError::Kind::RateLimited ||
