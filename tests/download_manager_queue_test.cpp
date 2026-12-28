@@ -925,6 +925,14 @@ private slots:
                                       kDownloadTestTimeout);
         }
         QCOMPARE(f_.manager->heldCount(), 0);
+        // More than there are places for: the last ones only wait their turn.
+        f_.maxConcurrent = 1;
+        f_.maxExtraForced = 0;
+        const auto many =
+            f_.manager->enqueueMany(kFrieren, {2, 3, 4, 5}, titleOf(kFrieren), TaskOrigin::Manual,
+                                    {}, sent, EnqueuePolicy::Force);
+        QVERIFY(many->started);
+        QCOMPARE(f_.taskFor(kFrieren, 5)->state, TaskState::Queued);
     }
 
     // New episodes and those a rule keeps come with the switch off too; the queue runs or waits

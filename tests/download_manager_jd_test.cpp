@@ -158,14 +158,14 @@ private slots:
     }
 
     // What each one ends as says whether it goes, not the switch nor the queue: JDownloader's own
-    // is watched whatever they say, one it never answered for stays failed, and one that waits
-    // for the person does not go because a rule asks for it.
+    // is watched whatever they say, also while it cannot be reached; one it never answered for
+    // stays failed, and one that waits for the person does not go because a rule asks for it.
     void whatJDownloaderHasSaysWhetherItGoes_data() {
         QTest::addColumn<QString>("task");
         QTest::addColumn<QString>("queue");
         QTest::addColumn<bool>("starts");
         for (const auto* queue : {"running", "paused", "out of hours"}) {
-            for (const auto* task : {"failed there", "never answered for"}) {
+            for (const auto* task : {"failed there", "out of reach", "never answered for"}) {
                 for (const bool starts : {true, false}) {
                     QTest::addRow("%s, %s, %s", task, queue, starts ? "on" : "off")
                         << QString::fromLatin1(task) << QString::fromLatin1(queue) << starts;
@@ -180,6 +180,7 @@ private slots:
         QFETCH(QString, queue);
         QFETCH(bool, starts);
         const bool held = task == u"held";
+        const bool goes = task == u"failed there" || task == u"out of reach";
         auto now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(23, 30),
                                                QTimeZone::fromSecondsAheadOfUtc(2 * 3600));
         f_.nowLocal = [now] { return *now; };
@@ -201,11 +202,15 @@ private slots:
                                       kDownloadTestTimeout);
             QVERIFY(f_.taskFor(kFrieren, 1)->handedOver());
         }
+        auto kept = *f_.taskFor(kFrieren, 1);
         if (task == u"never answered for") {
-            auto unanswered = *f_.taskFor(kFrieren, 1);
-            unanswered.engineJobId = 0;
-            QVERIFY(f_.repository->save(unanswered));
+            kept.engineJobId = 0;
+        } else if (task == u"out of reach") {
+            kept.state = TaskState::Waiting;
+            kept.issue = TaskIssue::Engine;
+            kept.retryAt = QDateTime::currentDateTimeUtc().addSecs(3600);
         }
+        QVERIFY(f_.repository->save(kept));
         if (queue == u"out of hours") {
             now->setTime(QTime(12, 0));
         }
@@ -217,8 +222,9 @@ private slots:
         const auto again = f_.manager->enqueueMany(
             kFrieren, {1}, titleOf(kFrieren), held ? TaskOrigin::Automatic : TaskOrigin::Manual);
         const auto state = f_.taskFor(kFrieren, 1)->state;
-        QCOMPARE(again->started, task == u"failed there");
+        QCOMPARE(again->started, goes);
         QCOMPARE(state, held                      ? TaskState::Paused
+                        : task == u"out of reach" ? TaskState::Waiting
                         : task == u"failed there" ? TaskState::Downloading
                                                   : TaskState::Failed);
         QCOMPARE(again->restarted, task == u"failed there" ? 1 : 0);
