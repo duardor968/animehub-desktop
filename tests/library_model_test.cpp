@@ -550,6 +550,10 @@ private slots:
                  (QStringList{d, c, z}));
         QCOMPARE(model.worksBetween(QStringLiteral("a:d"), QStringLiteral("a:a")),
                  (QStringList{a, b, d}));
+        QCOMPARE(model.worksBetween(QStringLiteral("a:z"), QStringLiteral("a:d")),
+                 (QStringList{d, c, z}));
+        QCOMPARE(model.worksBetween(QStringLiteral("a:c"), QStringLiteral("a:d")),
+                 (QStringList{d, c}));
         QCOMPARE(model.worksBetween(QStringLiteral("a:none"), QStringLiteral("a:a")),
                  QStringList());
     }

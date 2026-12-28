@@ -2516,32 +2516,47 @@ bool LibraryModel::removePersonal(const QStringList& slugs) {
 }
 
 QStringList LibraryModel::worksBetween(const QString& from, const QString& to) const {
-    auto first = std::ranges::find(rows_, from, &Row::key);
-    const auto last = std::ranges::find(rows_, to, &Row::key);
     // One inside a franchise that is folded: from it on, or up to it, as they go behind its poster.
-    QString inside;
-    if (first == rows_.cend() && from.startsWith(QStringLiteral("a:"))) {
-        inside = from.sliced(2);
-        first = std::ranges::find_if(
-            rows_, [&inside](const Row& row) { return row.works.contains(inside); });
-    }
-    if (first == rows_.cend() || last == rows_.cend()) {
+    struct End {
+        QList<Row>::const_iterator row;
+        int inside = -1;
+    };
+    const auto find = [this](const QString& key) {
+        End end{std::ranges::find(rows_, key, &Row::key)};
+        if (end.row == rows_.cend() && key.startsWith(QStringLiteral("a:"))) {
+            const auto slug = key.sliced(2);
+            end.row = std::ranges::find_if(
+                rows_, [&slug](const Row& row) { return row.works.contains(slug); });
+            if (end.row != rows_.cend()) {
+                end.inside = entry_index_.value(slug);
+            }
+        }
+        return end;
+    };
+    auto first = find(from);
+    auto last = find(to);
+    if (first.row == rows_.cend() || last.row == rows_.cend()) {
         return {};
     }
+    if (last.row < first.row) {
+        std::swap(first, last);
+    }
+    // The franchise itself at the other end has all of them.
+    if (first.row == last.row && (first.inside < 0 || last.inside < 0)) {
+        return first.row->works;
+    }
     QStringList works;
-    for (auto row = std::min(first, last); row <= std::max(first, last); ++row) {
-        if (inside.isEmpty() || row != first || first == last) {
-            works.append(row->works);
-            continue;
-        }
+    for (auto row = first.row; row <= last.row; ++row) {
         QList<int> members;
         for (const auto& slug : row->works) {
             members.append(entry_index_.value(slug));
         }
         inOrder(members);
-        const auto at = members.indexOf(entry_index_.value(inside));
-        for (const int idx : first < last ? members.sliced(at) : members.first(at + 1)) {
-            works.append(entries_[idx].slug);
+        auto begin = row == first.row && first.inside >= 0 ? members.indexOf(first.inside) : 0;
+        auto end =
+            row == last.row && last.inside >= 0 ? members.indexOf(last.inside) : members.size() - 1;
+        for (auto at = std::min(begin, end); at <= std::max(begin, end); ++at) {
+            works.append(entries_[members[at]].slug);
         }
     }
     works.removeDuplicates();
