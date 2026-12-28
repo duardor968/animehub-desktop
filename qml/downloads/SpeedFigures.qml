@@ -66,8 +66,8 @@ Column {
 
             Repeater {
                 model: [
-                    { tone: Tokens.accent, name: "AnimeHub", spoken: "AnimeHub" },
-                    { tone: Tokens.muted, name: "JD", spoken: "JDownloader" }
+                    { tone: Tokens.accent, name: "AnimeHub" },
+                    { tone: Tokens.muted, name: "JDownloader" }
                 ]
 
                 Row {
@@ -87,7 +87,7 @@ Column {
                     }
                     Figure {
                         text: engine.modelData.name + " " + (root.moment.valid ? engine.then : engine.now)
-                        Accessible.name: engine.modelData.spoken + ": " + engine.now
+                        Accessible.name: engine.modelData.name + ": " + engine.now
                     }
                 }
             }
