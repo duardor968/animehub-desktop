@@ -157,6 +157,79 @@ private slots:
         QCOMPARE(f_.taskFor(kFrieren, 1)->state, TaskState::Failed);
     }
 
+    // What each one ends as says whether it goes, not the switch nor the queue: JDownloader's own
+    // is watched whatever they say, one it never answered for stays failed, and one that waits
+    // for the person does not go because a rule asks for it.
+    void whatJDownloaderHasSaysWhetherItGoes_data() {
+        QTest::addColumn<QString>("task");
+        QTest::addColumn<QString>("queue");
+        QTest::addColumn<bool>("starts");
+        for (const auto* queue : {"running", "paused", "out of hours"}) {
+            for (const auto* task : {"failed there", "never answered for"}) {
+                for (const bool starts : {true, false}) {
+                    QTest::addRow("%s, %s, %s", task, queue, starts ? "on" : "off")
+                        << QString::fromLatin1(task) << QString::fromLatin1(queue) << starts;
+                }
+            }
+            QTest::addRow("held and asked for by a rule, %s", queue)
+                << QStringLiteral("held") << QString::fromLatin1(queue) << false;
+        }
+    }
+    void whatJDownloaderHasSaysWhetherItGoes() {
+        QFETCH(QString, task);
+        QFETCH(QString, queue);
+        QFETCH(bool, starts);
+        const bool held = task == u"held";
+        auto now = std::make_shared<QDateTime>(QDate(2026, 5, 1), QTime(23, 30),
+                                               QTimeZone::fromSecondsAheadOfUtc(2 * 3600));
+        f_.nowLocal = [now] { return *now; };
+        f_.schedule = {.mode = ScheduleMode::Window,
+                       .startMinute = 23 * 60,
+                       .endMinute = 7 * 60,
+                       .daysMask = kAllDaysMask};
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        f_.server->json("/downloadsV2/queryLinks", R"({"data":{}})");
+        f_.restart();
+        f_.enqueueStartsQueue = !held;
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        if (!held) {
+            QTRY_COMPARE_WITH_TIMEOUT(f_.taskFor(kFrieren, 1)->state, TaskState::Failed,
+                                      kDownloadTestTimeout);
+            QVERIFY(f_.taskFor(kFrieren, 1)->handedOver());
+        }
+        if (task == u"never answered for") {
+            auto unanswered = *f_.taskFor(kFrieren, 1);
+            unanswered.engineJobId = 0;
+            QVERIFY(f_.repository->save(unanswered));
+        }
+        if (queue == u"out of hours") {
+            now->setTime(QTime(12, 0));
+        }
+        f_.restart();
+        f_.manager->setQueueRunning(queue != u"paused");
+        QCOMPARE(f_.manager->scheduleBlocked(), queue == u"out of hours");
+
+        f_.enqueueStartsQueue = starts;
+        const auto again = f_.manager->enqueueMany(
+            kFrieren, {1}, titleOf(kFrieren), held ? TaskOrigin::Automatic : TaskOrigin::Manual);
+        const auto state = f_.taskFor(kFrieren, 1)->state;
+        QCOMPARE(again->started, task == u"failed there");
+        QCOMPARE(state, held                      ? TaskState::Paused
+                        : task == u"failed there" ? TaskState::Downloading
+                                                  : TaskState::Failed);
+        QCOMPARE(again->restarted, task == u"failed there" ? 1 : 0);
+        QCOMPARE(jd.submissions, held ? 0 : 1);
+        // Forced, one it never answered for does not go either.
+        const auto forced =
+            f_.manager->enqueueMany(kFrieren, {1}, titleOf(kFrieren), TaskOrigin::Manual, {},
+                                    std::nullopt, EnqueuePolicy::Force);
+        QCOMPARE(forced->started, task != u"never answered for");
+    }
+
     void jdCanonicalDestinationNeverOverwritesExistingCopy() {
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();

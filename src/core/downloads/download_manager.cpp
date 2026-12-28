@@ -1057,12 +1057,11 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         if (forced) {
             forceBatch(known);
         }
-        Enqueued remote_result{.added = static_cast<int>(created->size()), .taskIds = *ids};
         pump();
-        const bool waits =
-            std::ranges::any_of(*ids, [this](qint64 id) { return tasks_.value(id).held; });
-        remote_result.started = forced || (!waits && queueRunning() && scheduleAllowsNormal());
-        return remote_result;
+        return Enqueued{.added = static_cast<int>(created->size()),
+                        .taskIds = *ids,
+                        .started = std::ranges::all_of(
+                            *ids, [this](qint64 id) { return goes(tasks_.value(id)); })};
     }
     QList<qint64> known;
     QList<qint64> stopped;
@@ -1143,9 +1142,24 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
     }
     pump();
-    const bool waits = held && (!fresh.isEmpty() || result.restarted < stopped.size());
-    result.started = forced || (!waits && queueRunning() && scheduleAllowsNormal());
+    result.started = std::ranges::all_of(wanted, [&](double number) {
+        const auto task = activeTaskFor(slug, number);
+        return !task || goes(*task);
+    });
     return result;
+}
+
+bool DownloadManager::goes(const Task& task) const {
+    switch (task.state) {
+    case TaskState::Paused:
+    case TaskState::Failed:
+        return false;
+    case TaskState::Queued:
+    case TaskState::Waiting:
+        return task.forced || task.handedOver() || (queueRunning() && scheduleAllowsNormal());
+    default:
+        return true;
+    }
 }
 
 int DownloadManager::running(bool native) const {

@@ -113,7 +113,8 @@ signals:
     void activeChanged();
     void message(const QString& text, bool problem);
     void undoable(const QString& text);
-    // Queued, but it does not start at once: it is held, or the queue is stopped.
+    // Queued, but it does not start at once: it is held, or the queue is stopped or outside its
+    // schedule.
     void queuedHeld(const QString& slug, int count);
 
 private:

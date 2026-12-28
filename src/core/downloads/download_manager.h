@@ -50,7 +50,8 @@ struct Enqueued {
     int added = 0;
     int restarted = 0;     // paused or failed ones that go on
     QList<qint64> taskIds; // of the added, of those that go on and of those that wait since
-    // false when it waits for the person (Task::held), for the queue to resume or for its schedule
+    // Whether every one asked for goes: none waits for the person (paused, held, or failed and
+    // still so), for the queue to resume or for its schedule.
     bool started = true;
 };
 
@@ -262,6 +263,8 @@ private:
     // The audio of the work's downloads: its own, or the one the settings ask for.
     [[nodiscard]] api::Audio audioFor(const QString& slug, const DownloadSettings& settings) const;
     void pump();
+    // In progress, over or next in line: nothing has to happen before it but its turn.
+    [[nodiscard]] bool goes(const Task& task) const;
     void resolve(qint64 id);
     void tryCandidate(qint64 id, quint64 generation, QList<api::ResolvedLink> candidates, int index,
                       TaskIssue last_issue);
