@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <QtQmlIntegration>
 
+#include <chrono>
 #include <functional>
 
 namespace animehub::app {
@@ -61,6 +62,8 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY controlsChanged FINAL)
     // Nothing transfers and some episode waits for the connection to come back.
     Q_PROPERTY(bool offline READ offline NOTIFY controlsChanged FINAL)
+    // What transfers gets nothing, for want of connection: it goes on by itself once there is.
+    Q_PROPERTY(bool disconnected READ disconnected NOTIFY controlsChanged FINAL)
 
     // The download on view at the top of the page.
     Q_PROPERTY(Mode headerMode READ headerMode NOTIFY headerChanged)
@@ -152,6 +155,12 @@ public:
     using DiskProbe = std::function<bool(const QString& path, bool directory)>;
     void setDiskProbe(DiskProbe probe);
 
+    // Asks whether the computer has a connection. It is asked once nothing has arrived for `quiet`,
+    // and again while nothing does.
+    using ConnectionProbe = std::function<void(std::function<void(bool online)> answer)>;
+    void setConnectionProbe(ConnectionProbe probe,
+                            std::chrono::milliseconds quiet = std::chrono::seconds(10));
+
     [[nodiscard]] DownloadSeriesModel* queue() {
         return &queue_;
     }
@@ -213,6 +222,10 @@ public:
 
     [[nodiscard]] bool offline() const {
         return offline_;
+    }
+
+    [[nodiscard]] bool disconnected() const {
+        return context_.disconnected;
     }
 
     [[nodiscard]] Mode headerMode() const {
@@ -465,6 +478,7 @@ private:
         bool jdownloader = false;
         QStringList disabledServers;
         QDate today;
+        bool disconnected = false; // DownloadsView::disconnected
 
         bool operator==(const Context&) const = default;
     };
@@ -476,6 +490,9 @@ private:
 
     void rebuild();
     void rebuildLater();
+    void askConnection();
+    // Something arrived, or nothing transfers any more: there is nothing to ask.
+    void connectionGoesOn(bool transfers);
     [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
                               bool in_line, const Context& context);
     [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks) const;
@@ -552,6 +569,11 @@ private:
     downloads::KeepAhead* keep_ahead_ = nullptr;
     bool completed_dirty_ = true;
     QTimer rebuild_timer_;
+    ConnectionProbe connection_probe_;
+    QTimer quiet_timer_; // since the last byte
+    int question_ = 0;   // the last one asked; an answer to another one comes late
+    bool disconnected_ = false;
+    bool transfers_ = false; // at the last rebuild
 
     bool can_pause_all_ = false;
     bool can_resume_all_ = false;

@@ -174,8 +174,8 @@ Item {
                 visible: root.moving || root.downloads.headerProgress > 0
                 width: Math.min(parent.width, 560)
                 value: root.downloads.headerProgress
-                indeterminate: root.moving && root.downloads.headerProgress === 0
-                tone: root.moving ? Tokens.accent : Tokens.muted
+                indeterminate: root.moving && !root.downloads.disconnected && root.downloads.headerProgress === 0
+                tone: root.moving && !root.downloads.disconnected ? Tokens.accent : Tokens.muted
                 Accessible.name: figures.text
             }
             Label {

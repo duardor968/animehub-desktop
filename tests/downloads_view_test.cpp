@@ -1152,6 +1152,78 @@ private slots:
         f.cleanup();
     }
 
+    // Without connection what transfers says so, once nothing has arrived for a while and the
+    // computer cannot be told to have one, and goes back to its own words with the first byte.
+    void whatTransfersSaysThatThereIsNoConnection() {
+        using animehub::testing::FakeTransferEngine;
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto slug = animehub::testing::kFrieren;
+        f.server->json("/api/file/ep1/info", R"({"name":"ep1.mp4","size":100000})");
+        f.server->route(
+            "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .body = animehub::testing::resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ep1")}})};
+            });
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 100'000;
+            entry.completedBytes = 40'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            bool online = true;
+            int asked = 0;
+            view.setConnectionProbe(
+                [&](const std::function<void(bool)>& answer) {
+                    ++asked;
+                    answer(online);
+                },
+                std::chrono::milliseconds(80));
+            QVERIFY(f.manager->enqueue(slug, 1, animehub::testing::titleOf(slug),
+                                       downloads::TaskOrigin::Manual));
+            const auto downloading =
+                QStringLiteral("Descargando %1 · Ep. 1").arg(animehub::testing::titleOf(slug));
+            // A server that sends nothing is not the connection.
+            QTRY_VERIFY_WITH_TIMEOUT(asked >= 2, 20'000);
+            QCOMPARE(view.barText(), downloading);
+            QVERIFY(!view.disconnected());
+
+            online = false;
+            const auto said = QStringLiteral("Sin conexión · Se reanuda al volver");
+            QTRY_COMPARE_WITH_TIMEOUT(view.barText(), said, 20'000);
+            QVERIFY(view.disconnected());
+            QCOMPARE(view.barTail(), QString());
+            QCOMPARE(view.barPercent(), QStringLiteral("40 %")); // where it stopped
+            const auto lead = view.current()->rows().first();
+            QCOMPARE(lead.summary, QString());
+            QCOMPARE(lead.problemText, said);
+            QCOMPARE(lead.problems.first().action, QString());
+            QCOMPARE(lead.episodes.first().stateText, QStringLiteral("Sin conexión"));
+
+            const auto gid = f.engine->activeGids().first();
+            f.engine->setProgress(gid, 50'000, 100'000, 1'000'000);
+            QTRY_COMPARE_WITH_TIMEOUT(view.barText(), downloading, 20'000);
+            QVERIFY(!view.disconnected());
+            QCOMPARE(view.current()->rows().first().summary, QStringLiteral("Descargando ep. 1"));
+
+            // Stopped, there is nothing to ask for.
+            f.manager->pauseSeries(slug);
+            QTRY_VERIFY(view.barPaused());
+            const int last = asked;
+            QTest::qWait(250);
+            QCOMPARE(asked, last);
+        }
+        f.cleanup();
+    }
+
     // A file being checked is all there: nothing of it is left, and no figure is said of it.
     void whatIsBeingCheckedIsDownloaded() {
         Fixture f;

@@ -58,6 +58,7 @@ FocusScope {
                 x: 18
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: root.failed ? Theme.icon.warning
+                       : root.downloads.disconnected ? Theme.icon.offline
                        : root.downloads.barWaitingSchedule ? Theme.icon.clock
                        : !root.active && root.downloads.canResumeAll ? Theme.icon.pause
                        : Theme.icon.download
@@ -73,6 +74,7 @@ FocusScope {
                 text: root.headline.slice(0, root.headline.length - root.downloads.barTail.length)
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                color: root.downloads.disconnected ? Tokens.warning : Tokens.ink
                 Accessible.ignored: true
                 ToolTip.visible: bar.hovered && truncated
                 ToolTip.delay: Tokens.tooltipDelay
@@ -133,9 +135,9 @@ FocusScope {
     ProgressBar {
         width: parent.width
         visible: root.active || root.downloads.barProgress > 0
-        indeterminate: root.active && root.downloads.barProgress <= 0
+        indeterminate: root.active && !root.downloads.disconnected && root.downloads.barProgress <= 0
         value: root.downloads.barProgress
-        tone: root.active ? Tokens.accent : Tokens.muted
+        tone: root.active && !root.downloads.disconnected ? Tokens.accent : Tokens.muted
         Accessible.name: "Progreso de la descarga"
     }
 

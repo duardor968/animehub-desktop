@@ -56,6 +56,7 @@ FocusScope {
     readonly property bool completed: stateGroup === "completed"
     readonly property bool running: stateGroup === "running"
     readonly property bool failed: stateGroup === "failed"
+    readonly property bool advances: running && !downloads.disconnected
     readonly property bool held: !later && (!downloads.queueRunning || downloads.scheduleBlocked)
     // One JDownloader never answered about may be there still: it is not taken out.
     readonly property bool canRemove: failed && canRetry
@@ -175,8 +176,8 @@ FocusScope {
             visible: root.barred
             width: Math.min(parent.width, 420)
             value: root.progress
-            indeterminate: root.running && root.progress === 0
-            tone: root.running ? Tokens.accent : Tokens.muted
+            indeterminate: root.advances && root.progress === 0
+            tone: root.advances ? Tokens.accent : Tokens.muted
             Accessible.name: root.status
         }
     }
@@ -228,8 +229,8 @@ FocusScope {
         width: root.barWidth
         anchors.verticalCenter: parent.verticalCenter
         value: root.progress
-        indeterminate: root.running && root.progress === 0
-        tone: root.running ? Tokens.accent : Tokens.muted
+        indeterminate: root.advances && root.progress === 0
+        tone: root.advances ? Tokens.accent : Tokens.muted
         Accessible.name: root.status
     }
 

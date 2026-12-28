@@ -303,8 +303,8 @@ FocusScope {
                 visible: !root.compact && !root.finished && (root.running || root.progress > 0)
                 width: Math.min(parent.width, 420)
                 value: root.progress
-                indeterminate: root.running && root.progress === 0
-                tone: root.running ? Tokens.accent : Tokens.muted
+                indeterminate: root.running && !root.downloads.disconnected && root.progress === 0
+                tone: root.running && !root.downloads.disconnected ? Tokens.accent : Tokens.muted
                 Accessible.name: root.title + ", " + Math.round(root.progress * 100) + " %"
             }
         }
@@ -316,7 +316,7 @@ FocusScope {
             anchors.bottom: parent.bottom
             height: Tokens.contrast ? 3 : 2
             value: root.progress
-            indeterminate: root.progress === 0
+            indeterminate: !root.downloads.disconnected && root.progress === 0
             Accessible.name: root.title + ", " + Math.round(root.progress * 100) + " %"
         }
 

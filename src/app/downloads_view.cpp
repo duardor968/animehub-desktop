@@ -303,13 +303,16 @@ QString stateGroupOf(TaskState state) {
 }
 
 QString stateTextOf(const Task& task, bool on_disk, bool queue_running, bool schedule_blocked,
-                    const QDateTime& next_schedule_start) {
+                    const QDateTime& next_schedule_start, bool disconnected) {
     switch (task.state) {
     case TaskState::Completed:
         return on_disk ? QStringLiteral("Completado") : QStringLiteral("Archivo eliminado");
     case TaskState::Downloading:
         if (!movingTransfer(task)) {
             return phaseName(task);
+        }
+        if (disconnected) {
+            return QStringLiteral("Sin conexión");
         }
         return task.forced ? QStringLiteral("Descargando · Forzada")
                            : QStringLiteral("Descargando");
@@ -471,16 +474,21 @@ QString episodesInText(const QList<double>& numbers) {
     return text.isEmpty() ? text : text.first(1).toLower() + text.sliced(1);
 }
 
+// What transfers and gets nothing for want of connection says; the transfers wait for it on their
+// own.
+const auto kDisconnected = QStringLiteral("Sin conexión · Se reanuda al volver");
+
 // What a series does now, and with which of its episodes: "Descargando" the 3 and the 4. None while
 // nothing of it runs.
 struct Doing {
     QString verb;
     QList<double> numbers;
     bool phase = false; // what JDownloader does before and after a transfer
+    bool transfers = false;
 };
 
 std::optional<Doing> doingOf(const QList<Task>& tasks) {
-    Doing transferring{.verb = QStringLiteral("Descargando")};
+    Doing transferring{.verb = QStringLiteral("Descargando"), .transfers = true};
     Doing checking{.verb = QStringLiteral("Comprobando")};
     Doing phased{.phase = true};
     Doing looking{.verb = QStringLiteral("Buscando")};
@@ -508,7 +516,7 @@ std::optional<Doing> doingOf(const QList<Task>& tasks) {
 // What a series in line does, in one line, without what goes wrong (DownloadSeriesRow::problems):
 // "Descargando ep. 9 · 2 en cola", "Cola en pausa · Ep. 1 y 2".
 QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_blocked,
-                    const QDateTime& next_start) {
+                    const QDateTime& next_start, bool disconnected) {
     QList<double> queued;
     QList<double> paused;
     QList<double> troubled; // failed, or waiting to try again
@@ -524,6 +532,9 @@ QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_
     QStringList parts;
     bool lead = true; // nothing said yet of what waits its turn or is paused
     if (const auto doing = doingOf(tasks)) {
+        if (disconnected && doing->transfers) {
+            return {}; // why, among its problems
+        }
         parts.append(doing->phase
                          ? doing->verb + QStringLiteral(" · ") + episodesText(doing->numbers)
                          : doing->verb + QLatin1Char(' ') + episodesInText(doing->numbers));
@@ -762,6 +773,9 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         rebuildLater();
     });
 
+    quiet_timer_.setSingleShot(true);
+    connect(&quiet_timer_, &QTimer::timeout, this, &DownloadsView::askConnection);
+
     last_schedule_ = settings_.downloadSchedule();
     sample_timer_.setInterval(SpeedHistory::kInterval);
     connect(&sample_timer_, &QTimer::timeout, this, [this] {
@@ -774,6 +788,36 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
 void DownloadsView::setDiskProbe(DiskProbe probe) {
     disk_probe_ = std::move(probe);
     invalidateDiskCache();
+}
+
+void DownloadsView::setConnectionProbe(ConnectionProbe probe, std::chrono::milliseconds quiet) {
+    connection_probe_ = std::move(probe);
+    quiet_timer_.setInterval(quiet);
+}
+
+void DownloadsView::askConnection() {
+    connection_probe_([this, question = ++question_](bool online) {
+        if (question != question_) {
+            return;
+        }
+        quiet_timer_.start();
+        if (disconnected_ == online) {
+            disconnected_ = !online;
+            reorderNow();
+        }
+    });
+}
+
+void DownloadsView::connectionGoesOn(bool transfers) {
+    ++question_;
+    if (transfers) {
+        quiet_timer_.start();
+    } else {
+        quiet_timer_.stop();
+    }
+    if (std::exchange(disconnected_, false)) {
+        rebuildLater();
+    }
 }
 
 bool DownloadsView::fileExists(const QString& path) {
@@ -1022,7 +1066,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
              .image = episode != series.episodes.cend() ? episode->imageUrl : QUrl(),
              .stateGroup = stateGroupOf(task.state),
              .stateText = stateTextOf(task, !file_gone, queue_running, schedule_blocked,
-                                      next_schedule_start),
+                                      next_schedule_start, context.disconnected),
              .progress = downloadedShare(task),
              .percentText = percentTextOf(task, queue_running, schedule_blocked),
              .speedText = task.state == TaskState::Downloading && task.bytesPerSecond > 0
@@ -1057,7 +1101,14 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
             line_started = true;
         }
     }
+    if (in_line) {
+        row.summary = lineSummary(tasks, queue_running, schedule_blocked, next_schedule_start,
+                                  context.disconnected);
+    }
     row.problems = problemsOf(tasks);
+    if (row.summary.isEmpty() && in_line) {
+        row.problems.append({.text = kDisconnected, .count = active});
+    }
     row.problemText = problemText(row.problems);
     row.engineLine = engineLine(jd_folders);
     row.running = active > 0;
@@ -1077,7 +1128,6 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         size = display::bytes(done_bytes);
     }
     if (in_line) {
-        row.summary = lineSummary(tasks, queue_running, schedule_blocked, next_schedule_start);
         if (done > 0) {
             row.amountText = QStringLiteral("%1 de %2 descargados").arg(done).arg(episodes) +
                              (size.isEmpty() ? QString() : QStringLiteral(" · "));
@@ -1147,6 +1197,11 @@ void DownloadsView::rebuild() {
     // Queue order first, then the finished ones, newest first: a series takes the place of its
     // first task in that order.
     auto tasks = this->tasks();
+    const bool transfers = connection_probe_ && std::ranges::any_of(tasks, movingTransfer);
+    if (transfers != transfers_) {
+        transfers_ = transfers;
+        connectionGoesOn(transfers);
+    }
     if (speedIsOld(tasks)) {
         lookAtSpeed(tasks);
     }
@@ -1172,7 +1227,8 @@ void DownloadsView::rebuild() {
                     .quotaKnown = quota && quota->known,
                     .jdownloader = settings_.jdownloader() != AppSettings::JDownloader::Off,
                     .disabledServers = settings_.disabledProviders(),
-                    .today = QDate::currentDate()};
+                    .today = QDate::currentDate(),
+                    .disconnected = disconnected_};
     if (context != context_) {
         context_ = std::move(context);
         worded_.clear();
@@ -1366,6 +1422,10 @@ void DownloadsView::rebuild() {
                        subject->animeTitle,
                .tail = QStringLiteral(" · ") + tail.join(QStringLiteral(" · ")),
                .percent = percentText(line_progress)};
+        if (disconnected_ && doing->transfers) {
+            bar.text = kDisconnected;
+            bar.tail.clear();
+        }
     } else if (!queue_running && (paused > 0 || queued > 0 || waiting > 0)) {
         const int held_count = queued + paused + waiting;
         const QString banner = QStringLiteral("Cola en pausa · %1 en cola").arg(held_count);
@@ -1663,6 +1723,9 @@ void DownloadsView::taskChanged(qint64 id) {
         }
         if (now > last->bytes) {
             session_bytes_ += now - last->bytes;
+            if (connection_probe_) {
+                connectionGoesOn(true);
+            }
             emit totalChanged();
         }
     }

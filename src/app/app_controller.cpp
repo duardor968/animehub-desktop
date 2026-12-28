@@ -476,6 +476,13 @@ AppController::AppController(AppPaths paths, QObject* parent)
     connect(downloads_view_.get(), &DownloadsView::speedChanged, this,
             &AppController::updateActivity);
     downloads_view_->setKeepAhead(*keep_ahead_);
+    // The server every page depends on, asked for next to nothing: whether it answers is enough.
+    downloads_view_->setConnectionProbe([this](const std::function<void(bool)>& answer) {
+        api_->changes(QDateTime::currentDateTimeUtc().toString(Qt::ISODate), downloads_view_.get(),
+                      [answer](const api::Result<api::AnimeChanges>& result) {
+                          answer(result || !result.error().offline());
+                      });
+    });
     connect(jdownloader_view_.get(), &JDownloaderView::connectionReady, downloads_view_.get(),
             &DownloadsView::retryWithJdownloader);
     library_anime_ = std::make_unique<AnimeView>(services);
