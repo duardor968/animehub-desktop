@@ -507,8 +507,8 @@ ApplicationWindow {
         function onOpenAboutRequested() { window.settings().openAt("about") }
         function onRestartConfirmationRequested() { updateRestartDialog.open() }
     }
-    // What a model tells the user: how something went, with the way to undo it, to start what was
-    // left in the queue or to open what was added (watched, downloaded, starred).
+    // What a model tells the user: how something went, with the way to undo it or to open what was
+    // added (watched, starred).
     component Voice: Connections {
         required property var model
 
@@ -519,11 +519,6 @@ ApplicationWindow {
             const asked = model // the action runs later, out of this scope
             toast.show(text, false, "Deshacer", () => asked.undo())
         }
-        function onQueuedHeld(slug, count) {
-            toast.show(count === 1 ? "Episodio añadido a la cola"
-                                   : count + " episodios añadidos a la cola",
-                       false, "Forzar descarga", () => window.app.downloads.forceSeries(slug))
-        }
         function onAddedToLibrary(slug, title) {
             toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
         }
@@ -532,12 +527,40 @@ ApplicationWindow {
     Voice { model: window.app.libraryAnime }
     Voice { model: window.app.catalogAnime }
     Voice { model: window.app.downloads }
+    Voice { model: window.app.later }
     Voice { model: window.app.upNext }
     Voice { model: window.app.history }
     Voice { model: window.app.stats }
     Voice { model: window.app.yearInReview }
     // Ajustes says it itself while it is open.
     Voice { model: window.app.storage; enabled: !window.settingsDialog?.visible }
+    // The notice of what was asked to download, the same from every page, and the question before many.
+    component Asked: Connections {
+        required property DownloadRequests model
+
+        target: model
+        function onTold(text, wayOut, undoable, problem) {
+            const asked = model
+            toast.show(text, problem, undoable ? "Deshacer" : "", () => asked.undo(), wayOut, () => asked.proceed())
+        }
+        function onConfirmationNeeded(title, text, action) {
+            const asked = model
+            downloadsDialog.ask(title, text, action, "Cancelar", () => asked.confirm())
+        }
+    }
+    Asked { model: window.app.library.requests }
+    Asked { model: window.app.libraryAnime.requests }
+    Asked { model: window.app.catalogAnime.requests }
+    Asked { model: window.app.downloads.requests }
+    Asked { model: window.app.later.requests }
+    Asked { model: window.app.upNext.requests }
+    ConfirmDialog { id: downloadsDialog }
+    Binding {
+        target: Theme
+        property: "addsForLater"
+        value: !window.app.settings.enqueueStartsQueue
+    }
+
     Connections {
         target: window.app.catalogAnime
         function onSlugChanged() { rememberLater.restart() }
@@ -659,6 +682,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+K"; enabled: window.modalLayers === 0; onActivated: window.everywhere().open() }
     Shortcut { sequences: [StandardKey.Find]; enabled: window.modalLayers === 0; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+,"; enabled: window.modalLayers === 0; onActivated: window.settings().open() }
-    // From a dialog too.
+    // From a dialog too. A page may be too long to reach the notice with Tab before it leaves.
+    Shortcut { sequences: [StandardKey.Undo]; enabled: toast.undoable; onActivated: toast.undo() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: window.app.requestQuit() }
 }

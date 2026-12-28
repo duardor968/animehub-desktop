@@ -12,6 +12,7 @@
 #include <memory>
 
 using namespace animehub;
+using app::DownloadRequests;
 using app::UpNextView;
 using downloads::TaskState;
 using library::WatchState;
@@ -144,12 +145,12 @@ private slots:
         QVERIFY(!f_->keep(kFrieren, 1).isEmpty());
         QSignalSpy undoable(view_.get(), &UpNextView::undoable);
         QSignalSpy count(view_.get(), &UpNextView::countChanged);
-        view_->append(kFrieren, 1);
+        view_->append(kFrieren, {1});
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Episodio 1 añadido a la lista de reproducción"));
         QCOMPARE(count.size(), 1);
-        view_->append(kDandadan, 4);
-        view_->playNext(kFilm, 1);
+        view_->append(kDandadan, {4});
+        view_->playNext(kFilm, {1});
         QCOMPARE(undoable.last().first().toString(),
                  QStringLiteral("Se reproducirá a continuación"));
         QCOMPARE(order(), QStringLiteral("film1 frieren1 dandadan4"));
@@ -160,8 +161,8 @@ private slots:
         view_->undo(); // once
         QCOMPARE(order(), QStringLiteral("frieren1 dandadan4"));
 
-        view_->append(kFilm, 1);
-        view_->playNext(kFilm, 1); // there already: it moves
+        view_->append(kFilm, {1});
+        view_->playNext(kFilm, {1}); // there already: it moves
         QCOMPARE(order(), QStringLiteral("film1 frieren1 dandadan4"));
         view_->undo();
         QCOMPARE(order(), QStringLiteral("frieren1 dandadan4 film1"));
@@ -206,17 +207,17 @@ private slots:
         seen.slug = QStringLiteral("seen");
         seen.title = QStringLiteral("Visto en el catálogo");
         QVERIFY(f_->service->remember(seen));
-        view_->append(seen.slug, 3);
+        view_->append(seen.slug, {3});
         QVERIFY((**f_->repo->anime(seen.slug)).inLibrary);
         QCOMPARE(rows(), QStringList{QStringLiteral("seen 3 · Sin descargar [download]")});
-        view_->append(QStringLiteral("nobody"), 1);
+        view_->append(QStringLiteral("nobody"), {1});
         QCOMPARE(view_->rowCount(), 1);
         QCOMPARE(said_, QStringList{QStringLiteral("No se pudo guardar la lista de reproducción")});
 
         // Taken back, it is out of both.
         view_->removeEpisode(seen.slug, 3);
         QVERIFY(f_->service->remove(seen.slug));
-        view_->playNext(seen.slug, 3);
+        view_->playNext(seen.slug, {3});
         view_->undo();
         QCOMPARE(view_->rowCount(), 0);
         QVERIFY(!(**f_->repo->anime(seen.slug)).inLibrary);
@@ -224,9 +225,9 @@ private slots:
 
     // Put away, a work takes its episodes with it; back in the library, they are where they were.
     void leavesWithItsWork() {
-        view_->append(kFrieren, 1);
-        view_->append(kDandadan, 4);
-        view_->append(kFrieren, 2);
+        view_->append(kFrieren, {1});
+        view_->append(kDandadan, {4});
+        view_->append(kFrieren, {2});
         QVERIFY(f_->service->archive(kFrieren, true));
         QTRY_COMPARE(order(), QStringLiteral("dandadan4"));
         QVERIFY(f_->service->archive(kFrieren, false));
@@ -235,7 +236,7 @@ private slots:
         // One added from the archive brings its work back with it, and undone, puts it away again.
         QVERIFY(f_->service->archive(kFrieren, true));
         QTRY_COMPARE(order(), QStringLiteral("dandadan4"));
-        view_->playNext(kFrieren, 3);
+        view_->playNext(kFrieren, {3});
         QCOMPARE(order(), QStringLiteral("frieren3 frieren1 dandadan4 frieren2"));
         view_->undo();
         QTRY_COMPARE(order(), QStringLiteral("dandadan4"));
@@ -251,9 +252,9 @@ private slots:
             QVERIFY(!f_->keep(kFrieren, number).isEmpty());
         }
         QVERIFY(!f_->keep(kFilm, 1).isEmpty());
-        view_->append(kFrieren, 1);
-        view_->append(kFilm, 1);
-        view_->append(kFrieren, 2);
+        view_->append(kFrieren, {1});
+        view_->append(kFilm, {1});
+        view_->append(kFrieren, {2});
         QCOMPARE(rows(), (QStringList{QStringLiteral("frieren 1 ·  [play]"),
                                       QStringLiteral("film 1 ·  [play]"),
                                       QStringLiteral("frieren 2 ·  [play]")}));
@@ -292,10 +293,10 @@ private slots:
         QVERIFY(addTask(kDandadan, 4, TaskState::Queued));
         f_->manager->start(false);
         const auto gone = f_->keep(kFrieren, 1);
-        for (const int number : {1, 2, 3, 4, 5}) {
-            view_->append(kDandadan, number);
+        for (const double number : {1., 2., 3., 4., 5.}) {
+            view_->append(kDandadan, {number});
         }
-        view_->append(kFrieren, 1);
+        view_->append(kFrieren, {1});
         QVERIFY(view_->playable());
         QCOMPARE(view_->blocked(), QString());
         QVERIFY(QFile::remove(gone));
@@ -333,12 +334,12 @@ private slots:
     }
 
     void whyNothingPlays() {
-        view_->append(kDandadan, 1);
+        view_->append(kDandadan, {1});
         QCOMPARE(view_->blocked(), QStringLiteral("Ningún episodio está descargado"));
         view_->remove(0);
         QCOMPARE(view_->blocked(), QString());
         const auto gone = f_->keep(kFrieren, 1);
-        view_->append(kFrieren, 1);
+        view_->append(kFrieren, {1});
         QVERIFY(QFile::remove(gone));
         view_->play(); // it sees it now
         QVERIFY(started_.isEmpty());
@@ -352,14 +353,15 @@ private slots:
     void downloadsWhatIsMissing() {
         f_->manager->setQueueRunning(false);
         const auto gone = f_->keep(kFrieren, 1);
-        view_->append(kFrieren, 1);
-        view_->append(kDandadan, 4);
-        view_->append(kFrieren, 2);
+        view_->append(kFrieren, {1});
+        view_->append(kDandadan, {4});
+        view_->append(kFrieren, {2});
         QVERIFY(QFile::remove(gone));
         view_->setActive(true);
         QTRY_COMPARE(view_->missingCount(), 3);
-        QSignalSpy held(view_.get(), &UpNextView::queuedHeld);
+        QSignalSpy told(view_->requests(), &DownloadRequests::told);
         view_->act(1);
+        QCOMPARE(told.last().at(1).toString(), QStringLiteral("Reanudar cola"));
         QCOMPARE(rows().at(1), QStringLiteral("dandadan 4 · En cola [pause]"));
         QCOMPARE(view_->missingCount(), 2);
         view_->downloadMissing();
@@ -378,19 +380,19 @@ private slots:
         QTRY_COMPARE(rows().at(0), QStringLiteral("frieren 1 ·  [play]"));
     }
 
-    // For later: held, with the queue as it was, and the row offers to start it.
+    // For later: held, with the queue as it was, and its row offers to start it.
     void whatIsDownloadedForLaterIsHeld() {
         f_->starts = false;
-        view_->append(kDandadan, 4);
-        view_->append(kFrieren, 2);
+        view_->append(kDandadan, {4});
+        view_->append(kFrieren, {2});
         view_->setActive(true);
         QTRY_COMPARE(view_->missingCount(), 2);
-        QSignalSpy held(view_.get(), &UpNextView::queuedHeld);
+        QSignalSpy told(view_->requests(), &DownloadRequests::told);
         view_->act(0);
         view_->downloadMissing();
-        QCOMPARE(held.size(), 2);
-        QTRY_COMPARE(rows(), (QStringList{QStringLiteral("dandadan 4 · En pausa [resume]"),
-                                          QStringLiteral("frieren 2 · En pausa [resume]")}));
+        QCOMPARE(told.size(), 2);
+        QTRY_COMPARE(rows(), (QStringList{QStringLiteral("dandadan 4 · Para más tarde [start]"),
+                                          QStringLiteral("frieren 2 · Para más tarde [start]")}));
         QCOMPARE(f_->manager->heldCount(), 2);
         QVERIFY(f_->manager->queueRunning());
         view_->act(0);
@@ -407,11 +409,11 @@ private slots:
         QVERIFY(f_->repo->setWatchState(kFrieren, 1, WatchState::Watching, 600'000, 1'440'000));
         QVERIFY(f_->repo->setWatchState(kFilm, 1, WatchState::Watching, 90'000, 1'440'000));
         QVERIFY(f_->repo->setWatchLater(kFilm, true));
-        view_->append(kDandadan, 4); // without its file
-        view_->append(kFrieren, 1);
-        view_->append(kFilm, 1);
-        view_->append(kDandadan, 6);
-        view_->append(kFrieren, 2);
+        view_->append(kDandadan, {4}); // without its file
+        view_->append(kFrieren, {1});
+        view_->append(kFilm, {1});
+        view_->append(kDandadan, {6});
+        view_->append(kFrieren, {2});
         view_->play();
         QCOMPARE(played(), (QStringList{QStringLiteral("frieren-1"), QStringLiteral("film-1"),
                                         QStringLiteral("frieren-2")}));
@@ -433,9 +435,9 @@ private slots:
         const auto file = f_->keep(kFrieren, 1);
         QVERIFY(f_->repo->importEpisodeFile(kDandadan, 2, file, 5, false));
         QVERIFY(!f_->keep(kFilm, 1).isEmpty());
-        view_->append(kFilm, 1);
-        view_->append(kFrieren, 1);
-        view_->append(kDandadan, 2);
+        view_->append(kFilm, {1});
+        view_->append(kFrieren, {1});
+        view_->append(kDandadan, {2});
         playback::Player system(
             *f_->repo,
             [] { return playback::PlayerSettings{.kind = playback::PlayerKind::System}; },
@@ -474,7 +476,7 @@ private slots:
         QCOMPARE(moved.size(), 3);
         // The one at the start asked to be the last is one row too, not the other 499.
         timer.restart();
-        view_->append(QStringLiteral("long"), read(0, UpNextView::NumberRole).toDouble());
+        view_->append(QStringLiteral("long"), {read(0, UpNextView::NumberRole).toDouble()});
         const auto put = timer.nsecsElapsed() / 1000;
         QCOMPARE(moved.size(), 4);
         QCOMPARE(changed.size() + removed.size() + inserted.size(), 0);

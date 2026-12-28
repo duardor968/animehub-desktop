@@ -3,6 +3,7 @@
 
 #include "api/api_client.h"
 #include "card_model.h"
+#include "download_requests.h"
 #include "downloads/download_manager.h"
 #include "library/library_service.h"
 #include "schedule.h"
@@ -75,6 +76,8 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(animehub::app::CardModel* nextShelf READ nextShelf CONSTANT FINAL)
     // The episodes "Descargar todo" queues: every missing one of every anime on the shelf.
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY countChanged)
+    // What its cards, rows and menus ask to download.
+    Q_PROPERTY(animehub::app::DownloadRequests* requests READ requests CONSTANT FINAL)
     // How many anime each shelf holds, the featured one counted with "Para ver".
     Q_PROPERTY(int readyCount READ readyCount NOTIFY countChanged)
     Q_PROPERTY(int downloadCount READ downloadCount NOTIFY countChanged)
@@ -258,8 +261,8 @@ public:
     Q_INVOKABLE QVariantList sampleWorks() const;
     // What they are, as the page shows them (`chosen`, and `animes` alone where that is long), and
     // what can be done with them: `missing`, the unwatched episodes to download, by its name
-    // (`downloadText`) and `begun` when they are the rest of something; `whole`, with the watched
-    // ones too; `favorite` and `watchLater` when all of them are, and `title` with a single one.
+    // (`downloadText`); `whole`, with the watched ones too, by its own (`wholeText`); `favorite`
+    // and `watchLater` when all of them are, and `title` with a single one.
     Q_INVOKABLE QVariantMap selection(const QStringList& slugs) const;
     Q_INVOKABLE void setFavorite(const QStringList& slugs, bool favorite);
     Q_INVOKABLE void setWatchLater(const QStringList& slugs, bool later);
@@ -297,10 +300,13 @@ public:
     [[nodiscard]] int downloadCount() const {
         return download_count_;
     }
-    // Queues every episode of the "Para descargar" shelf, or those of one anime on it; the
-    // error, if one could not be.
-    Q_INVOKABLE QString downloadPending();
-    Q_INVOKABLE QString downloadPendingOf(const QString& slug);
+    // Asks for every episode of the "Para descargar" shelf, or for those of one anime: on it, or
+    // left for later.
+    Q_INVOKABLE void downloadPending();
+    Q_INVOKABLE void downloadPendingOf(const QString& slug);
+    [[nodiscard]] DownloadRequests* requests() {
+        return &requests_;
+    }
     [[nodiscard]] QVariantList agenda() const {
         return agenda_;
     }
@@ -362,12 +368,13 @@ public:
     Q_INVOKABLE bool contains(const QString& slug) const;
     // What a work's menu offers, wherever its card is: `inLibrary`, `archived`, `single` (a
     // film), `failed` (some download of it), `episode` (the card's, if it can be downloaded; else
-    // -1), `missing`, the unwatched ones the library still needs, and `next`, the one it goes on
-    // with (or -1). In the library also `playText` ("Ver ep. 5", with its episode on disk),
+    // -1), `missing`, the unwatched ones the library still needs, `later` and `episodeLater`,
+    // whether asking for those leaves them for later, and `next`, the one it goes on with (or -1).
+    // In the library also `playText` ("Ver ep. 5", with its episode on disk),
     // `favorite`, `watchLater` and `franchise`, the id of its own or 0.
     Q_INVOKABLE QVariantMap workState(const QString& slug, double episode) const;
     // For a work known by its card alone, `addForLater` without following it. They say how it went
-    // (`addedToLibrary`, `queuedHeld`, `message`).
+    // (`addedToLibrary`, `message`, and `requests` for a download).
     Q_INVOKABLE void addWork(const QString& slug, const QString& title, const QUrl& poster);
     Q_INVOKABLE void addForLater(const QString& slug, const QString& title, const QUrl& poster);
     Q_INVOKABLE void downloadWork(const QString& slug, const QString& title, const QUrl& poster,
@@ -405,7 +412,6 @@ signals:
     void membershipChanged();
     // For the window's toast: what was asked from a work's menu.
     void addedToLibrary(const QString& slug, const QString& title);
-    void queuedHeld(const QString& slug, int count);
     void message(const QString& text, bool problem);
     // Some entry was read again.
     void entriesChanged();
@@ -425,6 +431,7 @@ private:
         QList<double> running;
         QList<double> waiting;
         QList<double> paused;
+        QList<double> held; // left for later
     };
     void readTransfers();
     [[nodiscard]] static QString problemOf(const QList<double>& episodes, bool single = false);
@@ -483,6 +490,21 @@ private:
     [[nodiscard]] bool begun(const library::LibraryEntry& entry) const;
     // Those not on disk nor queued, whether it is followed or not.
     [[nodiscard]] QList<double> missingOf(const library::LibraryEntry& entry) const;
+    struct Lacking {
+        struct Work {
+            const library::LibraryEntry* entry = nullptr;
+            QList<double> numbers;
+            QList<double> held;
+        };
+        QList<Work> works;
+        int count = 0;
+        bool later = false; // asking leaves them for later
+        QString problem;
+    };
+    [[nodiscard]] Lacking lackingOf(const QStringList& slugs, bool watched_too) const;
+    [[nodiscard]] DownloadRequests::Work askedOf(const library::LibraryEntry& entry,
+                                                 const QList<double>& numbers);
+    library::Stored<void> joinBy(const library::AnimeRecord& record);
     // What is known of a work: its saved record, its slot in the schedule or its card.
     [[nodiscard]] library::AnimeRecord recordOf(const QString& slug, const QString& title,
                                                 const QUrl& poster) const;
@@ -495,10 +517,11 @@ private:
     library::LibraryService& library_;
     downloads::DownloadManager& downloads_;
     api::ApiClient& api_;
+    DownloadRequests requests_;
     QList<library::LibraryEntry> entries_;
     QHash<QString, int> entry_index_;
-    QHash<QString, Transfers> transfers_;                 // by anime
-    QHash<qint64, downloads::TaskState> transfer_states_; // as `transfers_` was read
+    QHash<QString, Transfers> transfers_; // by anime
+    QHash<qint64, int> transfer_stages_;  // where each one was when `transfers_` was read
     library::SequelLinks sequels_;
     struct Row {
         QString slug;

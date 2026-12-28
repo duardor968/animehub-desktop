@@ -1,0 +1,318 @@
+#include "download_requests.h"
+
+#include "display.h"
+
+#include <QDir>
+
+#include <algorithm>
+#include <utility>
+
+namespace animehub::app {
+
+using downloads::Task;
+using downloads::TaskState;
+
+namespace {
+
+// A title as long as the notice it goes in can take.
+QString shortTitle(const QString& title) {
+    constexpr int kLongest = 60;
+    return title.size() <= kLongest ? title
+                                    : title.first(kLongest - 1).trimmed() + QStringLiteral("…");
+}
+
+// "Episodio 5 de Frieren", "12 episodios de Frieren"; a film, by its title.
+QString nameOf(const QString& title, const QList<double>& numbers, bool single) {
+    return single ? shortTitle(title)
+                  : (numbers.size() == 1 ? display::episode(numbers.first())
+                                         : display::episodes(static_cast<int>(numbers.size()))) +
+                        QStringLiteral(" de ") + shortTitle(title);
+}
+
+} // namespace
+
+DownloadRequests::DownloadRequests(downloads::DownloadManager& downloads,
+                                   library::LibraryService& library, QObject* parent)
+    : QObject(parent), downloads_(downloads), library_(library),
+      later_(!downloads.settings().enqueueStartsQueue) {
+    connect(&downloads_, &downloads::DownloadManager::addingChanged, this, [this] {
+        const bool later = !downloads_.settings().enqueueStartsQueue;
+        if (std::exchange(later_, later) != later) {
+            emit laterChanged();
+        }
+    });
+}
+
+DownloadRequests::Offer DownloadRequests::offer(const QList<double>& fresh,
+                                                const QList<double>& held) const {
+    if (later_ && !fresh.isEmpty()) {
+        return {.numbers = fresh, .later = true};
+    }
+    auto numbers = fresh + held;
+    std::ranges::sort(numbers);
+    return {.numbers = numbers, .later = later_ && held.isEmpty()};
+}
+
+void DownloadRequests::ask(QList<Work> works, std::function<void()> then, bool confirmed) {
+    works.removeIf([](const Work& work) { return work.numbers.isEmpty(); });
+    int episodes = 0;
+    for (const auto& work : std::as_const(works)) {
+        episodes += static_cast<int>(work.numbers.size());
+    }
+    if (episodes == 0) {
+        return;
+    }
+    // Every one of them left for later: what is asked is to start them.
+    QList<qint64> held;
+    for (const auto& work : std::as_const(works)) {
+        for (const auto number : work.numbers) {
+            if (const auto task = downloads_.activeTaskFor(work.slug, number); task && task->held) {
+                held.append(task->id);
+            }
+        }
+    }
+    const bool starts = held.size() == episodes;
+    const bool later = later_ && !starts;
+    confirmed_ = [this, works, held, starts, then = std::move(then)] {
+        if (starts) {
+            start(held);
+        } else {
+            add(works);
+        }
+        if (then) {
+            then();
+        }
+    };
+    if (confirmed || episodes < kConfirmFrom) {
+        confirm();
+        return;
+    }
+    const auto directory = downloads_.settings().directory;
+    const auto& first = works.first();
+    const auto one = works.size() == 1;
+    const auto folder = one ? library_.repository()
+                                  .workFolder(directory, first.slug, first.title)
+                                  .value_or(directory)
+                            : directory;
+    const auto what = display::episodes(episodes) +
+                      (one ? QStringLiteral(" de ") + shortTitle(first.title) : QString());
+    emit confirmationNeeded(
+        QStringLiteral("¿") + display::downloadLabel(later, what) + QLatin1Char('?'),
+        one ? QStringLiteral("Se guardarán en %1.").arg(QDir::toNativeSeparators(folder))
+            : QStringLiteral("De %1 animes, en %2.")
+                  .arg(works.size())
+                  .arg(QDir::toNativeSeparators(folder)),
+        display::downloadLabel(later));
+}
+
+void DownloadRequests::confirm() {
+    if (const auto confirmed = std::exchange(confirmed_, {})) {
+        confirmed();
+    }
+}
+
+void DownloadRequests::add(const QList<Work>& works) {
+    Moved moved;
+    const auto refuse = [&moved](const QString& why) {
+        if (!moved.problems.contains(why)) {
+            moved.problems.append(why);
+        }
+    };
+    for (const auto& work : works) {
+        QHash<double, Task> before;
+        QList<Task> replaced; // finished downloads whose video is gone
+        for (const auto number : work.numbers) {
+            if (const auto task = downloads_.activeTaskFor(work.slug, number)) {
+                before.insert(number, *task);
+            }
+        }
+        for (const auto& task : downloads_.tasks()) {
+            if (task.state == TaskState::Completed && task.slug == work.slug &&
+                work.numbers.contains(task.number)) {
+                replaced.append(task);
+            }
+        }
+        const auto queued = downloads_.enqueueMany(work.slug, work.numbers, work.title,
+                                                   downloads::TaskOrigin::Manual);
+        if (!queued) {
+            refuse(display::storageError(queued.error()));
+            continue;
+        }
+        QList<double> in;
+        for (const auto number : work.numbers) {
+            const auto task = downloads_.activeTaskFor(work.slug, number);
+            if (!task) {
+                continue;
+            }
+            const auto was = before.constFind(number);
+            if (was == before.cend()) {
+                std::ranges::copy_if(replaced, std::back_inserter(moved.before),
+                                     [&](const Task& old) { return old.number == number; });
+            } else if (was->held != task->held ||
+                       (was->state != task->state &&
+                        (was->state == TaskState::Paused || was->state == TaskState::Failed))) {
+                moved.before.append(*was);
+            } else {
+                ++moved.already;
+                moved.stopped = moved.stopped || task->state == TaskState::Paused ||
+                                task->state == TaskState::Failed;
+                continue;
+            }
+            in.append(number);
+            moved.ids.append(task->id);
+        }
+        if (in.isEmpty()) {
+            continue;
+        }
+        moved.episodes += static_cast<int>(in.size());
+        moved.works.append(nameOf(work.title, in, work.single));
+        // Only what is in Descargas joins the library: a refused download leaves it as it was.
+        if (work.join) {
+            auto joined = library_.change(work.slug, work.join);
+            if (joined) {
+                moved.joined.append(std::move(*joined));
+            } else {
+                refuse(display::storageError(joined.error().message));
+            }
+        }
+    }
+    tell(std::move(moved), later_, false);
+}
+
+void DownloadRequests::start(const QList<qint64>& ids, bool force, const QString& left) {
+    Moved moved{.left = left};
+    QStringList order;
+    QHash<QString, std::pair<QString, QList<double>>> works;
+    for (const auto id : ids) {
+        const auto task = downloads_.task(id);
+        if (!task || !task->held) {
+            continue;
+        }
+        moved.before.append(*task);
+        moved.ids.append(id);
+        if (!works.contains(task->slug)) {
+            order.append(task->slug);
+            works[task->slug].first = task->animeTitle;
+        }
+        works[task->slug].second.append(task->number);
+    }
+    downloads_.release(moved.ids, force);
+    if (moved.ids.isEmpty() || downloads_.task(moved.ids.first()).value_or(Task{}).held) {
+        return; // it could not be saved, and the queue says so
+    }
+    for (const auto& slug : std::as_const(order)) {
+        const auto& [title, numbers] = works[slug];
+        const auto entry = library_.repository().entry(slug);
+        const bool single = entry && *entry && (*entry)->episodeCount.value_or(0) == 1;
+        moved.works.append(nameOf(title, numbers, single));
+    }
+    moved.episodes = static_cast<int>(moved.ids.size());
+    tell(std::move(moved), false, force);
+}
+
+// The queue as it is now says why what went in waits, if it does.
+void DownloadRequests::tell(Moved moved, bool later, bool force) {
+    const auto settings = downloads_.settings();
+    const bool one = moved.episodes == 1;
+    const auto hour = [one](const QDateTime& at) {
+        return (one ? QStringLiteral("Empieza a las ") : QStringLiteral("Empiezan a las ")) +
+               display::time(at);
+    };
+    undo_ = {};
+    proceed_ = {};
+    if (moved.episodes == 0) {
+        if (!moved.problems.isEmpty()) {
+            emit told(moved.problems.join(QLatin1Char('\n')), {}, false, true);
+        } else if (moved.already > 0) {
+            const auto verb =
+                moved.already == 1 ? QStringLiteral("Ya está") : QStringLiteral("Ya están");
+            emit told(verb + (later || moved.stopped ? QStringLiteral(" en Descargas")
+                                                     : QStringLiteral(" en cola")),
+                      {}, false, false);
+        }
+        return;
+    }
+    const auto what = moved.works.size() == 1 ? moved.works.first()
+                                              : QStringLiteral("%1 de %2 animes")
+                                                    .arg(display::episodes(moved.episodes))
+                                                    .arg(moved.works.size());
+    const auto any = [&](auto is) {
+        return std::ranges::any_of(moved.ids, [&](qint64 id) {
+            const auto task = downloads_.task(id);
+            return task && is(*task);
+        });
+    };
+    // One that JDownloader has goes on whatever is chosen, and does not wait for the queue.
+    const bool held = later && any([](const Task& task) { return task.held; });
+    const bool waits = !held && any([this](const Task& task) { return !downloads_.goes(task); });
+    QStringList sentences;
+    QString way_out;
+    if (held) {
+        sentences.append(what + QStringLiteral(" en Descargas, para más tarde"));
+        if (settings.heldStart.isValid()) {
+            sentences.append(hour(settings.heldStart));
+        }
+        way_out = QStringLiteral("Descargar");
+        proceed_ = [this, ids = moved.ids] { start(ids); };
+    } else if (force) {
+        sentences.append(what + (one ? QStringLiteral(" con la descarga forzada")
+                                     : QStringLiteral(" con las descargas forzadas")));
+    } else {
+        sentences.append(what + QStringLiteral(" en cola"));
+        if (waits && !downloads_.queueRunning()) {
+            sentences.append(QStringLiteral("La cola está en pausa"));
+            way_out = QStringLiteral("Reanudar cola");
+        } else if (waits && downloads_.scheduleBlocked()) {
+            const auto start = downloads_.nextScheduleStart();
+            sentences.append(start.isValid() ? hour(start)
+                                             : QStringLiteral("Fuera del horario de descargas"));
+            way_out = QStringLiteral("Iniciar ahora");
+        }
+        if (!way_out.isEmpty()) {
+            proceed_ = [this] { downloads_.setQueueRunning(true, downloads_.scheduleBlocked()); };
+        }
+    }
+    if (moved.already > 0) {
+        sentences.append(moved.already == 1 ? QStringLiteral("1 ya estaba")
+                                            : QStringLiteral("%1 ya estaban").arg(moved.already));
+    }
+    if (!moved.left.isEmpty()) {
+        sentences.append(moved.left);
+    }
+    for (const auto& problem : std::as_const(moved.problems)) {
+        sentences.append(problem.endsWith(QLatin1Char('.')) ? problem.chopped(1) : problem);
+    }
+    const bool problem = !moved.problems.isEmpty();
+    undo_ = [this, moved = std::move(moved)] { takeBack(moved); };
+    emit told(sentences.join(QStringLiteral(". ")), way_out, true, problem);
+}
+
+void DownloadRequests::takeBack(const Moved& moved) {
+    // One that has ended is a video already: it stays, and so does its download.
+    auto unfinished = moved.ids;
+    unfinished.removeIf([this](qint64 id) {
+        const auto task = downloads_.task(id);
+        return !task || task->state == TaskState::Completed;
+    });
+    downloads_.removeAll(unfinished);
+    downloads_.putBack(moved.before);
+    for (const auto& joined : moved.joined) {
+        if (const auto undone = library_.undo(joined); !undone) {
+            emit told(display::storageError(undone.error().message), {}, false, true);
+        }
+    }
+}
+
+void DownloadRequests::undo() {
+    if (const auto undo = std::exchange(undo_, {})) {
+        undo();
+    }
+}
+
+void DownloadRequests::proceed() {
+    if (const auto proceed = std::exchange(proceed_, {})) {
+        proceed();
+    }
+}
+
+} // namespace animehub::app

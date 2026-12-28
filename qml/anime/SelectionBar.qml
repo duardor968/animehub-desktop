@@ -4,7 +4,7 @@ import AnimeHub
 import AnimeHub.Controls
 
 // What can be done with the chosen episodes, floating over the foot of the page. Where it does not
-// fit, all but downloading goes to its «⋯», from the end.
+// fit, all but downloading goes to its «⋯», from the end; what is always there is the playlist.
 Item {
     id: root
 
@@ -15,6 +15,7 @@ Item {
     readonly property EpisodeModel episodes: view.episodes
     readonly property int count: episodes.selectedCount
     readonly property bool paged: episodes.pageCount > 1
+    readonly property UpNextView playlist: ApplicationWindow.window?.app.upNext ?? null // qmllint disable missing-property
 
     signal cleared()
 
@@ -94,13 +95,12 @@ Item {
         Button {
             highlighted: true
             enabled: root.episodes.selectedMissing > 0
-            text: enabled ? "Descargar " + root.episodes.selectedMissingText : "Descargar"
+            text: root.episodes.downloadText
             icon.source: Theme.source(Theme.icon.download)
             onClicked: root.view.downloadSelection()
         }
         ToolButton {
             id: more
-            wanted: root.paged
             icon.source: Theme.source(Theme.icon.more)
             display: AbstractButton.IconOnly
             text: "Más opciones"
@@ -112,7 +112,8 @@ Item {
     ActionMenu {
         id: overflowMenu
 
-        entries: [allEntry, pageEntry, markSeparator, watchedEntry, unwatchedEntry]
+        entries: [allEntry, pageEntry, playlistSeparator, nextEntry, queueEntry, markSeparator, watchedEntry,
+                  unwatchedEntry]
 
         MenuEntry {
             id: allEntry
@@ -126,6 +127,29 @@ Item {
             wanted: root.paged
             text: whole ? "Quitar de la selección esta página" : "Seleccionar esta página"
             onTriggered: root.episodes.selectPage(!whole)
+        }
+        MenuSeparator {
+            id: playlistSeparator
+            property bool separator: true
+        }
+        // In the order of the episodes, however they were chosen.
+        MenuEntry {
+            id: nextEntry
+            enabled: root.count > 0
+            text: "Reproducir a continuación"
+            onTriggered: {
+                root.playlist.playNext(root.view.slug, root.episodes.selection())
+                root.cleared()
+            }
+        }
+        MenuEntry {
+            id: queueEntry
+            enabled: root.count > 0
+            text: "Añadir a la lista de reproducción"
+            onTriggered: {
+                root.playlist.append(root.view.slug, root.episodes.selection())
+                root.cleared()
+            }
         }
         MenuSeparator {
             id: markSeparator

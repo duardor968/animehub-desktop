@@ -11,6 +11,7 @@
 #include "downloads_view.h"
 #include "history_view.h"
 #include "jdownloader_view.h"
+#include "later_view.h"
 #include "library_model.h"
 #include "notice_posters.h"
 #include "notices.h"
@@ -77,6 +78,7 @@ class AppController final : public QObject {
     Q_PROPERTY(animehub::app::LibraryModel* library READ library CONSTANT FINAL)
     Q_PROPERTY(animehub::app::CatalogView* catalog READ catalog CONSTANT FINAL)
     Q_PROPERTY(animehub::app::DownloadsView* downloads READ downloads CONSTANT FINAL)
+    Q_PROPERTY(animehub::app::LaterView* later READ later CONSTANT FINAL)
     Q_PROPERTY(animehub::app::JDownloaderView* jdownloader READ jdownloader CONSTANT FINAL)
     Q_PROPERTY(animehub::app::ProxyView* proxy READ proxy CONSTANT FINAL)
     Q_PROPERTY(animehub::app::RemoteView* remote READ remote CONSTANT FINAL)
@@ -145,6 +147,9 @@ public:
     }
     [[nodiscard]] DownloadsView* downloads() {
         return downloads_view_.get();
+    }
+    [[nodiscard]] LaterView* later() {
+        return later_view_.get();
     }
     [[nodiscard]] JDownloaderView* jdownloader() {
         return jdownloader_view_.get();
@@ -300,6 +305,8 @@ private:
     std::unique_ptr<LibraryModel> library_model_;
     std::unique_ptr<CatalogView> catalog_view_;
     std::unique_ptr<DownloadsView> downloads_view_;
+    std::unique_ptr<downloads::HeldSizes> held_sizes_;
+    std::unique_ptr<LaterView> later_view_;
     std::unique_ptr<AnimeView> library_anime_;
     std::unique_ptr<AnimeView> catalog_anime_;
     std::unique_ptr<UpNextView> up_next_view_;

@@ -217,10 +217,11 @@ FocusScope {
             visible: !row.selecting
             flat: true
             display: row.compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
-            text: ({ play: "Ver", download: "Descargar", pause: "Pausar", resume: "Reanudar", retry: "Reintentar" })[row.step.kind]
+            text: ({ play: "Ver", download: Theme.downloadLabel(), start: "Descargar", pause: "Pausar",
+                     resume: "Reanudar", retry: "Reintentar" })[row.step.kind]
             // The triangle is for watching: a download goes on with its own arrow.
-            icon.source: Theme.source(({ play: Theme.icon.play, download: Theme.icon.download, pause: Theme.icon.pause,
-                                         resume: Theme.icon.download, retry: Theme.icon.retry })[row.step.kind])
+            icon.source: Theme.source(({ play: Theme.icon.play, pause: Theme.icon.pause,
+                                         retry: Theme.icon.retry })[row.step.kind] ?? Theme.icon.download)
             icon.width: 14
             icon.height: 14
             Accessible.name: row.step.nameFor(row.label)

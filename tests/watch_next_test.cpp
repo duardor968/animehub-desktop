@@ -392,7 +392,8 @@ private slots:
         QVERIFY(!app.page->notify() && !app.page->autoDownload());
         QTRY_COMPARE(app.home->downloadCount(), 0);
         QCOMPARE(app.home->pendingCount(), 0);
-        QCOMPARE(app.home->downloadPendingOf(slug), QString());
+        app.home->downloadPendingOf(slug);
+        QVERIFY(app.fixture.manager->tasks().isEmpty());
         QVERIFY(repo.followedSlugs()->isEmpty() && repo.followedEntries()->isEmpty());
         QCOMPARE(count(LibraryModel::Filter::WatchLater), 1);
         QCOMPARE(count(LibraryModel::Filter::All), 1);

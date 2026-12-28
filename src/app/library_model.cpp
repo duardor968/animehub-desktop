@@ -14,11 +14,11 @@ namespace {
 using library::LibraryEntry;
 
 // Where a task is, as far as a row tells.
-enum class Stage { Gone, Failed, Running, Waiting, Paused };
+enum class Stage { Gone, Failed, Running, Waiting, Paused, Later };
 
-Stage stageOf(downloads::TaskState state) {
+Stage stageOf(const downloads::Task& task) {
     using downloads::TaskState;
-    switch (state) {
+    switch (task.state) {
     case TaskState::Queued:
     case TaskState::Waiting:
         return Stage::Waiting;
@@ -27,7 +27,7 @@ Stage stageOf(downloads::TaskState state) {
     case TaskState::Verifying:
         return Stage::Running;
     case TaskState::Paused:
-        return Stage::Paused;
+        return task.held ? Stage::Later : Stage::Paused;
     case TaskState::Failed:
         return Stage::Failed;
     case TaskState::Completed:
@@ -50,10 +50,14 @@ bool isSingle(const library::AnimeRecord& record) {
 }
 
 // As the page of an anime names it.
-QString batchText(int count, bool begun) {
-    return (begun ? QStringLiteral("Descargar restantes (%1)")
-                  : QStringLiteral("Descargar todo (%1)"))
-        .arg(count);
+QString batchText(int count, bool begun, bool later) {
+    return display::downloadLabel(
+        later, begun ? QStringLiteral("restantes") : QStringLiteral("todo"), count);
+}
+
+QString episodeLabel(bool later, double number, bool single) {
+    return display::downloadLabel(
+        later, single ? QString() : QStringLiteral("ep. ") + display::episodeNumber(number));
 }
 
 // "Continuar ep. 5" for an episode under way, "Ver ep. 5" for one still to begin.
@@ -91,7 +95,8 @@ QString animes(qsizetype count) {
 
 LibraryModel::LibraryModel(library::LibraryService& library, downloads::DownloadManager& downloads,
                            api::ApiClient& api, QObject* parent)
-    : QAbstractListModel(parent), library_(library), downloads_(downloads), api_(api) {
+    : QAbstractListModel(parent), library_(library), downloads_(downloads), api_(api),
+      requests_(downloads, library) {
     reload_timer_.setSingleShot(true);
     reload_timer_.setInterval(40);
     connect(&reload_timer_, &QTimer::timeout, this, &LibraryModel::applyChanges);
@@ -126,6 +131,8 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
     }
     connect(&downloads_, &downloads::DownloadManager::loaded, &rebuild_timer_,
             qOverload<>(&QTimer::start));
+    connect(&requests_, &DownloadRequests::laterChanged, &rebuild_timer_,
+            qOverload<>(&QTimer::start));
     // The open franchise's button follows its download (paused, failed, done), wherever it is
     // changed from.
     franchise_timer_.setSingleShot(true);
@@ -135,8 +142,8 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
         const auto task = downloads_.task(id);
         // Its row says where it is: on its way, held, failed. A cancelled episode is missing again,
         // though its task may stay.
-        if (task && stageOf(task->state) !=
-                        stageOf(transfer_states_.value(id, downloads::TaskState::Completed))) {
+        if (task && static_cast<int>(stageOf(*task)) !=
+                        transfer_stages_.value(id, static_cast<int>(Stage::Gone))) {
             rebuild_timer_.start();
         }
         const auto* group = franchiseFor(selected_franchise_);
@@ -160,10 +167,10 @@ LibraryModel::LibraryModel(library::LibraryService& library, downloads::Download
 
 void LibraryModel::readTransfers() {
     transfers_.clear();
-    transfer_states_.clear();
+    transfer_stages_.clear();
     for (const auto& task : downloads_.tasks()) {
-        transfer_states_.insert(task.id, task.state);
-        const auto stage = stageOf(task.state);
+        const auto stage = stageOf(task);
+        transfer_stages_.insert(task.id, static_cast<int>(stage));
         if (stage == Stage::Gone) {
             continue;
         }
@@ -171,6 +178,7 @@ void LibraryModel::readTransfers() {
         auto& list = stage == Stage::Failed    ? transfers.failed
                      : stage == Stage::Running ? transfers.running
                      : stage == Stage::Paused  ? transfers.paused
+                     : stage == Stage::Later   ? transfers.held
                                                : transfers.waiting;
         list.append(task.number);
     }
@@ -404,20 +412,24 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     }
     state.insert(QStringLiteral("failed"), !transfers_.value(slug).failed.isEmpty());
     if (entry != nullptr) {
+        const auto [numbers, later] =
+            requests_.offer(missingOf(*entry), transfers_.value(slug).held);
         QVariantList missing;
-        for (const auto number : missingOf(*entry)) {
+        for (const auto number : numbers) {
             missing.append(number);
         }
         state.insert(QStringLiteral("missing"), missing);
-        state.insert(QStringLiteral("begun"), begun(*entry));
+        state.insert(QStringLiteral("later"), later);
         state.insert(QStringLiteral("downloadText"),
-                     batchText(static_cast<int>(missing.size()), begun(*entry)));
+                     batchText(static_cast<int>(numbers.size()), begun(*entry), later));
         state.insert(QStringLiteral("next"), entry->resumeNumber.value_or(-1));
     }
-    if (episode >= 0 && !downloads_.activeTaskFor(slug, episode)) {
+    const auto task = episode >= 0 ? downloads_.activeTaskFor(slug, episode) : std::nullopt;
+    if (episode >= 0 && (!task || task->held)) {
         const auto stored = library_.repository().episode(slug, episode);
         if (stored && (!*stored || (*stored)->filePath.isEmpty())) {
             state.insert(QStringLiteral("episode"), episode);
+            state.insert(QStringLiteral("episodeLater"), !task && requests_.later());
         }
     }
     return state;
@@ -465,19 +477,29 @@ void LibraryModel::addForLater(const QString& slug, const QString& title, const 
 
 void LibraryModel::downloadWork(const QString& slug, const QString& title, const QUrl& poster,
                                 const QList<double>& numbers) {
-    const auto queued = downloads_.enqueueMany(slug, numbers, title, downloads::TaskOrigin::Manual);
-    if (!queued) {
-        emit message(display::storageError(queued.error()), true);
-        return;
-    }
-    // Only what is queued joins the library: a refused download, or one already there, leaves it
-    // as it was.
-    if (queued->added > 0) {
-        addWork(slug, title, poster);
-    }
-    if (!queued->started && !queued->taskIds.isEmpty()) {
-        emit queuedHeld(slug, static_cast<int>(queued->taskIds.size()));
-    }
+    const auto record = recordOf(slug, title, poster);
+    const auto* entry = entryFor(slug);
+    requests_.ask({{.slug = slug,
+                    .title = record.title.isEmpty() ? title : record.title,
+                    .numbers = numbers,
+                    .single = entry != nullptr ? isSingle(*entry) : isSingle(record),
+                    .join = [this, record] { return joinBy(record); }}});
+}
+
+DownloadRequests::Work LibraryModel::askedOf(const LibraryEntry& entry,
+                                             const QList<double>& numbers) {
+    return {.slug = entry.slug,
+            .title = entry.title,
+            .numbers = numbers,
+            .single = isSingle(entry),
+            .join = [this, record = static_cast<library::AnimeRecord>(entry)] {
+                return joinBy(record);
+            }};
+}
+
+// What is asked for joins the library, and one kept for later starts here.
+library::Stored<void> LibraryModel::joinBy(const library::AnimeRecord& record) {
+    return contains(record.slug) ? library_.follow(record.slug) : library_.add(record);
 }
 
 // Where the user is with the anime; whether it airs is the page's business, not the list's.
@@ -584,6 +606,9 @@ std::pair<QString, QString> LibraryModel::lineOf(const LibraryEntry& entry) cons
             !pending.isEmpty()) {
             return line(QStringLiteral("Para descargar"), pending);
         }
+        if (!transfers.held.isEmpty()) {
+            return line(QStringLiteral("Para más tarde"), transfers.held);
+        }
     }
     return {captionOf(entry), {}};
 }
@@ -599,14 +624,17 @@ std::pair<QString, QString> LibraryModel::actionOf(const LibraryEntry& entry) co
         return {QStringLiteral("play"), playText(entry)};
     }
     const auto pending = pendingOf(entry);
-    if (pending.isEmpty()) {
+    const auto held = transfers_.value(entry.slug).held;
+    const auto& numbers = pending.isEmpty() ? held : pending;
+    if (numbers.isEmpty()) {
         return {};
     }
-    return {QStringLiteral("download"),
-            isSingle(entry) ? QStringLiteral("Descargar")
-            : pending.size() == 1
-                ? QStringLiteral("Descargar ep. ") + display::episodeNumber(pending.first())
-                : QStringLiteral("Descargar %1 ep.").arg(pending.size())};
+    // What was left for later is offered to start, whatever is done with the rest.
+    const bool later = requests_.later() && !pending.isEmpty();
+    return {pending.isEmpty() ? QStringLiteral("start") : QStringLiteral("download"),
+            numbers.size() == 1
+                ? episodeLabel(later, numbers.first(), isSingle(entry))
+                : display::downloadLabel(later, QStringLiteral("%1 ep.").arg(numbers.size()))};
 }
 
 // How far a series is, while it is under way: a seen one needs no full bar.
@@ -1121,35 +1149,21 @@ void LibraryModel::tickClock() {
     }
 }
 
-QString LibraryModel::downloadPendingOf(const QString& slug) {
-    const auto* entry = entryFor(slug);
-    const auto pending = entry ? pendingOf(*entry) : QList<double>{};
-    if (pending.isEmpty()) {
-        return {};
+void LibraryModel::downloadPendingOf(const QString& slug) {
+    if (const auto* entry = entryFor(slug)) {
+        const auto pending = pendingOf(*entry);
+        requests_.ask({askedOf(*entry, pending.isEmpty() ? transfers_.value(slug).held : pending)});
     }
-    const auto queued =
-        downloads_.enqueueMany(slug, pending, entry->title, downloads::TaskOrigin::Manual);
-    return queued ? QString() : display::storageError(queued.error());
 }
 
-QString LibraryModel::downloadPending() {
-    QStringList failed;
+void LibraryModel::downloadPending() {
+    QList<DownloadRequests::Work> works;
     for (const auto& entry : entries_) {
-        if (entry.archived) {
-            continue;
-        }
-        const auto pending = pendingOf(entry);
-        if (pending.isEmpty()) {
-            continue;
-        }
-        const auto queued =
-            downloads_.enqueueMany(entry.slug, pending, entry.title, downloads::TaskOrigin::Manual);
-        if (!queued) {
-            failed.append(display::storageError(queued.error()));
+        if (!entry.archived) {
+            works.append(askedOf(entry, pendingOf(entry)));
         }
     }
-    failed.removeDuplicates();
-    return failed.join(QLatin1Char('\n'));
+    requests_.ask(works);
 }
 
 QString LibraryModel::nearText(int slot_minutes, int now_minutes) {
@@ -2135,7 +2149,10 @@ void LibraryModel::rebuildFranchise() {
                 next_action = QStringLiteral("play");
                 next_text = playText(*next);
             } else if (const auto task = downloads_.activeTaskFor(next->slug, number)) {
-                if (task->state == downloads::TaskState::Paused) {
+                if (task->held) {
+                    next_action = QStringLiteral("start");
+                    next_text = episodeLabel(false, number, single);
+                } else if (task->state == downloads::TaskState::Paused) {
                     next_action = QStringLiteral("resume");
                     next_text = QStringLiteral("Reanudar") + download;
                 } else if (task->state == downloads::TaskState::Failed) {
@@ -2147,7 +2164,7 @@ void LibraryModel::rebuildFranchise() {
                 }
             } else {
                 next_action = QStringLiteral("download");
-                next_text = QStringLiteral("Descargar") + episode;
+                next_text = episodeLabel(requests_.later(), number, single);
             }
             QStringList parts{distinctTitle(next->title, it->title),
                               single && next->resumePositionMs <= 0 ? factsOf(*next)
@@ -2341,8 +2358,47 @@ QVariantList LibraryModel::sampleWorks() const {
     return works;
 }
 
+// What a download of the chosen ones asks for, of each work: what it lacks, or all it lacks with
+// the watched ones too.
+LibraryModel::Lacking LibraryModel::lackingOf(const QStringList& slugs, bool watched_too) const {
+    Lacking lacking;
+    bool fresh = false;
+    for (const auto& slug : slugs) {
+        const auto* entry = entryFor(slug);
+        if (entry == nullptr) {
+            continue;
+        }
+        auto numbers = missingOf(*entry);
+        if (watched_too) {
+            const auto episodes = library_.repository().episodes(slug);
+            if (!episodes) {
+                lacking.problem = display::storageError(episodes.error().message);
+                continue;
+            }
+            numbers.clear();
+            for (const auto& episode : *episodes) {
+                if (episode.filePath.isEmpty() && !downloads_.activeTaskFor(slug, episode.number)) {
+                    numbers.append(episode.number);
+                }
+            }
+        }
+        fresh = fresh || !numbers.isEmpty();
+        lacking.works.append({entry, numbers, transfers_.value(slug).held});
+    }
+    // The same rule for all of them together.
+    lacking.later = requests_.later() && fresh;
+    for (auto& work : lacking.works) {
+        if (!lacking.later) {
+            work.numbers = requests_.offer({}, work.numbers + work.held).numbers;
+        }
+        lacking.count += static_cast<int>(work.numbers.size());
+    }
+    return lacking;
+}
+
 QVariantMap LibraryModel::selection(const QStringList& slugs) const {
-    int missing = 0;
+    const auto lacking = lackingOf(slugs, false);
+    const int missing = lacking.count;
     int whole = 0;
     bool rest = false;
     bool favorite = !slugs.isEmpty();
@@ -2354,18 +2410,15 @@ QVariantMap LibraryModel::selection(const QStringList& slugs) const {
         if (entry == nullptr) {
             continue;
         }
-        const auto lacking = missingOf(*entry);
         const auto transfers = transfers_.value(slug);
-        missing += static_cast<int>(lacking.size());
-        whole += std::max(static_cast<int>(lacking.size()),
-                          entry->knownEpisodes - entry->downloadedEpisodes -
-                              static_cast<int>(transfers.running.size() + transfers.waiting.size() +
-                                               transfers.paused.size() + transfers.failed.size()));
+        whole += entry->knownEpisodes - entry->downloadedEpisodes -
+                 static_cast<int>(transfers.running.size() + transfers.waiting.size() +
+                                  transfers.paused.size() + transfers.failed.size() +
+                                  (lacking.later ? transfers.held.size() : 0));
         rest = rest || begun(*entry);
-        if (slugs.size() == 1 && lacking.size() == 1) {
-            text = isSingle(*entry)
-                       ? QStringLiteral("Descargar")
-                       : QStringLiteral("Descargar ep. ") + display::episodeNumber(lacking.first());
+        if (slugs.size() == 1 && missing == 1) {
+            text = episodeLabel(lacking.later, lacking.works.first().numbers.first(),
+                                isSingle(*entry));
         }
         favorite = favorite && entry->favorite;
         later = later && entry->watchLater;
@@ -2386,9 +2439,14 @@ QVariantMap LibraryModel::selection(const QStringList& slugs) const {
              : franchises == 1 ? QStringLiteral("1 franquicia · ") + animes
                                : QStringLiteral("%1 franquicias · ").arg(franchises) + animes},
             {QStringLiteral("missing"), missing},
-            {QStringLiteral("whole"), whole},
-            {QStringLiteral("begun"), rest},
-            {QStringLiteral("downloadText"), text.isEmpty() ? batchText(missing, rest) : text},
+            {QStringLiteral("whole"), std::max(whole, missing)},
+            {QStringLiteral("downloadText"),
+             text.isEmpty() ? batchText(missing, rest, lacking.later) : text},
+            {QStringLiteral("wholeText"),
+             display::downloadLabel(lacking.later,
+                                    missing > 0 ? QStringLiteral("también los vistos")
+                                                : QStringLiteral("vistos"),
+                                    std::max(whole, missing))},
             {QStringLiteral("favorite"), favorite},
             {QStringLiteral("watchLater"), later},
             {QStringLiteral("title"), title}};
@@ -2442,45 +2500,16 @@ void LibraryModel::setWatchLater(const QStringList& slugs, bool later) {
 }
 
 void LibraryModel::downloadWorks(const QStringList& slugs, bool watched_too) {
-    int added = 0;
-    QStringList failed;
-    for (const auto& slug : slugs) {
-        const auto* entry = entryFor(slug);
-        auto missing = entry ? missingOf(*entry) : QList<double>{};
-        if (entry != nullptr && watched_too) {
-            const auto episodes = library_.repository().episodes(slug);
-            if (!episodes) {
-                failed.append(display::storageError(episodes.error().message));
-                continue;
-            }
-            missing.clear();
-            for (const auto& episode : *episodes) {
-                if (episode.filePath.isEmpty() && !downloads_.activeTaskFor(slug, episode.number)) {
-                    missing.append(episode.number);
-                }
-            }
-        }
-        if (missing.isEmpty()) {
-            continue;
-        }
-        const auto queued =
-            downloads_.enqueueMany(slug, missing, entry->title, downloads::TaskOrigin::Manual);
-        if (!queued) {
-            failed.append(display::storageError(queued.error()));
-            continue;
-        }
-        added += queued->added;
-        // One kept for later starts here.
-        if (const auto followed = library_.follow(slug); !followed) {
-            failed.append(display::storageError(followed.error().message));
-        }
+    const auto lacking = lackingOf(slugs, watched_too);
+    if (!lacking.problem.isEmpty()) {
+        emit message(lacking.problem, true);
+        return;
     }
-    failed.removeDuplicates();
-    if (!failed.isEmpty()) {
-        emit message(failed.join(QLatin1Char('\n')), true);
-    } else if (added > 0) {
-        emit message(display::episodes(added) + QStringLiteral(" en cola"), false);
+    QList<DownloadRequests::Work> works;
+    for (const auto& work : lacking.works) {
+        works.append(askedOf(*work.entry, work.numbers));
     }
+    requests_.ask(works);
 }
 
 void LibraryModel::retryDownloads(const QString& slug) {

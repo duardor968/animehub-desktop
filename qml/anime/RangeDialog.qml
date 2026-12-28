@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// "Elegir un rango…": the episodes from one number to another, specials in between included. It
+// "Descargar un rango…": the episodes from one number to another, specials in between included. It
 // already shows how many and where, so it is the only question asked.
 ModalDialog {
     id: dialog
@@ -14,7 +14,7 @@ ModalDialog {
     readonly property int count: inverted ? 0 : view.missingBetween(start.value, end.value)
 
     width: 420
-    title: "Descargar un rango"
+    title: Theme.downloadLabel("un rango", view.missingLater)
 
     onAboutToShow: {
         start.from = Math.floor(view.firstNumber)
@@ -109,7 +109,7 @@ ModalDialog {
         Button {
             id: downloadButton
             highlighted: true
-            text: "Descargar"
+            text: Theme.downloadLabel("", dialog.view.missingLater)
             enabled: !dialog.inverted && dialog.count > 0
             onClicked: dialog.accept()
         }

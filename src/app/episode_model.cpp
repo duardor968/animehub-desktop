@@ -130,8 +130,12 @@ QHash<int, QByteArray> EpisodeSpan::roleNames() const {
 
 // ---- EpisodeModel
 
-EpisodeModel::EpisodeModel(QObject* parent)
-    : QAbstractListModel(parent), rows_(*this), next_(*this) {}
+EpisodeModel::EpisodeModel(const DownloadRequests* requests, QObject* parent)
+    : QAbstractListModel(parent), requests_(requests), rows_(*this), next_(*this) {
+    if (requests_ != nullptr) {
+        connect(requests_, &DownloadRequests::laterChanged, this, &EpisodeModel::selectionChanged);
+    }
+}
 
 QString EpisodeModel::countText(const QList<double>& numbers) {
     if (numbers.isEmpty()) {
@@ -366,24 +370,37 @@ std::optional<downloads::Task> EpisodeModel::task(double number) const {
     return it == tasks_.end() ? std::nullopt : std::optional(*it);
 }
 
-bool EpisodeModel::missing(const library::EpisodeRecord& episode) const {
-    return episode.filePath.isEmpty() && !tasks_.contains(episode.number);
+DownloadRequests::Offer
+EpisodeModel::offer(const std::function<bool(const library::EpisodeRecord&)>& among) const {
+    QList<double> fresh;
+    QList<double> held;
+    for (const auto& episode : episodes_) {
+        if (!episode.filePath.isEmpty() || !among(episode)) {
+            continue;
+        }
+        const auto task = tasks_.constFind(episode.number);
+        if (task == tasks_.cend()) {
+            fresh.append(episode.number);
+        } else if (task->held) {
+            held.append(episode.number);
+        }
+    }
+    return requests_ ? requests_->offer(fresh, held) : DownloadRequests::Offer{.numbers = fresh};
+}
+
+DownloadRequests::Offer EpisodeModel::selectedOffer() const {
+    return offer([this](const auto& episode) { return selected_.contains(episode.number); });
 }
 
 int EpisodeModel::selectedMissing() const {
-    return static_cast<int>(std::ranges::count_if(episodes_, [this](const auto& episode) {
-        return selected_.contains(episode.number) && missing(episode);
-    }));
+    return static_cast<int>(selectedOffer().numbers.size());
 }
 
-QString EpisodeModel::selectedMissingText() const {
-    QList<double> numbers;
-    for (const auto& episode : episodes_) {
-        if (selected_.contains(episode.number) && missing(episode)) {
-            numbers.append(episode.number);
-        }
-    }
-    return countText(numbers);
+QString EpisodeModel::downloadText() const {
+    const auto offer = selectedOffer();
+    return display::downloadLabel(offer.numbers.isEmpty() ? requests_ && requests_->later()
+                                                          : offer.later,
+                                  countText(offer.numbers));
 }
 
 int EpisodeModel::pageSelection() const {
@@ -558,7 +575,9 @@ QVariant EpisodeModel::data(const QModelIndex& index, int role) const {
     case HasFileRole:
         return !episode.filePath.isEmpty();
     case DownloadStateRole:
-        return has_task ? downloads::stateKey(task->state) : QString();
+        return !has_task    ? QString()
+               : task->held ? QStringLiteral("later")
+                            : downloads::stateKey(task->state);
     case DownloadProgressRole:
         return has_task && task->bytesTotal > 0
                    ? static_cast<double>(task->bytesDone) / static_cast<double>(task->bytesTotal)

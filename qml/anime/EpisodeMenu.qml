@@ -75,13 +75,13 @@ Item {
             id: nextEntry
             wanted: root.queued !== 0
             text: "Reproducir a continuación"
-            onTriggered: root.playlist.playNext(root.view.slug, options.number)
+            onTriggered: root.playlist.playNext(root.view.slug, [options.number])
         }
         MenuEntry {
             id: queueEntry
             wanted: root.queued < 0
             text: "Añadir a la lista de reproducción"
-            onTriggered: root.playlist.append(root.view.slug, options.number)
+            onTriggered: root.playlist.append(root.view.slug, [options.number])
         }
         MenuEntry {
             id: unqueueEntry
@@ -106,7 +106,7 @@ Item {
         MenuEntry {
             id: cancelEntry
             wanted: root.episode !== null && root.episode.downloadState !== ""
-            text: "Cancelar la descarga"
+            text: root.episode?.downloadState === "later" ? "Quitar de Más tarde" : "Cancelar la descarga"
             onTriggered: root.view.cancelDownload(options.number, false)
         }
         MenuEntry {

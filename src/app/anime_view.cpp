@@ -26,9 +26,6 @@ using library::WatchState;
 
 namespace {
 
-// Downloads of this many episodes ask first.
-constexpr int kConfirmFrom = 25;
-
 const QLocale& spanish() {
     static const QLocale kSpanish(QLocale::Spanish, QLocale::Spain);
     return kSpanish;
@@ -238,8 +235,9 @@ QString percent(double fraction) {
 } // namespace
 
 AnimeView::AnimeView(Services services, QObject* parent)
-    : QObject(parent), services_(std::move(services)), episodes_(this), related_(this),
-      history_(services_.library),
+    : QObject(parent), services_(std::move(services)),
+      requests_(services_.downloads, services_.library), episodes_(&requests_, this),
+      related_(this), history_(services_.library),
       notifier_(staticMetaObject, {"slugChanged", "synopsisChanged", "keepAheadChanged"}),
       groups_{.header = notifier_.mask(&AnimeView::headerChanged),
               .flags = notifier_.mask(&AnimeView::flagsChanged),
@@ -330,6 +328,11 @@ AnimeView::AnimeView(Services services, QObject* parent)
         }
         invalidateFolder();
         updateFromQueue(true);
+    });
+    connect(&requests_, &DownloadRequests::laterChanged, this, [this] {
+        if (!slug_.isEmpty()) {
+            updateFromQueue();
+        }
     });
     connect(&services_.settings, &AppSettings::dubbedChanged, this, [this] {
         if (!slug_.isEmpty()) {
@@ -586,19 +589,20 @@ AnimeView::Summary AnimeView::summarize() const {
             summary.diskBytes += episode.fileSize;
             summary.watchedOnDisk = summary.watchedOnDisk || watched;
         }
-        if (episodes_.missing(episode)) {
-            summary.missing.append(episode.number);
-            if (!watched) {
-                summary.unwatchedMissing.append(episode.number);
-            }
-        }
     }
+    summary.missing = episodes_.offer([](const auto&) { return true; });
+    summary.unwatchedMissing =
+        episodes_.offer([](const auto& episode) { return episode.state != WatchState::Watched; });
 
     // The series' downloads as the Downloads page counts them: every one still listed.
     double transferred = 0;
     bool moving = false;
     for (const auto& task : tasks_) {
         if (task.state == TaskState::Cancelled) {
+            continue;
+        }
+        if (task.held) {
+            ++summary.held;
             continue;
         }
         ++summary.batchTotal;
@@ -674,7 +678,7 @@ AnimeView::Summary AnimeView::summarize() const {
 
     // 2) Target is not on disk and unqueued unwatched episodes remain: stay on global DownloadAll
     //    even while individual episodes are downloading or paused.
-    if (!summary.unwatchedMissing.isEmpty()) {
+    if (!summary.unwatchedMissing.numbers.isEmpty()) {
         summary.primary = PrimaryAction::DownloadAll;
         return summary;
     }
@@ -724,7 +728,8 @@ int AnimeView::queuedPlace(qint64 task_id) const {
 
 bool AnimeView::followFilm(Summary& summary) const {
     summary.job = episodes_.task(*summary.target);
-    if (!summary.job) {
+    if (!summary.job || summary.job->held) {
+        summary.job.reset();
         return false;
     }
     switch (summary.job->state) {
@@ -751,7 +756,7 @@ bool AnimeView::followFilm(Summary& summary) const {
 bool AnimeView::followDownloads(Summary& summary) const {
     const auto find_task = [this](const auto& matches) -> std::optional<downloads::Task> {
         for (const auto& task : tasks_) {
-            if (matches(task.state)) {
+            if (!task.held && matches(task.state)) {
                 return task;
             }
         }
@@ -1009,7 +1014,7 @@ double AnimeView::lastNumber() const {
 
 bool AnimeView::showSecondaryDownload() const {
     return !single() && summary_.primary == PrimaryAction::Play &&
-           !summary_.unwatchedMissing.isEmpty();
+           !summary_.unwatchedMissing.numbers.isEmpty();
 }
 
 QString AnimeView::batchDownloadText() const {
@@ -1017,23 +1022,27 @@ QString AnimeView::batchDownloadText() const {
     if (count <= 0) {
         return {};
     }
+    const auto& [numbers, later] = summary_.unwatchedMissing;
     if (count == 1) {
-        return QStringLiteral("Descargar ") + EpisodeModel::countText(summary_.unwatchedMissing);
+        return display::downloadLabel(later, EpisodeModel::countText(numbers));
     }
-    if (hasDownloads() || summary_.onDisk > 0 || summary_.watched > 0) {
-        return QStringLiteral("Descargar restantes (%1)").arg(count);
-    }
-    return QStringLiteral("Descargar todo (%1)").arg(count);
+    const bool rest = hasDownloads() || summary_.onDisk > 0 || summary_.watched > 0 ||
+                      (later && summary_.held > 0);
+    return display::downloadLabel(
+        later, rest ? QStringLiteral("restantes") : QStringLiteral("todo"), count);
 }
 
 // "Descargar ep. 9", or a work of one file by what it is.
 QString AnimeView::downloadText(double number) const {
+    const bool later = requests_.later() && !episodes_.task(number);
     if (!single()) {
-        return QStringLiteral("Descargar ep. ") + display::episodeNumber(number);
+        return display::downloadLabel(later,
+                                      QStringLiteral("ep. ") + display::episodeNumber(number));
     }
-    return source().category.startsWith(QStringLiteral("Pel"), Qt::CaseInsensitive)
-               ? QStringLiteral("Descargar película")
-               : QStringLiteral("Descargar");
+    return display::downloadLabel(
+        later, source().category.startsWith(QStringLiteral("Pel"), Qt::CaseInsensitive)
+                   ? QStringLiteral("película")
+                   : QString());
 }
 
 // A verb and what it acts on: "Ver ep. 9", "Descargar todo (8)", or "Reanudar la descarga".
@@ -1252,6 +1261,11 @@ QVariantList AnimeView::figures() const {
         }
         const auto shown = figure(QStringLiteral("Descarga"), text, summary_.batchProgress);
         figures.append(waiting ? retryable(shown) : shown);
+    } else if (summary_.held > 0) {
+        const auto state = QStringLiteral("Para más tarde");
+        figures.append(figure(
+            QStringLiteral("Descarga"),
+            single() ? state : state + QStringLiteral(" · ") + display::episodes(summary_.held)));
     }
     if (single()) {
         if (!list.isEmpty() && list.first().state == WatchState::Watching &&
@@ -1325,20 +1339,23 @@ library::AnimeRecord AnimeView::snapshot() const {
     return detail_ ? library::snapshotOf(*detail_) : library::AnimeRecord{};
 }
 
-void AnimeView::joinLibrary() {
+library::Stored<void> AnimeView::join() {
     if (inLibrary()) {
-        report(services_.library.follow(slug_)); // one saved for later starts here
-        return;
+        return services_.library.follow(slug_); // one saved for later starts here
     }
     const auto snapshot = this->snapshot();
     if (snapshot.slug.isEmpty()) {
-        return;
+        return {};
     }
     const auto added = services_.library.add(snapshot);
-    report(added);
     if (added) {
         emit addedToLibrary(slug_, title());
     }
+    return added;
+}
+
+void AnimeView::joinLibrary() {
+    report(join());
 }
 
 void AnimeView::primary() {
@@ -1410,47 +1427,22 @@ void AnimeView::play(double number) {
 }
 
 void AnimeView::download(double number) {
-    downloadEpisodes({number});
+    request({number});
 }
 
 void AnimeView::downloadMissing() {
-    request(summary_.missing);
+    request(summary_.missing.numbers);
 }
 
 void AnimeView::downloadUnwatched() {
-    request(summary_.unwatchedMissing);
+    request(summary_.unwatchedMissing.numbers);
 }
 
 void AnimeView::downloadSelection() {
-    QList<double> numbers;
-    for (const auto number : episodes_.selection()) {
-        if (const auto episode = episodes_.episode(number);
-            episode && episodes_.missing(*episode)) {
-            numbers.append(number);
-        }
-    }
-    request(numbers, true);
+    request(episodes_.selectedOffer().numbers, [this] { episodes_.clearSelection(); });
 }
 
-void AnimeView::request(const QList<double>& numbers, bool selection) {
-    if (numbers.isEmpty()) {
-        return;
-    }
-    if (numbers.size() >= kConfirmFrom) {
-        invalidateFolder(); // where they go, as it is now
-        emit downloadConfirmationNeeded(
-            numbers,
-            QStringLiteral("¿Descargar %1 episodios de %2?").arg(numbers.size()).arg(title()),
-            QStringLiteral("Se guardarán en %1.").arg(downloadFolder()), selection);
-        return;
-    }
-    downloadEpisodes(numbers);
-    if (selection) {
-        episodes_.clearSelection();
-    }
-}
-
-void AnimeView::downloadEpisodes(const QList<double>& numbers) {
+void AnimeView::request(const QList<double>& numbers, std::function<void()> then, bool confirmed) {
     QList<double> wanted;
     for (const auto number : numbers) {
         if (const auto episode = episodes_.episode(number);
@@ -1458,76 +1450,29 @@ void AnimeView::downloadEpisodes(const QList<double>& numbers) {
             wanted.append(number);
         }
     }
-    if (wanted.isEmpty()) {
-        return;
-    }
-    const auto fresh = [&] {
-        QList<double> numbers;
-        std::ranges::copy_if(wanted, std::back_inserter(numbers), [this](double number) {
-            return !services_.downloads.activeTaskFor(slug_, number);
-        });
-        return numbers;
-    }();
-    // The finished downloads of files that are gone, which these take the place of.
-    QList<downloads::Task> replaced;
-    std::ranges::copy_if(services_.downloads.tasks(), std::back_inserter(replaced),
-                         [&](const downloads::Task& task) {
-                             return task.state == downloads::TaskState::Completed &&
-                                    task.slug == slug_ && wanted.contains(task.number);
-                         });
-    // Only what is queued joins the library: a refused download leaves it as it was.
-    const auto queued =
-        services_.downloads.enqueueMany(slug_, wanted, title(), downloads::TaskOrigin::Manual);
-    if (!queued) {
-        emit message(display::storageError(queued.error()), true);
-        return;
-    }
-    const auto joined = change([this] {
-        joinLibrary();
-        return library::Stored<void>();
-    });
-    if (queued->added > 0 && !queued->started) {
-        emit queuedHeld(slug_, queued->added);
-    } else if (queued->added > 0) {
-        QList<qint64> ids;
-        for (const auto number : fresh) {
-            if (const auto task = services_.downloads.activeTaskFor(slug_, number)) {
-                ids.append(task->id);
-            }
-        }
-        undo_ = [this, ids, replaced, joined] {
-            // One that has ended is a video already: it stays, and so does its download.
-            QList<qint64> unfinished;
-            std::ranges::copy_if(ids, std::back_inserter(unfinished), [this](qint64 id) {
-                const auto task = services_.downloads.task(id);
-                return task && task->state != downloads::TaskState::Completed;
-            });
-            services_.downloads.removeAll(unfinished);
-            services_.downloads.putBack(replaced);
-            if (joined) {
-                report(services_.library.undo(*joined));
-            }
-        };
-        emit undoable(single() ? QStringLiteral("Añadido a la cola")
-                      : fresh.size() == 1
-                          ? display::episode(fresh.first()) + QStringLiteral(" añadido a la cola")
-                          : QStringLiteral("%1 episodios añadidos a la cola").arg(fresh.size()));
-    }
+    requests_.ask({{.slug = slug_,
+                    .title = title(),
+                    .numbers = wanted,
+                    .single = single(),
+                    .join = [this] { return join(); }}},
+                  std::move(then), confirmed);
 }
 
 int AnimeView::missingBetween(double from, double to) const {
-    return static_cast<int>(std::ranges::count_if(
-        summary_.missing, [from, to](double number) { return number >= from && number <= to; }));
+    return static_cast<int>(
+        std::ranges::count_if(summary_.missing.numbers, [from, to](double number) {
+            return number >= from && number <= to;
+        }));
 }
 
 void AnimeView::downloadRange(double from, double to) {
     QList<double> numbers;
-    for (const auto number : summary_.missing) {
+    for (const auto number : summary_.missing.numbers) {
         if (number >= from && number <= to) {
             numbers.append(number);
         }
     }
-    downloadEpisodes(numbers);
+    request(numbers, {}, true); // its dialog says how many and where
 }
 
 void AnimeView::pauseSeries() {
@@ -1565,7 +1510,11 @@ void AnimeView::pauseDownload(double number) {
 
 void AnimeView::resumeDownload(double number) {
     if (const auto task = episodes_.task(number)) {
-        services_.downloads.resume(task->id);
+        if (task->held) {
+            requests_.start({task->id});
+        } else {
+            services_.downloads.resume(task->id);
+        }
     }
 }
 
@@ -2034,7 +1983,9 @@ QVariantMap AnimeView::nextSeason() const {
 
 bool AnimeView::canRewatch() const {
     return summary_.primary == PrimaryAction::NextSeason &&
-           !(rewatchDownloads() && episodes_.task(firstNumber()));
+           !(rewatchDownloads() && episodes_.task(firstNumber())
+                                       .transform([](const auto& task) { return !task.held; })
+                                       .value_or(false));
 }
 
 bool AnimeView::rewatchDownloads() const {

@@ -12,13 +12,14 @@ QtObject {
     required property string downloadState
 
     readonly property string kind: downloadState === "" ? (hasFile ? "play" : "download")
+                                   : downloadState === "later" ? "start"
                                    : downloadState === "paused" ? "resume"
                                    : downloadState === "failed" ? "retry" : "pause"
 
     // «Ver episodio 3», «Pausar la descarga del episodio 3».
     function nameFor(label) {
         const episode = label.toLowerCase()
-        return ({ play: "Ver " + episode, download: "Descargar " + episode,
+        return ({ play: "Ver " + episode, download: Theme.downloadLabel(episode), start: "Descargar " + episode,
                   pause: "Pausar la descarga del " + episode, resume: "Reanudar la descarga del " + episode,
                   retry: "Reintentar la descarga del " + episode })[kind]
     }
@@ -29,6 +30,7 @@ QtObject {
             view.play(number)
             break
         case "download":
+        case "start":
             view.download(number)
             break
         case "pause":

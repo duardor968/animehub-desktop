@@ -335,6 +335,7 @@ void Notices::tellArrivals() {
     if (arrived.isEmpty() || seen(kLibraryPlace)) {
         return;
     }
+    const bool later = sources_.later && sources_.later();
     platform::Notice notice;
     if (arrived.size() == 1) {
         const auto& one = arrived.first();
@@ -357,7 +358,7 @@ void Notices::tellArrivals() {
         }
         if (!one.missing.isEmpty() && one.missing.size() <= kMaxTargetEpisodes) {
             notice.actions.append(
-                {QStringLiteral("Descargar"), target(Kind::Download, slug, one.missing)});
+                {display::downloadLabel(later), target(Kind::Download, slug, one.missing)});
         }
         send(std::move(notice), kLibraryPlace, one.entry.posterUrl);
         return;
@@ -375,7 +376,8 @@ void Notices::tellArrivals() {
     notice.text = listed(names);
     notice.target = target(Kind::Library);
     if (missing > 1 && missing <= kMaxTargetEpisodes) {
-        notice.actions.append({QStringLiteral("Descargar todo (%1)").arg(missing), all.text()});
+        notice.actions.append(
+            {display::downloadLabel(later, QStringLiteral("todo"), missing), all.text()});
     }
     send(std::move(notice), kLibraryPlace);
 }

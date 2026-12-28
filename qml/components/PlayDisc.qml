@@ -7,7 +7,7 @@ import AnimeHub.Controls
 AbstractButton {
     id: root
 
-    // "play", "download", "pause", "resume" or "retry".
+    // "play", "download", "start" (one left for later), "pause", "resume" or "retry".
     property string kind: "play"
     property bool labelled: false
     // The card under it is pointed at or has the keyboard: the disc shows at full strength.
@@ -15,7 +15,8 @@ AbstractButton {
 
     readonly property var look: ({
         play: { text: "Ver", glyph: Theme.icon.play },
-        download: { text: "Descargar", glyph: Theme.icon.download },
+        download: { text: Theme.downloadLabel(), glyph: Theme.icon.download },
+        start: { text: "Descargar", glyph: Theme.icon.download },
         pause: { text: "Pausar", glyph: Theme.icon.pause },
         resume: { text: "Reanudar", glyph: Theme.icon.download },
         retry: { text: "Reintentar", glyph: Theme.icon.retry }

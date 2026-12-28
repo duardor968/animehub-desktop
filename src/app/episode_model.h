@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_APP_EPISODE_MODEL_H
 #define ANIMEHUB_APP_EPISODE_MODEL_H
 
+#include "download_requests.h"
 #include "downloads/download_types.h"
 #include "library/library_types.h"
 
@@ -8,6 +9,8 @@
 #include <QSet>
 #include <QUrl>
 #include <QtQmlIntegration>
+
+#include <functional>
 
 namespace animehub::app {
 
@@ -65,9 +68,10 @@ class EpisodeModel : public QAbstractListModel {
     Q_PROPERTY(int pageCount READ pageCount NOTIFY pageChanged)
     Q_PROPERTY(QStringList pageLabels READ pageLabels NOTIFY pageChanged)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
-    // Of the selected episodes, those that can be downloaded; as text, "ep. 9" or "7 episodios".
+    // Of the selected episodes, those that can be downloaded, and what its button says: "Descargar
+    // 7 episodios", "Añadir ep. 9 a descargas".
     Q_PROPERTY(int selectedMissing READ selectedMissing NOTIFY selectionChanged)
-    Q_PROPERTY(QString selectedMissingText READ selectedMissingText NOTIFY selectionChanged)
+    Q_PROPERTY(QString downloadText READ downloadText NOTIFY selectionChanged FINAL)
     // Qt::CheckState of the page: none, some or all of its rows selected.
     Q_PROPERTY(int pageSelection READ pageSelection NOTIFY selectionChanged)
     // The page as the anime's own page lists it: the episodes watched before the one to go on
@@ -93,7 +97,7 @@ public:
         ProgressRole,
         FreshRole,
         HasFileRole,
-        DownloadStateRole,
+        DownloadStateRole, // by stateKey(), or "later": in Descargas, left for later
         DownloadProgressRole,
         SelectedRole,
         FirstRole,
@@ -103,7 +107,8 @@ public:
         CardsRole, // of an EpisodeSpan: the place of the cards, instead of an episode
     };
 
-    explicit EpisodeModel(QObject* parent = nullptr);
+    // `requests` says what asking for some of them does; without one, they are downloaded.
+    explicit EpisodeModel(const DownloadRequests* requests = nullptr, QObject* parent = nullptr);
 
     // How many episodes an action takes, as its label names them: "ep. 9", "7 episodios".
     [[nodiscard]] static QString countText(const QList<double>& numbers);
@@ -122,9 +127,11 @@ public:
     }
     [[nodiscard]] std::optional<library::EpisodeRecord> episode(double number) const;
     [[nodiscard]] std::optional<downloads::Task> task(double number) const;
-    // Neither on disk nor already in the download queue (no unfinished task, not even paused or
-    // failed).
-    [[nodiscard]] bool missing(const library::EpisodeRecord& episode) const;
+    // What a download of those of `among` asks for: without a file nor an unfinished task (not
+    // even paused or failed), or left for later.
+    [[nodiscard]] DownloadRequests::Offer
+    offer(const std::function<bool(const library::EpisodeRecord&)>& among) const;
+    [[nodiscard]] DownloadRequests::Offer selectedOffer() const;
     [[nodiscard]] int rowOf(double number) const;
 
     [[nodiscard]] int total() const {
@@ -141,10 +148,10 @@ public:
         return static_cast<int>(selected_.size());
     }
     [[nodiscard]] int selectedMissing() const;
-    [[nodiscard]] QString selectedMissingText() const;
+    [[nodiscard]] QString downloadText() const;
     [[nodiscard]] int pageSelection() const;
     // The selected episodes in list order.
-    [[nodiscard]] QList<double> selection() const;
+    Q_INVOKABLE [[nodiscard]] QList<double> selection() const;
     // Flips one episode; with `extend`, selects every episode from the last one flipped.
     Q_INVOKABLE void toggle(double number, bool extend);
     Q_INVOKABLE void selectPage(bool selected);
@@ -202,6 +209,7 @@ private:
 
     QList<library::EpisodeRecord> episodes_;
     QHash<double, downloads::Task> tasks_;
+    const DownloadRequests* requests_;
     QSet<double> selected_;
     std::optional<double> anchor_;
     int page_ = 0;

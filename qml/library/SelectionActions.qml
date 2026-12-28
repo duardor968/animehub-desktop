@@ -23,19 +23,6 @@ Item {
     signal franchiseRequested(var slugs, string title)
     signal removalRequested(var slugs, string title)
 
-    // As the home's: a large batch asks first.
-    function download(watchedToo) {
-        const works = slugs
-        const count = watchedToo ? facts.whole : facts.missing
-        if (count < 25) {
-            library.downloadWorks(works, watchedToo)
-            return
-        }
-        confirm.ask(watchedToo ? "¿Descargar " + count + " episodios, también los vistos?"
-                               : "¿Descargar los " + count + " episodios" + (facts.begun ? " restantes?" : "?"),
-                    "Se guardarán en " + app.settings.nativeDownloadDirectory + ".",
-                    "Descargar", "Cancelar", () => library.downloadWorks(works, watchedToo))
-    }
     function restore() {
         if (!library.archive(slugs, false))
             app.message(library.error, true)
@@ -134,17 +121,14 @@ Item {
             onClicked: root.remove()
         }
         // As on the page of an anime.
-        SplitButton {
+        Button {
             id: get
             wanted: !root.archive && root.facts.missing > 0
             width: implicitWidth - line.lacking
             highlighted: true
             text: root.facts.downloadText ?? ""
-            iconSource: Theme.source(Theme.icon.download)
-            menu: root.facts.whole > root.facts.missing ? watchedMenu : null
-            menuText: "Elegir qué descargar"
-            onClicked: root.download(false)
-            onMenuRequested: watchedMenu.rebuild()
+            icon.source: Theme.source(Theme.icon.download)
+            onClicked: root.library.downloadWorks(root.slugs, false)
         }
         Button {
             wanted: root.archive
@@ -165,27 +149,22 @@ Item {
     }
 
     ActionMenu {
-        id: watchedMenu
-
-        entries: [watchedEntry]
-
-        MenuEntry {
-            id: watchedEntry
-            text: "Descargar también los vistos (" + root.facts.whole + ")"
-            onTriggered: root.download(true)
-        }
-    }
-
-    ActionMenu {
         id: menu
 
-        entries: [allEntry, favoriteEntry, laterEntry, franchiseEntry, removalLine, removeEntry]
+        entries: [allEntry, wholeEntry, favoriteEntry, laterEntry, franchiseEntry, removalLine, removeEntry]
 
         MenuEntry {
             id: allEntry
             wanted: every.folded
             text: "Seleccionar todo"
             onTriggered: root.everythingChosen()
+        }
+        // The button leaves out what is watched.
+        MenuEntry {
+            id: wholeEntry
+            wanted: !root.archive && root.facts.whole > root.facts.missing
+            text: root.facts.wholeText ?? ""
+            onTriggered: root.library.downloadWorks(root.slugs, true)
         }
         MenuEntry {
             id: favoriteEntry
@@ -216,6 +195,4 @@ Item {
             onTriggered: root.remove()
         }
     }
-
-    ConfirmDialog { id: confirm }
 }

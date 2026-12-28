@@ -40,14 +40,10 @@ Flow {
     readonly property bool downloadLeads: !view.single && action === AnimeView.DownloadAll
     readonly property bool transferring: [AnimeView.Downloading, AnimeView.Paused, AnimeView.PauseAll,
                                           AnimeView.ResumeAll].includes(action)
-    readonly property bool splits: brief ? downloadLeads && !archived : downloadLeads || view.showSecondaryDownload
+    readonly property bool downloads: brief ? downloadLeads && !archived : downloadLeads || view.showSecondaryDownload
 
     // The keyboard on the main one, or on what there is first.
-    function enter(reason) {
-        const first = buttons.shown.find(item => item.enabled)
-        const button = (first as SplitButton)?.button ?? first
-        button?.forceActiveFocus(reason)
-    }
+    function enter(reason) { buttons.shown.find(item => item.enabled)?.forceActiveFocus(reason) }
 
     spacing: 28
 
@@ -101,19 +97,16 @@ Flow {
                 Accessible.ignored: true
             }
         }
-        // The one button to download, with the rest of what can be asked for behind its arrow.
-        SplitButton {
+        // The rest of what can be asked for is under «⋯».
+        Button {
             id: download
-            wanted: root.splits
+            wanted: root.downloads
             keepsIcon: buttons.lead !== download
             width: implicitWidth - (buttons.lead === download ? buttons.lacking : 0)
             highlighted: root.downloadLeads && !root.selecting && !root.archived
             text: root.view.batchDownloadText
-            iconSource: Theme.source(Theme.icon.download)
-            menu: downloadMenu
-            menuText: "Elegir qué descargar"
+            icon.source: Theme.source(Theme.icon.download)
             onClicked: root.view.downloadUnwatched()
-            onMenuRequested: downloadMenu.rebuild()
         }
         Button {
             id: rewatch
@@ -298,62 +291,8 @@ Flow {
         }
     }
 
-    ActionMenu {
-        id: downloadMenu
-
-        entries: [allEntry, rangeEntry, chooseEntry, activeSeparator, pauseEntry, resumeEntry, retryEntry, cancelEntry]
-
-        MenuEntry {
-            id: allEntry
-            // The button leaves out what is watched.
-            wanted: root.view.unwatchedMissingCount < root.view.missingCount
-            text: "Descargar también los vistos (" + root.view.missingCount + ")"
-            onTriggered: root.view.downloadMissing()
-        }
-        MenuEntry {
-            id: rangeEntry
-            wanted: root.view.missingCount > 1
-            text: "Elegir un rango…"
-            onTriggered: root.chooseRange()
-        }
-        MenuEntry {
-            id: chooseEntry
-            wanted: !root.selecting
-            text: "Elegir episodios…"
-            onTriggered: root.chooseEpisodes()
-        }
-        MenuSeparator {
-            id: activeSeparator
-            property bool separator: true
-        }
-        MenuEntry {
-            id: pauseEntry
-            wanted: root.view.downloadRunning
-            text: "Pausar descargas"
-            onTriggered: root.view.pauseSeries()
-        }
-        MenuEntry {
-            id: resumeEntry
-            wanted: root.view.downloadPaused
-            text: "Reanudar descargas"
-            onTriggered: root.view.resumeSeries()
-        }
-        MenuEntry {
-            id: retryEntry
-            wanted: root.view.failedCount > 0
-            text: "Reintentar fallidos (" + root.view.failedCount + ")"
-            onTriggered: root.view.retryFailed()
-        }
-        MenuEntry {
-            id: cancelEntry
-            wanted: root.view.hasDownloads
-            text: "Cancelar descargas"
-            onTriggered: root.view.cancelSeries(false)
-        }
-    }
-
     // What the buttons do not do, by kind: watching, downloading, the rest, and what removes
-    // things, last and apart. The series' downloads are here only while no button has them.
+    // things, last and apart.
     ActionMenu {
         id: moreMenu
 
@@ -361,7 +300,8 @@ Flow {
         property bool folderExists: false
 
         entries: [watchedEntry, unwatchedEntry, positionEntry, laterEntry, favoriteEntry,
-                  downloadsSeparator, watchedAgainEntry, automaticEntry, pauseAllEntry, resumeAllEntry, retryAllEntry,
+                  downloadsSeparator, missingEntry, rangeEntry, chooseEntry, automaticEntry, pauseAllEntry,
+                  resumeAllEntry, retryAllEntry,
                   otherSeparator, folderEntry, trailerEntry, sourceEntry, linkEntry, titleEntry,
                   removalSeparator, cancelAllEntry, trashWatchedEntry, trashFilmEntry, removeEntry]
 
@@ -400,12 +340,29 @@ Flow {
             id: downloadsSeparator
             property bool separator: true
         }
-        // Seen to the end, no button downloads: here it is, for having them again.
+        // The button leaves out what is watched. Seen to the end there is none, and in the bar that
+        // stays it may not be there.
         MenuEntry {
-            id: watchedAgainEntry
-            wanted: !root.splits && !root.view.single && root.view.missingCount > 0
-            text: "Descargar vistos (" + root.view.missingCount + ")"
+            id: missingEntry
+            readonly property int unwatched: root.view.unwatchedMissingCount
+            wanted: !root.view.single && root.view.missingCount > 0
+                    && (unwatched < root.view.missingCount || !root.downloads)
+            text: unwatched === root.view.missingCount ? root.view.batchDownloadText
+                  : Theme.downloadLabel(unwatched === 0 ? "vistos" : "también los vistos", root.view.missingLater)
+                    + " (" + root.view.missingCount + ")"
             onTriggered: root.view.downloadMissing()
+        }
+        MenuEntry {
+            id: rangeEntry
+            wanted: !root.view.single && root.view.missingCount > 1
+            text: Theme.downloadLabel("un rango", root.view.missingLater) + "…"
+            onTriggered: root.chooseRange()
+        }
+        MenuEntry {
+            id: chooseEntry
+            wanted: !root.view.single && !root.selecting && root.view.episodes.total > 1
+            text: "Elegir episodios…"
+            onTriggered: root.chooseEpisodes()
         }
         MenuEntry {
             id: automaticEntry
@@ -415,21 +372,21 @@ Flow {
         }
         MenuEntry {
             id: pauseAllEntry
-            wanted: !root.splits && !root.view.single && root.view.downloadRunning
+            wanted: !root.view.single && root.view.downloadRunning
                     && root.action !== AnimeView.PauseAll
             text: "Pausar descargas"
             onTriggered: root.view.pauseSeries()
         }
         MenuEntry {
             id: resumeAllEntry
-            wanted: !root.splits && !root.view.single && root.view.downloadPaused
+            wanted: !root.view.single && root.view.downloadPaused
                     && root.action !== AnimeView.ResumeAll
             text: "Reanudar descargas"
             onTriggered: root.view.resumeSeries()
         }
         MenuEntry {
             id: retryAllEntry
-            wanted: !root.splits && !root.view.single && root.view.failedCount > 0
+            wanted: !root.view.single && root.view.failedCount > 0
                     && root.action !== AnimeView.Failed
             text: "Reintentar fallidos (" + root.view.failedCount + ")"
             onTriggered: root.view.retryFailed()
@@ -473,7 +430,7 @@ Flow {
         }
         MenuEntry {
             id: cancelAllEntry
-            wanted: !root.splits && root.view.hasDownloads
+            wanted: root.view.hasDownloads
             text: root.view.single ? "Cancelar la descarga" : "Cancelar descargas"
             onTriggered: root.view.cancelSeries(false)
         }

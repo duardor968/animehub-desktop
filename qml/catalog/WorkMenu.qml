@@ -85,20 +85,15 @@ Item {
         MenuEntry {
             id: episodeEntry
             wanted: root.episode >= 0
-            text: root.known.single ? "Descargar" : "Descargar ep. " + String(root.episode).replace(".", ",")
+            text: Theme.downloadLabel(root.known.single ? "" : "ep. " + String(root.episode).replace(".", ","),
+                                      root.known.episodeLater ?? root.known.later ?? Theme.addsForLater)
             onTriggered: root.download([root.episode])
         }
         MenuEntry {
             id: missingEntry
             wanted: root.several
             text: root.known.downloadText ?? ""
-            onTriggered: {
-                // As on its page: a long series asks first.
-                if (root.missing.length < 25)
-                    root.download(root.missing)
-                else
-                    question.active = true
-            }
+            onTriggered: root.download(root.missing)
         }
         MenuSeparator {
             id: playlistLine
@@ -108,13 +103,13 @@ Item {
             id: nextEntry
             wanted: root.next >= 0 && root.queued !== 0
             text: "Reproducir a continuación"
-            onTriggered: root.app.upNext.playNext(root.work.slug, root.next)
+            onTriggered: root.app.upNext.playNext(root.work.slug, [root.next])
         }
         MenuEntry {
             id: queueEntry
             wanted: root.next >= 0 && root.queued < 0
             text: "Añadir a la lista de reproducción"
-            onTriggered: root.app.upNext.append(root.work.slug, root.next)
+            onTriggered: root.app.upNext.append(root.work.slug, [root.next])
         }
         MenuEntry {
             id: unqueueEntry
@@ -219,18 +214,6 @@ Item {
     }
 
     // Made when asked for: most menus end without them.
-    Loader {
-        id: question
-        active: false
-        sourceComponent: ConfirmDialog {
-            onClosed: question.active = false
-        }
-        onLoaded: (item as ConfirmDialog).ask(
-                      "¿Descargar los " + root.missing.length + " episodios " + (root.known.begun ? "restantes " : "")
-                      + "de " + root.work.title + "?",
-                      "Se guardarán en " + root.app.settings.nativeDownloadDirectory + ".",
-                      "Descargar", "Cancelar", () => root.download(root.missing))
-    }
     Loader {
         id: creation
         active: false

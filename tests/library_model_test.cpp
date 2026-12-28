@@ -25,6 +25,7 @@
 using namespace animehub;
 using animehub::testing::HttpTestServer;
 using animehub::testing::LibraryFixture;
+using app::DownloadRequests;
 using app::LibraryModel;
 
 namespace {
@@ -642,14 +643,17 @@ private slots:
         QTRY_VERIFY(model.selection({a}).value(QStringLiteral("watchLater")).toBool());
         fixture.manager->setQueueRunning(false);
         fixture.manager->start(true);
+        QSignalSpy told(model.requests(), &DownloadRequests::told);
         model.downloadWorks({a, b, c});
-        QCOMPARE(message.takeLast().first().toString(), QStringLiteral("3 episodios en cola"));
+        QCOMPARE(told.takeLast().first().toString(),
+                 QStringLiteral("3 episodios de 2 animes en cola. La cola está en pausa"));
         QTRY_VERIFY(!model.selection({a}).value(QStringLiteral("watchLater")).toBool());
         QTRY_COMPARE(model.selection({a, b}).value(QStringLiteral("missing")).toInt(), 0);
         // The watched ones, which that left out.
         QCOMPARE(model.selection({a, b, c}).value(QStringLiteral("whole")).toInt(), 3);
         model.downloadWorks({a, b, c}, true);
-        QCOMPARE(message.takeLast().first().toString(), QStringLiteral("3 episodios en cola"));
+        QCOMPARE(told.takeLast().first().toString(),
+                 QStringLiteral("3 episodios de 3 animes en cola. La cola está en pausa"));
         QTRY_COMPARE(model.selection({a, b, c}).value(QStringLiteral("whole")).toInt(), 0);
 
         QVERIFY(model.removePersonal({c}));
@@ -1872,9 +1876,14 @@ private slots:
         QCOMPARE(value("next").toDouble(), -1.0);
         QVERIFY(value("missing").toList().isEmpty());
 
-        // A download of a work that was not there brings it in.
+        // A download of a work that was not there brings it in, and only the download is told.
+        QSignalSpy told(model.requests(), &DownloadRequests::told);
         model.downloadWork(QStringLiteral("other"), QStringLiteral("Other"), {}, {7});
-        QCOMPARE(added.size(), 2);
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(added.size(), 1);
+        QTRY_VERIFY(model.workState(QStringLiteral("other"), -1)
+                        .value(QStringLiteral("inLibrary"))
+                        .toBool());
         QVERIFY(downloads.activeTaskFor(QStringLiteral("other"), 7));
 
         // Saved from its card, it is in the library and not followed, until it is asked for.
@@ -1883,7 +1892,7 @@ private slots:
             return model.workState(later, -1).value(QLatin1StringView(key)).toBool();
         };
         model.addForLater(later, QStringLiteral("Later"), {});
-        QCOMPARE(added.size(), 3);
+        QCOMPARE(added.size(), 2);
         QTRY_VERIFY(kept("inLibrary") && kept("watchLater"));
         model.setWatchLater({later}, false);
         QTRY_VERIFY(kept("inLibrary") && !kept("watchLater"));
@@ -2448,11 +2457,10 @@ private slots:
         const auto run = QStringLiteral("run");
         QTest::newRow("the menu of a card")
             << Act([=](LibraryModel& model) { model.downloadWork(run, run, {}, {2, 3}); }) << 2;
-        QTest::newRow("a card") << Act([=](LibraryModel& model) {
-            QCOMPARE(model.downloadPendingOf(run), QString());
-        }) << 2;
+        QTest::newRow("a card") << Act([=](LibraryModel& model) { model.downloadPendingOf(run); })
+                                << 2;
         QTest::newRow("all that is left")
-            << Act([](LibraryModel& model) { QCOMPARE(model.downloadPending(), QString()); }) << 3;
+            << Act([](LibraryModel& model) { model.downloadPending(); }) << 3;
         QTest::newRow("several") << Act([=](LibraryModel& model) {
             model.downloadWorks({run, QStringLiteral("one")}, false);
         }) << 3;
@@ -2468,38 +2476,41 @@ private slots:
                                        downloads::TaskOrigin::Manual));
         world.starts = false;
         LibraryModel model(*world.service, *world.manager, *world.api);
+        QSignalSpy told(model.requests(), &DownloadRequests::told);
         act(model);
+        QCOMPARE(told.size(), 1);
+        QVERIFY(!told.first().at(3).toBool());
         QCOMPARE(world.manager->heldCount(), held);
         QVERIFY(world.manager->queueRunning());
         QCOMPARE(world.manager->activeTaskFor(QStringLiteral("before"), 1)->state,
                  downloads::TaskState::Queued);
     }
 
-    // The menu of a card says what it added and waits, once, and nothing when it goes in line.
+    // The menu of a card says what it added and whether it waits.
     void aCardSaysWhatWaits() {
         const auto run = QStringLiteral("run");
         LibraryFixture world;
         QVERIFY(world.add(run, QStringLiteral("Run"), 3));
         LibraryModel model(*world.service, *world.manager, *world.api);
-        QSignalSpy held(&model, &LibraryModel::queuedHeld);
-        model.downloadWork(run, run, {}, {1});
-        QCOMPARE(held.size(), 0);
+        QSignalSpy told(model.requests(), &DownloadRequests::told);
+        const auto asked = [&](const QList<double>& numbers) {
+            told.clear();
+            model.downloadWork(run, run, {}, numbers);
+            return told.size() == 1 ? told.first().first().toString() : QString();
+        };
+        QCOMPARE(asked({1}), QStringLiteral("Episodio 1 de Run en cola"));
         world.starts = false;
-        model.downloadWork(run, run, {}, {2, 3});
-        QCOMPARE(held.size(), 1);
-        QCOMPARE(held.first(), (QVariantList{run, 2}));
-        model.downloadWork(run, run, {}, {2, 3}); // there already
-        QCOMPARE(held.size(), 1);
+        emit world.manager->addingChanged();
+        QCOMPARE(asked({2, 3}), QStringLiteral("2 episodios de Run en Descargas, para más tarde"));
         // One of before that waits from now on is told as well.
         world.manager->pause(world.manager->activeTaskFor(run, 1)->id);
-        model.downloadWork(run, run, {}, {1, 2});
-        QCOMPARE(held.size(), 2);
-        QCOMPARE(held.last(), (QVariantList{run, 1}));
+        QCOMPARE(asked({1, 2}),
+                 QStringLiteral("Episodio 1 de Run en Descargas, para más tarde. 1 ya estaba"));
+        QCOMPARE(world.manager->heldCount(), 3);
         // Out of the library, asking for what is there already does not bring it back.
         QVERIFY(world.service->remove(run));
         model.readAgain();
-        model.downloadWork(run, run, {}, {2});
-        QCOMPARE(held.size(), 2);
+        QCOMPARE(asked({2}), QStringLiteral("Episodio 2 de Run en cola"));
         QVERIFY(!(*world.repo->anime(run))->inLibrary);
     }
 
@@ -2722,8 +2733,7 @@ private slots:
                })
             << true;
         QTest::newRow("in the playlist") << Act([](LibraryFixture& world, const QString& slug) {
-            QVERIFY(world.service->addToPlaylist({.slug = slug, .number = 1},
-                                                 library::UpNext::Place::Last));
+            QVERIFY(world.service->addToPlaylist(slug, {1}, library::UpNext::Place::Last));
         }) << true;
         // It says what was watched, and not when: the work has no activity of today.
         QTest::newRow("its progress in AniList")

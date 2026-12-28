@@ -124,17 +124,10 @@ Item {
             if (play)
                 page.ApplicationWindow.window?.app.continueWatching(slug)
         }
-        function onDownloadConfirmationNeeded(numbers, question, detail, selection) {
-            confirm.ask(question, detail, "Descargar", "Cancelar", () => {
-                page.view.downloadEpisodes(numbers)
-                if (selection)
-                    page.clearSelection()
-            })
-        }
         function onCancelConfirmationNeeded(number, question, detail) {
             const view = page.view
             const several = number < 0 && !view.single
-            const count = several ? Math.max(0, view.episodes.total - view.onDiskCount - view.missingCount) : 0
+            const count = several ? view.unfinishedCount : 0
             const scope = !several ? "Cancelar la descarga"
                           : count === 0 ? "Cancelar descargas"
                           : count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"

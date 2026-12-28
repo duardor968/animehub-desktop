@@ -358,8 +358,9 @@ Stored<void> LibraryService::seen(const QString& slug) {
     return changed(repository_.clearNew(slug), slug);
 }
 
-Stored<void> LibraryService::addToPlaylist(const EpisodeKey& episode, UpNext::Place place) {
-    const auto record = repository_.anime(episode.slug);
+Stored<void> LibraryService::addToPlaylist(const QString& slug, const QList<double>& numbers,
+                                           UpNext::Place place) {
+    const auto record = repository_.anime(slug);
     if (!record) {
         return std::unexpected(record.error());
     }
@@ -371,7 +372,11 @@ Stored<void> LibraryService::addToPlaylist(const EpisodeKey& episode, UpNext::Pl
             return added;
         }
     }
-    return changed(repository_.upNext().put(episode, place), episode.slug);
+    QList<EpisodeKey> episodes;
+    for (const auto number : numbers) {
+        episodes.append({.slug = slug, .number = number});
+    }
+    return changed(repository_.upNext().put(episodes, place), slug);
 }
 
 Stored<int> LibraryService::removeHistory(const QList<qint64>& ids) {

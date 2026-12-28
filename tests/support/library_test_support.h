@@ -26,7 +26,9 @@ struct LibraryFixture {
     QString downloads = root.filePath(QStringLiteral("Anime"));
     QString bin = root.filePath(QStringLiteral("bin"));
     bool starts = true; // whether what is added goes in line at once
-    QMutex lock;        // the cleanup asks from a worker
+    QDateTime heldStart;
+    downloads::DownloadSchedule schedule;
+    QMutex lock; // the cleanup asks from a worker
     QSet<QString> open_files;
     // What the bin answers instead of taking a file.
     std::optional<std::expected<QString, platform::TrashProblem>> bin_answer;
@@ -82,7 +84,9 @@ struct LibraryFixture {
             downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
             [this] {
                 return downloads::DownloadSettings{.directory = downloads,
-                                                   .enqueueStartsQueue = starts};
+                                                   .enqueueStartsQueue = starts,
+                                                   .heldStart = heldStart,
+                                                   .schedule = schedule};
             });
     }
 

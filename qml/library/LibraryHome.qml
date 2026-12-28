@@ -40,34 +40,6 @@ Item {
             ApplicationWindow.window.openAnime(slug) // qmllint disable missing-property
     }
 
-    function downloadOf(slug) {
-        const failure = library.downloadPendingOf(slug)
-        if (failure)
-            app.message(failure, true)
-    }
-
-    // Large batches are confirmed first, as on the web; smaller ones go straight to the queue.
-    function downloadAll() {
-        const episodes = library.pendingCount
-        const series = library.downloadCount
-        const start = () => {
-            const failure = library.downloadPending()
-            if (failure)
-                app.message(failure, true)
-            else
-                app.message(episodes === 1 ? "1 episodio en cola" : episodes + " episodios en cola", false)
-        }
-        if (episodes < 25) {
-            start()
-            return
-        }
-        confirm.ask("¿Descargar " + episodes + " episodios?",
-                    "De " + series + (series === 1 ? " anime" : " animes") + ", en "
-                    + app.settings.nativeDownloadDirectory + ".",
-                    "Descargar", "Cancelar", start)
-    }
-
-    ConfirmDialog { id: confirm }
     WorkMenu {
         id: menu
         app: root.app
@@ -270,7 +242,7 @@ Item {
                     quickAction: "download"
                     quickAtRest: true
                     onClicked: root.activated(model.slug)
-                    onActed: root.downloadOf(model.slug)
+                    onActed: root.library.downloadPendingOf(model.slug)
                     Keys.onMenuPressed: menu.openFor(root.workOf(model), pending)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -290,7 +262,7 @@ Item {
                     fresh: model.fresh
                     quickAction: "download"
                     onClicked: root.activated(model.slug)
-                    onActed: root.downloadOf(model.slug)
+                    onActed: root.library.downloadPendingOf(model.slug)
                     Keys.onMenuPressed: menu.openFor(root.workOf(model), few)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -300,7 +272,7 @@ Item {
 
                 Button {
                     id: all
-                    readonly property string whole: "Descargar " + root.library.pendingCount + " episodios"
+                    readonly property string whole: Theme.downloadLabel(root.library.pendingCount + " episodios")
                     // As much of it as leaves the title whole.
                     function fits(words) {
                         return all.leftPadding + all.icon.width + all.spacing + Math.ceil(measure.advanceWidth(words))
@@ -308,7 +280,7 @@ Item {
                     }
 
                     visible: root.library.downloadCount > 1
-                    text: [whole, "Descargar " + root.library.pendingCount].find(words => fits(words))
+                    text: [whole, Theme.downloadLabel(root.library.pendingCount)].find(words => fits(words))
                           ?? String(root.library.pendingCount)
                     Accessible.name: whole
                     ToolTip.visible: hovered && text !== whole
@@ -316,7 +288,7 @@ Item {
                     ToolTip.timeout: Tokens.tooltipTimeout
                     ToolTip.text: whole
                     icon.source: Theme.source(Theme.icon.download)
-                    onClicked: root.downloadAll()
+                    onClicked: root.library.downloadPending()
 
                     FontMetrics { id: measure; font: all.font }
                 }

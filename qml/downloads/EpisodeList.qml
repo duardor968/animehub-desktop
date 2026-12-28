@@ -11,6 +11,8 @@ Item {
 
     required property DownloadEpisodesModel episodes
     required property DownloadsView downloads
+    // In "Más tarde".
+    property LaterView later: null
     property string slug
     property bool compact: false
     property bool narrow: false
@@ -120,7 +122,8 @@ Item {
                 return
             if (event.modifiers & Qt.AltModifier) {
                 event.accepted = true
-                root.downloads.moveEpisode(line.taskId, step < 0 ? DownloadsView.Up : DownloadsView.Down)
+                if (!root.later)
+                    root.downloads.moveEpisode(line.taskId, step < 0 ? DownloadsView.Up : DownloadsView.Down)
             } else if (currentIndex + step >= 0 && currentIndex + step < count) {
                 event.accepted = true
                 currentIndex += step
@@ -133,6 +136,7 @@ Item {
             width: ListView.view.width
             height: root.rowHeight
             downloads: root.downloads
+            later: root.later
             slug: root.slug
             compact: root.compact
             narrow: root.narrow

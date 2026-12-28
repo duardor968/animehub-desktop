@@ -3,18 +3,21 @@ import AnimeHub
 import AnimeHub.Controls
 
 // A short outcome at the bottom of the window ("12 episodios en cola"), with an optional action
-// such as "Deshacer". It stays above the dialogs, and while the pointer is on it. The keyboard goes
-// back from its action to whoever had it.
+// such as "Deshacer" and, before it, the way out of what it says that waits ("Reanudar cola"). It
+// stays above the dialogs, and while the pointer is on it. The keyboard goes back from its actions to
+// whoever had it.
 Item {
     id: root
 
-    function show(text, problem, actionText, action) {
-        if (!actionText && offer.button.activeFocus)
+    function show(text, problem, actionText, action, wayOutText, wayOut) {
+        if (act.button.activeFocus && !actionText || out.button.activeFocus && !wayOutText)
             giveBack()
         label.text = text
         root.problem = Boolean(problem)
         root.actionText = actionText || ""
         root.action = action || null
+        root.wayOutText = wayOutText || ""
+        root.wayOut = wayOut || null
         shown = true
         timer.restart()
         if (text !== "")
@@ -26,9 +29,12 @@ Item {
     property bool problem: false
     property string actionText
     property var action: null
+    property string wayOutText
+    property var wayOut: null
     // Clear of the bars at the foot of the window; whoever owns them says so.
     property real bottomInset: 24
-    readonly property bool acting: actionText !== ""
+    readonly property bool undoable: shown && actionText === "Deshacer"
+    readonly property bool acting: actionText !== "" || wayOutText !== ""
 
     // Nobody that had the keyboard is there to take it back.
     signal yielded()
@@ -43,7 +49,7 @@ Item {
     property bool held: false
     readonly property Item focused: Window.activeFocusItem
     onFocusedChanged: {
-        if (focused === offer.button) {
+        if (focused === act.button || focused === out.button) {
             holders = behind ?? holders
             behind = null
             held = true
@@ -96,17 +102,23 @@ Item {
     }
 
     function hide() {
-        if (offer.button.activeFocus)
+        if (act.button.activeFocus || out.button.activeFocus)
             giveBack()
         shown = false
         action = null
+        wayOut = null
+    }
+    function undo() { take(action) }
+    function take(action) {
+        hide()
+        action?.()
     }
 
     parent: Overlay.overlay
     x: parent ? Math.round((parent.width - width) / 2) : 0
     y: parent ? parent.height - height - bottomInset : 0
     z: 200
-    width: row.implicitWidth + 18 + (acting ? 14 + offer.width : 18)
+    width: row.implicitWidth + 18 + (acting ? 14 + offers.width : 18)
     height: Math.max(Tokens.controlHeight, row.implicitHeight + 22)
     opacity: shown ? 1 : 0
     visible: opacity > 0
@@ -131,23 +143,33 @@ Item {
         }
         Label {
             id: label
-            width: Math.min(implicitWidth, root.parent ? Math.max(120, root.parent.width - 240) : 600)
+            readonly property real room: (root.parent?.width ?? 840) - 240 - (out.visible ? out.width : 0)
+            width: Math.min(implicitWidth, Math.max(120, Math.min(room, 720)))
             wrapMode: Text.Wrap
             anchors.verticalCenter: parent.verticalCenter
             Accessible.ignored: true
         }
     }
-    NoticeAction {
-        id: offer
+    Row {
+        id: offers
         anchors.right: parent.right
         height: parent.height
-        text: root.actionText
-        button.objectName: "noticeAction"
-        onClicked: {
-            const action = root.action
-            root.hide()
-            if (action)
-                action()
+
+        NoticeAction {
+            id: out
+            height: parent.height
+            roundEnd: !act.visible
+            text: root.wayOutText
+            button.objectName: "noticeWayOut"
+            onClicked: root.take(root.wayOut)
+        }
+        NoticeAction {
+            id: act
+            height: parent.height
+            text: root.actionText
+            button.objectName: "noticeAction"
+            button.hint: root.undoable ? "Deshacer (Ctrl+Z)" : ""
+            onClicked: root.take(root.action)
         }
     }
 

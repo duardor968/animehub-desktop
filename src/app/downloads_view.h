@@ -2,6 +2,7 @@
 #define ANIMEHUB_APP_DOWNLOADS_VIEW_H
 
 #include "app_settings.h"
+#include "download_requests.h"
 #include "download_series_model.h"
 #include "downloads/download_manager.h"
 #include "downloads/keep_ahead.h"
@@ -18,7 +19,8 @@
 namespace animehub::app {
 
 // The Downloads page, by series as in Steam, and the bar at the bottom of the window: the
-// series in line, the completed ones, the download on view and the speed of the session.
+// series in line, the completed ones, the download on view and the speed of the session. What was
+// left for later is LaterView's: nothing here counts it.
 class DownloadsView final : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -32,6 +34,9 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(animehub::app::DownloadSeriesModel* active READ active CONSTANT FINAL)
     // Episodes of the hero series on view, for direct expansion in the Hero section.
     Q_PROPERTY(animehub::app::DownloadEpisodesModel* headerTasks READ headerTasks CONSTANT FINAL)
+
+    // What is asked for again here, and from a notice of the system.
+    Q_PROPERTY(animehub::app::DownloadRequests* requests READ requests CONSTANT FINAL)
 
     // Whether pausing or resuming everything, or retrying the failures, has anything to act on.
     // What JDownloader already transfers is not AnimeHub's to pause.
@@ -159,6 +164,10 @@ public:
     }
     [[nodiscard]] DownloadEpisodesModel* headerTasks() {
         return &header_tasks_;
+    }
+
+    [[nodiscard]] DownloadRequests* requests() {
+        return &requests_;
     }
 
     [[nodiscard]] bool canPauseAll() const {
@@ -472,6 +481,8 @@ private:
                                                     const QList<downloads::Task>& tasks);
     void playEpisode(const QString& slug, double number, const QString& title);
     void follow(const QString& slug);
+    // All but what was left for later.
+    [[nodiscard]] QList<downloads::Task> tasks() const;
     [[nodiscard]] QList<downloads::Task> tasksOf(const QString& slug) const;
 
     // The failed episodes an offer of that kind is about, and the servers it names.
@@ -503,6 +514,7 @@ private:
     playback::Player& player_;
     AppSettings& settings_;
     Shell shell_;
+    DownloadRequests requests_;
     DownloadSeriesModel queue_;
     DownloadSeriesModel completed_;
     DownloadSeriesModel current_;

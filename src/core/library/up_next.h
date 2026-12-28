@@ -66,8 +66,9 @@ public:
     [[nodiscard]] Stored<QList<UpNextEpisode>> episodesOf(const QString& slug) const;
     [[nodiscard]] Stored<bool> contains(const EpisodeKey& key) const;
 
-    // One that is in it already moves there.
+    // One that is in it already moves there. Several keep the order they are given in.
     Stored<void> put(const EpisodeKey& key, Place place);
+    Stored<void> put(const QList<EpisodeKey>& keys, Place place);
     // Before `next`, or to the end without it. Fails when either is no longer in it.
     Stored<void> move(const EpisodeKey& key, const std::optional<EpisodeKey>& next);
     Stored<UpNextBackup> remove(const EpisodeKey& key);

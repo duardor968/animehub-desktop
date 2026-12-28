@@ -4,19 +4,20 @@ import AnimeHub
 import AnimeHub.Controls
 
 // Descargas, by series as in Steam: the queue's own controls, the series on top over its art with
-// the speed of the last minutes, the other ones transferring, the ones in line and the finished
-// ones. Each unfolds into its episodes, with their stills or in one line each.
+// the speed of the last minutes, the other ones transferring, the ones in line, what was left for
+// later and the finished ones. Each unfolds into its episodes, with their stills or in one line each.
 Item {
     id: page
 
     required property AppController app
     readonly property bool underTabs: true
     readonly property DownloadsView downloads: app.downloads
+    readonly property LaterView later: app.later
     readonly property LibraryModel library: app.library
     readonly property bool compact: app.settings.downloadEpisodesStyle === "compact"
     readonly property bool led: downloads.headerMode !== DownloadsView.Idle
     readonly property bool empty: !led && downloads.active.count === 0 && downloads.queue.count === 0
-                                  && downloads.completed.count === 0
+                                  && later.count === 0 && downloads.completed.count === 0
     // With nothing in line, what the library is missing.
     readonly property bool pending: downloads.queue.count === 0 && library.pendingCount > 0
 
@@ -26,12 +27,14 @@ Item {
     // INI settings come back as text.
     property bool activeFolded: String(app.settings.value("downloads/activeFolded", false)) === "true"
     property bool queueFolded: String(app.settings.value("downloads/queueFolded", false)) === "true"
+    property bool laterFolded: String(app.settings.value("downloads/laterFolded", false)) === "true"
     property bool completedFolded: String(app.settings.value("downloads/completedFolded", false)) === "true"
     property bool pendingFolded: false
     onPendingFoldedChanged: release()
     onCompactChanged: release()
     onActiveFoldedChanged: app.settings.setValue("downloads/activeFolded", activeFolded)
     onQueueFoldedChanged: app.settings.setValue("downloads/queueFolded", queueFolded)
+    onLaterFoldedChanged: app.settings.setValue("downloads/laterFolded", laterFolded)
     onCompletedFoldedChanged: app.settings.setValue("downloads/completedFolded", completedFolded)
 
     // Unfolded series, by slug; kept while a series moves between sections.
@@ -44,27 +47,6 @@ Item {
         else
             next[slug] = true
         expanded = next
-    }
-
-    // As the library's "Descargar N episodios": large batches are confirmed first.
-    function downloadPending() {
-        const episodes = library.pendingCount
-        const series = library.downloadCount
-        const start = () => {
-            const failure = library.downloadPending()
-            if (failure)
-                app.message(failure, true)
-            else
-                app.message(episodes === 1 ? "1 episodio en cola" : episodes + " episodios en cola", false)
-        }
-        if (episodes < 25) {
-            start()
-            return
-        }
-        confirm.ask("¿Descargar " + episodes + " episodios?",
-                    "De " + series + (series === 1 ? " anime" : " animes") + ", en "
-                    + app.settings.nativeDownloadDirectory + ".",
-                    "Descargar", "Cancelar", start)
     }
 
     // Asked only when something downloaded is lost with it.
@@ -98,7 +80,7 @@ Item {
     }
 
     // ↑ and ↓ go from a section to the next one open.
-    readonly property list<SeriesSection> parts: [activeSection, queueSection, completedSection]
+    readonly property list<SeriesSection> parts: [activeSection, queueSection, laterSection, completedSection]
     function step(section, way) {
         for (let i = parts.indexOf(section) + way; i >= 0 && i < parts.length; i += way) {
             if (parts[i].open) {
@@ -156,6 +138,8 @@ Item {
             activeSection.focusRow(0, reason)
         else if (queueSection.open)
             queueSection.focusRow(0, reason)
+        else if (laterSection.open)
+            laterSection.focusRow(0, reason)
         else if (pendingRows.count > 0)
             (pendingRows.itemAt(0) as PendingRow).focusRow(reason)
         else if (completedSection.open)
@@ -172,8 +156,8 @@ Item {
     property bool anchoring: false
     // Over the tabs it points at nothing of the page.
     readonly property bool pointed: over.hovered && over.point.position.y >= Tokens.topBarHeight
-    readonly property list<Repeater> lists: [activeSection.repeater, queueSection.repeater, pendingRows,
-                                            completedSection.repeater]
+    readonly property list<Repeater> lists: [activeSection.repeater, queueSection.repeater, laterSection.repeater,
+                                            pendingRows, completedSection.repeater]
     function topOf(item) {
         let top = 0
         for (let up = item; up !== null && up !== scroll.contentItem; up = up.parent)
@@ -342,13 +326,26 @@ Item {
                 compact: page.compact
                 unfolded: page.expanded
                 onSeriesToggled: slug => page.toggle(slug)
-                onMenuRequested: (row, anchor) => seriesMenu.showFor(row, anchor, finished)
+                onMenuRequested: (row, anchor) => {
+                    if (section.later)
+                        laterMenu.showFor(row, anchor)
+                    else
+                        seriesMenu.showFor(row, anchor, finished)
+                }
                 onEpisodeMenuRequested: (series, episode, anchor) => {
+                    if (section.later) {
+                        laterMenu.showForEpisode(episode, anchor)
+                        return
+                    }
                     taskMenu.series = series
                     taskMenu.showFor(episode, anchor)
                 }
-                onEpisodeCancelRequested: (series, episode) =>
-                    page.askCancelEpisode(episode.taskId, episode.label, series, episode.partial)
+                onEpisodeCancelRequested: (series, episode) => {
+                    if (section.later)
+                        section.later.removeEpisode(episode.taskId)
+                    else
+                        page.askCancelEpisode(episode.taskId, episode.label, series, episode.partial)
+                }
                 onStepped: way => page.step(section, way)
                 onReordered: page.release()
                 onRowGone: (row, index) => page.anchorGone(section.repeater, row, index)
@@ -378,6 +375,18 @@ Item {
                     page.queueFolded = !page.queueFolded
                 }
             }
+            Section {
+                id: laterSection
+                title: "Más tarde"
+                series: page.later.series
+                later: page.later
+                folded: page.laterFolded
+                onFoldToggled: {
+                    page.release()
+                    page.laterFolded = !page.laterFolded
+                }
+                tools: LaterTools { later: page.later }
+            }
 
             Column {
                 visible: page.pending
@@ -394,11 +403,11 @@ Item {
                     Button {
                         visible: page.library.pendingCount > 1
                         highlighted: page.empty
-                        text: "Descargar " + page.library.pendingCount + " episodios"
+                        text: Theme.downloadLabel(page.library.pendingCount + " episodios")
                         icon.source: Theme.source(Theme.icon.download)
                         icon.width: 14
                         icon.height: 14
-                        onClicked: page.downloadPending()
+                        onClicked: page.library.downloadPending()
                     }
                 }
                 Repeater {
@@ -409,11 +418,7 @@ Item {
                         width: sections.width
                         compact: page.compact
                         onOpened: page.openAnime(slug)
-                        onDownloadRequested: {
-                            const failure = page.library.downloadPendingOf(slug)
-                            if (failure)
-                                page.app.message(failure, true)
-                        }
+                        onDownloadRequested: page.library.downloadPendingOf(slug)
                     }
                 }
             }
@@ -465,6 +470,18 @@ Item {
         property string series
         downloads: page.downloads
         onCancelRequested: (taskId, label, partial) => page.askCancelEpisode(taskId, label, series, partial)
+    }
+
+    LaterMenu {
+        id: laterMenu
+        later: page.later
+        onAnimeRequested: slug => page.openAnime(slug)
+    }
+    // How much it takes is looked for while it is there to be read.
+    Binding {
+        target: page.later
+        property: "active"
+        value: page.visible && !page.laterFolded && page.downloads.windowShown
     }
 
     ConfirmDialog { id: confirm }

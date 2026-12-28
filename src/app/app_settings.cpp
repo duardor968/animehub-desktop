@@ -33,6 +33,7 @@ constexpr int kMinConcurrent = 1;
 constexpr int kMaxConcurrent = 6;
 const auto kQueueRunning = QStringLiteral("downloads/queueRunning");
 const auto kEnqueueStartsQueue = QStringLiteral("downloads/enqueueStartsQueue");
+const auto kLaterStartMs = QStringLiteral("downloads/laterStartMs");
 const auto kScheduleMode = QStringLiteral("downloads/scheduleMode");
 const auto kScheduleStartMinute = QStringLiteral("downloads/scheduleStartMinute");
 const auto kScheduleEndMinute = QStringLiteral("downloads/scheduleEndMinute");
@@ -87,6 +88,7 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kConcurrent, {&S::maxConcurrentChanged}},
         {kQueueRunning, {&S::queueRunningChanged}},
         {kEnqueueStartsQueue, {&S::enqueueStartsQueueChanged}},
+        {kLaterStartMs, {&S::laterStartChanged}},
         {kScheduleMode, {&S::scheduleChanged}},
         {kScheduleStartMinute, {&S::scheduleChanged}},
         {kScheduleEndMinute, {&S::scheduleChanged}},
@@ -677,6 +679,19 @@ void AppSettings::setEnqueueStartsQueue(bool enabled) {
     write(kEnqueueStartsQueue, enabled);
 }
 
+QDateTime AppSettings::laterStart() const {
+    bool ok = false;
+    const qint64 ms = settings_.value(kLaterStartMs).toLongLong(&ok);
+    return ok && ms > 0 ? QDateTime::fromMSecsSinceEpoch(ms) : QDateTime();
+}
+
+void AppSettings::setLaterStart(const QDateTime& at) {
+    const qint64 ms = at.isValid() ? at.toMSecsSinceEpoch() : 0;
+    if (ms != settings_.value(kLaterStartMs, qint64{0}).toLongLong()) {
+        write(kLaterStartMs, ms);
+    }
+}
+
 int AppSettings::scheduleMode() const {
     bool ok = false;
     const int raw = settings_.value(kScheduleMode, 0).toInt(&ok);
@@ -933,6 +948,7 @@ downloads::DownloadSettings AppSettings::downloads() const {
             .jdEndpoint = QUrl(jdEndpoint()),
             .jdDeviceId = jdownloaderDevice(),
             .enqueueStartsQueue = enqueueStartsQueue(),
+            .heldStart = laterStart(),
             .schedule = downloadSchedule()};
 }
 

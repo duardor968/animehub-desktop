@@ -35,6 +35,8 @@ FocusScope {
     required property string partial
 
     required property DownloadsView downloads
+    // In "Más tarde".
+    property LaterView later: null
     property string slug
     property bool compact: false
     property bool narrow: false
@@ -54,11 +56,11 @@ FocusScope {
     readonly property bool completed: stateGroup === "completed"
     readonly property bool running: stateGroup === "running"
     readonly property bool failed: stateGroup === "failed"
-    readonly property bool held: !downloads.queueRunning || downloads.scheduleBlocked
+    readonly property bool held: !later && (!downloads.queueRunning || downloads.scheduleBlocked)
     // One JDownloader never answered about may be there still: it is not taken out.
     readonly property bool canRemove: failed && canRetry
     readonly property string mainAction: completed ? (hasFile ? "play" : "") : canRetry || canRetryNow ? "retry"
-                                         : canResume ? "resume" : canPause ? "pause" : ""
+                                         : later ? "start" : canResume ? "resume" : canPause ? "pause" : ""
     readonly property string fullTitle: title !== "" ? label + " · " + title : label
     readonly property Item menuAnchor: more.visible ? more : line
 
@@ -83,7 +85,12 @@ FocusScope {
     signal cancelRequested()
 
     function focusLine(reason) { line.forceActiveFocus(reason) }
-    function retry() { downloads.retry(taskId) }
+    function retry() {
+        if (later)
+            later.lookAgain(slug)
+        else
+            downloads.retry(taskId)
+    }
 
     HoverHandler { id: over }
     TapHandler {
@@ -178,7 +185,7 @@ FocusScope {
         text: root.status
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        color: root.failed ? Tokens.danger : root.canRetryNow ? Tokens.warning : Tokens.muted
+        color: root.failed || root.later && root.canRetry ? Tokens.danger : root.canRetryNow ? Tokens.warning : Tokens.muted
         font.pixelSize: Tokens.metaSize
         font.features: ({ "tnum": 1 })
         Accessible.ignored: true
@@ -266,6 +273,7 @@ FocusScope {
             readonly property var way: ({
                 play: ["Ver", Theme.icon.play, () => root.downloads.play(root.taskId)],
                 retry: [root.canRetryNow ? "Reintentar ahora" : "Reintentar", Theme.icon.retry, root.retry],
+                start: ["Descargar", Theme.icon.download, () => root.later.startEpisode(root.taskId)],
                 resume: ["Reanudar", Theme.icon.download, () => root.downloads.resume(root.taskId)],
                 pause: ["Pausar", Theme.icon.pause, () => root.downloads.pause(root.taskId)]
             })[root.mainAction] ?? ["", "", null]
@@ -279,7 +287,8 @@ FocusScope {
             readonly property bool finds: root.completed && root.hasFile
 
             visible: finds || root.canCancel || root.canRemove
-            text: finds ? "Mostrar en la carpeta" : root.canRemove ? "Quitar de la lista" : "Cancelar la descarga"
+            text: finds ? "Mostrar en la carpeta" : root.later ? "Quitar de Más tarde"
+                  : root.canRemove ? "Quitar de la lista" : "Cancelar la descarga"
             icon.source: Theme.source(finds ? Theme.icon.folder : Theme.icon.cancel)
             onClicked: {
                 if (finds)

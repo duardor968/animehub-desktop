@@ -25,17 +25,6 @@ Item {
 
     function enter(reason) { if (!empty) rows.forceActiveFocus(reason) }
 
-    // As for a whole library: many at once are asked first.
-    function downloadMissing() {
-        if (list.missingCount < 25) {
-            list.downloadMissing()
-            return
-        }
-        confirm.ask("¿Descargar " + list.missingCount + " episodios?",
-                    "Se guardarán en " + app.settings.downloadDirectory + ".",
-                    "Descargar", "Cancelar", () => list.downloadMissing())
-    }
-
     Keys.onEscapePressed: {
         if (rows.carrying)
             rows.release()
@@ -53,7 +42,6 @@ Item {
     }
     onEmptyChanged: Qt.callLater(keepKeyboard)
 
-    ConfirmDialog { id: confirm }
     PlaylistMenu {
         id: menu
         list: root.list
@@ -91,11 +79,11 @@ Item {
             id: ask
             objectName: tools.brief ? "" : "downloadPlaylist"
             wanted: root.list.missingCount > 1 && (!tools.brief || !root.list.playable)
-            text: "Descargar " + root.list.missingCount
+            text: Theme.downloadLabel(root.list.missingCount)
             icon.source: Theme.source(Theme.icon.download)
-            Accessible.name: "Descargar " + root.list.missingCount + " episodios"
+            Accessible.name: Theme.downloadLabel(root.list.missingCount + " episodios")
             Keys.onTabPressed: event => tools.onward(event)
-            onClicked: root.downloadMissing()
+            onClicked: root.list.downloadMissing()
         }
         Button {
             objectName: tools.brief ? "" : "clearPlaylist"

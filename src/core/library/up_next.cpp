@@ -239,25 +239,32 @@ Stored<bool> UpNext::contains(const EpisodeKey& key) const {
 }
 
 Stored<void> UpNext::put(const EpisodeKey& key, Place where) {
+    return put(QList<EpisodeKey>{key}, where);
+}
+
+Stored<void> UpNext::put(const QList<EpisodeKey>& keys, Place where) {
     return database_.transaction([&]() -> Stored<void> {
         if (auto held = hold(database_); !held) {
             return held;
         }
-        std::optional<EpisodeKey> next;
+        std::optional<EpisodeKey> next; // the first of the others: they go before it
         if (where == Place::First) {
-            auto first = database_.run(
-                QStringLiteral("SELECT slug, number FROM up_next ORDER BY position LIMIT 1"));
-            if (!first) {
-                return failed(first.error());
+            const auto order = orderOf(database_);
+            if (!order) {
+                return failed(order.error());
             }
-            if (first->next()) {
-                next = {.slug = first->value(0).toString(), .number = first->value(1).toDouble()};
+            for (qsizetype i = 0; i < order->size() && !next; ++i) {
+                if (!keys.contains(order->at(i).key)) {
+                    next = order->at(i).key;
+                }
             }
         }
-        if (next == key) {
-            return {}; // the first already
+        for (const auto& key : keys) {
+            if (auto placed = place(database_, key, next); !placed) {
+                return placed;
+            }
         }
-        return place(database_, key, next);
+        return {};
     });
 }
 

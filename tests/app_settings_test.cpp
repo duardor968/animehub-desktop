@@ -1,4 +1,5 @@
 #include "app/app_settings.h"
+#include "backup/settings_copy.h"
 #include "platform/autostart.h"
 
 #include <QDateTime>
@@ -465,6 +466,55 @@ private slots:
         QCOMPARE(reloaded.maxConcurrent(), 5);
         QVERIFY(!reloaded.downloads().enqueueStartsQueue);
         QCOMPARE(reloaded.downloads().maxConcurrent, 5);
+    }
+
+    // «Encolar e iniciar», as 0.7.1 and the test package left it, is «Al añadir descargas».
+    void whatAddingDoesComesFromOlderVersions() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("[downloads]\nenqueueStartsQueue=false\nqueueRunning=false\n");
+        file.close();
+        AppSettings settings(path, root.path());
+        QVERIFY(!settings.downloads().enqueueStartsQueue);
+        QVERIFY(!settings.queueRunning()); // it paused the queue; paused it stays
+        QVERIFY(!settings.downloads().heldStart.isValid());
+
+        // And so is what their copies bring.
+        for (const bool starts : {true, false}) {
+            const auto restored = root.filePath(QStringLiteral("restored.ini"));
+            QVERIFY(backup::writeSettings(
+                restored, {{QStringLiteral("downloads/enqueueStartsQueue"),
+                            starts ? QStringLiteral("true") : QStringLiteral("false")}}));
+            QCOMPARE(AppSettings(restored, root.path()).enqueueStartsQueue(), starts);
+        }
+    }
+
+    // The hour of what is left for later: kept, one signal for each change, and none left at last.
+    void theHourOfWhatIsLeftForLaterPersists() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.ini"));
+        const auto at = QDateTime(QDate(2026, 12, 28), QTime(23, 0));
+        {
+            AppSettings settings(path, root.path());
+            SettingsSignals changed_spy(settings);
+            QVERIFY(!settings.laterStart().isValid());
+            settings.setLaterStart({});
+            QCOMPARE(changed_spy.size(), 0);
+            settings.setLaterStart(at);
+            settings.setLaterStart(at);
+            QCOMPARE(changed_spy.size(), 1);
+            QCOMPARE(changed_spy.count("laterStartChanged"), 1);
+        }
+        AppSettings settings(path, root.path());
+        QCOMPARE(settings.laterStart(), at);
+        QCOMPARE(settings.downloads().heldStart, at);
+        settings.setLaterStart({});
+        QVERIFY(!settings.laterStart().isValid());
+        QVERIFY(!settings.downloads().heldStart.isValid());
     }
 
     void downloadSchedulePersistsHelpersAndSanitizes() {

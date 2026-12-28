@@ -100,12 +100,13 @@ void NoticeActions::reveal(const NoticeTarget::Episodes& item) const {
 }
 
 void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
-    int going = 0;   // new in the queue, or going on
-    int waiting = 0; // works already in the queue
-    int there = 0;   // works on disk
-    int gone = 0;    // works out of the library
+    auto& downloads = host_.downloads;
+    QList<DownloadRequests::Work> works;
+    int episodes = 0;
+    bool moves = false; // something of it goes in, or on
     bool held = false;
-    QString problem;
+    int there = 0; // works on disk
+    int gone = 0;  // works out of the library
     for (const auto& item : items) {
         const auto anime = found(host_.library.entry(item.slug));
         if (!anime || !anime->inLibrary) {
@@ -114,43 +115,50 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
         }
         QList<double> missing;
         for (const auto number : item.numbers) {
-            if (!onDisk(found(host_.library.episode(item.slug, number)))) {
-                missing.append(number);
+            if (onDisk(found(host_.library.episode(item.slug, number)))) {
+                continue;
             }
+            missing.append(number);
+            const auto task = downloads.activeTaskFor(item.slug, number);
+            // The notice is not where what was left for later starts, while that is what it does.
+            const bool kept = task && task->held && host_.requests.later();
+            held = held || kept;
+            moves = moves || !task || task->state == TaskState::Failed ||
+                    (task->state == TaskState::Paused && !kept);
         }
         if (missing.isEmpty()) {
             ++there;
             continue;
         }
-        const auto queued = host_.downloads.enqueueMany(item.slug, missing, anime->title,
-                                                        downloads::TaskOrigin::Manual);
-        if (!queued) {
-            problem = display::storageError(queued.error());
-            continue;
-        }
-        host_.follow(item.slug);
-        const auto moved = queued->added + queued->restarted;
-        going += moved;
-        waiting += moved == 0 ? 1 : 0;
-        held = held || !queued->started;
+        episodes += static_cast<int>(missing.size());
+        works.append({.slug = item.slug,
+                      .title = anime->title,
+                      .numbers = missing,
+                      .single = anime->episodeCount.value_or(0) == 1,
+                      .join = [this, slug = item.slug]() -> library::Stored<void> {
+                          host_.follow(slug);
+                          return {};
+                      }});
     }
-    if (!problem.isEmpty() || held) {
-        host_.showDownloads(); // where the queue says why it waits
-        if (!problem.isEmpty()) {
-            host_.say(problem, true);
+    if (!works.isEmpty()) {
+        // Where what waits says why, and what has to be asked first is asked.
+        const bool waits = held || host_.requests.later() || !downloads.queueRunning() ||
+                           downloads.scheduleBlocked() || !downloads.transfersEnabled() ||
+                           episodes >= DownloadRequests::kConfirmFrom;
+        if (waits || !moves) {
+            host_.showDownloads();
+        }
+        if (moves) {
+            host_.requests.ask(works); // it says how it went; its end makes another notice
+        } else if (!waits) {
+            host_.say(episodes == 1 ? QStringLiteral("El episodio ya está en la cola")
+                                    : QStringLiteral("Los episodios ya están en la cola"),
+                      false);
         }
         return;
     }
-    if (going > 0) {
-        return; // its end makes another notice
-    }
     const bool one = items.size() == 1 && items.first().numbers.size() == 1;
-    if (waiting > 0) {
-        host_.showDownloads();
-        host_.say(one ? QStringLiteral("El episodio ya está en la cola")
-                      : QStringLiteral("Los episodios ya están en la cola"),
-                  false);
-    } else if (gone == 0) {
+    if (gone == 0) {
         explain(items, one ? QStringLiteral("El episodio ya está descargado")
                            : QStringLiteral("Los episodios ya están descargados"));
     } else if (there == 0) {

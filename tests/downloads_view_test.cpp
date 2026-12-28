@@ -2212,8 +2212,8 @@ private slots:
         QCOMPARE(line(), QStringLiteral("a|dbc"));
     }
 
-    // «Volver a descargar» for later is held, with the queue as it was, and «Reanudar todo» is what
-    // the bar offers when nothing else is left.
+    // «Volver a descargar» for later is held, with the queue as it was: the list and the actions of
+    // the queue leave it where it is.
     void whatIsDownloadedAgainForLaterIsHeld() {
         Fixture f;
         QVERIFY(f.open());
@@ -2227,9 +2227,19 @@ private slots:
         QCOMPARE(f.manager->heldCount(), 2);
         QVERIFY(f.manager->queueRunning());
         QVERIFY(f.settings->queueRunning());
-        QTRY_COMPARE(view.queueActionText(), QStringLiteral("Reanudar todo"));
+        QTRY_COMPARE(view.completed()->rowCount(), 0);
+        QCOMPARE(view.queue()->rowCount() + view.active()->rowCount(), 0);
+        QVERIFY(!view.barVisible());
+        QVERIFY(!view.canResumeAll());
+        QCOMPARE(view.queueActionText(), QStringLiteral("Pausar cola"));
         view.toggleQueueRunning();
-        QCOMPARE(f.manager->heldCount(), 0);
+        QCOMPARE(view.queueActionText(), QStringLiteral("Reanudar cola"));
+        view.toggleQueueRunning();
+        view.resumeAll();
+        view.retryAllFailed();
+        view.resumeSeries(QStringLiteral("a"));
+        view.cancelSeries(QStringLiteral("a"));
+        QCOMPARE(f.manager->heldCount(), 2);
         QVERIFY(f.manager->queueRunning());
     }
 

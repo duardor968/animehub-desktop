@@ -105,6 +105,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/catalog_view.h
   src/app/display.cpp
   src/app/display.h
+  src/app/download_requests.cpp
+  src/app/download_requests.h
   src/app/download_series_model.cpp
   src/app/download_series_model.h
   src/app/downloads_view.cpp
@@ -121,6 +123,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/input_modality.h
   src/app/jdownloader_view.cpp
   src/app/jdownloader_view.h
+  src/app/later_view.cpp
+  src/app/later_view.h
   src/app/library_model.cpp
   src/app/library_model.h
   src/app/library_turn.cpp
@@ -247,7 +251,11 @@ qt_add_qml_module(animehub-desktop
     qml/downloads/DownloadsPage.qml
     qml/downloads/EpisodeLine.qml
     qml/downloads/EpisodeList.qml
+    qml/downloads/HourField.qml
     qml/downloads/JDownloaderSetup.qml
+    qml/downloads/LaterMenu.qml
+    qml/downloads/LaterStart.qml
+    qml/downloads/LaterTools.qml
     qml/downloads/LeadSeries.qml
     qml/downloads/LimitPopup.qml
     qml/downloads/PendingRow.qml

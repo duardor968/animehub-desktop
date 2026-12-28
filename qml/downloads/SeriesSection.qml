@@ -16,6 +16,8 @@ Column {
     property string title
     property bool folded: false
     property bool finished: false
+    // "Más tarde": what was added without starting.
+    property LaterView later: null
     property bool sortable: false
     property bool compact: false
     // Unfolded series, by slug.
@@ -61,6 +63,7 @@ Column {
         width: root.width
         title: root.title
         count: root.series.count
+        details: later ? [[later.summary], [later.problem, Tokens.danger]] : []
         folded: root.folded
         onToggled: root.foldToggled()
     }
@@ -93,6 +96,7 @@ Column {
                     width: list.width
                     downloads: root.downloads
                     finished: root.finished
+                    later: root.later
                     compact: root.compact
                     sortable: root.sortable && root.series.count > 1
                     expanded: root.unfolded[slug] === true

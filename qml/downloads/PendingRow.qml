@@ -83,11 +83,11 @@ Item {
         anchors.rightMargin: -6
         anchors.verticalCenter: parent.verticalCenter
         flat: true
-        text: "Descargar"
+        text: Theme.downloadLabel()
         icon.source: Theme.source(Theme.icon.download)
         icon.width: 14
         icon.height: 14
-        Accessible.name: "Descargar, " + root.title
+        Accessible.name: text + ", " + root.title
         onClicked: root.downloadRequested()
     }
 }

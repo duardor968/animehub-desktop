@@ -102,7 +102,7 @@ class AnimeView final : public QObject {
     Q_PROPERTY(QString binWatchedDetail READ binWatchedDetail CONSTANT FINAL)
 
     // Dual-Role main action: Play when the target episode is on disk (paired with the secondary
-    // batch download SplitButton whenever others are missing); otherwise stays on global
+    // batch download button whenever others are missing); otherwise stays on global
     // DownloadAll while unqueued unwatched episodes remain, switching to PauseAll/ResumeAll/Failed
     // only once every one is already in the queue. Single-episode works follow their one task.
     // With everything watched: NextSeason when a sequel can be watched, else its downloads if any,
@@ -118,16 +118,20 @@ class AnimeView final : public QObject {
     Q_PROPERTY(double primaryProgress READ primaryProgress NOTIFY actionChanged)
     // True when primaryAction is Play and unqueued unwatched episodes remain to download.
     Q_PROPERTY(bool showSecondaryDownload READ showSecondaryDownload NOTIFY actionChanged)
-    // Label for the batch download SplitButton: "Descargar ep. 5", "Descargar restantes (7)", or
-    // "Descargar todo (8)".
+    // Label for the batch download button: "Descargar ep. 5", "Descargar restantes (7)", or
+    // "Descargar todo (8)"; the same with "Añadir … a descargas" when that leaves them for later.
     Q_PROPERTY(QString batchDownloadText READ batchDownloadText NOTIFY actionChanged)
-    // Episodes neither on disk nor on their way; of those, the unwatched ones.
+    // Episodes that can be downloaded: neither on disk nor on their way. Of those, the unwatched
+    // ones. And whether asking for the first ones leaves them for later.
     Q_PROPERTY(int missingCount READ missingCount NOTIFY actionChanged)
     Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY actionChanged)
+    Q_PROPERTY(bool missingLater READ missingLater NOTIFY actionChanged FINAL)
     Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
     Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
     Q_PROPERTY(double lastNumber READ lastNumber NOTIFY actionChanged)
-    Q_PROPERTY(bool hasDownloads READ hasDownloads NOTIFY actionChanged) // unfinished ones
+    // Unfinished ones, but for what was left for later.
+    Q_PROPERTY(bool hasDownloads READ hasDownloads NOTIFY actionChanged)
+    Q_PROPERTY(int unfinishedCount READ unfinishedCount NOTIFY actionChanged FINAL)
     Q_PROPERTY(bool watchedOnDisk READ watchedOnDisk NOTIFY actionChanged)
     Q_PROPERTY(int onDiskCount READ onDiskCount NOTIFY actionChanged)
     // Something is watched or under way.
@@ -171,6 +175,8 @@ class AnimeView final : public QObject {
     // Where its downloads go; looked for again only when something can move it.
     Q_PROPERTY(QString downloadFolder READ downloadFolder NOTIFY downloadFolderChanged)
     Q_PROPERTY(animehub::app::EpisodeModel* episodes READ episodes CONSTANT FINAL)
+    // What is asked to download here.
+    Q_PROPERTY(animehub::app::DownloadRequests* requests READ requests CONSTANT FINAL)
     Q_PROPERTY(animehub::app::CardModel* related READ related CONSTANT FINAL)
 
 public:
@@ -253,18 +259,25 @@ public:
     [[nodiscard]] bool showSecondaryDownload() const;
     [[nodiscard]] QString batchDownloadText() const;
     [[nodiscard]] int missingCount() const {
-        return static_cast<int>(summary_.missing.size());
+        return static_cast<int>(summary_.missing.numbers.size());
     }
     [[nodiscard]] int unwatchedMissingCount() const {
-        return static_cast<int>(summary_.unwatchedMissing.size());
+        return static_cast<int>(summary_.unwatchedMissing.numbers.size());
+    }
+    [[nodiscard]] bool missingLater() const {
+        return summary_.missing.later;
     }
     [[nodiscard]] double firstMissing() const {
-        return summary_.missing.isEmpty() ? firstNumber() : summary_.missing.first();
+        return summary_.missing.numbers.isEmpty() ? firstNumber()
+                                                  : summary_.missing.numbers.first();
     }
     [[nodiscard]] double firstNumber() const;
     [[nodiscard]] double lastNumber() const;
+    [[nodiscard]] int unfinishedCount() const {
+        return summary_.batchTotal - summary_.batchDone;
+    }
     [[nodiscard]] bool hasDownloads() const {
-        return summary_.batchTotal > summary_.batchDone;
+        return unfinishedCount() > 0;
     }
     [[nodiscard]] bool watchedOnDisk() const {
         return summary_.watchedOnDisk;
@@ -312,6 +325,9 @@ public:
     [[nodiscard]] EpisodeModel* episodes() {
         return &episodes_;
     }
+    [[nodiscard]] DownloadRequests* requests() {
+        return &requests_;
+    }
     [[nodiscard]] CardModel* related() {
         return &related_;
     }
@@ -327,13 +343,10 @@ public:
     Q_INVOKABLE void primary();
     Q_INVOKABLE void play(double number);
     Q_INVOKABLE void download(double number);
-    // Each asks first from 25 episodes on (downloadConfirmationNeeded); what is queued can be
-    // taken back with undo(), unless it does not start at once (queuedHeld).
+    // Through `requests`, which asks first when they are many and says how it went.
     Q_INVOKABLE void downloadMissing();
     Q_INVOKABLE void downloadUnwatched();
     Q_INVOKABLE void downloadSelection();
-    // Without asking: the caller already showed what and how many.
-    Q_INVOKABLE void downloadEpisodes(const QList<double>& numbers);
     Q_INVOKABLE void downloadRange(double from, double to);
     Q_INVOKABLE int missingBetween(double from, double to) const;
     Q_INVOKABLE void pauseSeries();
@@ -411,12 +424,6 @@ signals:
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
     void addedToLibrary(const QString& slug, const QString& title);
-    // Manual enqueue did not immediately start transferring (queue paused, outside schedule, or
-    // "Encolar e iniciar" disabled), so the shell can offer "Forzar descarga" at once.
-    void queuedHeld(const QString& slug, int count);
-    // `selection`: the numbers come from the selection, which empties once they are queued.
-    void downloadConfirmationNeeded(const QList<double>& numbers, const QString& question,
-                                    const QString& detail, bool selection);
     // `number` < 0: the whole series.
     void cancelConfirmationNeeded(double number, const QString& question, const QString& detail);
 
@@ -426,8 +433,9 @@ private:
         std::optional<double> target;       // the episode the main button acts on
         std::optional<downloads::Task> job; // its unfinished download
         int place = 0;                      // queued: its place among those waiting for a slot
-        QList<double> missing;
-        QList<double> unwatchedMissing;
+        DownloadRequests::Offer missing;
+        DownloadRequests::Offer unwatchedMissing;
+        int held = 0; // left for later
         int watched = 0;
         int onDisk = 0;
         qint64 diskBytes = 0;
@@ -436,7 +444,7 @@ private:
         bool running = false;
         bool paused = false;
         bool transferring = false; // a file is found, transferred or checked
-        int active = 0;            // unfinished downloads that are not failed
+        int active = 0;            // unfinished downloads that are not failed nor held
         QDateTime retryAt;         // valid when what runs only waits to try again
         int batchDone = 0;
         int batchTotal = 0;
@@ -463,7 +471,9 @@ private:
     // Announces the groups of properties that changed since the last time.
     void notifyChanges();
     void report(const storage::Stored<void>& result);
-    void request(const QList<double>& numbers, bool selection = false);
+    library::Stored<void> join();
+    void request(const QList<double>& numbers, std::function<void()> then = {},
+                 bool confirmed = false);
     [[nodiscard]] const library::AnimeRecord& source() const;
     [[nodiscard]] QString folderPath() const;
     [[nodiscard]] Summary summarize() const;
@@ -509,6 +519,7 @@ private:
     std::optional<schedule::Next> next_airing_; // from the home's weekly schedule
     std::optional<library::NextSeason> next_season_;
     QList<downloads::Task> tasks_; // every task of this anime, finished ones too
+    DownloadRequests requests_;
     EpisodeModel episodes_;
     CardModel related_;
     HistoryView history_;

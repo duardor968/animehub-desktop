@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_APP_UP_NEXT_VIEW_H
 #define ANIMEHUB_APP_UP_NEXT_VIEW_H
 
+#include "download_requests.h"
 #include "downloads/download_manager.h"
 #include "library/library_service.h"
 #include "playback/player.h"
@@ -38,6 +39,7 @@ class UpNextView final : public QAbstractListModel {
     Q_PROPERTY(int missingCount READ missingCount NOTIFY summaryChanged FINAL)
     // Of what it goes on with: the first with its file, or the first.
     Q_PROPERTY(QUrl posterUrl READ posterUrl NOTIFY summaryChanged FINAL)
+    Q_PROPERTY(animehub::app::DownloadRequests* requests READ requests CONSTANT FINAL)
     // On view: what is on disk is looked at again.
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged FINAL)
 
@@ -53,8 +55,8 @@ public:
         StillRole,    // the episode's picture, or the work's
         ProgressRole, // watched, or downloaded while it is; < 0 hides the bar
         ProblemRole,  // the detail says something went wrong
-        // What it calls for, by PlayDisc's names: "play", "download", "retry", "resume", "pause",
-        // or nothing. And by its label: "Volver a descargar".
+        // What it calls for, by PlayDisc's names: "play", "download", "start", "retry", "resume",
+        // "pause", or nothing. And by its label: "Volver a descargar".
         ActionRole,
         ActionTextRole,
     };
@@ -82,12 +84,17 @@ public:
     }
     void setActive(bool active);
 
+    [[nodiscard]] DownloadRequests* requests() {
+        return &requests_;
+    }
+
     // -1 when it is not in it.
     Q_INVOKABLE int rowOf(const QString& slug, double number) const;
     // "Reproducir a continuación": first of the list. "Añadir a la lista de reproducción": last.
     // One that is in it moves.
-    Q_INVOKABLE void playNext(const QString& slug, double number);
-    Q_INVOKABLE void append(const QString& slug, double number);
+    // Several go in the order given, with one undo.
+    Q_INVOKABLE void playNext(const QString& slug, const QList<double>& numbers);
+    Q_INVOKABLE void append(const QString& slug, const QList<double>& numbers);
     Q_INVOKABLE void removeEpisode(const QString& slug, double number);
 
     // From the first one with its file, or from a row's.
@@ -113,9 +120,6 @@ signals:
     void activeChanged();
     void message(const QString& text, bool problem);
     void undoable(const QString& text);
-    // Queued, but it does not start at once: it is held, or the queue is stopped or outside its
-    // schedule.
-    void queuedHeld(const QString& slug, int count);
 
 private:
     friend struct RowReconcile;
@@ -158,17 +162,18 @@ private:
     void lookAtFiles(bool all);
     [[nodiscard]] QString named(const library::EpisodeKey& key, const QString& alone,
                                 const QString& after) const;
-    void put(const QString& slug, double number, library::UpNext::Place place);
+    void put(const QString& slug, const QList<double>& numbers, library::UpNext::Place place);
     void moveRow(int from, int to);
     void taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text);
     void playRows(int first, bool skipping);
-    // Whether they are in the queue.
-    bool download(const QString& slug, const QString& title, const QList<double>& numbers);
+    [[nodiscard]] DownloadRequests::Work askedOf(const library::UpNextEpisode& episode,
+                                                 const QList<double>& numbers);
     bool report(const storage::Stored<void>& result);
 
     library::LibraryService& library_;
     downloads::DownloadManager& downloads_;
     playback::Player& player_;
+    DownloadRequests requests_;
     QList<Row> rows_;
     Summary summary_;
     QHash<QString, bool> on_disk_; // by path, as last seen; one not seen yet counts as there

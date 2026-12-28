@@ -45,6 +45,8 @@ FocusScope {
     required property DownloadsView downloads
     // In "Completadas".
     property bool finished: false
+    // In "Más tarde": it is started, not moved nor paused.
+    property LaterView later: null
     // In "A continuación", with others.
     property bool sortable: false
     property bool compact: false
@@ -63,7 +65,8 @@ FocusScope {
     readonly property int headHeight: compact ? 48 : aside !== "" ? 98 : 80
     // [text, colour], in order.
     readonly property var line: {
-        const parts = running ? [[summary], [runningSpeedText], [problemText, tone], [amountText]]
+        const parts = later ? [[summary], [amountText], [problemText, tone]]
+                      : running ? [[summary], [runningSpeedText], [problemText, tone], [amountText]]
                               : [[problemText, tone], [summary], [amountText]]
         if (compact)
             parts.push([aside])
@@ -119,7 +122,7 @@ FocusScope {
         const list = episodes.item as EpisodeList
         const inside = list !== null && list.entered
         if (event.modifiers & Qt.AltModifier) {
-            if (!finished && !inside)
+            if (!finished && !later && !inside)
                 downloads.move(slug, step < 0 ? DownloadsView.Up : DownloadsView.Down)
         } else if (step > 0 && !inside && list !== null) {
             list.enter()
@@ -324,7 +327,7 @@ FocusScope {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
 
-            Loader { sourceComponent: root.finished ? whenFinished : whenInLine }
+            Loader { sourceComponent: root.finished ? whenFinished : root.later ? whenLater : whenInLine }
             ToolButton {
                 id: moreOptions
                 display: AbstractButton.IconOnly
@@ -378,6 +381,20 @@ FocusScope {
         }
     }
     Component {
+        id: whenLater
+
+        // With no server for any of them, looked for again.
+        Button {
+            flat: true
+            text: root.canRetry ? "Reintentar" : "Descargar"
+            icon.source: Theme.source(root.canRetry ? Theme.icon.retry : Theme.icon.download)
+            icon.width: 14
+            icon.height: 14
+            Accessible.name: text + ", " + root.title
+            onClicked: root.canRetry ? root.later.lookAgain(root.slug) : root.later.start(root.slug)
+        }
+    }
+    Component {
         id: whenFinished
 
         Row {
@@ -386,7 +403,7 @@ FocusScope {
             Button {
                 visible: root.filesGone || root.watchText !== ""
                 flat: true
-                text: root.filesGone ? "Volver a descargar" : root.watchText
+                text: root.filesGone ? Theme.againLabel : root.watchText
                 icon.source: Theme.source(root.filesGone ? Theme.icon.download : Theme.icon.play)
                 icon.width: 14
                 icon.height: 14
@@ -433,6 +450,7 @@ FocusScope {
             sourceComponent: EpisodeList {
                 episodes: root.tasks
                 downloads: root.downloads
+                later: root.later
                 slug: root.slug
                 compact: root.compact
                 narrow: root.narrow

@@ -1,6 +1,7 @@
 #ifndef ANIMEHUB_APP_NOTICE_ACTIONS_H
 #define ANIMEHUB_APP_NOTICE_ACTIONS_H
 
+#include "download_requests.h"
 #include "downloads/download_manager.h"
 #include "library/library_repository.h"
 #include "notices.h"
@@ -21,6 +22,7 @@ public:
     struct Host {
         library::LibraryRepository& library;
         downloads::DownloadManager& downloads;
+        DownloadRequests& requests;
         // Each of these brings the window to the front.
         std::function<void()> showWindow;
         std::function<void(const QString& slug)> showAnime;

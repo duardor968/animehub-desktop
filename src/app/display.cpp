@@ -470,6 +470,13 @@ QString pastDay(const QDate& day, const QDate& today) {
     return name + QStringLiteral(", ") + date;
 }
 
+QString downloadLabel(bool later, const QString& what, int count) {
+    const auto object = what.isEmpty() ? QString() : QLatin1Char(' ') + what;
+    return (later ? QStringLiteral("Añadir") + object + QStringLiteral(" a descargas")
+                  : QStringLiteral("Descargar") + object) +
+           (count > 0 ? QStringLiteral(" (%1)").arg(count) : QString());
+}
+
 QString episodes(int count) {
     return count == 1 ? QStringLiteral("1 episodio")
                       : spanish().toString(count) + QStringLiteral(" episodios");
@@ -510,8 +517,14 @@ QString download(const downloads::Task& task) {
     case TaskState::Verifying:
         return QStringLiteral("Comprobando el archivo · %1 %")
             .arg(task.bytesTotal > 0 ? 100 * task.bytesDone / task.bytesTotal : 0);
-    case TaskState::Paused:
-        return size.isEmpty() ? QStringLiteral("En pausa") : QStringLiteral("En pausa · ") + size;
+    case TaskState::Paused: {
+        const auto state =
+            task.held ? QStringLiteral("Para más tarde") : QStringLiteral("En pausa");
+        return size.isEmpty()
+                   ? state
+                   : state + QStringLiteral(" · ") +
+                         (task.held && task.bytesDone == 0 ? bytes(task.bytesTotal) : size);
+    }
     case TaskState::Waiting:
         // The time MEGA stated is said as the header says it.
         if (task.issue == downloads::TaskIssue::Quota &&

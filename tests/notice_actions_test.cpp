@@ -31,9 +31,18 @@ private:
         const auto see = [this](const QString& what) {
             return [this, what] { seen_.append(what); };
         };
+        library::LibraryService library(*f_.library, *f_.api);
+        DownloadRequests requests(*f_.manager, library);
+        QObject::connect(&requests, &DownloadRequests::told, &requests,
+                         [this](const QString& text, const QString&, bool, bool problem) {
+                             if (problem) {
+                                 seen_.append(text);
+                             }
+                         });
         NoticeActions(
             {.library = *f_.library,
              .downloads = *f_.manager,
+             .requests = requests,
              .showWindow = see(u"window"_s),
              .showAnime = [this](const QString& slug) { seen_.append(u"anime "_s + slug); },
              .showLibrary = see(u"library"_s),

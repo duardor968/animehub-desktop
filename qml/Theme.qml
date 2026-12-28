@@ -26,6 +26,17 @@ QtObject {
     readonly property int tooltipDelay: Tokens.tooltipDelay
     readonly property int tooltipTimeout: Tokens.tooltipTimeout
 
+    // What the button that adds a download says, as Ajustes › Descargas has it: «Descargar ep. 5» or
+    // «Añadir ep. 5 a descargas». Main.qml says which.
+    property bool addsForLater: false
+    function downloadLabel(what, later) {
+        const object = what ? " " + what : ""
+        return later ?? addsForLater ? "Añadir" + object + " a descargas" : "Descargar" + object
+    }
+
+    // Of what was downloaded and is not on disk any more.
+    readonly property string againLabel: addsForLater ? downloadLabel() : "Volver a descargar"
+
     // An icon of the app's font (Segoe Fluent Icons, or the one with the same codes on Linux) or of
     // its own drawing, for a control's `icon.source`.
     function source(code) { return code ? "image://glyph/" + code : "" }

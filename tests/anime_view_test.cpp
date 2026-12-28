@@ -24,6 +24,7 @@
 
 using namespace animehub;
 using app::AnimeView;
+using app::DownloadRequests;
 using downloads::TaskState;
 using Action = app::AnimeView::PrimaryAction;
 using testing::everythingIn;
@@ -484,7 +485,7 @@ private slots:
     }
 
     // Dual-Role ActionBar (Round 3): global DownloadAll stays stable when an individual episode
-    // starts downloading/pausing/failing; switches to Play + secondary SplitButton once the next
+    // starts downloading/pausing/failing; switches to Play + secondary button once the next
     // episode is on disk; uses singular "Descargar ep. X" for 1 left; never hides downloads behind
     // Upcoming when caught up.
     void dualRoleActionBar() {
@@ -595,11 +596,12 @@ private slots:
         QVERIFY(f.repo->setInLibrary(QStringLiteral("a"), false));
         f.show();
         QVERIFY(!f.view->inLibrary());
-        QSignalSpy messages(f.view.get(), &AnimeView::message);
+        QSignalSpy told(f.view->requests(), &DownloadRequests::told);
         QSignalSpy added(f.view.get(), &AnimeView::addedToLibrary);
         f.view->download(1); // "Las descargas están desactivadas en este perfil."
-        QCOMPARE(messages.size(), 1);
-        QVERIFY(messages.first().at(1).toBool());
+        QCOMPARE(told.size(), 1);
+        QVERIFY(told.first().at(3).toBool());
+        QVERIFY(!told.first().at(2).toBool()); // nothing to undo
         QVERIFY(!f.view->inLibrary());
         QCOMPARE(added.size(), 0);
 
@@ -867,10 +869,10 @@ private slots:
         auto* episodes = f.view->episodes();
         episodes->toggle(3, false); // failed task is already in queue, not unqueued missing
         QCOMPARE(episodes->selectedMissing(), 0);
-        QCOMPARE(episodes->selectedMissingText(), QString());
+        QCOMPARE(episodes->downloadText(), QStringLiteral("Descargar"));
         episodes->toggle(4, false);
         QCOMPARE(episodes->selectedMissing(), 1);
-        QCOMPARE(episodes->selectedMissingText(), QStringLiteral("ep. 4"));
+        QCOMPARE(episodes->downloadText(), QStringLiteral("Descargar ep. 4"));
         episodes->clearSelection();
         QCOMPARE(app::EpisodeModel::countText({4, 5, 6, 7, 8, 9, 10}),
                  QStringLiteral("7 episodios"));
@@ -1670,25 +1672,26 @@ private slots:
         QVERIFY(f.repo->setInLibrary(QStringLiteral("a"), false));
         f.downloads = f.root.filePath(QStringLiteral("Anime"));
         f.show(QStringLiteral("a"), true);
-        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        auto& requests = *f.view->requests();
+        QSignalSpy told(&requests, &DownloadRequests::told);
         f.view->download(2);
-        QCOMPARE(offers.size(), 1);
-        QCOMPARE(offers.last().first().toString(), QStringLiteral("Episodio 2 añadido a la cola"));
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(told.last().first().toString(), QStringLiteral("Episodio 2 de Anime en cola"));
+        QVERIFY(told.last().at(2).toBool());
         QVERIFY(f.view->inLibrary());
-        f.view->undo();
+        requests.undo();
         QVERIFY(f.manager->tasks().isEmpty());
         QVERIFY(!f.view->inLibrary());
-        f.view->undo(); // once
+        requests.undo(); // once
         QVERIFY(f.manager->tasks().isEmpty());
 
         f.view->joinLibrary();
         f.view->setWatchLater(true);
         QTRY_COMPARE(f.view->missingBetween(1, 3), 3);
         f.view->downloadMissing();
-        QCOMPARE(offers.last().first().toString(),
-                 QStringLiteral("3 episodios añadidos a la cola"));
+        QCOMPARE(told.last().first().toString(), QStringLiteral("3 episodios de Anime en cola"));
         QCOMPARE(f.manager->tasks().size(), 3);
-        f.view->undo();
+        requests.undo();
         QVERIFY(f.manager->tasks().isEmpty());
         QVERIFY(f.view->inLibrary());
         QVERIFY(f.view->watchLater());
@@ -1703,18 +1706,25 @@ private slots:
         f.show(slug, true);
         f.view->download(1);
         f.starts = false;
-        QSignalSpy held(f.view.get(), &AnimeView::queuedHeld);
-        QSignalSpy told(f.manager.get(), &downloads::DownloadManager::queueStateChanged);
+        emit f.manager->addingChanged();
+        QTRY_VERIFY(f.view->missingLater());
+        QCOMPARE(f.view->batchDownloadText(), QStringLiteral("Añadir restantes a descargas (2)"));
+        QSignalSpy told(f.view->requests(), &DownloadRequests::told);
+        QSignalSpy queue(f.manager.get(), &downloads::DownloadManager::queueStateChanged);
         f.view->downloadRange(2, 3);
-        QCOMPARE(held.size(), 1);
-        QCOMPARE(held.first().at(1).toInt(), 2);
-        QCOMPARE(told.size(), 0);
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(told.first().at(0).toString(),
+                 QStringLiteral("2 episodios de Anime en Descargas, para más tarde"));
+        QCOMPARE(told.first().at(1).toString(), QStringLiteral("Descargar"));
+        QCOMPARE(queue.size(), 0);
         QVERIFY(f.manager->queueRunning());
         QCOMPARE(f.manager->activeTaskFor(slug, 1)->state, TaskState::Queued);
         QVERIFY(f.manager->activeTaskFor(slug, 2)->held && f.manager->activeTaskFor(slug, 3)->held);
         f.view->resumeDownload(2);
         QCOMPARE(f.manager->heldCount(), 1);
-        f.manager->forceSeries(slug); // «Forzar descarga», in its notice
+        f.manager->forceSeries(slug); // the ones in line: what was left for later stays
+        QCOMPARE(f.manager->heldCount(), 1);
+        f.view->download(3);
         QCOMPARE(f.manager->heldCount(), 0);
     }
 
@@ -1745,9 +1755,9 @@ private slots:
             return everythingIn(*f.db, {QStringLiteral("updated_at")});
         };
         const auto before = everything();
-        QSignalSpy offers(f.view.get(), &AnimeView::undoable);
-        f.view->downloadEpisodes({2, 3});
-        QCOMPARE(offers.size(), 1);
+        QSignalSpy told(f.view->requests(), &DownloadRequests::told);
+        f.view->downloadRange(2, 3);
+        QCOMPARE(told.size(), 1);
         const auto again = f.manager->activeTaskFor(slug, 2);
         QVERIFY(again);
         QCOMPARE(f.manager->tasks().size(), 3);
@@ -1757,14 +1767,14 @@ private slots:
         } else if (since == u"out of the list") {
             f.manager->removeAll({again->id});
         }
-        f.view->undo();
+        f.view->requests()->undo();
         QVERIFY(!f.manager->activeTaskFor(slug, 3));
         QVERIFY(!f.manager->activeTaskFor(slug, 2));
         if (since == u"another downloaded") {
             const auto first = f.manager->activeTaskFor(slug, 1);
             QVERIFY(first);
             f.manager->removeAll({first->id});
-            f.view->undo(); // once
+            f.view->requests()->undo(); // once
             QStringList left = before;
             left.removeIf([](const QString& row) { return row.contains(u"finished_at=1501"); });
             COMPARE_LIBRARY(everything(), left);
@@ -1811,7 +1821,7 @@ private slots:
         const auto file = f.library->episode(slug, 1)->value().filePath;
         QVERIFY(QFile::exists(file));
         const auto before = everythingIn(*f.database);
-        view.undo();
+        view.requests()->undo();
         COMPARE_LIBRARY(everythingIn(*f.database), before);
         QCOMPARE(f.taskFor(slug, 1)->id, second);
         QTest::qWait(3 * static_cast<int>(f.undoTime.count())); // when what is left over goes
@@ -1938,17 +1948,21 @@ private slots:
             {QStringLiteral("for later"), [&] { f.view->setWatchLater(!f.view->watchLater()); }},
             {QStringLiteral("download"), [&] { f.view->download(5); }}};
         QSignalSpy offers(f.view.get(), &AnimeView::undoable);
+        QSignalSpy asked(f.view->requests(), &DownloadRequests::told);
+        const auto undo = [&] {
+            change == u"download" ? f.view->requests()->undo() : f.view->undo();
+        };
         changes.value(change)();
         QVERIFY(everythingIn(*f.db) != before);
-        QCOMPARE(offers.size(), 1);
-        f.view->undo();
+        QCOMPARE(offers.size() + asked.size(), 1);
+        undo();
         COMPARE_LIBRARY(everythingIn(*f.db), before);
         // And the page says so.
         QCOMPARE(f.view->inLibrary(), place != u"outside" && place != u"taken out");
         QCOMPARE(f.view->watchLater(), place == u"for later");
         QCOMPARE(f.view->ownScore(), 7);
         QCOMPARE(watchedIn(*f.view), 2);
-        f.view->undo(); // once
+        undo(); // once
         COMPARE_LIBRARY(everythingIn(*f.db), before);
     }
 

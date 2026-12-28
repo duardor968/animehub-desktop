@@ -63,6 +63,8 @@ public:
         library::LibraryRepository& library;
         // Whether more episodes of the series are on their way.
         std::function<bool(const QString& slug)> downloading;
+        // Whether "Descargar" leaves what it asks for for later; none, it does not.
+        std::function<bool()> later;
         std::function<Screen()> screen;
         // Gives a poster as a file, or nothing when there is none.
         std::function<void(const QUrl& url, std::function<void(const QString& file)> done)> poster;

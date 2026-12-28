@@ -53,7 +53,7 @@ ModalDialog {
 
     // Clear of the window's edges down to its minimum size.
     width: Math.min(960, parent ? parent.width - 48 : 960)
-    height: Math.min(660, parent ? parent.height - 64 : 660)
+    height: Math.min(680, parent ? parent.height - 40 : 680)
     padding: 0
     topPadding: 0
     bottomPadding: 0

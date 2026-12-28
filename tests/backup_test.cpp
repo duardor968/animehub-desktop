@@ -710,7 +710,8 @@ private slots:
     void everySettingIsPlaced() {
         const QStringList this_pc{
             u"downloads/directory"_s,         u"downloads/queueRunning"_s,
-            u"downloads/scheduleStartAtMs"_s, u"downloads/jdownloader"_s,
+            u"downloads/scheduleStartAtMs"_s, u"downloads/laterStartMs"_s,
+            u"downloads/jdownloader"_s,       u"ui/downloads/laterFolded"_s,
             u"window/trayNoticeShown"_s,      u"ui/library/listWidth"_s,
             u"ui/library/filter"_s,           u"ui/library/onDiskOnly"_s,
             u"ui/downloads/queueFolded"_s,    u"ui/downloads/completedFolded"_s,

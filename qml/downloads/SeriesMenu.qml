@@ -115,7 +115,7 @@ ActionMenu {
     MenuEntry {
         id: again
         wanted: root.series.again === true
-        text: "Volver a descargar"
+        text: Theme.againLabel
         onTriggered: root.downloads.downloadAgain(root.slug)
     }
     MenuEntry {

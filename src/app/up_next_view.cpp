@@ -50,7 +50,9 @@ QString downloadText(const downloads::Task& task) {
     case TaskState::Downloading:
         return joined({QStringLiteral("Descargando"), task.bytesTotal > 0 ? done : QString()});
     case TaskState::Paused:
-        return joined({QStringLiteral("En pausa"), task.bytesTotal > 0 ? done : QString()});
+        return task.held
+                   ? display::download(task)
+                   : joined({QStringLiteral("En pausa"), task.bytesTotal > 0 ? done : QString()});
     case TaskState::Failed:
         return joined({QStringLiteral("No se pudo descargar"), display::issue(task)});
     default:
@@ -64,7 +66,7 @@ QString downloadAction(const downloads::Task& task) {
     case TaskState::Failed:
         return QStringLiteral("retry");
     case TaskState::Paused:
-        return QStringLiteral("resume");
+        return task.held ? QStringLiteral("start") : QStringLiteral("resume");
     case TaskState::Queued:
     case TaskState::Resolving:
     case TaskState::Downloading:
@@ -76,12 +78,16 @@ QString downloadAction(const downloads::Task& task) {
     }
 }
 
-QString actionText(const QString& action, bool again) {
+QString actionText(const QString& action, bool again, bool later) {
     if (action == kPlay) {
         return QStringLiteral("Ver");
     }
     if (action == kDownload) {
-        return again ? QStringLiteral("Volver a descargar") : QStringLiteral("Descargar");
+        return again && !later ? QStringLiteral("Volver a descargar")
+                               : display::downloadLabel(later);
+    }
+    if (action == u"start") {
+        return display::downloadLabel(false);
     }
     if (action == u"retry") {
         return QStringLiteral("Reintentar");
@@ -107,7 +113,8 @@ QString noticeTitle(const UpNextEpisode& episode) {
 
 UpNextView::UpNextView(library::LibraryService& library, downloads::DownloadManager& downloads,
                        playback::Player& player, QObject* parent)
-    : QAbstractListModel(parent), library_(library), downloads_(downloads), player_(player) {
+    : QAbstractListModel(parent), library_(library), downloads_(downloads), player_(player),
+      requests_(downloads, library) {
     change_timer_.setSingleShot(true);
     change_timer_.setInterval(0);
     connect(&change_timer_, &QTimer::timeout, this, &UpNextView::applyChanges);
@@ -116,6 +123,7 @@ UpNextView::UpNextView(library::LibraryService& library, downloads::DownloadMana
         change_timer_.start();
     });
     connect(&downloads_, &downloads::DownloadManager::loaded, this, &UpNextView::reload);
+    connect(&requests_, &DownloadRequests::laterChanged, this, &UpNextView::reload);
     for (const auto signal :
          {&downloads::DownloadManager::taskAdded, &downloads::DownloadManager::taskChanged}) {
         connect(&downloads_, signal, this, &UpNextView::taskChanged);
@@ -186,7 +194,7 @@ UpNextView::Row UpNextView::rowOf(UpNextEpisode episode) const {
         row.progress = std::min(1.0, static_cast<double>(episode.positionMs) /
                                          static_cast<double>(episode.durationMs));
     }
-    row.actionText = actionText(row.action, lost);
+    row.actionText = actionText(row.action, lost, requests_.later());
     if (!episode.single) {
         row.label = joined({display::episode(episode.key.number), episode.episodeTitle});
     } else if (episode.film) {
@@ -396,45 +404,64 @@ QString UpNextView::named(const EpisodeKey& key, const QString& alone, const QSt
     return row < 0 || rows_.at(row).episode.single ? alone : display::episode(key.number) + after;
 }
 
-void UpNextView::put(const QString& slug, double number, UpNext::Place place) {
-    const EpisodeKey key{.slug = slug, .number = number};
-    const int from = find(key);
+void UpNextView::put(const QString& slug, const QList<double>& numbers, UpNext::Place place) {
+    if (numbers.isEmpty()) {
+        return;
+    }
     auto& list = library_.repository().upNext();
-    const auto backup = list.backUp(slug, {number});
+    const auto backup = list.backUp(slug, numbers);
     if (!backup) {
         report(std::unexpected(backup.error()));
         return;
     }
-    const auto added = library_.change(slug, [&] { return library_.addToPlaylist(key, place); });
+    const auto added =
+        library_.change(slug, [&] { return library_.addToPlaylist(slug, numbers, place); });
     if (!added) {
         report(std::unexpected(added.error()));
         return;
     }
-    if (from >= 0) {
-        moveRow(from, place == UpNext::Place::First ? 0 : rowCount() - 1);
+    // The ones that were there move, and the rest of the list stays.
+    int first_place = 0;
+    for (const auto number : numbers) {
+        if (const int from = find({.slug = slug, .number = number}); from >= 0) {
+            moveRow(from, place == UpNext::Place::First ? first_place++ : rowCount() - 1);
+        }
     }
     applyChanges();
-    // A work that came into the library with it goes back to where it was.
-    undo_ = [this, &list, key, added = *added, backup = *backup] {
-        if (report(backup.empty() ? list.remove(key).transform([](const auto&) {})
-                                  : list.restore(backup))) {
+    // A work that came into the library with them goes back to where it was.
+    undo_ = [this, &list, slug, numbers, added = *added, backup = *backup] {
+        bool gone = true;
+        for (const auto number : numbers) {
+            const EpisodeKey key{.slug = slug, .number = number};
+            if (gone && !backup.chosen.contains(key)) {
+                gone = report(list.remove(key).transform([](const auto&) {}));
+            }
+        }
+        if (gone && report(list.restore(backup))) {
             report(library_.undo(added));
         }
         reload();
     };
-    emit undoable(place == UpNext::Place::First
-                      ? named(key, QStringLiteral("Se reproducirá a continuación"),
-                              QStringLiteral(" se reproducirá a continuación"))
-                      : named(key, QStringLiteral("Añadido a la lista de reproducción"),
-                              QStringLiteral(" añadido a la lista de reproducción")));
+    const bool first = place == UpNext::Place::First;
+    if (numbers.size() > 1) {
+        emit undoable(display::episodes(static_cast<int>(numbers.size())) +
+                      (first ? QStringLiteral(" se reproducirán a continuación")
+                             : QStringLiteral(" añadidos a la lista de reproducción")));
+        return;
+    }
+    const EpisodeKey key{.slug = slug, .number = numbers.first()};
+    emit undoable(first ? named(key, QStringLiteral("Se reproducirá a continuación"),
+                                QStringLiteral(" se reproducirá a continuación"))
+                        : named(key, QStringLiteral("Añadido a la lista de reproducción"),
+                                QStringLiteral(" añadido a la lista de reproducción")));
 }
 
-void UpNextView::playNext(const QString& slug, double number) {
-    put(slug, number, UpNext::Place::First);
+void UpNextView::playNext(const QString& slug, const QList<double>& numbers) {
+    put(slug, numbers, UpNext::Place::First);
 }
 
-void UpNextView::append(const QString& slug, double number) {
-    put(slug, number, UpNext::Place::Last);
+void UpNextView::append(const QString& slug, const QList<double>& numbers) {
+    put(slug, numbers, UpNext::Place::Last);
 }
 
 void UpNextView::moveRow(int from, int to) {
@@ -580,11 +607,13 @@ void UpNextView::act(int row) {
     if (action == kPlay) {
         playFrom(row);
     } else if (action == kDownload) {
-        download(episode.key.slug, episode.title, {episode.key.number});
+        requests_.ask({askedOf(episode, {episode.key.number})});
     } else if (!task) {
         return;
     } else if (action == u"retry") {
         downloads_.retry(task->id);
+    } else if (action == u"start") {
+        requests_.start({task->id});
     } else if (action == u"resume") {
         downloads_.resume(task->id);
     } else if (action == u"pause") {
@@ -592,53 +621,48 @@ void UpNextView::act(int row) {
     }
 }
 
-bool UpNextView::download(const QString& slug, const QString& title, const QList<double>& numbers) {
-    const auto queued = downloads_.enqueueMany(slug, numbers, title, downloads::TaskOrigin::Manual);
-    if (!queued) {
-        emit message(display::storageError(queued.error()), true);
-        return false;
-    }
-    // A file that is not there any more is not the episode's: the new one will be.
-    for (const auto number : numbers) {
-        const int row = find({.slug = slug, .number = number});
-        if (row < 0 || rows_.at(row).episode.files.isEmpty()) {
-            continue;
-        }
-        for (const auto& path : rows_.at(row).episode.files) {
-            on_disk_.remove(path);
-        }
-        report(library_.repository().clearEpisodeFile(slug, number));
-        library_.announce(slug);
-    }
-    if (const auto followed = library_.follow(slug); !followed) {
-        qWarning("playlist: %s", qPrintable(followed.error().message));
-    }
-    if (queued->added > 0 && !queued->started) {
-        emit queuedHeld(slug, queued->added);
-    }
-    return true;
+DownloadRequests::Work UpNextView::askedOf(const UpNextEpisode& episode,
+                                           const QList<double>& numbers) {
+    const auto slug = episode.key.slug;
+    return {.slug = slug,
+            .title = episode.title,
+            .numbers = numbers,
+            .single = episode.single,
+            .join = [this, slug, numbers]() -> storage::Stored<void> {
+                // A file that is not there any more is not the episode's: the new one will be.
+                for (const auto number : numbers) {
+                    const int row = find({.slug = slug, .number = number});
+                    if (row < 0 || rows_.at(row).episode.files.isEmpty()) {
+                        continue;
+                    }
+                    for (const auto& path : rows_.at(row).episode.files) {
+                        on_disk_.remove(path);
+                    }
+                    if (auto cleared = library_.repository().clearEpisodeFile(slug, number);
+                        !cleared) {
+                        return cleared;
+                    }
+                    library_.announce(slug);
+                }
+                return library_.follow(slug);
+            }};
 }
 
 void UpNextView::downloadMissing() {
-    QStringList order;
-    QHash<QString, std::pair<QString, QList<double>>> works;
+    QList<DownloadRequests::Work> works;
     for (const auto& row : std::as_const(rows_)) {
         if (row.action != kDownload) {
             continue;
         }
-        const auto& slug = row.episode.key.slug;
-        if (!works.contains(slug)) {
-            order.append(slug);
-            works[slug].first = row.episode.title;
-        }
-        works[slug].second.append(row.episode.key.number);
-    }
-    for (const auto& slug : std::as_const(order)) {
-        const auto [title, numbers] = works.value(slug);
-        if (!download(slug, title, numbers)) {
-            return;
+        const auto work =
+            std::ranges::find(works, row.episode.key.slug, &DownloadRequests::Work::slug);
+        if (work == works.end()) {
+            works.append(askedOf(row.episode, {row.episode.key.number}));
+        } else {
+            *work = askedOf(row.episode, work->numbers + QList{row.episode.key.number});
         }
     }
+    requests_.ask(works);
 }
 
 int UpNextView::rowCount(const QModelIndex& parent) const {

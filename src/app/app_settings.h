@@ -244,6 +244,10 @@ public:
     void setScheduleStartAtMs(qint64 epochMs);
     [[nodiscard]] downloads::DownloadSchedule downloadSchedule() const;
     Q_INVOKABLE void clearOneShotSchedule();
+    // When what was left for later starts by itself; invalid without an hour. Of this computer:
+    // it is not in the backup copy.
+    [[nodiscard]] QDateTime laterStart() const;
+    void setLaterStart(const QDateTime& at);
     Q_INVOKABLE void setScheduleAlways();
     Q_INVOKABLE void setScheduleWindow(int startMinute, int endMinute, int daysMask);
     Q_INVOKABLE void setScheduleStartInMinutes(int minutes);
@@ -307,6 +311,7 @@ signals:
     void franchisePostersChanged();
     void queueRunningChanged();
     void enqueueStartsQueueChanged();
+    void laterStartChanged();
     // When the queue may download: always, a window of hours and days, or from a moment on.
     void scheduleChanged();
 

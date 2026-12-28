@@ -1,0 +1,98 @@
+#ifndef ANIMEHUB_APP_DOWNLOAD_REQUESTS_H
+#define ANIMEHUB_APP_DOWNLOAD_REQUESTS_H
+
+#include "downloads/download_manager.h"
+#include "library/library_service.h"
+
+#include <QObject>
+#include <qqmlintegration.h>
+
+#include <functional>
+
+namespace animehub::app {
+
+// Asks for episodes for whoever does it: an anime's page, a card, a menu, the playlist, a notice.
+// It puts them in the queue or leaves them for later, as Ajustes › Descargas says, and tells it in
+// one way everywhere: what went in, why it waits if it waits and how to go on, always with
+// "Deshacer", which leaves the queue and the library as they were. Many at once are asked first.
+class DownloadRequests final : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Provided by the application")
+
+public:
+    static constexpr int kConfirmFrom = 25;
+
+    struct Work {
+        QString slug;
+        QString title;
+        QList<double> numbers;
+        bool single = false; // one file: its title says it all
+        // What asking for it changes in the library, once something of it is in Descargas.
+        std::function<library::Stored<void>()> join;
+    };
+    // What a button that asks for episodes does.
+    struct Offer {
+        QList<double> numbers;
+        bool later = false; // it leaves them for later
+    };
+
+    DownloadRequests(downloads::DownloadManager& downloads, library::LibraryService& library,
+                     QObject* parent = nullptr);
+
+    // Whether what is asked for is left for later.
+    [[nodiscard]] bool later() const {
+        return later_;
+    }
+    // Of the episodes without a video, `fresh` are in no list and `held` were left for later. While
+    // asking leaves them for later, those are offered once there is nothing else to add: to start.
+    [[nodiscard]] Offer offer(const QList<double>& fresh, const QList<double>& held) const;
+
+    // Asks for them, once confirmed if they are many, unless they were already (`confirmed`);
+    // `then` runs when it is done. An episode left for later starts when nothing else is asked for
+    // with it.
+    void ask(QList<Work> works, std::function<void()> then = {}, bool confirmed = false);
+    // What was left for later goes in line, or ahead of it; `left` says what of it does not.
+    void start(const QList<qint64>& ids, bool force = false, const QString& left = {});
+
+    Q_INVOKABLE void confirm();
+    Q_INVOKABLE void undo();
+    // The way out of the last notice: goes on with what it said that waits.
+    Q_INVOKABLE void proceed();
+
+signals:
+    void confirmationNeeded(const QString& title, const QString& text, const QString& action);
+    // `way_out` is empty when nothing waits; `undoable` is false when nothing changed.
+    void told(const QString& text, const QString& way_out, bool undoable, bool problem);
+    void laterChanged();
+
+private:
+    // What went into Descargas, or on, of one or several works.
+    struct Moved {
+        QList<qint64> ids;
+        // The rows as they were: of those already there, and the finished ones these replace.
+        QList<downloads::Task> before;
+        QList<library::WorkChange> joined;
+        QStringList works; // as the notice names them
+        int episodes = 0;
+        int already = 0;
+        bool stopped = false; // one of those already there is not going on
+        QStringList problems;
+        QString left; // what was not taken, and why
+    };
+
+    void add(const QList<Work>& works);
+    void tell(Moved moved, bool later, bool force);
+    void takeBack(const Moved& moved);
+
+    downloads::DownloadManager& downloads_;
+    library::LibraryService& library_;
+    bool later_ = false;
+    std::function<void()> confirmed_;
+    std::function<void()> undo_;
+    std::function<void()> proceed_;
+};
+
+} // namespace animehub::app
+
+#endif // ANIMEHUB_APP_DOWNLOAD_REQUESTS_H

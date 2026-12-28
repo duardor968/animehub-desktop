@@ -98,10 +98,10 @@ if(WIN32)
     ANIMEHUB_UPDATER_EXECUTABLE="$<TARGET_FILE:animehub-updater>"
   )
 endif()
-animehub_add_test(library-model-test library_model_test.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
+animehub_add_test(library-model-test library_model_test.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
 target_include_directories(library-model-test PRIVATE ../src)
 target_link_libraries(library-model-test PRIVATE Qt6::Qml)
-animehub_add_test(catalog-view-test catalog_view_test.cpp ../src/app/catalog_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
+animehub_add_test(catalog-view-test catalog_view_test.cpp ../src/app/catalog_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
 target_include_directories(catalog-view-test PRIVATE ../src)
 target_link_libraries(catalog-view-test PRIVATE Qt6::Qml)
 animehub_add_test(display-test display_test.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
@@ -133,9 +133,9 @@ animehub_add_test(app-controller-test app_controller_test.cpp
   ../src/app/app_controller.cpp ../src/app/anilist_view.cpp ../src/app/anime_view.cpp
   ../src/app/app_settings.cpp ../src/app/backup_view.cpp ../src/app/card_model.cpp
   ../src/app/catalog_view.cpp ../src/app/display.cpp ../src/app/download_series_model.cpp
-  ../src/app/downloads_view.cpp ../src/app/episode_model.cpp ../src/app/history_view.cpp
-  ../src/app/jdownloader_view.cpp ../src/app/library_model.cpp ../src/app/library_turn.cpp
-  ../src/app/notice_actions.cpp
+  ../src/app/download_requests.cpp ../src/app/downloads_view.cpp ../src/app/episode_model.cpp
+  ../src/app/history_view.cpp ../src/app/jdownloader_view.cpp ../src/app/later_view.cpp
+  ../src/app/library_model.cpp ../src/app/library_turn.cpp ../src/app/notice_actions.cpp
   ../src/app/notice_posters.cpp ../src/app/notices.cpp ../src/app/proxy_view.cpp
   ../src/app/remote_view.cpp ../src/app/schedule.cpp ../src/app/search_view.cpp
   ../src/app/shell.cpp ../src/app/speed_history.cpp ../src/app/stats_view.cpp
@@ -172,7 +172,8 @@ target_link_libraries(update-view-test PRIVATE animehub-monocypher Qt6::Qml)
 animehub_add_test(notices-test notices_test.cpp ../src/app/notices.cpp ../src/app/notice_posters.cpp ../src/app/tray_notifier.cpp ../src/app/display.cpp)
 target_include_directories(notices-test PRIVATE ../src)
 target_link_libraries(notices-test PRIVATE Qt6::Widgets)
-animehub_add_test(notice-actions-test notice_actions_test.cpp ../src/app/notice_actions.cpp ../src/app/notices.cpp ../src/app/display.cpp)
+animehub_add_test(notice-actions-test notice_actions_test.cpp ../src/app/notice_actions.cpp ../src/app/download_requests.cpp ../src/app/notices.cpp ../src/app/display.cpp)
+target_link_libraries(notice-actions-test PRIVATE Qt6::Qml)
 target_include_directories(notice-actions-test PRIVATE ../src)
 animehub_add_test(proxy-view-test proxy_view_test.cpp ../src/app/proxy_view.cpp ../src/app/app_settings.cpp)
 target_include_directories(proxy-view-test PRIVATE ../src)
@@ -180,7 +181,7 @@ target_link_libraries(proxy-view-test PRIVATE Qt6::Qml)
 animehub_add_test(anilist-view-test anilist_view_test.cpp ../src/app/anilist_view.cpp ../src/app/app_settings.cpp ../src/app/display.cpp)
 target_include_directories(anilist-view-test PRIVATE ../src)
 target_link_libraries(anilist-view-test PRIVATE Qt6::Qml)
-animehub_add_test(downloads-view-test downloads_view_test.cpp ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/display.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+animehub_add_test(downloads-view-test downloads_view_test.cpp ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_requests.cpp ../src/app/download_series_model.cpp ../src/app/display.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
 target_include_directories(downloads-view-test PRIVATE ../src)
 target_link_libraries(downloads-view-test PRIVATE Qt6::Qml Qt6::Gui)
 if(WIN32)
@@ -195,7 +196,7 @@ animehub_add_test(history-test history_test.cpp)
 animehub_add_test(record-view-test record_view_test.cpp ../src/app/history_view.cpp ../src/app/stats_view.cpp ../src/app/display.cpp)
 target_include_directories(record-view-test PRIVATE ../src)
 target_link_libraries(record-view-test PRIVATE Qt6::Qml Qt6::Gui)
-animehub_add_test(anime-view-test anime_view_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+animehub_add_test(anime-view-test anime_view_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
 target_include_directories(anime-view-test PRIVATE ../src)
 target_link_libraries(anime-view-test PRIVATE Qt6::Qml Qt6::Gui)
 if(WIN32)
@@ -203,7 +204,7 @@ if(WIN32)
 elseif(LINUX)
   target_link_libraries(anime-view-test PRIVATE Qt6::DBus)
 endif()
-animehub_add_test(incremental-updates-test incremental_updates_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+animehub_add_test(incremental-updates-test incremental_updates_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
 target_include_directories(incremental-updates-test PRIVATE ../src)
 target_link_libraries(incremental-updates-test PRIVATE Qt6::Qml Qt6::Gui)
 if(WIN32)
@@ -214,18 +215,34 @@ endif()
 
 animehub_add_test(next-season-test next_season_test.cpp)
 animehub_add_test(up-next-test up_next_test.cpp)
-animehub_add_test(up-next-view-test up_next_view_test.cpp ../src/app/up_next_view.cpp ../src/app/display.cpp)
+animehub_add_test(download-requests-test download_requests_test.cpp ../src/app/download_requests.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/up_next_view.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+target_include_directories(download-requests-test PRIVATE ../src)
+target_link_libraries(download-requests-test PRIVATE Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(download-requests-test PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(download-requests-test PRIVATE Qt6::DBus)
+endif()
+animehub_add_test(later-view-test later_view_test.cpp ../src/app/later_view.cpp ../src/app/download_requests.cpp ../src/app/download_series_model.cpp ../src/app/display.cpp ../src/app/app_settings.cpp)
+target_include_directories(later-view-test PRIVATE ../src)
+target_link_libraries(later-view-test PRIVATE Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(later-view-test PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(later-view-test PRIVATE Qt6::DBus)
+endif()
+animehub_add_test(up-next-view-test up_next_view_test.cpp ../src/app/up_next_view.cpp ../src/app/download_requests.cpp ../src/app/display.cpp)
 target_include_directories(up-next-view-test PRIVATE ../src)
 target_link_libraries(up-next-view-test PRIVATE Qt6::Qml)
 animehub_add_test(storage-cleaner-test storage_cleaner_test.cpp)
-animehub_add_test(storage-view-test storage_view_test.cpp ../src/app/storage_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
+animehub_add_test(storage-view-test storage_view_test.cpp ../src/app/storage_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
 target_include_directories(storage-view-test PRIVATE ../src)
 target_link_libraries(storage-view-test PRIVATE Qt6::Qml)
-animehub_add_test(search-view-test search_view_test.cpp ../src/app/search_view.cpp ../src/app/catalog_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
+animehub_add_test(search-view-test search_view_test.cpp ../src/app/search_view.cpp ../src/app/catalog_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp)
 target_include_directories(search-view-test PRIVATE ../src)
 target_link_libraries(search-view-test PRIVATE Qt6::Qml)
 
-animehub_add_test(watch-next-test watch_next_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+animehub_add_test(watch-next-test watch_next_test.cpp ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
 target_include_directories(watch-next-test PRIVATE ../src)
 target_link_libraries(watch-next-test PRIVATE Qt6::Qml Qt6::Gui)
 if(WIN32)
@@ -235,7 +252,7 @@ elseif(LINUX)
 endif()
 
 # Not a test: run by hand on a copy of a library to measure a background refresh (see its header).
-qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp ../src/app/title_search.cpp
+qt_add_executable(library-refresh-probe library_refresh_probe.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
   ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
   ../src/app/app_settings.cpp)
@@ -332,7 +349,7 @@ qt_add_executable(download-queue-probe download_queue_probe.cpp ../src/app/libra
   ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp
   ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/shell.cpp
   ../src/app/anime_view.cpp ../src/app/history_view.cpp ../src/app/episode_model.cpp
-  ../src/app/app_settings.cpp)
+  ../src/app/app_settings.cpp ../src/app/download_requests.cpp)
 target_include_directories(download-queue-probe PRIVATE ../src)
 target_compile_definitions(download-queue-probe PRIVATE
   ANIMEHUB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"

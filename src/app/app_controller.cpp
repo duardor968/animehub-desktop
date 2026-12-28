@@ -449,6 +449,13 @@ AppController::AppController(AppPaths paths, QObject* parent)
         *database_, *library_, *downloads_, [this] { return settings_->downloads(); }});
     const Services services{*api_,      *library_,   *downloads_,          *player_,
                             *settings_, anime_shell, library_model_.get(), keep_ahead_.get()};
+    held_sizes_ = std::make_unique<downloads::HeldSizes>(*downloads_, *api_, *mega_, *pixeldrain_);
+    later_view_ = std::make_unique<LaterView>(*downloads_, *library_, *settings_, *held_sizes_);
+    for (const auto signal :
+         {&AppSettings::enqueueStartsQueueChanged, &AppSettings::laterStartChanged}) {
+        connect(settings_.get(), signal, downloads_.get(),
+                &downloads::DownloadManager::addingChanged);
+    }
     catalog_view_ = std::make_unique<CatalogView>(*api_, *library_model_);
     downloads_view_ = std::make_unique<DownloadsView>(
         *downloads_, *library_, *player_, *settings_, nullptr,
@@ -931,6 +938,7 @@ void AppController::setupNotices() {
     notices_ = std::make_unique<Notices>(Notices::Sources{
         .library = *library_repository_,
         .downloading = downloading,
+        .later = [this] { return !settings_->enqueueStartsQueue(); },
         .screen =
             [this] {
                 return Notices::Screen{.active = QGuiApplication::applicationState() ==
@@ -1092,6 +1100,7 @@ void AppController::openNotice(const QString& target) {
     NoticeActions(
         {.library = *library_repository_,
          .downloads = *downloads_,
+         .requests = *downloads_view_->requests(),
          .showWindow = [this] { emit showRequested(); },
          .showAnime =
              [this](const QString& slug) {
@@ -1151,13 +1160,7 @@ void AppController::continueWatching(const QString& slug) {
         }
         return;
     }
-    if (const auto queued =
-            downloads_->enqueue(slug, number, anime.title, downloads::TaskOrigin::Manual);
-        !queued) {
-        emit message(display::storageError(queued.error()), true);
-        return;
-    }
-    follow(slug);
+    library_model_->downloadWork(slug, anime.title, anime.posterUrl, {number});
 }
 
 void AppController::follow(const QString& slug) {

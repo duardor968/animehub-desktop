@@ -80,9 +80,7 @@ FocusScope {
         } else if (action === "retry") {
             library.retryDownloads(slug)
         } else {
-            const failure = library.downloadPendingOf(slug)
-            if (failure)
-                app.message(failure, true)
+            library.downloadPendingOf(slug)
         }
     }
     function openMenu(row, anchor) {

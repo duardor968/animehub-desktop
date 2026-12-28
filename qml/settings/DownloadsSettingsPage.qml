@@ -105,6 +105,19 @@ SettingsPage {
     }
 
     SettingRow {
+        id: adding
+        label: "Al añadir descargas"
+        detail: page.settings.enqueueStartsQueue ? "" : "Los episodios nuevos que se descargan solos empiezan igual"
+
+        SettingChoice {
+            model: ["Empezar", "Dejar para más tarde"]
+            syncedIndex: page.settings.enqueueStartsQueue ? 0 : 1
+            onActivated: index => page.settings.enqueueStartsQueue = index === 0
+            Accessible.name: adding.label
+        }
+    }
+
+    SettingRow {
         id: parallel
         label: "Descargas paralelas"
 

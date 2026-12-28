@@ -70,6 +70,9 @@ namespace animehub::app::display {
 [[nodiscard]] QString duration(qint64 ms);
 // A day gone by, as a heading: "Hoy", "Ayer", "Lunes, 21 dic", "21 dic 2025".
 [[nodiscard]] QString pastDay(const QDate& day, const QDate& today);
+// What a button that asks for episodes says: "Descargar ep. 5", "Descargar todo (12)"; when that
+// leaves them for later, "Añadir ep. 5 a descargas", "Añadir todo a descargas (12)".
+[[nodiscard]] QString downloadLabel(bool later, const QString& what = {}, int count = 0);
 // "1 episodio", "12 episodios".
 [[nodiscard]] QString episodes(int count);
 // MEGA's quota and what the episode does meanwhile: "MEGA llegó a su límite · se libera a las

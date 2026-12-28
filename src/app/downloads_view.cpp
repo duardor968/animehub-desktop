@@ -687,7 +687,8 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
                              playback::Player& player, AppSettings& settings, QObject* parent,
                              Shell shell)
     : QObject(parent), manager_(manager), library_(library), player_(player), settings_(settings),
-      shell_(std::move(shell)), disk_probe_([](const QString& path, bool directory) {
+      shell_(std::move(shell)), requests_(manager, library),
+      disk_probe_([](const QString& path, bool directory) {
           const QFileInfo file(path);
           return directory ? file.isDir() : file.isFile();
       }),
@@ -1157,7 +1158,7 @@ void DownloadsView::rebuild() {
     };
     // Queue order first, then the finished ones, newest first: a series takes the place of its
     // first task in that order.
-    const auto tasks = manager_.tasks();
+    const auto tasks = this->tasks();
     const auto quota = manager_.megaQuota();
     const bool queue_running = manager_.queueRunning();
     const bool schedule_blocked = manager_.scheduleBlocked();
@@ -1969,8 +1970,14 @@ void DownloadsView::previewOffer(Offer kind, const QString& title, double number
     offer_preview_ = true;
 }
 
-QList<Task> DownloadsView::tasksOf(const QString& slug) const {
+QList<Task> DownloadsView::tasks() const {
     auto tasks = manager_.tasks();
+    tasks.removeIf([](const Task& task) { return task.held; });
+    return tasks;
+}
+
+QList<Task> DownloadsView::tasksOf(const QString& slug) const {
+    auto tasks = this->tasks();
     tasks.removeIf([&slug](const Task& task) { return task.slug != slug; });
     return tasks;
 }
@@ -1987,14 +1994,15 @@ void DownloadsView::resumeAll() {
 }
 
 void DownloadsView::retryAllFailed() {
+    const auto tasks = this->tasks();
     QSet<QString> slugs;
-    for (const auto& task : manager_.tasks()) {
+    for (const auto& task : tasks) {
         if (task.state == TaskState::Failed) {
             slugs.insert(task.slug);
         }
     }
     QList<qint64> ids;
-    for (const auto& task : manager_.tasks()) {
+    for (const auto& task : tasks) {
         if (slugs.contains(task.slug)) {
             ids.append(task.id);
         }
@@ -2397,15 +2405,9 @@ void DownloadsView::downloadAgain(const QString& slug) {
     if (numbers.isEmpty()) {
         return;
     }
-    const auto queued = manager_.enqueueMany(slug, numbers, title, downloads::TaskOrigin::Manual);
-    if (!queued) {
-        emit message(display::storageError(queued.error()), true);
-        return;
-    }
-    follow(slug);
-    emit message(count(numbers.size(), QStringLiteral("1 episodio en cola"),
-                       QStringLiteral("%1 episodios en cola")),
-                 false);
+    requests_.ask({{.slug = slug, .title = title, .numbers = numbers, .join = [this, slug] {
+                        return library_.follow(slug);
+                    }}});
 }
 
 void DownloadsView::clearCompleted() {
@@ -2414,7 +2416,7 @@ void DownloadsView::clearCompleted() {
         slugs.insert(row.slug);
     }
     QList<qint64> ids;
-    for (const auto& task : manager_.tasks()) {
+    for (const auto& task : tasks()) {
         if (slugs.contains(task.slug) || task.state == TaskState::Cancelled) {
             ids.append(task.id);
         }

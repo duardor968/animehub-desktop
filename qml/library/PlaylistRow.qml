@@ -190,8 +190,8 @@ FocusScope {
             display: row.compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
             text: row.actionText
             // The triangle is for watching: a download goes on with its own arrow.
-            icon.source: Theme.source(({ play: Theme.icon.play, download: Theme.icon.download, pause: Theme.icon.pause,
-                                         resume: Theme.icon.download, retry: Theme.icon.retry })[row.action] ?? "")
+            icon.source: Theme.source(({ play: Theme.icon.play, pause: Theme.icon.pause,
+                                         retry: Theme.icon.retry })[row.action] ?? Theme.icon.download)
             icon.width: 14
             icon.height: 14
             Accessible.name: text + ", " + row.name
