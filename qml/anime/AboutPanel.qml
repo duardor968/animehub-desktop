@@ -173,18 +173,14 @@ Item {
             lineHeight: 1.2
             color: Tokens.secondary
         }
-        Flow {
-            x: -14
-            width: parent.width + 14
-
+        Item { width: 1; height: 2 }
+        Bar {
             Button {
-                flat: true
                 text: root.view.note !== "" ? "Editar la nota" : "Añadir una nota"
                 onClicked: root.editNote()
             }
             Button {
-                flat: true
-                visible: root.view.history.count > 0
+                wanted: root.view.history.count > 0
                 text: "Historial"
                 onClicked: root.showHistory()
             }

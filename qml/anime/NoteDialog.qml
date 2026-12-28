@@ -20,7 +20,7 @@ ModalDialog {
     Rectangle {
         implicitWidth: 432
         implicitHeight: 168
-        radius: Tokens.fieldRadius
+        radius: Tokens.controlRadius
         color: Tokens.layer(field.hovered ? 0.10 : 0.07)
         border.width: Tokens.contrast && editor.activeFocus ? 2 : 1
         border.color: editor.activeFocus ? (Tokens.contrast ? Tokens.accent : Qt.alpha(Tokens.accent, 0.85))

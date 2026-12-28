@@ -87,12 +87,12 @@ FocusScope {
             Keys.onSpacePressed: event => row.choose(event.modifiers & Qt.ShiftModifier)
 
             background: Rectangle {
-                radius: Tokens.fieldRadius
+                radius: Tokens.controlRadius
                 color: row.selected ? Qt.alpha(Tokens.accent, hover.hovered ? 0.14 : 0.09)
                        : Tokens.layer(rowButton.down ? 0.035 : hover.hovered ? 0.06 : 0)
                 Behavior on color { ColorAnimation { duration: Tokens.fast } }
 
-                FocusRing { target: rowButton; radiusInside: Tokens.fieldRadius; inset: true }
+                FocusRing { target: rowButton; radiusInside: Tokens.controlRadius; inset: true }
             }
 
             TapHandler {
