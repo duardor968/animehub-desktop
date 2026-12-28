@@ -1013,6 +1013,19 @@ def anime_header(app):
         expect(tops() == before, f"the header where it was after episode {number}: {before}, not {tops()}")
 
 
+@flow("anime-position")
+def anime_position(app):
+    """Where it was left opens on the minute it has, chosen: typing another takes its place."""
+    app.anime("Hoshikuzu Ferry: Segunda travesía")
+    app.click("Opciones de episodio 5")
+    app.choose("Indicar dónde te quedaste…")
+    at = app.js("[text, selectedText]", id="PositionDialog.minute")
+    expect(at[0] != "" and at[0] == at[1], f"the one it has, chosen, not {at}")
+    app.type("4:05")
+    app.key("Return")
+    app.until("the one typed", lambda: app.js("page.view.positionText(5)", **rows_of("Episodios")) == "4:05")
+
+
 @flow("anime-first")
 def anime_first(app):
     """The first page made in a session shows nothing that is not on it."""
