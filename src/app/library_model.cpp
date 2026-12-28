@@ -1195,13 +1195,20 @@ void LibraryModel::updateClock(const QDateTime& now, bool notify) {
     const auto local_time = now.toLocalTime().time();
     now_minutes_ = local_time.hour() * 60 + local_time.minute();
     if (!notify) {
-        const auto local_date = now.toLocalTime().date();
-        today_weekday_ = local_date.dayOfWeek() - 1;
+        today_ = now.toLocalTime().date();
         return;
     }
     if (time_changed) {
         emit clockChanged();
     }
+}
+
+QList<int> LibraryModel::weekDates() const {
+    QList<int> dates;
+    for (int day = 1; day <= 7; ++day) {
+        dates.append(today_.addDays(day - today_.dayOfWeek()).day());
+    }
+    return dates;
 }
 
 void LibraryModel::tickClock() {
@@ -1241,7 +1248,6 @@ QString LibraryModel::nearText(int slot_minutes, int now_minutes) {
 void LibraryModel::rebuildSchedule(bool force_emit) {
     const auto now = QDateTime::currentDateTimeUtc();
     const auto local_date = now.toLocalTime().date();
-    const int next_today_weekday = local_date.dayOfWeek() - 1;
 
     // 1) The home's agenda: today, then each later day with something.
     struct Airing {
@@ -1402,12 +1408,12 @@ void LibraryModel::rebuildSchedule(bool force_emit) {
     };
     const bool airings_changed =
         weekly_changed && !std::ranges::equal(weekly_list, weekly_schedule_, same_airing);
-    const bool schedule_changed = airings_changed || (next_today_weekday != today_weekday_) ||
-                                  (next_since != schedule_since_) || force_emit;
+    const bool schedule_changed =
+        airings_changed || (local_date != today_) || (next_since != schedule_since_) || force_emit;
 
     agenda_ = std::move(days);
     weekly_schedule_ = std::move(weekly_list);
-    today_weekday_ = next_today_weekday;
+    today_ = local_date;
     schedule_since_ = next_since;
 
     if (agenda_changed) {

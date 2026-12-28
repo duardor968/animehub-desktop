@@ -91,6 +91,8 @@ class LibraryModel final : public QAbstractListModel {
     // With a signal of its own: "en 28 min" changes by the minute, and only its page cares.
     Q_PROPERTY(QVariantList weeklySchedule READ weeklySchedule NOTIFY weeklyScheduleChanged)
     Q_PROPERTY(int todayWeekday READ todayWeekday NOTIFY scheduleChanged)
+    // The day of the month of each of them, Monday first: 28, 29, 30, 31, 1, 2, 3.
+    Q_PROPERTY(QList<int> weekDates READ weekDates NOTIFY scheduleChanged FINAL)
     Q_PROPERTY(bool scheduleStale READ scheduleStale NOTIFY scheduleChanged)
     Q_PROPERTY(bool scheduleLoaded READ scheduleLoaded NOTIFY scheduleChanged)
     // Nothing to show: the first load failed and no copy was saved.
@@ -316,8 +318,9 @@ public:
         return weekly_schedule_;
     }
     [[nodiscard]] int todayWeekday() const {
-        return today_weekday_;
+        return today_.dayOfWeek() - 1;
     }
+    [[nodiscard]] QList<int> weekDates() const;
     [[nodiscard]] bool scheduleStale() const {
         return schedule_stale_;
     }
@@ -609,7 +612,7 @@ private:
     int download_count_ = 0;
     QVariantList agenda_;
     QVariantList weekly_schedule_;
-    int today_weekday_ = 0;
+    QDate today_ = QDate::currentDate();
     QList<api::ScheduleEntry> schedule_;
     bool schedule_stale_ = false;       // refresh failed or server marked schedule stale
     bool schedule_unconfirmed_ = false; // initial cache copy painted while network is in flight

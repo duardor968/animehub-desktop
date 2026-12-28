@@ -1795,6 +1795,11 @@ private slots:
             const auto local = QDateTime::currentDateTime();
             const auto aired = basis.toLocalTime();
             QCOMPARE(model.todayWeekday(), local.date().dayOfWeek() - 1);
+            QCOMPARE(model.weekDates().size(), 7);
+            for (int day = 0; day < 7; ++day) {
+                QCOMPARE(model.weekDates().at(day),
+                         local.date().addDays(day - model.todayWeekday()).day());
+            }
             QVERIFY(std::abs(model.nowMinutes() -
                              (local.time().hour() * 60 + local.time().minute())) <= 1);
             const auto item = model.weeklySchedule().first().toMap();

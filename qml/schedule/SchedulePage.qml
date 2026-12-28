@@ -117,11 +117,10 @@ Item {
             spacing: 22
 
             PageHeading {
-                width: parent.width
+                // Its button ends where the posters do.
+                width: dayGrid.columns * (dayGrid.cardWidth + dayGrid.spacing) - dayGrid.spacing
                 title: "Horario"
                 detail: "Hora local: " + root.library.localTimeText
-                        + (root.loaded ? " · " + root.total + (root.total === 1 ? " emisión" : " emisiones")
-                                         + " esta semana" : "")
 
                 Button {
                     id: followButton
@@ -140,10 +139,11 @@ Item {
             DayTabs {
                 id: tabs
                 // The names line up with the page, not the tabs' hover room.
-                x: -12
-                width: parent.width + 12
+                x: -inset
+                width: parent.width + inset
                 day: root.day
                 today: root.library.todayWeekday
+                dates: root.library.weekDates
                 counts: root.loaded ? root.byDay.map(items => items.length).concat(root.total) : []
                 compact: root.compact
                 onChosen: day => root.choose(day)
@@ -391,7 +391,7 @@ Item {
 
                                     Label {
                                         bottomPadding: 6
-                                        text: tabs.names[block.day]
+                                        text: tabs.dated(block.day)
                                               + (block.day === root.library.todayWeekday ? " · Hoy" : "")
                                         font.family: Tokens.display
                                         font.pixelSize: Tokens.sectionSize

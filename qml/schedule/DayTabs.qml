@@ -3,20 +3,28 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// Monday to Sunday, always in that order, and the whole week last, each with how many it airs. One
-// Tab stop: ← and → go from one to the next.
+// Monday to Sunday, always in that order, with their dates, and the whole week last, each with how
+// many it airs. One Tab stop: ← and → go from one to the next.
 TabBar {
     id: root
 
     // 0 = Monday … 6 = Sunday, 7 the whole week.
     property int day: 0
     property int today: 0
+    // The day of the month of each.
+    property list<int> dates
     // How many each has, the week's last; nothing until they are known.
     property var counts: []
     property bool compact: false
+    // At each side of a tab's text, and before its count.
+    readonly property int inset: compact ? 8 : 12
+    readonly property int gap: compact ? 4 : 6
 
     readonly property var names: ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo",
                                   "Toda la semana"]
+
+    // "Jueves 19".
+    function dated(day) { return names[day] + (day < 7 ? " " + dates[day] : "") }
 
     signal chosen(int day)
 
@@ -50,23 +58,25 @@ TabBar {
             readonly property bool cut: index < 7 && (isToday || root.compact)
             readonly property string count: root.counts[index] ?? ""
 
-            text: isToday ? "Hoy" : cut ? root.names[index].slice(0, 3) : root.names[index]
+            text: isToday ? "Hoy " + root.dates[index]
+                  : cut ? root.names[index].slice(0, 3) + " " + root.dates[index] : root.dated(index)
             // The count goes after the tab's own text, a step quieter.
-            rightPadding: 12 + (count !== "" ? counted.implicitWidth + 6 : 0)
+            horizontalPadding: root.inset
+            rightPadding: root.inset + (count !== "" ? counted.implicitWidth + root.gap : 0)
             focusPolicy: index === root.day ? Qt.StrongFocus : Qt.ClickFocus
-            Accessible.name: root.names[index] + (isToday ? ", hoy" : "")
+            Accessible.name: root.dated(index) + (isToday ? ", hoy" : "")
                              + (count === "" ? "" : ", " + count + (count === "1" ? " emisión" : " emisiones"))
             ToolTip.visible: cut && (hovered || (activeFocus && InputModality.keyboard))
             ToolTip.delay: Tokens.tooltipDelay
             ToolTip.timeout: Tokens.tooltipTimeout
-            ToolTip.text: root.names[index]
+            ToolTip.text: root.dated(index)
             onClicked: root.chosen(index)
 
             Label {
                 id: counted
-                x: tab.width - tab.rightPadding + 6
+                x: tab.width - tab.rightPadding + root.gap
                 y: Math.round((tab.height - height) / 2) + 1
-                text: tab.count
+                text: tab.count === "" ? "" : "· " + tab.count
                 color: tab.checked ? Tokens.secondary : Tokens.muted
                 font.pixelSize: Tokens.metaSize
                 font.weight: Font.DemiBold
