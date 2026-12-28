@@ -336,7 +336,7 @@ Column {
 
         MenuEntry {
             id: watchedEntry
-            wanted: root.view.watchedProgress < 1
+            wanted: root.view.unwatchedLeft
             text: root.view.single ? "Marcar como visto" : "Marcar todo como visto"
             onTriggered: root.view.markAllWatched()
         }

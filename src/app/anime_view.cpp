@@ -888,11 +888,14 @@ QString AnimeView::metaLine() const {
     if (anime.startYear) {
         parts.append(QString::number(*anime.startYear));
     }
-    const int count = std::max(anime.episodeCount.value_or(0), episodes_.total());
-    if (count > 1) {
+    if (const int count = episodeCount(); count > 1) {
         parts.append(QStringLiteral("%1 episodios").arg(display::count(count)));
     }
     return parts.join(QStringLiteral(" · "));
+}
+
+int AnimeView::episodeCount() const {
+    return std::max(source().episodeCount.value_or(0), episodes_.total());
 }
 
 QVariantList AnimeView::details() const {
@@ -1198,12 +1201,12 @@ double AnimeView::watchedProgress() const {
                    ? static_cast<double>(film.positionMs) / static_cast<double>(film.durationMs)
                    : 0;
     }
-    return static_cast<double>(summary_.watched) / static_cast<double>(list.size());
+    return static_cast<double>(summary_.watched) / static_cast<double>(episodeCount());
 }
 
 // "Descarga En cola (2.º) · Vistos 12/13 · En disco 12/13 · 2,3 GB · Próximo episodio Viernes
 // 13:34 · Ep. 5"; what the main button already says stays out. Episodes are counted "x/y"
-// throughout.
+// throughout, on what the anime will have, as the library's cards do.
 QVariantList AnimeView::figures() const {
     QVariantList figures;
     const auto& list = episodes_.episodes();
@@ -1281,7 +1284,7 @@ QVariantList AnimeView::figures() const {
     } else if (started()) {
         figures.append(figure(QStringLiteral("Vistos"),
                               QStringLiteral("%1/%2").arg(display::count(summary_.watched),
-                                                          display::count(list.size())),
+                                                          display::count(episodeCount())),
                               watchedProgress()));
     }
     if (summary_.onDisk > 0) {
@@ -1291,7 +1294,8 @@ QVariantList AnimeView::figures() const {
             QStringLiteral("En disco"),
             single() ? size
                      : QStringLiteral("%1/%2 · ")
-                               .arg(display::count(summary_.onDisk), display::count(list.size())) +
+                               .arg(display::count(summary_.onDisk),
+                                    display::count(episodeCount())) +
                            size));
     }
     if (const int failed = summary_.failed - (alone && own_failed ? 1 : 0); failed > 0) {

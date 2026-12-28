@@ -915,6 +915,34 @@ private slots:
                  QStringLiteral("7 episodios"));
     }
 
+    // It counts on what the anime will have, as the cards of the library: not whole while some are
+    // to come, and with nothing to mark as watched.
+    void countsOnWhatItWillHave() {
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Airing, 1, 10));
+        auto anime = f.repo->anime(QStringLiteral("a"))->value();
+        anime.episodeCount = 12;
+        QVERIFY(f.repo->saveSnapshot(anime));
+        QVERIFY(f.repo->setWatchedThrough(QStringLiteral("a"), 9));
+        QVERIFY(f.keep(9) && f.keep(10));
+        f.show();
+        QCOMPARE(value(f.view->figures(), QStringLiteral("Vistos")), QStringLiteral("9/12"));
+        QCOMPARE(value(f.view->figures(), QStringLiteral("En disco")),
+                 QStringLiteral("2/12 · 2,0 GB"));
+        QCOMPARE(f.view->watchedProgress(), 0.75);
+        QVERIFY(f.view->unwatchedLeft());
+        f.view->markWatched(10);
+        QCOMPARE(value(f.view->figures(), QStringLiteral("Vistos")), QStringLiteral("10/12"));
+        QVERIFY(!f.view->unwatchedLeft());
+
+        // One more than it was said to have: those there are.
+        anime.episodeCount = 8;
+        QVERIFY(f.repo->saveSnapshot(anime));
+        f.library->announce(QStringLiteral("a"));
+        QCOMPARE(value(f.view->figures(), QStringLiteral("Vistos")), QStringLiteral("10/10"));
+        QCOMPARE(f.view->watchedProgress(), 1.0);
+    }
+
     // Rich Catalog detail properties: genreChips ({name, slug}), sourceUrl, mature, scoreText,
     // Emisión date formatting, and what the header does not say in details(), with
     // offline fallback.

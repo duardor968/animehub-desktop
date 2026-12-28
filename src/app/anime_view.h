@@ -139,7 +139,9 @@ class AnimeView final : public QObject {
     Q_PROPERTY(int onDiskCount READ onDiskCount NOTIFY actionChanged)
     // Something is watched or under way.
     Q_PROPERTY(bool started READ started NOTIFY actionChanged)
+    // Of all it will have, as the library's cards count it; `unwatchedLeft`, of those there are.
     Q_PROPERTY(double watchedProgress READ watchedProgress NOTIFY actionChanged)
+    Q_PROPERTY(bool unwatchedLeft READ unwatchedLeft NOTIFY actionChanged FINAL)
     // The series' downloads: some transferring or waiting their turn, or all of them paused.
     Q_PROPERTY(bool downloadRunning READ downloadRunning NOTIFY actionChanged)
     Q_PROPERTY(bool downloadPaused READ downloadPaused NOTIFY actionChanged)
@@ -293,6 +295,9 @@ public:
         return summary_.watched > 0 || summary_.watching;
     }
     [[nodiscard]] double watchedProgress() const;
+    [[nodiscard]] bool unwatchedLeft() const {
+        return summary_.watched < episodes_.total();
+    }
     [[nodiscard]] bool downloadRunning() const {
         return summary_.running;
     }
@@ -491,6 +496,8 @@ private:
     [[nodiscard]] const library::AnimeRecord& source() const;
     [[nodiscard]] QString folderPath() const;
     [[nodiscard]] Summary summarize() const;
+    // How many episodes it has or will have: those announced, or those there are if they are more.
+    [[nodiscard]] int episodeCount() const;
     // The main action once everything is watched.
     void summarizeSeen(Summary& summary) const;
     // It follows the download of the series, or of its one episode; false without any.
