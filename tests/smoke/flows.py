@@ -967,6 +967,8 @@ def finished(app):
         "its next season opens",
         lambda: app.sees("Hoshikuzu Ferry: Segunda travesía", name="pageTitle"),
     )
+
+
 @flow("finished-clean", transfers=True)
 def finished_clean(app):
     """Watched to its end, its files go to the bin from its page, by keyboard too, and come back."""
@@ -1001,7 +1003,7 @@ def anime_header(app):
     """The header stands still whatever its buttons and its figures say."""
 
     def tops():
-        return [app.find(name="pageTitle")[0]["box"][1], app.js("mapToItem(null, 0, 0).y", type="AnimeActions", nth=0)]
+        return [app.find(name="pageTitle")[0]["box"][1], app.js("mapToItem(null, 0, 0).y", type="Actions")]
 
     app.anime(SERIES)
     before = tops()
@@ -1009,6 +1011,36 @@ def anime_header(app):
         app.js(f"page.view.markWatched({number})", **rows_of("Episodios"))
         app.settle()
         expect(tops() == before, f"the header where it was after episode {number}: {before}, not {tops()}")
+
+
+@flow("anime-first")
+def anime_first(app):
+    """The first page made in a session shows nothing that is not on it."""
+    app.js(f"window.openAnime('{slugify(SERIES)}')")
+    seen = app.frames("visible", 30, type="SelectionBar", hidden=True)
+    expect(not any(seen), f"no bar of the chosen ones, not {seen}")
+    app.click("Seleccionar episodios")
+    expect(app.sees(type="SelectionBar"), "until they are chosen")
+
+
+@flow("anime-fold")
+def anime_fold(app):
+    """The rows glide as the watched ones are shown and folded away, and nothing else of the page does."""
+    rows = rows_of("Episodios")
+
+    def way():
+        return app.frames("itemAtIndex(page.view.episodes.rows.rowOf(9)).mapToItem(null, 0, 0).y", 45, **rows)
+
+    app.anime("Hoshikuzu Ferry: Segunda travesía")
+    folded = way()[0]
+    title = app.find(name="pageTitle")[0]["box"]
+    app.press_again("Mostrar los 4 vistos")
+    down = way()
+    slid(down, folded, folded + 4 * app.js("itemAtIndex(0).height", **rows), 1600, "shown")
+    expect(app.sees("Ocultar los 4 vistos"), "the way back")
+    app.press_again("Ocultar los 4 vistos")
+    slid(way(), down[-1], folded, 1600, "folded away")
+    expect(app.find(name="pageTitle")[0]["box"] == title, "the title where it was")
 
 
 def episode(app, number):
@@ -1077,8 +1109,7 @@ def anime_go_back(app):
     app.until("none from the third on is watched", lambda: "Visto" not in episode(app, 3) + episode(app, 6))
     expect("Visto" in episode(app, 2), "the second still")
     expect(app.sees("Episodios 3–6 marcados como no vistos"), "one notice")
-    expect("3" in app.js("page.view.primaryText || page.view.batchDownloadText", **rows_of("Episodios")),
-           "the page offers the third")  # fmt: skip
+    expect(app.sees(like="Descargar restantes (7)"), "those of after the third are to be watched again")
     app.click("Deshacer")
     app.until("all of them back", lambda: "Visto" in episode(app, 3) and "Visto" in episode(app, 6))
 
@@ -1746,7 +1777,7 @@ def undo_key(app):
     app.type("abc")
     app.key("Ctrl+z")
     expect(not app.sees(like="Deshecho"), "the search takes its own text back")
-    app.key("Esc")
+    app.js("page.forceActiveFocus()", **rows_of("Episodios"))
     app.key("Ctrl+,")
     app.key("Ctrl+z")
     expect(not app.sees(like="Deshecho"), "nothing taken back from behind Ajustes")
@@ -4260,6 +4291,11 @@ def statistics(app):
         app.wait("!app.stats.loading")
 
     app.click("Historial", role="ListItem")
+    app.press_again("Estadísticas", role="PageTab")
+    # Each bar is drawn as long as it is: none longer on its way.
+    genres = app.frames("Math.max(0, ...children[1].children.filter(line => line.genre).map(line => line.children[1].width))",
+                        45, type="GenreBars", hidden=True)  # fmt: skip
+    expect(genres[-1] > 0 and max(genres) == genres[-1], f"the bars of the genres never over their length, not {genres}")
     pane(app, "Estadísticas")
     week = title()
     app.click("Anterior")

@@ -13,6 +13,7 @@ RowLayout {
     readonly property EpisodeModel episodes: view.episodes
 
     signal moved()
+    signal foldToggled()
     signal selectionToggled()
 
     spacing: 6
@@ -51,7 +52,7 @@ RowLayout {
             flat: true
             text: (root.episodes.showWatched ? "Ocultar " : "Mostrar ")
                   + (root.episodes.watchedBefore === 1 ? "el visto" : "los " + Theme.count(root.episodes.watchedBefore) + " vistos")
-            onClicked: root.episodes.showWatched = !root.episodes.showWatched
+            onClicked: root.foldToggled()
         }
         ToolButton {
             wanted: root.episodes.total > 1

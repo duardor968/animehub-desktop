@@ -448,6 +448,7 @@ Item {
                     view: page.view
                     selecting: page.selecting
                     onMoved: page.showEpisodes()
+                    onFoldToggled: page.fold()
                     onSelectionToggled: page.selecting ? page.clearSelection() : page.choosing = true
                 }
                 Label {
@@ -558,6 +559,30 @@ Item {
         onYielded: reason => page.head?.tools?.enter(reason)
     }
 
+    // Shows the watched ones or folds them away: what stays glides to its new place, a page at most.
+    // Any other change of the rows is of the episodes, and is seen at once.
+    function fold() {
+        const place = () => {
+            const row = list.itemAtIndex(list.unfolded)
+            return row ? row.y - list.contentY : list.height
+        }
+        const was = place()
+        view.episodes.showWatched = !view.episodes.showWatched
+        list.forceLayout()
+        list.turned = 0
+        list.shift = Math.max(-list.height, Math.min(list.height, was - place()))
+        folding.restart()
+    }
+    NumberAnimation {
+        id: folding
+        target: list
+        property: "turned"
+        from: 0
+        to: 1
+        duration: Tokens.medium
+        easing.type: Easing.OutCubic
+    }
+
     Binding {
         target: page.view.episodes
         property: "cardCount"
@@ -577,6 +602,11 @@ Item {
         cacheBuffer: 1600
         currentIndex: -1
         keyNavigationEnabled: false
+        // The watched ones on show, at its start; what comes after them has «glide» left to go.
+        readonly property int unfolded: page.view.episodes.showWatched ? page.view.episodes.watchedBefore : 0
+        property real shift: 0
+        property real turned: 1
+        readonly property real glide: shift * (1 - turned)
         // What is laid over its ends: the tabs and the bar under them, and the selection's.
         readonly property real pinnedTop: page.clear + bar.reach
         readonly property real pinnedBottom: page.selecting ? selectionBar.height + 24 : 0
@@ -608,7 +638,7 @@ Item {
             role: "cards"
             DelegateChoice {
                 roleValue: true
-                NextCards {}
+                NextCards { transform: Translate { y: list.glide } }
             }
             DelegateChoice {
                 EpisodeRow {
@@ -619,6 +649,8 @@ Item {
                     view: page.view
                     menu: episodeMenu
                     selecting: page.selecting
+                    opacity: index < list.unfolded ? list.turned : 1
+                    transform: Translate { y: row.index < list.unfolded ? 0 : list.glide }
                     Keys.onUpPressed: page.enterRow(index - 1)
                     Keys.onDownPressed: page.enterRow(index + 1)
                 }
@@ -641,6 +673,7 @@ Item {
                 width: parent.width
                 height: page.view.episodes.pageCount > 1 && !page.view.single ? 60 : 0
                 visible: height > 0
+                transform: Translate { y: list.glide }
 
                 Pager {
                     x: page.side + page.mainWidth - width
@@ -707,7 +740,7 @@ Item {
                                         : page.head.y + (page.view.single ? page.head.height : page.head.episodesY)
 
             x: page.side + (page.sideBySide && !page.view.single ? page.mainWidth + 44 : 0)
-            y: Math.round(start - list.contentY)
+            y: Math.round(start - list.contentY + (page.aboutBelow ? list.glide : 0))
             width: page.sideBySide && !page.view.single ? 300 : page.contentWidth
             height: implicitHeight
             view: page.view
