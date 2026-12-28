@@ -11,7 +11,9 @@
 #include <QVariantList>
 #include <QtQmlIntegration>
 
+#include <memory>
 #include <optional>
+#include <utility>
 
 namespace animehub::app {
 
@@ -48,8 +50,9 @@ class BackupView final : public QObject {
     // What the last search linked, to undo it: "3 episodios enlazados desde D:/Anime"; empty when
     // there is nothing to undo.
     Q_PROPERTY(QString linkedText READ linkedText NOTIFY missingChanged FINAL)
-    // What a search found, before linking anything: {folder, found, missing, unknown, summary}
-    // with the counts of episodes found and missing and of videos not recognised. Empty when none.
+    // What a search found, before linking anything: {folder, found, added, missing, unknown,
+    // summary} with the counts of episodes found and missing, of works that linking adds to the
+    // library and of videos not recognised. Empty when none.
     Q_PROPERTY(QVariantMap search READ search NOTIFY searchChanged FINAL)
     // Its details: [{title, detail}], works also with `poster`; the first ones when there are many.
     Q_PROPERTY(QVariantList foundWorks READ foundWorks NOTIFY searchChanged FINAL)
@@ -65,7 +68,8 @@ public:
 
     // `portable_folder` is empty in a normal install.
     BackupView(backup::BackupService& service, library::LibraryService& library,
-               AppSettings& settings, QString portable_folder = {}, QObject* parent = nullptr);
+               api::ApiClient& api, AppSettings& settings, QString portable_folder = {},
+               QObject* parent = nullptr);
 
     [[nodiscard]] Activity activity() const {
         return activity_;
@@ -106,7 +110,8 @@ public:
     Q_INVOKABLE void dismissRestore();
 
     Q_INVOKABLE void searchIn(const QUrl& folder);
-    // Links what `search` found. With `download_there`, new episodes are saved in that folder too.
+    // Links what `search` found, adding first the works that are not in the library. With
+    // `download_there`, new episodes are saved in that folder too.
     Q_INVOKABLE void linkFound(bool download_there);
     Q_INVOKABLE void dismissSearch();
     // Takes back what the last search linked, and the download folder if it changed with it.
@@ -151,15 +156,26 @@ private:
     bool begin(Activity activity);
     void finish(const backup::BackupError* error = nullptr);
     void advance(int progress);
+    // Videos named as AnimeHub names those of a work the library does not have: the catalog says
+    // of which, a title at a time.
+    void nameVideos();
+    void askCatalog();
+    void takeAnswer(const api::Result<QList<api::AnimeSummary>>& answer);
+    // Adds the next of them, and links once all have their episodes.
+    void addNext();
+    void link();
+    // The search as it was before linking: the works it added leave.
+    void takeBack();
     // Tells the pages of the works whose files changed.
     void changed(const QStringList& works);
 
     backup::BackupService& service_;
     library::LibraryService& library_;
+    api::ApiClient& api_;
     AppSettings& settings_;
     QString portable_folder_;
     Activity activity_ = Activity::None;
-    int progress_ = 0; // videos looked at, or episodes linked
+    int progress_ = 0; // videos looked at, titles asked for, works added or episodes linked
     QString problem_;
     QString automatic_problem_;
     QList<backup::BackupCopy> copies_;
@@ -167,6 +183,13 @@ private:
     std::optional<backup::BackupManifest> restoring_;
     QString current_; // what the library holds, beside `restoring_`
     std::optional<backup::SearchResult> search_;
+    // The titles of the videos not recognised, with their places in `search_->unknown`.
+    QList<std::pair<QString, QList<qsizetype>>> titles_;
+    std::unique_ptr<QObject> asking_;       // while the catalog is asked; gone, nothing answers
+    QList<library::AnimeRecord> new_works_; // recognised, and not in the library
+    std::unique_ptr<QObject> adding_;       // while they join; gone, nothing goes on
+    QList<library::WorkChange> added_;
+    bool download_there_ = false;
     int missing_ = 0;
     backup::LastLink last_link_;
 };

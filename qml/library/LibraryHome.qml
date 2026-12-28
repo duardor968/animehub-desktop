@@ -5,7 +5,8 @@ import AnimeHub.Controls
 
 // The library's home in two zones: on the left what it goes on with, over its art, then what is to
 // watch, to download and what follows what was seen; on the right the week's agenda, under all that
-// where the window is narrow. With nothing of its own yet, where to begin.
+// where the window is narrow. With little of its own, what others follow too; with nothing, first of
+// all where to begin.
 Item {
     id: root
 
@@ -18,6 +19,12 @@ Item {
     readonly property bool led: Boolean(library.featured.slug)
     readonly property bool idle: !empty && !led && library.readyCount === 0 && library.downloadCount === 0
                                  && library.nextShelf.count === 0 && app.upNext.count === 0
+    // A shelf at most of its own: the rest of the page would be empty.
+    readonly property bool sparse: !empty && [app.upNext.count, library.readyShelf.count, library.downloadShelf.count,
+                                              library.nextShelf.count].filter(count => count > 0).length < 2
+    // The steps stand for the empty library, until they are put away.
+    readonly property bool guided: empty && !library.unreadable && steps.item !== null
+                                   && !(steps.item as FirstSteps).hidden
     readonly property bool twoZone: width >= 840 && !empty
     readonly property int railWidth: width >= 1000 ? 320 : 288
     // Cinematic, with «Para ver» whole under it in a 768 px window.
@@ -85,7 +92,7 @@ Item {
             id: content
             x: Theme.section
             width: Math.max(0, Math.min(1280, page.width - 2 * Theme.section))
-            topPadding: root.led ? 0 : Tokens.topBarHeight + 24
+            topPadding: root.led ? 0 : Tokens.topBarHeight + (root.guided ? 48 : 24)
             bottomPadding: Theme.section
             spacing: 30
 
@@ -111,8 +118,20 @@ Item {
                 }
             }
 
+            Loader {
+                id: steps
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width < 840 ? parent.width : 720
+                active: root.empty && !root.library.unreadable
+                visible: root.guided
+                sourceComponent: FirstSteps {
+                    app: root.app
+                    onBrowseCatalog: root.browseCatalog()
+                }
+            }
+
             EmptyState {
-                visible: root.library.unreadable || root.empty || root.idle
+                visible: root.library.unreadable || (root.empty && !root.guided) || root.idle
                 width: parent.width
                 topPadding: root.empty && !root.library.unreadable ? 24 : 72
                 bottomPadding: 24
@@ -323,23 +342,13 @@ Item {
 
             Loader {
                 width: parent.width
-                active: (root.empty || root.idle) && !root.library.unreadable
+                active: (root.empty || root.sparse) && !root.library.unreadable
                 visible: active
-                sourceComponent: Column {
-                    spacing: 30
-
-                    HomeDiscovery {
-                        width: parent.width
-                        app: root.app
-                        airingToo: root.empty
-                        onOpened: slug => root.openWork(slug)
-                        onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
-                    }
-                    FirstSteps {
-                        width: Math.min(parent.width, 640)
-                        visible: root.empty && !hidden
-                        app: root.app
-                    }
+                sourceComponent: HomeDiscovery {
+                    app: root.app
+                    airingToo: root.empty
+                    onOpened: slug => root.openWork(slug)
+                    onMenuRequested: (work, anchor) => menu.openFor(work, anchor)
                 }
             }
 

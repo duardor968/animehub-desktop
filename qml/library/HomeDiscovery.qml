@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import AnimeHub
 
-// Where to begin, for a home with nothing of its own: what airs today and the episodes added last.
+// What others follow, for a home with little of its own: what airs today and the episodes added last.
 Column {
     id: root
 
@@ -48,8 +48,8 @@ Column {
 
         width: ListView.view ? ListView.view.cardWidth : implicitWidth // qmllint disable missing-property
         focusPolicy: Qt.ClickFocus
-        text: work.title
-        posterUrl: work.posterUrl
+        text: work?.title ?? ""
+        posterUrl: work?.posterUrl ?? ""
         onClicked: root.opened(work.slug)
         Keys.onMenuPressed: menu(tile)
         TapHandler {

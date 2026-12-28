@@ -5,8 +5,8 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// What a new installation may want to settle before its first download, changed right here. All of
-// it is in Ajustes too: put away, it does not come back.
+// The home of a library with nothing in it: from an anime to watching it, in order, each step with
+// what it needs settled right here. All of it is in Ajustes too: put away, it does not come back.
 ColumnLayout {
     id: root
 
@@ -15,21 +15,94 @@ ColumnLayout {
     readonly property bool windows: Qt.platform.os === "windows"
     property bool hidden: String(settings.value("library/firstStepsHidden", false)) === "true"
 
+    signal browseCatalog()
+
+    component Step: Item {
+        id: step
+
+        property int number
+        property string title
+        property string detail
+        default property alias controls: line.data
+
+        Layout.fillWidth: true
+        implicitHeight: 72
+        Accessible.role: Accessible.Grouping
+        Accessible.name: number + ". " + [title, detail].filter(part => part !== "").join(", ")
+
+        Rectangle {
+            id: badge
+            anchors.verticalCenter: parent.verticalCenter
+            width: 32
+            height: 32
+            radius: 16
+            color: Tokens.layer(0.08)
+            border.width: Tokens.outline
+            border.color: Tokens.contrastInk
+
+            Label {
+                anchors.centerIn: parent
+                text: step.number
+                font.family: Tokens.display
+                font.weight: Font.DemiBold
+                Accessible.ignored: true
+            }
+        }
+        Column {
+            anchors.left: badge.right
+            anchors.leftMargin: 16
+            anchors.right: line.left
+            anchors.rightMargin: 24
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 3
+
+            Label {
+                width: parent.width
+                text: step.title
+                elide: Text.ElideRight
+                font.weight: Font.DemiBold
+                Accessible.ignored: true
+            }
+            Label {
+                width: parent.width
+                visible: text !== ""
+                text: step.detail
+                elide: Text.ElideMiddle
+                color: Tokens.muted
+                font.pixelSize: Tokens.metaSize
+                Accessible.ignored: true
+                ToolTip.visible: over.hovered && truncated
+                ToolTip.delay: Tokens.tooltipDelay
+                ToolTip.timeout: Tokens.tooltipTimeout
+                ToolTip.text: text
+                HoverHandler { id: over }
+            }
+        }
+        Row {
+            id: line
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+        }
+        Rectangle {
+            visible: step.number < 3
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Tokens.hairline
+        }
+    }
+
     visible: !hidden
     spacing: 0
     Component.onCompleted: if (visible) app.storage.readDisk()
 
-    RowLayout {
+    PageHeading {
         Layout.fillWidth: true
-        Layout.bottomMargin: 4
+        Layout.bottomMargin: 8
+        title: "Tu biblioteca está vacía"
 
-        PageHeading {
-            Layout.fillWidth: true
-            section: true
-            title: "Primeros pasos"
-        }
         Button {
-            Layout.rightMargin: -6
             flat: true
             text: "Ocultar"
             Accessible.name: "Ocultar los primeros pasos"
@@ -39,11 +112,26 @@ ColumnLayout {
             }
         }
     }
+    Step {
+        number: 1
+        title: "Añade un anime"
 
-    SettingRow {
-        label: "Carpeta de descargas"
-        detail: root.settings.nativeDownloadDirectory
-        value: root.app.storage.freeText
+        Button {
+            text: "Buscar tus episodios…"
+            Accessible.name: "Buscar tus episodios en este equipo"
+            onClicked: episodesFolder.open()
+        }
+        Button {
+            highlighted: true
+            text: "Explorar el catálogo"
+            onClicked: root.browseCatalog()
+        }
+    }
+    Step {
+        number: 2
+        title: "Descarga sus episodios"
+        detail: ["En " + root.settings.nativeDownloadDirectory, root.app.storage.freeText]
+                .filter(part => part !== "").join(" · ")
 
         Button {
             text: "Cambiar…"
@@ -51,12 +139,13 @@ ColumnLayout {
             onClicked: folder.open()
         }
     }
-    SettingRow {
-        label: "Reproductor"
+    Step {
+        number: 3
+        title: "Míralos en tu reproductor"
 
         ComboBox {
             id: player
-            Layout.preferredWidth: 220
+            width: 220
             model: root.settings.playerOptions
             textRole: "name"
             valueRole: "key"
@@ -72,38 +161,23 @@ ColumnLayout {
             }
         }
     }
-    SettingRow {
-        label: "Notificaciones"
-
-        Switch {
-            checked: root.settings.notifications
-            Accessible.name: "Notificaciones"
-            onToggled: {
-                root.settings.notifications = checked
-                checked = Qt.binding(() => root.settings.notifications)
-            }
-        }
-    }
-    SettingRow {
-        // As Ajustes says it.
-        visible: !root.settings.isolated
-        label: (root.app.tray ? "Abrir en la bandeja al iniciar " : "Abrir al iniciar ")
-               + (root.windows ? "Windows" : "sesión")
-
-        Switch {
-            checked: root.settings.startWithWindows
-            Accessible.name: "Abrir al iniciar sesión"
-            onToggled: {
-                root.settings.startWithWindows = checked
-                checked = Qt.binding(() => root.settings.startWithWindows)
-            }
-        }
-    }
 
     FolderDialog {
         id: folder
         title: "Carpeta de descargas"
         currentFolder: (root.windows ? "file:///" : "file://") + root.settings.downloadDirectory
         onAccepted: root.app.changeDownloadFolder(root.app.localPath(selectedFolder))
+    }
+    // Who comes from another PC, or lost the library, has the files already.
+    FolderDialog {
+        id: episodesFolder
+        title: "Buscar episodios en"
+        onAccepted: search.search(selectedFolder)
+    }
+    EpisodeSearchDialog {
+        id: search
+        backup: root.app.backup
+        downloads: root.settings.downloadDirectory
+        onFolderAsked: episodesFolder.open()
     }
 }

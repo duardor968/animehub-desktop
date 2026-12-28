@@ -1,14 +1,19 @@
 #include "app/backup_view.h"
 #include "closed_folder.h"
+#include "http_test_server.h"
 #include "library/library_service.h"
 #include "library_dump.h"
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrlQuery>
 
 #include <memory>
 #include <vector>
@@ -31,11 +36,14 @@ class BackupViewTest : public QObject {
         backup::BackupService service;
         BackupView view;
 
-        explicit App(const QString& data, const QString& portable = {})
+        explicit App(const QString& data, const QString& portable = {},
+                     const QUrl& url = QUrl(u"http://127.0.0.1:1/"_s))
             : settings(backup::settingsPath(data), data + u"/downloads"_s),
               database(std::move(*storage::Database::open(backup::libraryPath(data)))),
-              repository(*database), api(network, {.cacheDirectory = data + u"/cache"_s}),
-              library(repository, api), service(data), view(service, library, settings, portable) {}
+              repository(*database),
+              api(network, {.baseUrl = url, .cacheDirectory = data + u"/cache"_s}),
+              library(repository, api), service(data),
+              view(service, library, api, settings, portable) {}
 
         void add(const QString& slug, const QString& title, int episodes) {
             library::AnimeRecord anime;
@@ -49,6 +57,86 @@ class BackupViewTest : public QObject {
         }
         [[nodiscard]] bool idle() const {
             return view.activity() == BackupView::Activity::None;
+        }
+    };
+
+    // An API with these anime, by slug, of three episodes each.
+    struct Catalog {
+        testing::HttpTestServer server;
+        QHash<QString, QString> titles;
+        QSet<QString> closed; // their pages do not answer
+        QStringList asked;
+        int limited = 0; // how many questions it asks to wait for
+
+        static QJsonObject fixture(const QString& name) {
+            QFile file(QStringLiteral(ANIMEHUB_FIXTURES_DIR "/api/") + name);
+            return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object()
+                                                  : QJsonObject();
+        }
+        static testing::HttpTestServer::Response reply(const QJsonObject& body, int status = 200) {
+            return {.status = status,
+                    .body = QJsonDocument(body).toJson(),
+                    .headers = {{"Content-Type", "application/json"}}};
+        }
+        static QJsonObject with(QJsonObject anime, const QString& slug, const QString& title) {
+            anime[u"id"_s] = slug;
+            anime[u"slug"_s] = slug;
+            anime[u"title"_s] = title;
+            return anime;
+        }
+
+        explicit Catalog(const QHash<QString, QString>& anime) : titles(anime) {
+            if (!server.listen())
+                qFatal("no server");
+            server.route("GET", "/api/v1/catalog/suggestions", [this](const auto& request) {
+                const auto text = QUrlQuery(QString::fromUtf8(request.query))
+                                      .queryItemValue(u"q"_s, QUrl::FullyDecoded);
+                asked.append(text);
+                if (limited > 0) {
+                    --limited;
+                    auto wait = reply({}, 429);
+                    wait.headers.emplace_back("Retry-After", "1");
+                    return wait;
+                }
+                auto body = fixture(u"suggestions.json"_s);
+                const auto shape = body[u"data"_s].toArray().first().toObject();
+                QJsonArray found;
+                for (const auto& [slug, title] : titles.asKeyValueRange()) {
+                    if (title.contains(text.split(u' ').first(), Qt::CaseInsensitive))
+                        found.append(with(shape, slug, title));
+                }
+                body[u"data"_s] = found;
+                return reply(body);
+            });
+            for (const auto& [slug, title] : titles.asKeyValueRange()) {
+                const auto path = "/api/v1/anime/" + slug.toUtf8();
+                server.route("GET", path, [this, slug, title](const auto&) {
+                    auto body = fixture(u"anime.json"_s);
+                    auto anime = with(body[u"data"_s].toObject(), slug, title);
+                    anime[u"relations"_s] = QJsonArray();
+                    body[u"data"_s] = anime;
+                    return closed.contains(slug) ? reply({}, 503) : reply(body);
+                });
+                server.route("GET", path + "/episodes", [slug](const auto&) {
+                    auto body = fixture(u"episodes.json"_s);
+                    const auto shape = body[u"data"_s].toArray().first().toObject();
+                    QJsonArray list;
+                    for (int number = 1; number <= 3; ++number) {
+                        auto episode = shape;
+                        episode[u"id"_s] = slug + QString::number(number);
+                        episode[u"number"_s] = number;
+                        list.append(episode);
+                    }
+                    body[u"data"_s] = list;
+                    body[u"meta"_s] = QJsonObject{{u"page"_s, 1},        {u"perPage"_s, 50},
+                                                  {u"totalPages"_s, 1},  {u"totalRecords"_s, 3},
+                                                  {u"firstNumber"_s, 1}, {u"lastNumber"_s, 3}};
+                    return reply(body);
+                });
+            }
+        }
+        [[nodiscard]] QUrl url() const {
+            return server.url(u"/api/v1/"_s);
         }
     };
 
@@ -149,7 +237,7 @@ private slots:
                      app.view.copies().first().toMap().value(u"date"_s).toString());
         const auto copy = app.view.copies().first().toMap();
         QCOMPARE(copy.value(u"kind"_s).toString(), u"Automática"_s);
-        QCOMPARE(copy.value(u"content"_s).toString(), u"2 animes · 1200 episodios vistos"_s);
+        QCOMPARE(copy.value(u"content"_s).toString(), u"2 animes · 1.200 episodios vistos"_s);
         QVERIFY(copy.value(u"size"_s).toString().endsWith(u"KB"));
         // A damaged library that a restore put aside is there too.
         write(backup::copiesFolder(data_) +
@@ -249,6 +337,113 @@ private slots:
         QVERIFY(app.view.search().isEmpty());
         app.view.searchIn(QUrl::fromLocalFile(path(u"desconectado"_s)));
         QTRY_COMPARE(app.view.problem(), u"La carpeta no existe o su disco no está conectado."_s);
+    }
+
+    // Who has the files and an empty library: the catalog says what they are, and they join it.
+    void addsTheAnimeItHasFilesOf() {
+        Catalog catalog({{u"uno"_s, u"Uno: El comienzo"_s},
+                         {u"uno-2"_s, u"Uno: El comienzo 2"_s},
+                         {u"dos"_s, u"Dos"_s},
+                         {u"tres"_s, u"Tres"_s},
+                         {u"tres-otra"_s, u"Tres"_s}});
+        catalog.limited = 1;
+        App app(data_, {}, catalog.url());
+        const auto folder = path(u"anime"_s);
+        for (const auto* name : {"Uno El comienzo - 01", "Uno El comienzo - 02", "Dos - 03",
+                                 "Dos - 09", "Tres - 01", "Nadie - 01", "vacaciones"})
+            write(folder + u'/' + QString::fromLatin1(name) + u".mp4"_s, "video");
+        write(folder + u"/Dos - 01.mkv"_s, "");
+        QStringList said;
+        connect(&app.view, &BackupView::activityChanged, &app.view,
+                [&] { said.append(app.view.activityText()); });
+        app.view.searchIn(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(!app.view.search().isEmpty());
+        QVERIFY2(said.contains(u"Buscando animes en el catálogo… 1 de 4"_s),
+                 qPrintable(said.join(u" | "_s) + app.view.problem()));
+        // One question a title, and the one it was told to wait for again.
+        QCOMPARE(catalog.asked.size(), 5);
+        // Two are called just «Tres»; «Dos - 01» is empty.
+        QCOMPARE(app.view.search().value(u"summary"_s).toString(),
+                 u"4 episodios encontrados · 4 vídeos no reconocidos"_s);
+        QCOMPARE(app.view.search().value(u"added"_s).toInt(), 2);
+        QStringList works;
+        for (const auto& work : app.view.foundWorks())
+            works.append(work.toMap().value(u"title"_s).toString() + u": "_s +
+                         work.toMap().value(u"detail"_s).toString());
+        works.sort();
+        QCOMPARE(works,
+                 (QStringList{u"Dos: Episodios 3, 9 · Se añade a tu biblioteca"_s,
+                              u"Uno: El comienzo: Episodios 1-2 · Se añade a tu biblioteca"_s}));
+        QVERIFY(app.repository.entries()->isEmpty()); // nothing yet
+
+        // One it could not read keeps its place, and it is said.
+        catalog.closed.insert(u"dos"_s);
+        QSignalSpy linked(&app.view, &BackupView::linked);
+        QSignalSpy message(&app.view, &BackupView::message);
+        app.view.linkFound(true);
+        QCOMPARE(app.view.activityText(), u"Añadiendo animes… 0 de 2"_s);
+        QTRY_COMPARE(linked.size(), 1);
+        QCOMPARE(app.settings.downloadDirectory(), folder);
+        QCOMPARE((*app.repository.episode(u"uno"_s, 2))->filePath,
+                 folder + u"/Uno El comienzo - 02.mp4"_s);
+        QVERIFY((*app.repository.anime(u"dos"_s))->inLibrary);
+        QCOMPARE(message.size(), 1);
+        QCOMPARE(message.first().first().toString(),
+                 u"No se pudieron leer los episodios de 1 anime. Vuelve a buscarlos dentro de un "
+                 u"momento."_s);
+
+        // Later they are of the library, and only those it has.
+        catalog.closed.clear();
+        app.library.refresh(u"dos"_s, false);
+        QTRY_VERIFY(!app.library.isRefreshing(u"dos"_s));
+        app.view.searchIn(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(!app.view.search().isEmpty());
+        QCOMPARE(app.view.search().value(u"found"_s).toInt(), 1);
+        QCOMPARE(app.view.search().value(u"added"_s).toInt(), 0);
+    }
+
+    // Stopped half way, or without the catalog, the library stays as it was.
+    void addsNothingWhenStopped() {
+        Catalog catalog({{u"uno"_s, u"Uno"_s}, {u"dos"_s, u"Dos"_s}});
+        const auto folder = path(u"anime"_s);
+        write(folder + u"/Uno - 01.mp4"_s, "video");
+        write(folder + u"/Dos - 01.mp4"_s, "video");
+        {
+            App app(data_, {}, catalog.url());
+            // While the catalog is asked.
+            app.view.searchIn(QUrl::fromLocalFile(folder));
+            QTRY_VERIFY(app.view.activityText().startsWith(u"Buscando animes"_s));
+            app.view.cancel();
+            QVERIFY(app.idle());
+            QVERIFY(app.view.search().isEmpty());
+            QCOMPARE(app.view.problem(), QString());
+            // While they are added: what was found is still there to add.
+            app.view.searchIn(QUrl::fromLocalFile(folder));
+            QTRY_VERIFY(!app.view.search().isEmpty());
+            const auto half = connect(&app.view, &BackupView::activityChanged, &app.view, [&app] {
+                if (app.view.activityText() == u"Añadiendo animes… 1 de 2"_s)
+                    app.view.cancel();
+            });
+            app.view.linkFound(false);
+            QTRY_VERIFY(app.idle());
+            disconnect(half);
+            QVERIFY(app.repository.entries()->isEmpty());
+            QCOMPARE(app.view.search().value(u"added"_s).toInt(), 2);
+            QSignalSpy linked(&app.view, &BackupView::linked);
+            app.view.linkFound(false);
+            QTRY_COMPARE(linked.size(), 1);
+            QCOMPARE(app.repository.entries()->size(), 2);
+            QCOMPARE((*app.repository.episode(u"dos"_s, 1))->filePath, folder + u"/Dos - 01.mp4"_s);
+        }
+        const auto other = path(u"other"_s);
+        QVERIFY(QDir().mkpath(other));
+        App app(other); // nobody answers
+        app.view.searchIn(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(!app.view.search().isEmpty());
+        QCOMPARE(app.view.problem(), u"Sin conexión: solo se reconocen los episodios de los animes "
+                                     u"de tu biblioteca."_s);
+        QCOMPARE(app.view.search().value(u"summary"_s).toString(),
+                 u"Ningún episodio por enlazar en esta carpeta · 2 vídeos no reconocidos"_s);
     }
 
     // A folder that cannot be opened is no folder without episodes.

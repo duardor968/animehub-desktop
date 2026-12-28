@@ -4,8 +4,9 @@ import QtQuick.Layouts
 import AnimeHub
 import AnimeHub.Controls
 
-// What a folder holds of the library's episodes, before linking anything: the ones found, the ones
-// that are not there and the videos that are nobody's. The files are not touched.
+// What a folder holds of the library's episodes, before linking anything: the ones found, also of
+// anime of the catalog, which join the library with them; the ones that are not there and the videos
+// that are nobody's. The files are not touched.
 ModalDialog {
     id: dialog
 
@@ -176,7 +177,8 @@ ModalDialog {
             wanted: dialog.answered && dialog.found.found > 0
             enabled: !dialog.linking
             highlighted: true
-            text: dialog.found.found === 1 ? "Enlazar 1 episodio" : "Enlazar " + (dialog.found.found ?? 0) + " episodios"
+            text: (dialog.found.added > 0 ? "Añadir " : "Enlazar ")
+                  + (dialog.found.found === 1 ? "1 episodio" : Theme.count(dialog.found.found ?? 0) + " episodios")
             onClicked: dialog.backup.linkFound(there.visible && there.checked)
         }
         Button {
