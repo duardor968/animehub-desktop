@@ -88,8 +88,11 @@ FocusScope {
 
             background: Rectangle {
                 radius: Tokens.controlRadius
-                color: row.selected ? Qt.alpha(Tokens.accent, hover.hovered ? 0.14 : 0.09)
-                       : Tokens.layer(rowButton.down ? 0.035 : hover.hovered ? 0.06 : 0)
+                // As a chosen anime of the library.
+                color: Tokens.layer(row.selected ? (hover.hovered ? 0.12 : 0.09)
+                                    : rowButton.down ? 0.035 : hover.hovered ? 0.06 : 0)
+                border.width: row.selected ? Tokens.outline : 0
+                border.color: Tokens.contrastInk
                 Behavior on color { ColorAnimation { duration: Tokens.fast } }
 
                 FocusRing { target: rowButton; radiusInside: Tokens.controlRadius; inset: true }

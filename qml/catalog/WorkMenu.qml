@@ -129,12 +129,10 @@ Item {
             onTriggered: root.app.library.setFavorite([root.work.slug], !root.known.favorite)
         }
         MenuEntry {
-            // Kept without being followed, as on its page: without the check, it is followed again.
+            // Kept without being followed, as on its page; taken out, it is followed again.
             id: laterEntry
             wanted: !root.known.archived
-            ticks: true
-            on: root.known.watchLater === true
-            text: "Ver más tarde"
+            text: root.known.watchLater ? "Quitar de Ver más tarde" : "Añadir a Ver más tarde"
             onTriggered: {
                 if (root.known.inLibrary)
                     root.app.library.setWatchLater([root.work.slug], !root.known.watchLater)

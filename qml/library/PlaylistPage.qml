@@ -53,6 +53,12 @@ Item {
         id: tools
         property bool brief: false
 
+        // Of its line, what the title leaves, or all of it with the title over it.
+        readonly property real line: root.width - 2 * Theme.section
+        readonly property real room: line < 760 ? line
+                                     : line - 28 - titled.advanceWidth("Lista de reproducción" + root.list.count)
+        FontMetrics { id: titled; font.family: Tokens.display; font.pixelSize: Tokens.titleSize; font.weight: Font.DemiBold }
+
         function enter(reason) { shown.find(item => item.enabled)?.forceActiveFocus(reason) }
         // From the bar to the row the list is at, over the header that is out of sight.
         function onward(event) {
@@ -79,13 +85,19 @@ Item {
             id: ask
             objectName: tools.brief ? "" : "downloadPlaylist"
             wanted: root.list.missingCount > 1 && (!tools.brief || !root.list.playable)
-            text: Theme.downloadLabel(Theme.count(root.list.missingCount))
+            readonly property string whole: Theme.downloadLabel(Theme.count(root.list.missingCount) + " episodios")
+            readonly property bool fits: tools.brief
+                || play.fullWidth + clear.fullWidth + leftPadding + icon.width + spacing
+                   + Math.ceil(measure.advanceWidth(whole)) + rightPadding <= tools.room
+            FontMetrics { id: measure; font: ask.font }
+            text: fits ? whole : Theme.downloadLabel(Theme.count(root.list.missingCount))
             icon.source: Theme.source(Theme.icon.download)
-            Accessible.name: Theme.downloadLabel(Theme.count(root.list.missingCount) + " episodios")
+            Accessible.name: whole
             Keys.onTabPressed: event => tools.onward(event)
             onClicked: root.list.downloadMissing()
         }
         Button {
+            id: clear
             objectName: tools.brief ? "" : "clearPlaylist"
             wanted: !tools.brief
             flat: true

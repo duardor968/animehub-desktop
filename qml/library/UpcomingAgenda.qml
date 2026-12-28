@@ -70,13 +70,16 @@ Column {
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 4
+                spacing: name.lineCount > 1 ? 1 : 4
 
                 Label {
                     id: name
                     width: parent.width
                     text: entry.text
                     textFormat: Text.PlainText
+                    // Two lines, for its end tells the season.
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                     Accessible.ignored: true
                 }

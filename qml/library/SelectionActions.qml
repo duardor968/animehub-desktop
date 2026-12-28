@@ -175,7 +175,7 @@ Item {
         MenuEntry {
             id: laterEntry
             wanted: later.folded
-            text: root.facts.watchLater ? "Quitar de Ver más tarde" : "Ver más tarde"
+            text: root.facts.watchLater ? "Quitar de Ver más tarde" : "Añadir a Ver más tarde"
             onTriggered: root.toggleLater()
         }
         MenuSeparator {

@@ -20,7 +20,7 @@ Item {
     signal opened(string slug, real episode)
 
     readonly property var keys: ["history", "statistics", "year"]
-    readonly property real sidePadding: width >= 620 ? Theme.section : 20
+    readonly property real sidePadding: Theme.section
     readonly property real headHeight: head.y + head.height + 8
     readonly property bool onDiary: visible && tab === "history"
     readonly property bool onStatistics: visible && tab === "statistics"

@@ -354,9 +354,7 @@ Column {
         }
         MenuEntry {
             id: laterEntry
-            ticks: true
-            on: root.view.watchLater
-            text: "Ver más tarde"
+            text: root.view.watchLater ? "Quitar de Ver más tarde" : "Añadir a Ver más tarde"
             onTriggered: root.view.setWatchLater(!root.view.watchLater)
         }
         MenuEntry {
