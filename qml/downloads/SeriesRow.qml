@@ -266,7 +266,7 @@ FocusScope {
                     anchors.leftMargin: 10
                     anchors.verticalCenter: name.verticalCenter
                     visible: root.forcedCount > 0
-                    text: root.forcedCount > 1 ? root.forcedCount + " forzadas" : "Forzada"
+                    text: root.forcedCount > 1 ? Theme.count(root.forcedCount) + " forzadas" : "Forzada"
                 }
                 // Compact, all in one line.
                 StateLine {

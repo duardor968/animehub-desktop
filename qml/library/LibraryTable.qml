@@ -244,7 +244,7 @@ ListView {
         text: title
         Accessible.name: [title, fresh ? "nuevo" : "", favorite ? "favorito" : "", said,
                           seenText !== "" ? seenText.replace("/", " de ") + " vistos" : "",
-                          disk > 0 ? disk + " en disco" : "", status].filter(part => part !== "").join(", ")
+                          disk > 0 ? Theme.count(disk) + " en disco" : "", status].filter(part => part !== "").join(", ")
         Accessible.description: quickText !== "" ? quickText + " (Mayús+Intro)" : ""
         ToolTip.visible: (hovered || (activeFocus && InputModality.keyboard)) && !doer.hovered && name.truncated
         ToolTip.delay: Tokens.tooltipDelay
@@ -419,7 +419,7 @@ ListView {
                 Figure {
                     x: root.seenWidth
                     width: root.diskWidth - 12
-                    text: root.roomy ? row.diskText : row.disk > 0 ? row.disk : ""
+                    text: root.roomy ? row.diskText : row.disk > 0 ? Theme.count(row.disk) : ""
                 }
                 Figure {
                     visible: root.roomy

@@ -144,7 +144,7 @@ SettingsPage {
         value: page.step === AniListView.Synced && !page.anilist.attention ? page.anilist.statusText : ""
         detail: value !== "" ? "" : page.anilist.statusText
                 + (page.step === AniListView.Synced && refused > 0
-                   ? ": " + page.anilist.refused.slice(0, 3).join(", ") + (refused > 3 ? " y " + (refused - 3) + " más" : "") : "")
+                   ? ": " + page.anilist.refused.slice(0, 3).join(", ") + (refused > 3 ? " y " + Theme.count(refused - 3) + " más" : "") : "")
         detailColor: page.anilist.attention ? Tokens.warning : Tokens.muted
         sentence: true
 
@@ -176,7 +176,7 @@ SettingsPage {
 
         visible: page.running
         label: "Animes en AniList"
-        detail: doubtful === 0 ? "" : doubtful + " por confirmar"
+        detail: doubtful === 0 ? "" : Theme.count(doubtful) + " por confirmar"
         detailColor: Tokens.warning
 
         Button {
@@ -241,7 +241,7 @@ SettingsPage {
     WorksDialog {
         id: changesDialog
         title: rows.length === 1 ? "1 cambio en tu lista de AniList"
-                                 : rows.length + " cambios en tu lista de AniList"
+                                 : Theme.count(rows.length) + " cambios en tu lista de AniList"
         detail: "Después, lo que veas de estos animes se enviará solo."
         acceptText: "Aplicar"
         source: page.anilist.changes.map(change => ({

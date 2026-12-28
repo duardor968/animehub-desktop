@@ -191,7 +191,7 @@ Item {
                     MenuEntry {
                         id: filterAll
                         text: root.filterNames[LibraryModel.All]
-                        detail: root.model.filterCounts[LibraryModel.All]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.All])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.All
                         onTriggered: root.selectFilter(LibraryModel.All)
@@ -200,7 +200,7 @@ Item {
                     MenuEntry {
                         id: filterToWatch
                         text: root.filterNames[LibraryModel.ToWatch]
-                        detail: root.model.filterCounts[LibraryModel.ToWatch]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.ToWatch])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.ToWatch
                         onTriggered: root.selectFilter(LibraryModel.ToWatch)
@@ -209,7 +209,7 @@ Item {
                     MenuEntry {
                         id: filterWatching
                         text: root.filterNames[LibraryModel.Watching]
-                        detail: root.model.filterCounts[LibraryModel.Watching]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.Watching])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.Watching
                         onTriggered: root.selectFilter(LibraryModel.Watching)
@@ -218,7 +218,7 @@ Item {
                     MenuEntry {
                         id: filterAiring
                         text: root.filterNames[LibraryModel.Airing]
-                        detail: root.model.filterCounts[LibraryModel.Airing]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.Airing])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.Airing
                         onTriggered: root.selectFilter(LibraryModel.Airing)
@@ -227,7 +227,7 @@ Item {
                     MenuEntry {
                         id: filterNotStarted
                         text: root.filterNames[LibraryModel.NotStarted]
-                        detail: root.model.filterCounts[LibraryModel.NotStarted]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.NotStarted])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.NotStarted
                         onTriggered: root.selectFilter(LibraryModel.NotStarted)
@@ -236,7 +236,7 @@ Item {
                     MenuEntry {
                         id: filterWatched
                         text: root.filterNames[LibraryModel.Watched]
-                        detail: root.model.filterCounts[LibraryModel.Watched]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.Watched])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.Watched
                         onTriggered: root.selectFilter(LibraryModel.Watched)
@@ -245,7 +245,7 @@ Item {
                     MenuEntry {
                         id: filterFavorites
                         text: root.filterNames[LibraryModel.Favorites]
-                        detail: root.model.filterCounts[LibraryModel.Favorites]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.Favorites])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.Favorites
                         onTriggered: root.selectFilter(LibraryModel.Favorites)
@@ -254,7 +254,7 @@ Item {
                     MenuEntry {
                         id: filterLater
                         text: root.filterNames[LibraryModel.WatchLater]
-                        detail: root.model.filterCounts[LibraryModel.WatchLater]
+                        detail: Theme.count(root.model.filterCounts[LibraryModel.WatchLater])
                         ticks: true
                         on: !root.model.archivedOnly && root.model.filter === LibraryModel.WatchLater
                         onTriggered: root.selectFilter(LibraryModel.WatchLater)
@@ -264,7 +264,7 @@ Item {
                         id: filterArchived
                         wanted: root.model.archivedCount > 0
                         text: "Archivo"
-                        detail: root.model.archivedCount
+                        detail: Theme.count(root.model.archivedCount)
                         ticks: true
                         on: root.model.archivedOnly
                         onTriggered: root.archiveRequested()

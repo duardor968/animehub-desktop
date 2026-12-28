@@ -144,7 +144,7 @@ Item {
                 day: root.day
                 today: root.library.todayWeekday
                 dates: root.library.weekDates
-                counts: root.loaded ? root.byDay.map(items => items.length).concat(root.total) : []
+                counts: root.loaded ? root.byDay.map(items => items.length).concat(root.total).map(Theme.count) : []
                 compact: root.compact
                 onChosen: day => root.choose(day)
             }

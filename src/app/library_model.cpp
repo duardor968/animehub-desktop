@@ -325,7 +325,8 @@ QString LibraryModel::since(const QDateTime& at, const QDateTime& now) {
         return (local.time().hour() == 1 ? QStringLiteral("la ") : QStringLiteral("las ")) +
                display::time(at);
     }
-    return days == 1 ? QStringLiteral("ayer") : QStringLiteral("hace %1 días").arg(days);
+    return days == 1 ? QStringLiteral("ayer")
+                     : QStringLiteral("hace %1 días").arg(display::count(days));
 }
 
 QString LibraryModel::reasonOf(const api::ApiError& error) {
@@ -568,7 +569,7 @@ QString LibraryModel::readyCaption(const LibraryEntry& entry) {
     const int total =
         entry.episodeCount || entry.status == api::AnimeStatus::Finished ? episodesOf(entry) : 0;
     if (total > 0) {
-        caption += QStringLiteral(" de %1").arg(total);
+        caption += QStringLiteral(" de %1").arg(display::count(total));
     }
     return left > 0 ? caption + QStringLiteral(" · ") + display::remainingPhrase(left) : caption;
 }
@@ -2607,9 +2608,10 @@ QVariantMap LibraryModel::selection(const QStringList& slugs) const {
                             : QStringLiteral("%1 animes").arg(display::count(slugs.size()));
     return {{QStringLiteral("animes"), animes},
             {QStringLiteral("chosen"),
-             franchises == 0   ? animes
-             : franchises == 1 ? QStringLiteral("1 franquicia · ") + animes
-                               : QStringLiteral("%1 franquicias · ").arg(franchises) + animes},
+             franchises == 0 ? animes
+             : franchises == 1
+                 ? QStringLiteral("1 franquicia · ") + animes
+                 : QStringLiteral("%1 franquicias · ").arg(display::count(franchises)) + animes},
             {QStringLiteral("missing"), missing},
             {QStringLiteral("downloadText"), text},
             {QStringLiteral("wholeText"),

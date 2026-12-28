@@ -234,7 +234,7 @@ Item {
             visible: root.view.related.count > works.preview
             x: -leftPadding
             flat: true
-            text: works.whole ? "Mostrar menos" : "Ver los " + root.view.related.count + " relacionados"
+            text: works.whole ? "Mostrar menos" : "Ver los " + Theme.count(root.view.related.count) + " relacionados"
             onClicked: works.whole = !works.whole
         }
     }

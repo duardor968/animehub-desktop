@@ -324,7 +324,7 @@ QString HistoryView::detailOf(const HistoryLine& line) const {
     if (line.finished == 0) {
         parts.append(QStringLiteral("sin terminar"));
     } else if (line.finished > 1) {
-        parts.append(QStringLiteral("%1 veces").arg(line.finished));
+        parts.append(QStringLiteral("%1 veces").arg(display::count(line.finished)));
     }
     return parts.join(QStringLiteral(" · "));
 }

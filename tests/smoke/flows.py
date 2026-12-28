@@ -15,7 +15,8 @@ import traceback
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
 from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos,
-                     queue_more_than_fits, slugify, some_files, speeds, true_sizes, versions, write_playlist)  # fmt: skip
+                     queue_more_than_fits, slugify, some_files, speeds, true_sizes, versions,
+                     write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}

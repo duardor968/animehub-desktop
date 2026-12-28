@@ -204,7 +204,7 @@ Item {
                     ? "No hay ninguno en disco"
                     : [
                         page.storage.recoverableCount === 1 ? "1 episodio"
-                        : page.storage.recoverableCount > 1 ? page.storage.recoverableCount + " episodios" : "",
+                        : page.storage.recoverableCount > 1 ? Theme.count(page.storage.recoverableCount) + " episodios" : "",
                         page.storage.keptText
                     ].filter(part => part !== "").join(". ")
             sentence: true

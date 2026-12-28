@@ -1260,7 +1260,7 @@ void AppController::updateActivity() {
         parts = {downloads_view_->barText()};
     } else if (count > 0) {
         parts = {count == 1 ? QStringLiteral("Descargando 1 episodio")
-                            : QStringLiteral("Descargando %1 episodios").arg(count),
+                            : QStringLiteral("Descargando %1 episodios").arg(display::count(count)),
                  downloads_view_->barSpeedText(), downloads_view_->barPercent()};
         parts.removeAll(QString());
     }
@@ -1281,7 +1281,7 @@ QString AppController::quitNote() const {
                                 "AnimeHub.")
                : QStringLiteral("Si sales, las %1 descargas en curso continuarán al volver a abrir "
                                 "AnimeHub.")
-                     .arg(count);
+                     .arg(display::count(count));
 }
 
 void AppController::requestQuit() {

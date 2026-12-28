@@ -167,7 +167,7 @@ Item {
                     anchors.leftMargin: 10
                     anchors.verticalCenter: doing.verticalCenter
                     visible: (root.row?.forcedCount ?? 0) > 0
-                    text: root.row !== null && root.row.forcedCount > 1 ? root.row.forcedCount + " forzadas" : "Forzada"
+                    text: root.row !== null && root.row.forcedCount > 1 ? Theme.count(root.row.forcedCount) + " forzadas" : "Forzada"
                 }
             }
             ProgressBar {

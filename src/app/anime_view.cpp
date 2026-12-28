@@ -969,7 +969,8 @@ QString AnimeView::savedSince() const {
         return (local.time().hour() == 1 ? QStringLiteral("la ") : QStringLiteral("las ")) +
                display::time(saved_at_);
     }
-    return days == 1 ? QStringLiteral("ayer") : QStringLiteral("hace %1 días").arg(days);
+    return days == 1 ? QStringLiteral("ayer")
+                     : QStringLiteral("hace %1 días").arg(display::count(days));
 }
 
 QString AnimeView::titleOf(const QString& slug) const {
@@ -1130,7 +1131,8 @@ QString AnimeView::primaryHint() const {
             return verb + QStringLiteral(" la descarga del episodio ") +
                    display::episodeNumber(summary_.job->number);
         }
-        return verb + QStringLiteral(" la descarga de %1 episodios").arg(summary_.active);
+        return verb +
+               QStringLiteral(" la descarga de %1 episodios").arg(display::count(summary_.active));
     }
     if (summary_.primary == PrimaryAction::Failed && !single()) {
         if (summary_.failed == 1 && summary_.job) {
@@ -2092,7 +2094,7 @@ QString AnimeView::keepAheadLabel() {
 QStringList AnimeView::keepAheadTexts() {
     QStringList texts{QStringLiteral("No"), QStringLiteral("1 episodio")};
     for (int episodes = 2; episodes <= downloads::KeepAhead::kMostEpisodes; ++episodes) {
-        texts.append(QStringLiteral("%1 episodios").arg(episodes));
+        texts.append(QStringLiteral("%1 episodios").arg(display::count(episodes)));
     }
     return texts;
 }

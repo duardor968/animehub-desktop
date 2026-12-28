@@ -29,7 +29,7 @@ QString episodeNumber(double number) {
 QString count(qint64 number) {
     auto text = QString::number(number);
     // Every three, four digits included, which Spanish alone would leave without their point.
-    for (auto at = text.size() - 3; at > 0; at -= 3) {
+    for (auto at = text.size() - 3; at > (number < 0 ? 1 : 0); at -= 3) {
         text.insert(at, u'.');
     }
     return text;

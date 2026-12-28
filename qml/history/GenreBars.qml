@@ -89,7 +89,7 @@ Column {
         visible: root.genres.length > root.few
         x: -14
         flat: true
-        text: root.whole ? "Mostrar menos" : "Mostrar los " + root.genres.length
+        text: root.whole ? "Mostrar menos" : "Mostrar los " + Theme.count(root.genres.length)
         onClicked: root.whole = !root.whole
     }
 }

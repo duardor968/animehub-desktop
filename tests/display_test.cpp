@@ -314,6 +314,8 @@ private slots:
         QCOMPARE(display::count(2214), QStringLiteral("2.214"));
         QCOMPARE(display::count(917'992), QStringLiteral("917.992"));
         QCOMPARE(display::count(1'000'000), QStringLiteral("1.000.000"));
+        QCOMPARE(display::count(-100), QStringLiteral("-100"));
+        QCOMPARE(display::count(-2214), QStringLiteral("-2.214"));
         QCOMPARE(display::shortEpisode(1071), QStringLiteral("Ep. 1071"));
     }
 
