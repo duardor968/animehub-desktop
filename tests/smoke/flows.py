@@ -1934,7 +1934,7 @@ def first_start(app):
     expect(app.sees("Tu biblioteca está vacía") and app.sees("Hoy se emite"), "where to begin")
     app.until("the episodes added last", lambda: app.sees("Episodios recientes"))
     before = app.js("app.settings.notifications")
-    app.click("Avisar de episodios nuevos", role="CheckBox")
+    app.click("Notificaciones", role="CheckBox")
     expect(app.js("app.settings.notifications") is not before, "the notices the other way")
     app.click("Ocultar los primeros pasos")
     expect(not app.sees("Primeros pasos"), "the first steps away")
@@ -2681,6 +2681,12 @@ def preferences(app):
     app.until("for later", lambda: not app.js("app.settings.enqueueStartsQueue"))
     app.settle()
     expect(app.js("height", id="DownloadsSettingsPage.adding") == height, "the page still")
+
+    app.click("General", type="ItemDelegate")
+    expect(not app.sees("Descargas completadas"), "no kinds of them with the notices off")
+    app.click("Notificaciones", role="CheckBox")
+    app.click("Descargas completadas", role="CheckBox")
+    expect((setting("notifyEpisodes"), setting("notifyDownloads")) == (True, False), "one kind alone")
 
     app.send("update", text="available")
     app.click("Acerca de")

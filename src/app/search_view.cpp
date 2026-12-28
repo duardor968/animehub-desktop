@@ -309,7 +309,8 @@ QList<SearchView::Action> SearchView::actions() const {
          .words = QStringLiteral("archivos vídeos")},
         {.id = QStringLiteral("settings.general"),
          .title = QStringLiteral("Ajustes"),
-         .words = QStringLiteral("general configuración opciones preferencias")},
+         .words =
+             QStringLiteral("general configuración opciones preferencias notificaciones avisos")},
         {.id = QStringLiteral("settings.playback"),
          .title = QStringLiteral("Ajustes de reproducción"),
          .words = QStringLiteral("reproductor vídeo mpv vlc potplayer")},

@@ -960,6 +960,9 @@ def settings(app, shot):
         if name == "linked-devices":  # it proposes the name of whatever machine this is
             app.js("text = 'PC del salón'", id="LinkedDevicesPage.deviceName")
         shot(app, name)
+    app.js("openAt('general')", name="settingsDialog")
+    app.click("Notificaciones", role="CheckBox")
+    shot(app, "notifications")
     app.js("openAt('playback')", name="settingsDialog")
     app.click("Reproductor", type="SettingChoice")
     shot(app, "playback-list")

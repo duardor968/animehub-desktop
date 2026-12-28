@@ -954,6 +954,11 @@ void AppController::setupNotices() {
                 if (settings_->notifications()) {
                     show(notice);
                 }
+            },
+        .wanted =
+            [this] {
+                return Notices::Wanted{.episodes = settings_->notifyEpisodes(),
+                                       .downloads = settings_->notifyDownloads()};
             }});
 }
 

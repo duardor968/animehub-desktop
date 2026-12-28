@@ -59,6 +59,11 @@ public:
         bool active = false;
         QString place;
     };
+    // What the person wants to be told; what fails and what needs them is told all the same.
+    struct Wanted {
+        bool episodes = true;  // those that come out
+        bool downloads = true; // those that end well
+    };
     struct Sources {
         library::LibraryRepository& library;
         // Whether more episodes of the series are on their way.
@@ -69,6 +74,7 @@ public:
         // Gives a poster as a file, or nothing when there is none.
         std::function<void(const QUrl& url, std::function<void(const QString& file)> done)> poster;
         std::function<void(const platform::Notice& notice)> show;
+        std::function<Wanted()> wanted = [] { return Wanted{}; };
     };
     // How long what happens together is gathered: until nothing new comes for `quiet`, and no
     // longer than `longest`.
@@ -133,7 +139,7 @@ private:
 
     void gather();
     void flush();
-    // Leaves out what came out and, since then, was downloaded or failed: that is what is told.
+    // Leaves out what came out and, since then, failed or was downloaded, when that is told.
     void dropOvertaken();
     void tellArrivals();
     void tellAdded();

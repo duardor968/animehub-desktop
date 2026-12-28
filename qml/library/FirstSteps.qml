@@ -71,11 +71,11 @@ ColumnLayout {
         }
     }
     SettingRow {
-        label: "Avisar de episodios nuevos"
+        label: "Notificaciones"
 
         Switch {
             checked: root.settings.notifications
-            Accessible.name: "Avisar de episodios nuevos"
+            Accessible.name: "Notificaciones"
             onToggled: {
                 root.settings.notifications = checked
                 checked = Qt.binding(() => root.settings.notifications)

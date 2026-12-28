@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Layouts
 import AnimeHub
 
 // Ajustes › General: how AnimeHub starts, closes, tells and updates itself.
@@ -33,9 +34,23 @@ SettingsPage {
     }
 
     SettingSwitch {
-        label: "Avisar de episodios nuevos"
+        label: "Notificaciones"
         on: page.settings.notifications
         onSwitched: on => page.settings.notifications = on
+    }
+    SettingSwitch {
+        Layout.leftMargin: 24
+        visible: page.settings.notifications
+        label: "Episodios nuevos"
+        on: page.settings.notifyEpisodes
+        onSwitched: on => page.settings.notifyEpisodes = on
+    }
+    SettingSwitch {
+        Layout.leftMargin: 24
+        visible: page.settings.notifications
+        label: "Descargas completadas"
+        on: page.settings.notifyDownloads
+        onSwitched: on => page.settings.notifyDownloads = on
     }
 
     SettingRow {

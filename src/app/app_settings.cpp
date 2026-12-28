@@ -54,7 +54,10 @@ const auto kSystemPlayer = QStringLiteral("playback/systemPlayer");
 const auto kPlayerSuggestionAnswered = QStringLiteral("playback/playerSuggestionAnswered");
 const auto kUserMpvConfig = QStringLiteral("playback/userMpvConfig");
 const auto kAnime4k = QStringLiteral("playback/imageEnhancement");
+// All of them; off, nothing of AnimeHub is told outside its window.
 const auto kNotifications = QStringLiteral("notifications/enabled");
+const auto kNotifyEpisodes = QStringLiteral("notifications/episodes");
+const auto kNotifyDownloads = QStringLiteral("notifications/downloads");
 const auto kIncludeSpinOffs = QStringLiteral("library/includeSpinOffs");
 const auto kIncludeAlternatives = QStringLiteral("library/includeAlternatives");
 const auto kAniListSync = QStringLiteral("integrations/aniListSync");
@@ -101,6 +104,8 @@ QList<void (AppSettings::*)()> signalsFor(const QString& key) {
         {kUserMpvConfig, {&S::userMpvConfigChanged}},
         {kAnime4k, {&S::anime4kChanged}},
         {kNotifications, {&S::notificationsChanged}},
+        {kNotifyEpisodes, {&S::notificationKindsChanged}},
+        {kNotifyDownloads, {&S::notificationKindsChanged}},
         {kIncludeSpinOffs, {&S::relationPolicyChanged}},
         {kIncludeAlternatives, {&S::relationPolicyChanged}},
         {kAniListSync, {&S::aniListSyncChanged}},
@@ -422,6 +427,22 @@ bool AppSettings::notifications() const {
 
 void AppSettings::setNotifications(bool enabled) {
     write(kNotifications, enabled);
+}
+
+bool AppSettings::notifyEpisodes() const {
+    return settings_.value(kNotifyEpisodes, true).toBool();
+}
+
+void AppSettings::setNotifyEpisodes(bool enabled) {
+    write(kNotifyEpisodes, enabled);
+}
+
+bool AppSettings::notifyDownloads() const {
+    return settings_.value(kNotifyDownloads, true).toBool();
+}
+
+void AppSettings::setNotifyDownloads(bool enabled) {
+    write(kNotifyDownloads, enabled);
 }
 
 bool AppSettings::aniListSync() const {

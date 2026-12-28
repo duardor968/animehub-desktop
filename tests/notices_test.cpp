@@ -88,6 +88,7 @@ private:
         QSet<QString> downloading;
         Notices::Screen screen;
         QList<Notice> shown;
+        Notices::Wanted wanted;
         bool late_posters = false; // each waits for the test to give it
         QList<std::function<void(const QString&)>> posters;
         std::unique_ptr<Notices> notices;
@@ -111,7 +112,8 @@ private:
                             done(url.fileName());
                         }
                     },
-                .show = [this](const Notice& notice) { shown.append(notice); }});
+                .show = [this](const Notice& notice) { shown.append(notice); },
+                .wanted = [this] { return wanted; }});
             notices->setTiming({.quiet = 1ms});
         }
 
@@ -495,6 +497,64 @@ private slots:
             world.settle();
             QCOMPARE(world.shown.size(), 1);
             QCOMPARE(world.shown.first().text, QStringLiteral("Episodio 12 descargado"));
+        }
+    }
+
+    // Each kind goes by its own setting; what fails, what comes to the library by itself and what
+    // is new of AnimeHub go by neither.
+    void eachKindIsToldOnlyWhileItIsWanted_data() {
+        QTest::addColumn<bool>("episodes");
+        QTest::addColumn<bool>("downloads");
+        QTest::newRow("both") << true << true;
+        QTest::newRow("no episodes") << false << true;
+        QTest::newRow("no downloads") << true << false;
+        QTest::newRow("neither") << false << false;
+    }
+    void eachKindIsToldOnlyWhileItIsWanted() {
+        QFETCH(bool, episodes);
+        QFETCH(bool, downloads);
+        World world;
+        world.wanted = {.episodes = episodes, .downloads = downloads};
+        auto failed = task(kFilm, QStringLiteral("Suzume"), 1);
+        failed.issue = TaskIssue::NoSource;
+        world.notices->episodesOut(kFrieren, {12}, false);
+        world.notices->downloadCompleted(task(kDandadan, QStringLiteral("Dandadan"), 3));
+        world.notices->downloadFailed(failed);
+        world.notices->animeAdded({kDandadan});
+        world.notices->updateAvailable(QStringLiteral("1.1.0"), false);
+        world.settle();
+        QStringList told;
+        for (const auto& notice : world.shown) {
+            told.append(notice.text);
+        }
+        QStringList expected{QStringLiteral("Ya se puede descargar.")};
+        if (episodes) {
+            expected.append(QStringLiteral("Episodio 12 disponible"));
+        }
+        expected.append(QStringLiteral("Añadido a la biblioteca"));
+        if (downloads) {
+            expected.append(QStringLiteral("Episodio 3 descargado"));
+        }
+        QCOMPARE(told.mid(0, expected.size()), expected);
+        QCOMPARE(told.size(), expected.size() + 1);
+        QVERIFY(told.last().startsWith(QStringLiteral("No se pudo descargar. ")));
+    }
+
+    // One that came out and is already here: with the downloads off it is still told that it came
+    // out, and with the episodes off, that it is here.
+    void anEpisodeOvertakenByAKindThatIsOffIsNotLost() {
+        for (const bool downloads : {false, true}) {
+            World world;
+            world.wanted = {.episodes = !downloads, .downloads = downloads};
+            world.put(kFrieren, 12);
+            world.notices->episodesOut(kFrieren, {12}, true);
+            world.notices->downloadCompleted(
+                task(kFrieren, QStringLiteral("Sousou no Frieren"), 12));
+            world.settle();
+            QCOMPARE(world.shown.size(), 1);
+            QCOMPARE(world.shown.first().text, downloads
+                                                   ? QStringLiteral("Episodio 12 descargado")
+                                                   : QStringLiteral("Episodio 12 disponible"));
         }
     }
 

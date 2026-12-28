@@ -117,6 +117,40 @@ private slots:
         QCOMPARE(changed_spy.size(), 0);
     }
 
+    // Whoever had the notices off, or on, with the version of a single switch goes on so; each kind
+    // starts on, is kept and says so alone.
+    void noticesGoOnAsTheyWereAndEachKindHasItsSwitch() {
+        for (const bool before : {false, true}) {
+            QTemporaryDir root;
+            QVERIFY(root.isValid());
+            const auto path = root.filePath(QStringLiteral("settings.ini"));
+            {
+                QSettings saved(path, QSettings::IniFormat);
+                saved.setValue(QStringLiteral("notifications/enabled"), before);
+            }
+            AppSettings settings(path, root.path());
+            QCOMPARE(settings.notifications(), before);
+            QVERIFY(settings.notifyEpisodes());
+            QVERIFY(settings.notifyDownloads());
+
+            SettingsSignals others(settings, {"notificationKindsChanged"});
+            QSignalSpy kinds(&settings, &AppSettings::notificationKindsChanged);
+            settings.setNotifyEpisodes(false);
+            settings.setNotifyEpisodes(false);
+            QCOMPARE(kinds.size(), 1);
+            QVERIFY(!settings.notifyEpisodes());
+            QVERIFY(settings.notifyDownloads());
+            settings.setNotifyEpisodes(true);
+            settings.setNotifyDownloads(false);
+            QCOMPARE(kinds.size(), 3);
+            QCOMPARE(others.size(), 0);
+            const AppSettings again(path, root.path());
+            QVERIFY(again.notifyEpisodes());
+            QVERIFY(!again.notifyDownloads());
+            QCOMPARE(again.notifications(), before);
+        }
+    }
+
     // settings.ini as the version with "Enviar a JDownloader" left it: what it chose for the
     // servers AnimeHub does not download now downloads them, followed, the same way.
     void earlierSendingBecomesTheJDownloaderForTheOtherServers_data() {

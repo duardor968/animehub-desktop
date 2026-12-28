@@ -300,7 +300,8 @@ void Notices::dropOvertaken() {
     arrivals_.removeIf([this](const Arrival& arrival) {
         const auto finished = finished_.constFind(arrival.slug);
         return arrival.numbers.isEmpty() ||
-               (finished != finished_.cend() && due(arrival.slug, *finished));
+               (sources_.wanted().downloads && finished != finished_.cend() &&
+                due(arrival.slug, *finished));
     });
 }
 
@@ -332,7 +333,7 @@ void Notices::tellArrivals() {
         arrived.append(std::move(one));
     }
     // The library's home lists them.
-    if (arrived.isEmpty() || seen(kLibraryPlace)) {
+    if (arrived.isEmpty() || !sources_.wanted().episodes || seen(kLibraryPlace)) {
         return;
     }
     const bool later = sources_.later && sources_.later();
@@ -439,7 +440,7 @@ void Notices::tellFinished() {
         }
         ++it;
     }
-    if (ready.isEmpty() || seen(kDownloadsPlace)) {
+    if (ready.isEmpty() || !sources_.wanted().downloads || seen(kDownloadsPlace)) {
         return;
     }
     platform::Notice notice;

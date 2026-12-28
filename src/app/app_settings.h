@@ -59,6 +59,12 @@ class AppSettings final : public QObject {
     Q_PROPERTY(QString anime4k READ anime4k WRITE setAnime4k NOTIFY anime4kChanged FINAL)
     Q_PROPERTY(
         bool notifications READ notifications WRITE setNotifications NOTIFY notificationsChanged)
+    // Which of them, while they are on: an episode that comes out and a download that ends well.
+    // The rest (what fails, what needs the person) has no switch of its own.
+    Q_PROPERTY(bool notifyEpisodes READ notifyEpisodes WRITE setNotifyEpisodes NOTIFY
+                   notificationKindsChanged FINAL)
+    Q_PROPERTY(bool notifyDownloads READ notifyDownloads WRITE setNotifyDownloads NOTIFY
+                   notificationKindsChanged FINAL)
     Q_PROPERTY(bool includeSpinOffs READ includeSpinOffs WRITE setIncludeSpinOffs NOTIFY
                    relationPolicyChanged FINAL)
     Q_PROPERTY(bool includeAlternatives READ includeAlternatives WRITE setIncludeAlternatives NOTIFY
@@ -197,6 +203,10 @@ public:
     void setAnime4k(const QString& preset);
     [[nodiscard]] bool notifications() const;
     void setNotifications(bool enabled);
+    [[nodiscard]] bool notifyEpisodes() const;
+    void setNotifyEpisodes(bool enabled);
+    [[nodiscard]] bool notifyDownloads() const;
+    void setNotifyDownloads(bool enabled);
     [[nodiscard]] bool includeSpinOffs() const;
     void setIncludeSpinOffs(bool enabled);
     [[nodiscard]] bool includeAlternatives() const;
@@ -295,6 +305,7 @@ signals:
     void userMpvConfigChanged();
     void anime4kChanged();
     void notificationsChanged();
+    void notificationKindsChanged();
     void relationPolicyChanged();
     void aniListSyncChanged();
     void startWithWindowsChanged();
