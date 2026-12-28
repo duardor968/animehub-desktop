@@ -135,7 +135,8 @@ animehub_add_test(app-controller-test app_controller_test.cpp
   ../src/app/jdownloader_view.cpp ../src/app/library_model.cpp ../src/app/notice_actions.cpp
   ../src/app/notice_posters.cpp ../src/app/notices.cpp ../src/app/proxy_view.cpp
   ../src/app/remote_view.cpp ../src/app/schedule.cpp ../src/app/search_view.cpp
-  ../src/app/shell.cpp ../src/app/stats_view.cpp ../src/app/storage_view.cpp
+  ../src/app/shell.cpp ../src/app/speed_history.cpp ../src/app/stats_view.cpp
+  ../src/app/storage_view.cpp
   ../src/app/title_search.cpp ../src/app/tray_notifier.cpp ../src/app/up_next_view.cpp
   ../src/app/update_view.cpp)
 target_include_directories(app-controller-test PRIVATE ../src ../src/app)
