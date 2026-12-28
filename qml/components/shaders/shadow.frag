@@ -30,5 +30,7 @@ void main() {
         outside = length(vec2(max(outside, 0.0), max(past + inwards, 0.0) * min(fold / 16.0, 1.0)));
     }
     float strength = 1.0 - smoothstep(0.0, 2.1 * blur + 1.0, outside);
-    fragColor = color * qt_Opacity * strength * strength;
+    // Where only its right side is drawn it comes in softly, not with a cut.
+    float whole = begins > -blur ? smoothstep(0.0, radius, at.x + 0.5 * size.x - begins) : 1.0;
+    fragColor = color * qt_Opacity * strength * strength * whole;
 }
