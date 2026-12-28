@@ -566,7 +566,8 @@ Item {
             const row = list.itemAtIndex(list.unfolded)
             return row ? row.y - list.contentY : list.height
         }
-        const was = place()
+        // One that was further down than what is seen comes in from its foot, with no wait.
+        const was = Math.min(list.height, place())
         view.episodes.showWatched = !view.episodes.showWatched
         list.forceLayout()
         list.turned = 0

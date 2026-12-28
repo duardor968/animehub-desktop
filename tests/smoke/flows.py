@@ -1031,6 +1031,7 @@ def anime_fold(app):
     def way():
         return app.frames("itemAtIndex(page.view.episodes.rows.rowOf(9)).mapToItem(null, 0, 0).y", 45, **rows)
 
+    app.js("window.height = 1100")
     app.anime("Hoshikuzu Ferry: Segunda travesía")
     folded = way()[0]
     title = app.find(name="pageTitle")[0]["box"]
@@ -1041,6 +1042,14 @@ def anime_fold(app):
     app.press_again("Ocultar los 4 vistos")
     slid(way(), down[-1], folded, 1600, "folded away")
     expect(app.find(name="pageTitle")[0]["box"] == title, "the title where it was")
+
+    # Where they are further down than what is seen, they come in from its foot.
+    app.js("window.height = 720")
+    app.settle()
+    app.click("Mostrar los 4 vistos")
+    app.press_again("Ocultar los 4 vistos")
+    seen = app.frames("itemAtIndex(0).mapToItem(null, 0, 0).y", 20, **rows)
+    expect(seen[-1] < seen[0] < 720, f"seen from the first frame, not {seen}")
 
 
 def episode(app, number):
