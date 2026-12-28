@@ -189,7 +189,7 @@ SettingsPage {
                     question.ask("¿Desvincular " + browser.link.name + "?",
                                  "Las solicitudes pendientes de este navegador se cancelarán. "
                                  + "Las ya recibidas seguirán en Descargas.",
-                                 "Desvincular", "Cancelar", () => page.remote.revokeLink(id))
+                                 "Desvincular", "Cancelar", () => page.remote.revokeLink(id), true)
                 }
             }
         }

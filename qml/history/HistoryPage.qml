@@ -128,7 +128,7 @@ Item {
             flat: true
             text: "Borrar historial"
             onClicked: confirm.ask(root.app.history.clearQuestion, root.app.history.clearDetail,
-                                   "Borrar historial", "Cancelar", () => root.app.history.clear())
+                                   "Borrar historial", "Cancelar", () => root.app.history.clear(), true)
         }
     }
 

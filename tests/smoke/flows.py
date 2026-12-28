@@ -2557,7 +2557,7 @@ def anilist(app):
     server.down = False
     app.click("Cerrar sesión")
     if app.sees("¿Cerrar la sesión de AniList?"):
-        app.key("Return")
+        app.click("Cerrar sesión", in_={"type": "ConfirmDialog"}, role="Button")
     app.until("it is out", lambda: state("SignedOut"))
 
 
@@ -2770,7 +2770,9 @@ def history(app):
     app.until("back again", lambda: SERIES in lines()[0])
     whole = app.js("app.history.count")
     app.click("Borrar historial")
-    app.click("Cancelar")
+    expect("Cancelar" in app.focus()["labels"], f"the keyboard on the way back, not on {app.focus()}")
+    app.key("Return")
+    expect(not app.sees(type="ConfirmDialog"), "Enter to take it")
     expect(app.js("app.history.count") == whole, "nothing gone at Cancelar")
     app.click("Borrar historial")
     app.click("Borrar historial", in_={"type": "ConfirmDialog"}, role="Button")

@@ -75,7 +75,7 @@ Item {
         }
         const what = count === 1 ? "Cancelar 1 episodio" : "Cancelar " + count + " episodios"
         confirm.ask("¿" + what + " de " + name + "?", consequence, what, "Seguir descargando",
-                    () => page.downloads.cancelSeries(slug))
+                    () => page.downloads.cancelSeries(slug), true)
     }
     function askCancelEpisode(taskId, label, name, partial) {
         if (!partial) {
@@ -84,7 +84,7 @@ Item {
         }
         const what = "Cancelar el " + label.toLowerCase()
         confirm.ask("¿" + what + " de " + name + "?", "Se borrarán los " + partial + " descargados.", what,
-                    "Seguir descargando", () => page.downloads.cancel(taskId))
+                    "Seguir descargando", () => page.downloads.cancel(taskId), true)
     }
     function askRemove(slug, name, files, diskText) {
         if (files === 0) {

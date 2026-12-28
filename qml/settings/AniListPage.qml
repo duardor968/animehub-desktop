@@ -228,7 +228,7 @@ SettingsPage {
         question.ask("¿Cerrar la sesión de AniList?",
                      pending === 1 ? "Hay 1 cambio que no ha llegado a AniList y no se enviará."
                                    : "Hay " + pending + " cambios que no han llegado a AniList y no se enviarán.",
-                     "Cerrar sesión", "Cancelar", () => anilist.signOut())
+                     "Cerrar sesión", "Cancelar", () => anilist.signOut(), true)
     }
 
     ConfirmDialog {

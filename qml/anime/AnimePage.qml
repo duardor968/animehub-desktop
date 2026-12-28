@@ -147,7 +147,7 @@ Item {
                     view.cancelSeries(true)
                 else
                     view.cancelDownload(number, true)
-            })
+            }, true)
         }
     }
 
