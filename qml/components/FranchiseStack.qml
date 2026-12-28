@@ -39,7 +39,9 @@ Item {
 
     readonly property bool books: way === "books"
     readonly property int most: books ? 6 : 3
-    readonly property int shown: Math.min(works.length, most)
+    // Theirs, taken out once: each look into `works` makes the whole list anew.
+    readonly property list<url> posters: works.map(work => work.posterUrl)
+    readonly property int shown: Math.min(posters.length, most)
     readonly property int remaining: total - 1 - shown
     readonly property bool hovered: area.containsMouse
     readonly property bool pointing: InputModality.pointing
@@ -47,7 +49,7 @@ Item {
     // place in `works`, or -1.
     readonly property int pointed: !open || selecting ? -1 : pointing ? area.under : focused
     property int focused: -1
-    readonly property var pointedWork: works[pointed] ?? null
+    readonly property var pointedWork: pointed < 0 ? null : works[pointed] ?? null
 
     // A press on the franchise itself, where its works are closed or while choosing.
     signal pressed(int modifiers)
@@ -126,7 +128,6 @@ Item {
     }
 
     component Cover: Picture {
-        marked: width > 40
         radius: 8
         decoded: Qt.size(root.width, root.height)
         // A rim of light: a dark cover on a dark canvas is still a card.
@@ -165,7 +166,8 @@ Item {
             }
             Cover {
                 anchors.fill: parent
-                source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.works[back.at]?.posterUrl ?? "" : ""
+                marked: false
+                source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.posters[back.at] ?? "" : ""
                 // Its rounded corners show some more, and the poster's own corner turned down.
                 covered: Math.max(0, width - back.out - 10 - (back.place === 1 ? 1.2 * root.fold : 0))
                 shade: root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread)
@@ -215,10 +217,13 @@ Item {
                     return root.pointed === index ? picked : (ground - picked) / (root.shown - 1)
                 }
                 property real wide: share
-                Behavior on wide { NumberAnimation { duration: Tokens.fast * 1.2; easing.type: Easing.OutCubic } }
+                Behavior on wide { enabled: root.open; NumberAnimation { duration: Tokens.fast * 1.2; easing.type: Easing.OutCubic } }
                 readonly property real taken: root.mix(root.spine, root.mix(shelf.apart, wide, root.unfold), root.spread)
 
                 x: {
+                    // A card that scrolls in has every spine the same.
+                    if (root.spread === 0)
+                        return shelf.begins + index * root.spine
                     let from = shelf.begins
                     for (let i = 0; i < index; ++i)
                         from += (volumes.itemAt(i) as Item)?.taken ?? 0 // qmllint disable missing-property
@@ -232,10 +237,11 @@ Item {
                 Cover {
                     id: cover
                     anchors.fill: parent
+                    marked: width > 40
                     radius: 1
                     radii: volume.index === root.shown - 1 ? Qt.vector4d(1, 6, 6, 1) : Qt.vector4d(1, 1, 1, 1)
                     edge: Tokens.contrast ? Tokens.contrastInk : "transparent"
-                    source: root.loads ? root.works[volume.index]?.posterUrl ?? "" : ""
+                    source: root.loads ? root.posters[volume.index] ?? "" : ""
                     shade: root.mix(0.10, root.pointed === volume.index ? 0 : root.pointed < 0 ? 0.04 : 0.34, root.spread)
                     Behavior on shade { NumberAnimation { duration: Tokens.fast } }
                 }
@@ -279,35 +285,39 @@ Item {
             }
             Cover {
                 anchors.fill: parent
-                source: root.works[root.latest]?.posterUrl ?? ""
+                source: root.posters[root.latest] ?? ""
             }
         }
     }
 
     // What does not fit, unless one before the last is in front.
-    Rectangle {
+    Loader {
         parent: root.above
         z: 2
+        active: root.remaining > 0 && root.spread > 0
         x: root.end - width - 4
         y: root.height - height - 6
-        width: more.implicitWidth + 12
-        height: more.implicitHeight + 4
-        radius: height / 2
-        visible: root.remaining > 0 && opacity > 0
-        opacity: root.open && (root.pointed < 0 || root.pointed === root.shown - 1) ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
-        color: Tokens.contrast ? Tokens.contrastBase : Qt.rgba(0, 0, 0, 0.78)
-        border.width: Tokens.contrast ? 1 : 0
-        border.color: Tokens.contrastInk
+        sourceComponent: Rectangle {
+            property real told: root.pointed < 0 || root.pointed === root.shown - 1 ? 1 : 0
+            Behavior on told { NumberAnimation { duration: Tokens.fast } }
 
-        Label {
-            id: more
-            anchors.centerIn: parent
-            text: "+" + root.remaining
-            font.pixelSize: Tokens.metaSize
-            font.weight: Font.DemiBold
-            color: Tokens.contrast ? Tokens.contrastInk : Tokens.artInk
-            Accessible.ignored: true
+            implicitWidth: more.implicitWidth + 12
+            implicitHeight: more.implicitHeight + 4
+            radius: height / 2
+            opacity: told * root.spread
+            color: Tokens.contrast ? Tokens.contrastBase : Qt.rgba(0, 0, 0, 0.78)
+            border.width: Tokens.contrast ? 1 : 0
+            border.color: Tokens.contrastInk
+
+            Label {
+                id: more
+                anchors.centerIn: parent
+                text: "+" + root.remaining
+                font.pixelSize: Tokens.metaSize
+                font.weight: Font.DemiBold
+                color: Tokens.contrast ? Tokens.contrastInk : Tokens.artInk
+                Accessible.ignored: true
+            }
         }
     }
 
