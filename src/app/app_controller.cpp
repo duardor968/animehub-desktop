@@ -511,6 +511,9 @@ AppController::AppController(AppPaths paths, QObject* parent)
     follow_window();
     storage_view_ = std::make_unique<StorageView>(
         *library_, *library_model_, *downloads_, [this] { return settings_->downloadDirectory(); });
+    // Whoever changes it: Ajustes, the search of the episodes or taking that back.
+    connect(settings_.get(), &AppSettings::downloadDirectoryChanged, storage_view_.get(),
+            &StorageView::readDisk);
 
     backup_service_ = std::make_unique<backup::BackupService>(paths_.data);
     backup_view_ = std::make_unique<BackupView>(*backup_service_, *library_, *settings_,
@@ -1315,7 +1318,6 @@ void AppController::changeDownloadFolder(const QString& folder) {
     if (settings_->downloadDirectory() == before) {
         return;
     }
-    storage_view_->readDisk();
     if (const auto left = storage_view_->leftIn(before); !left.isEmpty()) {
         emit message(left, false);
     }

@@ -1,7 +1,10 @@
 #include "app/app_controller.h"
+#include "app/storage_view.h"
 #include "http_test_server.h"
 
+#include <QDir>
 #include <QFile>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -78,6 +81,63 @@ private slots:
         // Back in the tray: every one stops again.
         controller.downloads()->setWindowShown(false);
         checkAll(false);
+    }
+
+    // Another folder for what is downloaded: what the one before keeps is said, and what is free is
+    // read again whoever changes it.
+    void anotherDownloadFolderSaysWhatStays() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        app::AppPaths paths;
+        paths.data = root.path();
+        paths.downloads = root.filePath(QStringLiteral("before"));
+        paths.apiBase = QUrl(QStringLiteral("http://127.0.0.1:1/"));
+        paths.isolated = true;
+        paths.transfers = false;
+        paths.smoke = true;
+        paths.detectJDownloader = false;
+        const auto episode = paths.downloads + QStringLiteral("/one-1.mp4");
+        {
+            const auto database =
+                storage::Database::open(root.filePath(QStringLiteral("library.sqlite3")));
+            QVERIFY(database);
+            library::LibraryRepository library(**database);
+            library::AnimeRecord anime;
+            anime.slug = anime.title = QStringLiteral("one");
+            api::Episode first;
+            first.id = QStringLiteral("one1");
+            first.number = 1;
+            QVERIFY(library.saveSnapshot(anime));
+            QVERIFY(library.setInLibrary(anime.slug, true));
+            QVERIFY(library.syncEpisodes(anime.slug, {first}, false));
+            QVERIFY(library.setEpisodeFile(anime.slug, 1, episode, 1000));
+        }
+
+        app::AppController controller(paths);
+        QVERIFY2(controller.ready(), qPrintable(controller.problem()));
+        // A test profile keeps its folder: here it is the change that is tried, in its own
+        // settings.
+        controller.settings()->setIsolated(false);
+        QSignalSpy messages(&controller, &app::AppController::message);
+        QSignalSpy read(controller.storage(), &app::StorageView::freeTextChanged);
+
+        const auto after = root.filePath(QStringLiteral("after"));
+        controller.changeDownloadFolder(after);
+        QCOMPARE(controller.settings()->downloadDirectory(), after);
+        QCOMPARE(messages.size(), 1);
+        QCOMPARE(messages.first().first().toString(),
+                 QStringLiteral("1 episodio sigue en ") +
+                     QDir::toNativeSeparators(paths.downloads));
+        QTRY_VERIFY(!read.isEmpty());
+
+        // The same one again changes nothing, and from another place it says nothing by itself.
+        controller.changeDownloadFolder(after);
+        QCOMPARE(messages.size(), 1);
+        QTest::qWait(50);
+        read.clear();
+        controller.settings()->setDownloadDirectory(paths.downloads);
+        QTRY_VERIFY(!read.isEmpty());
+        QCOMPARE(messages.size(), 1);
     }
 };
 
