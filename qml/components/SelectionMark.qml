@@ -4,7 +4,7 @@ import AnimeHub.Controls
 // The corner of a picture that chooses it. It is the picture's own: the picture is told of it by its
 // `corner` and draws itself with it turned down, in one sheet. It lies flat until the pointer comes
 // near it, and turns down as much as it is near; chosen, it stays down and shows its blue back with
-// the check. It goes inside the picture, at its top right: it is only where a press chooses, never
+// the check, or a dash when only some of it is. It goes inside the picture, at its top right: it is only where a press chooses, never
 // past the picture, and how near the pointer is comes from the card's own hover, so that what is
 // around the card keeps its pointer.
 Item {
@@ -39,10 +39,11 @@ Item {
 
     // What the picture draws of it.
     property real fold: size * (checked ? 1 + 0.05 * near
-                                        : Math.max(0.80 * near, focused ? 0.72 : 0, selecting || partly ? 0.36 : 0))
+                                        : Math.max(0.80 * near, partly ? 0.80 : focused ? 0.72 : 0, selecting ? 0.36 : 0))
                         + (area.pressed ? 0.06 * size : 0)
     readonly property real bend: 0.25 + 0.04 * fold
     readonly property real mark: Math.max(0, Math.min(1, (fold / size - 0.5) / 0.18))
+    readonly property real dash: partly && !checked ? 1 : 0
     property color back: checked || partly
                          ? (area.pressed ? Tokens.accentFillPressed : hovered ? Tokens.accentFillHover : Tokens.accentFill)
                          : Tokens.contrast ? Tokens.contrastBase : area.pressed ? "#d5d8e0" : "#eceef2"
@@ -63,6 +64,7 @@ Item {
     Accessible.role: Accessible.CheckBox
     Accessible.checkable: true
     Accessible.checked: checked
+    Accessible.checkStateMixed: partly && !checked
     Accessible.onPressAction: chosen(false)
     Accessible.onToggleAction: chosen(false)
 

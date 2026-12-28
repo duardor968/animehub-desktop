@@ -22,6 +22,7 @@ layout(std140, binding = 0) uniform buf {
     float fold;    // the sides of the corner that is turned down; 0, none
     float bend;    // the radius it bends with
     float mark;    // the check on its back, 0..1
+    float dash;    // 1, a dash in its place
     vec4 blank;    // the sheet where there is no picture
     vec4 back;     // the back of the sheet
     vec4 ink;      // of the check
@@ -96,7 +97,8 @@ void main() {
     float wide = tall * 0.60;
     vec2 middle = (at - vec2(size.x, -size.y) * 0.5 + kOut * (reach + tall * 0.40)) / wide;
     float check = min(segment(middle, vec2(-0.40, 0.02), vec2(-0.11, 0.31)),
-                      segment(middle, vec2(-0.11, 0.31), vec2(0.42, -0.26))) * wide;
+                      segment(middle, vec2(-0.11, 0.31), vec2(0.42, -0.26)));
+    check = mix(check, segment(middle, vec2(-0.36, 0.02), vec2(0.36, 0.02)), dash) * wide;
     paper = mix(paper, ink.rgb, mark * inside(check - max(0.052 * wide, 0.5 * pixel)));
     paper = mix(paper, rim.rgb + paper * (1.0 - rim.a), line(max(turned, past - bend)));
 

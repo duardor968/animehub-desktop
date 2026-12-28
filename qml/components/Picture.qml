@@ -96,6 +96,7 @@ Item {
         readonly property real fold: root.fold
         readonly property real bend: root.corner?.bend ?? 0
         readonly property real mark: root.corner?.mark ?? 0
+        readonly property real dash: root.corner?.dash ?? 0
         readonly property color blank: fold > 0 ? Tokens.placeholder : "transparent"
         readonly property color back: root.corner?.back ?? "transparent"
         readonly property color ink: root.corner?.ink ?? "transparent"
@@ -132,7 +133,7 @@ Item {
             Glyph {
                 anchors.centerIn: parent
                 visible: root.corner.mark > 0.5
-                glyph: Theme.icon.check
+                glyph: root.corner.dash > 0 ? Theme.icon.remove : Theme.icon.check
                 size: Math.round(parent.width / 2)
                 color: root.corner.ink
             }
