@@ -845,35 +845,10 @@ void AppSettings::setScheduleWindow(int startMinute, int endMinute, int daysMask
     }
 }
 
-void AppSettings::setScheduleStartInMinutes(int minutes) {
-    const qint64 clamped = std::max(1, minutes);
-    const qint64 target_ms =
-        QDateTime::currentDateTimeUtc().addSecs(clamped * 60).toMSecsSinceEpoch();
+void AppSettings::setScheduleStartAt(qint64 epochMs) {
     const Batch batch(*this);
-    if (scheduleStartAtMs() != target_ms) {
-        write(kScheduleStartAtMs, target_ms);
-    }
-    if (scheduleMode() != 2) {
-        write(kScheduleMode, 2);
-    }
-}
-
-void AppSettings::setScheduleStartAtLocalTime(int hour, int minute) {
-    const int h = std::clamp(hour, 0, 23);
-    const int m = std::clamp(minute, 0, 59);
-    const QDateTime now = QDateTime::currentDateTime();
-    QDateTime target(now.date(), QTime(h, m, 0, 0), QTimeZone::LocalTime);
-    if (!target.isValid() || target <= now) {
-        target = QDateTime(now.date().addDays(1), QTime(h, m, 0, 0), QTimeZone::LocalTime);
-    }
-    const qint64 target_ms = target.toUTC().toMSecsSinceEpoch();
-    const Batch batch(*this);
-    if (scheduleStartAtMs() != target_ms) {
-        write(kScheduleStartAtMs, target_ms);
-    }
-    if (scheduleMode() != 2) {
-        write(kScheduleMode, 2);
-    }
+    setScheduleStartAtMs(epochMs);
+    setScheduleMode(2);
 }
 
 QStringList AppSettings::disabledProviders() const {

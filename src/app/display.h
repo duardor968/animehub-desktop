@@ -60,6 +60,9 @@ namespace animehub::app::display {
 [[nodiscard]] QString day(const QDate& day, const QDate& today);
 // That day and the time: "Martes 11:42", "Hoy 22:00", "7 nov, 11:42".
 [[nodiscard]] QString when(const QDateTime& at, const QDateTime& now);
+// When a queue that waits for its hour starts: "Hoy a las 18:35, una sola vez". Both of the same
+// time zone.
+[[nodiscard]] QString singleStart(const QDateTime& at, const QDateTime& now);
 // Why some episodes do not go, after how many they are: "2 sin espacio en el disco", "1 sin
 // conexión con MEGA" (`server`, for a connection issue).
 [[nodiscard]] QString issueCount(downloads::TaskIssue issue, qsizetype count,

@@ -336,6 +336,11 @@ public:
     Q_INVOKABLE void forceTask(qint64 id);
     Q_INVOKABLE void forceSeries(const QString& slug);
     Q_INVOKABLE void clearScheduleOverride();
+    // The single start of the queue is a moment, in ms since the epoch: the hour that is read and
+    // the one that is chosen come from it.
+    [[nodiscard]] Q_INVOKABLE static qint64 nextStart(int minute, qint64 now);
+    [[nodiscard]] Q_INVOKABLE static int startMinute(qint64 at);
+    [[nodiscard]] Q_INVOKABLE static QString startText(qint64 at, qint64 now);
 
     Q_INVOKABLE void pauseSeries(const QString& slug);
     Q_INVOKABLE void resumeSeries(const QString& slug);

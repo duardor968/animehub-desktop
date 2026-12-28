@@ -43,6 +43,10 @@ struct ScheduleEvaluation {
     bool operator==(const ScheduleEvaluation&) const = default;
 };
 
+// The next moment after `now` at which the clock of its time zone says that minute of the day. The
+// hour that autumn repeats comes twice; the one that spring skips is the one after it.
+[[nodiscard]] QDateTime nextAt(int minute, const QDateTime& now);
+
 [[nodiscard]] ScheduleEvaluation evaluate(const DownloadSchedule& schedule,
                                           const QDateTime& now_local);
 

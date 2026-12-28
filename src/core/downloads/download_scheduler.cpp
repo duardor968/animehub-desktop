@@ -27,19 +27,20 @@ constexpr int kMinutesPerDay = 24 * 60;
     return (mask & static_cast<quint8>(1u << (dow - 1))) != 0;
 }
 
-[[nodiscard]] QDateTime atReferenceZone(const QDate& date, const QTime& time,
-                                        const QDateTime& reference) {
+[[nodiscard]] QDateTime atReferenceZone(
+    const QDate& date, const QTime& time, const QDateTime& reference,
+    QDateTime::TransitionResolution resolution = QDateTime::TransitionResolution::LegacyBehavior) {
     switch (reference.timeSpec()) {
     case Qt::LocalTime:
-        return QDateTime(date, time, QTimeZone::LocalTime);
+        return QDateTime(date, time, QTimeZone::LocalTime, resolution);
     case Qt::UTC:
         return QDateTime(date, time, QTimeZone::UTC);
     case Qt::OffsetFromUTC:
         return QDateTime(date, time, QTimeZone::fromSecondsAheadOfUtc(reference.offsetFromUtc()));
     case Qt::TimeZone:
-        return QDateTime(date, time, reference.timeZone());
+        return QDateTime(date, time, reference.timeZone(), resolution);
     }
-    return QDateTime(date, time, QTimeZone::LocalTime);
+    return QDateTime(date, time, QTimeZone::LocalTime, resolution);
 }
 
 [[nodiscard]] QDateTime toReferenceZone(const QDateTime& instant, const QDateTime& reference) {
@@ -57,6 +58,16 @@ constexpr int kMinutesPerDay = 24 * 60;
 }
 
 } // namespace
+
+QDateTime nextAt(int minute, const QDateTime& now) {
+    using Resolution = QDateTime::TransitionResolution;
+    const auto time = timeFromMinute(clampMinute(minute));
+    for (const auto resolution : {Resolution::RelativeToBefore, Resolution::PreferAfter}) {
+        if (const auto today = atReferenceZone(now.date(), time, now, resolution); today > now)
+            return today;
+    }
+    return atReferenceZone(now.date().addDays(1), time, now, Resolution::RelativeToBefore);
+}
 
 ScheduleEvaluation evaluate(const DownloadSchedule& schedule, const QDateTime& now_local) {
     const QDateTime now = now_local.isValid() ? now_local : QDateTime::currentDateTime();

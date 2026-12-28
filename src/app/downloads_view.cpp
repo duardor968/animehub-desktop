@@ -2063,6 +2063,20 @@ void DownloadsView::forceSeries(const QString& slug) {
     reorderNow();
 }
 
+qint64 DownloadsView::nextStart(int minute, qint64 now) {
+    return downloads::nextAt(minute, QDateTime::fromMSecsSinceEpoch(now)).toMSecsSinceEpoch();
+}
+
+int DownloadsView::startMinute(qint64 at) {
+    const auto time = QDateTime::fromMSecsSinceEpoch(at).time();
+    return time.hour() * 60 + time.minute();
+}
+
+QString DownloadsView::startText(qint64 at, qint64 now) {
+    return display::singleStart(QDateTime::fromMSecsSinceEpoch(at),
+                                QDateTime::fromMSecsSinceEpoch(now));
+}
+
 void DownloadsView::clearScheduleOverride() {
     manager_.clearScheduleOverride();
     reorderNow();

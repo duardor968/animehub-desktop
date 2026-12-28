@@ -1622,6 +1622,13 @@ private slots:
         QCOMPARE(f.settings->scheduleStartAtMs(), qint64{0});
         QVERIFY(!view.scheduleBlocked());
         QCOMPARE(view.scheduleSummary(), QStringLiteral("Programar"));
+
+        // One chosen that has passed by the time it is taken starts at once.
+        f.settings->setScheduleWindow(23 * 60, 7 * 60, 0x7F);
+        QVERIFY(view.scheduleBlocked());
+        f.settings->setScheduleStartAt(now_local.addSecs(-20).toMSecsSinceEpoch());
+        QVERIFY(!view.scheduleBlocked());
+        QCOMPARE(f.settings->scheduleMode(), 0);
     }
 
     // The queue's button is one thing with one name: header, bar and tray read it from here.

@@ -60,6 +60,23 @@ private slots:
                  QStringLiteral("13 oct"));
     }
 
+    // The day of the moment itself: in the hour that autumn repeats, what comes later is still
+    // today.
+    void theSingleStartOfTheQueue() {
+        const QTimeZone madrid(QByteArrayLiteral("Europe/Madrid"));
+        const auto first = // 02:30, before the clock goes back
+            QDateTime(QDate(2026, 10, 25), QTime(0, 30), QTimeZone::UTC).toTimeZone(madrid);
+        QCOMPARE(display::singleStart(first.addSecs(3600), first),
+                 QStringLiteral("Hoy a las 02:30, una sola vez"));
+        QCOMPARE(display::singleStart(first.addDays(1), first),
+                 QStringLiteral("Mañana a las 02:30, una sola vez"));
+        QCOMPARE(display::singleStart(first.addSecs(20), first),
+                 QStringLiteral("Hoy a las 02:30, una sola vez"));
+        const auto passed = QStringLiteral("La hora ya ha pasado: empieza al cerrar");
+        QCOMPARE(display::singleStart(first, first), passed);
+        QCOMPARE(display::singleStart(first.addDays(-1), first), passed);
+    }
+
     // While AnimeHub waits for the JDownloader it started, the episode says so.
     void aHandOverWaitingForJDownloaderSaysItOpens() {
         downloads::Task task;

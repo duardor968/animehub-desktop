@@ -593,27 +593,16 @@ private slots:
         settings.setScheduleDaysMask(0);
         QCOMPARE(settings.scheduleDaysMask(), 0x01);
 
-        // setScheduleStartInMinutes schedules a future one-shot StartAt.
+        // The single start is the moment it is given, to the millisecond, told once.
         const qint64 before_ms = QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
-        settings.setScheduleStartInMinutes(90);
+        const int signals_before_start = changed_spy.size();
+        settings.setScheduleStartAt(before_ms + 90LL * 60 * 1000 + 45'678);
+        QCOMPARE(changed_spy.size(), signals_before_start + 1);
+        QCOMPARE(settings.scheduleStartAtMs(), before_ms + 90LL * 60 * 1000 + 45'678);
         QCOMPARE(settings.scheduleMode(), 2);
         QVERIFY(settings.scheduleStartAtMs() >= before_ms + 89LL * 60 * 1000);
         QCOMPARE(settings.downloadSchedule().mode, downloads::ScheduleMode::StartAt);
         QVERIFY(settings.downloadSchedule().startAtUtc.isValid());
-
-        // setScheduleStartAtLocalTime picks today when later, or tomorrow when already past.
-        const QDateTime now_local = QDateTime::currentDateTime();
-        const QTime past_time = now_local.addSecs(-120).time();
-        settings.setScheduleStartAtLocalTime(past_time.hour(), past_time.minute());
-        QCOMPARE(settings.scheduleMode(), 2);
-        // The hour a change of the clocks skips is the one after it.
-        const QTime asked(past_time.hour(), past_time.minute());
-        QDateTime target(now_local.date(), asked);
-        if (target <= now_local) {
-            target = QDateTime(now_local.date().addDays(1), asked);
-        }
-        QVERIFY(target > now_local);
-        QCOMPARE(QDateTime::fromMSecsSinceEpoch(settings.scheduleStartAtMs()), target);
 
         // clearOneShotSchedule resets StartAt back to Always cleanly.
         const int signals_before_clear = changed_spy.size();

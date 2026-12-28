@@ -11,47 +11,45 @@ Popup {
     objectName: "schedulePopup"
 
     required property AppSettings settings
+    required property DownloadsView downloads
 
     // AppSettings::scheduleMode: 0 always, 1 within some hours, 2 from an hour on.
     property int mode: 0
     property int from: 0 // minutes of the day
     property int to: 0
-    property int at: 0
     property int days: 0 // bits, Monday first
-    // «+1 h» is a moment, whatever the clock does in between.
-    property real moment: 0
+    // The single start, a moment in ms: it is the same one until it is changed, whatever the clock
+    // does in between.
+    property real start: 0
     // By the person, since it opened.
     property bool edited: false
-    // Of the clock, minute by minute while this is open.
-    property int now: 0
+    // Of the clock, while this is open.
+    property real now: 0
     readonly property bool empty: mode === 1 && from === to
 
     function pad(number) { return String(number).padStart(2, "0") }
     function clock(minutes) { return pad(Math.floor(minutes / 60)) + ":" + pad(minutes % 60) }
-    function minuteOf(date) { return date.getHours() * 60 + date.getMinutes() }
 
     function load() {
         mode = settings.scheduleMode
         from = settings.scheduleStartMinute
         to = settings.scheduleEndMinute
         days = settings.scheduleDaysMask
-        const start = settings.scheduleStartAtMs > 0 ? new Date(settings.scheduleStartAtMs) : null
-        at = start ? minuteOf(start) : (Math.ceil(minuteOf(new Date()) / 5) * 5 + 60) % 1440
-        moment = 0
+        now = Date.now()
+        // In an hour, on the next five minutes.
+        start = settings.scheduleStartAtMs || Math.ceil(now / 300000) * 300000 + 3600000
         edited = false
     }
-    function startAt(minute) {
-        at = minute
-        moment = 0
+    function startAt(moment) {
+        now = Date.now()
+        start = moment
         edited = true
     }
     function apply() {
         if (mode === 0)
             settings.setScheduleAlways()
-        else if (mode === 2 && moment > 0)
-            settings.setScheduleStartInMinutes(Math.round((moment - Date.now()) / 60000))
         else if (mode === 2)
-            settings.setScheduleStartAtLocalTime(Math.floor(at / 60), at % 60)
+            settings.setScheduleStartAt(start)
         else if (!empty)
             settings.setScheduleWindow(from, to, days)
     }
@@ -82,14 +80,10 @@ Popup {
         function onVisibleChanged() { if (!root.ApplicationWindow.window.visible) root.close() }
     }
     Timer {
-        running: root.visible
+        running: root.visible && root.mode === 2
         repeat: true
         triggeredOnStart: true
-        onTriggered: {
-            const date = new Date()
-            root.now = root.minuteOf(date)
-            interval = 60000 - date.getSeconds() * 1000 - date.getMilliseconds()
-        }
+        onTriggered: root.now = Date.now()
     }
 
     contentItem: Column {
@@ -178,8 +172,8 @@ Popup {
         HourField {
             wanted: root.mode === 2
             name: "Inicio"
-            value: root.at
-            onChosen: value => root.startAt(value)
+            value: root.downloads.startMinute(root.start)
+            onChosen: value => root.startAt(root.downloads.nextStart(value, Date.now()))
         }
         Bar {
             wanted: root.mode === 2
@@ -192,11 +186,8 @@ Popup {
                     required property var modelData
                     text: modelData.text
                     Accessible.name: "Empezar: " + text
-                    onClicked: {
-                        const start = modelData.later ? new Date(Date.now() + modelData.later * 60000) : null
-                        root.startAt(start ? root.minuteOf(start) : modelData.at)
-                        root.moment = start ? start.getTime() : 0
-                    }
+                    onClicked: root.startAt(modelData.later ? Date.now() + modelData.later * 60000
+                                                            : root.downloads.nextStart(modelData.at, Date.now()))
                 }
             }
         }
@@ -210,9 +201,7 @@ Popup {
             font.pixelSize: Tokens.metaSize
             text: root.empty ? "El inicio y el fin son la misma hora."
                   : root.mode === 1 && root.from > root.to ? "Hasta las " + root.clock(root.to) + " del día siguiente"
-                  : root.mode === 2 ? (root.at > root.now ? "Hoy" : "Mañana") + " a las " + root.clock(root.at)
-                                      + ", una sola vez"
-                  : ""
+                  : root.mode === 2 ? root.downloads.startText(root.start, root.now) : ""
         }
     }
 }

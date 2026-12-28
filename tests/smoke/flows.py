@@ -751,10 +751,12 @@ def downloads_hours(app):
     app.click("Empezar a las")
     app.click("Empezar: +2 h")
     expect(minutes("scheduleMode") == 1, "its hours until this is left")
+    chosen = app.js("start", name="schedulePopup")
     app.key("Esc")
     expect(minutes("scheduleMode") == 2, "once, from an hour on")
     ahead = app.js("(app.settings.scheduleStartAtMs - Date.now()) / 60000")
     expect(118 < ahead <= 121, f"two hours from now, not {ahead}")
+    expect(minutes("scheduleStartAtMs") == chosen, "the very moment that was chosen")
 
     # To the tray with it open: it is left too.
     app.click(name="scheduleTriggerButton")
@@ -764,13 +766,31 @@ def downloads_hours(app):
     expect(not app.sees("Horario de descargas", role="Heading"), "closed with it")
     expect(minutes("scheduleMode") == 0, "and always again")
 
-    # What it says of today follows the clock.
+    # An hour that is written is its next time, and what is read is what is taken.
     app.click(name="scheduleTriggerButton")
     app.click("Empezar a las")
-    app.js("{ startAt(12 * 60); now = 12 * 60 - 1 }", name="schedulePopup")
-    expect(app.sees(like="Hoy a las 12:00"), "today still")
-    app.js("now = 12 * 60", name="schedulePopup")
-    expect(app.sees(like="Mañana a las 12:00"), "tomorrow, once the minute comes")
+    here = app.js("app.downloads.startMinute(Date.now())")
+    for later, day in ((1, "Hoy"), (0, "Mañana")):
+        hour, minute = divmod(here + later, 60)
+        app.click(**part("Inicio, hora"))
+        app.type(f"{hour:02}")
+        app.key("Tab")
+        app.type(f"{minute:02}")
+        app.key("Tab")
+        expect(app.sees(f"{day} a las {hour:02}:{minute:02}, una sola vez"), f"{day}, at {hour}:{minute}")
+    app.key("Esc")
+    expect(app.sees(like=f"Inicia {hour:02}:{minute:02}"), "the same hour on its button")
+    ahead = app.js("(app.settings.scheduleStartAtMs - Date.now()) / 60000")
+    expect(23 * 60 < ahead <= 24 * 60, f"tomorrow, not in {ahead} minutes")
+
+    # Chosen, it is that moment: past with this open, it is said, and it starts at once.
+    app.click(name="scheduleTriggerButton")
+    app.click("Empezar: +1 h")
+    expect(app.sees(like="Hoy a las"), "in an hour")
+    app.js("start -= 61 * 60000", name="schedulePopup")
+    expect(app.sees("La hora ya ha pasado: empieza al cerrar"), "it has passed")
+    app.key("Esc")
+    expect(minutes("scheduleMode") == 0, "started, neither in a minute nor tomorrow")
 
 
 @flow("downloads-speed")

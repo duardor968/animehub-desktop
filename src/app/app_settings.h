@@ -260,8 +260,8 @@ public:
     void setLaterStart(const QDateTime& at);
     Q_INVOKABLE void setScheduleAlways();
     Q_INVOKABLE void setScheduleWindow(int startMinute, int endMinute, int daysMask);
-    Q_INVOKABLE void setScheduleStartInMinutes(int minutes);
-    Q_INVOKABLE void setScheduleStartAtLocalTime(int hour, int minute);
+    // Once, from that moment on; one that has passed starts the queue at once.
+    Q_INVOKABLE void setScheduleStartAt(qint64 epochMs);
 
     // Whether Windows already said, once, that the window went on running in the tray.
     [[nodiscard]] bool trayNoticeShown() const;

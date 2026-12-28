@@ -431,6 +431,14 @@ QString when(const QDateTime& at, const QDateTime& now) {
     return name + (name.front().isDigit() ? QStringLiteral(", ") : QStringLiteral(" ")) + time(at);
 }
 
+QString singleStart(const QDateTime& at, const QDateTime& now) {
+    if (at <= now) {
+        return QStringLiteral("La hora ya ha pasado: empieza al cerrar");
+    }
+    return QStringLiteral("%1 a las %2, una sola vez")
+        .arg(day(at.date(), now.date()), at.time().toString(QStringLiteral("HH:mm")));
+}
+
 QString retry(const QDateTime& at) {
     return QStringLiteral("Se reintenta a las ") + time(at);
 }

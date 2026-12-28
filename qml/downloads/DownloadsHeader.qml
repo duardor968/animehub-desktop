@@ -110,6 +110,7 @@ Item {
                 id: schedule
                 y: scheduleButton.height + 8
                 settings: root.settings
+                downloads: root.downloads
             }
         }
         Button {

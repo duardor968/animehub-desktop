@@ -211,6 +211,32 @@ private slots:
         QVERIFY(invalid.oneShotExpired);
     }
 
+    // An hour that is chosen: today while it is to come, tomorrow from its own minute on.
+    void theNextTimeAnHourComes() {
+        const auto now = atOffset(2026, 5, 1, 18, 35, 20, 2);
+        QCOMPARE(nextAt(18 * 60 + 36, now), atOffset(2026, 5, 1, 18, 36, 0, 2));
+        QCOMPARE(nextAt(18 * 60 + 35, now), atOffset(2026, 5, 2, 18, 35, 0, 2));
+        QCOMPARE(nextAt(2 * 60, now), atOffset(2026, 5, 2, 2, 0, 0, 2));
+        QCOMPARE(nextAt(18 * 60 + 35, atOffset(2026, 5, 1, 18, 35, 0, 2)),
+                 atOffset(2026, 5, 2, 18, 35, 0, 2));
+    }
+
+    void theNextTimeAnHourComesAsTheClocksChange() {
+        const QTimeZone madrid(QByteArrayLiteral("Europe/Madrid"));
+        QVERIFY(madrid.isValid());
+        const auto utc = [&madrid](int month, int day, int hour, int minute) {
+            return QDateTime(QDate(2026, month, day), QTime(hour, minute), QTimeZone::UTC)
+                .toTimeZone(madrid);
+        };
+        // 25 October: from 02:59 the clock goes back to 02:00.
+        QCOMPARE(nextAt(150, utc(10, 25, 0, 10)), utc(10, 25, 0, 30));
+        QCOMPARE(nextAt(150, utc(10, 25, 0, 30)), utc(10, 25, 1, 30)); // it comes again
+        QCOMPARE(nextAt(150, utc(10, 25, 1, 30)), utc(10, 26, 1, 30));
+        // 29 March: from 01:59 it goes on to 03:00.
+        QCOMPARE(nextAt(150, utc(3, 29, 0, 10)), utc(3, 29, 1, 30));
+        QCOMPARE(nextAt(150, utc(3, 28, 12, 0)), utc(3, 29, 1, 30));
+    }
+
     void sleepWakeJumpsAcrossBoundaries() {
         DownloadSchedule schedule;
         schedule.mode = ScheduleMode::Window;
