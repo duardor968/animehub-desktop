@@ -466,6 +466,7 @@ void BackupView::nameVideos() {
         return;
     }
     asking_ = std::make_unique<QObject>();
+    advance(0); // so far it counted videos
     askCatalog();
 }
 

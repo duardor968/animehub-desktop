@@ -353,18 +353,21 @@ private slots:
                                  "Dos - 09", "Tres - 01", "Nadie - 01", "vacaciones"})
             write(folder + u'/' + QString::fromLatin1(name) + u".mp4"_s, "video");
         write(folder + u"/Dos - 01.mkv"_s, "");
+        for (int video = 0; video < 60; ++video) // as many as make it say how it goes
+            write(folder + u"/viaje %1.mp4"_s.arg(video), "video");
         QStringList said;
         connect(&app.view, &BackupView::activityChanged, &app.view,
                 [&] { said.append(app.view.activityText()); });
         app.view.searchIn(QUrl::fromLocalFile(folder));
         QTRY_VERIFY(!app.view.search().isEmpty());
+        QVERIFY(said.contains(u"Buscando episodios… 50 vídeos"_s));
         QVERIFY2(said.contains(u"Buscando animes en el catálogo… 1 de 4"_s),
                  qPrintable(said.join(u" | "_s) + app.view.problem()));
         // One question a title, and the one it was told to wait for again.
         QCOMPARE(catalog.asked.size(), 5);
         // Two are called just «Tres»; «Dos - 01» is empty.
         QCOMPARE(app.view.search().value(u"summary"_s).toString(),
-                 u"4 episodios encontrados · 4 vídeos no reconocidos"_s);
+                 u"4 episodios encontrados · 64 vídeos no reconocidos"_s);
         QCOMPARE(app.view.search().value(u"added"_s).toInt(), 2);
         QStringList works;
         for (const auto& work : app.view.foundWorks())
