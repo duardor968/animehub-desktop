@@ -2,6 +2,7 @@
 #include "app/library_model.h"
 #include "app/schedule.h"
 #include "app/title_search.h"
+#include "cache_clock.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 #include "library_dump.h"
@@ -1661,15 +1662,19 @@ private slots:
         QCOMPARE(refreshing.size(), 2);
 
         // The connection lost after that says since when, and so does opening the app without it.
+        QDateTime saved;
+        testing::stampCache(cache.path(), saved);
         no_connection = true;
         offline_model.retrySchedule();
         QTRY_VERIFY(!offline_model.scheduleRefreshing());
         QVERIFY(offline_model.scheduleStale());
-        QVERIFY(offline_model.scheduleSince().startsWith(QStringLiteral("la")));
+        QVERIFY2(testing::isRecentSince(offline_model.scheduleSince(), saved),
+                 qPrintable(offline_model.scheduleSince()));
         LibraryModel alone_model(service, downloads, api);
         alone_model.start();
         QTRY_VERIFY(alone_model.scheduleStale());
-        QVERIFY(alone_model.scheduleSince().startsWith(QStringLiteral("la")));
+        QVERIFY2(testing::isRecentSince(alone_model.scheduleSince(), saved),
+                 qPrintable(alone_model.scheduleSince()));
         QCOMPARE(numbers(alone_model), numbers(online_model));
         // The server is back, but answers badly.
         no_connection = false;

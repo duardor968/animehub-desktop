@@ -1,4 +1,5 @@
 #include "app/catalog_view.h"
+#include "cache_clock.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 
@@ -332,11 +333,13 @@ private slots:
             QVERIFY(view.problem().isEmpty());
             QCOMPARE(view.results()->rowCount(), 5);
         }
+        QDateTime saved;
+        testing::stampCache(f.cache.path(), saved);
         status = 200;
         down = true;
         view.reload();
         QTRY_VERIFY(!view.loading());
-        QVERIFY(view.since().startsWith(QStringLiteral("la")));
+        QVERIFY2(testing::isRecentSince(view.since(), saved), qPrintable(view.since()));
         QVERIFY(!view.stale());
         QVERIFY(view.problem().isEmpty());
         QCOMPARE(view.results()->rowCount(), 5);

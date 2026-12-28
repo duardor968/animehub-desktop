@@ -2,6 +2,7 @@
 #include "app/library_model.h"
 
 #include "api/response_cache.h"
+#include "cache_clock.h"
 #include "download_test_support.h"
 #include "downloads/aria2.h"
 #include "http_test_server.h"
@@ -2215,10 +2216,12 @@ private slots:
         g.show(QStringLiteral("sousou-no-frieren"));
         QTRY_VERIFY(!g.view->refreshing());
         QVERIFY(!g.view->offline());
+        QDateTime saved;
+        testing::stampCache(g.root.path(), saved);
         server.reset();
         g.view->reload();
         QTRY_VERIFY(g.view->offline());
-        QVERIFY2(g.view->savedSince().startsWith(QStringLiteral("la")),
+        QVERIFY2(testing::isRecentSince(g.view->savedSince(), saved),
                  qPrintable(g.view->savedSince()));
     }
 };
