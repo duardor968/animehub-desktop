@@ -139,15 +139,16 @@ Item {
         color: Tokens.dark ? Qt.rgba(0, 0, 0, 0.60) : Qt.rgba(0.1, 0.1, 0.16, 0.28)
     }
 
-    // The farthest first, under the nearer ones.
+    // The farthest first, under the nearer ones. As many as there may be, as on the shelf: a card that
+    // scrolls in with another franchise makes none anew.
     Repeater {
-        model: root.books ? 0 : root.shown
+        model: root.books ? 0 : root.most
 
         Item {
             id: back
 
             required property int index
-            readonly property int at: root.shown - 1 - index
+            readonly property int at: root.most - 1 - index
             readonly property int place: at + 1
 
             x: root.asideAt(place)
@@ -155,7 +156,7 @@ Item {
             width: root.frontWidth
             height: root.height - 2 * y
             // Past the second they are only there once open.
-            visible: place <= 2 || root.spread > 0
+            visible: at < root.shown && (place <= 2 || root.spread > 0)
 
             CoverShadow {}
             Cover {
@@ -193,7 +194,7 @@ Item {
 
         Repeater {
             id: volumes
-            model: root.books ? root.shown : 0
+            model: root.books ? root.most : 0
 
             Item {
                 id: volume
@@ -220,6 +221,7 @@ Item {
                 // The last one ends where the shelf does, however far along each of the others is.
                 width: Math.max(1, index === root.shown - 1 ? root.mix(root.width + root.peek, root.end, root.spread) - 1 - x : taken - 1)
                 height: root.height
+                visible: index < root.shown
 
                 Cover {
                     id: cover
@@ -303,20 +305,19 @@ Item {
         }
     }
 
-    // What the keyboard goes to: one for each, where it is drawn.
+    // What the keyboard goes to while they are open: one for each, where it is drawn.
     Repeater {
         id: stops
         parent: root.above
-        model: root.shown
+        model: root.open ? root.shown : 0
 
         Item {
             id: stop
 
             required property int index
-            readonly property Item volume: root.books && volumes.count > index ? volumes.itemAt(index) : null
+            readonly property Item volume: root.books ? volumes.itemAt(index) : null
 
             z: 3
-            visible: root.open
             x: volume?.x ?? root.asideAt(index + 1)
             width: volume?.width ?? root.frontWidth
             height: root.height

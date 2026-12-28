@@ -75,7 +75,10 @@ Card {
 
         Loader {
             id: behind
-            active: root.several
+            // Once made it stays, for a card that scrolls in with another franchise.
+            Binding on active { when: root.several; value: true; restoreMode: Binding.RestoreNone }
+            active: false
+            visible: root.several
             width: parent.width
             height: art.tall
             sourceComponent: FranchiseStack {
