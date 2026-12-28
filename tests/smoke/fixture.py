@@ -627,6 +627,13 @@ def move_videos(profile, *titles):
     shutil.copy(CLIP, profile / "Otro disco" / "Vacaciones en la playa.mp4")
 
 
+def lose_videos(_run, profile):
+    """The folder of the downloads is there, and all it had is in another one."""
+    true_sizes(None, profile)  # they are known by it
+    (profile / "downloads").rename(profile / "gone")
+    (profile / "downloads").mkdir()
+
+
 def fill_disk(profile, count):
     """An episode on disk for each of the first `count` works; most of them are watched."""
     with sqlite3.connect(profile / "library.sqlite3") as db:

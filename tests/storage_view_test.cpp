@@ -427,6 +427,31 @@ private slots:
         QCOMPARE(page.order(), QStringList{kA});
     }
 
+    // One with nothing watched cannot be chosen, nor by choosing all; and one chosen that has
+    // nothing left to move is chosen no more.
+    void onlyWhatHasSomethingToMoveCanBeChosen() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        QVERIFY(fixture.add(kB, QStringLiteral("Bnime"), 1, 0));
+        fixture.keep(kA, 1);
+        fixture.keep(kB, 1);
+        page.show();
+        QCOMPARE(page.view->rowCount(), 2);
+        QCOMPARE(page.view->selectableCount(), 1);
+        page.view->select(kB, true);
+        QCOMPARE(page.view->selectedCount(), 0);
+        page.view->selectAll(true);
+        QCOMPARE(page.view->selectedCount(), 1);
+        QVERIFY(!page.view->selectedText().isEmpty());
+
+        QVERIFY(fixture.service->markUnwatched(kA, 1));
+        QTRY_COMPARE(page.view->selectableCount(), 0);
+        QCOMPARE(page.view->selectedCount(), 0);
+        page.view->selectAll(true);
+        QCOMPARE(page.view->selectedCount(), 0);
+    }
+
     void saysWhyNothingCanGo() {
         Page page;
         auto& fixture = page.fixture;

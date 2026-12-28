@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Effects
 import QtQuick.Layouts
 import AnimeHub
@@ -27,6 +28,8 @@ Item {
         const head = list.headerItem as Head
         if (head?.undoable)
             head.undoButton.forceActiveFocus(InputModality.reason)
+        else if (head?.findButton.visible)
+            head.findButton.forceActiveFocus(InputModality.reason)
         else
             list.currentItem?.forceActiveFocus(InputModality.reason)
     }
@@ -66,8 +69,10 @@ Item {
         function onUndoable(text) {
             if (list.atHead)
                 page.Accessible.announce(text)
-            else
+            else {
+                outcome.ofCleanup = true
                 outcome.show(text, false, "Deshacer", () => page.storage.undo())
+            }
         }
         function onBusyChanged() {
             if (!page.storage.busy)
@@ -109,6 +114,7 @@ Item {
 
         readonly property bool undoable: page.storage.undoText !== "" && !page.storage.busy
         readonly property alias undoButton: undoAction
+        readonly property alias findButton: findAction
 
         spacing: 0
         // What it says comes a little later than the animes: they give way, not it.
@@ -234,9 +240,10 @@ Item {
 
             CheckBox {
                 id: all
-                readonly property bool every: page.storage.selectedCount === page.storage.count
+                readonly property bool every: page.storage.selectedCount === page.storage.selectableCount
 
                 Layout.leftMargin: 8
+                visible: page.storage.selectableCount > 0
                 enabled: !page.storage.busy
                 onEveryChanged: checked = every
                 Component.onCompleted: checked = every
@@ -244,7 +251,7 @@ Item {
                     page.storage.selectAll(checked)
                     checked = every
                 }
-                Accessible.name: "Seleccionar todos los animes"
+                Accessible.name: "Seleccionar todos los animes con episodios vistos"
                 ToolTip.visible: hovered || (activeFocus && InputModality.keyboard)
                 ToolTip.delay: Tokens.tooltipDelay
                 ToolTip.timeout: Tokens.tooltipTimeout
@@ -280,6 +287,7 @@ Item {
         }
 
         EmptyState {
+            id: nothing
             Layout.fillWidth: true
             Layout.topMargin: 72
             Layout.bottomMargin: 40
@@ -293,6 +301,16 @@ Item {
             action: lost ? "Reintentar" : ""
             primary: false
             onActed: page.look()
+
+            Button {
+                id: findAction
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: nothing.lost
+                flat: true
+                text: "Buscar tus episodios en este equipo…"
+                enabled: page.app.backup.activity === BackupView.None
+                onClicked: folderDialog.open()
+            }
         }
     }
 
@@ -305,7 +323,7 @@ Item {
         // By the person, from its start.
         property bool scrolled: false
         readonly property bool atHead: contentY <= originY
-        onAtHeadChanged: if (atHead && outcome.acting) outcome.hide()
+        onAtHeadChanged: if (atHead && outcome.acting && outcome.ofCleanup) outcome.hide()
 
         // With its margin, which positionViewAtBeginning() leaves out.
         function toStart() {
@@ -357,6 +375,8 @@ Item {
             required property int recoverableCount
             required property real recoverableShare
             required property bool selected
+            // With nothing watched to move there is nothing to choose it for.
+            readonly property bool selectable: recoverableCount > 0
 
             function go(step) {
                 const to = Math.max(0, Math.min(list.count - 1, index + step))
@@ -372,8 +392,8 @@ Item {
             // One of them is the keyboard's stop; the one that has it, until it leaves.
             activeFocusOnTab: ListView.isCurrentItem || activeFocus
             enabled: !page.storage.busy
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
+            Accessible.role: selectable ? Accessible.CheckBox : Accessible.ListItem
+            Accessible.checkable: selectable
             Accessible.checked: selected
             Accessible.name: [title, sizeText, episodesText,
                               recoverableText !== "" ? recoverableText + " vistos" : ""]
@@ -387,7 +407,7 @@ Item {
             Keys.onUpPressed: go(-1)
             Keys.onDownPressed: go(1)
             Keys.onPressed: event => {
-                if (event.key === Qt.Key_Delete && recoverableCount > 0) {
+                if (event.key === Qt.Key_Delete && selectable) {
                     event.accepted = true
                     page.storage.clean([slug])
                 } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
@@ -403,8 +423,10 @@ Item {
                 // As the row says it: the row is what is pressed.
                 Rectangle {
                     id: box
+                    visible: row.selectable
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 20
+                    // Its column is there while any of them has one.
+                    width: page.storage.selectableCount > 0 ? 20 : 0
                     height: 20
                     radius: 6
                     color: row.selected ? (row.hovered ? Tokens.accentFillHover : Tokens.accentFill)
@@ -423,7 +445,7 @@ Item {
                 Picture {
                     id: poster
                     anchors.left: box.right
-                    anchors.leftMargin: 14
+                    anchors.leftMargin: box.width > 0 ? 14 : 0
                     anchors.verticalCenter: parent.verticalCenter
                     width: 34
                     height: 48
@@ -493,7 +515,7 @@ Item {
                             color: Tokens.contrast ? Tokens.contrastFaint : Tokens.layer(0.30)
                         }
                         Rectangle {
-                            visible: row.recoverableCount > 0
+                            visible: row.selectable
                             width: Math.max(height, parent.width * row.recoverableShare)
                             height: parent.height
                             radius: 2.5
@@ -510,7 +532,7 @@ Item {
                     icon.source: Theme.source(Theme.icon.trash)
                     icon.width: 16
                     icon.height: 16
-                    enabled: row.recoverableCount > 0 && !page.storage.busy && !page.storage.diskGone
+                    enabled: row.selectable && !page.storage.busy && !page.storage.diskGone
                     opacity: enabled ? 1 : 0
                     text: row.recoverableCount === 1 ? "Mover a la Papelera el episodio visto…"
                           : "Mover a la Papelera los " + row.recoverableCount + " episodios vistos…"
@@ -584,9 +606,7 @@ Item {
                 height: parent.height
                 readonly property string amount: page.storage.selectedCount === 1 ? "1 seleccionado"
                                                  : page.storage.selectedCount + " seleccionados"
-                readonly property string whole: amount + (page.storage.selectedText !== ""
-                                                          ? " · " + page.storage.selectedText + " vistos"
-                                                          : " · Sin episodios vistos")
+                readonly property string whole: amount + " · " + page.storage.selectedText + " vistos"
                 readonly property real room: choice.available - clearing.fullWidth - moveChosen.fullWidth
                 // Without the room, only how many: how much is in their rows and in what is asked next.
                 readonly property bool brief: Math.ceil(measure.advanceWidth(whole)) + leftPadding + rightPadding > room
@@ -664,8 +684,42 @@ Item {
         storage: page.storage
     }
 
+    // The files are in another folder, or on another disk: as in Biblioteca.
+    EpisodeSearchDialog {
+        id: searchDialog
+        backup: page.app.backup
+        downloads: page.app.settings.downloadDirectory
+        onFolderAsked: folderDialog.open()
+        onClosed: Qt.callLater(page.keepKeyboard)
+    }
+    FolderDialog {
+        id: folderDialog
+        title: "Buscar episodios en"
+        onAccepted: searchDialog.search(selectedFolder)
+    }
+    Connections {
+        target: page.app.backup
+        property bool linked: false
+        function onLinked() {
+            linked = true
+            searchDialog.close()
+        }
+        // What was linked is known a moment later.
+        function onMissingChanged() {
+            if (!linked || page.app.backup.linkedText === "")
+                return
+            linked = false
+            if (!page.shown)
+                return
+            outcome.ofCleanup = false
+            outcome.show(page.app.backup.linkedText, false, "Deshacer", () => page.app.backup.undoLink())
+        }
+    }
+
     Toast {
         id: outcome
+        // The page's start offers to undo a cleanup too, and nothing else.
+        property bool ofCleanup: false
         bottomInset: 28
     }
 }

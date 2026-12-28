@@ -50,6 +50,8 @@ class StorageView final : public QAbstractListModel {
     Q_PROPERTY(double diskShare READ diskShare NOTIFY changed)
     Q_PROPERTY(double diskOtherShare READ diskOtherShare NOTIFY changed)
     // The rows chosen, and what cleaning them would move.
+    // Of the animes, those with something to move to the trash: no other can be chosen.
+    Q_PROPERTY(int selectableCount READ selectableCount NOTIFY changed FINAL)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY changed)
     Q_PROPERTY(QString selectedText READ selectedText NOTIFY changed)
     Q_PROPERTY(int selectedRecoverable READ selectedRecoverable NOTIFY changed)
@@ -124,6 +126,7 @@ public:
     }
     [[nodiscard]] double diskShare() const;
     [[nodiscard]] double diskOtherShare() const;
+    [[nodiscard]] int selectableCount() const;
     [[nodiscard]] int selectedCount() const {
         return static_cast<int>(selected_.size());
     }

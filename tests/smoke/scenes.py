@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, move_videos,
+from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, lose_videos, move_videos,
                      slugify, speeds, versions, write_playlist)  # fmt: skip
 
 GROUPS = []
@@ -1073,11 +1073,6 @@ def storage_gone(app, shot):
     shot(app, "page")
 
 
-def lose_videos(run, profile):
-    (profile / "downloads").rename(profile / "gone")
-    (profile / "downloads").mkdir()
-
-
 @group("storage-lost", prepare=lose_videos)
 def storage_lost(app, shot):
     """The folder is there and nothing of what it had."""
@@ -1085,6 +1080,11 @@ def storage_lost(app, shot):
     app.wait("app.backup.missingEpisodes > 0")
     app.settle()
     shot(app, "page")
+    app.js(f"searchDialog.search('{(app.profile / 'gone').as_uri()}')", **STORAGE)
+    app.until("what is there", lambda: app.sees(like="Enlazar "))
+    app.key("Return")
+    app.until("the animes are back", lambda: app.js("app.storage.count") > 0)
+    shot(app, "found")
 
 
 BACKUP = {"name": "backupSection"}

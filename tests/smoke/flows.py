@@ -14,8 +14,8 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
-from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, move_videos, slugify, speeds,
-                     true_sizes, versions, write_playlist)  # fmt: skip
+from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos, slugify,
+                     speeds, true_sizes, versions, write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -2862,6 +2862,44 @@ def storage(app):
     app.click("Deshacer", type="Button", in_=rows)
     app.until("they are back", lambda: len(files(app, "Yoru no Zakkaya")) == 2)
     app.until("the same figures", lambda: app.js("app.storage.totalText") == before)
+
+
+@flow("storage-choice")
+def storage_choice(app):
+    """Only what has something to move is chosen, one by one or all of them."""
+    rows = {"name": "storageList"}
+    settings_page(app, "Almacenamiento")
+    app.until("it is read", lambda: app.js("app.storage.loaded"))
+    every, some = app.js("app.storage.count"), app.js("app.storage.selectableCount")
+    expect(0 < some < every, "some with watched episodes and some without")
+    # The first without any, by the keyboard and by the pointer.
+    plain = app.js("{ let at = 0; while (at < count) { positionViewAtIndex(at, 0); forceLayout();"
+                   " if (!itemAtIndex(at).selectable) break; ++at } currentIndex = at;"
+                   " currentItem.forceActiveFocus(Qt.TabFocusReason); currentItem.title }", **rows)  # fmt: skip
+    app.key("Space")
+    app.click(like=f"{plain},", role="ListItem", in_=rows)
+    expect(app.js("app.storage.selectedCount") == 0, "nothing chosen")
+    app.js("toStart()", **rows)
+    app.click("Seleccionar todos los animes con episodios vistos")
+    expect(app.js("app.storage.selectedCount") == some, "all that have something to move")
+    expect(app.sees(like=f"{some} seleccionados · "), "with what they take")
+    app.click("Seleccionar todos los animes con episodios vistos")
+    expect(app.js("app.storage.selectedCount") == 0, "none again")
+
+
+@flow("storage-lost", prepare=lose_videos)
+def storage_lost(app):
+    """The files are in another folder: found from the page that misses them, and undone."""
+    settings_page(app, "Almacenamiento")
+    app.until("nothing on disk", lambda: app.sees("Buscar tus episodios en este equipo…"))
+    expect(app.sees("Reintentar", type="Button"), "or trying again")
+    app.js(f"searchDialog.search('{(app.profile / 'gone').as_uri()}')", name="storageList")
+    app.until("what is there", lambda: app.sees(like="Enlazar "))
+    app.key("Return")
+    app.until("the animes are back", lambda: app.js("app.storage.count") > 0)
+    app.until("the search is over", lambda: not app.js("searchDialog.visible", name="storageList"))
+    app.click("Deshacer", type="Button")
+    app.until("as they were", lambda: app.js("app.storage.count") == 0)
 
 
 @flow("backup", prepare=lambda run, profile: move_videos(profile, "Inu to Densha"))

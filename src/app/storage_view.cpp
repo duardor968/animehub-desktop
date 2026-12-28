@@ -178,7 +178,8 @@ void StorageView::refresh() {
     for (const auto& entry : model_.entries()) {
         entries.insert(entry.slug, &entry);
     }
-    selected_.removeIf([&works](const QString& slug) { return !works.contains(slug); });
+    selected_.removeIf(
+        [&works](const QString& slug) { return works.value(slug).recoverableCount == 0; });
     QList<Row> rows;
     rows.reserve(works.size());
     for (auto it = works.begin(); it != works.end(); ++it) {
@@ -332,7 +333,9 @@ void StorageView::repaintSelection() {
 }
 
 void StorageView::select(const QString& slug, bool selected) {
-    if (selected == selected_.contains(slug) || !std::ranges::contains(rows_, slug, &Row::slug)) {
+    const auto row = std::ranges::find(rows_, slug, &Row::slug);
+    if (selected == selected_.contains(slug) || row == rows_.end() ||
+        (selected && row->recoverableCount == 0)) {
         return;
     }
     if (selected) {
@@ -347,7 +350,9 @@ void StorageView::selectAll(bool selected) {
     selected_.clear();
     if (selected) {
         for (const auto& row : std::as_const(rows_)) {
-            selected_.insert(row.slug);
+            if (row.recoverableCount > 0) {
+                selected_.insert(row.slug);
+            }
         }
     }
     repaintSelection();
@@ -609,6 +614,11 @@ double StorageView::diskOtherShare() const {
                          diskShare(),
                      0.0, 1.0)
                : 0;
+}
+
+int StorageView::selectableCount() const {
+    return static_cast<int>(
+        std::ranges::count_if(rows_, [](const Row& row) { return row.recoverableCount > 0; }));
 }
 
 QString StorageView::selectedText() const {

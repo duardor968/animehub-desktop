@@ -457,6 +457,13 @@ private:
                    : nullptr;
     }
 
+    // A notice of the window's stands over its dialogs.
+    static bool over(const QQuickItem* item, const QQuickItem* box) {
+        while (item && item->parentItem() != box->parentItem())
+            item = item->parentItem();
+        return item && item->z() > box->z();
+    }
+
     const QQuickItem* covering(const QQuickItem* item, QPointF at, Qt::MouseButton button) const {
         const auto* hit = topmost(stage_.window()->contentItem(), at, button);
         return hit && hit != item && !hit->isAncestorOf(item) && !item->isAncestorOf(hit) ? hit
@@ -523,11 +530,15 @@ private:
             if (popup->property("modal").toBool()) {
                 const auto* content = popup->property("contentItem").value<QQuickItem*>();
                 const auto* box = content ? content->parentItem() : nullptr;
-                if (box && !std::ranges::any_of(open, [item](const QObject* one) {
-                        const auto* inner = one->property("contentItem").value<QQuickItem*>();
-                        return inner && inner->parentItem() &&
-                               inner->parentItem()->isAncestorOf(item);
-                    }))
+                if (box &&
+                    !std::ranges::any_of(open,
+                                         [item](const QObject* one) {
+                                             const auto* inner =
+                                                 one->property("contentItem").value<QQuickItem*>();
+                                             return inner && inner->parentItem() &&
+                                                    inner->parentItem()->isAncestorOf(item);
+                                         }) &&
+                    !over(item, box))
                     return fail(QStringLiteral("behind a dialog: ") + what);
             }
         if (click)
