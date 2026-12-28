@@ -140,16 +140,18 @@ GridView {
             root.currentIndex = index
             root.opened(inside[at].slug, 0)
         }
+        onWorkChosen: (at, extend) => take("a:" + inside[at].slug, [inside[at].slug], extend)
         onWorkMenuRequested: (at, anchor) => {
             const work = inside[at]
             root.menuRequested(work ? Object.assign({ key: "a:" + work.slug }, work) : card, anchor)
         }
         // The keyboard comes along, for Esc and the space bar.
-        onChosen: extend => {
+        function take(key, works, extend) {
             root.currentIndex = index
             card.forceActiveFocus(Qt.MouseFocusReason)
             root.chosen(key, works, extend)
         }
+        onChosen: extend => take(key, works, extend)
         Keys.onSpacePressed: event => root.chosen(key, works, event.modifiers & Qt.ShiftModifier)
         Keys.onMenuPressed: root.menuRequested(card, card)
         TapHandler {

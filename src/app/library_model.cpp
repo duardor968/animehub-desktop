@@ -2267,14 +2267,33 @@ bool LibraryModel::removePersonal(const QStringList& slugs) {
 }
 
 QStringList LibraryModel::worksBetween(const QString& from, const QString& to) const {
-    const auto first = std::ranges::find(rows_, from, &Row::key);
+    auto first = std::ranges::find(rows_, from, &Row::key);
     const auto last = std::ranges::find(rows_, to, &Row::key);
+    // One inside a franchise that is folded: from it on, or up to it, as they go behind its poster.
+    QString inside;
+    if (first == rows_.cend() && from.startsWith(QStringLiteral("a:"))) {
+        inside = from.sliced(2);
+        first = std::ranges::find_if(
+            rows_, [&inside](const Row& row) { return row.works.contains(inside); });
+    }
     if (first == rows_.cend() || last == rows_.cend()) {
         return {};
     }
     QStringList works;
     for (auto row = std::min(first, last); row <= std::max(first, last); ++row) {
-        works.append(row->works);
+        if (inside.isEmpty() || row != first || first == last) {
+            works.append(row->works);
+            continue;
+        }
+        QList<int> members;
+        for (const auto& slug : row->works) {
+            members.append(entry_index_.value(slug));
+        }
+        inOrder(members);
+        const auto at = members.indexOf(entry_index_.value(inside));
+        for (const int idx : first < last ? members.sliced(at) : members.first(at + 1)) {
+            works.append(entries_[idx].slug);
+        }
     }
     works.removeDuplicates();
     return works;

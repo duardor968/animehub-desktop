@@ -530,6 +530,30 @@ private slots:
         downloads.shutdown([] {});
     }
 
+    // A span that begins in a work of a franchise that is folded.
+    void spanFromInsideAFranchise() {
+        testing::LibraryFixture fixture;
+        const auto a = QStringLiteral("a");
+        const auto b = QStringLiteral("b");
+        const auto c = QStringLiteral("c");
+        const auto d = QStringLiteral("d");
+        const auto z = QStringLiteral("z");
+        QVERIFY(fixture.add(a, QStringLiteral("Alpha"), 1));
+        QVERIFY(fixture.add(b, QStringLiteral("Beta"), 1));
+        QVERIFY(fixture.add(c, QStringLiteral("Gamma"), 1));
+        QVERIFY(fixture.add(d, QStringLiteral("Delta"), 1));
+        QVERIFY(fixture.add(z, QStringLiteral("Zeta"), 1));
+        LibraryModel model(*fixture.service, *fixture.manager, *fixture.api);
+        QVERIFY(model.createFranchise(QStringLiteral("Middle"), {b, c, d}));
+        // By title, as none has a year: b, d, c.
+        QCOMPARE(model.worksBetween(QStringLiteral("a:d"), QStringLiteral("a:z")),
+                 (QStringList{d, c, z}));
+        QCOMPARE(model.worksBetween(QStringLiteral("a:d"), QStringLiteral("a:a")),
+                 (QStringList{a, b, d}));
+        QCOMPARE(model.worksBetween(QStringLiteral("a:none"), QStringLiteral("a:a")),
+                 QStringList());
+    }
+
     // Several works at once: what can be done with them, done, said and undone.
     void severalWorksAtOnce() {
         testing::LibraryFixture fixture;

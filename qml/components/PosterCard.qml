@@ -31,6 +31,7 @@ Card {
     // It is becoming another anime, out of view, as a grid that reuses its cards does.
     property bool away: false
     signal workOpened(int index)
+    signal workChosen(int index, bool extend)
     signal workMenuRequested(int index, Item anchor)
     // Of the caption: "bad" for a download that failed.
     property string mood: ""
@@ -114,6 +115,7 @@ Card {
                         root.click()
                 }
                 onOpened: index => root.workOpened(index)
+                onWorkChosen: (index, modifiers) => root.workChosen(index, modifiers & Qt.ShiftModifier)
                 onMenuRequested: (index, anchor) => root.workMenuRequested(index, anchor)
                 onLeave: root.forceActiveFocus(Qt.TabFocusReason)
             }
