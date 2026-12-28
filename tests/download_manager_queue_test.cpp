@@ -866,8 +866,11 @@ private slots:
         QCOMPARE(again->added, 1);
         QCOMPARE(again->restarted, 0);
         QVERIFY(!again->started);
+        QCOMPARE(again->taskIds, (QList{f_.taskFor(kFrieren, 3)->id, f_.taskFor(kFrieren, 1)->id}));
         const auto failed = f_.enqueueMany(kBebop, {1});
         QVERIFY(!failed->started);
+        QCOMPARE(failed->taskIds, QList{f_.taskFor(kBebop, 1)->id});
+        QCOMPARE(f_.enqueueMany(kBebop, {1})->taskIds, QList<qint64>()); // it waited already
         QVERIFY(f_.manager->enqueue(kBebop, 2, titleOf(kBebop), TaskOrigin::Manual));
         for (const auto& [slug, number] :
              {Episode{kFrieren, 1}, {kFrieren, 3}, {kBebop, 1}, {kBebop, 2}}) {

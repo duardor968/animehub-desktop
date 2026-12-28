@@ -2466,6 +2466,17 @@ private slots:
         QCOMPARE(held.first(), (QVariantList{run, 2}));
         model.downloadWork(run, run, {}, {2, 3}); // there already
         QCOMPARE(held.size(), 1);
+        // One of before that waits from now on is told as well.
+        world.manager->pause(world.manager->activeTaskFor(run, 1)->id);
+        model.downloadWork(run, run, {}, {1, 2});
+        QCOMPARE(held.size(), 2);
+        QCOMPARE(held.last(), (QVariantList{run, 1}));
+        // Out of the library, asking for what is there already does not bring it back.
+        QVERIFY(world.service->remove(run));
+        model.readAgain();
+        model.downloadWork(run, run, {}, {2});
+        QCOMPARE(held.size(), 2);
+        QVERIFY(!(*world.repo->anime(run))->inLibrary);
     }
 
     // Out of its franchise and back leaves every table as it was, whether it was there by hand or

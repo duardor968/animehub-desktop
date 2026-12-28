@@ -1066,12 +1066,16 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     }
     QList<qint64> known;
     QList<qint64> stopped;
+    QSet<qint64> waited;
     QList<double> fresh;
     for (const auto number : wanted) {
         if (const auto existing = activeTaskFor(slug, number)) {
             known.append(existing->id);
             if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
                 stopped.append(existing->id);
+            }
+            if (existing->held) {
+                waited.insert(existing->id);
             }
         } else {
             fresh.append(number);
@@ -1133,7 +1137,8 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     for (const auto id : forced ? known : stopped) {
         if (const auto& task = tasks_.value(id);
             forced ? task.forced
-                   : task.state != TaskState::Failed && task.state != TaskState::Paused) {
+                   : (task.held && !waited.contains(id)) ||
+                         (task.state != TaskState::Failed && task.state != TaskState::Paused)) {
             result.taskIds.append(id);
         }
     }

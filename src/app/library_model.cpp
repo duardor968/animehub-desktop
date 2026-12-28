@@ -472,12 +472,11 @@ void LibraryModel::downloadWork(const QString& slug, const QString& title, const
     }
     // Only what is queued joins the library: a refused download, or one already there, leaves it
     // as it was.
-    if (queued->added == 0) {
-        return;
+    if (queued->added > 0) {
+        addWork(slug, title, poster);
     }
-    addWork(slug, title, poster);
-    if (!queued->started) {
-        emit queuedHeld(slug, queued->added);
+    if (!queued->started && !queued->taskIds.isEmpty()) {
+        emit queuedHeld(slug, static_cast<int>(queued->taskIds.size()));
     }
 }
 
