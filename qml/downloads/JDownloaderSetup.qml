@@ -34,7 +34,8 @@ ModalDialog {
         localRadio.checked = local
         accountRadio.checked = !local
         password.text = ""
-        step = Math.max(first, at ?? 0)
+        // Without an account to test there is nothing yet for the last step.
+        step = Math.max(first, at === 2 && signingIn ? 1 : at ?? 0)
         open()
         if (step === 2)
             test()
@@ -58,7 +59,7 @@ ModalDialog {
     readonly property int columnWidth: 472
     width: 520
     title: "Usar JDownloader"
-    onOpened: primary.forceActiveFocus(InputModality.reason)
+    onOpened: (step === 0 ? download : primary).forceActiveFocus(InputModality.reason)
     // The main button is off while the test runs; the keyboard goes back to it after.
     readonly property bool testing: jd.testing
     onTestingChanged: if (!testing && visible) primary.forceActiveFocus(InputModality.reason)
@@ -135,15 +136,16 @@ ModalDialog {
             Line { text: "JDownloader no está instalado en este equipo." }
             Bar {
                 Button {
+                    id: download
+                    highlighted: true
                     text: "Descargar JDownloader"
                     icon.source: Theme.source(Theme.icon.openExternal)
                     onClicked: dialog.jd.openDownloadPage()
                     Accessible.name: "Descargar JDownloader desde jdownloader.org"
                 }
                 Button {
-                    text: "Elegir…"
+                    text: "Elegir JDownloader…"
                     onClicked: executableFile.open()
-                    Accessible.name: "Elegir la aplicación JDownloader"
                 }
             }
             Line {
@@ -290,8 +292,9 @@ ModalDialog {
         }
         Button {
             id: primary
-            highlighted: true
-            text: dialog.step < 2 ? "Siguiente" : dialog.jd.testProblem !== "" ? "Probar otra vez" : "Probar"
+            // Without JDownloader here, the main one is to download it.
+            highlighted: dialog.step > 0
+            text: dialog.step < 2 ? "Siguiente" : "Reintentar"
             enabled: dialog.canGoOn && !dialog.jd.testing
             onClicked: dialog.forward()
         }

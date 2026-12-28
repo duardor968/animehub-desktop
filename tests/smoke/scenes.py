@@ -1269,7 +1269,7 @@ def dialogs(app, shot):
         app.settle()
         shot(app, f"offer-{kind}")
         app.key("Esc")
-    for step, name in enumerate(("install", "account", "test")):
+    for step, name in enumerate(("install", "account")):
         app.js(f"begin({step}, false)", name="jdSetup", hidden=True)
         app.settle()
         shot(app, f"jdownloader-{name}")

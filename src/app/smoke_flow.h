@@ -509,10 +509,10 @@ inline bool runSmokeFlow(smoke::Stage& stage, LibraryModel* model, const QString
                 return false;
             const bool retried = waitFor([&] {
                 return !setup->property("testing").toBool() && inside(setup) &&
-                       focused().endsWith(QStringLiteral("Probar otra vez"));
+                       focused().endsWith(QStringLiteral("Reintentar"));
             });
             qInfo("Flow setup after the test: %s", qPrintable(focused()));
-            if (!check(retried, "a failed test leaves the keyboard on Probar otra vez"))
+            if (!check(retried, "a failed test leaves the keyboard on Reintentar"))
                 return false;
             key(Qt::Key_Escape);
             if (!check(waitFor([&] { return !setup->property("visible").toBool(); }),

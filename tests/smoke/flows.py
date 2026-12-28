@@ -3177,8 +3177,8 @@ def dialogs(app):
     # In every step of the assistant the buttons are in the same place, and Atrás apart.
     places = set()
     for step in range(3):
-        app.js(f"begin({step}, false)", name="jdSetup", hidden=True)
-        asks("Probar" if step == 2 else "Siguiente", "Cancelar")
+        app.js(f"{{ begin({step}, false); step = {step} }}", name="jdSetup", hidden=True)
+        asks("Reintentar" if step == 2 else "Siguiente", "Cancelar")
         expect(apart() == ["Atrás"] * (step > 0), "a way back from the second step on, apart")
         way_out = app.find("Cancelar", role="Button")[0]["box"]
         places.add(way_out[0])
