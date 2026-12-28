@@ -204,7 +204,9 @@ Item {
             sentence: true
 
             Button {
-                highlighted: true
+                // With some chosen, the page's action is theirs, in the bar at its foot.
+                highlighted: !page.choosing
+                margin: 22
                 text: "Mover a la Papelera…"
                 enabled: page.storage.recoverableCount > 0 && !page.storage.busy && !page.storage.diskGone
                 Accessible.name: "Mover a la Papelera todos los episodios vistos"
@@ -603,9 +605,9 @@ Item {
             Button {
                 id: moveChosen
                 highlighted: true
-                text: "Mover a la Papelera…"
+                text: "Mover seleccionados a la Papelera…"
                 enabled: page.storage.selectedRecoverable > 0 && !page.storage.diskGone
-                Accessible.name: "Mover a la Papelera los episodios vistos de los animes seleccionados"
+                Accessible.description: "Los episodios vistos de los animes seleccionados"
                 onClicked: page.storage.cleanSelected()
             }
         }

@@ -2386,7 +2386,7 @@ def storage(app):
            "Esc to leave the selection before Ajustes")  # fmt: skip
     before = app.js("app.storage.totalText")
     app.key("Space")
-    app.click("Mover a la Papelera los episodios vistos de los animes seleccionados")
+    app.click("Mover seleccionados a la Papelera…")
     app.key("Return")
     app.until("they are in the bin", gone)
     app.until("it can be undone", lambda: app.js("app.storage.undoText") != "")
