@@ -30,7 +30,10 @@ Item {
     readonly property real near: {
         if (!pointed)
             return 0
-        const at = mapFromItem(null, hand.point.scenePosition)
+        // By where its picture is now: it may move under a pointer that is still.
+        const at = parent.parent.mapFromItem(null, hand.point.scenePosition)
+        at.x -= parent.x + root.x
+        at.y -= parent.y + root.y
         const x = Math.max(-at.x, 0, at.x - width)
         const y = Math.max(-at.y, 0, at.y - height)
         const left = Math.max(0, 1 - Math.hypot(x, y) / reach)

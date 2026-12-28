@@ -2806,7 +2806,7 @@ def rest_on(app, title):
 def work_place(app, title, number):
     """Where in the window so many a work behind the poster of a franchise is seen, once open."""
     x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
-    edge, strip = app.js("[fan.edge, fan.fanned ? fan.wing : fan.strip]", like=title, type="PosterCard")
+    edge, strip = app.js("fan.fanned ? [fan.edge - fan.missing, fan.wing] : [fan.edge, fan.strip]", like=title, type="PosterCard")
     return [x + edge + strip * (number - 0.7), y + width]
 
 
@@ -2879,6 +2879,70 @@ def franchise_hand(app):
         app.step(ms=300)
         expect(not app.js("fan.open", **opened), f"closed by a pointer elsewhere, {way}")
         app.send("away")
+
+
+@flow("franchise-edge")
+def franchise_edge(app):
+    """In the last column, where there is no room at the right, the poster of a franchise goes to the left
+    for its works: the one the hand is on stays under it, and the corner and the poster before are
+    reached in one movement."""
+    app.click("Animes", role="ListItem")
+    columns = app.js("columns", **WORKS)
+    title = f"A {columns}"
+    for number in range(1, columns + 1):
+        first = (number - 1) * 2
+        app.js(f"app.library.createFranchise('A {number}', app.library.allWorks().slice({first}, {first + (5 if number == columns else 2)}))")
+    app.settle()
+    card = {"like": title, "type": "PosterCard"}
+    x, y, width, _ = app.find(**card, in_=WORKS)[0]["box"]
+    before = app.find(like=f"A {columns - 1}", type="PosterCard", in_=WORKS)[0]["box"]
+    expect(before[1] == y and x + width + before[2] > app.js("window.width"), "the last of its row")
+    middle = y + width * 0.9
+
+    def fan(number):
+        app.send("away")
+        app.settle()
+        rest_on(app, title)
+        place = work_place(app, title, number)
+        app.step(at=place, ms=100)
+        app.wait("fan.fan === 1", **card)
+        app.settle()
+        return place
+
+    for number in (1, 2, 3):
+        place = fan(number)
+        left, end, ahead = app.js("[fan.asideAt(0), fan.edge + fan.asideAt(fan.pointed + 1), fan.pointed]", **card)
+        expect(left < -60 and ahead == number - 1, f"opened to the left, with the one the hand was on, {number}")
+        expect(x + end > place[0], f"which is still under the hand, {number}")
+    expect(app.js("fan.edge + fan.asideAt(fan.shown)", **card) + x < app.js("window.width"), "all in the window")
+    for number in (2, 1):
+        app.step(at=work_place(app, title, number), ms=100)
+        expect(app.js("fan.pointed", **card) == number - 1, f"back along them, {number}")
+
+    # Its corner is where it is seen, and so is the poster before.
+    place = fan(3)
+    left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
+    app.glide(place, [left + side + 10, top + 90], [left + side / 2, top + side / 2], speed=600)
+    app.step(ms=300)
+    app.step(button="down")
+    app.step(button="up")
+    app.settle()
+    expect(app.sees("1 franquicia · 5 animes", in_=CHOSEN), "chosen by its corner")
+    app.key("Esc")
+    place = fan(1)
+    app.glide(place, [before[0] + 40, middle], speed=900)
+    app.settle()
+    expect(not app.js("fan.fanned", **card), "closed on the way to the poster before")
+    expect(app.js("fan.asideAt(0)", **card) == 0, "the poster is back in its place")
+    expect(app.js("hovered", like=f"A {columns - 1}", type="PosterCard"), "which has the pointer")
+    app.send("away")
+
+    # All of it with the keyboard inside.
+    app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+    app.key(*["Right"] * (columns - 1), "Ctrl+Right")
+    app.wait("fan.fan === 1", **card)
+    expect(app.js("fan.freed === fan.shown", **card), "open whole by the keyboard")
+
 
 @flow("way-back")
 def way_back(app):

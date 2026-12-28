@@ -8,9 +8,10 @@ import AnimeHub.Controls
 // behind it; "books", they stand by it as volumes on a shelf. Under the pointer or with the keyboard
 // they open into the gap beside the poster, and the poster stays where it is with its corner. Those at
 // the side open again as a fan, over the next card, for a pointer that stays on them or the keyboard
-// inside, until it leaves them: one on its way to the next card never meets it. They are entered by what is seen of them, and the one that is pressed there comes
-// forward. From then on the right side of the poster under its corner is their ground too, until the
-// pointer leaves them: those after it stay where they are seen, and those before it share what there is
+// inside, until it leaves them: one on its way to the next card never meets it. Where there is no room for
+// it the poster goes to the left by what is missing, over the card before. They are entered by what is
+// seen of them, and the one that is pressed there comes forward. From then on the right side of the
+// poster under its corner is their ground too, until the pointer leaves them: those after it stay where they are seen, and those before it share what there is
 // to its left, so that none runs away from the pointer. Until then the poster is all of the franchise.
 //
 // As large as the poster's place, and under it: the poster is `frontWidth` wide. `above`, an item over
@@ -29,6 +30,8 @@ Item {
     property real gap: Theme.posterGap
     // How far past the poster's place the fan may go.
     property real room: 0
+    // How far the poster may go to the left for the fan, where that is too little.
+    property real before: 0
     // How far down the right side of the poster is of its corner.
     property real corner: 0
     // How far that corner is turned down: there what is behind it is seen.
@@ -45,7 +48,10 @@ Item {
     property bool loads: false
     // The card is becoming another, out of view: closed, with no motion.
     property bool away: false
-    onAwayChanged: if (away) open = false
+    onAwayChanged: {
+        if (away)
+            open = fanned = false
+    }
 
     readonly property bool books: way === "books"
     readonly property int most: books ? 6 : 3
@@ -81,7 +87,27 @@ Item {
     readonly property bool inside: open && (pointing ? area.came >= 0 : focused >= 0)
     property bool fanned: false
     readonly property bool fans: inside && !books && wing > strip + 4
-    onFansChanged: fanned = fans && !pointing
+    onFansChanged: {
+        if (!fans) {
+            Qt.callLater(settle)
+        } else if (!pointing) {
+            freed = shown
+            fanned = true
+        }
+    }
+    // On its way from them to the corner of a poster that went to the left the pointer does not close it: the
+    // corner would run away. Looked at once all have been told where the pointer is.
+    readonly property bool atCorner: {
+        if (!fanned || missing === 0 || !wanted || !pointing)
+            return false
+        const at = mapFromItem(null, hand)
+        return at.y >= 0 && at.y < corner && at.x >= brink - corner && at.x < brink
+    }
+    onAtCornerChanged: if (!atCorner) Qt.callLater(settle)
+    function settle() {
+        if (!fans && !atCorner)
+            fanned = false
+    }
     // A pointer on its way to somewhere else opens nothing: it has to slow down first. Told by the frames
     // and not by a Timer: one that comes late brings with it all that the pointer moved.
     NumberAnimation {
@@ -136,6 +162,14 @@ Item {
     Behavior on spread { enabled: !root.away; NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
     property real fan: fanned ? 1 : 0
     Behavior on fan { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+    // The right side of each as it goes to its place in the fan.
+    component Side: QtObject {
+        required property int place
+        property real gone: root.fanned && place <= root.freed ? 1 : 0
+        Behavior on gone { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+    }
+    readonly property list<Side> sides: [Side { place: 1 }, Side { place: 2 }, Side { place: 3 }]
+    function goneAt(place: int): real { return place === 0 ? fan : sides[place - 1]?.gone ?? 0 }
     // The shelf goes over the poster while one of its volumes is pointed at.
     property real unfold: books && pointed >= 0 ? 1 : 0
     Behavior on unfold { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
@@ -173,13 +207,27 @@ Item {
     readonly property real edge: books ? frontWidth + 1 : frontWidth
     readonly property real strip: books ? (end - edge) / Math.max(1, shown) : Math.max(peek, (end - edge) / Math.max(1, shown))
 
-    // How much of each once fanned, as there was room when they were entered.
+    // How much of each once fanned, and how far to the left the poster goes for it, as there was room when
+    // they were entered.
     property real wing: 0
-    onInsideChanged: if (inside) wing = Math.min(40, (width + room - edge) / shown)
+    property real missing: 0
+    onInsideChanged: {
+        if (inside) {
+            const beside = width + room - edge
+            const each = Math.min(40, (beside + before) / shown)
+            missing = Math.max(0, shown * each - beside)
+            wing = each
+        }
+    }
+    // Those up to this one have their place in the fan. One whose right side would go by the pointer waits,
+    // and those after it, until the pointer leaves it: what the pointer is on stays under it.
+    property int freed: 0
+    // The right side of the poster, once all is where it goes.
+    readonly property real brink: frontWidth - (fanned ? missing : 0)
 
     // How far to the side each looks out from behind the poster.
     function asideAt(place: int): real {
-        return mix(mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread), place * wing, fan)
+        return mix(mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread), place * wing - missing, goneAt(place))
     }
 
     component Cover: Picture {
@@ -225,7 +273,7 @@ Item {
                 source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.posters[back.at] ?? "" : ""
                 // Its rounded corners show some more, and the poster's own corner turned down.
                 covered: Math.max(0, width - back.out - 10 - (back.place === 1 ? 1.2 * root.fold : 0))
-                shade: root.mix(root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread), back.place === root.shown && root.remaining > 0 ? 0.64 : 0, root.fan)
+                shade: root.mix(root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread), back.place === root.shown && root.remaining > 0 ? 0.64 : 0, root.goneAt(back.place))
             }
         }
     }
@@ -313,10 +361,10 @@ Item {
 
     // Fanned, the last one says how many more there are after it, in the middle of what is seen of it.
     Loader {
-        active: root.remaining > 0 && root.fan > 0
+        active: root.remaining > 0 && root.goneAt(root.shown) > 0
         x: root.edge + root.asideAt(root.shown) - (root.wing + width) / 2
         y: (root.height - height) / 2
-        opacity: root.fan
+        opacity: root.goneAt(root.shown)
         sourceComponent: Label {
             text: "+" + root.remaining
             font.pixelSize: Tokens.metaSize
@@ -388,7 +436,7 @@ Item {
         parent: root.above
         z: 2
         active: root.remaining > 0 && root.latest === root.shown - 1 && (root.ahead > 0 || root.unfold > 0)
-        x: root.mix(root.end, root.edge + root.shown * root.wing, root.fan) - width - 4
+        x: root.mix(root.end, root.edge + root.shown * root.wing - root.missing, root.goneAt(root.shown)) - width - 4
         y: root.height - height - 6
         sourceComponent: Rectangle {
             implicitWidth: more.implicitWidth + 12
@@ -455,19 +503,39 @@ Item {
         // Where: it stays the one there when they fan out.
         property real cameAt: 0
         function enter() {
-            if (came < 0 && containsMouse && root.open && mouseX + x >= root.frontWidth) {
-                cameAt = mouseX + x
-                came = seen(cameAt)
+            if (!containsMouse || !root.open)
+                return
+            if (came < 0 && mouseX >= root.brink) {
+                cameAt = mouseX
+                came = seen(mouseX)
             }
+            if (came >= 0 && root.fanned)
+                free()
         }
         function fan() {
             const now = under
-            cameAt = mouseX + x
+            cameAt = mouseX
+            root.freed = now
+            free()
             root.fanned = true
             came = now
         }
+        // Those that may go to their place in the fan.
+        function free() {
+            let last = Math.max(root.freed, seen(mouseX))
+            while (last < root.shown && root.edge + (last + 1) * root.wing - root.missing > mouseX + 3)
+                ++last
+            root.freed = last
+        }
+        // Where one ends, or the poster.
+        function sideOf(place: int): real {
+            return root.edge + (root.fanned && place <= root.freed ? place * root.wing - root.missing : place * root.strip)
+        }
         function seen(at: real): int {
-            return Math.max(0, Math.min(root.shown - 1, Math.floor((at - root.edge) / (root.fanned ? root.wing : root.strip))))
+            let index = 0
+            while (index < root.shown - 1 && at >= sideOf(index + 1))
+                ++index
+            return index
         }
         onMouseXChanged: enter()
         onContainsMouseChanged: containsMouse ? enter() : came = -1
@@ -475,24 +543,24 @@ Item {
         readonly property int under: {
             if (!containsMouse || !root.open || came < 0)
                 return -1
-            const at = mouseX + x
             if (root.selecting)
-                return seen(at)
-            const left = Math.min(root.edge + came * (root.fanned ? root.wing : root.strip), cameAt - 3) - x
-            return mouseX >= left ? Math.max(came, seen(at)) : Math.max(0, Math.floor(mouseX / left * came))
+                return seen(mouseX)
+            const left = Math.min(sideOf(came), cameAt - 3)
+            return mouseX >= left ? Math.max(came, seen(mouseX)) : Math.max(0, Math.floor((mouseX - ground) / (left - ground) * came))
         }
+
+        readonly property real ground: root.start - (root.fanned ? root.missing : 0)
 
         parent: root.above
         z: 4
         visible: root.shown > 0
-        x: root.start
-        width: (root.fanned ? root.edge + root.shown * root.wing : root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)) - x
+        width: root.fanned ? root.edge + root.shown * root.wing - root.missing : root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)
         height: root.height
         // Of the poster, only once they have the pointer, and not its corner.
         containmentMask: QtObject {
             function contains(at: point): bool {
                 return at.x >= 0 && at.x < area.width && at.y >= 0 && at.y < area.height
-                        && (at.x + area.x >= root.frontWidth || (area.came >= 0 && at.y >= root.corner && !root.selecting))
+                        && (at.x >= root.brink || (area.came >= 0 && at.x >= area.ground && at.y >= root.corner && !root.selecting))
             }
         }
         hoverEnabled: true

@@ -19,8 +19,9 @@ GridView {
 
     readonly property real span: width - 2 * Theme.section
     readonly property int columns: Theme.posterColumns(span)
-    // The franchise whose works are over the next poster.
+    // The franchise whose works are over the next poster, or its own over the one before.
     property int fanned: -1
+    property bool leaning: false
     readonly property int cardWidth: Math.floor((span - (columns - 1) * Theme.posterGap) / columns)
     readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
 
@@ -78,7 +79,7 @@ GridView {
     highlightFollowsCurrentItem: false
     activeFocusOnTab: true
     Accessible.name: "Animes"
-    ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+    ScrollBar.vertical: ScrollBar { id: bar; topPadding: Tokens.topBarHeight + 3 }
 
     readonly property GridPlace place: GridPlace {
         view: root
@@ -119,7 +120,8 @@ GridView {
         fresh: news
         workCount: works.length
         stacking: root.stacking
-        room: lit || fan?.open ? root.width - root.leftMargin - x - width - 8 : 0
+        // To the scroll bar, which has the pointer first.
+        room: lit || fan?.open ? root.width - bar.width - root.leftMargin - x - width : 0
         still: root.still
         GridView.onPooled: away = true
         GridView.onReused: away = false
@@ -131,8 +133,16 @@ GridView {
         selected: root.selecting && works.length > 0 && works.every(slug => root.picked[slug] === true)
         partly: root.selecting && !selected && works.some(slug => root.picked[slug] === true)
 
-        onFannedChanged: root.fanned = fanned ? index : root.fanned === index ? -1 : root.fanned
-        covered: root.fanned >= 0 && root.fanned === index - 1 && index % root.columns > 0
+        onFannedChanged: {
+            if (fanned) {
+                root.leaning = fan.missing > 0
+                root.fanned = index
+            } else if (root.fanned === index) {
+                root.fanned = -1
+            }
+        }
+        covered: root.fanned >= 0 && ((root.fanned === index - 1 && index % root.columns > 0)
+                                      || (root.leaning && root.fanned === index + 1))
         picks: partly ? inside.map(work => root.picked[work.slug] === true) : []
 
         onClicked: {

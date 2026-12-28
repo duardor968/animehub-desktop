@@ -27,7 +27,7 @@ Card {
     // How far past its right side they may open, over the next cards.
     property real room: 0
     readonly property bool fanned: fan?.fanned ?? false
-    // Those of the card before it are over this one.
+    // Those of the card beside it are over this one.
     property bool covered: false
     // Which of `inside` are chosen, where not all of them are.
     property var picks: []
@@ -115,6 +115,8 @@ Card {
                 selecting: root.selecting
                 picks: root.picks
                 room: root.room
+                // Its corner stays in the card.
+                before: root.room > 0 ? frontWidth - mark.width : 0
                 loads: root.onView && frame.settled
                 away: root.away
                 onPressed: modifiers => {
@@ -131,6 +133,7 @@ Card {
         }
         PictureFrame {
             id: frame
+            x: root.fan ? root.fan.asideAt(0) : 0
             width: root.fan?.frontWidth ?? parent.width
             height: art.tall
             radius: 8
