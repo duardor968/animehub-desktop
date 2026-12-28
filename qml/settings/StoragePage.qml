@@ -565,6 +565,7 @@ Item {
             available: page.width - 2 * page.margin
 
             ToolButton {
+                id: clearing
                 display: AbstractButton.IconOnly
                 icon.source: Theme.source(Theme.icon.cancel)
                 icon.width: 14
@@ -578,20 +579,29 @@ Item {
             Label {
                 id: chosen
                 height: parent.height
-                readonly property real fullWidth: implicitWidth
+                readonly property string amount: page.storage.selectedCount === 1 ? "1 seleccionado"
+                                                 : page.storage.selectedCount + " seleccionados"
+                readonly property string whole: amount + (page.storage.selectedText !== ""
+                                                          ? " · " + page.storage.selectedText + " vistos"
+                                                          : " · Sin episodios vistos")
+                readonly property real room: choice.available - clearing.fullWidth - moveChosen.fullWidth
+                // Without the room, only how many: how much is in their rows and in what is asked next.
+                readonly property bool brief: Math.ceil(measure.advanceWidth(whole)) + leftPadding + rightPadding > room
+                // A bar a little narrower than the list would look like a mistake: it takes it whole.
+                readonly property real fullWidth: room > implicitWidth && room - implicitWidth < 24 ? room : implicitWidth
                 width: fullWidth - choice.lacking
                 leftPadding: 16
                 rightPadding: 16
                 verticalAlignment: Text.AlignVCenter
-                text: (page.storage.selectedCount === 1 ? "1 seleccionado"
-                                                        : page.storage.selectedCount + " seleccionados")
-                      + (page.storage.selectedText !== "" ? " · " + page.storage.selectedText + " vistos"
-                                                          : " · Sin episodios vistos")
+                text: brief ? amount : whole
                 font.weight: Font.DemiBold
                 font.features: ({ "tnum": 1 })
                 elide: Text.ElideRight
+
+                FontMetrics { id: measure; font: chosen.font }
             }
             Button {
+                id: moveChosen
                 highlighted: true
                 text: "Mover a la Papelera…"
                 enabled: page.storage.selectedRecoverable > 0 && !page.storage.diskGone
