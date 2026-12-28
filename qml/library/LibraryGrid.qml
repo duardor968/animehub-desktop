@@ -33,6 +33,9 @@ FocusScope {
     property string from: ""
     readonly property var slugs: Object.keys(picked)
     readonly property bool selecting: slugs.length > 0
+    // What the bar says, also while it goes.
+    property var said: []
+    onSlugsChanged: if (slugs.length > 0) said = slugs
 
     signal activated(string slug)
     signal franchiseActivated(var id)
@@ -157,18 +160,27 @@ FocusScope {
 
                         ComboBox {
                             id: order
-                            width: 180
+                            width: 236
                             model: [
                                 { text: "Título", value: LibraryModel.Title },
                                 { text: "Última actividad", value: LibraryModel.Activity },
+                                { text: "Añadido", value: LibraryModel.Added },
+                                { text: "Vistos", value: LibraryModel.Seen },
+                                { text: "En disco", value: LibraryModel.Disk },
+                                { text: "Emisión", value: LibraryModel.Status },
                                 { text: "Tu puntuación", value: LibraryModel.Score }
                             ]
+                            displayText: "Ordenar: " + currentText + (root.library.ascending ? " ↑" : " ↓")
                             textRole: "text"
                             valueRole: "value"
                             Accessible.name: "Ordenar por"
                             function sync() { currentIndex = Math.max(0, indexOfValue(root.library.order)) }
                             Component.onCompleted: sync()
-                            onActivated: root.library.order = currentValue
+                            // The one in force again turns it round, as the headings of the list.
+                            onActivated: {
+                                root.library.sortBy(currentValue)
+                                forceActiveFocus(InputModality.reason) // the new rows take it
+                            }
                             Connections {
                                 target: root.library
                                 function onOrderChanged() { order.sync() }
@@ -238,6 +250,7 @@ FocusScope {
             selecting: root.selecting
             onOpened: (slug, group) => root.open(slug, group)
             onActed: (slug, action) => root.act(slug, action)
+            onAdvanced: group => groupMenu.goOn(group)
             onChosen: (key, works, extend) => root.choose(key, works, extend)
             onMenuRequested: (row, anchor) => root.openMenu(row, anchor)
         }
@@ -297,20 +310,22 @@ FocusScope {
         veil: root.blank ? 0 : root.listed ? table.item?.veil ?? 0 : posters.item?.veil ?? 0
     }
 
-    // Made with the first choice.
+    // Made with the first choice. It rises from the foot of the page, as over the episodes.
     Loader {
-        readonly property bool shown: root.selecting
+        property real raised: root.selecting ? 1 : 0
+        Behavior on raised { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
 
         active: false
-        visible: shown
-        onShownChanged: if (shown) active = true
+        visible: raised > 0
+        enabled: root.selecting
+        onEnabledChanged: if (enabled) active = true
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 20
+        anchors.bottomMargin: raised * 20 - (1 - raised) * (height + 10)
         sourceComponent: SelectionActions {
             available: root.width - 2 * Theme.section
             app: root.app
-            slugs: root.slugs
+            slugs: root.said
             onCleared: root.clearSelection()
             onEverythingChosen: root.chooseAll()
             onFranchiseRequested: (slugs, title) => root.createFranchiseRequested(slugs, title)

@@ -286,6 +286,7 @@ qt_add_qml_module(animehub-desktop
     qml/library/CreateFranchiseDialog.qml
     qml/library/FeaturedCard.qml
     qml/library/FirstSteps.qml
+    qml/library/FoldTransitions.qml
     qml/library/FranchiseMenu.qml
     qml/library/FranchisePage.qml
     qml/library/GridPlace.qml

@@ -10,6 +10,9 @@ Item {
 
     required property AppController app
     property var group: ({ id: 0, title: "", works: [] })
+    // Read as it opens: what it goes on with (LibraryModel.franchiseNext), and what its works are.
+    property var next: ({})
+    property var facts: ({})
     // Its own page is where «Ver franquicia» goes.
     property bool opens: true
     // Lines of the page's own, after that one.
@@ -28,10 +31,18 @@ Item {
     // Under `anchor`, or at the pointer without one.
     function openFor(group, anchor) {
         root.group = group
+        next = library.franchiseNext(group.id)
+        facts = library.selection(group.works)
         if (anchor)
             menu.show(anchor, false)
         else
             menu.showAtPointer()
+    }
+    // What the button of its page does.
+    function goOn(id) {
+        const step = library.franchiseNext(id)
+        if (step.action !== undefined && step.action !== "busy")
+            app.continueWatching(step.slug)
     }
     function addTo(group) {
         root.group = group
@@ -41,7 +52,15 @@ Item {
     ActionMenu {
         id: menu
         objectName: "franchiseMenu"
-        entries: [openEntry, ...root.extra, addEntry, copyEntry, removeLine, restoreEntry, removeEntry]
+        entries: [nextEntry, openEntry, keepLine, favoriteEntry, laterEntry, addEntry,
+                  copyLine, ...root.extra, copyEntry, removeLine, restoreEntry, removeEntry]
+
+        MenuEntry {
+            id: nextEntry
+            wanted: root.opens && !root.archive && root.next.action !== undefined && root.next.action !== "busy"
+            text: root.next.text ?? ""
+            onTriggered: root.goOn(root.group.id)
+        }
 
         MenuEntry {
             id: openEntry
@@ -49,10 +68,30 @@ Item {
             text: "Ver franquicia"
             onTriggered: root.opened(root.group.id)
         }
+        MenuSeparator {
+            id: keepLine
+            property bool separator: true
+        }
+        MenuEntry {
+            id: favoriteEntry
+            wanted: !root.archive && root.group.works.length > 0
+            text: root.facts.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
+            onTriggered: root.library.setFavorite(root.group.works, !root.facts.favorite)
+        }
+        MenuEntry {
+            id: laterEntry
+            wanted: !root.archive && root.group.works.length > 0
+            text: root.facts.watchLater ? "Quitar de Ver más tarde" : "Añadir a Ver más tarde"
+            onTriggered: root.library.setWatchLater(root.group.works, !root.facts.watchLater)
+        }
         MenuEntry {
             id: addEntry
             text: "Añadir anime…"
             onTriggered: root.addTo(root.group)
+        }
+        MenuSeparator {
+            id: copyLine
+            property bool separator: true
         }
         MenuEntry {
             id: copyEntry

@@ -45,6 +45,7 @@ const QStringList& copiedSettings() {
         QStringLiteral("ui/scheduleFollowingOnly"),
         QStringLiteral("ui/library/grouped"),
         QStringLiteral("ui/library/order"),
+        QStringLiteral("ui/library/orderReversed"),
         QStringLiteral("ui/library/view"),
         QStringLiteral("ui/franchisePosters"),
         QStringLiteral("ui/library/firstStepsHidden"),

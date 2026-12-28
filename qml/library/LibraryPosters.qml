@@ -121,7 +121,7 @@ GridView {
         GridView.onPooled: away = true
         GridView.onReused: away = false
         onView: y + height > root.read && y < root.read + root.height
-        quickAction: quick
+        quickAction: isGroup ? "" : quick
         quickName: quickText
         selectable: true
         selecting: root.selecting

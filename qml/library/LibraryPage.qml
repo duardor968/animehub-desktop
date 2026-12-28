@@ -62,7 +62,10 @@ Item {
         app.library.filter = Number(app.settings.value("library/filter", 0)) || 0
         app.library.onDiskOnly = String(app.settings.value("library/onDiskOnly", false)) === "true"
         app.library.grouped = String(app.settings.value("library/grouped", true)) === "true"
+        // Read before the order is set, which is saved the right way round again.
+        const reversed = String(app.settings.value("library/orderReversed", false)) === "true"
         app.library.order = Number(app.settings.value("library/order", 0)) || 0
+        app.library.reversed = reversed
     }
     Connections {
         target: page.app.library
@@ -78,6 +81,7 @@ Item {
         }
         function onOrderChanged() {
             page.app.settings.setValue("library/order", Number(page.app.library.order))
+            page.app.settings.setValue("library/orderReversed", page.app.library.reversed)
         }
     }
 
@@ -155,7 +159,10 @@ Item {
             animePage.focusTitle(reason)
     }
 
-    function focusSearch() { list.focusSearch() }
+    function focusSearch() {
+        if (list.visible)
+            list.focusSearch()
+    }
 
     // Where it is, for the window's back and forward: an anime, a franchise, the grid, a part of
     // the history or home; in the library or in its Archivo.
@@ -189,6 +196,9 @@ Item {
             // As it was dragged; until then, narrower in a narrow window. Versions up to 0.7 saved
             // their own 300 without being asked.
             readonly property int chosen: page.app.settings.value("library/listWidth", 300)
+            // At the first start there is nothing in it, and the home has the whole width to say
+            // where to begin.
+            visible: !(page.app.library.unused && beside.pane === 0)
             SplitView.preferredWidth: chosen !== 300 ? chosen : page.width >= 1100 ? 288 : 248
             SplitView.minimumWidth: 240
             SplitView.maximumWidth: 480
@@ -290,7 +300,7 @@ Item {
                 sourceComponent: HistoryPage {
                     app: page.app
                     tab: page.historyTab
-                    leftZone: list.width
+                    leftZone: list.visible ? list.width : 0
                     onTabRequested: tab => page.historyTab = tab
                     onOpened: (slug, episode) => page.openEpisode(slug, episode)
                 }

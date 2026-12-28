@@ -119,6 +119,7 @@ Item {
             readonly property bool roomy: width >= 270
 
             component View: ItemDelegate {
+                id: view
                 property string glyph
 
                 Layout.fillWidth: true
@@ -127,6 +128,8 @@ Item {
                 spacing: 7
                 focusPolicy: Qt.StrongFocus
                 icon.source: views.roomy ? Theme.source(glyph) : ""
+                // Alone, its text is in the middle: at the start, the room it leaves is all after it.
+                contentItem: ButtonLabel { target: view; centered: !views.roomy }
             }
             View {
                 text: "Inicio"
@@ -324,6 +327,10 @@ Item {
             Layout.fillHeight: true
             clip: true
             model: root.model
+            add: moves.add
+            remove: moves.remove
+            displaced: moves.displaced
+            FoldTransitions { id: moves; library: root.model }
             // The rows keep the margins of the fields above; the keyboard's frame, around a row,
             // stays inside the pane.
             leftMargin: 8
@@ -564,10 +571,5 @@ Item {
         app: root.app
         onOpened: id => root.franchiseActivated(id, false)
         onRemoved: id => root.franchiseRemoved(id)
-
-        MenuEntry {
-            text: root.model.allExpanded ? "Contraer todas las franquicias" : "Expandir todas las franquicias"
-            onTriggered: root.model.allExpanded ? root.model.collapseAll() : root.model.expandAll()
-        }
     }
 }

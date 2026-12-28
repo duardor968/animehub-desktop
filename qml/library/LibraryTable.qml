@@ -43,6 +43,8 @@ ListView {
 
     signal opened(string slug, var group)
     signal acted(string slug, string action)
+    // With the franchise's own next work.
+    signal advanced(var group)
     signal chosen(string key, var works, bool extend)
     signal menuRequested(var row, Item anchor)
 
@@ -61,6 +63,10 @@ ListView {
     }
 
     model: library
+    add: moves.add
+    remove: moves.remove
+    displaced: moves.displaced
+    FoldTransitions { id: moves; library: root.library }
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     flickableDirection: Flickable.VerticalFlick
@@ -80,11 +86,49 @@ ListView {
         font.features: ({ "tnum": 1 })
         Accessible.ignored: true
     }
-    component Head: Label {
-        color: Tokens.muted
+    // Sorts by its column, and the other way round when it already does.
+    component Head: AbstractButton {
+        id: head
+        required property int order
+        readonly property bool sorted: root.library.order === order
+
+        height: heads.height - 1
+        padding: 0
+        focusPolicy: Qt.StrongFocus
+        font.family: Tokens.text
         font.pixelSize: Tokens.metaSize
         font.weight: Font.DemiBold
-        Accessible.ignored: true
+        Accessible.role: Accessible.ColumnHeader
+        Accessible.name: "Ordenar por " + text
+        Accessible.description: !sorted ? "" : root.library.ascending ? "Orden ascendente" : "Orden descendente"
+        Accessible.onPressAction: click()
+        Keys.onReturnPressed: click()
+        Keys.onEnterPressed: click()
+        onClicked: {
+            root.library.sortBy(order)
+            forceActiveFocus(InputModality.reason) // the new rows take it
+        }
+
+        contentItem: Row {
+            spacing: 5
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: head.text
+                font: head.font
+                color: head.sorted || head.hovered ? Tokens.ink : Tokens.muted
+                Accessible.ignored: true
+            }
+            Glyph {
+                visible: head.sorted
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: root.library.ascending ? Theme.icon.chevronUp : Theme.icon.chevronDown
+                size: 9
+                color: Tokens.ink
+            }
+        }
+        background: Item {
+            FocusRing { target: head; radiusInside: 4 }
+        }
     }
 
     header: Column {
@@ -132,10 +176,15 @@ ListView {
             height: 26
             readonly property real figures: width - root.tail
 
-            Head { text: "Título" }
-            Head { x: heads.figures; text: "Vistos" }
-            Head { x: heads.figures + root.seenWidth; text: "En disco" }
-            Head { visible: root.roomy; x: heads.figures + root.seenWidth + root.diskWidth; text: "Emisión" }
+            Head { text: "Título"; order: LibraryModel.Title }
+            Head { x: heads.figures; text: "Vistos"; order: LibraryModel.Seen }
+            Head { x: heads.figures + root.seenWidth; text: "En disco"; order: LibraryModel.Disk }
+            Head {
+                visible: root.roomy
+                x: heads.figures + root.seenWidth + root.diskWidth
+                text: "Emisión"
+                order: LibraryModel.Status
+            }
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width
@@ -185,10 +234,12 @@ ListView {
 
         width: root.width
         height: 60
+        ListView.onReused: opacity = 1 // after it faded out with its franchise
         leftInset: Theme.section - 10
         rightInset: Theme.section - 10
         horizontalPadding: 0
         highlighted: picked
+        ticked: false // the mark of its corner says it
         focusPolicy: Qt.ClickFocus
         text: title
         Accessible.name: [title, fresh ? "nuevo" : "", favorite ? "favorito" : "", said,
@@ -201,21 +252,26 @@ ListView {
         ToolTip.text: title
 
         function fold() { root.library.toggleGroup(groupId) }
+        function act() {
+            if (isGroup)
+                root.advanced(groupId)
+            else
+                root.acted(slug, quick)
+        }
         function open(event) {
             event.accepted = true
-            if ((event.modifiers & Qt.ShiftModifier) && quick !== "")
-                root.acted(slug, quick)
+            if ((event.modifiers & Qt.ShiftModifier) && doer.enabled && quick !== "")
+                act()
             else
                 root.opened(slug, groupId)
         }
 
-        // A franchise shows its works under it; its page is one press away, on «Abrir».
+        // A franchise opens its page as on the posters and in the list beside; its arrow shows its
+        // works under it.
         onClicked: {
             root.currentIndex = index
             if (root.selecting)
                 root.chosen(key, works, false)
-            else if (isGroup)
-                fold()
             else
                 root.opened(slug, groupId)
         }
@@ -279,8 +335,9 @@ ListView {
                 Row {
                     id: heading
                     width: parent.width
+                    height: name.implicitHeight // the button that folds is taller
                     spacing: 8
-                    readonly property real marks: (chevron.visible ? 18 : 0) + (star.visible ? 20 : 0)
+                    readonly property real marks: (chevron.visible ? chevron.width : 0) + (star.visible ? 20 : 0)
                                                   + (badge.visible ? badge.width + 8 : 0)
 
                     Label {
@@ -292,13 +349,25 @@ ListView {
                         font.weight: Font.DemiBold
                         Accessible.ignored: true
                     }
-                    Glyph {
+                    AbstractButton {
                         id: chevron
                         visible: row.isGroup
                         anchors.verticalCenter: parent.verticalCenter
-                        glyph: row.expanded ? Theme.icon.chevronUp : Theme.icon.chevronDown
-                        size: 10
-                        color: Tokens.secondary
+                        width: 28
+                        height: 28
+                        focusPolicy: Qt.NoFocus // the arrows of the keyboard do it
+                        text: row.expanded ? "Contraer " + row.title : "Expandir " + row.title
+                        Accessible.onPressAction: click()
+                        onClicked: row.fold()
+
+                        contentItem: Item {
+                            Glyph {
+                                anchors.centerIn: parent
+                                glyph: row.expanded ? Theme.icon.chevronUp : Theme.icon.chevronDown
+                                size: 10
+                                color: chevron.hovered ? Tokens.ink : Tokens.secondary
+                            }
+                        }
                     }
                     Glyph {
                         id: star
@@ -361,26 +430,21 @@ ListView {
             }
             Button {
                 id: doer
-                visible: !root.selecting && (row.quick !== "" || row.isGroup)
+                visible: !root.selecting && row.quick !== ""
+                enabled: row.quick !== "busy"
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.section - 14
                 anchors.verticalCenter: parent.verticalCenter
                 flat: true
                 // One stop with its line: Tab goes from the line to it, and then out of the list.
                 focusPolicy: row.current ? Qt.TabFocus : Qt.NoFocus
-                text: row.isGroup ? "Abrir" : row.quickText
-                icon.source: row.isGroup ? "" : Theme.source(row.quick === "play" ? Theme.icon.play
-                                                             : row.quick === "retry" ? Theme.icon.retry
-                                                             : Theme.icon.download)
+                text: row.quickText
+                icon.source: Theme.source(row.quick === "play" ? Theme.icon.play
+                                          : row.quick === "retry" ? Theme.icon.retry : Theme.icon.download)
                 icon.width: 14
                 icon.height: 14
-                Accessible.name: row.isGroup ? "Abrir la franquicia " + row.title : text + ", " + row.title
-                onClicked: {
-                    if (row.isGroup)
-                        root.opened("", row.groupId)
-                    else
-                        root.acted(row.slug, row.quick)
-                }
+                Accessible.name: text + ", " + row.title
+                onClicked: row.act()
             }
         }
         // With Ctrl or Mayús a click chooses, as in any list.

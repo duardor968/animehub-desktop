@@ -753,6 +753,14 @@ private slots:
         QCOMPARE(row.data(LibraryModel::DiskTextRole).toString(), QStringLiteral("1 · 2,0 GB"));
         QCOMPARE(row.data(LibraryModel::StatusRole).toString(), QStringLiteral("En emisión"));
         QCOMPARE(row.data(LibraryModel::WorksRole).toStringList().size(), 2);
+        // And offers what its page does.
+        QCOMPARE(row.data(LibraryModel::ActionRole).toString(), QStringLiteral("play"));
+        QCOMPARE(row.data(LibraryModel::ActionTextRole).toString(), QStringLiteral("Ver ep. 2"));
+        const QVariantMap step{{QStringLiteral("slug"), QStringLiteral("second")},
+                               {QStringLiteral("action"), QStringLiteral("play")},
+                               {QStringLiteral("text"), QStringLiteral("Ver ep. 2")}};
+        QCOMPARE(model.franchiseNext(*group), step);
+        QVERIFY(model.franchiseNext(*group + 1).isEmpty());
         // The posters are its rows without what is under a franchise, folded or not.
         QCOMPARE(model.posters()->rowCount(), 1);
         model.toggleGroup(*group);
@@ -774,6 +782,11 @@ private slots:
         done.openFranchise(*group);
         QVERIFY(done.franchise().value(QStringLiteral("nextSlug")).toString().isEmpty());
         QVERIFY(done.franchise().value(QStringLiteral("nextText")).toString().isEmpty());
+        QVERIFY(done.franchiseNext(*group).isEmpty());
+        QVERIFY(done.index(done.indexOfGroup(*group))
+                    .data(LibraryModel::ActionRole)
+                    .toString()
+                    .isEmpty());
         // The one that airs is up to date, not seen: each card still says where it is.
         const auto captions = [](const LibraryModel& of) {
             QStringList lines;
@@ -2170,6 +2183,109 @@ private slots:
         model.setOrder(static_cast<LibraryModel::Order>(7));
         QCOMPARE(model.order(), LibraryModel::Order::Title);
         QCOMPARE(titles(), QStringLiteral("Akira, Bocchi, Clannad, Saga, Saga 1, Zeta"));
+    }
+
+    // By any column of the list, each in its own direction and the other; what has nothing in it
+    // stays at the end in both, and a franchise adds its works up.
+    void everyColumnSortsBothWays() {
+        auto opened = storage::Database::open(QStringLiteral(":memory:"));
+        QVERIFY(opened);
+        auto db = std::move(*opened);
+        library::LibraryRepository repo(*db);
+        downloads::DownloadRepository queue(*db);
+        QNetworkAccessManager network;
+        QTemporaryDir cache;
+        api::ApiClient api(network, {.baseUrl = QUrl(QStringLiteral("http://127.0.0.1:1/")),
+                                     .cacheDirectory = cache.path()});
+        library::LibraryService service(repo, api);
+        downloads::Aria2 aria(network, QString(), QByteArray("test"));
+        downloads::mega::Api mega(network);
+        downloads::pixeldrain::Api pixeldrain(network);
+        downloads::DownloadManager downloads({api, aria, mega, pixeldrain, queue, repo},
+                                             [] { return downloads::DownloadSettings{}; });
+        const auto add = [&](const QString& title, api::AnimeStatus status, int count, int watched,
+                             int on_disk, qint64 added) {
+            library::AnimeRecord record;
+            record.slug = title.toLower();
+            record.title = title;
+            record.status = status;
+            record.startYear = 2020;
+            QVERIFY(repo.saveSnapshot(record));
+            QVERIFY(repo.setInLibrary(record.slug, true));
+            QList<api::Episode> episodes;
+            for (int number = 1; number <= count; ++number) {
+                api::Episode episode;
+                episode.id = record.slug + QString::number(number);
+                episode.number = number;
+                episodes.append(episode);
+            }
+            QVERIFY(repo.syncEpisodes(record.slug, episodes, false));
+            if (watched > 0) {
+                QVERIFY(repo.setWatchedThrough(record.slug, watched));
+            }
+            for (int number = 1; number <= on_disk; ++number) {
+                QVERIFY(repo.setEpisodeFile(
+                    record.slug, number,
+                    cache.filePath(QStringLiteral("%1-%2.mkv").arg(record.slug).arg(number)),
+                    1000));
+            }
+            QVERIFY(db->run(QStringLiteral("UPDATE anime SET added_at = ? WHERE slug = ?"),
+                            {added, record.slug}));
+        };
+        using Status = api::AnimeStatus;
+        add(QStringLiteral("Akira"), Status::Finished, 0, 0, 0, 3000);
+        add(QStringLiteral("Bocchi"), Status::Upcoming, 10, 5, 2, 1000);
+        add(QStringLiteral("Clannad"), Status::Finished, 4, 4, 0, 5000);
+        add(QStringLiteral("Saga 1"), Status::Finished, 2, 2, 2, 2000);
+        add(QStringLiteral("Saga 2"), Status::Airing, 2, 1, 1, 4000);
+        add(QStringLiteral("Zeta"), Status::Paused, 10, 1, 9, 6000);
+        const auto saga = repo.createFranchise(QStringLiteral("Saga"));
+        QVERIFY(saga);
+        QVERIFY(repo.setFranchiseMember(*saga, QStringLiteral("saga 1"), true));
+        QVERIFY(repo.setFranchiseMember(*saga, QStringLiteral("saga 2"), true));
+
+        LibraryModel model(service, downloads, api);
+        const auto titles = [&model] {
+            QStringList titles;
+            for (int row = 0; row < model.rowCount(); ++row) {
+                titles.append(model.data(model.index(row), LibraryModel::TitleRole).toString());
+            }
+            return titles.join(QStringLiteral(", "));
+        };
+        using Order = LibraryModel::Order;
+        struct Case {
+            Order order;
+            bool ascending;
+            QString own;
+            QString other;
+        };
+        const QList<Case> cases{
+            {Order::Seen, false, QStringLiteral("Clannad, Saga, Bocchi, Zeta, Akira"),
+             QStringLiteral("Zeta, Bocchi, Saga, Clannad, Akira")},
+            {Order::Disk, false, QStringLiteral("Zeta, Saga, Bocchi, Akira, Clannad"),
+             QStringLiteral("Bocchi, Saga, Zeta, Akira, Clannad")},
+            {Order::Status, true, QStringLiteral("Saga, Zeta, Bocchi, Akira, Clannad"),
+             QStringLiteral("Akira, Clannad, Bocchi, Zeta, Saga")},
+            {Order::Added, false, QStringLiteral("Zeta, Clannad, Saga, Akira, Bocchi"),
+             QStringLiteral("Bocchi, Akira, Saga, Clannad, Zeta")},
+            {Order::Title, true, QStringLiteral("Akira, Bocchi, Clannad, Saga, Zeta"),
+             QStringLiteral("Zeta, Saga, Clannad, Bocchi, Akira")}};
+        for (const auto& [order, ascending, own, other] : cases) {
+            model.sortBy(order);
+            QCOMPARE(titles(), own);
+            QCOMPARE(model.ascending(), ascending);
+            model.sortBy(order);
+            QCOMPARE(titles(), other);
+            QCOMPARE(model.ascending(), !ascending);
+        }
+        // Another column begins in its own direction, and the works under a franchise go by year
+        // whatever the list goes by.
+        QVERIFY(model.reversed());
+        model.sortBy(Order::Seen);
+        QVERIFY(!model.reversed());
+        model.expandAll();
+        model.sortBy(Order::Seen);
+        QCOMPARE(titles(), QStringLiteral("Zeta, Bocchi, Saga, Saga 1, Saga 2, Clannad, Akira"));
     }
 
     void backgroundChangesUpdateOneRowInPlace() {

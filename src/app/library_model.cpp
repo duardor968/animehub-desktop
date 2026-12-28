@@ -4,6 +4,7 @@
 #include "schedule.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ranges>
 #include <utility>
@@ -76,6 +77,13 @@ QString playText(const LibraryEntry& entry) {
 
 int episodesOf(const LibraryEntry& entry) {
     return std::max(entry.episodeCount.value_or(0), entry.knownEpisodes);
+}
+
+// What is coming first; a franchise is where the first of its works is.
+constexpr std::array kAiring{api::AnimeStatus::Airing, api::AnimeStatus::Paused,
+                             api::AnimeStatus::Upcoming, api::AnimeStatus::Finished};
+int airingRank(api::AnimeStatus status) {
+    return static_cast<int>(std::ranges::find(kAiring, status) - kAiring.begin());
 }
 
 // "Ep. 9", "Ep. 9 a 11", "5 episodios" when they do not follow one another.
@@ -802,15 +810,33 @@ void LibraryModel::setGrouped(bool grouped) {
 
 void LibraryModel::setOrder(Order order) {
     // A saved value from another version falls back to the title.
-    if (order < Order::Title || order > Order::Activity) {
+    if (order < Order::Title || order > Order::Added) {
         order = Order::Title;
     }
     if (order_ == order) {
         return;
     }
     order_ = order;
+    reversed_ = false;
     emit orderChanged();
     rebuildRows();
+}
+
+void LibraryModel::setReversed(bool reversed) {
+    if (reversed_ == reversed) {
+        return;
+    }
+    reversed_ = reversed;
+    emit orderChanged();
+    rebuildRows();
+}
+
+void LibraryModel::sortBy(Order order) {
+    if (order_ == order) {
+        setReversed(!reversed_);
+    } else {
+        setOrder(order);
+    }
 }
 
 QList<int> LibraryModel::filterCounts() const {
@@ -959,6 +985,15 @@ void LibraryModel::reload() {
         return;
     }
     entries_ = std::move(*entries);
+    bool unused = false;
+    if (entries_.isEmpty()) {
+        const auto first_day = library_.repository().history().firstDay();
+        unused = first_day && !first_day->isValid();
+    }
+    if (unused != unused_) {
+        unused_ = unused;
+        emit unusedChanged();
+    }
     if (auto groups = library_.repository().franchises()) {
         franchises_ = std::move(*groups);
     }
@@ -1464,12 +1499,55 @@ void LibraryModel::inOrder(QList<int>& members) const {
 }
 
 void LibraryModel::rebuildRows(bool force_groups_emit) {
+    // What a row goes by: a work's own, a franchise's the best, the latest or the sum of its works
+    // on the list.
+    struct Figures {
+        int score = 0;
+        QDateTime activity;
+        QDateTime added;
+        int seen = 0;
+        int episodes = 0;
+        int disk = 0;
+        int airing = kAiring.size();
+
+        void add(const LibraryEntry& entry) {
+            score = std::max(score, entry.score.value_or(0));
+            activity = std::max(activity, entry.lastActivityAt);
+            added = std::max(added, entry.addedAt);
+            seen += entry.watchedEpisodes;
+            episodes += episodesOf(entry);
+            disk += entry.downloadedEpisodes;
+            airing = std::min(airing, airingRank(entry.status));
+        }
+        // Lower than any other: nothing to go by.
+        [[nodiscard]] double by(Order order) const {
+            const auto time = [](const QDateTime& at) {
+                return at.isValid() ? static_cast<double>(at.toMSecsSinceEpoch()) : -1.0;
+            };
+            switch (order) {
+            case Order::Title:
+                break;
+            case Order::Score:
+                return score > 0 ? score : -1;
+            case Order::Activity:
+                return time(activity);
+            case Order::Seen:
+                return episodes > 0 ? static_cast<double>(seen) / episodes : -1;
+            case Order::Disk:
+                return disk > 0 ? disk : -1;
+            case Order::Status:
+                return airing;
+            case Order::Added:
+                return time(added);
+            }
+            return 0;
+        }
+    };
     struct DraftRow {
         int entry = -1;
         qint64 group = 0;
         int depth = 0;
-        int score = 0;
-        QDateTime activity;
+        double figure = 0;
     };
     QList<DraftRow> draft;
     QSet<QString> in_group;
@@ -1477,8 +1555,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     if (grouped_) {
         for (const auto& group : franchises_) {
             int visible_members = 0;
-            int best = 0;
-            QDateTime latest;
+            Figures figures;
             const bool group_named = named(group.title);
             for (const auto& slug : group.members) {
                 const auto idx = entry_index_.constFind(slug);
@@ -1488,20 +1565,21 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                 in_group.insert(slug);
                 if (shown(entries_[*idx], group_named)) {
                     ++visible_members;
-                    best = std::max(best, entries_[*idx].score.value_or(0));
-                    latest = std::max(latest, entries_[*idx].lastActivityAt);
+                    figures.add(entries_[*idx]);
                 }
             }
             if (visible_members == 0) {
                 continue;
             }
             shown_count += visible_members;
-            draft.append({-1, group.id, 0, best, latest});
+            draft.append({-1, group.id, 0, figures.by(order_)});
         }
     }
     for (int i = 0; i < entries_.size(); ++i) {
         if (shown(entries_[i], false) && !in_group.contains(entries_[i].slug)) {
-            draft.append({i, 0, 0, entries_[i].score.value_or(0), entries_[i].lastActivityAt});
+            Figures figures;
+            figures.add(entries_[i]);
+            draft.append({i, 0, 0, figures.by(order_)});
             ++shown_count;
         }
     }
@@ -1514,13 +1592,13 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         return group ? sortKey(group->title) : QString();
     };
     std::ranges::stable_sort(draft, [&](const DraftRow& a, const DraftRow& b) {
-        if (order_ == Order::Score && a.score != b.score) {
-            return a.score > b.score;
+        if (a.figure != b.figure) {
+            return a.figure < 0 || b.figure < 0 ? b.figure < 0
+                   : ascending()                ? a.figure < b.figure
+                                                : a.figure > b.figure;
         }
-        if (order_ == Order::Activity && a.activity != b.activity) {
-            return a.activity > b.activity;
-        }
-        return compareTitles(title_key(a), title_key(b)) < 0;
+        const int titles = compareTitles(title_key(a), title_key(b));
+        return order_ == Order::Title && reversed_ ? titles > 0 : titles < 0;
     });
     if (grouped_) {
         for (int row = 0; row < draft.size(); ++row) {
@@ -1626,9 +1704,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
                                           {QStringLiteral("place"), place + 1}});
         }
         // In numbers it is the sum of the works that pass, as the filter counts them.
-        const std::array kAiring{api::AnimeStatus::Airing, api::AnimeStatus::Paused,
-                                 api::AnimeStatus::Upcoming, api::AnimeStatus::Finished};
-        auto status = kAiring.end();
+        int status = kAiring.size();
         for (const int idx : matched) {
             const auto& entry = entries_[idx];
             row.news = row.news || entry.newEpisodes > 0;
@@ -1637,7 +1713,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
             row.disk += entry.downloadedEpisodes;
             row.bytes += entry.downloadedBytes;
             row.works.append(entry.slug);
-            status = std::min(status, std::ranges::find(kAiring, entry.status));
+            status = std::min(status, airingRank(entry.status));
         }
         const bool open = unfolded(group->id);
         row.title = group->title;
@@ -1646,7 +1722,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         row.line = problem.isEmpty() ? row.caption : problem;
         row.bad = !problem.isEmpty();
         row.facts = row.caption;
-        row.status = status == kAiring.end() ? QString() : display::status(*status);
+        row.status = status == kAiring.size() ? QString() : display::status(kAiring[status]);
         // Folded, it speaks for its works; unfolded, each one shows its own.
         row.fresh = row.news && !open;
         row.problem = open ? QString() : problem;
@@ -1654,6 +1730,11 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         row.isGroup = true;
         row.expanded = open;
         row.ready = group_ready;
+        if (const auto* next = archived_only_ ? nullptr : nextOf(membersOf(*group))) {
+            const auto step = stepOf(*next);
+            row.action = step.action;
+            row.actionText = step.text;
+        }
         rows.append(std::move(row));
     }
 
@@ -1772,7 +1853,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
     // Reconcile incrementally by stable row identity so expanding/collapsing franchises and
     // refreshes keep ListView delegates, currentIndex, and scroll position intact. Another order
     // moves nearly every row: one reset costs less than a thousand moves.
-    const bool reordered = std::exchange(rows_order_, order_) != order_;
+    const std::pair order(order_, reversed_);
+    const bool reordered = std::exchange(rows_order_, order) != order;
     if (!reordered && unique_keys(rows_) && unique_keys(rows)) {
         QSet<QString> wanted;
         wanted.reserve(rows.size());
@@ -2029,6 +2111,7 @@ void LibraryModel::toggleGroup(qint64 id) {
     } else {
         set.insert(id);
     }
+    emit aboutToFold();
     rebuildRows(true);
 }
 
@@ -2050,6 +2133,7 @@ void LibraryModel::expandAll() {
     if (!mutated) {
         return;
     }
+    emit aboutToFold();
     rebuildRows(true);
 }
 
@@ -2071,6 +2155,7 @@ void LibraryModel::collapseAll() {
     if (!mutated) {
         return;
     }
+    emit aboutToFold();
     rebuildRows(true);
 }
 
@@ -2134,6 +2219,49 @@ void LibraryModel::openFranchise(qint64 id) {
     rebuildFranchise();
 }
 
+QList<const LibraryEntry*> LibraryModel::membersOf(const library::FranchiseRecord& group) const {
+    QList<const LibraryEntry*> members;
+    for (const auto& slug : group.members) {
+        if (const auto* entry = entryFor(slug); entry && entry->archived == archived_only_) {
+            members.append(entry);
+        }
+    }
+    std::ranges::stable_sort(members, [](const LibraryEntry* a, const LibraryEntry* b) {
+        const auto ay = a->startYear.value_or(9999);
+        const auto by = b->startYear.value_or(9999);
+        return ay == by ? compareTitles(a->title, b->title) < 0 : ay < by;
+    });
+    return members;
+}
+
+const LibraryEntry* LibraryModel::nextOf(const QList<const LibraryEntry*>& members) {
+    const auto pending = [](const LibraryEntry* entry) {
+        return entry->resumeNumber && !entry->finished();
+    };
+    const auto under_way = std::ranges::find_if(
+        members, [&](const LibraryEntry* entry) { return pending(entry) && started(*entry); });
+    const auto last_seen = std::ranges::find_if(
+        members | std::views::reverse, [](const LibraryEntry* entry) { return entry->finished(); });
+    const auto after = std::find_if(last_seen.base(), members.end(), pending);
+    const auto first = std::ranges::find_if(members, pending);
+    return under_way != members.end() ? *under_way
+           : after != members.end()   ? *after
+           : first != members.end()   ? *first
+                                      : nullptr;
+}
+
+QVariantMap LibraryModel::franchiseNext(qint64 id) const {
+    const auto* group = franchiseFor(id);
+    const auto* next = group ? nextOf(membersOf(*group)) : nullptr;
+    if (next == nullptr) {
+        return {};
+    }
+    const auto step = stepOf(*next);
+    return {{QStringLiteral("slug"), next->slug},
+            {QStringLiteral("action"), step.action},
+            {QStringLiteral("text"), step.text}};
+}
+
 void LibraryModel::rebuildFranchise() {
     QVariantMap value;
     if (const auto* it = franchiseFor(selected_franchise_)) {
@@ -2148,17 +2276,7 @@ void LibraryModel::rebuildFranchise() {
         int watched = 0;
         std::optional<int> first_year;
         std::optional<int> last_year;
-        QList<const LibraryEntry*> members;
-        for (const auto& slug : it->members) {
-            if (const auto* entry = entryFor(slug); entry && entry->archived == archived_only_) {
-                members.append(entry);
-            }
-        }
-        std::ranges::stable_sort(members, [](const LibraryEntry* a, const LibraryEntry* b) {
-            const auto ay = a->startYear.value_or(9999);
-            const auto by = b->startYear.value_or(9999);
-            return ay == by ? compareTitles(a->title, b->title) < 0 : ay < by;
-        });
+        const auto members = membersOf(*it);
         const bool all_seen = std::ranges::all_of(
             members, [](const LibraryEntry* entry) { return entry->finished(); });
         for (const auto* member : members) {
@@ -2188,22 +2306,7 @@ void LibraryModel::rebuildFranchise() {
                 last_year = std::max(last_year.value_or(*entry.startYear), *entry.startYear);
             }
         }
-        // The work the main button goes on with: the first one under way; else the first one
-        // not seen after the last one seen, else before it. All seen, none.
-        const auto pending = [](const LibraryEntry* entry) {
-            return entry->resumeNumber && !entry->finished();
-        };
-        const auto under_way = std::ranges::find_if(
-            members, [&](const LibraryEntry* entry) { return pending(entry) && started(*entry); });
-        const auto last_seen =
-            std::ranges::find_if(members | std::views::reverse,
-                                 [](const LibraryEntry* entry) { return entry->finished(); });
-        const auto after = std::find_if(last_seen.base(), members.end(), pending);
-        const auto first = std::ranges::find_if(members, pending);
-        const LibraryEntry* next = under_way != members.end() ? *under_way
-                                   : after != members.end()   ? *after
-                                   : first != members.end()   ? *first
-                                                              : nullptr;
+        const auto* next = nextOf(members);
         // "3 animes · 2014–2026": what it is.
         QString facts = animes(members.size());
         if (first_year) {
@@ -2212,19 +2315,13 @@ void LibraryModel::rebuildFranchise() {
                           ? QString::number(*first_year)
                           : QStringLiteral("%1–%2").arg(*first_year).arg(*last_year));
         }
-        // What the main button does with the work it goes on with, as that work's page does:
-        // watch its episode, or bring it to disk; and which one that is, to read beside it.
-        QString next_text;
-        QString next_action;
+        // What the main button does, and with which work, to read beside it.
+        const auto step = next ? stepOf(*next) : Step();
         QString next_line;
         if (next) {
-            const bool single = isSingle(*next);
-            const auto step = stepOf(*next);
-            next_action = step.action;
-            next_text = step.text;
             QStringList parts{distinctTitle(next->title, it->title),
-                              single && next->resumePositionMs <= 0 ? factsOf(*next)
-                                                                    : readyCaption(*next)};
+                              isSingle(*next) && next->resumePositionMs <= 0 ? factsOf(*next)
+                                                                             : readyCaption(*next)};
             parts.removeAll(QString());
             next_line = parts.join(QStringLiteral(" · "));
         }
@@ -2248,9 +2345,8 @@ void LibraryModel::rebuildFranchise() {
                  {QStringLiteral("figures"), figures.join(QStringLiteral(" · "))},
                  {QStringLiteral("nextSlug"), next ? next->slug : QString()},
                  {QStringLiteral("nextLine"), next_line},
-                 {QStringLiteral("nextText"), next_text},
-                 // play, download, resume, retry; busy while its download runs or waits.
-                 {QStringLiteral("nextAction"), next_action}};
+                 {QStringLiteral("nextText"), step.text},
+                 {QStringLiteral("nextAction"), step.action}};
     }
     if (value != franchise_) {
         franchise_ = std::move(value);

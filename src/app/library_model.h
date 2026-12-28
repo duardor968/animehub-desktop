@@ -37,9 +37,13 @@ class LibraryModel final : public QAbstractListModel {
     // franchise's anime under it.
     Q_PROPERTY(bool onDiskOnly READ onDiskOnly WRITE setOnDiskOnly NOTIFY filterChanged)
     Q_PROPERTY(bool grouped READ grouped WRITE setGrouped NOTIFY filterChanged)
-    // By title, by the person's score (the best first, those without one last) or by what was
-    // watched last. A franchise goes by the best, or the latest, of its works on the list.
+    // Each order has its own direction (the titles from the A, the best score, the last watched or
+    // the most first), which `reversed` turns round; what has nothing to go by stays last in both.
+    // A franchise goes by the best, the latest or the sum of its works on the list.
     Q_PROPERTY(Order order READ order WRITE setOrder NOTIFY orderChanged)
+    Q_PROPERTY(bool reversed READ reversed WRITE setReversed NOTIFY orderChanged FINAL)
+    // From the lowest: which way the arrow of the order points.
+    Q_PROPERTY(bool ascending READ ascending NOTIFY orderChanged FINAL)
     Q_PROPERTY(bool hasGroups READ hasGroups NOTIFY groupsChanged)
     Q_PROPERTY(bool allExpanded READ allExpanded NOTIFY groupsChanged)
     // How many anime of the library each filter lets through, by Filter value, with its "solo en
@@ -60,6 +64,9 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     // The library could not be read: what is on view may not be all of it, or nothing.
     Q_PROPERTY(bool unreadable READ unreadable NOTIFY unreadableChanged FINAL)
+    // It holds nothing, not even what was seen of works since taken out: there is nowhere to go in
+    // it.
+    Q_PROPERTY(bool unused READ unused NOTIFY unusedChanged FINAL)
     // The rows without what is under a franchise, for the posters.
     Q_PROPERTY(QAbstractItemModel* posters READ posters CONSTANT FINAL)
     // What the user was last watching, which leads the home: slug, title, backdropUrl, posterUrl,
@@ -125,7 +132,7 @@ public:
     Q_ENUM(Filter)
 
     // New values go last: the choice is saved.
-    enum class Order { Title, Score, Activity };
+    enum class Order { Title, Score, Activity, Seen, Disk, Status, Added };
     Q_ENUM(Order)
 
     enum Role {
@@ -164,7 +171,8 @@ public:
         DiskCountRole,
         DiskTextRole,
         StatusRole,
-        // What can be done with it at once: "play", "download", "retry" or nothing, and its name.
+        // What can be done with it at once: "play", "download", "retry" or nothing, and its name. A
+        // franchise's is that of `franchiseNext`.
         ActionRole,
         ActionTextRole,
         // The works of the row: itself, or those of the franchise that pass.
@@ -191,6 +199,10 @@ public:
     [[nodiscard]] bool grouped() const {
         return grouped_;
     }
+    [[nodiscard]] const library::LibraryEntry* entryFor(const QString& slug) const;
+    [[nodiscard]] const QList<library::FranchiseRecord>& franchises() const {
+        return franchises_;
+    }
     [[nodiscard]] bool hasGroups() const {
         return has_groups_;
     }
@@ -203,7 +215,17 @@ public:
     [[nodiscard]] Order order() const {
         return order_;
     }
+    // In its own direction, unless it is the one there is.
     void setOrder(Order order);
+    [[nodiscard]] bool reversed() const {
+        return reversed_;
+    }
+    void setReversed(bool reversed);
+    [[nodiscard]] bool ascending() const {
+        return (order_ == Order::Title || order_ == Order::Status) != reversed_;
+    }
+    // The heading of a column: by it, and the other way round when it already is.
+    Q_INVOKABLE void sortBy(Order order);
     [[nodiscard]] QString search() const {
         return search_;
     }
@@ -230,6 +252,9 @@ public:
     [[nodiscard]] bool unreadable() const {
         return unreadable_;
     }
+    [[nodiscard]] bool unused() const {
+        return unused_;
+    }
     Q_INVOKABLE void readAgain() {
         reload();
     }
@@ -252,6 +277,10 @@ public:
     Q_INVOKABLE QVariantList memberChoices(qint64 id) const;
     // Empty when none of its works is in the library, or in the Archivo with `archived`.
     Q_INVOKABLE QString franchiseTitle(qint64 id, bool archived) const;
+    // What a franchise goes on with, as its page and its row offer it: {slug, action, text}. The
+    // first work under way; else the first one not seen after the last one seen, else before it.
+    // `action` is that of `Step`. Empty with all of it seen.
+    Q_INVOKABLE QVariantMap franchiseNext(qint64 id) const;
     // Each work leaves the franchise it was in.
     Q_INVOKABLE bool createFranchise(const QString& title, const QStringList& slugs);
 
@@ -398,6 +427,8 @@ signals:
     void filterChanged();
     void orderChanged();
     void groupsChanged();
+    // Its works come under a franchise, or leave: the only change of the rows that views move.
+    void aboutToFold();
     void searchChanged();
     void countChanged();
     // Around everything a change does to the rows. A view is only whole after the second: until
@@ -415,6 +446,7 @@ signals:
     void franchiseChanged();
     void errorChanged();
     void unreadableChanged();
+    void unusedChanged();
     // An anime entered or left the library.
     void membershipChanged();
     // For the window's toast: what was asked from a work's menu.
@@ -460,6 +492,11 @@ private:
     void updateFeatured(const std::optional<NextOffer>& next);
     void fetchSchedule();
     void rebuildFranchise();
+    // Those of the place on view (library or Archivo), the oldest first.
+    [[nodiscard]] QList<const library::LibraryEntry*>
+    membersOf(const library::FranchiseRecord& group) const;
+    [[nodiscard]] static const library::LibraryEntry*
+    nextOf(const QList<const library::LibraryEntry*>& members);
     struct Row;
     [[nodiscard]] Row rowOf(const library::LibraryEntry& entry) const;
     [[nodiscard]] std::pair<QString, QString> lineOf(const library::LibraryEntry& entry) const;
@@ -482,7 +519,6 @@ private:
     // (or its franchise is), else let through by the filter.
     [[nodiscard]] bool shown(const library::LibraryEntry& entry, bool franchise_named) const;
     [[nodiscard]] bool named(const QString& title) const;
-    [[nodiscard]] const library::LibraryEntry* entryFor(const QString& slug) const;
     [[nodiscard]] const library::FranchiseRecord* franchiseFor(qint64 id) const;
     [[nodiscard]] static QString readyCaption(const library::LibraryEntry& entry);
     [[nodiscard]] static QString factsOf(const library::LibraryEntry& entry);
@@ -578,7 +614,7 @@ private:
     };
     QList<Row> rows_;
     QSortFilterProxyModel posters_;
-    Order rows_order_ = Order::Title; // the one rows_ are in
+    std::pair<Order, bool> rows_order_{}; // the one rows_ are in
     QList<library::FranchiseRecord> franchises_;
     QHash<qint64, int> franchise_index_;
     QHash<QString, int> member_franchise_index_;
@@ -594,12 +630,14 @@ private:
     QVariantMap franchise_;
     QString error_;
     bool unreadable_ = false;
+    bool unused_ = false;
     Filter filter_ = Filter::All;
     bool on_disk_only_ = false;
     Filter kept_filter_ = Filter::All; // the library's, while the Archivo is on view
     bool kept_on_disk_only_ = false;
     bool grouped_ = true;
     Order order_ = Order::Title;
+    bool reversed_ = false;
     QString search_;
     TitleSearch title_search_;
     QString featured_slug_;
