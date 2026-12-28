@@ -1224,6 +1224,59 @@ private slots:
         f.cleanup();
     }
 
+    // What has just finished is said for a moment before the bar goes, and from then on goes before
+    // what the library is missing.
+    void theBarSaysWhatHasJustFinished() {
+        using animehub::testing::FakeTransferEngine;
+        animehub::testing::FakeDownloadFixture f;
+        f.init(false);
+        const auto slug = animehub::testing::kFrieren;
+        const auto title = animehub::testing::titleOf(slug);
+        f.server->json("/api/file/ep/info", R"({"name":"ep.mp4","size":100000})");
+        f.server->route(
+            "POST", "/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve",
+            [](const HttpTestServer::Request&) {
+                return HttpTestServer::Response{
+                    .body = animehub::testing::resolution(
+                        {{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/ep")}})};
+            });
+        f.makeManager(true, [](FakeTransferEngine::Entry& entry) -> std::optional<QString> {
+            entry.totalBytes = 100'000;
+            return std::nullopt;
+        });
+        library::LibraryService library(*f.library, *f.api);
+        playback::Player player(
+            *f.library, [] { return playback::PlayerSettings{}; },
+            [](const QString&) { return false; });
+        app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
+        {
+            app::DownloadsView view(*f.manager, library, player, settings);
+            QVERIFY(!view.finishedSome());
+            for (const int number : {1, 2}) {
+                QVERIFY(f.manager->enqueue(slug, number, title, downloads::TaskOrigin::Manual));
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(f.engine->activeGids().size(), 2, 20'000);
+            for (const auto& gid : f.engine->activeGids()) {
+                f.engine->complete(gid, QByteArray(100'000, 'v'));
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(view.barState(), QStringLiteral("done"), 20'000);
+            QCOMPARE(view.barText(), title + QStringLiteral(" · Ep. 1 y 2 descargados"));
+            QCOMPARE(view.barProgress(), 1.0);
+            QVERIFY(view.barVisible() && view.finishedSome());
+            QCOMPARE(view.headerMode(), app::DownloadsView::Mode::Idle);
+            QTRY_VERIFY_WITH_TIMEOUT(!view.barVisible(), 12'000);
+            QCOMPARE(view.barText(), title + QStringLiteral(" · Ep. 1 y 2 descargados"));
+
+            // What comes next starts from nothing, and says only its own end.
+            QVERIFY(f.manager->enqueue(slug, 3, title, downloads::TaskOrigin::Manual));
+            QTRY_COMPARE_WITH_TIMEOUT(f.engine->activeGids().size(), 1, 20'000);
+            f.engine->complete(f.engine->activeGids().first(), QByteArray(100'000, 'v'));
+            QTRY_COMPARE_WITH_TIMEOUT(view.barText(), title + QStringLiteral(" · Ep. 3 descargado"),
+                                      20'000);
+        }
+        f.cleanup();
+    }
+
     // A file being checked is all there: nothing of it is left, and no figure is said of it.
     void whatIsBeingCheckedIsDownloaded() {
         Fixture f;

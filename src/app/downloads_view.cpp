@@ -704,6 +704,10 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     connect(&manager_, &downloads::DownloadManager::taskAdded, this, [this, task_later](qint64 id) {
         if (!line_moves_) {
             finished_.clear(); // the line starts over with it
+            ended_.clear();
+        }
+        if (const auto task = manager_.task(id)) {
+            seen_.insert(id, {.state = task->state, .bytes = task->bytesDone});
         }
         task_later(id);
     });
@@ -773,6 +777,12 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         rebuildLater();
     });
 
+    ended_timer_.setSingleShot(true);
+    ended_timer_.setInterval(std::chrono::seconds(8));
+    connect(&ended_timer_, &QTimer::timeout, this, [this] {
+        ended_.clear();
+        rebuildLater();
+    });
     quiet_timer_.setSingleShot(true);
     connect(&quiet_timer_, &QTimer::timeout, this, &DownloadsView::askConnection);
 
@@ -1312,6 +1322,9 @@ void DownloadsView::rebuild() {
     for (const auto& task : tasks) {
         if (inLine(task.state)) {
             ++pending_count;
+            if (!seen_.contains(task.id)) {
+                seen_.insert(task.id, {.state = task.state, .bytes = task.bytesDone});
+            }
         }
         can_pause = can_pause || pausable(task, queue_running, schedule_blocked);
         can_retry = can_retry || worthRetrying(task);
@@ -1490,12 +1503,40 @@ void DownloadsView::rebuild() {
                .text = count(failed, QStringLiteral("1 descarga con error"),
                              QStringLiteral("%1 descargas con error"))};
     }
-    if (bar.mode != Mode::Failed) {
+    if (subject && bar.mode != Mode::Failed) {
         bar.progress = line_progress;
     }
     line_moves_ = shown || next;
     if (!subject) {
         finished_.clear();
+        if (ended_.isEmpty()) {
+            bar = {.text = bar_.text, .tail = bar_.tail, .progress = bar_.progress};
+        } else {
+            QList<double> numbers;
+            for (const auto& ended : std::as_const(ended_)) {
+                numbers.append(ended.number);
+            }
+            const auto& first = ended_.first();
+            const bool one_series = std::ranges::all_of(
+                ended_, [&first](const Ended& ended) { return ended.slug == first.slug; });
+            bar = {.mode = Mode::Done,
+                   .text = one_series
+                               ? first.title
+                               : QStringLiteral("%1 episodios descargados").arg(ended_.size()),
+                   .tail = !one_series ? QString()
+                                       : QStringLiteral(" · ") + episodesText(numbers) +
+                                             (ended_.size() == 1 ? QStringLiteral(" descargado")
+                                                                 : QStringLiteral(" descargados")),
+                   .progress = 1};
+            if (!ended_timer_.isActive()) {
+                ended_timer_.start();
+            }
+        }
+    } else {
+        ended_timer_.stop();
+        if (!line_moves_) {
+            ended_.clear(); // by the time the rest goes on, that was a while ago
+        }
     }
     bar.activeSeriesCount = active_series_count;
     bar.activeTaskCount = active_task_count;
@@ -1711,6 +1752,10 @@ void DownloadsView::taskChanged(qint64 id) {
     if (state_changed) {
         invalidateTask(*task);
         completed_dirty_ = true;
+        if (task->state == TaskState::Completed && last != seen_.cend()) {
+            ended_.append({.slug = task->slug, .title = task->animeTitle, .number = task->number});
+            finished_some_ = true;
+        }
     } else if (task->state != TaskState::Downloading) {
         completed_dirty_ = true;
     }
@@ -1802,6 +1847,8 @@ QString DownloadsView::barState() const {
         return barPaused() ? QStringLiteral("paused") : QStringLiteral("queued");
     case Mode::Failed:
         return QStringLiteral("error");
+    case Mode::Done:
+        return QStringLiteral("done");
     }
     return QStringLiteral("idle");
 }

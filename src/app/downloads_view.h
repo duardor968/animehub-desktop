@@ -62,6 +62,8 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(QString activeSlotsText READ activeSlotsText NOTIFY controlsChanged FINAL)
     // Nothing transfers and some episode waits for the connection to come back.
     Q_PROPERTY(bool offline READ offline NOTIFY controlsChanged FINAL)
+    // Some download ended since AnimeHub opened: what it brought goes before what is still missing.
+    Q_PROPERTY(bool finishedSome READ finishedSome NOTIFY controlsChanged FINAL)
     // What transfers gets nothing, for want of connection: it goes on by itself once there is.
     Q_PROPERTY(bool disconnected READ disconnected NOTIFY controlsChanged FINAL)
 
@@ -82,7 +84,8 @@ class DownloadsView final : public QObject {
     // True when a JDownloader task is transferring or contributed to the latest speed sample.
     Q_PROPERTY(bool jdActive READ jdActive NOTIFY jdActiveChanged)
 
-    // The bar at the bottom of the window: shown while something is unfinished. How far it is is of
+    // The bar at the bottom of the window: shown while something is unfinished, and a moment more
+    // to say what has just finished; what it said last stays for its way out. How far it is is of
     // the whole line, with what it has finished since it last started.
     Q_PROPERTY(bool barVisible READ barVisible NOTIFY barChanged)
     Q_PROPERTY(Mode barMode READ barMode NOTIFY barChanged)
@@ -130,6 +133,7 @@ public:
         Waiting, // nothing runs; something will start or retry by itself
         Paused,  // what is left waits for the user to resume it
         Failed,  // only failed downloads are left
+        Done,    // nothing is left; only the bar, which says what has just finished
     };
     Q_ENUM(Mode)
     enum class QueueAction { Pause, Resume, Now, All, Retry };
@@ -224,6 +228,9 @@ public:
         return offline_;
     }
 
+    [[nodiscard]] bool finishedSome() const {
+        return finished_some_;
+    }
     [[nodiscard]] bool disconnected() const {
         return context_.disconnected;
     }
@@ -462,7 +469,12 @@ private:
 
         bool operator==(const Bar&) const = default;
     };
-    // What the session counter last saw of a task.
+    struct Ended {
+        QString slug;
+        QString title;
+        double number = 0;
+    };
+    // What was last seen of a task in line.
     struct Seen {
         downloads::TaskState state = downloads::TaskState::Queued;
         qint64 bytes = 0;
@@ -557,7 +569,10 @@ private:
     QStringList line_order_; // every series in line, in order
     // The series the line finished since it last started, and how many episodes each has.
     QHash<QString, qsizetype> finished_;
-    bool line_moves_ = false; // something of it runs or will by itself
+    QList<Ended> ended_;         // the episodes that ended meanwhile
+    QTimer ended_timer_;         // how long the bar says it
+    bool finished_some_ = false; // this session
+    bool line_moves_ = false;    // something of it runs or will by itself
     QHash<QString, SeriesInfo> infos_;
     QHash<QString, Worded> worded_;
     Context context_;

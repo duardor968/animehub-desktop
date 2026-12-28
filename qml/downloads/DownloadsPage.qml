@@ -140,10 +140,10 @@ Item {
             queueSection.focusRow(0, reason)
         else if (laterSection.open)
             laterSection.focusRow(0, reason)
+        else if (completedSection.open && (downloads.finishedSome || pendingRows.count === 0))
+            completedSection.focusRow(0, reason)
         else if (pendingRows.count > 0)
             (pendingRows.itemAt(0) as PendingRow).focusRow(reason)
-        else if (completedSection.open)
-            completedSection.focusRow(0, reason)
         else
             header.focusFirst(reason)
     }
@@ -156,8 +156,9 @@ Item {
     property bool anchoring: false
     // Over the tabs it points at nothing of the page.
     readonly property bool pointed: over.hovered && over.point.position.y >= Tokens.topBarHeight
-    readonly property list<Repeater> lists: [activeSection.repeater, queueSection.repeater, laterSection.repeater,
-                                            pendingRows, completedSection.repeater]
+    readonly property var lists: [activeSection.repeater, queueSection.repeater, laterSection.repeater]
+        .concat(downloads.finishedSome ? [completedSection.repeater, pendingRows]
+                                       : [pendingRows, completedSection.repeater])
     function topOf(item) {
         let top = 0
         for (let up = item; up !== null && up !== scroll.contentItem; up = up.parent)
@@ -391,7 +392,16 @@ Item {
                 }
             }
 
+            // What just finished goes before what is missing: "Para descargar" changes its place with the
+            // first one to finish, and the keyboard goes with it.
+            Item {
+                id: pendingAbove
+                width: parent.width
+                height: page.pending && !page.downloads.finishedSome ? pendingSection.height : 0
+            }
             Column {
+                id: pendingSection
+                parent: page.downloads.finishedSome ? pendingBelow : pendingAbove
                 visible: page.pending
                 width: parent.width
                 spacing: 2
@@ -442,6 +452,12 @@ Item {
                     Accessible.name: "Vaciar la lista de completadas"
                     onClicked: page.downloads.clearCompleted()
                 }
+            }
+
+            Item {
+                id: pendingBelow
+                width: parent.width
+                height: page.pending && page.downloads.finishedSome ? pendingSection.height : 0
             }
 
             EmptyState {

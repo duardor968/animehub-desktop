@@ -463,7 +463,7 @@ ApplicationWindow {
     footer: DownloadBar {
         id: downloadBar
         downloads: window.app.downloads
-        visible: window.app.downloads.barVisible && tabs.currentIndex !== 3
+        visible: presence > 0 && tabs.currentIndex !== 3
         onVisibleChanged: if (!visible && activeFocus) window.takeKeyboard()
         onClicked: window.showPage(3)
     }

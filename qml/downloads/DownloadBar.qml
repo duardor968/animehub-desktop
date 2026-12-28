@@ -4,7 +4,8 @@ import AnimeHub
 import AnimeHub.Controls
 
 // The bar at the foot of the window while something is unfinished, on every page but Descargas,
-// which says all of it: what is downloading, how far (a line along its edge) and what went wrong.
+// which says all of it: what is downloading, how far (a line along its edge) and what went wrong;
+// and, before it goes, what has just finished.
 // The bar opens Descargas; its button does the one thing that applies to the queue.
 FocusScope {
     id: root
@@ -22,10 +23,18 @@ FocusScope {
         ? [roomy ? downloads.activeSlotsText : "", downloads.barSpeedText, downloads.barPercentText]
           .filter(part => part !== "").join(" · ") : ""
 
-    implicitHeight: Tokens.downloadBarHeight
+    // Also on its way out.
+    readonly property bool done: downloads.barState === "done" || !downloads.barVisible && downloads.barProgress >= 1
+    // It comes up from the edge of the window and goes back under it.
+    property real presence: downloads.barVisible ? 1 : 0
+    Behavior on presence { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+
+    implicitHeight: Math.round(Tokens.downloadBarHeight * presence)
+    clip: presence < 1
 
     Rectangle {
-        anchors.fill: parent
+        width: parent.width
+        height: Tokens.downloadBarHeight
         color: Tokens.base
 
         Rectangle {
@@ -38,7 +47,8 @@ FocusScope {
 
     AbstractButton {
         id: bar
-        anchors.fill: parent
+        width: parent.width
+        height: Tokens.downloadBarHeight
         focusPolicy: Qt.StrongFocus
         Keys.onReturnPressed: click()
         Keys.onEnterPressed: click()
@@ -58,6 +68,7 @@ FocusScope {
                 x: 18
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: root.failed ? Theme.icon.warning
+                       : root.done ? Theme.icon.check
                        : root.downloads.disconnected ? Theme.icon.offline
                        : root.downloads.barWaitingSchedule ? Theme.icon.clock
                        : !root.active && root.downloads.canResumeAll ? Theme.icon.pause
@@ -137,7 +148,7 @@ FocusScope {
         visible: root.active || root.downloads.barProgress > 0
         indeterminate: root.active && !root.downloads.disconnected && root.downloads.barProgress <= 0
         value: root.downloads.barProgress
-        tone: root.active && !root.downloads.disconnected ? Tokens.accent : Tokens.muted
+        tone: root.done || root.active && !root.downloads.disconnected ? Tokens.accent : Tokens.muted
         Accessible.name: "Progreso de la descarga"
     }
 
@@ -145,9 +156,9 @@ FocusScope {
         id: action
         anchors.right: parent.right
         anchors.rightMargin: 10
-        anchors.verticalCenter: parent.verticalCenter
-        // Failures that cannot be tried again leave nothing to do from here.
-        visible: !root.failed || root.downloads.queueAction === DownloadsView.Retry
+        y: (Tokens.downloadBarHeight - height) / 2
+        // Failures that cannot be tried again leave nothing to do from here, nor does the end.
+        visible: !root.done && root.downloads.barVisible && !root.failed || root.downloads.queueAction === DownloadsView.Retry
         display: AbstractButton.IconOnly
         text: root.downloads.queueActionText
         icon.source: Theme.source(root.downloads.queueAction === DownloadsView.Retry ? Theme.icon.retry
