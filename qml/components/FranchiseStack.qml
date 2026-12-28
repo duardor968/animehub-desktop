@@ -27,6 +27,8 @@ Item {
     property real gap: Theme.posterGap
     // How far down the right side of the poster is of its corner.
     property real corner: 0
+    // How far that corner is turned down: there what is behind it is seen.
+    property real fold: 0
     // The card is under the pointer or has the keyboard; and where in the window the pointer is.
     property bool wanted: false
     property point hand
@@ -130,14 +132,6 @@ Item {
         // A rim of light: a dark cover on a dark canvas is still a card.
         edge: Tokens.dark && !Tokens.contrast ? Qt.rgba(1, 1, 1, 0.28) : Tokens.pictureEdge
     }
-    component CoverShadow: RectangularShadow {
-        anchors.fill: parent
-        visible: !Tokens.contrast
-        radius: 8
-        blur: 12
-        offset.y: 1
-        color: Tokens.dark ? Qt.rgba(0, 0, 0, 0.60) : Qt.rgba(0.1, 0.1, 0.16, 0.28)
-    }
 
     // The farthest first, under the nearer ones. As many as there may be, as on the shelf: a card that
     // scrolls in with another franchise makes none anew.
@@ -155,13 +149,25 @@ Item {
             y: Math.round(root.height * 0.028 * place)
             width: root.frontWidth
             height: root.height - 2 * y
+            // What looks out of it from behind the one before.
+            readonly property real out: root.asideAt(place) - root.asideAt(place - 1)
             // Past the second they are only there once open.
             visible: at < root.shown && (place <= 2 || root.spread > 0)
 
-            CoverShadow {}
+            SheetShadow {
+                visible: !Tokens.contrast
+                size: Qt.size(back.width, back.height)
+                radius: 8
+                drop: 1
+                blur: 12
+                color: Tokens.dark ? Qt.rgba(0, 0, 0, 0.60) : Qt.rgba(0.1, 0.1, 0.16, 0.28)
+                reach: back.out + radius
+            }
             Cover {
                 anchors.fill: parent
                 source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.works[back.at]?.posterUrl ?? "" : ""
+                // Its rounded corners show some more, and the poster's own corner turned down.
+                covered: Math.max(0, width - back.out - 10 - (back.place === 1 ? 1.2 * root.fold : 0))
                 shade: root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread)
             }
         }

@@ -13,13 +13,14 @@ layout(std140, binding = 0) uniform buf {
     float radius;
     float fold;    // the sides of the corner that is turned down, and the radius it bends with
     float bend;
+    float begins;  // where the box does, from the left of the sheet
     vec2 size;     // the sheet
     vec4 color;    // premultiplied
 };
 
 void main() {
-    // The box is the sheet with `blur` more at each side.
-    vec2 at = (qt_TexCoord0 - 0.5) * (size + 2.0 * blur);
+    // The box is the sheet with `blur` more at each side, or the right of it.
+    vec2 at = vec2(mix(begins, size.x + blur, qt_TexCoord0.x), mix(-blur, size.y + blur, qt_TexCoord0.y)) - 0.5 * size;
     float inwards = 0.8 * blur + 1.0; // it begins to fade under the sheet
     float curve = clamp(radius - 0.75 * blur, 0.0, max(0.5 * min(size.x, size.y) - 0.75 * blur, 0.0));
     float outside = length(max(abs(at) - size * 0.5 + inwards + curve, 0.0)) - curve;

@@ -21,6 +21,8 @@ Item {
     property vector4d radii: Qt.vector4d(radius, radius, radius, radius)
     property size decoded: Qt.size(width, height)
     property color edge: Tokens.pictureEdge
+    // What another picture covers of its left side: it is not drawn there.
+    property real covered: 0
     // Says there is no picture; not where something else is drawn on it.
     property bool marked: true
     readonly property bool ready: image.status === Image.Ready
@@ -78,14 +80,16 @@ Item {
         // The part of the texture that covers the box.
         readonly property real wide: image.implicitWidth * root.height
         readonly property real tall: image.implicitHeight * root.width
-        readonly property vector4d crop: wide > tall ? Qt.vector4d((1 - tall / wide) / 2, 0, tall / wide, 1)
+        readonly property vector4d whole: wide > tall ? Qt.vector4d((1 - tall / wide) / 2, 0, tall / wide, 1)
                                        : tall > 0 ? Qt.vector4d(0, (1 - wide / tall) / 2, 1, wide / tall)
                                        : Qt.vector4d(0, 0, 1, 1)
+        readonly property real cut: root.covered / Math.max(1, root.width)
+        readonly property vector4d crop: Qt.vector4d(whole.x + whole.z * cut, whole.y, whole.z * (1 - cut), whole.w)
         readonly property Image source: image
         readonly property real shade: root.shade
         readonly property real pixel: 1 / Screen.devicePixelRatio
         readonly property size size: Qt.size(width, height)
-        readonly property vector4d radii: root.radii
+        readonly property vector4d radii: root.covered > 0 ? Qt.vector4d(0, root.radii.y, root.radii.z, 0) : root.radii
         readonly property color edge: root.edge
         property real shown: root.ready ? 1 : 0
         readonly property real strength: root.strength
@@ -98,7 +102,9 @@ Item {
         readonly property color rim: root.corner?.rim ?? "transparent"
         readonly property real relief: Tokens.contrast ? 0 : 1
 
-        anchors.fill: parent
+        x: root.covered
+        width: root.width - x
+        height: root.height
         visible: image.shaded && (shown > 0 || fold > 0)
         fragmentShader: "qrc:/qt/qml/AnimeHub/qml/components/shaders/picture.frag.qsb"
         Behavior on shown { NumberAnimation { duration: Tokens.fast } }

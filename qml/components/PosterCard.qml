@@ -88,6 +88,7 @@ Card {
                 way: root.stacking
                 // Over the corner and a little around it, where it lifts.
                 corner: root.selectable ? mark.height + mark.reach / 2 : 0
+                fold: frame.fold
                 // By the last to move, the pointer or the keyboard: one at a time is open.
                 wanted: InputModality.pointing ? root.pointed : root.focusShown || focused >= 0
                 hand: pointer.point.scenePosition

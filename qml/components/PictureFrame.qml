@@ -16,6 +16,7 @@ Item {
     property alias radii: picture.radii
     property alias decoded: picture.decoded
     readonly property alias settled: picture.settled
+    readonly property alias fold: picture.fold
     // With others behind it: it leaves its shadow on them and has a rim of light on dark, and it does
     // not grow, for they open. `back`: one of them is in front.
     property bool piled: false
@@ -24,29 +25,21 @@ Item {
     scale: lit && !piled && !Tokens.reducedMotion ? 1.02 : 1
     Behavior on scale { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
 
-    // Qt's RectangularShadow knows nothing of a corner turned down, and would show through it.
-    component SheetShadow: ShaderEffect {
-        property real drop
-        property real blur
-        property color color
-        readonly property real radius: root.radius
-        readonly property real fold: picture.fold
-        readonly property real bend: root.corner?.bend ?? 0
-        readonly property size size: Qt.size(root.width, root.height)
-
-        x: -blur
-        y: drop - blur
-        width: root.width + 2 * blur
-        height: root.height + 2 * blur
-        fragmentShader: "qrc:/qt/qml/AnimeHub/qml/components/shaders/shadow.frag.qsb"
+    component Shadow: SheetShadow {
+        size: Qt.size(root.width, root.height)
+        radius: root.radius
+        fold: picture.fold
+        bend: root.corner?.bend ?? 0
     }
-    SheetShadow {
+    // On the dark canvas only what is behind it shows it.
+    Shadow {
         visible: !Tokens.contrast && (root.piled || (!Tokens.dark && !root.lit))
         drop: 2
         blur: root.piled ? 12 : 8
         color: !root.piled ? Tokens.restShadow : Tokens.dark ? Qt.rgba(0, 0, 0, 0.62) : Qt.rgba(0.1, 0.1, 0.16, 0.32)
+        reach: Tokens.dark ? radius + 1.2 * fold : root.width + blur
     }
-    SheetShadow {
+    Shadow {
         visible: opacity > 0 && !Tokens.contrast
         drop: 8
         blur: 24
