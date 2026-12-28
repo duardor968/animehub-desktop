@@ -1267,8 +1267,8 @@ private slots:
             hear();
         }
         int cuts = 0;
-        server_->onWork = [&](const QString&, bool asked) -> std::optional<FakeApi::Response> {
-            if (asked != episodes) {
+        server_->onWork = [&](const QString& slug, bool asked) -> std::optional<FakeApi::Response> {
+            if (slug != u"new" || asked != episodes) { // the other one may still be on its way
                 return std::nullopt;
             }
             ++cuts;
