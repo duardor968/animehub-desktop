@@ -141,8 +141,9 @@ Item {
             begins = false
             if (spent < (root.open ? 120 : 60))
                 return
-            // Under 450 px in a second to open, 250 for the fan.
-            if (Math.hypot(hand.x - last.x, hand.y - last.y) < (root.open ? 0.25 : 0.45) * spent) {
+            // Under 150 px in a second to open, 200 for the fan: one at 300 opens nothing in passing, though
+            // what tells of it, 60 times in a second or more, comes late now and then.
+            if (Math.hypot(hand.x - last.x, hand.y - last.y) < (root.open ? 0.2 : 0.15) * spent) {
                 if (root.open)
                     area.fan()
                 else

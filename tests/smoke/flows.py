@@ -2852,10 +2852,11 @@ def franchise_hand(app):
             expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}, the {time} time")
             app.send("away")
             app.settle()
-        app.glide([x - 60, middle], [x + width - 10, middle], speed=900)
-        expect(not app.js("fan.open", **opened), f"nothing opened in passing, {way}")
-        app.send("away")
-        app.settle()
+        for speed in (300, 900):
+            app.glide([x - 60, middle], [x + width - 10, middle], speed=speed)
+            expect(not app.js("fan.open", **opened), f"nothing opened in passing at {speed} px/s, {way}")
+            app.send("away")
+            app.settle()
 
         # Over the works at its side it opens over the next one, for a hand that stays.
         if way == "side":
