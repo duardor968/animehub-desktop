@@ -495,7 +495,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
         [](const QImage& image) { QGuiApplication::clipboard()->setImage(image); });
     search_view_ = std::make_unique<SearchView>(
         *api_, *library_model_, [this] { return downloads_view_->queueActionText(); },
-        [this] { return anilist_view_->available(); });
+        [this] { return anilist_view_->available(); }, [this] { return catalog_view_->genres(); });
     // The pages are the window's; these are done here.
     connect(search_view_.get(), &SearchView::actionRequested, this, [this](const QString& id) {
         if (id == u"queue.toggle") {
@@ -523,7 +523,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &StorageView::readDisk);
 
     backup_service_ = std::make_unique<backup::BackupService>(paths_.data);
-    backup_view_ = std::make_unique<BackupView>(*backup_service_, *library_, *settings_,
+    backup_view_ = std::make_unique<BackupView>(*backup_service_, *library_, *api_, *settings_,
                                                 paths_.portable ? paths_.data : QString());
     connect(backup_view_.get(), &BackupView::message, this, &AppController::message);
     connect(backup_view_.get(), &BackupView::restartNeeded, this, [this] {

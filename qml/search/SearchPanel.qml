@@ -5,8 +5,8 @@ import AnimeHub.Controls
 
 // The search over everything (Ctrl+K), over whatever is on screen. The keyboard stays in its field
 // all the time: the arrows walk the results from there, Enter does what the current one says and
-// Esc gives the keyboard back to what had it. It keeps its size, so that nothing in it moves with
-// what it finds.
+// Esc gives the keyboard back to what had it. It is as tall as what it finds, with its top edge
+// always in the same place: nothing in it moves with what comes.
 ModalDialog {
     id: root
 
@@ -18,8 +18,9 @@ ModalDialog {
 
     // The first word of an action's id is its kind.
     function verbOf(kind, id) {
-        return kind === "work" ? "Ver ficha"
-               : ({ page: "Ir a la página", filter: "Filtrar la biblioteca", settings: "Abrir ajustes" })[id.split(".")[0]] ?? ""
+        return kind === "work" ? "Ver ficha" : kind === "franchise" ? "Ver franquicia"
+               : ({ page: "Ir a la página", filter: "Filtrar la biblioteca", genre: "Filtrar el catálogo",
+                    settings: "Abrir ajustes" })[id.split(".")[0]] ?? ""
     }
     function glyphOf(id) {
         return ({ "page.library": Theme.icon.library, "page.catalog": Theme.icon.grid,
@@ -28,7 +29,8 @@ ModalDialog {
                   "page.year": Theme.icon.star, "filter.archive": "e7b8", "downloads.folder": Theme.icon.folder,
                   "queue.toggle": app.downloads.queueRunning ? Theme.icon.pause : Theme.icon.play,
                   "catalog.search": Theme.icon.search })[id]
-               ?? (id.startsWith("filter.") ? Theme.icon.list : Theme.icon.settings)
+               ?? (id.startsWith("filter.") ? Theme.icon.list : id.startsWith("genre.") ? Theme.icon.grid
+                   : Theme.icon.settings)
     }
 
     // What was typed, on the catalog's own page.
@@ -37,14 +39,21 @@ ModalDialog {
         close()
         shell.searchCatalog(text)
     }
-    // The library as posters, by one of its filters or its Archivo: all of it, whatever its list
-    // was narrowed to.
-    function showWhole(filter, archive) {
+    // The library as posters, by one of its filters, on disk or in its Archivo: all of it, whatever
+    // its list was narrowed to.
+    readonly property var filters: ({
+        "filter.watching": LibraryModel.Watching, "filter.airing": LibraryModel.Airing,
+        "filter.notstarted": LibraryModel.NotStarted, "filter.watched": LibraryModel.Watched,
+        "filter.favorites": LibraryModel.Favorites, "filter.towatch": LibraryModel.ToWatch,
+        "filter.watchlater": LibraryModel.WatchLater
+    })
+    function showWhole(id) {
+        const archive = id === "filter.archive"
         shell.showPage(0)
         app.library.search = ""
         app.library.archivedOnly = archive // first: the library's own filter is kept for its return
-        app.library.onDiskOnly = false
-        app.library.filter = filter
+        app.library.onDiskOnly = id === "filter.ondisk"
+        app.library.filter = filters[id] ?? LibraryModel.All
         shell.libraryPage.select("")
         shell.libraryPage.showGrid = !archive
     }
@@ -64,12 +73,10 @@ ModalDialog {
             shell.libraryPage.openHistory(id.slice(5))
         } else if (id === "page.storage") {
             shell.settings().openAt("storage")
-        } else if (id === "filter.towatch") {
-            showWhole(LibraryModel.ToWatch, false)
-        } else if (id === "filter.watchlater") {
-            showWhole(LibraryModel.WatchLater, false)
-        } else if (id === "filter.archive") {
-            showWhole(LibraryModel.All, true)
+        } else if (id.startsWith("filter.")) {
+            showWhole(id)
+        } else if (id.startsWith("genre.")) {
+            shell.openCatalogGenre(id.slice(6))
         } else if (id.startsWith("settings.")) {
             shell.settings().openAt(id.slice(9))
         } else if (id === "catalog.search") {
@@ -95,6 +102,10 @@ ModalDialog {
         function onWorkRequested(slug) {
             root.close()
             root.shell.openAnime(slug)
+        }
+        function onFranchiseRequested(id) {
+            root.close()
+            root.shell.openFranchise(id)
         }
         function onActionRequested(id, text) {
             root.close()
@@ -124,7 +135,15 @@ ModalDialog {
 
     objectName: "searchPanel"
     width: Math.min(640, (parent?.width ?? 820) - 64)
-    height: Math.min(560, (parent?.height ?? 600) - 80)
+    readonly property int most: Math.min(560, (parent?.height ?? 600) - 80)
+    // What it holds with nothing found: why, with room around it.
+    readonly property int needed: field.height + 1
+                                  + (nothing.visible ? nothing.height + 80 : list.contentHeight + list.bottomMargin)
+                                  + (problem.visible ? problem.height : 0)
+    anchors.centerIn: undefined
+    x: Math.round(((parent?.width ?? width) - width) / 2)
+    y: Math.round(((parent?.height ?? most) - most) / 2)
+    height: Math.min(most, needed)
     padding: 0
     topPadding: 0
     bottomPadding: 0
@@ -255,7 +274,8 @@ ModalDialog {
             objectName: "searchResults"
             y: field.height + 1
             width: parent.width
-            height: parent.height - y - (problem.visible ? problem.height : 0)
+            // That of the tallest panel, for all that fits in it to be measured whole.
+            height: root.most - y - (problem.visible ? problem.height : 0)
             clip: true
             model: root.search
             // In the list, and not its margin: the view goes back to its beginning with it.
@@ -316,14 +336,15 @@ ModalDialog {
                 horizontalPadding: root.margin + 12
                 highlighted: ListView.isCurrentItem
                 verb: root.verbOf(kind, resultId)
-                glyph: kind === "work" ? "" : root.glyphOf(resultId)
+                glyph: kind === "action" ? root.glyphOf(resultId) : ""
                 onClicked: root.search.activate(index)
             }
         }
 
         EmptyState {
+            id: nothing
             anchors.horizontalCenter: parent.horizontalCenter
-            y: field.height + Math.max(32, (parent.height - field.height - height) * 0.4)
+            y: field.height + 41
             width: Math.min(parent.width - 64, 440)
             visible: root.search.emptyText !== ""
             title: root.search.emptyText

@@ -51,6 +51,7 @@ struct Palette {
     std::unique_ptr<SearchView> search;
     QString queueAction = QStringLiteral("Pausar cola");
     bool anilist = true;
+    QVariantList genres; // of the catalog
 
     Palette() {
         if (!server.listen()) {
@@ -76,7 +77,8 @@ struct Palette {
         model = std::make_unique<app::LibraryModel>(*fixture->service, *fixture->manager,
                                                     *fixture->api);
         search = std::make_unique<SearchView>(
-            *fixture->api, *model, [this] { return queueAction; }, [this] { return anilist; });
+            *fixture->api, *model, [this] { return queueAction; }, [this] { return anilist; },
+            [this] { return genres; });
         new QAbstractItemModelTester(
             search.get(), QAbstractItemModelTester::FailureReportingMode::Fatal, search.get());
         search->open();
@@ -105,6 +107,8 @@ struct Palette {
 
 const auto kLibrary = QStringLiteral("Biblioteca");
 const auto kCatalog = QStringLiteral("Catálogo");
+const auto kPages = QStringLiteral("Páginas");
+const auto kFilters = QStringLiteral("Filtros");
 const auto kActions = QStringLiteral("Acciones");
 const auto kBest = QStringLiteral("Mejor resultado");
 
@@ -184,8 +188,8 @@ private slots:
             (QStringList{kBest + QStringLiteral(": Cola"), kLibrary + QStringLiteral(": Cola 2"),
                          kCatalog + QStringLiteral(": Cola Wars"),
                          kActions + QStringLiteral(": Pausar cola"),
-                         kActions + QStringLiteral(": Descargas"),
-                         kActions + QStringLiteral(": Buscar «cola» en el catálogo")}));
+                         kActions + QStringLiteral(": Buscar «cola» en el catálogo"),
+                         kPages + QStringLiteral(": Descargas")}));
         QCOMPARE(palette.search->current(), 0);
     }
 
@@ -208,11 +212,11 @@ private slots:
         palette.show();
         for (const auto& asked : {"más tarde", "mas tarde", "para más tarde"}) {
             palette.search->setQuery(QString::fromUtf8(asked));
-            QVERIFY2(palette.titles(kActions).contains(QStringLiteral("Ajustes de descargas")),
+            QVERIFY2(palette.titles(kPages).contains(QStringLiteral("Ajustes de descargas")),
                      asked);
         }
         palette.search->setQuery(QStringLiteral("más tarde"));
-        QVERIFY(palette.titles(kActions).contains(QStringLiteral("Descargas")));
+        QVERIFY(palette.titles(kPages).contains(QStringLiteral("Descargas")));
     }
 
     // The queue may start or stop while the list is open: the row says it, and what is chosen
@@ -533,7 +537,7 @@ private slots:
         auto& search = *palette.search;
         // Empty: what was last watched, then where to go.
         QCOMPARE(palette.rows().first(2), (QStringList{QStringLiteral("Recientes: Cowboy Bebop"),
-                                                       kActions + QStringLiteral(": Biblioteca")}));
+                                                       kPages + QStringLiteral(": Biblioteca")}));
         QSignalSpy work(&search, &SearchView::workRequested);
         QSignalSpy action(&search, &SearchView::actionRequested);
         search.setQuery(QStringLiteral("cowboy"));
@@ -571,8 +575,121 @@ private slots:
         palette.anilist = false; // Ajustes has no such page
         for (const auto& text : {QStringLiteral("integracion"), QStringLiteral("anilist")}) {
             search.setQuery(text);
-            QVERIFY(!palette.titles(kActions).contains(QStringLiteral("AniList")));
+            QVERIFY(!palette.titles(kPages).contains(QStringLiteral("AniList")));
         }
+    }
+
+    // Every filter of the library's own menu, by its name there or by another word for it.
+    void findsTheFilters_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("id");
+        const auto row = [](const char* text, const char* title, const char* id) {
+            QTest::newRow(text) << QString::fromUtf8(text) << QString::fromUtf8(title)
+                                << QStringLiteral("filter.") + QString::fromUtf8(id);
+        };
+        row("viendo", "Viendo", "watching");
+        row("en emision", "En emisión", "airing");
+        row("sin empezar", "Sin empezar", "notstarted");
+        row("vistos", "Vistos", "watched");
+        row("completados", "Vistos", "watched");
+        row("favoritos", "Favoritos", "favorites");
+        row("para ver", "Para ver", "towatch");
+        row("ver mas tarde", "Ver más tarde", "watchlater");
+        row("solo en disco", "Solo en disco", "ondisk");
+        row("archivo", "Archivo", "archive");
+    }
+    void findsTheFilters() {
+        QFETCH(QString, text);
+        QFETCH(QString, title);
+        QFETCH(QString, id);
+        Palette palette;
+        palette.show();
+        QSignalSpy action(palette.search.get(), &SearchView::actionRequested);
+        palette.search->setQuery(text);
+        QCOMPARE(palette.rows().first(), kFilters + QStringLiteral(": ") + title);
+        palette.search->activate(0);
+        QCOMPARE(action.takeFirst().first().toString(), id);
+    }
+
+    // The genres: those of the library's works from the start, and all once the catalog said them.
+    void findsTheGenres() {
+        Palette palette;
+        library::AnimeRecord record;
+        record.slug = QStringLiteral("bebop");
+        record.title = QStringLiteral("Cowboy Bebop");
+        record.genres = QStringLiteral("Drama, Ciencia Ficción");
+        QVERIFY(palette.fixture->service->add(record));
+        palette.show();
+        auto& search = *palette.search;
+        QSignalSpy action(&search, &SearchView::actionRequested);
+        for (const auto& [text, title, id] :
+             {std::tuple{QStringLiteral("drama"), QStringLiteral("Drama"),
+                         QStringLiteral("genre.drama")},
+              std::tuple{QStringLiteral("ciencia fic"), QStringLiteral("Ciencia Ficción"),
+                         QStringLiteral("genre.ciencia-ficcion")}}) {
+            search.setQuery(text);
+            QCOMPARE(palette.rows().first(), kFilters + QStringLiteral(": ") + title);
+            search.activate(0);
+            QCOMPARE(action.takeFirst().first().toString(), id);
+        }
+        search.setQuery(QStringLiteral("dr")); // the start of too many things
+        QVERIFY(palette.titles(kFilters).isEmpty());
+        search.setQuery(QStringLiteral("isekai"));
+        QVERIFY(palette.titles(kFilters).isEmpty());
+        palette.genres = {QVariantMap{{QStringLiteral("slug"), QStringLiteral("isekai")},
+                                      {QStringLiteral("name"), QStringLiteral("Isekai")}},
+                          QVariantMap{{QStringLiteral("slug"), QStringLiteral("drama")},
+                                      {QStringLiteral("name"), QStringLiteral("Drama")}}};
+        search.setQuery(QStringLiteral("iseka"));
+        QCOMPARE(palette.titles(kFilters), QStringList{QStringLiteral("Isekai")});
+        search.setQuery(QStringLiteral("drama")); // once, though both have it
+        QCOMPARE(palette.titles(kFilters), QStringList{QStringLiteral("Drama")});
+    }
+
+    // A franchise is a result of its own, above its works: by its name or by theirs.
+    void aFranchiseGoesAboveItsWorks() {
+        Palette palette;
+        auto& fixture = *palette.fixture;
+        const auto first = QStringLiteral("Sousou no Frieren");
+        const auto second = QStringLiteral("Sousou no Frieren 2nd Season");
+        QVERIFY(fixture.add(QStringLiteral("frieren"), first, 1, 0, api::AnimeStatus::Finished,
+                            QStringLiteral("Beyond Journey")));
+        QVERIFY(fixture.add(QStringLiteral("frieren-2"), second, 1, 0, api::AnimeStatus::Finished,
+                            QStringLiteral("Beyond Journey 2")));
+        QVERIFY(fixture.add(QStringLiteral("bebop"), QStringLiteral("Cowboy Bebop")));
+        const auto id =
+            fixture.repo->createFranchise(QStringLiteral("Frieren"), QStringLiteral("frieren"));
+        QVERIFY(id);
+        QVERIFY(fixture.repo->setFranchiseMember(*id, QStringLiteral("frieren-2"), true));
+        QVERIFY(fixture.repo->createFranchise(QStringLiteral("Bebop"), QStringLiteral("bebop")));
+        palette.show();
+        auto& search = *palette.search;
+        QSignalSpy franchise(&search, &SearchView::franchiseRequested);
+        for (const auto& text : {QStringLiteral("frie"), QStringLiteral("sousou"),
+                                 QStringLiteral("beyond jour"), QStringLiteral("frieren")}) {
+            search.setQuery(text);
+            QCOMPARE(palette.at(0), QStringLiteral("Frieren"));
+            QCOMPARE(palette.at(0, SearchView::KindRole), QStringLiteral("franchise"));
+            QCOMPARE(palette.at(0, SearchView::DetailRole),
+                     QStringLiteral("Franquicia · 2 animes"));
+            QCOMPARE(palette.at(1), first);
+            QCOMPARE(palette.at(2), second);
+        }
+        QCOMPARE(palette.at(0, SearchView::SectionRole), kBest);
+        search.activate(0);
+        QCOMPARE(franchise.takeFirst().first().toLongLong(), *id);
+        search.setQuery(QStringLiteral("beyond journey")); // the one called just so before all
+        QCOMPARE(palette.at(0), first);
+        QCOMPARE(palette.at(1, SearchView::KindRole), QStringLiteral("franchise"));
+        search.setQuery(QStringLiteral("2nd season")); // one of them alone is that one
+        QCOMPARE(palette.at(0), second);
+        search.setQuery(QStringLiteral("bebop")); // of one work, it is the work
+        QCOMPARE(palette.at(0, SearchView::KindRole), QStringLiteral("work"));
+        QVERIFY(fixture.service->archive(QStringLiteral("frieren-2"), true));
+        QTRY_VERIFY(palette.model->entryFor(QStringLiteral("frieren-2"))->archived);
+        search.setQuery(QStringLiteral("frieren"));
+        QCOMPARE(palette.at(0, SearchView::KindRole), QStringLiteral("work"));
     }
 
     // The library changes while it is open: a work that left it opens in the catalog.

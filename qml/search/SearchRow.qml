@@ -2,8 +2,8 @@ import QtQuick
 import AnimeHub
 import AnimeHub.Controls
 
-// A result: an anime with its poster and where the person is with it, or a page or an action; at
-// the right, what it does.
+// A result: an anime or a franchise with its poster and what is of it, or a page, a filter or an
+// action. The row in hand says at the right what it does.
 ItemDelegate {
     id: root
 
@@ -15,8 +15,9 @@ ItemDelegate {
     required property url posterUrl
     property string verb
     property string glyph
+    readonly property bool pictured: kind !== "action"
 
-    implicitHeight: kind === "work" ? 56 : 44
+    implicitHeight: pictured ? 56 : 44
     focusPolicy: Qt.NoFocus
     Accessible.role: Accessible.ListItem
     Accessible.name: [title, detail, verb].filter(part => part !== "").join(", ")
@@ -25,7 +26,7 @@ ItemDelegate {
     contentItem: Item {
         Picture {
             id: poster
-            visible: root.kind === "work"
+            visible: root.pictured
             anchors.verticalCenter: parent.verticalCenter
             width: 28
             height: 40
@@ -50,7 +51,7 @@ ItemDelegate {
                 width: parent.width
                 text: root.title
                 elide: Text.ElideRight
-                font.weight: root.kind === "work" ? Font.DemiBold : Font.Normal
+                font.weight: root.pictured ? Font.DemiBold : Font.Normal
                 Accessible.ignored: true
             }
             Label {
@@ -68,21 +69,21 @@ ItemDelegate {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: 10
+            // Always in its place, so that the title does not move as the row in hand changes.
+            opacity: root.highlighted ? 1 : 0
 
             Label {
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.verb
-                color: root.highlighted ? Tokens.secondary : Tokens.muted
+                color: Tokens.secondary
                 font.pixelSize: Tokens.metaSize
                 Accessible.ignored: true
             }
-            // Always in its place, so that the text beside it does not move as the row in hand changes.
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: key.implicitWidth + 12
                 height: 20
                 radius: 5
-                opacity: root.highlighted ? 1 : 0
                 color: Tokens.layer(0.08)
                 border.width: Tokens.outline
                 border.color: Tokens.contrastInk

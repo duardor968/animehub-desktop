@@ -8,8 +8,10 @@
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QHash>
+#include <QMap>
 #include <QTimer>
 #include <QUrl>
+#include <QVariantList>
 #include <QtQmlIntegration>
 
 #include <chrono>
@@ -19,9 +21,9 @@
 
 namespace animehub::app {
 
-// Search over everything (Ctrl+K): the library, the catalog, and the app's pages and actions, in
-// one list. The library and the actions answer at once; the catalog, once typing stops. What
-// arrives late never changes which row is current, nor moves one the user is on.
+// Search over everything (Ctrl+K): the library, its franchises and filters, the catalog, and the
+// app's pages and actions, in one list. All but the catalog answer at once; the catalog, once
+// typing stops. What arrives late never changes which row is current, nor moves one the user is on.
 //
 // The shell calls open() as it shows the list, binds the text to `query`, the current row to
 // `current` (moveCurrent() for the arrows, touch() as the pointer moves over the rows) and
@@ -45,9 +47,10 @@ class SearchView final : public QAbstractListModel {
 
 public:
     enum Role {
-        SectionRole = Qt::UserRole + 1, // "Mejor resultado", "Biblioteca", "Catálogo", "Acciones"
-        KindRole,                       // "work" or "action"
-        IdRole,                         // the anime's slug, or the action's id
+        // "Mejor resultado", "Biblioteca", "Catálogo", "Páginas", "Filtros", "Acciones"
+        SectionRole = Qt::UserRole + 1,
+        KindRole, // "work", "franchise" or "action"
+        IdRole,   // the anime's slug, the franchise's number or the action's id
         TitleRole,
         DetailRole, // where the user is with it, its other title, or "TV · 2026"
         PosterRole,
@@ -63,9 +66,10 @@ public:
 
     // `queue_action`: what "queue.toggle" does now, as the queue's button says it. `anilist`:
     // whether Ajustes has AniList, which is not there without AnimeHub's identifier on it.
+    // `genres`: those of the catalog, [{slug, name}], none until it has been on view.
     SearchView(api::ApiClient& api, const LibraryModel& library,
                std::function<QString()> queue_action, std::function<bool()> anilist,
-               QObject* parent = nullptr);
+               std::function<QVariantList()> genres, QObject* parent = nullptr);
 
     [[nodiscard]] QString query() const {
         return query_;
@@ -115,24 +119,29 @@ signals:
     void stateChanged();
     // An anime was chosen: its page opens in the library or in the catalog.
     void workRequested(const QString& slug, bool owned);
+    // A franchise was chosen: its page opens in the library.
+    void franchiseRequested(qint64 id);
     // An action was chosen, by id: "page.library", "page.catalog", "page.schedule",
     // "page.downloads", "page.storage", "page.history", "page.statistics", "page.year",
-    // "filter.towatch", "filter.watchlater", "filter.archive", "settings." with the category of
-    // Ajustes, "queue.toggle", which carries the title it was chosen by, "downloads.folder", and
-    // "catalog.search", which carries the text to search the Catálogo for.
+    // "filter." with one of the library ("watching", "airing", "notstarted", "watched",
+    // "favorites", "towatch", "watchlater", "ondisk", "archive"), "genre." with its slug in the
+    // Catálogo, "settings." with the category of Ajustes, "queue.toggle", which carries the title
+    // it was chosen by, "downloads.folder", and "catalog.search", which carries the text to search
+    // the Catálogo for.
     void actionRequested(const QString& id, const QString& text);
 
 private:
     friend struct RowReconcile;
 
-    enum class Section { Best, Recent, Library, Catalog, Actions };
+    enum class Section { Best, Recent, Library, Catalog, Pages, Filters, Actions };
+    enum class Kind { Work, Franchise, Action };
     struct Row {
         Section section = Section::Actions;
         QString id;
         QString title;
         QString detail;
         QUrl posterUrl;
-        bool action = false;
+        Kind kind = Kind::Work;
         bool owned = false;
         bool operator==(const Row&) const = default;
     };
@@ -147,6 +156,13 @@ private:
         Name title;
         Name alternative;
     };
+    struct Franchise {
+        qint64 id = 0;
+        QString title;
+        Name name;
+        QUrl posterUrl;
+        QStringList works; // of the library, not of the Archivo
+    };
     struct Answer {
         QList<api::AnimeSummary> works;
         QDateTime at;
@@ -158,8 +174,12 @@ private:
     void readTitles();
     [[nodiscard]] QList<Row> libraryRows(const Name& asked);
     [[nodiscard]] QList<Row> recentRows() const;
+    // Where a section takes one more: after its last row, or after all.
+    [[nodiscard]] static qsizetype endOf(const QList<Row>& rows, Section section);
     [[nodiscard]] QList<Row> actionRows(const Name& asked) const;
     [[nodiscard]] QList<Action> actions() const;
+    // Those of the library's works, and of the catalog once it has been on view.
+    [[nodiscard]] QList<Action> genres() const;
     [[nodiscard]] Row rowOf(const library::LibraryEntry& entry, Section section) const;
     [[nodiscard]] Row rowOf(const api::AnimeSummary& anime) const;
     // Every row for the query, with these works of the catalog.
@@ -177,6 +197,7 @@ private:
     const LibraryModel& library_;
     std::function<QString()> queue_action_;
     std::function<bool()> anilist_;
+    std::function<QVariantList()> catalog_genres_;
     QString query_;
     QList<Row> rows_;
     int current_ = -1;
@@ -185,6 +206,8 @@ private:
     bool searching_ = false;
     QString problem_;
     QList<Work> works_;
+    QList<Franchise> franchises_;
+    QMap<QString, QString> library_genres_; // by slug
     bool index_stale_ = true;
     QHash<QString, Answer> answers_;
     QList<api::AnimeSummary> shown_works_; // the catalog's, for the text before this one

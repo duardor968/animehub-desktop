@@ -1,6 +1,7 @@
 #include "search_view.h"
 
 #include "catalog_view.h"
+#include "display.h"
 #include "row_reconcile.h"
 #include "title_search.h"
 
@@ -100,9 +101,10 @@ std::optional<int> typos(const QString& asked, const QStringList& words) {
 
 SearchView::SearchView(api::ApiClient& api, const LibraryModel& library,
                        std::function<QString()> queue_action, std::function<bool()> anilist,
-                       QObject* parent)
+                       std::function<QVariantList()> genres, QObject* parent)
     : QAbstractListModel(parent), api_(api), library_(library),
-      queue_action_(std::move(queue_action)), anilist_(std::move(anilist)) {
+      queue_action_(std::move(queue_action)), anilist_(std::move(anilist)),
+      catalog_genres_(std::move(genres)) {
     debounce_.setSingleShot(true);
     connect(&debounce_, &QTimer::timeout, this, &SearchView::askCatalog);
     connect(&library_, &LibraryModel::entriesChanged, this, [this] { index_stale_ = true; });
@@ -177,6 +179,31 @@ void SearchView::readTitles() {
                        .title = nameOf(entries[i].title),
                        .alternative = nameOf(entries[i].alternativeTitle)});
     }
+    franchises_.clear();
+    for (const auto& group : library_.franchises()) {
+        Franchise franchise{.id = group.id, .title = group.title, .name = nameOf(group.title)};
+        for (const auto& slug : group.members) {
+            const auto* entry = library_.entryFor(slug);
+            if (!entry || entry->archived) {
+                continue;
+            }
+            franchise.works.append(slug);
+            if (franchise.posterUrl.isEmpty()) {
+                franchise.posterUrl = entry->posterUrl;
+            }
+        }
+        if (franchise.works.size() > 1) { // of one, it is that one
+            franchises_.append(franchise);
+        }
+    }
+    library_genres_.clear();
+    for (const auto& entry : entries) {
+        for (const auto& part : entry.genres.split(u',', Qt::SkipEmptyParts)) {
+            const auto name = part.trimmed();
+            library_genres_.insert(foldedTitle(name).replace(u' ', u'-'), name);
+        }
+    }
+    library_genres_.remove({});
 }
 
 SearchView::Row SearchView::rowOf(const library::LibraryEntry& entry, Section section) const {
@@ -202,6 +229,7 @@ QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
         int score = 0;
         const library::LibraryEntry* entry = nullptr;
         bool alternative = false;
+        const Franchise* franchise = nullptr; // it, and no entry
     };
     const auto& entries = library_.entries();
     QList<Found> found;
@@ -222,9 +250,32 @@ QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
     if (found.size() < kEnough) {
         look(true);
     }
+    // A franchise goes above its works: by its own name, or by that of two of them.
+    QHash<QString, int> found_works;
+    for (const auto& match : std::as_const(found)) {
+        found_works.insert(match.entry->slug, match.score);
+    }
+    for (const auto& franchise : std::as_const(franchises_)) {
+        int best = 0;
+        int named = 0;
+        for (const auto& slug : franchise.works) {
+            if (const int work = found_works.value(slug); work > 0) {
+                best = std::max(best, std::min(work, kExact - 1));
+                ++named;
+            }
+        }
+        const int own = score(asked, franchise.name, false);
+        if (own > 0 || named > 1) {
+            found.append({.score = std::max(own, best), .franchise = &franchise});
+        }
+    }
     std::ranges::sort(found, [](const Found& a, const Found& b) {
         if (a.score != b.score) {
             return a.score > b.score;
+        }
+        if (!a.entry || !b.entry) {
+            return !a.entry &&
+                   (b.entry || compareTitles(a.franchise->title, b.franchise->title) < 0);
         }
         if (a.entry->archived != b.entry->archived) {
             return b.entry->archived;
@@ -239,7 +290,19 @@ QList<SearchView::Row> SearchView::libraryRows(const Name& asked) {
         if (rows.size() == kLibraryRows) {
             break;
         }
-        auto row = rowOf(*match.entry, match.score == kExact ? Section::Best : Section::Library);
+        const auto section = match.score == kExact ? Section::Best : Section::Library;
+        if (match.franchise) {
+            rows.append({.section = section,
+                         .id = QString::number(match.franchise->id),
+                         .title = match.franchise->title,
+                         .detail = QStringLiteral("Franquicia · %1 animes")
+                                       .arg(display::count(match.franchise->works.size())),
+                         .posterUrl = match.franchise->posterUrl,
+                         .kind = Kind::Franchise,
+                         .owned = true});
+            continue;
+        }
+        auto row = rowOf(*match.entry, section);
         if (match.alternative) {
             row.detail = match.entry->alternativeTitle; // why it is here
         }
@@ -295,6 +358,24 @@ QList<SearchView::Action> SearchView::actions() const {
         {.id = QStringLiteral("filter.towatch"),
          .title = QStringLiteral("Para ver"),
          .words = QStringLiteral("en disco")},
+        {.id = QStringLiteral("filter.watching"),
+         .title = QStringLiteral("Viendo"),
+         .words = QStringLiteral("empezados")},
+        {.id = QStringLiteral("filter.airing"),
+         .title = QStringLiteral("En emisión"),
+         .words = QStringLiteral("emitiéndose")},
+        {.id = QStringLiteral("filter.notstarted"),
+         .title = QStringLiteral("Sin empezar"),
+         .words = QStringLiteral("por empezar")},
+        {.id = QStringLiteral("filter.watched"),
+         .title = QStringLiteral("Vistos"),
+         .words = QStringLiteral("terminados completados")},
+        {.id = QStringLiteral("filter.favorites"),
+         .title = QStringLiteral("Favoritos"),
+         .words = {}},
+        {.id = QStringLiteral("filter.ondisk"),
+         .title = QStringLiteral("Solo en disco"),
+         .words = QStringLiteral("descargados")},
         {.id = QStringLiteral("filter.watchlater"),
          .title = QStringLiteral("Ver más tarde"),
          .words = QStringLiteral("pendientes guardados")},
@@ -344,13 +425,39 @@ QList<SearchView::Action> SearchView::actions() const {
     return actions;
 }
 
+QList<SearchView::Action> SearchView::genres() const {
+    auto names = library_genres_;
+    for (const auto& genre : catalog_genres_()) {
+        const auto map = genre.toMap();
+        names.insert(map.value(QStringLiteral("slug")).toString(),
+                     map.value(QStringLiteral("name")).toString());
+    }
+    QList<Action> genres;
+    for (const auto& [slug, name] : names.asKeyValueRange()) {
+        genres.append({.id = QStringLiteral("genre.") + slug, .title = name, .words = {}});
+    }
+    return genres;
+}
+
+qsizetype SearchView::endOf(const QList<Row>& rows, Section section) {
+    const auto last = std::ranges::find_last(rows, section, &Row::section);
+    return last.empty() ? rows.size() : last.begin() - rows.begin() + 1;
+}
+
 QList<SearchView::Row> SearchView::actionRows(const Name& asked) const {
     const auto row = [](const Action& action) {
-        return Row{
-            .section = Section::Actions, .id = action.id, .title = action.title, .action = true};
+        const bool filter = action.id.startsWith(u"filter.") || action.id.startsWith(u"genre.");
+        const bool page = action.id.startsWith(u"page.") || action.id.startsWith(u"settings.");
+        return Row{.section = filter ? Section::Filters
+                              : page ? Section::Pages
+                                     : Section::Actions,
+                   .id = action.id,
+                   .title = action.title,
+                   .kind = Kind::Action};
     };
     QList<std::pair<int, Row>> found;
-    for (const auto& action : actions()) {
+    // A letter or two are the start of half the genres.
+    for (const auto& action : asked.compact.size() < 3 ? actions() : actions() + genres()) {
         if (asked.text.isEmpty()) {
             if (found.size() < kActionRows) {
                 found.append({0, row(action)});
@@ -364,10 +471,11 @@ QList<SearchView::Row> SearchView::actionRows(const Name& asked) const {
         }
     }
     std::ranges::stable_sort(found, std::ranges::greater(), &std::pair<int, Row>::first);
+    // By kind, that of the best first.
     QList<Row> rows;
     for (const auto& [score, action] :
          found.first(std::min<qsizetype>(found.size(), kActionRows))) {
-        rows.append(action);
+        rows.insert(endOf(rows, action.section), action);
     }
     return rows;
 }
@@ -526,10 +634,11 @@ QList<SearchView::Row> SearchView::compose(const QList<api::AnimeSummary>& works
     }
     const bool nothing = !searching_ && works.isEmpty();
     if (query_.simplified().size() >= kAskFrom && problem_.isEmpty() && !nothing) {
-        rows.append({.section = Section::Actions,
+        rows.insert(endOf(rows, Section::Actions),
+                    {.section = Section::Actions,
                      .id = kSearchCatalog,
                      .title = QStringLiteral("Buscar «%1» en el catálogo").arg(query_.simplified()),
-                     .action = true});
+                     .kind = Kind::Action});
     }
     return rows;
 }
@@ -628,7 +737,9 @@ void SearchView::activate(int row) {
         return;
     }
     const auto chosen = rows_[row];
-    if (chosen.action) {
+    if (chosen.kind == Kind::Franchise) {
+        emit franchiseRequested(chosen.id.toLongLong());
+    } else if (chosen.kind == Kind::Action) {
         emit actionRequested(chosen.id, chosen.id == kSearchCatalog ? query_.simplified()
                                         : chosen.id == kToggleQueue ? chosen.title
                                                                     : QString());
@@ -670,12 +781,24 @@ QVariant SearchView::data(const QModelIndex& index, int role) const {
             return QStringLiteral("Biblioteca");
         case Section::Catalog:
             return QStringLiteral("Catálogo");
+        case Section::Pages:
+            return QStringLiteral("Páginas");
+        case Section::Filters:
+            return QStringLiteral("Filtros");
         case Section::Actions:
             return QStringLiteral("Acciones");
         }
         return {};
     case KindRole:
-        return row.action ? QStringLiteral("action") : QStringLiteral("work");
+        switch (row.kind) {
+        case Kind::Work:
+            return QStringLiteral("work");
+        case Kind::Franchise:
+            return QStringLiteral("franchise");
+        case Kind::Action:
+            return QStringLiteral("action");
+        }
+        return {};
     case IdRole:
         return row.id;
     case TitleRole:
