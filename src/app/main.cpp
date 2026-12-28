@@ -1,7 +1,5 @@
 #include "ambient_palette.h"
 #include "app_controller.h"
-#include "backup/backup_service.h"
-#include "backup/library_copy.h"
 #include "backup/portable.h"
 #include "backup/restore.h"
 #include "display.h"
@@ -11,6 +9,7 @@
 #include "library_turn.h"
 #include "network/proxy_config.h"
 #include "platform/autostart.h"
+#include "rescue.h"
 #include "smoke_clock.h"
 #include "smoke_driver.h"
 #include "smoke_flow.h"
@@ -28,7 +27,6 @@
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
 #include <QProcess>
-#include <QPushButton>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlExtensionPlugin>
@@ -194,35 +192,6 @@ public:
 
     bool wanted = false;
 };
-
-// Says why AnimeHub cannot open and, when it is because the library is damaged, offers what there
-// is to replace it with. Whether to start again, with that waiting to be restored.
-bool offerRescue(const QString& data, const QString& problem) {
-    namespace backup = animehub::backup;
-    using animehub::app::BackupView;
-    QMessageBox box(QMessageBox::Critical, QStringLiteral("AnimeHub"), problem);
-    const auto rescue =
-        backup::isDamaged(backup::libraryPath(data)) ? backup::findRescue(data) : std::nullopt;
-    if (!rescue) {
-        box.exec();
-        return false;
-    }
-    box.setInformativeText(BackupView::rescueText(*rescue));
-    const auto* restore = box.addButton(rescue->from == backup::Rescue::From::Damaged
-                                            ? QStringLiteral("Recuperar biblioteca")
-                                            : QStringLiteral("Restaurar copia"),
-                                        QMessageBox::AcceptRole);
-    box.addButton(QStringLiteral("Cerrar"), QMessageBox::RejectRole);
-    box.exec();
-    if (box.clickedButton() != restore)
-        return false;
-    if (const auto staged = backup::stageRestore(data, rescue->path); !staged) {
-        QMessageBox::critical(nullptr, QStringLiteral("AnimeHub"),
-                              BackupView::describe(staged.error()));
-        return false;
-    }
-    return true;
-}
 
 // The files of the program that draw it are missing or damaged: without a word, it would seem not
 // to start.
@@ -674,7 +643,7 @@ int main(int argc, char* argv[]) {
             qCritical("%s", qPrintable(controller.problem()));
             return 1;
         }
-        restart.wanted = offerRescue(paths.data, controller.problem());
+        restart.wanted = animehub::app::offerRescue(paths.data, controller.problem());
         return 1;
     }
     controller.listenForOtherInstances(paths.data);

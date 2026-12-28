@@ -126,6 +126,8 @@ public:
     [[nodiscard]] static QString momentText(const backup::BackupManifest& copy);
     // "185 animes · 2310 episodios vistos"
     [[nodiscard]] static QString contentText(const backup::BackupManifest& copy);
+    // A copy in one line: "23 dic, 18:40 · Manual · 12 animes · 3 episodios vistos"
+    [[nodiscard]] static QString copyText(const backup::BackupCopy& copy);
     // Why something failed, in a full sentence.
     [[nodiscard]] static QString describe(const backup::BackupError& error);
     // What is offered when the library does not open.

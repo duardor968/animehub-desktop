@@ -46,6 +46,12 @@ QString kindText(BackupKind kind) {
     return {};
 }
 
+// What it holds, or what can be expected of one in pieces.
+QString heldText(const BackupManifest& copy) {
+    return copy.kind == BackupKind::Damaged ? QStringLiteral("Se recupera lo que se pueda leer")
+                                            : BackupView::contentText(copy);
+}
+
 // "Episodio 5", "Episodios 1-12", "Episodios 1-3, 7"
 QString numbersText(QList<double> numbers) {
     std::ranges::sort(numbers);
@@ -182,6 +188,12 @@ QString BackupView::contentText(const BackupManifest& copy) {
                    QStringLiteral("episodios vistos"));
 }
 
+QString BackupView::copyText(const backup::BackupCopy& copy) {
+    return QStringList{momentText(copy.manifest), kindText(copy.manifest.kind),
+                       heldText(copy.manifest)}
+        .join(QStringLiteral(" · "));
+}
+
 QString BackupView::rescueText(const backup::Rescue& rescue) {
     using From = backup::Rescue::From;
     const auto aside = QStringLiteral(" El archivo dañado se guarda aparte.");
@@ -264,14 +276,11 @@ QString BackupView::portableText() const {
 QVariantList BackupView::copies() const {
     QVariantList list;
     for (const auto& copy : copies_) {
-        list.append(QVariantMap{
-            {QStringLiteral("path"), copy.path},
-            {QStringLiteral("kind"), kindText(copy.manifest.kind)},
-            {QStringLiteral("date"), momentText(copy.manifest)},
-            {QStringLiteral("size"), display::bytes(copy.size)},
-            {QStringLiteral("content"), copy.manifest.kind == BackupKind::Damaged
-                                            ? QStringLiteral("Se recupera lo que se pueda leer")
-                                            : contentText(copy.manifest)}});
+        list.append(QVariantMap{{QStringLiteral("path"), copy.path},
+                                {QStringLiteral("kind"), kindText(copy.manifest.kind)},
+                                {QStringLiteral("date"), momentText(copy.manifest)},
+                                {QStringLiteral("size"), display::bytes(copy.size)},
+                                {QStringLiteral("content"), heldText(copy.manifest)}});
     }
     return list;
 }
