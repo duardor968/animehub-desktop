@@ -170,8 +170,10 @@ Card {
                 visible: root.fresh && opacity > 0
                 x: 8
                 y: 8
-                // What comes over the poster would leave a piece of it.
-                opacity: root.covered ? 0 : 1 - (root.fan?.ahead ?? 0)
+                // What comes over the poster would leave a piece of it: it goes and comes back with it.
+                property real clear: root.covered ? 0 : 1
+                Behavior on clear { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+                opacity: clear * (1 - (root.fan?.ahead ?? 0))
             }
             PlayDisc {
                 id: disc
