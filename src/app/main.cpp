@@ -655,7 +655,11 @@ int main(int argc, char* argv[]) {
     // showing CloseDialog or hiding to the tray.
     QObject::connect(
         &app, &QGuiApplication::commitDataRequest, &controller,
-        [&controller](QSessionManager&) { controller.quit(); }, Qt::DirectConnection);
+        [&controller](QSessionManager&) {
+            animehub::update::UpdateService::leaveForLater();
+            controller.quit();
+        },
+        Qt::DirectConnection);
 
     animehub::app::AmbientPalette::configure(
         QDir(paths.data).filePath(QStringLiteral("cache/ambient-colors.json")));

@@ -220,6 +220,9 @@ public:
     // Called during normal app shutdown: applies a Ready update silently ONLY if
     // (user explicitly requested apply) OR (UpdateMode::Auto AND !isMajor AND source == Api).
     bool applyOnQuitIfReady(const QStringList& relaunch_args = {});
+    // The computer is closing, or an installer closes AnimeHub: the updater would be cut short.
+    // What is ready waits for another day.
+    static void leaveForLater();
 
     // Startup maintenance: swaps any deferred `engines/mpv/*` staged while mpv.exe was running.
     bool consumePendingEnginesOnStartup();

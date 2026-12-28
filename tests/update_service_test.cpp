@@ -1889,6 +1889,13 @@ private slots:
         // The new version says it is well: there is no going back, even if the updater was ended.
         published.service->confirmPostUpdateHealthy();
         QVERIFY(!QFileInfo::exists(plan));
+
+        // The computer closes: the updater would be cut short. From here on in the whole process.
+        QVERIFY(published.start());
+        UpdateService::leaveForLater();
+        QVERIFY(!published.service->applyOnQuitIfReady());
+        QCOMPARE(launched, 1);
+        QVERIFY(!QFileInfo::exists(plan));
     }
 
     // What was kept before an earlier update stays until the new copy is whole.

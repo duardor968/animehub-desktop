@@ -49,6 +49,7 @@ const auto kRunningHelper = QStringLiteral("AnimeHubUpdater-run.exe");
 const auto kOpener = QStringLiteral("AnimeHubOpener.exe");
 // Set for what is started after resuming an update: it is tried once.
 constexpr auto kResumed = "ANIMEHUB_UPDATE_RESUMED";
+bool left_for_later = false;
 
 QString workFolder(const QString& install_dir) {
     return QDir(install_dir).filePath(QStringLiteral(".update"));
@@ -733,8 +734,12 @@ bool UpdateService::applyAndRestart(const QStringList& relaunch_args) {
     return applyPreparedUpdate(relaunch_args, true);
 }
 
+void UpdateService::leaveForLater() {
+    left_for_later = true;
+}
+
 bool UpdateService::applyOnQuitIfReady(const QStringList& relaunch_args) {
-    if (state_ != UpdateState::Ready || !available_manifest_) {
+    if (left_for_later || state_ != UpdateState::Ready || !available_manifest_) {
         return false;
     }
     // Silent auto-apply on quit is forbidden on major jumps, non-Auto modes, isolated profiles,
