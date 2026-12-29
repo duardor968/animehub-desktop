@@ -1443,8 +1443,9 @@ private slots:
     }
 
     // RED ZONE. Whatever he does, in any order: each episode that came out while he followed the
-    // work is told and counted once, and none that came out while he did not. More of them, or
-    // others, with ANIMEHUB_WALKS and ANIMEHUB_WALK_SEED.
+    // work is told and counted once, and none that came out while he did not. Put there by the
+    // videos of a folder, undoing it takes it out, unless he has done something to it. More of
+    // them, or others, with ANIMEHUB_WALKS and ANIMEHUB_WALK_SEED.
     void aRandomWalkTellsEachEpisodeOnce() {
         const int walks = qEnvironmentVariableIsSet("ANIMEHUB_WALKS")
                               ? qEnvironmentVariableIntValue("ANIMEHUB_WALKS")
@@ -1479,6 +1480,7 @@ private:
         bool later = false;
         bool notify = true;
         bool automatic = false;
+        bool byHand = false;       // he put it there, or did something to it
         QMap<int, Due> due;        // of its episodes, by when each came out
         QMap<int, Due> downloaded; // Yes, Maybe or No, by itself
 
@@ -1580,7 +1582,9 @@ private:
 
         His his; // `b`, all along, followed
         std::optional<WorkChange> last;
-        His before; // that change
+        His before;                               // that change
+        std::optional<WorkChange::Around> linked; // the library until its videos were found
+        bool waits = false;                       // an episode of it is in "Más tarde"
         // What he does to it, and what the model makes of it.
         const auto act = [&](const QString& name, const std::function<Stored<void>()>& done,
                              const std::function<void(His&)>& model) {
@@ -1593,8 +1597,15 @@ private:
                 return false;
             }
             model(his);
+            his.byHand = his.inside;
             his.became(before, spoken);
             return true;
+        };
+        const auto moved = [&](const std::function<void(His&)>& model) { // by the app
+            const auto was = his;
+            model(his);
+            his.became(was, spoken_);
+            last.reset(); // its notice has gone
         };
 
         start(random.bounded(2) == 0 ? 0ms : 1h);
@@ -1602,7 +1613,7 @@ private:
         const int length = 6 + random.bounded(14);
         for (int step = 0; step < length && !QTest::currentTestFailed(); ++step) {
             bool done = true;
-            switch (random.bounded(14)) {
+            switch (random.bounded(17)) {
             case 0:
             case 1:
             case 2: { // an episode comes out
@@ -1765,6 +1776,41 @@ private:
                 skew_ += random.bounded(2) == 0 ? 2 * kHour : -2 * kHour;
                 steps << u"clock"_s;
                 break;
+            case 13: // its videos are in the folder he looks in
+                if (his.inside) {
+                    continue;
+                }
+                linked = repository_->around().value();
+                done = service_->addFound(recordOf(a)).has_value();
+                moved([](His& his) { his.inside = true; });
+                steps << u"link"_s;
+                break;
+            case 14: // which he takes back
+                if (!linked) {
+                    continue;
+                }
+                done = service_->takeOut({a}, *std::exchange(linked, std::nullopt)).has_value();
+                if (his.inside && !his.byHand && !waits) {
+                    moved([](His& his) {
+                        his.inside = his.automatic = false;
+                        his.notify = true;
+                    });
+                }
+                steps << u"unlink"_s;
+                break;
+            case 15: // an episode of it, for later
+                if (!his.inside || waits) {
+                    continue;
+                }
+                waits = true;
+                done = database_
+                           ->run(u"INSERT INTO download(slug, number, anime_title, state, "
+                                 "paused_with_all, target_path, queue_order, created_at, "
+                                 "updated_at) VALUES (?, 1, '', 'paused', 2, ?, 1, 1, 1)"_s,
+                                 {a, a})
+                           .has_value();
+                steps << u"for later"_s;
+                break;
             default:
                 service_->refreshShown(a, this, [](const api::Result<api::AnimeDetail>&) {});
                 steps << u"page"_s;
@@ -1810,8 +1856,9 @@ private:
                 faults << u"a%1 was there from the start"_s.arg(number);
             }
         }
-        if ((*repository_->anime(a)).value_or(AnimeRecord{}).followed() != his.followed()) {
-            faults << u"a is followed, or not, as it should not"_s;
+        const auto work = (*repository_->anime(a)).value_or(AnimeRecord{});
+        if (work.inLibrary != his.inside || work.followed() != his.followed()) {
+            faults << u"a is there or followed, or not, as it should not"_s;
         }
         for (int number = 4; number <= server_->works[b].episodes; ++number) {
             if (toldOf(b).count(number) != 1) {
