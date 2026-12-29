@@ -12,17 +12,20 @@ ActionMenu {
     property string name
     property bool finished
     property var series: ({})
+    property bool chosen
     readonly property int broken: series.broken ?? 0
 
     signal animeRequested(string slug)
+    signal chooseRequested(string slug)
     signal cancelRequested(string slug, string name, string consequence, int count)
     signal removeRequested(string slug, string name, int files, string diskText)
 
     // `row` has the roles of DownloadSeriesModel; without an anchor, at the pointer.
-    function showFor(row, anchor, done) {
+    function showFor(row, anchor, done, picked) {
         slug = row.slug
         name = row.title
         finished = done
+        chosen = picked
         const problems = {}
         for (const problem of row.problems)
             problems[problem.action] = problem
@@ -45,7 +48,7 @@ ActionMenu {
     }
 
     entries: [now, retry, jdownloader, servers, disk, drop, force, first, last, later, pause, resume, watch,
-        again, folder, anime, line, cancel, remove]
+        again, folder, anime, choose, line, cancel, remove]
 
     MenuEntry {
         id: now
@@ -141,6 +144,11 @@ ActionMenu {
         id: anime
         text: "Ver ficha"
         onTriggered: root.animeRequested(root.slug)
+    }
+    MenuEntry {
+        id: choose
+        text: root.chosen ? "Quitar de la selección" : "Seleccionar"
+        onTriggered: root.chooseRequested(root.slug)
     }
     MenuSeparator {
         id: line

@@ -12,14 +12,17 @@ ActionMenu {
     property bool forceable
     // One episode, or 0.
     property var taskId: 0
+    property bool chosen
 
     signal animeRequested(string slug)
+    signal chooseRequested(string slug)
 
     // Without an anchor, at the pointer.
     function showFor(row: SeriesRow, anchor: Item) {
         slug = row.slug
         forceable = row.hasForceable
         taskId = 0
+        chosen = row.chosen
         appear(anchor)
     }
     function showForEpisode(episode: EpisodeLine, anchor: Item) {
@@ -35,7 +38,7 @@ ActionMenu {
             showAtPointer()
     }
 
-    entries: [force, anime, line, remove]
+    entries: [force, anime, choose, line, remove]
 
     MenuEntry {
         id: force
@@ -48,6 +51,12 @@ ActionMenu {
         wanted: !root.taskId
         text: "Ver ficha"
         onTriggered: root.animeRequested(root.slug)
+    }
+    MenuEntry {
+        id: choose
+        wanted: !root.taskId
+        text: root.chosen ? "Quitar de la selección" : "Seleccionar"
+        onTriggered: root.chooseRequested(root.slug)
     }
     MenuSeparator {
         id: line

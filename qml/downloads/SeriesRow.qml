@@ -5,7 +5,8 @@ import AnimeHub.Controls
 
 // A series in Descargas, transferring, in line or finished: what it does in one line, the action
 // that applies and, unfolded, its episodes. In line it is dragged by its row, and moved with Alt+↑
-// and Alt+↓; a finished one drags its videos out of the window.
+// and Alt+↓; a finished one drags its videos out of the window. It is chosen by the corner of its
+// cover, with Ctrl or Mayús held or with the space bar; with something chosen, any click chooses.
 FocusScope {
     id: root
 
@@ -45,6 +46,9 @@ FocusScope {
     required property DownloadEpisodesModel tasks
 
     required property DownloadsView downloads
+    required property DownloadsSelection selection
+    // Of what it is chosen (DownloadsSelection.Section).
+    required property int part
     // In "Completadas".
     property bool finished: false
     // In "Más tarde": it is started, not moved nor paused.
@@ -60,6 +64,10 @@ FocusScope {
     // The part of the list on view, for the episodes: how far down it starts, and its height.
     property real viewTop: 0
     property real viewHeight: 0
+
+    readonly property bool selecting: selection.count > 0
+    // By the count, which tells of every change.
+    readonly property bool chosen: selection.count > 0 && selection.holds(part, slug)
 
     readonly property bool narrow: width < 900
     // Nothing of it starts by itself: the queue is paused or out of its hours.
@@ -92,6 +100,11 @@ FocusScope {
     signal dropped()
 
     function focusHead(reason) { headerTrigger.forceActiveFocus(reason) }
+    // With the pointer the keyboard comes along, for Esc and the space bar.
+    function choose(extend) {
+        focusHead(Qt.MouseFocusReason)
+        selection.choose(part, slug, extend)
+    }
 
     implicitHeight: headHeight + fold.height
     z: dragging || settle.running ? 2 : 0
@@ -158,33 +171,59 @@ FocusScope {
             Accessible.role: Accessible.Button
             Accessible.name: root.title + ", " + root.plainLine
                              + (root.aside !== "" && !root.compact ? ", " + root.aside : "")
+                             + (root.chosen ? ", seleccionado" : "")
             // QML has no expanded state: a toggle reads as one.
             Accessible.checkable: true
             Accessible.checked: root.expanded
             Accessible.onPressAction: click()
-            Keys.onReturnPressed: click()
-            Keys.onEnterPressed: click()
-            onClicked: root.toggled()
+            Keys.onReturnPressed: root.toggled()
+            Keys.onEnterPressed: root.toggled()
+            Keys.onSpacePressed: event => {
+                if (!event.isAutoRepeat)
+                    root.selection.choose(root.part, root.slug, event.modifiers & Qt.ShiftModifier)
+            }
+            onClicked: {
+                if (root.selecting)
+                    root.choose(false)
+                else
+                    root.toggled()
+            }
 
             background: Rectangle {
                 radius: Tokens.controlRadius
                 color: root.dragging ? Tokens.overlay
-                       : Tokens.layer(headerTrigger.down ? 0.035 : over.hovered ? 0.06 : 0)
-                border.width: root.dragging ? 1 : 0
-                border.color: Tokens.overlayEdge
+                       : Tokens.layer(root.chosen ? (over.hovered ? 0.12 : 0.09)
+                                      : headerTrigger.down ? 0.035 : over.hovered ? 0.06 : 0)
+                border.width: root.dragging ? 1 : root.chosen ? Tokens.outline : 0
+                border.color: root.dragging ? Tokens.overlayEdge : Tokens.outlineOf(true)
                 Behavior on color { ColorAnimation { duration: Tokens.fast } }
 
+                // As the rows of any list of the app.
+                Rectangle {
+                    visible: root.chosen
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 3
+                    height: 18
+                    radius: 1.5
+                    color: Tokens.accent
+                }
                 FocusRing { target: headerTrigger; radiusInside: parent.radius; inset: true }
             }
             contentItem: Item {}
 
+            // With Ctrl or Mayús a click chooses, as in any list.
+            MouseArea {
+                anchors.fill: parent
+                onPressed: mouse => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+                onClicked: mouse => root.choose(mouse.modifiers & Qt.ShiftModifier)
+            }
             TapHandler {
                 acceptedButtons: Qt.RightButton
                 onTapped: root.menuRequested(null)
             }
             DragHandler {
                 id: sorter
-                enabled: root.sortable
+                enabled: root.sortable && !root.selecting
                 target: null
                 xAxis.enabled: false
                 dragThreshold: 6
@@ -232,7 +271,19 @@ FocusScope {
             height: root.compact ? 34 : 62
             opacity: root.filesGone ? 0.5 : 1
             source: root.poster
-            Accessible.ignored: true
+            corner: mark
+
+            SelectionMark {
+                id: mark
+                size: root.compact ? 18 : 30
+                reach: root.compact ? 18 : 30
+                checked: root.chosen
+                hand: over
+                focused: headerTrigger.activeFocus && InputModality.keyboard
+                selecting: root.selecting
+                Accessible.name: "Seleccionar " + root.title
+                onChosen: extend => root.choose(extend)
+            }
         }
 
         Column {
@@ -337,6 +388,10 @@ FocusScope {
             anchors.rightMargin: -10 // its last sign ends where the page does
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
+            // While choosing, it is the bar that acts: they leave their room as it is.
+            opacity: root.selecting ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: Tokens.fast } }
+            enabled: !root.selecting
 
             Loader { sourceComponent: root.finished ? whenFinished : root.later ? whenLater : whenInLine }
             ToolButton {

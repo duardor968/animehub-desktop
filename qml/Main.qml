@@ -16,6 +16,7 @@ ApplicationWindow {
     // The pages, each there from the first time it is on view and kept as it was left.
     readonly property LibraryPage libraryPage: libraryPlace.item as LibraryPage
     readonly property CatalogPage catalogPage: catalogPlace.item as CatalogPage
+    readonly property DownloadsPage downloadsPage: downloadsPlace.item as DownloadsPage
 
     // The art on view (Backdrop.qml): the page that opens goes on from it.
     property Backdrop artOnView: null
@@ -496,6 +497,7 @@ ApplicationWindow {
         readonly property bool selectionBarVisible:
             (tabs.currentIndex === 0 && libraryPage?.selectionBarVisible === true)
             || (tabs.currentIndex === 1 && catalogPage?.selectionBarVisible === true)
+            || (tabs.currentIndex === 3 && downloadsPage?.selectionBarVisible === true)
         // Over a dialog it goes to the top of the window: a dialog has its buttons at its foot.
         readonly property bool above: window.modalLayers > 0
         onAboveChanged: reappear()

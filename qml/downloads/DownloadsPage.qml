@@ -73,10 +73,85 @@ Item {
             downloads.forgetSeries(slug)
             return
         }
-        removeDialog.slug = slug
-        removeDialog.title = "¿Quitar " + name + " de Descargas?"
-        removeDialog.detail = diskText + " en disco."
-        removeDialog.open()
+        removeDialog.ask("¿Quitar " + name + " de Descargas?", diskText + " en disco.",
+                         bin => bin ? downloads.trashSeries(slug) : downloads.forgetSeries(slug))
+    }
+
+    // ---- Choosing several series, for one action on all of them
+
+    readonly property bool selecting: picks.count > 0
+    readonly property bool selectionBarVisible: selecting
+    DownloadsSelection {
+        id: picks
+        downloads: page.downloads
+        later: page.later
+        onRemovalAsked: (question, detail, action) => {
+            if (section === DownloadsSelection.Line)
+                confirm.ask(question, detail, action, "Seguir descargando", () => confirmRemoval(), true)
+            else
+                removeDialog.ask(question, detail, bin => confirmRemoval(bin))
+        }
+    }
+    // By the menu of a series: the keyboard stays on it, for Esc and the space bar.
+    function chooseBy(part, slug) {
+        picks.choose(part, slug)
+        const reason = InputModality.reason
+        if (part === DownloadsSelection.Line && slug === downloads.headerSlug)
+            lead.focusTitle(reason)
+        else
+            parts.some(section => section.part === part && section.focusSeries(slug, reason))
+    }
+    // All of the section with the keyboard or, without it there, of the one that is being chosen
+    // from or the first one with something.
+    function chooseAll() {
+        const open = parts.filter(section => section.open)
+        const within = open.find(section => holds(focused, section))
+        const leads = led && (within === undefined ? holds(focused, lead) || holds(focused, leadFold) || !selecting : false)
+        picks.chooseAll(within !== undefined ? within.part : leads ? DownloadsSelection.Line
+                            : selecting ? picks.section : open[0]?.part ?? DownloadsSelection.None)
+        // For Esc to let go of them.
+        if (!holds(focused, page))
+            page.forceActiveFocus(InputModality.reason)
+    }
+    Keys.onEscapePressed: event => {
+        event.accepted = selecting
+        picks.clear()
+    }
+    Keys.onDeletePressed: event => {
+        event.accepted = selecting
+        if (selecting)
+            picks.remove()
+    }
+    Shortcut {
+        enabled: page.visible && (page.led || page.parts.some(section => section.open))
+        sequences: [StandardKey.SelectAll]
+        onActivated: page.chooseAll()
+    }
+
+    // Who had the keyboard in the page before the bar took it, and its place: it goes back there with
+    // the bar.
+    property Item seat: null
+    property SeriesSection seatPart: null
+    property int seatIndex: 0
+    property bool barHeld: false
+    onSelectingChanged: {
+        scroll.makeRoom()
+        if (!selecting && barHeld)
+            Qt.callLater(leaveBar)
+    }
+    function leaveBar() {
+        barHeld = false
+        if (selecting || holds(focused, page) && focused.enabled)
+            return
+        const reason = InputModality.reason
+        if (seat !== null && seat.visible && seat.enabled)
+            seat.forceActiveFocus(reason)
+        else if (seatPart?.open)
+            seatPart.focusRow(seatIndex, reason)
+        else if (led)
+            lead.focusTitle(reason)
+        else
+            header.focusFirst(reason)
     }
 
     // ↑ and ↓ go from a section to the next one open.
@@ -115,6 +190,14 @@ Item {
         return false
     }
     onFocusedChanged: {
+        if (holds(focused, chosenBar)) {
+            barHeld = true
+        } else if (holds(focused, page)) {
+            barHeld = false
+            seat = focused
+            seatPart = parts.find(section => holds(focused, section)) ?? null
+            seatIndex = seatPart?.indexHolding(focused) ?? 0
+        }
         if (holds(focused, lead) || holds(focused, leadFold)) {
             leadSeat = focused
             leadHeld = true
@@ -247,12 +330,27 @@ Item {
         anchors.fill: parent
         clip: true
         contentWidth: width
-        contentHeight: sections.y + sections.height + 40
+        contentHeight: whole + room
         boundsBehavior: Flickable.StopAtBounds
         // A mouse drag moves a series or takes a file, not the page; the wheel scrolls it.
         acceptedButtons: Qt.NoButton
-        onContentYChanged: Qt.callLater(page.pickAnchor)
+        onContentYChanged: {
+            Qt.callLater(page.pickAnchor)
+            Qt.callLater(makeRoom)
+        }
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+
+        // Under the last row there is room for the bar of the chosen ones. As the bar goes that stays
+        // for as long as it is on view: nothing moves for it.
+        readonly property real whole: sections.y + sections.height + 40
+        property real room: 0
+        function makeRoom() {
+            room = page.selecting ? 44 : Math.max(0, Math.min(room, contentY + height - whole))
+        }
+        onWholeChanged: Qt.callLater(makeRoom)
+        onHeightChanged: Qt.callLater(makeRoom)
+        // What it covers.
+        readonly property real pinnedBottom: page.selecting ? 60 : 0
 
         Column {
             id: sections
@@ -278,10 +376,11 @@ Item {
                 beyond: scroll.width - sections.x - width
                 downloads: page.downloads
                 settings: page.app.settings
+                selection: picks
                 expanded: page.expanded[page.downloads.headerSlug] === true
                 onToggled: page.toggle(page.downloads.headerSlug)
                 onAnimeRequested: page.openAnime(page.downloads.headerSlug)
-                onMenuRequested: (row, anchor) => seriesMenu.showFor(row, anchor, false)
+                onMenuRequested: (row, anchor) => seriesMenu.showFor(row, anchor, false, lead.chosen)
                 onLimitRequested: header.openLimit()
             }
 
@@ -324,6 +423,7 @@ Item {
                 view: scroll
                 viewTop: sections.viewTop - y
                 downloads: page.downloads
+                selection: picks
                 compact: page.compact
                 unfolded: page.expanded
                 onSeriesToggled: slug => page.toggle(slug)
@@ -331,7 +431,7 @@ Item {
                     if (section.later)
                         laterMenu.showFor(row, anchor)
                     else
-                        seriesMenu.showFor(row, anchor, finished)
+                        seriesMenu.showFor(row, anchor, finished, row.chosen)
                 }
                 onEpisodeMenuRequested: (series, episode, anchor) => {
                     if (section.later) {
@@ -491,10 +591,20 @@ Item {
         veil: Math.max(0, Math.min(1, scroll.contentY / 60))
     }
 
+    RisingBar {
+        id: chosenBar
+        up: page.selecting
+        sourceComponent: ChosenSeries {
+            available: page.width - 2 * Theme.section
+            selection: picks
+        }
+    }
+
     SeriesMenu {
         id: seriesMenu
         downloads: page.downloads
         onAnimeRequested: slug => page.openAnime(slug)
+        onChooseRequested: slug => page.chooseBy(finished ? DownloadsSelection.Completed : DownloadsSelection.Line, slug)
         onCancelRequested: (slug, name, consequence, count) => page.askCancel(slug, name, consequence, count)
         onRemoveRequested: (slug, name, files, diskText) => page.askRemove(slug, name, files, diskText)
     }
@@ -509,6 +619,7 @@ Item {
         id: laterMenu
         later: page.later
         onAnimeRequested: slug => page.openAnime(slug)
+        onChooseRequested: slug => page.chooseBy(DownloadsSelection.Later, slug)
     }
     // How much it takes is looked for while it is there to be read.
     Binding {
@@ -522,12 +633,20 @@ Item {
     ModalDialog {
         id: removeDialog
 
-        property string slug
         property string detail
+        // Told whether the files go to the bin too.
+        property var action: null
+
+        function ask(question, detail, action) {
+            title = question
+            removeDialog.detail = detail
+            removeDialog.action = action
+            open()
+        }
 
         width: Math.min(Math.max(520, implicitFooterWidth), parent.width - 48)
         onOpened: removeButton.forceActiveFocus(InputModality.reason)
-        onAccepted: page.downloads.forgetSeries(slug)
+        onAccepted: action(false)
 
         Label {
             width: removeDialog.availableWidth
@@ -549,7 +668,7 @@ Item {
                 text: "Mover a la Papelera"
                 onClicked: {
                     removeDialog.close()
-                    page.downloads.trashSeries(removeDialog.slug)
+                    removeDialog.action(true)
                 }
             }
             Button {

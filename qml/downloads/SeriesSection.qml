@@ -10,6 +10,7 @@ Column {
 
     required property DownloadsView downloads
     required property DownloadSeriesModel series
+    required property DownloadsSelection selection
     // The page's scroll, and how far down this section its view starts.
     required property Flickable view
     property real viewTop: 0
@@ -25,6 +26,8 @@ Column {
     property alias tools: heading.tools
     property alias repeater: rows
     readonly property bool open: series.count > 0 && !folded
+    readonly property int part: later ? DownloadsSelection.Later
+                                : finished ? DownloadsSelection.Completed : DownloadsSelection.Line
 
     signal foldToggled()
     signal seriesToggled(string slug)
@@ -54,6 +57,19 @@ Column {
         }
         return false
     }
+
+    // Of the row that holds it, or -1.
+    function indexHolding(item) {
+        for (let up = item; up !== null && up !== root; up = up.parent) {
+            if (up instanceof SeriesRow)
+                return up.index
+        }
+        return -1
+    }
+
+    // What is folded away is not there to be chosen.
+    onFoldedChanged: selection.fold(series, folded)
+    Component.onCompleted: selection.fold(series, folded)
 
     visible: series.count > 0
     spacing: 2
@@ -96,6 +112,8 @@ Column {
                     id: row
                     width: list.width
                     downloads: root.downloads
+                    selection: root.selection
+                    part: root.part
                     finished: root.finished
                     later: root.later
                     compact: root.compact

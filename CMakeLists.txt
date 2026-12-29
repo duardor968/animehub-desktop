@@ -252,6 +252,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/Toast.qml
     qml/components/ViewSwitch.qml
     qml/components/WideTile.qml
+    qml/downloads/ChosenSeries.qml
     qml/downloads/DownloadBar.qml
     qml/downloads/DownloadOffer.qml
     qml/downloads/DownloadsHeader.qml

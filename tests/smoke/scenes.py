@@ -710,6 +710,59 @@ def downloads(app, shot):
         shot(app, name)
 
 
+# In line, over the row that would say the same of the library.
+def row_of(title, section="A continuación"):
+    return {"like": f"{title},", "role": "Button", "in_": {"label": section, "role": "List"}}
+
+
+@group("downloads-select")
+def downloads_select(app, shot):
+    """What can be done with several series at once: in line, for later and finished."""
+    app.page("Descargas")
+    app.js(f"contentY = {app.js('topOf(parts[0])', name='downloadsPage')} - 120", **DOWNLOADS)
+    app.settle()
+    shot(app, "none")
+    for title in ("Tatami to Uchūsen", "Usagi Kōjō"):
+        app.click(**row_of(title), held="Ctrl")
+    shot(app, "line")
+    app.click("Más opciones", in_={"type": "ChosenSeries"})
+    shot(app, "line-menu")
+    app.key("Esc")
+    app.hover("Seleccionar Origami Senki")
+    shot(app, "corner", hover=True)
+    app.key("Ctrl+A")
+    app.js("contentY = 0", **DOWNLOADS)
+    shot(app, "lead")
+    app.scroll(DOWNLOADS)
+    app.key("Delete")
+    shot(app, "cancel")
+    app.key("Esc", "Esc")
+    app.click(**row_of("Inu to Densha", "Completadas"), held="Ctrl")
+    app.click(**row_of("Kuroshio Delivery", "Completadas"))
+    shot(app, "finished")
+    app.key("Delete")
+    shot(app, "remove")
+    app.key("Esc", "Esc")
+    app.js("app.settings.downloadEpisodesStyle = 'compact'")
+    app.settle()
+    app.js(f"contentY = {app.js('topOf(parts[0])', name='downloadsPage')} - 120", **DOWNLOADS)
+    for title in ("Tatami to Uchūsen", "Usagi Kōjō"):
+        app.click(**row_of(title), held="Ctrl")
+    shot(app, "compact")
+
+
+@group("downloads-select-later", prepare=leave_for_later)
+def downloads_select_later(app, shot):
+    """The series chosen of what was left for later."""
+    app.page("Descargas")
+    app.js(f"contentY = {app.js('topOf(parts[2])', name='downloadsPage')} - 120", **DOWNLOADS)
+    app.settle()
+    app.click(**row_of("Nagisa no Orchestra", "Más tarde"), held="Ctrl")
+    shot(app, "one")
+    app.key("Ctrl+A")
+    shot(app, "all")
+
+
 @group("downloads-paused", settings={"downloads/queueRunning": "false"})
 def downloads_paused(app, shot):
     shot(app, "bar")

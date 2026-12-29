@@ -6,12 +6,13 @@ import AnimeHub.Controls
 
 // The series on top of Descargas: what it does and how far it is, its own actions and, while
 // something transfers, the speed of all the downloads: its figures and, along the foot and as far
-// as the window goes, its last minutes.
+// as the window goes, its last minutes. It is chosen as the rows under it, and goes with them.
 Item {
     id: root
 
     required property DownloadsView downloads
     required property AppSettings settings
+    required property DownloadsSelection selection
     property bool expanded: false
     // From its right side to the window's.
     property real beyond: 0
@@ -22,6 +23,8 @@ Item {
     signal menuRequested(var row, Item anchor)
     signal limitRequested()
 
+    readonly property bool selecting: selection.count > 0
+    readonly property bool chosen: selection.count > 0 && selection.holds(DownloadsSelection.Line, downloads.headerSlug)
     readonly property bool narrow: width < 1000
     readonly property bool moving: downloads.headerMode === DownloadsView.Active
     // The figures, beside the words of the series or, narrow, under them.
@@ -120,7 +123,19 @@ Item {
 
     // The button that is always there.
     function focusEpisodes(reason) { episodes.forceActiveFocus(reason) }
+    function focusTitle(reason) { heading.forceActiveFocus(reason) }
+    // With the pointer the keyboard comes along, for Esc and the space bar.
+    function choose(extend) {
+        focusTitle(Qt.MouseFocusReason)
+        selection.choose(DownloadsSelection.Line, downloads.headerSlug, extend)
+    }
 
+    // As on a row: with Ctrl or Mayús a click chooses, and with something chosen any does.
+    component Choosing: MouseArea {
+        anchors.fill: parent
+        onPressed: mouse => mouse.accepted = root.selecting || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+        onClicked: mouse => root.choose(mouse.modifiers & Qt.ShiftModifier)
+    }
     Item {
         id: subject
         // What its words have beside the figures, whether these are on view or not.
@@ -129,6 +144,8 @@ Item {
         width: root.narrow || !root.moving ? parent.width : parent.width - root.figuresRoom - 48
         height: Math.max(poster.height, words.implicitHeight)
 
+        HoverHandler { id: over }
+        Choosing {}
         RectangularShadow {
             anchors.fill: poster
             visible: !Tokens.contrast
@@ -144,11 +161,24 @@ Item {
             height: 153
             radius: 8
             source: root.downloads.headerPoster
-            Accessible.ignored: true
+            corner: mark
 
             // As its title; that one takes the keyboard.
             HoverHandler { cursorShape: Qt.PointingHandCursor }
             TapHandler { onTapped: root.animeRequested() }
+
+            Choosing {}
+            SelectionMark {
+                id: mark
+                size: 42
+                reach: 40
+                checked: root.chosen
+                hand: over
+                focused: heading.activeFocus && InputModality.keyboard
+                selecting: root.selecting
+                Accessible.name: "Seleccionar " + root.title
+                onChosen: extend => root.choose(extend)
+            }
         }
 
         Column {
@@ -169,11 +199,19 @@ Item {
                 font.pixelSize: Tokens.titleSize
                 font.weight: Font.DemiBold
                 Accessible.name: root.title + (root.line.length > 0 ? ", " + root.line.map(part => part[0]).join(" · ") : "")
+                                 + (root.chosen ? ", seleccionado" : "")
+                Keys.onSpacePressed: event => {
+                    if (!event.isAutoRepeat)
+                        root.selection.choose(DownloadsSelection.Line, root.downloads.headerSlug,
+                                              event.modifiers & Qt.ShiftModifier)
+                }
                 ToolTip.visible: hovered && label !== null && label.truncated
                 ToolTip.delay: Tokens.tooltipDelay
                 ToolTip.timeout: Tokens.tooltipTimeout
                 ToolTip.text: root.title
                 onClicked: root.animeRequested()
+
+                Choosing {}
             }
             Item {
                 width: parent.width
