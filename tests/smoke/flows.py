@@ -504,45 +504,70 @@ def moving_to_later(app):
 @flow("anime-steady", transfers=True, prepare=slow_downloads,
       settings={"downloads/concurrent": "1"})  # fmt: skip
 def anime_steady(app):
-    """Downloading from the page of a work moves neither its title nor its button nor the figures, in
-    any state of the downloads, with either word of the setting, at any size, with the bar of the
-    downloads below or without it."""
+    """Downloading from the page of a work moves neither its title nor its button, in any state of
+    the downloads, with either word of the setting, at any width, with the bar of the downloads below
+    or without it. What is under them moves only for the figures that come, and glides."""
     view = rows_of("Episodios")
-    outside = iter(("Mizu no Kioku", "Hikari no Tabi", "Nemuri Hime Kōban", "Fūrin Yokochō",
-                    "Oka no Ue no Radio", "Chiisana Chizu"))  # fmt: skip
+    widths = range(820, 1921, 20)
+    height = 768
 
     def places():
+        """Title and button at each width: a frame for each, which sends the window to the next."""
+        app.js(f"window.width = {widths[0]}; window.height = {height}")
         app.settle()
-        lead = app.js("lead.mapToItem(null, 0, 0).y", id="AnimeActions.buttons")
-        shown = app.find(id="AnimeActions.numbers")
-        return app.find(name="pageTitle")[0]["box"][1], lead, shown[0]["box"][1] if shown else None
+        code = f"""(() => {{
+            const window = root.Window.window, width = window.contentItem.width
+            const tools = root.tools ?? root.parent.children[1].children[0].item
+            if (width === window.width)
+                window.width = Math.min(width + {widths.step}, {widths[-1]})
+            return [width, ...[title, tools].map(item => item.mapToItem(null, 0, 0).y)]
+        }})()"""
+        at = {}
+        while widths[-1] not in at:
+            at |= {width: tuple(ys) for width, *ys in app.frames(code, name="pageTitle")}
+        expect(sorted(at) == list(widths), f"every width, not {sorted(at)}")
+        return at
 
     moved = []
-    for width, height in ((820, 700), (1366, 768), (1920, 1080)):
-        app.js(f"window.width = {width}; window.height = {height}")
-        for starts in ("true", "false"):
-            app.js(f"app.settings.enqueueStartsQueue = {starts}")
-            for title in ("Origami Senki", "Midori no Senro", "Tōdai no Futari", "Kinmokusei", next(outside)):
-                app.anime(title)
-                app.until("its page", lambda: app.js("page.view.loaded && page.view.batchDownloadText !== ''", **view))
-                was, said = places(), {app.js("page.view.primaryText", **view)}
-                for step in ("downloadUnwatched", "start", "pauseSeries", "resumeSeries"):
-                    if step == "start":
-                        if not app.js("page.view.batchDownloadText", **view):
-                            continue  # they started with the first press
-                        time.sleep(0.5)  # not the second press of a double one
-                        step = "downloadUnwatched"
-                    app.js(f"page.view.{step}()", **view)
-                    now = places()
-                    said.add(app.js("page.view.primaryText", **view))
-                    if now[:2] != was[:2] or None not in (was[2], now[2]) and now[2] != was[2]:
-                        moved.append(f"{title} {width} starts={starts} {step}: {was} -> {now}")
-                expect(len(said) > 1 or app.js("page.view.primaryText", **view).startswith("Ver"),
-                       f"{title} to change as it downloads, not {said}")  # fmt: skip
-                app.js("page.view.cancelSeries(true)", **view)
+    # Without figures, with them, with one episode left, a film, and one outside the library.
+    for starts, titles in (("true", ("Origami Senki", "Tōdai no Futari", "Mizu no Kioku")),
+                           ("false", ("Origami Senki", "Midori no Senro", "Kinmokusei"))):  # fmt: skip
+        app.js(f"app.settings.enqueueStartsQueue = {starts}")
+        for title in titles:
+            app.anime(title)
+            app.until("its page", lambda: app.js("page.view.loaded && page.view.batchDownloadText !== ''", **view))
+            was, said = places(), {app.js("page.view.primaryText", **view)}
+            for step in ("downloadUnwatched", "start", "pauseSeries", "resumeSeries"):
+                if step == "start":
+                    if not app.js("page.view.batchDownloadText", **view):
+                        continue  # they started with the first press
+                    time.sleep(0.5)  # not the second press of a double one
+                    step = "downloadUnwatched"
+                app.js(f"page.view.{step}()", **view)
+                now = places()
+                said.add(app.js("page.view.primaryText", **view))
+                off = [width for width in widths if now[width] != was[width]]
+                if off:
+                    moved.append(f"{title} starts={starts} {step}: at {off}, {was[off[0]]} -> {now[off[0]]}")
+            expect(len(said) > 1 or app.js("page.view.primaryText", **view).startswith("Ver"),
+                   f"{title} to change as it downloads, not {said}")  # fmt: skip
+            app.js("page.view.cancelSeries(true)", **view)
+            if app.sees(type="Toast"):
                 app.js("hide()", type="Toast")
-                app.until("no bar", lambda: not app.js("app.downloads.barVisible"))
+            app.until("no bar", lambda: not app.js("app.downloads.barVisible"))
     expect(not moved, "nothing moves:\n" + "\n".join(moved))
+
+    # On a narrow window the synopsis is under them: it glides, and only once.
+    app.js("window.width = 820; window.height = 700")
+    app.anime("Origami Senki")
+    app.settle()
+    time.sleep(0.2)  # what the page opened with is in its place
+    under = "mapToItem(null, 0, 0).y"
+    was = app.js(under, type="Synopsis")
+    app.js("page.view.downloadUnwatched()", **view)
+    seen = [was, *app.frames(under, type="Synopsis")]
+    expect(seen == sorted(seen) and seen[-1] > was, f"the synopsis goes down, not {seen}")
+    expect(max(b - a for a, b in itertools.pairwise(seen)) < (seen[-1] - was) / 2, f"it glides, not {seen}")
 
 
 def left_with_an_hour(run, profile):

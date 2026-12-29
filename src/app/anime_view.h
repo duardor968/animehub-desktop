@@ -129,10 +129,6 @@ class AnimeView final : public QObject {
     // What asking for all of them says, the button's own text when they are the same ones:
     // "Descargar también los vistos (12)", "Añadir vistos a descargas (4)".
     Q_PROPERTY(QString missingText READ missingText NOTIFY actionChanged FINAL)
-    // All that the button that downloads and its figure may say from asking for the episodes until
-    // they are on disk, to leave them their room from the first; empty with nothing to ask for.
-    Q_PROPERTY(QStringList downloadTexts READ downloadTexts NOTIFY actionChanged FINAL)
-    Q_PROPERTY(QStringList transferTexts READ transferTexts NOTIFY actionChanged FINAL)
     Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
     Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
     Q_PROPERTY(double lastNumber READ lastNumber NOTIFY actionChanged)
@@ -266,8 +262,6 @@ public:
     [[nodiscard]] bool showSecondaryDownload() const;
     [[nodiscard]] QString batchDownloadText() const;
     [[nodiscard]] QString missingText() const;
-    [[nodiscard]] QStringList downloadTexts() const;
-    [[nodiscard]] QStringList transferTexts() const;
     [[nodiscard]] int missingCount() const {
         return static_cast<int>(summary_.missing.numbers.size());
     }
@@ -448,8 +442,7 @@ private:
         int place = 0;                      // queued: its place among those waiting for a slot
         DownloadRequests::Offer missing;
         DownloadRequests::Offer unwatchedMissing;
-        int held = 0;    // left for later
-        int toStore = 0; // not watched and not on disk, whatever its download
+        int held = 0; // left for later
         int watched = 0;
         int onDisk = 0;
         qint64 diskBytes = 0;

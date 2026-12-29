@@ -23,10 +23,12 @@ Item {
     readonly property real posterWidth: roomy ? 158 : 108
     readonly property real posterHeight: Math.round(posterWidth * 1.42)
     // The buttons of the toolbar, or null while it is not here, and where they start.
-    readonly property Item tools: doing.item as Item
+    readonly property AnimeActions tools: doing.item as AnimeActions
     readonly property real toolsY: words.y + doing.y
-    // The least height all of it fits in.
-    readonly property real needed: clear + 8 + Tokens.controlHeight + 8 + Math.max(posterHeight, words.height)
+    // The least height all of it fits in, but for the figures that do not go in one line: those go
+    // on under it. One line has its room with none yet, for nothing to move when the first comes.
+    readonly property real needed: clear + 8 + Tokens.controlHeight + 8 + Math.max(posterHeight, words.height - extra)
+    readonly property real extra: Math.max(0, (tools?.height ?? 0) - (tools?.lineHeight ?? 0))
 
     signal genreSelected(string slug)
 
@@ -53,6 +55,7 @@ Item {
     Picture {
         id: poster
         anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.extra
         width: root.posterWidth
         height: root.posterHeight
         radius: 10
@@ -71,7 +74,7 @@ Item {
         anchors.leftMargin: 24
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: doing.active ? doing.y + doing.height : genres.visible ? genres.y + genres.height : facts.y + facts.height
+        height: doing.active ? doing.y + Math.max(doing.height, root.tools?.lineHeight ?? 0) : genres.visible ? genres.y + genres.height : facts.y + facts.height
 
         Control {
             id: title

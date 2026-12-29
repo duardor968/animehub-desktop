@@ -584,7 +584,6 @@ AnimeView::Summary AnimeView::summarize() const {
         const bool watched = episode.state == WatchState::Watched;
         summary.watched += watched ? 1 : 0;
         summary.watching = summary.watching || episode.state == WatchState::Watching;
-        summary.toStore += !watched && episode.filePath.isEmpty() ? 1 : 0;
         if (!episode.filePath.isEmpty()) {
             ++summary.onDisk;
             summary.diskBytes += episode.fileSize;
@@ -1044,37 +1043,6 @@ QString AnimeView::missingText() const {
     return display::downloadLabel(
         later, also ? QStringLiteral("también los vistos") : QStringLiteral("vistos"),
         static_cast<int>(numbers.size()));
-}
-
-QStringList AnimeView::downloadTexts() const {
-    const int count = summary_.toStore;
-    if (count == 0) {
-        return {};
-    }
-    if (single()) {
-        return {filmText(requests_.later()), filmText(false),
-                QStringLiteral("Reanudar la descarga"), QStringLiteral("Reintentar la descarga")};
-    }
-    const auto what = count == 1 ? QStringLiteral("ep. ") + display::episodeNumber(lastNumber())
-                                 : QStringLiteral("restantes");
-    return {display::downloadLabel(requests_.later(), what, count == 1 ? 0 : count),
-            display::downloadLabel(false, what, count == 1 ? 0 : count),
-            QStringLiteral("Reanudar descargas"), QStringLiteral("Reintentar fallidos")};
-}
-
-QStringList AnimeView::transferTexts() const {
-    const int count = summary_.toStore;
-    if (count == 0) {
-        return {};
-    }
-    if (single()) {
-        return {QStringLiteral("Para más tarde"), QStringLiteral("Buscando el archivo…"),
-                QStringLiteral("En pausa · ") + percent(1)};
-    }
-    return {QStringLiteral("Para más tarde · %1").arg(count),
-            QStringLiteral("Descargando · %1/%1").arg(count),
-            QStringLiteral("Buscando el archivo…"),
-            display::shortEpisode(lastNumber()) + QStringLiteral(" · Descargando")};
 }
 
 QString AnimeView::filmText(bool later) const {

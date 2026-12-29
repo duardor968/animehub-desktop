@@ -387,7 +387,7 @@ Item {
             id: animeHero
             x: page.side
             width: page.contentWidth
-            height: page.heroHeight(needed)
+            height: page.heroHeight(needed) + extra
             view: page.view
             origin: page.origin
             clear: page.clear
