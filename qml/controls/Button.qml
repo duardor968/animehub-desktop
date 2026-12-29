@@ -25,6 +25,7 @@ T.Button {
     readonly property real iconWidth: label.iconShown ? Tokens.controlHeight : fullWidth
 
     readonly property bool primary: highlighted && !flat
+    readonly property alias ink: label.color
     readonly property bool bare: display === T.AbstractButton.IconOnly || narrowed
     property real margin: primary ? 22 : flat ? 14 : 18
 
@@ -62,7 +63,7 @@ T.Button {
         target: control
         bare: control.bare
         trailingIcon: control.trailingIcon
-        color: control.primary ? (control.enabled ? Tokens.accentInk : Tokens.inkAt(0.45))
+        color: control.primary ? (control.enabled ? face.ink : Tokens.inkAt(0.45))
                : !control.enabled ? Tokens.inkAt(0.34)
                : control.destructive ? Tokens.danger
                : control.flat && !control.checked && !control.hovered && !control.down && !(control.bare && control.barLine !== null) ? Tokens.secondary
@@ -70,6 +71,7 @@ T.Button {
     }
 
     background: Face {
+        id: face
         implicitWidth: implicitHeight
         implicitHeight: control.flat && control.barLine === null ? Tokens.quietHeight : Tokens.controlHeight
         target: control

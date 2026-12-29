@@ -27,14 +27,17 @@ Rectangle {
     property int tone: main && (enabled || !Tokens.contrast) ? Face.Main : over || down || ring.visible ? Face.Lit
                        : Face.Rest
 
+    // Under high contrast, the main one answers the pointer with its fill and its text swapped.
+    readonly property bool swapped: Tokens.contrast && main && enabled && (over || down)
+    readonly property color ink: swapped ? Tokens.accentFill : Tokens.accentInk
     readonly property bool bodied: barLine === null && !quiet
-    readonly property color fill: main ? (enabled ? (down ? Tokens.accentFillPressed : over ? Tokens.accentFillHover : Tokens.accentFill)
+    readonly property color fill: main ? (enabled ? (swapped ? Tokens.accentInk : down ? Tokens.accentFillPressed : over ? Tokens.accentFillHover : Tokens.accentFill)
                                                   : Tokens.contrast ? "transparent" : Qt.alpha(Tokens.accent, 0.28))
                                        : Tokens.layer(!enabled ? 0 : down ? 0.05 : over ? 0.13 : 0)
 
     color: bodied && !(main && enabled) ? Qt.tint(Tokens.body, fill) : fill
-    border.width: bodied && !(main && enabled) ? 1 : 0
-    border.color: Tokens.contrast ? Tokens.outlineOf(enabled) : Tokens.bodyEdge
+    border.width: swapped ? 2 : bodied && !(main && enabled) ? 1 : 0
+    border.color: swapped ? Tokens.accentFill : Tokens.contrast ? Tokens.outlineOf(enabled) : Tokens.bodyEdge
     topLeftRadius: roundStart ? Tokens.controlRadius : 0
     bottomLeftRadius: topLeftRadius
     topRightRadius: roundEnd ? Tokens.controlRadius : 0
@@ -75,7 +78,7 @@ Rectangle {
         target: face.target
         wanted: face.ringed
         anchors.margins: 2
-        border.color: face.main && face.enabled ? Tokens.accentInk : Tokens.focusRing
+        border.color: face.main && face.enabled ? face.ink : Tokens.focusRing
         topLeftRadius: face.roundStart ? Tokens.controlRadius - 2 : 4
         bottomLeftRadius: topLeftRadius
         topRightRadius: face.roundEnd ? Tokens.controlRadius - 2 : 4

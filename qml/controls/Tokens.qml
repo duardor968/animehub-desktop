@@ -46,11 +46,11 @@ QtObject {
     readonly property color muted: contrast ? contrastInk : dark ? "#a3a3a9" : "#5c5c65"
 
     // The accent marks the primary action, selection, keyboard focus and progress, nothing else.
-    // The filled tones keep white text at AA (4.6:1 at rest, 5.1:1 hovered).
+    // The filled tones keep white text at AA (4.6:1 at rest, 6.0:1 hovered).
     readonly property color accent: contrast ? contrastPick : "#2f81f7"
     readonly property color accentFill: contrast ? contrastPick : "#1f6feb"
-    readonly property color accentFillHover: contrast ? contrastPick : "#1b68e2"
-    readonly property color accentFillPressed: contrast ? contrastPick : "#1859c4"
+    readonly property color accentFillHover: contrast ? contrastPick : "#195ecd"
+    readonly property color accentFillPressed: contrast ? contrastPick : "#134ba6"
     readonly property color accentInk: contrast ? contrastPickInk : "#ffffff"
     readonly property color accentText: contrast ? contrastInk : dark ? "#6ea8ff" : "#0b57d0"
     readonly property color focusRing: contrast ? contrastInk : dark ? "#5ea2ff" : "#1f6feb"
