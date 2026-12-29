@@ -3,6 +3,8 @@
 #include "display.h"
 
 #include <QDir>
+#include <QGuiApplication>
+#include <QStyleHints>
 
 #include <algorithm>
 #include <utility>
@@ -72,10 +74,13 @@ void DownloadRequests::ask(QList<Work> works, std::function<void()> then, bool c
         }
     }
     const bool starts = held.size() == episodes;
+    if (starts && pressedTwice(held)) {
+        return;
+    }
     const bool later = later_ && !starts;
     confirmed_ = [this, works, held, starts, then = std::move(then)] {
         if (starts) {
-            start(held);
+            release(held, false, {});
         } else {
             add(works);
         }
@@ -179,7 +184,21 @@ void DownloadRequests::add(const QList<Work>& works) {
     tell(std::move(moved), later_, false);
 }
 
+// The button that leaves an episode for later is the one that starts it from then on: the second
+// press of a double one is not for that.
+bool DownloadRequests::pressedTwice(const QList<qint64>& ids) const {
+    return qobject_cast<QGuiApplication*>(QCoreApplication::instance()) && left_at_.isValid() &&
+           left_at_.elapsed() < QGuiApplication::styleHints()->mouseDoubleClickInterval() &&
+           std::ranges::all_of(ids, [this](qint64 id) { return just_left_.contains(id); });
+}
+
 void DownloadRequests::start(const QList<qint64>& ids, bool force, const QString& left) {
+    if (!pressedTwice(ids)) {
+        release(ids, force, left);
+    }
+}
+
+void DownloadRequests::release(const QList<qint64>& ids, bool force, const QString& left) {
     Moved moved{.left = left};
     QStringList order;
     QHash<QString, std::pair<QString, QList<double>>> works;
@@ -293,7 +312,9 @@ void DownloadRequests::tell(Moved moved, bool later, bool force) {
             sentences.append(hour(settings.heldStart));
         }
         way_out = QStringLiteral("Descargar");
-        proceed_ = [this, ids = moved.ids] { start(ids); };
+        proceed_ = [this, ids = moved.ids] { release(ids, false, {}); };
+        just_left_ = {moved.ids.cbegin(), moved.ids.cend()};
+        left_at_.start();
     } else if (force) {
         sentences.append(what + (one ? QStringLiteral(" con la descarga forzada")
                                      : QStringLiteral(" con las descargas forzadas")));

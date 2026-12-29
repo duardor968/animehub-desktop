@@ -7,7 +7,9 @@
 #include "support/library_test_support.h"
 
 #include <QDir>
+#include <QGuiApplication>
 #include <QSignalSpy>
+#include <QStyleHints>
 #include <QTest>
 
 #include <functional>
@@ -163,6 +165,37 @@ class DownloadRequestsTest final : public QObject {
     }
 
 private slots:
+    void init() {
+        QGuiApplication::styleHints()->setMouseDoubleClickInterval(0); // each press is its own
+    }
+
+    // The button that leaves an episode for later starts it from then on: a double press on it
+    // leaves it there, and its notice still starts it at once.
+    void aDoublePressLeavesItForLater() {
+        World w;
+        QVERIFY(w.open(true, Queue::Paused));
+        QGuiApplication::styleHints()->setMouseDoubleClickInterval(60'000);
+        const auto held = [&w](double number) {
+            const auto task = w.f.manager->activeTaskFor(kRun, number);
+            return task && task->held;
+        };
+        w.page->download(2);
+        w.page->download(2);
+        QVERIFY(held(2));
+        QCOMPARE(w.told.size(), 1);
+        w.page->requests()->proceed();
+        QVERIFY(!held(2));
+        w.page->download(3);
+        QTRY_COMPARE(w.library->selection({kRun}).value(QStringLiteral("missing")).toInt(), 1);
+        w.library->downloadPendingOf(kRun); // a press on something else
+        QVERIFY(!held(3));
+        w.page->download(1);
+        QVERIFY(held(1));
+        QGuiApplication::styleHints()->setMouseDoubleClickInterval(0);
+        w.page->download(1);
+        QVERIFY(!held(1));
+    }
+
     void everyWaySaysTheSame_data() {
         ways();
     }

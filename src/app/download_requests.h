@@ -4,7 +4,9 @@
 #include "downloads/download_manager.h"
 #include "library/library_service.h"
 
+#include <QElapsedTimer>
 #include <QObject>
+#include <QSet>
 #include <qqmlintegration.h>
 
 #include <functional>
@@ -85,6 +87,8 @@ private:
         QString left; // what was not taken, and why
     };
 
+    [[nodiscard]] bool pressedTwice(const QList<qint64>& ids) const;
+    void release(const QList<qint64>& ids, bool force, const QString& left);
     void add(const QList<Work>& works);
     void tell(Moved moved, bool later, bool force);
     void takeBack(const Moved& moved);
@@ -92,6 +96,8 @@ private:
     downloads::DownloadManager& downloads_;
     library::LibraryService& library_;
     bool later_ = false;
+    QSet<qint64> just_left_; // for later, at that time
+    QElapsedTimer left_at_;
     std::function<void()> confirmed_;
     std::function<void()> undo_;
     std::function<void()> proceed_;

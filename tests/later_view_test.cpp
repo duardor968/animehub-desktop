@@ -4,7 +4,9 @@
 #include "support/library_dump.h"
 #include "support/sized_videos.h"
 
+#include <QGuiApplication>
 #include <QSignalSpy>
+#include <QStyleHints>
 #include <QTest>
 
 using namespace animehub;
@@ -93,6 +95,7 @@ class LaterViewTest final : public QObject {
 
 private slots:
     void init() {
+        QGuiApplication::styleHints()->setMouseDoubleClickInterval(0); // each press is its own
         f_.init();
         f_.enqueueStartsQueue = false;
         f_.manager->setQueueRunning(false); // what goes in line stays there
