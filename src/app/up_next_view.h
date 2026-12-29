@@ -122,6 +122,8 @@ signals:
     void undoable(const QString& text);
     // The same of what the list shows by itself: one that changed place.
     void quietlyUndoable(const QString& text);
+    // Nothing was left of it to take back.
+    void undoDeclined();
 
 private:
     friend struct RowReconcile;
@@ -166,8 +168,9 @@ private:
                                 const QString& after) const;
     void put(const QString& slug, const QList<double>& numbers, library::UpNext::Place place);
     void moveRow(int from, int to);
-    // Puts the list back as `backup` has it, when it is asked for.
-    void keepUndo(const library::UpNextBackup& backup);
+    // Those that changed place go back to theirs, but for the ones that have left the list since.
+    // Whether there was any; nothing if it could not be written, which is said.
+    std::optional<bool> moveBack(library::UpNextBackup backup);
     void taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text);
     void playRows(int first, bool skipping);
     [[nodiscard]] DownloadRequests::Work askedOf(const library::UpNextEpisode& episode,

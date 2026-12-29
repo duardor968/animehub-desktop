@@ -25,7 +25,6 @@ Item {
                                                         : Accessible.AnnouncementPoliteness.Polite)
     }
 
-    readonly property alias text: label.text
     property bool shown: false
     property bool problem: false
     property string actionText

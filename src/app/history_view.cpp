@@ -454,7 +454,11 @@ void HistoryView::removed(const storage::Stored<int>& removal, const QString& te
 }
 
 void HistoryView::undo() {
-    if (removal_ == 0 || writing_) {
+    if (writing_) {
+        emit undoDeclined();
+        return;
+    }
+    if (removal_ == 0) {
         return;
     }
     writing_ = true;

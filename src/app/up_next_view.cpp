@@ -426,17 +426,30 @@ void UpNextView::put(const QString& slug, const QList<double>& numbers, UpNext::
     applyChanges();
     // A work that came into the library with them goes back to where it was.
     undo_ = [this, &list, slug, numbers, added = *added, backup = *backup] {
-        bool gone = true;
+        bool any = false;
         for (const auto number : numbers) {
             const EpisodeKey key{.slug = slug, .number = number};
-            if (gone && !backup.chosen.contains(key)) {
-                gone = report(list.remove(key).transform([](const auto&) {}));
+            if (backup.chosen.contains(key)) {
+                continue;
             }
+            const auto gone = list.remove(key);
+            if (!report(gone.transform([](const auto&) {}))) {
+                return;
+            }
+            any = any || !gone->empty();
         }
-        if (gone && report(list.restore(backup))) {
-            report(library_.undo(added).transform([](bool) {}));
+        const auto moved = moveBack(backup);
+        if (!moved) {
+            return;
+        }
+        const auto undone = library_.undo(added);
+        if (!report(undone.transform([](bool) {}))) {
+            return;
         }
         reload();
+        if (!any && !*moved && !*undone) {
+            emit undoDeclined();
+        }
     };
     const bool first = place == UpNext::Place::First;
     if (numbers.size() > 1) {
@@ -486,17 +499,36 @@ void UpNextView::move(int from, int to) {
                                                   : std::nullopt))) {
         moveRow(from, to);
         summarize();
-        keepUndo(*backup);
+        undo_ = [this, backup = *backup] {
+            const auto moved = moveBack(backup);
+            if (!moved) {
+                return;
+            }
+            reload();
+            if (!*moved) {
+                emit undoDeclined();
+            }
+        };
         emit quietlyUndoable(named(key, QStringLiteral("Movido en la lista de reproducción"),
                                    QStringLiteral(" movido en la lista de reproducción")));
     }
 }
 
-void UpNextView::keepUndo(const library::UpNextBackup& backup) {
-    undo_ = [this, backup] {
-        report(library_.repository().upNext().restore(backup));
-        reload();
-    };
+std::optional<bool> UpNextView::moveBack(library::UpNextBackup backup) {
+    auto& list = library_.repository().upNext();
+    for (const auto& key : QSet(backup.chosen)) {
+        const auto there = list.backUp(key.slug, {key.number});
+        if (!report(there.transform([](const auto&) {}))) {
+            return std::nullopt;
+        }
+        if (there->empty()) {
+            backup.chosen.remove(key);
+        }
+    }
+    if (!report(list.restore(backup))) {
+        return std::nullopt;
+    }
+    return !backup.empty();
 }
 
 void UpNextView::taken(const storage::Stored<library::UpNextBackup>& backup, const QString& text) {
@@ -508,7 +540,11 @@ void UpNextView::taken(const storage::Stored<library::UpNextBackup>& backup, con
     if (backup->empty()) {
         return;
     }
-    keepUndo(*backup);
+    undo_ = [this, backup = *backup] {
+        if (report(library_.repository().upNext().restore(backup))) {
+            reload();
+        }
+    };
     emit undoable(text);
 }
 

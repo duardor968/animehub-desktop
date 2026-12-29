@@ -210,6 +210,41 @@ private slots:
         QCOMPARE(said_, QStringList());
     }
 
+    // What was put in it, or moved, and has been watched since does not come back, and nothing is
+    // said to have; of several, those still there go.
+    void whatHasLeftIsNotTakenBack() {
+        const QSignalSpy declined(view_.get(), &UpNextView::undoDeclined);
+        const auto watched = [this](double number, const QString& left) {
+            QVERIFY(f_->service->markWatched(kFrieren, number));
+            QTRY_COMPARE(order(), left);
+            view_->undo();
+            QCOMPARE(order(), savedOrder());
+        };
+        view_->append(kDandadan, {4});
+        view_->append(kFrieren, {1});
+        watched(1, QStringLiteral("dandadan4"));
+        QCOMPARE(declined.size(), 1);
+        QCOMPARE(order(), QStringLiteral("dandadan4"));
+
+        view_->append(kFrieren, {2});
+        view_->move(1, 0);
+        watched(2, QStringLiteral("dandadan4"));
+        QCOMPARE(declined.size(), 2);
+        QCOMPARE(order(), QStringLiteral("dandadan4"));
+
+        view_->append(kFrieren, {3});
+        view_->playNext(kFrieren, {3}); // there already: it moves
+        watched(3, QStringLiteral("dandadan4"));
+        QCOMPARE(declined.size(), 3);
+        QCOMPARE(order(), QStringLiteral("dandadan4"));
+
+        view_->append(kFrieren, {4, 5});
+        watched(4, QStringLiteral("dandadan4 frieren5"));
+        QCOMPARE(declined.size(), 3);
+        QCOMPARE(order(), QStringLiteral("dandadan4"));
+        QCOMPARE(said_, QStringList());
+    }
+
     // One of a work that is not in the library brings it, as marking it does.
     void keepsItsWorkInTheLibrary() {
         library::AnimeRecord seen;

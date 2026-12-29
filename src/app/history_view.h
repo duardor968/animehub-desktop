@@ -120,6 +120,8 @@ signals:
     // undo() brought back a line, or all of them, from this row on.
     void lineRestored(int row);
     void undoable(const QString& text);
+    // Not while another change is being written.
+    void undoDeclined();
     void message(const QString& text, bool problem);
 
 private:

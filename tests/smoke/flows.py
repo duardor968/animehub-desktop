@@ -1866,10 +1866,12 @@ def undo_joined(app):
     app.key("Ctrl+z")
     app.settle()
     expect(not app.sees(like="Deshecho"), "with a download of it going since, nothing said to come back")
+    expect(app.sees("Añadido a la biblioteca") and app.sees("Abrir"), "and what was said before still there")
     expect(count(app, joined) == works + 1, "and it stays")
 
 
-@flow("undo-download", settings={"downloads/enqueueStartsQueue": "false"})
+@flow("undo-download", transfers=True, prepare=slow_downloads,
+      settings={"downloads/enqueueStartsQueue": "false"})  # fmt: skip
 def undo_download(app):
     """What is done with downloads is the last change as any other: Ctrl+Z takes it back with its
     notice gone, and what changed nothing leaves the one before it to take back."""
@@ -1880,6 +1882,10 @@ def undo_download(app):
 
     def ask():
         app.js(f"app.library.downloadWork('{slug}', '{SECOND}', '', [1, 2])")
+
+    def start():
+        time.sleep(0.5)  # not the second press of a double one
+        app.js(f"app.later.start('{slug}')")
 
     def takes_back(what):
         app.js("hide()", type="Toast")
@@ -1899,7 +1905,7 @@ def undo_download(app):
     app.until("out of Descargas", lambda: not states(app, SECOND))
 
     ask()
-    app.js(f"app.later.start('{slug}')")
+    start()
     app.until("in line", lambda: len(states(app, SECOND)) == 2 and not held())
     app.js(f"app.downloads.moveToLater('{slug}')")
     app.until("for later", lambda: held() == 2)
@@ -1908,7 +1914,7 @@ def undo_download(app):
 
     # Asked again, there they are: the last thing done is still what came before.
     app.js(f"app.downloads.moveToLater('{slug}', 0)")
-    app.js(f"app.later.start('{slug}')")
+    start()
     app.until("in line once more", lambda: not held())
     app.js("app.settings.enqueueStartsQueue = true")
     ask()
@@ -1926,7 +1932,7 @@ def undo_download(app):
     takes_back("Añadido a favoritos")
 
     # Cancelled from the page of the work, which nothing takes back: nor what was before it.
-    app.js(f"app.later.start('{slug}')")
+    start()
     app.until("in line for its page", lambda: not held())
     app.anime(SECOND)
     app.js("page.view.cancelSeries(true)", **rows_of("Episodios"))

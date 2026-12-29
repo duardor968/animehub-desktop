@@ -483,7 +483,10 @@ ApplicationWindow {
 
     Connections {
         target: window.app
-        function onMessage(text, problem) { toast.show(text, problem) }
+        function onMessage(text, problem) {
+            window.undoAnswered = true
+            toast.show(text, problem)
+        }
         function onPostUpdateReady(version) {
             if (!window.visible) {
                 window.pendingPostUpdateVersion = version
@@ -521,16 +524,17 @@ ApplicationWindow {
         const { model, text } = lastChange
         if (model === window.app.storage && model.busy)
             return // still moving what came before
-        // First: what does not come back is said over it. Almacenamiento tells what did, once back.
-        if (model !== window.app.storage)
-            toast.show(undone + text)
+        undoAnswered = false
         takeBack(model)
+        // Almacenamiento tells what came back once it has.
+        if (!undoAnswered && model !== window.app.storage)
+            toast.show("Deshecho · " + text)
     }
-    readonly property string undone: "Deshecho · "
-    // There was nothing left of it to take back. Why it could not be, if that is what is said, stays.
-    function unsay() {
-        if (toast.text.startsWith(undone))
-            toast.hide()
+    // The change being taken back has said how it went, or that nothing was left of it.
+    property bool undoAnswered: false
+    function declined() {
+        undoAnswered = true
+        withdraw()
     }
 
     // What a model tells the user: how something went, with the way to undo it or to open what was
@@ -543,6 +547,7 @@ ApplicationWindow {
         target: model
         ignoreUnknownSignals: true
         function onMessage(text, problem) {
+            window.undoAnswered = true
             if (!quiet)
                 toast.show(text, problem)
         }
@@ -562,7 +567,7 @@ ApplicationWindow {
             window.lastChange = null
             window.withdraw()
         }
-        function onUndoDeclined() { window.unsay() }
+        function onUndoDeclined() { window.declined() }
         function onAddedToLibrary(slug, text) {
             if (window.app.place !== "anime/" + slug)
                 toast.show(text, false, "Abrir", () => window.openAnime(slug))
@@ -595,13 +600,14 @@ ApplicationWindow {
         target: model
         function onTold(text, wayOut, change, problem, again) {
             const asked = model
+            window.undoAnswered = true
             if (change !== "" && !again)
                 window.changed(asked, change)
             const last = change !== "" && window.lastChange?.model === asked
             toast.show(text, problem, last ? "Deshacer" : "", () => window.takeBack(asked),
                        wayOut, () => asked.proceed())
         }
-        function onUndoDeclined() { window.unsay() }
+        function onUndoDeclined() { window.declined() }
         function onConfirmationNeeded(title, text, action) {
             const asked = model
             downloadsDialog.ask(title, text, action, "Cancelar", () => asked.confirm())

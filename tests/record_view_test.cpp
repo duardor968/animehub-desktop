@@ -219,6 +219,17 @@ private slots:
         view.remove(99);
         view.undo(); // nothing to undo
         QCOMPARE(view.rowCount(), 5);
+        // Nor what was removed before, while all of it goes.
+        const QSignalSpy declined(&view, &HistoryView::undoDeclined);
+        view.remove(1);
+        view.clear();
+        view.undo();
+        QCOMPARE(declined.size(), 1);
+        QTRY_VERIFY(view.empty());
+        QTRY_COMPARE(undoable.last().first().toString(), QStringLiteral("Historial borrado"));
+        view.undo();
+        QTRY_COMPARE(view.rowCount(), 4);
+        QCOMPARE(declined.size(), 1);
     }
 
     // What «Deshacer» brings back is said by its row, wherever it is by then; End reads it all.
