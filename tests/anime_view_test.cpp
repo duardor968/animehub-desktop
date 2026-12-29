@@ -1003,6 +1003,20 @@ private slots:
         g.library->announce(QStringLiteral("a"));
         QCOMPARE(action(g), QStringLiteral("Mover a la Papelera · 1,0 GB"));
 
+        // A special that nobody announced and is yet to be seen, though it is not on the disk.
+        Fixture s;
+        QVERIFY(s.open(api::AnimeStatus::Finished, 0, 3));
+        anime = s.repo->anime(QStringLiteral("a"))->value();
+        anime.episodeCount = 2;
+        QVERIFY(s.repo->saveSnapshot(anime) && s.watch(1) && s.watch(2) && s.store(1) &&
+                s.store(2));
+        s.show();
+        QCOMPARE(action(s), QString());
+        QCOMPARE(value(s.view->figures(), on_disk), QStringLiteral("2/3 · 2,0 GB"));
+        QVERIFY(s.watch(0));
+        s.library->announce(QStringLiteral("a"));
+        QCOMPARE(action(s), QStringLiteral("Mover a la Papelera · 2,0 GB"));
+
         // What is not there cannot be moved: a disk that is out, for one.
         QVERIFY(QFile::rename(g.root.filePath(QStringLiteral("a2.mkv")),
                               g.root.filePath(QStringLiteral("away.mkv"))));

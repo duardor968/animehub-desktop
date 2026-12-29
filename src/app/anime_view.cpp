@@ -1822,13 +1822,12 @@ QList<double> AnimeView::queuedNumbers() const {
 }
 
 bool AnimeView::canBeCleaned(const QSet<QString>& files) const {
-    // Nothing after the last one watched, either: an episode 0 counts as one of those it has.
-    const bool whole = record_ && record_->finished() && !record_->resumeNumber;
-    const auto& list = episodes_.episodes();
-    if (!whole || files.isEmpty() || !queuedNumbers().isEmpty() ||
-        std::ranges::any_of(list, [](const auto& episode) {
-            return !episode.filePath.isEmpty() && episode.state != WatchState::Watched;
-        })) {
+    // As many as were announced, and each of those there are: a special may be one more.
+    const bool whole = record_ && record_->finished() &&
+                       std::ranges::all_of(episodes_.episodes(), [](const auto& episode) {
+                           return episode.state == WatchState::Watched;
+                       });
+    if (!whole || files.isEmpty() || !queuedNumbers().isEmpty()) {
         return false;
     }
     // All of it goes: nothing on a disk that is out, nor what another episode needs.
