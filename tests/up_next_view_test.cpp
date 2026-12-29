@@ -391,8 +391,8 @@ private slots:
         view_->act(0);
         view_->downloadMissing();
         QCOMPARE(told.size(), 2);
-        QTRY_COMPARE(rows(), (QStringList{QStringLiteral("dandadan 4 · Para más tarde [start]"),
-                                          QStringLiteral("frieren 2 · Para más tarde [start]")}));
+        QTRY_COMPARE(rows(), (QStringList{QStringLiteral("dandadan 4 · En Descargas [start]"),
+                                          QStringLiteral("frieren 2 · En Descargas [start]")}));
         QCOMPARE(f_->manager->heldCount(), 2);
         QVERIFY(f_->manager->queueRunning());
         view_->act(0);

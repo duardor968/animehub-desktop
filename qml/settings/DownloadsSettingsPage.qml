@@ -107,7 +107,7 @@ SettingsPage {
     SettingRow {
         id: adding
         label: "Al añadir descargas"
-        detail: page.settings.enqueueStartsQueue ? "" : "Los episodios nuevos que se descargan solos empiezan igual"
+        info: "Los episodios nuevos que se descargan solos empiezan siempre."
 
         SettingChoice {
             model: ["Empezar", "Dejar para más tarde"]

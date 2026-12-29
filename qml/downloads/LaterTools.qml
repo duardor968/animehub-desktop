@@ -10,6 +10,7 @@ Row {
     required property LaterView later
 
     spacing: 2
+    rightPadding: -6 // ends where its rows do
 
     Button {
         id: hour

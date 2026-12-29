@@ -214,10 +214,9 @@ private slots:
         QCOMPARE(line(kFrieren), QStringLiteral("2 forced, 1 held"));
         QCOMPARE(line(kBebop), QStringLiteral("1 held"));
         QCOMPARE(line(kDandadan), QStringLiteral("1 in line"));
-        QCOMPARE(
-            told_.last(),
-            (QVariantList{QStringLiteral("Episodio 2 de Sousou no Frieren con la descarga forzada"),
-                          QString(), true, false}));
+        QCOMPARE(told_.last(),
+                 (QVariantList{QStringLiteral("Descarga forzada: episodio 2 de Sousou no Frieren"),
+                               QString(), true, false}));
         view_->requests()->undo();
         QCOMPARE(line(kFrieren), QStringLiteral("1 held, 2 held"));
         COMPARE_LIBRARY(everything(), before);

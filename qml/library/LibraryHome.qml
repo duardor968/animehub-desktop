@@ -280,7 +280,8 @@ Item {
                     }
 
                     visible: root.library.downloadCount > 1
-                    text: [whole, Theme.downloadLabel(root.library.pendingCount)].find(words => fits(words))
+                    text: [whole, Theme.downloadLabel(root.library.pendingCount)]
+                          .concat(Theme.addsForLater ? "Añadir " + root.library.pendingCount : []).find(words => fits(words))
                           ?? String(root.library.pendingCount)
                     Accessible.name: whole
                     ToolTip.visible: hovered && text !== whole

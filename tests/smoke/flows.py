@@ -353,6 +353,13 @@ def adding(app):
     app.until("how much they take", lambda: re.fullmatch(
         r"20 episodios · [\d,]+ .B", app.js("app.later.summary")))  # fmt: skip
     expect(held(FIRST) == 8 and held(THIRD) == 12, "and nothing of them started")
+
+    def end(label):
+        x, _, width, _ = app.find(label)[0]["box"]
+        return x + width
+
+    expect(end("Más opciones de Más tarde") == end(f"Más opciones de {FIRST}"), "its «⋯» over those of its rows")
+    expect(end("Descargar todo (20)") == end(f"Descargar, {FIRST}"), "and what downloads all over what downloads one")
     app.click("Pausar cola")
     app.click("Reanudar cola")
     expect(held(FIRST) == 8 and held(THIRD) == 12, "the queue is another thing")
@@ -2031,7 +2038,7 @@ def franchise_bar(app):
 @flow("home-narrow")
 def home_narrow(app):
     """However wide the list is, the button beside «Para descargar» leaves its title whole."""
-    said = set()
+    said, bare = set(), set()
     app.js("window.width = 960")
     for width in range(240, 481, 20):
         app.js(f"list.SplitView.preferredWidth = {width}", type="LibraryList")
@@ -2039,7 +2046,22 @@ def home_narrow(app):
         cut = app.js("truncated", label="Para descargar", type="Label", in_=HOME)
         expect(not cut, f"«Para descargar» whole beside a list {width} wide")
         said.update(app.find(like="Descargar 2", type="Button", in_=HOME)[0]["labels"])
+        if app.js("text", id="LibraryHome.all") == "295":
+            bare.add(width)
     expect("Descargar 295 episodios" in said and "Descargar 295" in said, f"as much as fits, not {said}")
+
+    # The longer word of the setting, which is not the number alone any sooner.
+    app.js("app.settings.enqueueStartsQueue = false")
+    said.clear()
+    for width in range(240, 481, 20):
+        app.js(f"list.SplitView.preferredWidth = {width}", type="LibraryList")
+        app.settle()
+        cut = app.js("truncated", label="Para descargar", type="Label", in_=HOME)
+        expect(not cut, f"«Para descargar» whole beside a list {width} wide")
+        text = app.js("text", id="LibraryHome.all")
+        said.add(text)
+        expect(text != "295" or width in bare, f"what it does said beside a list {width} wide")
+    expect("Añadir 295" in said, f"as much as fits, not {said}")
 
 
 def heading(app):
@@ -2592,6 +2614,12 @@ def preferences(app):
     app.key("Space")
     app.until("back with the keyboard, still on its box", lambda: "PIXELDRAIN" not in app.js(
         "app.settings.providerSwitches.filter(entry => !entry.checked).map(entry => entry.key).join()"))
+    height = app.js("height", id="DownloadsSettingsPage.adding")
+    app.click("Al añadir descargas", type="SettingChoice")
+    app.click("Dejar para más tarde", type="ItemDelegate")
+    app.until("for later", lambda: not app.js("app.settings.enqueueStartsQueue"))
+    app.settle()
+    expect(app.js("height", id="DownloadsSettingsPage.adding") == height, "the page still")
 
     app.send("update", text="available")
     app.click("Acerca de")

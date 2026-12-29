@@ -273,7 +273,6 @@ void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
 // The queue as it is now says why what went in waits, if it does.
 void DownloadRequests::tell(Moved moved, bool later, bool force) {
     const auto settings = downloads_.settings();
-    const bool one = moved.episodes == 1;
     const auto hour = [&moved](const QDateTime& at) {
         return display::startsAt(moved.episodes, at);
     };
@@ -316,8 +315,9 @@ void DownloadRequests::tell(Moved moved, bool later, bool force) {
         just_left_ = {moved.ids.cbegin(), moved.ids.cend()};
         left_at_.start();
     } else if (force) {
-        sentences.append(what + (one ? QStringLiteral(" con la descarga forzada")
-                                     : QStringLiteral(" con las descargas forzadas")));
+        const bool episode = what.startsWith(QStringLiteral("Episodio "));
+        sentences.append(QStringLiteral("Descarga forzada: ") +
+                         (episode ? what.first(1).toLower() + what.sliced(1) : what));
     } else {
         sentences.append(what + QStringLiteral(" en cola"));
         if (waits && !downloads_.queueRunning()) {

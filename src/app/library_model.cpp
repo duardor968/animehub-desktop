@@ -617,7 +617,7 @@ std::pair<QString, QString> LibraryModel::lineOf(const LibraryEntry& entry) cons
             return line(QStringLiteral("Para descargar"), pending);
         }
         if (!transfers.held.isEmpty()) {
-            return line(QStringLiteral("Para más tarde"), transfers.held);
+            return line(QStringLiteral("En Descargas"), transfers.held);
         }
     }
     return {captionOf(entry), {}};
