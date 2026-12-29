@@ -310,18 +310,8 @@ FocusScope {
         veil: root.blank ? 0 : root.listed ? table.item?.veil ?? 0 : posters.item?.veil ?? 0
     }
 
-    // Made with the first choice. It rises from the foot of the page, as over the episodes.
-    Loader {
-        property real raised: root.selecting ? 1 : 0
-        Behavior on raised { NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
-
-        active: false
-        visible: raised > 0
-        enabled: root.selecting
-        onEnabledChanged: if (enabled) active = true
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: raised * 20 - (1 - raised) * (height + 10)
+    RisingBar {
+        up: root.selecting
         sourceComponent: SelectionActions {
             available: root.width - 2 * Theme.section
             app: root.app

@@ -214,6 +214,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/Bone.qml
     qml/components/Card.qml
     qml/components/CardBones.qml
+    qml/components/ChosenBar.qml
     qml/components/ConfirmDialog.qml
     qml/components/DialogFoot.qml
     qml/components/EdgeProgress.qml
@@ -240,6 +241,7 @@ qt_add_qml_module(animehub-desktop
     qml/components/PinnedBar.qml
     qml/components/PlayDisc.qml
     qml/components/PosterCard.qml
+    qml/components/RisingBar.qml
     qml/components/SelectionMark.qml
     qml/components/SheetShadow.qml
     qml/components/Shelf.qml

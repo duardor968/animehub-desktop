@@ -1,25 +1,19 @@
 import QtQuick
-import QtQuick.Effects
 import AnimeHub
 import AnimeHub.Controls
 
-// What can be done with the chosen anime, floating over the foot of the page. Where it does not
-// fit, all but the main one goes to its «⋯», from the end.
-Item {
+// What can be done with the chosen anime.
+ChosenBar {
     id: root
 
     required property AppController app
     property var slugs: []
-    // The widest it may be.
-    property alias available: line.available
 
     readonly property LibraryModel library: app.library
     readonly property bool archive: library.archivedOnly
     // Read again as the library changes.
     readonly property var facts: library.total >= 0 ? library.selection(slugs) : ({})
 
-    signal cleared()
-    signal everythingChosen()
     signal franchiseRequested(var slugs, string title)
     signal removalRequested(var slugs, string title)
 
@@ -32,119 +26,57 @@ Item {
     function toggleLater() { library.setWatchLater(slugs, !facts.watchLater) }
     function remove() { removalRequested(slugs, facts.title) }
 
-    implicitWidth: line.implicitWidth
-    implicitHeight: line.implicitHeight
-    Accessible.role: Accessible.ToolBar
-    Accessible.name: amount.text
+    text: facts.chosen ?? ""
+    brief: facts.animes ?? ""
+    everything: slugs.length >= library.shownCount
+    yields: [later, star, removal]
+    overflow: more
 
-    RectangularShadow {
-        anchors.fill: parent
-        visible: !Tokens.contrast
-        radius: Tokens.controlRadius
-        blur: 28
-        offset: Qt.vector2d(0, 10)
-        color: Tokens.shadow
-        opacity: Tokens.dark ? 0.55 : 0.22
+    Button {
+        id: star
+        wanted: !root.archive
+        flat: true
+        text: favoriteEntry.text
+        onClicked: root.toggleFavorite()
     }
-    // It floats over text, which its body alone would let through.
-    Rectangle {
-        anchors.fill: parent
-        anchors.margins: 1
-        radius: Tokens.controlRadius - 1
-        color: Tokens.overlay
+    Button {
+        id: later
+        wanted: !root.archive
+        flat: true
+        text: laterEntry.text
+        onClicked: root.toggleLater()
     }
-    // Presses on its empty parts stay here.
-    MouseArea {
-        anchors.fill: parent
-        hoverEnabled: true
-        acceptedButtons: Qt.AllButtons
-        onWheel: wheel => wheel.accepted = false
+    Button {
+        id: removal
+        wanted: root.archive
+        flat: true
+        text: "Eliminar…"
+        onClicked: root.remove()
     }
-
-    Bar {
-        id: line
-        yields: [later, star, removal, every]
-        overflow: more
-
-        ToolButton {
-            id: close
-            icon.source: Theme.source(Theme.icon.cancel)
-            icon.width: 14
-            icon.height: 14
-            display: AbstractButton.IconOnly
-            text: "Salir de la selección (Esc)"
-            onClicked: root.cleared()
-        }
-        Label {
-            id: amount
-            // Where the franchises too do not fit, the animes they come to.
-            readonly property bool brief: root.available < close.fullWidth + leftPadding + rightPadding
-                                                           + Math.ceil(measure.advanceWidth(root.facts.chosen ?? ""))
-                                                           + (get.wanted ? get.fullWidth : 0) + more.fullWidth
-
-            anchors.verticalCenter: parent.verticalCenter
-            leftPadding: 16
-            rightPadding: 16
-            text: (brief ? root.facts.animes : root.facts.chosen) ?? ""
-            font.weight: Font.DemiBold
-            font.features: ({ "tnum": 1 })
-
-            FontMetrics { id: measure; font: amount.font }
-        }
-        Button {
-            id: every
-            wanted: root.slugs.length < root.library.shownCount
-            flat: true
-            text: "Seleccionar todo"
-            onClicked: root.everythingChosen()
-        }
-        Button {
-            id: star
-            wanted: !root.archive
-            flat: true
-            text: favoriteEntry.text
-            onClicked: root.toggleFavorite()
-        }
-        Button {
-            id: later
-            wanted: !root.archive
-            flat: true
-            text: laterEntry.text
-            onClicked: root.toggleLater()
-        }
-        Button {
-            id: removal
-            wanted: root.archive
-            flat: true
-            text: "Eliminar…"
-            onClicked: root.remove()
-        }
-        // As on the page of an anime.
-        Button {
-            id: get
-            wanted: !root.archive && root.facts.missing > 0
-            width: implicitWidth - line.lacking
-            highlighted: true
-            text: root.facts.downloadText ?? ""
-            icon.source: Theme.source(Theme.icon.download)
-            onClicked: root.library.downloadWorks(root.slugs, false)
-        }
-        Button {
-            wanted: root.archive
-            highlighted: true
-            text: "Restaurar"
-            Accessible.name: "Restaurar a la biblioteca"
-            onClicked: root.restore()
-        }
-        ToolButton {
-            id: more
-            wanted: !root.archive
-            icon.source: Theme.source(Theme.icon.more)
-            display: AbstractButton.IconOnly
-            text: "Más opciones"
-            Accessible.role: Accessible.ButtonMenu
-            onClicked: menu.show(more, true)
-        }
+    // As on the page of an anime.
+    Button {
+        wanted: !root.archive && root.facts.missing > 0
+        width: implicitWidth - root.lacking
+        highlighted: true
+        text: root.facts.downloadText ?? ""
+        icon.source: Theme.source(Theme.icon.download)
+        onClicked: root.library.downloadWorks(root.slugs, false)
+    }
+    Button {
+        wanted: root.archive
+        highlighted: true
+        text: "Restaurar"
+        Accessible.name: "Restaurar a la biblioteca"
+        onClicked: root.restore()
+    }
+    ToolButton {
+        id: more
+        wanted: !root.archive
+        icon.source: Theme.source(Theme.icon.more)
+        display: AbstractButton.IconOnly
+        text: "Más opciones"
+        Accessible.role: Accessible.ButtonMenu
+        onClicked: menu.show(more, true)
     }
 
     ActionMenu {
@@ -154,7 +86,7 @@ Item {
 
         MenuEntry {
             id: allEntry
-            wanted: every.folded
+            wanted: root.every.folded
             text: "Seleccionar todo"
             onTriggered: root.everythingChosen()
         }
