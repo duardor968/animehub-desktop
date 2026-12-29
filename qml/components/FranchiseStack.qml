@@ -337,6 +337,14 @@ Item {
         width: root.width
         height: root.height
 
+        // Between them what is seen is the page, not the poster.
+        Rectangle {
+            x: shelf.begins
+            width: Math.max(0, root.edge - x)
+            height: parent.height
+            visible: root.unfold > 0
+            color: Tokens.canvas
+        }
         // The shade it leaves on the poster.
         Rectangle {
             x: shelf.begins - width
