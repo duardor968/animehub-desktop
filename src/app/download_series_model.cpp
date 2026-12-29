@@ -340,10 +340,15 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
     }
     case ProblemTextRole:
         return row.problemText;
+    // Of the first one that has a way out of its own.
     case ProblemActionRole:
-        return row.problems.isEmpty() ? QString() : row.problems.first().action;
-    case ProblemActionTextRole:
-        return row.problems.isEmpty() ? QString() : row.problems.first().actionText;
+    case ProblemActionTextRole: {
+        const auto it = std::ranges::find_if(
+            row.problems, [](const DownloadProblem& problem) { return !problem.action.isEmpty(); });
+        return it == row.problems.end()    ? QString()
+               : role == ProblemActionRole ? it->action
+                                           : it->actionText;
+    }
     case EpisodesRole:
     case TasksRole:
         return QVariant::fromValue(episodes_.value(row.slug));

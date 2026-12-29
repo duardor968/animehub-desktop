@@ -507,6 +507,7 @@ private:
         QStringList disabledServers;
         QDate today;
         bool disconnected = false; // DownloadsView::disconnected
+        bool offline = false;      // the band says it, with its way out
 
         bool operator==(const Context&) const = default;
     };
@@ -526,7 +527,8 @@ private:
     [[nodiscard]] qint64 speedOf(const downloads::Task& task) const;
     [[nodiscard]] Worded word(const QList<downloads::Task>& tasks, const QString& title,
                               bool in_line, const Context& context);
-    [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks) const;
+    [[nodiscard]] QList<DownloadProblem> problemsOf(const QList<downloads::Task>& tasks,
+                                                    bool offline) const;
     [[nodiscard]] QString actionFor(const downloads::Task& task) const;
     void reorderNow();
     void taskChanged(qint64 id);

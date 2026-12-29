@@ -530,7 +530,7 @@ ConnectionPace::Time steadyNow() {
 
 // What transfers and gets nothing for want of connection says; the transfers wait for it on their
 // own.
-const auto kDisconnected = QStringLiteral("Sin conexión · Se reanuda al volver");
+const auto kDisconnected = QStringLiteral("Sin conexión · se reanuda al volver");
 
 // What a series does now, and with which of its episodes: "Descargando" the 3 and the 4.
 struct Doing {
@@ -624,6 +624,10 @@ QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_
         parts.append(QStringLiteral("%1 en pausa").arg(display::count(paused.size())));
     }
     return parts.join(QStringLiteral(" · "));
+}
+
+bool waitsForConnection(const Task& task) {
+    return task.state == TaskState::Waiting && task.issue == downloads::TaskIssue::Network;
 }
 
 bool waitsForTransferIt(const Task& task) {
@@ -1159,7 +1163,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         row.summary = lineSummary(tasks, queue_running, schedule_blocked, next_schedule_start,
                                   context.disconnected);
     }
-    row.problems = problemsOf(tasks);
+    row.problems = problemsOf(tasks, context.offline);
     if (row.summary.isEmpty() && in_line) {
         row.problems.append({.text = kDisconnected, .count = active});
     }
@@ -1300,7 +1304,9 @@ void DownloadsView::rebuild() {
                     .jdownloader = settings_.jdownloader() != AppSettings::JDownloader::Off,
                     .disabledServers = settings_.disabledProviders(),
                     .today = QDate::currentDate(),
-                    .disconnected = disconnected_};
+                    .disconnected = disconnected_,
+                    .offline = std::ranges::any_of(tasks, waitsForConnection) &&
+                               std::ranges::none_of(tasks, running, &Task::state)};
     if (context != context_) {
         context_ = std::move(context);
         worded_.clear();
@@ -1409,7 +1415,7 @@ void DownloadsView::rebuild() {
                 ++queued;
             } else {
                 ++waiting;
-                unconnected = unconnected || task.issue == downloads::TaskIssue::Network;
+                unconnected = unconnected || waitsForConnection(task);
             }
             if (!next) {
                 next = &task;
@@ -1658,7 +1664,7 @@ void DownloadsView::rebuild() {
     schedule_wait_text_ = schedule_wait_text;
     max_concurrent_ = max_concurrent;
     active_slots_text_ = active_slots_text;
-    offline_ = unconnected && running_tasks.isEmpty();
+    offline_ = context_.offline;
     jd_active_ = jd_active;
     notifier_.emitChanges(*this);
     if (barSpeedText() != prev_bar_speed) {
@@ -1695,7 +1701,8 @@ QString DownloadsView::actionFor(const Task& task) const {
 }
 
 // One per reason, whatever how many episodes share it: the failures first, then the most shared.
-QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const {
+// `offline`: that there is no connection is said over them, with its «Reintentar».
+QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks, bool offline) const {
     using downloads::TaskIssue;
     struct Reason {
         const Task* task = nullptr; // the first that has it
@@ -1708,10 +1715,16 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const
         Offer offer = Offer::None;
         QList<api::Provider> servers;
     };
+    const auto unconnected = [offline](const Task& task) {
+        return offline && waitsForConnection(task);
+    };
     // The reason after a count, without a time.
-    const auto counted = [](const Reason& reason) {
+    const auto counted = [&unconnected](const Reason& reason) {
         const auto& task = *reason.task;
         const auto number = display::count(reason.count);
+        if (unconnected(task)) {
+            return number + QStringLiteral(" en espera");
+        }
         if (task.unconfirmed() && task.state == TaskState::Failed) {
             return number + QStringLiteral(" sin confirmar en JDownloader");
         }
@@ -1744,7 +1757,7 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const
         }
         const auto [offer, servers] = elsewhere(task);
         Reason reason{.task = &task,
-                      .action = actionFor(task),
+                      .action = unconnected(task) ? QString() : actionFor(task),
                       .detail = withoutPeriod(taskDetail(task)),
                       .count = 2, // the same words whatever how many
                       .at = task.retryAt,
@@ -1805,7 +1818,8 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const
                         : (single ? QStringLiteral(", que se descarga con JDownloader")
                                   : QStringLiteral(", que se descargan con JDownloader")));
         } else if (waits && (native(task) || task.issue != TaskIssue::Engine)) {
-            text = withoutPeriod(display::issue(task));
+            text = unconnected(task) ? QStringLiteral("En espera")
+                                     : withoutPeriod(display::issue(task));
             if (at.isValid()) {
                 text += (frees ? QStringLiteral(" · se libera a las ")
                                : QStringLiteral(" · se reintenta a las ")) +
@@ -1817,10 +1831,13 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const
         } else {
             text = reason.detail;
         }
-        problems.append({.text = text,
-                         .count = reason.count,
-                         .action = reason.action,
-                         .actionText = actionText(reason.action, reason.offer != Offer::None)});
+        problems.append(
+            {.text = text,
+             .count = reason.count,
+             .action = reason.action,
+             .actionText = reason.action.isEmpty()
+                               ? QString()
+                               : actionText(reason.action, reason.offer != Offer::None)});
     }
     return problems;
 }
@@ -2445,7 +2462,7 @@ void DownloadsView::retryWaiting(const QString& slug) {
 void DownloadsView::retryOffline() {
     QList<qint64> ids;
     for (const auto& task : tasks()) {
-        if (task.state == TaskState::Waiting && task.issue == downloads::TaskIssue::Network) {
+        if (waitsForConnection(task)) {
             ids.append(task.id);
         }
     }
