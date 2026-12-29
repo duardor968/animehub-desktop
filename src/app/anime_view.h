@@ -450,7 +450,7 @@ signals:
     void undoDeclined();
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
-    void addedToLibrary(const QString& slug, const QString& title);
+    void addedToLibrary(const QString& slug, const QString& text);
     // `number` < 0: the whole series.
     void cancelConfirmationNeeded(double number, const QString& question, const QString& detail);
 
@@ -549,7 +549,8 @@ private:
     void sayRestored(const library::Stored<int>& restored,
                      const QList<library::TrashedFile>& files);
     // Says it when a change of the person's record (a mark, a score) brought it in.
-    void announceJoined(bool was_in_library);
+    void announceJoined(bool was_in_library,
+                        const QString& text = QStringLiteral("Añadido a la biblioteca"));
 
     Services services_;
     QString slug_;

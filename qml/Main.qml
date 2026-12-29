@@ -550,11 +550,11 @@ ApplicationWindow {
             window.withdraw()
         }
         function onUndoDeclined() { toast.hide() }
-        function onAddedToLibrary(slug, title) {
+        function onAddedToLibrary(slug, text) {
             if (window.app.place !== "anime/" + slug)
-                toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))
+                toast.show(text, false, "Abrir", () => window.openAnime(slug))
             else if (model === window.app.library)
-                toast.show("Añadido a la biblioteca")
+                toast.show(text)
             // From its own page: that one says it, with the way back.
         }
     }

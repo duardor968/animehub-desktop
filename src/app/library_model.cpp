@@ -481,11 +481,11 @@ library::AnimeRecord LibraryModel::recordOf(const QString& slug, const QString& 
 
 void LibraryModel::addWork(const QString& slug, const QString& title, const QUrl& poster) {
     // Its details and episodes follow from the network.
-    bringIn(slug, title, QStringLiteral("Añadido a la biblioteca"),
+    bringIn(slug, QStringLiteral("Añadido a la biblioteca"),
             [&] { return library_.add(recordOf(slug, title, poster)); });
 }
 
-void LibraryModel::bringIn(const QString& slug, const QString& title, const QString& text,
+void LibraryModel::bringIn(const QString& slug, const QString& text,
                            const std::function<library::Stored<void>()>& act) {
     if (contains(slug)) {
         return;
@@ -497,11 +497,11 @@ void LibraryModel::bringIn(const QString& slug, const QString& title, const QStr
     }
     undo_ = [this, changes = *changes] { takeBack(changes); };
     emit quietlyUndoable(text);
-    emit addedToLibrary(slug, title);
+    emit addedToLibrary(slug, text);
 }
 
 void LibraryModel::addForLater(const QString& slug, const QString& title, const QUrl& poster) {
-    bringIn(slug, title, QStringLiteral("Añadido a Ver más tarde"),
+    bringIn(slug, QStringLiteral("Añadido a Ver más tarde"),
             [&] { return library_.saveForLater(recordOf(slug, title, poster)); });
 }
 

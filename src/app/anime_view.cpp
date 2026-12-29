@@ -1376,7 +1376,7 @@ library::Stored<void> AnimeView::join() {
     }
     const auto added = services_.library.add(snapshot);
     if (added) {
-        emit addedToLibrary(slug_, title());
+        emit addedToLibrary(slug_, QStringLiteral("Añadido a la biblioteca"));
     }
     return added;
 }
@@ -1974,9 +1974,9 @@ void AnimeView::setFavorite(bool value) {
     }
 }
 
-void AnimeView::announceJoined(bool was_in_library) {
+void AnimeView::announceJoined(bool was_in_library, const QString& text) {
     if (!was_in_library && inLibrary()) {
-        emit addedToLibrary(slug_, title());
+        emit addedToLibrary(slug_, text);
     }
 }
 
@@ -2173,11 +2173,11 @@ void AnimeView::setWatchLater(bool value) {
     auto done = change([&] {
         return value ? services_.library.saveForLater(snapshot) : services_.library.follow(slug_);
     });
-    announceJoined(was_in_library);
+    const auto text = value ? QStringLiteral("Añadido a Ver más tarde")
+                            : QStringLiteral("Quitado de Ver más tarde");
+    announceJoined(was_in_library, text);
     if (done) {
-        offerUndo(value ? QStringLiteral("Añadido a Ver más tarde")
-                        : QStringLiteral("Quitado de Ver más tarde"),
-                  std::move(*done));
+        offerUndo(text, std::move(*done));
     }
 }
 

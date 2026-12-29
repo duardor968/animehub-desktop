@@ -481,7 +481,7 @@ signals:
     // An anime entered or left the library.
     void membershipChanged();
     // For the window's toast: what was asked from a work's menu.
-    void addedToLibrary(const QString& slug, const QString& title);
+    void addedToLibrary(const QString& slug, const QString& text);
     void message(const QString& text, bool problem);
     // Some entry was read again.
     void entriesChanged();
@@ -545,8 +545,8 @@ private:
     bool report(const library::Stored<void>& result);
     // Said once it is done, with the way back.
     void announce(const QString& text, std::function<void()> undo);
-    // A work not there yet comes in with `act`; `text` says it once it is taken back.
-    void bringIn(const QString& slug, const QString& title, const QString& text,
+    // A work not there yet comes in with `act`; `text` says it, and that it is taken back.
+    void bringIn(const QString& slug, const QString& text,
                  const std::function<library::Stored<void>()>& act);
     // Does something to each work, kept to be taken back whole; no value when one of them fails.
     std::optional<QList<library::WorkChange>>
