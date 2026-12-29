@@ -58,6 +58,8 @@ class LibraryNewsTest final : public QObject {
     std::unique_ptr<api::ApiClient> api_;
     std::unique_ptr<LibraryService> service_;
     QList<std::pair<QString, double>> told_;
+    QList<std::pair<QString, double>> downloaded_; // by themselves
+    bool spoken_ = false;                          // the server has said the time in this run
     qint64 skew_ = 0;   // how far this computer's clock is from the right time
     qint64 booted_ = 0; // when it started, by the right time
     int held_ = 0;      // answers of this run that will not come
@@ -100,8 +102,14 @@ class LibraryNewsTest final : public QObject {
                 [this](const QString& slug, const QList<double>& numbers) {
                     for (const auto number : numbers) {
                         told_.append({slug, number});
+                        // What AppController does with them.
+                        if ((*repository_->anime(slug))->autoDownload) {
+                            downloaded_.append({slug, number});
+                        }
                     }
                 });
+        spoken_ = false;
+        connect(api_.get(), &api::ApiClient::answered, this, [this] { spoken_ = true; });
         service_->setMaintenancePolicy(policy);
         service_->startWatching(home);
     }
@@ -209,15 +217,35 @@ class LibraryNewsTest final : public QObject {
         server_->onHome = [body] { return FakeApi::Response{.body = body}; };
     }
 
-    [[nodiscard]] QList<double> toldOf(const QString& slug) const {
+    [[nodiscard]] static QList<double> of(const QString& slug,
+                                          const QList<std::pair<QString, double>>& episodes) {
         QList<double> numbers;
-        for (const auto& [told, number] : told_) {
-            if (told == slug) {
+        for (const auto& [whose, number] : episodes) {
+            if (whose == slug) {
                 numbers.append(number);
             }
         }
         std::ranges::sort(numbers);
         return numbers;
+    }
+    [[nodiscard]] QList<double> toldOf(const QString& slug) const {
+        return of(slug, told_);
+    }
+    // The ones that count as new.
+    [[nodiscard]] QList<double> newOf(const QString& slug) const {
+        QList<double> numbers;
+        for (const auto& episode : repository_->episodes(slug).value_or(QList<EpisodeRecord>{})) {
+            if (episode.isNew) {
+                numbers.append(episode.number);
+            }
+        }
+        return numbers;
+    }
+    // His page looks at the work now.
+    void look(const QString& slug) {
+        settle();
+        service_->refreshShown(slug, this, [](const api::Result<api::AnimeDetail>&) {});
+        settle();
     }
     [[nodiscard]] int countOf(const QString& slug) const {
         const auto entry = repository_->entry(slug);
@@ -239,6 +267,7 @@ private slots:
         database_ = std::move(*opened);
         repository_ = std::make_unique<LibraryRepository>(*database_);
         told_.clear();
+        downloaded_.clear();
         skew_ = 0;
     }
     void cleanup() {
@@ -413,28 +442,54 @@ private slots:
         qint64 uptime = 100;
         ChangeLog log(*database_);
         log.setClocks([&] { return at(clock); }, [&] { return uptime; });
-        QVERIFY(log.join(u"early"_s));
+        QVERIFY(log.join(u"early"_s, log.now()));
         uptime += kHour;
         clock -= 3000;
         QVERIFY(log.heard(at(kNow)));
         QCOMPARE(when(u"early"_s), kNow - kHour);
-        QVERIFY(log.join(u"one"_s));
+        QVERIFY(log.join(u"one"_s, log.now()));
         QCOMPARE(when(u"one"_s), kNow);
         clock += kDay; // moved by hand
-        QVERIFY(log.join(u"two"_s));
+        QVERIFY(log.join(u"two"_s, log.now()));
         QCOMPARE(when(u"two"_s), kNow);
         uptime += 8 * kHour; // asleep
-        QVERIFY(log.join(u"three"_s));
+        QVERIFY(log.join(u"three"_s, log.now()));
         QCOMPARE(when(u"three"_s), kNow + 8 * kHour);
         // An answer that comes late, or an old copy, does not take it back; a later one moves it.
         QVERIFY(log.heard(at(kNow)));
-        QVERIFY(log.join(u"three"_s));
+        QVERIFY(log.join(u"three"_s, log.now()));
         QCOMPARE(when(u"three"_s), kNow + 8 * kHour);
         QVERIFY(log.heard(at(kNow + 9 * kHour)));
-        QVERIFY(log.join(u"four"_s));
+        QVERIFY(log.join(u"four"_s, log.now()));
         QCOMPARE(when(u"four"_s), kNow + 9 * kHour);
         QCOMPARE(when(u"one"_s), kNow); // what was known stays
         QCOMPARE(when(u"early"_s), kNow - kHour);
+
+        // One kept from before the first answer is put right as it is written.
+        ChangeLog early(*database_);
+        early.setClocks([&] { return at(clock); }, [&] { return uptime; });
+        const auto since = early.now();
+        QVERIFY(since.at < 0);
+        uptime += kHour;
+        clock -= kDay;
+        QVERIFY(early.heard(at(kNow)));
+        QVERIFY(early.join(u"one"_s, since));
+        QCOMPARE(when(u"one"_s), kNow - kHour);
+
+        // A second time that the database did not take leaves the first one.
+        ChangeLog again(*database_);
+        again.setClocks([&] { return at(clock); }, [&] { return uptime; });
+        QVERIFY(again.join(u"two"_s, again.now()));
+        uptime += kHour;
+        clock += kHour;
+        QVERIFY(!database_->transaction([&]() -> storage::Stored<void> {
+            if (auto joined = again.join(u"two"_s, again.now()); !joined) {
+                return {};
+            }
+            return std::unexpected(storage::StorageError{u"full"_s});
+        }));
+        QVERIFY(again.heard(at(kNow)));
+        QCOMPARE(when(u"two"_s), kNow - kHour);
 
         const auto before = uptimeMs();
         QVERIFY(before > 0);
@@ -553,6 +608,431 @@ private slots:
         settle();
         QCOMPARE(toldOf(u"long"_s), QList<double>{61});
         QCOMPARE(countOf(u"long"_s), 1);
+    }
+
+    // RED ZONE. Every way of beginning to follow a work and of leaving it, with nothing on its way
+    // or with a refresh that was asked for before, and taken back or not. What came out while he
+    // followed it is told, counted as new and, if he asked for that, downloaded by itself, once;
+    // the rest is not. The fourth comes out before he does anything, and nobody has seen it.
+    void everyWayInAndOut_data() {
+        QTest::addColumn<QString>("way");
+        QTest::addColumn<bool>("begins");
+        QTest::addColumn<bool>("busy");
+        QTest::addColumn<bool>("undone");
+        const auto add = [](const char* way, bool begins) {
+            for (const bool busy : {false, true}) {
+                for (const bool undone : {false, true}) {
+                    QTest::addRow("%s, %s%s", way, busy ? "refresh in flight" : "at rest",
+                                  undone ? ", undone" : "")
+                        << QString::fromLatin1(way) << begins << busy << undone;
+                }
+            }
+        };
+        for (const auto* way :
+             {"add", "add from the playlist", "favorite", "scored", "follow", "played", "watched",
+              "notify", "notify, later", "automatic", "automatic, later", "automatic, outside"}) {
+            add(way, true);
+        }
+        for (const auto* way : {"later", "muted", "muted with its downloads", "not automatic",
+                                "removed", "removed with its downloads"}) {
+            add(way, false);
+        }
+    }
+    void everyWayInAndOut() {
+        QFETCH(const QString, way);
+        QFETCH(const bool, begins);
+        QFETCH(const bool, busy);
+        QFETCH(const bool, undone);
+        const auto one = u"one"_s;
+        const bool outside = way.startsWith(u"add") || way == u"favorite" || way == u"scored" ||
+                             way == u"automatic, outside";
+        const bool later =
+            way == u"follow" || way == u"played" || way == u"watched" || way.endsWith(u", later");
+        own(u"other"_s);
+        own(one);
+        if (outside) {
+            QVERIFY(repository_->setInLibrary(one, false));
+        } else if (later) {
+            QVERIFY(repository_->setWatchLater(one, true));
+        } else if (begins || way == u"not automatic") {
+            QVERIFY(repository_->setFlag(one, Flag::Notify, false));
+        }
+        if (!begins && (way.contains(u"downloads") || way == u"not automatic")) {
+            QVERIFY(repository_->setFlag(one, Flag::AutoDownload, true));
+        }
+        QVERIFY(repository_->changeLog().endJoin(one));
+        upToDate();
+        start();
+        settle();
+        out(one);
+        if (busy) {
+            // It leaves the server with the fourth, and arrives once he has done it.
+            server_->delayMs = 60;
+            service_->refresh(one);
+            QTRY_VERIFY(service_->isRefreshing(one));
+            QTRY_COMPARE(askedFor(one, 1), 1);
+            server_->delayMs = 0;
+        }
+        const auto act = [&]() -> Stored<void> {
+            if (way == u"add") {
+                return service_->add(recordOf(one));
+            }
+            if (way == u"add from the playlist") {
+                return service_->addToPlaylist({one, 1}, UpNext::Place::Last);
+            }
+            if (way == u"scored") {
+                return service_->setScore(one, 7);
+            }
+            if (way == u"follow") {
+                return service_->follow(one);
+            }
+            if (way == u"played") {
+                return repository_->setWatchState(one, 1, WatchState::Watching, 200'000);
+            }
+            if (way == u"watched") {
+                return service_->markWatched(one, 1);
+            }
+            if (way == u"later") {
+                return service_->saveForLater(recordOf(one));
+            }
+            if (way.startsWith(u"removed")) {
+                return service_->remove(one);
+            }
+            if (way == u"muted with its downloads") {
+                if (auto done = service_->setFlag(one, Flag::AutoDownload, false); !done) {
+                    return done;
+                }
+            }
+            return service_->setFlag(one,
+                                     way == u"favorite"           ? Flag::Favorite
+                                     : way.contains(u"automatic") ? Flag::AutoDownload
+                                                                  : Flag::Notify,
+                                     begins);
+        };
+        const auto done = service_->change(one, act);
+        QVERIFY(done);
+        QCOMPARE((*repository_->anime(one))->followed(), begins);
+        if (undone && busy) {
+            QVERIFY(service_->undo(*done)); // before it arrives
+        }
+        out(one);
+        look(one);
+        if (undone && !busy) {
+            QCOMPARE(toldOf(one), begins ? QList<double>{5} : QList<double>{});
+            QVERIFY(service_->undo(*done));
+            settle();
+        }
+        const bool followed = begins != undone;
+        const bool automatic =
+            begins ? !undone && way.startsWith(u"automatic")
+                   : undone && (way.contains(u"downloads") || way == u"not automatic");
+        QCOMPARE((*repository_->anime(one))->followed(), followed);
+        // Told while he followed it is told: taken back, it only stops counting.
+        const auto news = !followed ? QList<double>{}
+                          : undone  ? QList<double>{4, 5}
+                                    : QList<double>{5};
+        const auto told = begins && undone && !busy ? QList<double>{5} : news;
+        QCOMPARE(newOf(one), news);
+        QCOMPARE(toldOf(one), told);
+        QCOMPARE(of(one, downloaded_),
+                 automatic || (!told.isEmpty() && way.startsWith(u"automatic")) ? told
+                                                                                : QList<double>{});
+        // The next one, and whoever looks later, the same.
+        out(one);
+        start();
+        look(one);
+        start(0ms);
+        look(one);
+        const auto next = followed ? QList<double>{6} : QList<double>{};
+        QCOMPARE(newOf(one), news + next);
+        QCOMPARE(toldOf(one), told + next);
+        QVERIFY(joined().isEmpty());
+        QCOMPARE(repository_->episodes(one)->size(), 6);
+    }
+
+    // RED ZONE. A refresh that carries the fourth ends just as he stops following: nobody is told
+    // and nothing counts. Page by page, wherever the change falls.
+    void hisChangeInTheMiddleOfAList_data() {
+        QTest::addColumn<QString>("way");
+        QTest::addColumn<bool>("undone");
+        for (const auto* way : {"later", "muted", "removed"}) {
+            QTest::addRow("%s", way) << QString::fromLatin1(way) << false;
+            QTest::addRow("%s, undone", way) << QString::fromLatin1(way) << true;
+        }
+    }
+    void hisChangeInTheMiddleOfAList() {
+        QFETCH(const QString, way);
+        QFETCH(const bool, undone);
+        const auto one = u"long"_s;
+        own(one, 98);
+        upToDate();
+        start();
+        settle();
+        server_->now += kMinute;
+        server_->change(one, 154);
+        server_->now += kMinute;
+        slowFrom(2);
+        service_->refresh(one);
+        QTRY_COMPARE(askedFor(one, 2), 1);
+        const auto done = service_->change(one, [&] {
+            return way == u"later"   ? service_->saveForLater(recordOf(one))
+                   : way == u"muted" ? service_->setFlag(one, Flag::Notify, false)
+                                     : service_->remove(one);
+        });
+        QVERIFY(done);
+        if (undone) {
+            QTRY_COMPARE(askedFor(one, 3), 1);
+            QVERIFY(service_->undo(*done));
+        }
+        QTRY_COMPARE(repository_->episodes(one)->size(), 252);
+        settle();
+        const auto told = toldOf(one);
+        QCOMPARE(told.size(), undone ? 154 : 0);
+        QCOMPARE(QSet<double>(told.begin(), told.end()).size(), told.size());
+        QCOMPARE(newOf(one), told);
+        QVERIFY(joined().isEmpty());
+    }
+
+    // RED ZONE. Muted, heard again and both taken back while a refresh is on its way: whatever is
+    // done with that one, the episode it carries is told, also if it is closed right after.
+    void takingAllOfItBackInFlightTellsTheEpisode_data() {
+        QTest::addColumn<bool>("closed");
+        QTest::newRow("open") << false;
+        QTest::newRow("closed") << true;
+    }
+    void takingAllOfItBackInFlightTellsTheEpisode() {
+        QFETCH(const bool, closed);
+        const auto one = u"one"_s;
+        own(one);
+        upToDate();
+        start();
+        settle();
+        out(one);
+        server_->delayMs = 60;
+        askAgain(); // it is in the answer, and its refresh is asked for
+        QTRY_COMPARE(askedFor(one, 1), 1);
+        server_->delayMs = 0;
+        const auto set = [&](bool on) {
+            return service_->change(one, [&] { return service_->setFlag(one, Flag::Notify, on); });
+        };
+        const auto off = set(false);
+        const auto on = set(true);
+        QVERIFY(off && on);
+        QVERIFY(service_->undo(*on));
+        QVERIFY(service_->undo(*off));
+        if (closed) {
+            server_->onWork = [this](const QString&, bool) { return std::optional(hold()); };
+            QTRY_COMPARE(server_->refreshed(one), 2); // the one that follows
+            server_->onWork = {};
+            start();
+        }
+        QTRY_COMPARE(toldOf(one), QList<double>{4});
+        settle();
+        QCOMPARE(newOf(one), QList<double>{4});
+    }
+
+    // RED ZONE. Added and cut, muted, and heard again once its page has the whole list: what was
+    // out before he added it is still not news.
+    void aMutedJoinComesBackWithItsMoment() {
+        const auto one = u"one"_s;
+        own(u"other"_s);
+        upToDate();
+        server_->add(one, u"AIRING"_s, 2);
+        out(one);
+        start();
+        settle();
+        cut(false);
+        QVERIFY(service_->add(recordOf(one)));
+        QTRY_COMPARE(held_, 1);
+        start();
+        server_->onWork = {};
+        out(one);
+        const auto muted =
+            service_->change(one, [&] { return service_->setFlag(one, Flag::Notify, false); });
+        QVERIFY(muted);
+        look(one);
+        QCOMPARE(repository_->episodes(one)->size(), 4);
+        QVERIFY(joined().isEmpty());
+        QVERIFY(service_->undo(*muted));
+        QCOMPARE(repository_->episodes(one)->size(), 3); // only that one is asked for again
+        settle();
+        QCOMPARE(toldOf(one), QList<double>{4});
+        QCOMPARE(newOf(one), QList<double>{4});
+        QVERIFY(joined().isEmpty());
+    }
+
+    // Muted, heard and muted again with the server down, and the first of them taken back: it is
+    // followed since always, not since the second time.
+    void takingTheFirstOfThreeBackGoesToWhereItWas() {
+        const auto one = u"one"_s;
+        own(one);
+        upToDate();
+        start();
+        settle();
+        const auto muted =
+            service_->change(one, [&] { return service_->setFlag(one, Flag::Notify, false); });
+        QVERIFY(muted);
+        out(one);
+        cut(false);
+        QVERIFY(service_->setFlag(one, Flag::Notify, true));
+        QTRY_COMPARE(held_, 1);
+        QVERIFY(service_->setFlag(one, Flag::Notify, false));
+        QVERIFY(service_->undo(*muted));
+        server_->onWork = {};
+        start();
+        look(one);
+        QCOMPARE(toldOf(one), QList<double>{4});
+        QCOMPARE(newOf(one), QList<double>{4});
+    }
+
+    // Kept for later and cut, followed, and that taken back: its refresh is still due.
+    void takingAFollowBackLeavesItsRefreshDue() {
+        const auto one = u"one"_s;
+        own(u"other"_s);
+        upToDate();
+        server_->add(one, u"AIRING"_s, 3);
+        start();
+        settle();
+        cut(false);
+        QVERIFY(service_->saveForLater(recordOf(one)));
+        QTRY_COMPARE(held_, 1);
+        const auto followed = service_->change(one, [&] { return service_->follow(one); });
+        QVERIFY(followed);
+        QVERIFY(service_->undo(*followed));
+        QVERIFY(joined().contains(one));
+        server_->onWork = {};
+        start();
+        QTRY_COMPARE(repository_->episodes(one)->size(), 3);
+        settle();
+        QVERIFY(told_.isEmpty() && joined().isEmpty());
+    }
+
+    // What he did with an episode while he did not follow the work stays when he takes that back.
+    void takingItBackKeepsWhatHeHasOfAnEpisode() {
+        const auto one = u"one"_s;
+        own(one);
+        upToDate();
+        start();
+        settle();
+        const auto muted =
+            service_->change(one, [&] { return service_->setFlag(one, Flag::Notify, false); });
+        QVERIFY(muted);
+        for (int number = 4; number <= 8; ++number) {
+            out(one);
+        }
+        look(one);
+        QVERIFY(database_->run(u"INSERT INTO download (slug, number, anime_title, state, "
+                               "target_path, queue_order, created_at, updated_at) VALUES ('one', "
+                               "8, 'one', 'queued', '8.mkv', 1, 0, 0)"_s));
+        QVERIFY(repository_->setEpisodeFile(one, 4, root_->filePath(u"4.mkv"_s), 1));
+        QVERIFY(service_->addToPlaylist({one, 5}, UpNext::Place::Last));
+        QVERIFY(service_->markWatched(one, 6));
+        QVERIFY(service_->undo(*muted));
+        settle();
+        QCOMPARE(toldOf(one), QList<double>{7});
+        QCOMPARE((*repository_->episode(one, 4))->filePath, root_->filePath(u"4.mkv"_s));
+        QCOMPARE((*repository_->episode(one, 6))->state, WatchState::Watched);
+        QCOMPARE(repository_->episodes(one)->size(), 8);
+    }
+
+    // A work of 0.7.1 whose list never came, taken out, looked at and brought back: nothing is told
+    // of what was out before, and all of what came out since.
+    void aWorkOfBeforeWithNoListComesBackInSilence_data() {
+        QTest::addColumn<QString>("way");
+        QTest::newRow("removed") << u"removed"_s;
+        QTest::newRow("muted") << u"muted"_s;
+    }
+    void aWorkOfBeforeWithNoListComesBackInSilence() {
+        QFETCH(const QString, way);
+        const auto one = u"one"_s;
+        own(u"other"_s);
+        upToDate();
+        server_->add(one, u"AIRING"_s, 11);
+        out(one);
+        QVERIFY(repository_->saveSnapshot(recordOf(one)));
+        QVERIFY(repository_->setInLibrary(one, true));
+        QVERIFY(repository_->changeLog().endJoin(one));
+        start(1h);
+        QTRY_VERIFY(spoken_);
+        const auto done = service_->change(one, [&] {
+            return way == u"removed" ? service_->remove(one)
+                                     : service_->setFlag(one, Flag::Notify, false);
+        });
+        QVERIFY(done);
+        look(one);
+        QCOMPARE(repository_->episodes(one)->size(), 12);
+        out(one);
+        look(one);
+        QVERIFY(service_->undo(*done));
+        settle();
+        QCOMPARE(toldOf(one), QList<double>{13});
+        QCOMPARE(newOf(one), QList<double>{13});
+        QCOMPARE(repository_->episodes(one)->size(), 13);
+    }
+
+    // RED ZONE. A portal answers for the server, or its clock is not set: neither says the time.
+    void whoIsNotTheServerSaysNoTime_data() {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<qint64>("ahead"); // of the right time, or its own time
+        QTest::newRow("a portal ahead") << QByteArray("<html>Sign in</html>") << 4 * kHour;
+        QTest::newRow("a portal behind") << QByteArray("<html>Sign in</html>") << -4 * kHour;
+        QTest::newRow("1970") << QByteArray() << qint64{0};
+        QTest::newRow("ten minutes past 1970") << QByteArray() << 10 * kMinute;
+    }
+    void whoIsNotTheServerSaysNoTime() {
+        QFETCH(const QByteArray, body);
+        QFETCH(const qint64, ahead);
+        const auto one = u"one"_s;
+        own(u"other"_s);
+        upToDate();
+        server_->add(one, u"AIRING"_s, 3);
+        server_->now += 2 * kDay; // the third came out long ago
+        server_->works[one].publishedAt = {{3, server_->now - 2 * kDay}};
+        const auto right = server_->date;
+        server_->date = [this, ahead, is_portal = !body.isEmpty()] {
+            return FakeApi::httpDate((is_portal ? server_->now : 0) + ahead);
+        };
+        if (!body.isEmpty()) {
+            const auto portal = [body] { return FakeApi::Response{.body = body}; };
+            server_->onHome = portal;
+            server_->onChanges = [portal](const QString&) { return portal(); };
+            server_->onWork = [portal](const QString&, bool) { return portal(); };
+        }
+        start(0ms);
+        settle();
+        QVERIFY(!spoken_);
+        server_->onWork = {};
+        server_->onHome = {};
+        server_->onChanges = {};
+        if (!body.isEmpty()) {
+            server_->date = right;
+        }
+        QVERIFY(service_->add(recordOf(one)));
+        settle();
+        QCOMPARE(repository_->episodes(one)->size(), 3);
+        server_->date = right;
+        out(one, kHour);
+        start();
+        look(one);
+        QCOMPARE(toldOf(one), QList<double>{4});
+        QCOMPARE(newOf(one), QList<double>{4});
+    }
+
+    // An instant at the start of its second, the one in which he added it.
+    void anEpisodeOfTheFirstInstantOfTheSecondIsTold() {
+        own(u"other"_s);
+        upToDate();
+        server_->now = server_->now / 1000 * 1000;
+        server_->add(u"new"_s, u"AIRING"_s, 1);
+        auto& work = server_->works[u"new"_s];
+        work.episodes = 3;
+        work.publishedAt = {{2, server_->now - 1}, {3, server_->now}};
+        start();
+        settle();
+        QVERIFY(service_->add(recordOf(u"new"_s)));
+        QCOMPARE(*repository_->changeLog().joined(u"new"_s), server_->now);
+        settle();
+        QCOMPARE(toldOf(u"new"_s), QList<double>{3});
     }
 
     // Nobody is told of a work he does not follow.
@@ -959,8 +1439,90 @@ private slots:
     }
 
 private:
-    // What the plain model says of an episode, by when it came out.
-    enum class Due { Yes, Maybe, No };
+    // What the plain model says of an episode, by when it came out. It must be told, and count; it
+    // may have been told, and count; the same, but it counts no more; or neither. With nobody to
+    // say the time, one of the day before he followed it is told again, or not.
+    enum class Due { Yes, Maybe, Quiet, No, Again };
+
+    // The work of the walk, as he has it.
+    struct His {
+        bool inside = false;
+        bool later = false;
+        bool notify = true;
+        bool automatic = false;
+        QMap<int, Due> due;        // of its episodes, by when each came out
+        QMap<int, Due> downloaded; // Yes, Maybe or No, by itself
+
+        [[nodiscard]] bool followed() const {
+            return inside && !later && (notify || automatic);
+        }
+        void came(int number) {
+            due.insert(number, followed() ? Due::Yes : Due::No);
+            downloaded.insert(number, followed() && automatic ? Due::Yes : Due::No);
+        }
+        // What was to be told, was or not.
+        static void loosen(QMap<int, Due>& episodes, Due from, Due to) {
+            for (auto& one : episodes) {
+                one = one == from ? to : one;
+            }
+        }
+        void became(const His& before, bool spoken) {
+            if (before.inside && !inside) {
+                loosen(due, Due::Yes, Due::Quiet);
+                loosen(due, Due::Maybe, Due::Quiet);
+            } else if (before.followed() && !followed()) {
+                loosen(due, Due::Yes, Due::Maybe);
+            }
+            if (!before.followed() && followed() && !spoken) {
+                for (const auto from : {Due::No, Due::Quiet, Due::Maybe}) {
+                    loosen(due, from, Due::Again);
+                }
+                for (const auto from : {Due::No, Due::Maybe}) {
+                    loosen(downloaded, from, automatic ? Due::Again : from);
+                }
+            }
+            if (followed() && automatic) {
+                // One nobody had seen yet is downloaded as it is told.
+                for (const auto& [number, is_due] : due.asKeyValueRange()) {
+                    if (is_due != Due::No && downloaded.value(number) == Due::No) {
+                        downloaded[number] = Due::Maybe;
+                    }
+                }
+            } else {
+                loosen(downloaded, Due::Yes, Due::Maybe);
+            }
+        }
+        // As it was before, with what came out since.
+        void back(const His& before) {
+            const auto since = due;
+            const auto downloads = downloaded;
+            const bool was = followed();
+            *this = before;
+            for (const auto& [number, is_due] : since.asKeyValueRange()) {
+                const auto download = downloads.value(number);
+                if (due.contains(number)) { // what the change made of the ones out before
+                    due[number] = is_due == Due::Again ? Due::Again : due[number];
+                    // Still followed meanwhile, it may have been told without its download.
+                    const bool changed = downloaded[number] == Due::No
+                                             ? download != Due::No
+                                             : was && download != Due::Yes;
+                    downloaded[number] = download == Due::Again ? Due::Again
+                                         : changed              ? Due::Maybe
+                                                                : downloaded[number];
+                    continue;
+                }
+                came(number);
+                if (!followed() && is_due != Due::No) {
+                    due[number] = Due::Quiet;
+                }
+                // Told while he had not asked for its download, it is not downloaded now.
+                if (!followed() || !automatic || (was && download != Due::Yes)) {
+                    downloaded[number] =
+                        download == Due::No && (!automatic || !followed()) ? Due::No : Due::Maybe;
+                }
+            }
+        }
+    };
 
     // One walk; what went wrong and how it got there, or nothing.
     QString walkOnce(quint32 seed) {
@@ -971,47 +1533,63 @@ private:
         QStringList steps{answers ? u"/changes"_s : u"404"_s};
         own(b);
         server_->add(a, u"AIRING"_s, random.bounded(2) == 0 ? 3 : 48);
-        if (!answers) {
-            withoutChanges();
-        } else if (random.bounded(2) == 0) {
+        const auto speaks = [&] { // the server, as it should
+            server_->onWork = {};
+            server_->onHome = {};
+            server_->onChanges = {};
+            if (!answers) {
+                withoutChanges();
+            }
+            server_->date = [this] { return FakeApi::httpDate(server_->now); };
+            server_->delayMs = 0;
+        };
+        speaks();
+        if (answers && random.bounded(2) == 0) {
             upToDate();
         }
+        bool sound = true; // it is the server that answers, and says its time
 
-        // The model: when each episode came out, against what he followed then.
-        bool inside = false;
-        bool followed = false;       // or kept for later
-        QMap<int, Due> due;          // of `a`; of `b`, all of them
-        QMap<int, Due> when_removed; // and what it was when he took it out
+        His his; // `b`, all along, followed
         std::optional<WorkChange> last;
-        bool last_is_removal = false;
-        bool followed_then = false;
-        const auto leaves = [&] {
-            for (auto& one : due) {
-                one = one == Due::Yes ? Due::Maybe : one; // told or not, it was
+        His before; // that change
+        // What he does to it, and what the model makes of it.
+        const auto act = [&](const QString& name, const std::function<Stored<void>()>& done,
+                             const std::function<void(His&)>& model) {
+            steps << name;
+            before = his;
+            const bool spoken = spoken_;
+            if (auto change = service_->change(a, done); change) {
+                last = std::move(*change);
+            } else {
+                return false;
             }
-            inside = false;
+            model(his);
+            his.became(before, spoken);
+            return true;
         };
 
         start(random.bounded(2) == 0 ? 0ms : 1h);
         settle();
-        const int length = 6 + random.bounded(10);
+        const int length = 6 + random.bounded(14);
         for (int step = 0; step < length && !QTest::currentTestFailed(); ++step) {
-            switch (random.bounded(10)) {
+            bool done = true;
+            switch (random.bounded(14)) {
             case 0:
-            case 1: { // an episode comes out
-                const bool of_a = random.bounded(3) != 0;
+            case 1:
+            case 2: { // an episode comes out
+                const bool of_a = random.bounded(4) != 0;
                 settle(); // no answer takes minutes to come
                 out(of_a ? a : b, random.bounded(1, 50) * kMinute);
                 if (of_a) {
-                    due.insert(server_->works[a].episodes, inside && followed ? Due::Yes : Due::No);
+                    his.came(server_->works[a].episodes);
                 }
                 steps << (of_a ? u"out a"_s : u"out b"_s);
                 break;
             }
-            case 2: // the server fails, or answers again
-                server_->onWork = {};
-                server_->delayMs = 0;
-                switch (random.bounded(5)) {
+            case 3: // the server fails, somebody else answers for it, or it does again
+                speaks();
+                sound = true;
+                switch (random.bounded(7)) {
                 case 0:
                     cut(false);
                     steps << u"cut page"_s;
@@ -1030,49 +1608,88 @@ private:
                     server_->delayMs = 1 + random.bounded(8);
                     steps << u"slow"_s;
                     break;
+                case 4: {
+                    const auto page = [] {
+                        return FakeApi::Response{.body = "<html>Sign in to the Wi-Fi</html>"};
+                    };
+                    server_->onWork = [page](const QString&, bool) { return page(); };
+                    server_->onHome = page;
+                    server_->onChanges = [page](const QString&) { return page(); };
+                    const auto ahead = random.bounded(2) == 0 ? 4 * kHour : -4 * kHour;
+                    server_->date = [this, ahead] {
+                        return FakeApi::httpDate(server_->now + ahead);
+                    };
+                    sound = false;
+                    steps << u"portal"_s;
+                    break;
+                }
+                case 5:
+                    server_->date = [] { return QByteArray("Thu, 01 Jan 1970 00:00:00 GMT"); };
+                    sound = false;
+                    steps << u"1970"_s;
+                    break;
                 default:
                     steps << u"works"_s;
                 }
                 break;
-            case 3: // he adds it, now or for later, follows it, or takes it out
-            case 4: {
-                if (inside && !followed && random.bounded(2) == 0) {
-                    if (!service_->follow(a)) {
-                        return u"following failed"_s;
-                    }
-                    last.reset();
-                    followed = true;
-                    steps << u"follow"_s;
-                    break;
-                }
-                const bool later = !inside && random.bounded(3) == 0;
-                if (inside) {
-                    when_removed = due;
-                }
-                if (auto done =
-                        service_->change(a,
-                                         [&] {
-                                             return inside  ? service_->remove(a)
-                                                    : later ? service_->saveForLater(recordOf(a))
-                                                            : service_->add(recordOf(a));
-                                         });
-                    done) {
-                    last = std::move(*done);
+            case 4: // he adds it, now or for later, or takes it out
+            case 5:
+                if (his.inside) {
+                    done = act(
+                        u"remove"_s, [&] { return service_->remove(a); },
+                        [](His& his) {
+                            his.inside = his.later = his.automatic = false;
+                            his.notify = true;
+                        });
                 } else {
-                    return u"a change failed"_s;
-                }
-                last_is_removal = inside;
-                steps << (inside ? u"remove"_s : later ? u"later"_s : u"add"_s);
-                if (inside) {
-                    followed_then = followed;
-                    leaves();
-                } else {
-                    inside = true;
-                    followed = !later;
+                    done = act(
+                        u"add"_s, [&] { return service_->add(recordOf(a)); },
+                        [](His& his) { his.inside = true; });
                 }
                 break;
+            case 6: // leaves it for later, or no longer
+                if (his.inside && his.later) {
+                    const bool plays = random.bounded(3) == 0;
+                    done = act(
+                        plays ? u"play"_s : u"follow"_s,
+                        [&] {
+                            return plays ? repository_->setWatchState(a, 1, WatchState::Watching,
+                                                                      200'000)
+                                         : service_->follow(a);
+                        },
+                        [](His& his) { his.later = false; });
+                } else {
+                    done = act(
+                        u"later"_s, [&] { return service_->saveForLater(recordOf(a)); },
+                        [](His& his) { his.inside = his.later = true; });
+                }
+                break;
+            case 7:   // its notices
+            case 8: { // or its downloads by themselves
+                const bool downloads = random.bounded(2) == 0;
+                const bool on = !(downloads ? his.automatic : his.notify);
+                if (!his.inside && !on) {
+                    continue;
+                }
+                if (!service_->remember(recordOf(a))) {
+                    return u"it was not kept"_s;
+                }
+                done =
+                    act((downloads ? u"automatic "_s : u"notices "_s) + (on ? u"on"_s : u"off"_s),
+                        [&] {
+                            return service_->setFlag(
+                                a, downloads ? Flag::AutoDownload : Flag::Notify, on);
+                        },
+                        [&](His& his) {
+                            (downloads ? his.automatic : his.notify) = on;
+                            if (on) {
+                                his.inside = true;
+                                his.later = false;
+                            }
+                        });
+                break;
             }
-            case 5: // and takes that back
+            case 9: // and takes that back
                 if (!last) {
                     continue;
                 }
@@ -1080,18 +1697,9 @@ private:
                     return u"an undo failed"_s;
                 }
                 steps << u"undo"_s;
-                if (last_is_removal) {
-                    for (auto one = due.begin(); one != due.end(); ++one) {
-                        one.value() =
-                            when_removed.value(one.key(), followed_then ? Due::Yes : Due::No);
-                    }
-                    inside = true;
-                    followed = followed_then;
-                } else {
-                    leaves();
-                }
+                his.back(before);
                 break;
-            case 6: // closed, by a kill or not, and opened again
+            case 10: // closed, by a kill or not, and opened again
                 if (random.bounded(2) == 0) {
                     settle();
                 }
@@ -1104,11 +1712,14 @@ private:
                     settle();
                 }
                 break;
-            case 7: // it looks at the home, or asks what changed
+            case 11: // it looks at the home, or asks what changed
                 if (random.bounded(2) == 0) {
                     const auto& work = server_->works[a];
-                    recentAtHome({{a, work.publishedAt.value(work.episodes, server_->now - kDay)},
-                                  {u"stranger"_s, server_->now}});
+                    if (sound) {
+                        recentAtHome(
+                            {{a, work.publishedAt.value(work.episodes, server_->now - kDay)},
+                             {u"stranger"_s, server_->now}});
+                    }
                     service_->checkNow();
                     steps << u"home"_s;
                 } else {
@@ -1117,14 +1728,20 @@ private:
                     steps << u"changes"_s;
                 }
                 break;
-            case 8: // somebody moves this computer's clock, once the server has spoken
+            case 12: // somebody moves this computer's clock, once the server has spoken
                 settle();
+                if (!spoken_) {
+                    continue;
+                }
                 skew_ += random.bounded(2) == 0 ? 2 * kHour : -2 * kHour;
                 steps << u"clock"_s;
                 break;
             default:
                 service_->refreshShown(a, this, [](const api::Result<api::AnimeDetail>&) {});
                 steps << u"page"_s;
+            }
+            if (!done) {
+                return u"a change failed after: "_s + steps.join(u", "_s);
             }
             if (random.bounded(2) == 0) {
                 settle();
@@ -1133,8 +1750,7 @@ private:
             }
         }
         // In the end everything answers.
-        server_->onWork = {};
-        server_->delayMs = 0;
+        speaks();
         stop();
         server_->now += FakeApi::kStep;
         start();
@@ -1143,23 +1759,30 @@ private:
         settle();
 
         const auto told = toldOf(a);
-        int count = 0;
+        const auto counted = newOf(a);
+        const auto downloads = of(a, downloaded_);
         QStringList faults;
-        for (const auto& [number, is_due] : due.asKeyValueRange()) {
-            const auto times = told.count(number);
-            count += is_due == Due::Yes ? 1 : 0;
-            if (times > 1 || (is_due == Due::No && times > 0) ||
-                (is_due == Due::Yes && inside && times == 0)) {
-                faults << u"a%1 told %2 times"_s.arg(number).arg(times);
+        const auto check = [&faults](const char* what, int number, qsizetype times, Due is_due,
+                                     bool due_now) {
+            if (times > (is_due == Due::Again ? 2 : 1) || (is_due == Due::No && times > 0) ||
+                (is_due == Due::Yes && due_now && times == 0)) {
+                faults << u"a%1 %2 %3 times"_s.arg(number).arg(QLatin1StringView(what)).arg(times);
             }
+        };
+        for (const auto& [number, is_due] : his.due.asKeyValueRange()) {
+            check("told", number, told.count(number), is_due, true);
+            check("counted", number, counted.count(number), is_due == Due::Quiet ? Due::No : is_due,
+                  true);
+            check("downloaded", number, downloads.count(number), his.downloaded.value(number),
+                  true);
         }
-        for (const auto number : told) {
-            if (!due.contains(static_cast<int>(number))) {
+        for (const auto number : told + counted + downloads) {
+            if (!his.due.contains(static_cast<int>(number))) {
                 faults << u"a%1 was there from the start"_s.arg(number);
             }
         }
-        if (inside && followed && countOf(a) != count) {
-            faults << u"a counts %1 new, not %2"_s.arg(countOf(a)).arg(count);
+        if ((*repository_->anime(a)).value_or(AnimeRecord{}).followed() != his.followed()) {
+            faults << u"a is followed, or not, as it should not"_s;
         }
         for (int number = 4; number <= server_->works[b].episodes; ++number) {
             if (toldOf(b).count(number) != 1) {

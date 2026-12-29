@@ -95,7 +95,7 @@ struct RelatedLibrary {
         QVERIFY(world->repo->setFlag(QStringLiteral("solo"), library::Flag::Favorite, true));
         QVERIFY(world->repo->setArchived(QStringLiteral("old"), true));
         for (const auto& slug : works) {
-            world->service->refresh(slug, false);
+            world->service->refresh(slug);
         }
         settle();
         QVERIFY(world->db->run(QStringLiteral("UPDATE anime SET added_at = 500 WHERE in_library")));
@@ -2254,7 +2254,7 @@ private slots:
         };
 
         // The library's refresh finds a new episode.
-        service.refresh(QStringLiteral("b"), true);
+        service.refresh(QStringLiteral("b"));
         QTRY_VERIFY_WITH_TIMEOUT(row_updated(), 3000);
         stayed();
         QVERIFY(model.data(selected, LibraryModel::CaptionRole) != caption);
@@ -2274,7 +2274,7 @@ private slots:
 
         // A refresh that brings nothing new touches nothing.
         data_spy.clear();
-        service.refresh(QStringLiteral("b"), true);
+        service.refresh(QStringLiteral("b"));
         QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(QStringLiteral("b")), 3000);
         QTest::qWait(100);
         stayed();
@@ -2305,7 +2305,7 @@ private slots:
         const auto two = QStringLiteral("season-2");
         QSignalSpy failed(&service, &library::LibraryService::refreshFailed);
         const auto refresh = [&](const QString& slug) {
-            service.refresh(slug, true);
+            service.refresh(slug);
             QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
             QCOMPARE(failed.size(), 0);
             QTest::qWait(60); // the list's own wait
@@ -3016,7 +3016,7 @@ private slots:
             const auto followed = service.change(
                 saga, [&] { return service.setFlag(saga, library::Flag::Notify, true); });
             QVERIFY(followed);
-            service.refresh(saga, false);
+            service.refresh(saga);
             library.settle();
             QVERIFY(library.of(sequel).inLibrary);
             if (seen) {

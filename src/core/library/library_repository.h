@@ -78,6 +78,9 @@ struct WorkChange {
     Rows before;
     Rows after;
     std::optional<Around> around; // only if it follows it now
+    // Of a work it followed, since when: what came out from then on, taken back, is still news.
+    std::optional<ChangeLog::Since> since;
+    bool joined = false; // it had joined, and its refresh was still due
 
     // Whether its place in the library is another one.
     [[nodiscard]] bool moved() const;
@@ -99,7 +102,9 @@ public:
     [[nodiscard]] Stored<ContentStamp> contentStamp(const QString& slug) const;
     // A digest of every franchise's title and included members: equal digests, same grouping.
     [[nodiscard]] Stored<QByteArray> franchiseStamp() const;
-    // One that comes in for good is told to the change log first: see ChangeLog::join.
+    // The work comes into the library now.
+    Stored<void> join(const QString& slug);
+    // The row alone, of one that is taken to have always been there.
     Stored<void> setInLibrary(const QString& slug, bool in_library);
     Stored<void> setFlag(const QString& slug, Flag flag, bool value);
     // The person's own: 1 to 10, or none; and a text, empty for none.
@@ -263,6 +268,21 @@ private:
                               const std::function<bool(double)>& played, QList<double>& restored);
     Stored<void> takeOutBrought(const WorkChange& change, QStringList& out);
     Stored<void> leaveWatchLater(const QString& slug);
+    // The one way of writing whether a work is there and followed, within the caller's transaction:
+    // what `act` begins, in the library or by what makes AnimeRecord::followed() true, the change
+    // log has since now. Taking a change back goes by undo(), which knows since when.
+    Stored<void> moving(const QString& slug, const std::function<Stored<void>()>& act);
+    struct Place {
+        bool inLibrary = false;
+        bool followed = false;
+    };
+    [[nodiscard]] Stored<Place> placeOf(const QString& slug) const;
+    // The same of a change taken back, from where the work was to where it is.
+    Stored<void> undoPlace(const WorkChange& change, const WorkChange::Rows& now, const Place& was,
+                           const Place& is, const std::function<bool(double)>& played);
+    Stored<bool> forgetSeen(const WorkChange& change, const WorkChange::Rows& now,
+                            const std::function<bool(double)>& played);
+    Stored<void> forgetNew(const WorkChange& change, const WorkChange::Rows& now);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;
     Stored<QSet<QString>> querySlugs(const QString& predicate) const;

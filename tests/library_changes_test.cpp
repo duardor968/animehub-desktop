@@ -1434,8 +1434,10 @@ private slots:
         askAgain();
         QTRY_COMPARE(keptUntil(), server_->until());
         if (!back) {
+            // Out of the library it is stored like any other: taking it back makes it news again.
             QTRY_VERIFY(!service_->isRefreshing(u"one"_s));
-            QCOMPARE(repository_->episodes(u"one"_s)->size(), 3);
+            QCOMPARE(repository_->episodes(u"one"_s)->size(), 4);
+            QVERIFY(told_.isEmpty());
         }
         QVERIFY(service_->undo(*removed));
         QTRY_COMPARE(repository_->episodes(u"one"_s)->size(), 5);
@@ -1580,7 +1582,7 @@ private slots:
         QCOMPARE(log.until()->ms, until.ms + 1000);
         // Another start over does not say that the works that joined were looked at.
         QVERIFY(repository_->saveSnapshot(recordOf(u"new"_s)));
-        QVERIFY(log.join(u"new"_s));
+        QVERIFY(log.join(u"new"_s, log.now()));
         QVERIFY(log.forget());
         QVERIFY(!ChangeLog(*database_).until());
         auto left = database_->run(u"SELECT COUNT(*) FROM maintenance"_s);
@@ -1589,53 +1591,66 @@ private slots:
         QCOMPARE(*ChangeLog(*database_).joined(), QSet<QString>{u"new"_s});
     }
 
-    void theLogKeepsWhichWorksJoined() {
-        const auto after = [this](const QString& slug) {
+    // RED ZONE. The library has since when each work is followed, whoever begins it, and only that.
+    void theLogKeepsSinceWhenAWorkIsFollowed() {
+        auto& log = repository_->changeLog();
+        const auto since = [this](const QString& slug) {
             const auto joined = ChangeLog(*database_).joined(slug);
             return joined ? joined->value_or(-1) : -2;
         };
-        ChangeLog log(*database_);
-        for (const auto* slug : {"new", "back", "never", "there"}) {
-            QVERIFY(repository_->saveSnapshot(recordOf(QString::fromLatin1(slug))));
-        }
         qint64 uptime = 1000;
         log.setClocks([] { return QDateTime::currentDateTimeUtc(); }, [&] { return uptime; });
-        const auto now = server_->now;
-        QVERIFY(log.heard(QDateTime::fromMSecsSinceEpoch(now, QTimeZone::UTC)));
-        uptime += 3600 * 1000;
-        QVERIFY(log.join(u"new"_s));
-        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
-        // One already there does not join, nor one nobody knows.
-        QVERIFY(repository_->setInLibrary(u"there"_s, true));
-        QVERIFY(log.join(u"there"_s));
-        QVERIFY(log.rejoin(u"there"_s));
-        QCOMPARE(after(u"there"_s), -1);
-        QVERIFY(log.join(u"stranger"_s));
-        QCOMPARE(after(u"stranger"_s), -1);
-        // Back as if it had never left, all of it is news; of one that never had its list, what
-        // comes out from now on.
-        QVERIFY(repository_->syncEpisodes(u"back"_s, {{.id = u"1"_s, .number = 1}}, false));
-        QVERIFY(log.rejoin(u"back"_s));
-        QCOMPARE(after(u"back"_s), 0);
-        QVERIFY(log.endJoin(u"back"_s));
-        QCOMPARE(after(u"back"_s), -1);
-        uptime += 60 * 1000;
-        QVERIFY(log.rejoin(u"new"_s)); // it goes on with what it had
-        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
-        QVERIFY(log.rejoin(u"never"_s));
-        QCOMPARE(after(u"never"_s), now + 3660 * 1000);
-        // Undoing ends it for one that is out, or that waits for later with its list.
-        QVERIFY(repository_->setInLibrary(u"new"_s, true));
-        QVERIFY(log.endJoinUndone(u"new"_s));
-        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
-        QVERIFY(log.endJoinUndone(u"never"_s));
-        QCOMPARE(after(u"never"_s), -1);
-        QVERIFY(repository_->setWatchLater(u"new"_s, true));
-        QVERIFY(log.endJoinUndone(u"new"_s));
-        QCOMPARE(after(u"new"_s), now + 3600 * 1000);
-        QVERIFY(repository_->syncEpisodes(u"new"_s, {{.id = u"1"_s, .number = 1}}, false));
-        QVERIFY(log.endJoinUndone(u"new"_s));
-        QCOMPARE(after(u"new"_s), -1);
+        const auto start = server_->now;
+        QVERIFY(log.heard(QDateTime::fromMSecsSinceEpoch(start, QTimeZone::UTC)));
+        const auto later = [&] {
+            uptime += 60 * 1000;
+            return start + uptime - 1000;
+        };
+        const auto one = u"one"_s;
+        QVERIFY(repository_->saveSnapshot(recordOf(one)));
+        auto at = later();
+        QVERIFY(repository_->join(one));
+        QCOMPARE(since(one), at);
+        // Again there, or marked as a favourite: it was already.
+        later();
+        QVERIFY(repository_->join(one));
+        QVERIFY(repository_->setFlag(one, Flag::Favorite, true));
+        QVERIFY(repository_->setFlag(one, Flag::AutoDownload, true));
+        QVERIFY(repository_->setFlag(one, Flag::Notify, false));
+        QCOMPARE(since(one), at);
+        QCOMPARE(log.joins(one), 1);
+        // Its refresh is still due when it stops being followed, and it begins again later.
+        QVERIFY(repository_->setFlag(one, Flag::AutoDownload, false));
+        QCOMPARE(since(one), at);
+        at = later();
+        QVERIFY(repository_->setFlag(one, Flag::Notify, true));
+        QCOMPARE(since(one), at);
+        QVERIFY(repository_->setWatchLater(one, true));
+        at = later();
+        QVERIFY(repository_->setWatchLater(one, false));
+        QCOMPARE(since(one), at);
+        // Started, by whoever plays it.
+        QVERIFY(repository_->setWatchLater(one, true));
+        at = later();
+        QVERIFY(repository_->setWatchState(one, 1, WatchState::Watching, 200'000));
+        QCOMPARE(since(one), at);
+        QVERIFY(repository_->setWatchLater(one, true));
+        at = later();
+        QVERIFY(repository_->setWatchedThrough(one, 1));
+        QCOMPARE(since(one), at);
+        QCOMPARE(log.joins(one), 5);
+        later();
+        QVERIFY(repository_->setWatchState(one, 2, WatchState::Watching, 200'000));
+        QCOMPARE(since(one), at);
+        QVERIFY(repository_->removePersonalRecord(one));
+        QCOMPARE(since(one), -1);
+        QCOMPARE(log.joins(one), 5);
+        // One that comes in without being followed has a refresh due like any other.
+        QVERIFY(repository_->setFlag(one, Flag::Notify, false));
+        at = later();
+        QVERIFY(repository_->join(one));
+        QVERIFY(!(*repository_->anime(one))->followed());
+        QCOMPARE(since(one), at);
     }
 };
 

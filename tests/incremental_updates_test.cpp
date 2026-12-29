@@ -334,7 +334,7 @@ void IncrementalUpdatesTest::anyOrderOfChangesShowsWhatARebuildShows() {
                               root.filePath(QStringLiteral("Anime")));
     const auto refresh = [&](const QList<int>& asked) {
         for (const int at : asked) {
-            service.refresh(works[at].slug, true);
+            service.refresh(works[at].slug);
         }
         return soon([&] {
             return std::ranges::none_of(

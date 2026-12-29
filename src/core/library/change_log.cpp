@@ -50,6 +50,11 @@ Stored<void> clear(storage::Database& database, QLatin1StringView prefix, qint64
     return cleared ? Stored<void>{} : std::unexpected(cleared.error());
 }
 
+// No answer has said the time: this computer's stands in.
+qint64 comparable(qint64 at) {
+    return at < 0 ? std::max<qint64>(0, -at - kMargin) : at;
+}
+
 // The one to go on from when there are two: the earlier repeats, never skips.
 void keepEarlier(std::optional<api::Instant>& kept, const std::optional<api::Instant>& found) {
     if (found && (!kept || found->ms < kept->ms)) {
@@ -175,8 +180,10 @@ Stored<void> ChangeLog::forget() {
     return {};
 }
 
-qint64 ChangeLog::moment() const {
-    return ahead_ ? uptime_() + *ahead_ : -now_().toMSecsSinceEpoch();
+ChangeLog::Since ChangeLog::now() const {
+    const auto uptime = uptime_();
+    return ahead_ ? Since{.at = uptime + *ahead_}
+                  : Since{.at = -std::max<qint64>(1, now_().toMSecsSinceEpoch()), .uptime = uptime};
 }
 
 Stored<void> ChangeLog::heard(const QDateTime& date) {
@@ -190,8 +197,7 @@ Stored<void> ChangeLog::heard(const QDateTime& date) {
     return {};
 }
 
-// Those that joined before the server answered: how long ago tells when. In an earlier run only
-// this computer's clock says it; set back since, it says nothing.
+// Those that joined before the server answered.
 Stored<void> ChangeLog::place(qint64 ahead) {
     auto rows = database_.run(u"SELECT name, done_at FROM maintenance WHERE substr(name, 1, ?) = ? "
                               "AND done_at < 0"_s,
@@ -199,15 +205,11 @@ Stored<void> ChangeLog::place(qint64 ahead) {
     if (!rows) {
         return std::unexpected(rows.error());
     }
-    const auto server = uptime_() + ahead;
     QHash<QString, qint64> moments;
     while (rows->next()) {
         const auto name = rows->value(0).toString();
-        const auto early = early_.constFind(name.sliced(kJoined.size()));
-        const auto ago = early != early_.cend()
-                             ? uptime_() - *early
-                             : now_().toMSecsSinceEpoch() + rows->value(1).toLongLong();
-        moments.insert(name, server - (ago < 0 ? kMargin : ago));
+        const auto since = read(name.sliced(kJoined.size()), rows->value(1).toLongLong());
+        moments.insert(name, onServer(since, ahead));
     }
     rows->finish();
     for (const auto& [name, at] : std::as_const(moments).asKeyValueRange()) {
@@ -219,41 +221,34 @@ Stored<void> ChangeLog::place(qint64 ahead) {
     return {};
 }
 
-Stored<void> ChangeLog::mark(const QString& slug, const QString& insert) {
-    const auto marked = database_.run(insert, {kJoined + slug, moment(), slug});
-    if (!marked) {
-        return std::unexpected(marked.error());
+ChangeLog::Since ChangeLog::read(const QString& slug, qint64 at) const {
+    const auto early = early_.value(slug);
+    return early.at == at ? early : Since{.at = at};
+}
+
+// How long ago tells when. Of an earlier run only this computer's clock says it; set back since, it
+// says nothing.
+qint64 ChangeLog::onServer(const Since& since, qint64 ahead) const {
+    if (since.at >= 0) {
+        return since.at;
     }
-    if (!ahead_ && marked->numRowsAffected() > 0) {
-        early_.insert(slug, uptime_());
+    const auto ago =
+        since.uptime ? uptime_() - *since.uptime : now_().toMSecsSinceEpoch() + since.at;
+    return uptime_() + ahead - (ago < 0 ? kMargin : ago);
+}
+
+Stored<void> ChangeLog::join(const QString& slug, Since since) {
+    if (ahead_) {
+        since = {.at = onServer(since, *ahead_)};
     }
+    if (auto written = put(database_, kJoined + slug, since.at); !written) {
+        return written;
+    }
+    if (since.at < 0) {
+        early_.insert(slug, since);
+    }
+    ++joins_[slug];
     return {};
-}
-
-Stored<void> ChangeLog::join(const QString& slug) {
-    return mark(slug, u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
-                      "WHERE slug = ? AND in_library = 0"_s);
-}
-
-Stored<void> ChangeLog::follow(const QString& slug) {
-    return mark(slug, u"INSERT OR REPLACE INTO maintenance(name, done_at) SELECT ?, ? FROM anime "
-                      "WHERE slug = ? AND in_library = 1 AND watch_later = 1"_s);
-}
-
-Stored<void> ChangeLog::rejoin(const QString& slug) {
-    // One that left before its first refresh ended goes on with it, and one that never had its
-    // episodes has none to compare with: news is what comes out from now on.
-    return mark(slug, u"INSERT OR IGNORE INTO maintenance(name, done_at) SELECT ?, CASE WHEN "
-                      "episodes_synced_at IS NULL THEN ? ELSE 0 END FROM anime WHERE slug = ? AND "
-                      "in_library = 0"_s);
-}
-
-Stored<void> ChangeLog::endJoinUndone(const QString& slug) {
-    const auto ended = database_.run(u"DELETE FROM maintenance WHERE name = ? AND NOT EXISTS("
-                                     "SELECT 1 FROM anime WHERE slug = ? AND in_library = 1 AND "
-                                     "(watch_later = 0 OR episodes_synced_at IS NULL))"_s,
-                                     {kJoined + slug, slug});
-    return ended ? Stored<void>{} : std::unexpected(ended.error());
 }
 
 Stored<void> ChangeLog::endJoin(const QString& slug) {
@@ -261,17 +256,34 @@ Stored<void> ChangeLog::endJoin(const QString& slug) {
     return ended ? Stored<void>{} : std::unexpected(ended.error());
 }
 
+Stored<std::optional<ChangeLog::Since>> ChangeLog::since(const QString& slug) const {
+    auto row = database_.run(u"SELECT COALESCE((SELECT done_at FROM maintenance WHERE name = ?), "
+                             "CASE WHEN episodes_synced_at IS NOT NULL THEN 0 END) FROM anime "
+                             "WHERE slug = ?"_s,
+                             {kJoined + slug, slug});
+    if (!row) {
+        return std::unexpected(row.error());
+    }
+    if (!row->next() || row->value(0).isNull()) {
+        return std::nullopt;
+    }
+    return read(slug, row->value(0).toLongLong());
+}
+
+Stored<std::optional<qint64>> ChangeLog::newsFrom(const QString& slug) const {
+    const auto since = this->since(slug);
+    if (!since) {
+        return std::unexpected(since.error());
+    }
+    return since->transform([](const Since& moment) { return comparable(moment.at); });
+}
+
 Stored<std::optional<qint64>> ChangeLog::joined(const QString& slug) const {
     auto row = database_.run(u"SELECT done_at FROM maintenance WHERE name = ?"_s, {kJoined + slug});
     if (!row) {
         return std::unexpected(row.error());
     }
-    if (!row->next()) {
-        return std::nullopt;
-    }
-    const auto at = row->value(0).toLongLong();
-    // No answer has said the time: this computer's stands in.
-    return at < 0 ? std::max<qint64>(0, -at - kMargin) : at;
+    return row->next() ? std::optional(comparable(row->value(0).toLongLong())) : std::nullopt;
 }
 
 Stored<QSet<QString>> ChangeLog::joined() const {

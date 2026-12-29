@@ -22,8 +22,9 @@ inline constexpr QLatin1StringView kChangeRows("changes.");
 // Up to where the library knows what changed at the API, in rows of `maintenance`:
 // `changes.until/<moment>`, `changes.pass/<moment>`, `changes.work/<slug>` and
 // `changes.joined/<slug>`. Every work of the library holds what had changed by `until`, except
-// those a pass has not reached yet and those that joined and have not been refreshed since. The
-// moments are the server's. What cannot be written is not taken as known.
+// those a pass has not reached yet and those that joined: that came into the library, or began to
+// be followed, and have not been refreshed since. The moments are the server's. What cannot be
+// written is not taken as known.
 class ChangeLog {
 public:
     explicit ChangeLog(storage::Database& database);
@@ -65,30 +66,41 @@ public:
     // counts.
     Stored<void> heard(const QDateTime& date);
 
-    // The work is about to come into the library, where no answer looked at it: until a refresh
-    // begun with it there ends, it is one that joined. Nothing for one already there, nor harm for
-    // one that then does not come. The episodes out by now are not news.
-    Stored<void> join(const QString& slug);
-    // As above, for one kept for later that is about to be followed.
-    Stored<void> follow(const QString& slug);
-    // As above, for one that comes back as if it had never left: all it does not have is news.
-    Stored<void> rejoin(const QString& slug);
-    // One that did not come after all, or that waits for later again with its list.
-    Stored<void> endJoinUndone(const QString& slug);
+    // Since when a work is followed, as its row keeps it. Zero: since before anything it lacks came
+    // out. Below zero, by this computer's clock, for no answer had said the time yet: the first one
+    // puts it right, in this run by how long ago it was.
+    struct Since {
+        qint64 at = 0;
+        std::optional<qint64> uptime = {}; // of a moment of this run below zero
+    };
+    [[nodiscard]] Since now() const;
+    // The work has come into the library, or begun to be followed, since `since`: until a refresh
+    // begun after this ends, it is one that joined. Only LibraryRepository says it, and nobody
+    // else has to: see its moving() and undo().
+    Stored<void> join(const QString& slug, Since since);
     Stored<void> endJoin(const QString& slug);
-    // Of one that joined, when it did: an episode it does not have is news if it came out later.
-    // Zero, before any. The server says the second and not the instant, so it may be up to one
-    // early: an episode of that very second is told, for one that is missed is worse.
+    // How many times the work has joined in this run: a refresh begun before the last one is not
+    // the one it waits for.
+    [[nodiscard]] int joins(const QString& slug) const {
+        return joins_.value(slug);
+    }
+    // Of one that joined, when it did; none of any other.
     [[nodiscard]] Stored<std::optional<qint64>> joined(const QString& slug) const;
-    // Also some that left before their refresh ended.
     [[nodiscard]] Stored<QSet<QString>> joined() const;
+    // Since when what a followed work lacks is news: when it joined; of any other, always, if its
+    // list was in. None if it never had it: there is nothing to compare with.
+    [[nodiscard]] Stored<std::optional<Since>> since(const QString& slug) const;
+    // The same, to compare with when an episode came out: it is news if not earlier. The server
+    // says the second and not the instant, so it may be up to one early: an episode of that very
+    // second is told, for one that is missed is worse.
+    [[nodiscard]] Stored<std::optional<qint64>> newsFrom(const QString& slug) const;
 
 private:
-    // The server's time now; before its first answer, this computer's, below zero: it is put right
-    // with that answer, or at the next start.
-    [[nodiscard]] qint64 moment() const;
     Stored<void> place(qint64 ahead);
-    Stored<void> mark(const QString& slug, const QString& insert);
+    // The moment of a row, with its uptime if it is of this run.
+    [[nodiscard]] Since read(const QString& slug, qint64 at) const;
+    // The same moment by the server's clock, `ahead` of the uptime.
+    [[nodiscard]] qint64 onServer(const Since& since, qint64 ahead) const;
     Stored<void> write(const api::Instant& until, const std::optional<api::Instant>& pass,
                        const QDateTime& now);
 
@@ -100,7 +112,8 @@ private:
     std::function<qint64()> uptime_;
     // How far the server's clock is ahead of the uptime, once it answered.
     std::optional<qint64> ahead_;
-    QHash<QString, qint64> early_; // the uptime at which works joined before that
+    QHash<QString, Since> early_; // of the works that joined before that
+    QHash<QString, int> joins_;
     QHash<QString, qint64> works_;
 };
 

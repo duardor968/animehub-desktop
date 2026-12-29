@@ -243,15 +243,13 @@ int main(int argc, char* argv[]) {
     quint64 total = 0;
     int ok = 0;
     for (const auto& slug : slugs) {
-        const auto record = repository.anime(slug);
-        const bool flag_new = record && *record && ((*record)->notify || (*record)->autoDownload);
         changed.clear();
         listed.clear();
         const auto requests = server.requests().size();
         const auto before = db.statementCount();
         QElapsedTimer clock;
         clock.start();
-        service.refresh(slug, flag_new);
+        service.refresh(slug);
         if (!QTest::qWaitFor([&] { return !service.isRefreshing(slug); }, 10'000)) {
             std::printf("%s\ttimeout\n", qPrintable(slug));
             continue;

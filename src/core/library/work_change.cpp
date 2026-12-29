@@ -26,6 +26,7 @@ constexpr std::array<qsizetype, 2> kGoingOn = {6, 10};
 // The columns of an episode the person's marks write.
 constexpr std::array kEpisode = {"state", "position_ms", "state_at", "duration_ms", "is_new"};
 constexpr qsizetype kState = 0;
+constexpr qsizetype kIsNew = 4;
 constexpr qsizetype kStateColumns = 3; // what a playback writes too
 
 constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
@@ -164,7 +165,18 @@ Stored<WorkChange> LibraryRepository::change(const QString& slug,
     if (!followed) {
         return std::unexpected(followed.error());
     }
-    if (!followed->contains(slug)) {
+    const auto joined = change_log_.joined(slug);
+    if (!joined) {
+        return std::unexpected(joined.error());
+    }
+    change.joined = joined->has_value();
+    if (followed->contains(slug)) {
+        const auto since = change_log_.since(slug);
+        if (!since) {
+            return std::unexpected(since.error());
+        }
+        change.since = since->value_or(change_log_.now());
+    } else {
         auto around = this->around();
         if (!around) {
             return std::unexpected(around.error());
@@ -192,7 +204,7 @@ Stored<WorkChange> LibraryRepository::change(const QString& slug,
 }
 
 Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
-    const auto& [slug, before, after, around] = change;
+    const auto& [slug, before, after, around, since, joined_before] = change;
     QStringList out;
     QList<double> restored;
     auto stored = database_.transaction([&]() -> Stored<void> {
@@ -247,11 +259,9 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                 values.append(was);
             }
         }
-        const bool returns = !joined && !goes_on && !now->anime[kInLibrary].toBool();
-        if (returns) {
-            if (auto marked = change_log_.rejoin(slug); !marked) {
-                return marked;
-            }
+        const auto was = placeOf(slug);
+        if (!was) {
+            return std::unexpected(was.error());
         }
         if (!columns.isEmpty()) {
             values.append(slug);
@@ -262,35 +272,16 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                 return std::unexpected(done.error());
             }
         }
-        if (change.moved()) {
-            if (auto ended = change_log_.endJoinUndone(slug); !ended) {
-                return ended;
-            }
-            if (joined && !goes_on) {
-                if (auto seen = clearNew(slug); !seen) {
-                    return seen;
-                }
-            }
+        const auto is = placeOf(slug);
+        if (!is) {
+            return std::unexpected(is.error());
         }
-        // What was seen of it while it was out is forgotten if it would have been news: its refresh
-        // finds it as such.
-        if (returns) {
-            const auto since = change_log_.joined(slug);
-            if (!since) {
-                return std::unexpected(since.error());
-            }
-            const auto moment = since->value_or(0);
-            for (const auto number : now->episodes.keys()) {
-                if (after.episodes.contains(number) || played(number)) {
-                    continue;
-                }
-                if (auto done = database_.run(
-                        QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ? AND "
-                                       "(? = 0 OR published_at > ?)"),
-                        {slug, number, moment, moment});
-                    !done) {
-                    return std::unexpected(done.error());
-                }
+        if (auto done = undoPlace(change, *now, *was, *is, played); !done) {
+            return done;
+        }
+        if (!since && !is->followed && !goes_on) {
+            if (auto done = forgetNew(change, *now); !done) {
+                return done;
             }
         }
         if (!goes_on && before.excluded != after.excluded) {
@@ -327,10 +318,99 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
     return out;
 }
 
+// What moving() is to a change, for one taken back: followed again, it is since when it was.
+Stored<void> LibraryRepository::undoPlace(const WorkChange& change, const WorkChange::Rows& now,
+                                          const Place& was, const Place& is,
+                                          const std::function<bool(double)>& played) {
+    const auto& slug = change.slug;
+    if (was.inLibrary && (!is.inLibrary || (!is.followed && !change.joined))) {
+        return change_log_.endJoin(slug); // nothing was due before
+    }
+    const bool resumes = change.since && is.followed && !was.followed;
+    if (!resumes && (was.inLibrary || !is.inLibrary) && (was.followed || !is.followed)) {
+        return {};
+    }
+    const auto since = change.since.value_or(change_log_.now());
+    if (!resumes) {
+        return change_log_.join(slug, since);
+    }
+    // One that never left the library, nor had joined, goes on as if nothing had happened: the
+    // answers that say what changed include it. Only what was seen meanwhile asks for a refresh.
+    const auto joined = change_log_.joined(slug);
+    if (!joined) {
+        return std::unexpected(joined.error());
+    }
+    const bool stayed = was.inLibrary && since.at == 0 && !change.joined && !*joined;
+    if (!stayed) {
+        if (auto marked = change_log_.join(slug, since); !marked) {
+            return marked;
+        }
+    }
+    const auto forgot = forgetSeen(change, now, played);
+    if (!forgot) {
+        return std::unexpected(forgot.error());
+    }
+    return stayed && *forgot ? change_log_.join(slug, since) : Stored<void>();
+}
+
+// What was seen of the work while it was not followed goes if it would have been news: its refresh
+// finds it as such. Not what he has done something with. Whether there was any.
+Stored<bool> LibraryRepository::forgetSeen(const WorkChange& change, const WorkChange::Rows& now,
+                                           const std::function<bool(double)>& played) {
+    const auto& slug = change.slug;
+    const auto from = change_log_.newsFrom(slug);
+    if (!from) {
+        return std::unexpected(from.error());
+    }
+    if (!*from) {
+        return false;
+    }
+    bool any = false;
+    for (const auto number : now.episodes.keys()) {
+        if (change.after.episodes.contains(number) || played(number)) {
+            continue;
+        }
+        const auto done = database_.run(
+            QStringLiteral("DELETE FROM episode AS e WHERE slug = ? AND number = ? AND "
+                           "(? = 0 OR published_at >= ?) AND "
+                           "NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND "
+                           "f.number = e.number) AND "
+                           "NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = e.slug AND "
+                           "u.number = e.number) AND "
+                           "NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = e.slug AND "
+                           "d.number = e.number)"),
+            {slug, number, **from, **from});
+        if (!done) {
+            return std::unexpected(done.error());
+        }
+        any = any || done->numRowsAffected() > 0;
+    }
+    return any;
+}
+
+// What was told of the work while it was followed does not count as new.
+Stored<void> LibraryRepository::forgetNew(const WorkChange& change, const WorkChange::Rows& now) {
+    const auto is_new = [](const WorkChange::Rows& rows, double number) {
+        return rows.episodes.value(number).value(kIsNew).toBool();
+    };
+    for (const auto number : now.episodes.keys()) {
+        if (!is_new(now, number) || is_new(change.after, number)) {
+            continue;
+        }
+        if (auto done = database_.run(
+                QStringLiteral("UPDATE episode SET is_new = 0 WHERE slug = ? AND number = ?"),
+                {change.slug, number});
+            !done) {
+            return std::unexpected(done.error());
+        }
+    }
+    return {};
+}
+
 Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const WorkChange::Rows& now,
                                              const std::function<bool(double)>& played,
                                              QList<double>& restored) {
-    const auto& [slug, before, after, around] = change;
+    const auto& [slug, before, after, around, since, joined_before] = change;
     const auto watching = static_cast<int>(WatchState::Watching);
     // Only one is in progress at a time: one started since keeps being it.
     const bool another = std::ranges::any_of(now.episodes.keys(), [&](double number) {

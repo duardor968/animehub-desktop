@@ -1336,6 +1336,8 @@ private slots:
         Fixture f;
         f.apiUrl = server.url(QStringLiteral("/api/v1/"));
         QVERIFY(f.open(api::AnimeStatus::Finished));
+        // Of one he does not follow: an episode counted as new is read again, once seen (below).
+        QVERIFY(f.repo->setFlag(QStringLiteral("a"), library::Flag::Notify, false));
         f.show();
         QTRY_VERIFY_WITH_TIMEOUT(!f.view->refreshing(), 3000);
         QCOMPARE(f.view->sourceUrl(), QStringLiteral("https://animeav1.com/media/a")); // read
@@ -1345,7 +1347,7 @@ private slots:
         QSignalSpy refreshed(f.library.get(), &library::LibraryService::refreshed);
         QSignalSpy failed(f.library.get(), &library::LibraryService::refreshFailed);
         const auto refresh = [&f] {
-            f.library->refresh(QStringLiteral("a"), false);
+            f.library->refresh(QStringLiteral("a"));
             QVERIFY(f.library->isRefreshing(QStringLiteral("a")));
             QTRY_VERIFY_WITH_TIMEOUT(!f.library->isRefreshing(QStringLiteral("a")), 3000);
             QTest::qWait(20);

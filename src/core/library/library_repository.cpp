@@ -423,6 +423,40 @@ Stored<QByteArray> LibraryRepository::franchiseStamp() const {
     return hash.result();
 }
 
+Stored<LibraryRepository::Place> LibraryRepository::placeOf(const QString& slug) const {
+    auto row = database_.run(
+        QStringLiteral("SELECT in_library, %1 FROM anime WHERE slug = ?").arg(followedSql()),
+        {slug});
+    if (!row) {
+        return std::unexpected(row.error());
+    }
+    return row->next()
+               ? Place{.inLibrary = row->value(0).toBool(), .followed = row->value(1).toBool()}
+               : Place{};
+}
+
+Stored<void> LibraryRepository::moving(const QString& slug,
+                                       const std::function<Stored<void>()>& act) {
+    const auto was = placeOf(slug);
+    if (!was) {
+        return std::unexpected(was.error());
+    }
+    if (auto done = act(); !done) {
+        return done;
+    }
+    const auto is = placeOf(slug);
+    if (!is) {
+        return std::unexpected(is.error());
+    }
+    const bool begins = (is->inLibrary && !was->inLibrary) || (is->followed && !was->followed);
+    return begins ? change_log_.join(slug, change_log_.now()) : Stored<void>();
+}
+
+Stored<void> LibraryRepository::join(const QString& slug) {
+    return database_.transaction(
+        [&] { return moving(slug, [&] { return setInLibrary(slug, true); }); });
+}
+
 Stored<void> LibraryRepository::setInLibrary(const QString& slug, bool in_library) {
     if (in_library) {
         auto clear =
@@ -451,16 +485,20 @@ Stored<void> LibraryRepository::setInLibrary(const QString& slug, bool in_librar
 }
 
 Stored<void> LibraryRepository::setFlag(const QString& slug, Flag flag, bool value) {
-    const auto result =
-        database_.run(QStringLiteral("UPDATE anime SET %1 = ? WHERE slug = ?").arg(columnFor(flag)),
-                      {value ? 1 : 0, slug});
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    if (result->numRowsAffected() == 0) {
-        return std::unexpected(StorageError{QStringLiteral("unknown anime %1").arg(slug)});
-    }
-    return {};
+    return database_.transaction([&] {
+        return moving(slug, [&]() -> Stored<void> {
+            const auto result = database_.run(
+                QStringLiteral("UPDATE anime SET %1 = ? WHERE slug = ?").arg(columnFor(flag)),
+                {value ? 1 : 0, slug});
+            if (!result) {
+                return std::unexpected(result.error());
+            }
+            if (result->numRowsAffected() == 0) {
+                return std::unexpected(StorageError{QStringLiteral("unknown anime %1").arg(slug)});
+            }
+            return {};
+        });
+    });
 }
 
 Stored<void> LibraryRepository::setScore(const QString& slug, std::optional<int> score) {
@@ -492,16 +530,21 @@ Stored<void> LibraryRepository::setNote(const QString& slug, const QString& note
 }
 
 Stored<void> LibraryRepository::setWatchLater(const QString& slug, bool value) {
-    auto result = database_.run(
-        QStringLiteral("UPDATE anime SET watch_later = ? WHERE slug = ? AND in_library = 1"),
-        {value ? 1 : 0, slug});
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    if (result->numRowsAffected() == 0) {
-        return std::unexpected(StorageError{QStringLiteral("unknown personal anime")});
-    }
-    return {};
+    return database_.transaction([&] {
+        return moving(slug, [&]() -> Stored<void> {
+            auto result = database_.run(
+                QStringLiteral(
+                    "UPDATE anime SET watch_later = ? WHERE slug = ? AND in_library = 1"),
+                {value ? 1 : 0, slug});
+            if (!result) {
+                return std::unexpected(result.error());
+            }
+            if (result->numRowsAffected() == 0) {
+                return std::unexpected(StorageError{QStringLiteral("unknown personal anime")});
+            }
+            return {};
+        });
+    });
 }
 
 Stored<void> LibraryRepository::setAudio(const QString& slug, std::optional<api::Audio> audio) {
@@ -1010,19 +1053,19 @@ ON CONFLICT(slug, number) DO UPDATE SET
             return std::unexpected(upsert.error());
         }
         const auto now = nowMs();
-        qint64 news_after = 0;
+        std::optional<qint64> news_from;
         if (flag_new) {
-            const auto joined = change_log_.joined(slug);
-            if (!joined) {
-                return std::unexpected(joined.error());
+            const auto from = change_log_.newsFrom(slug);
+            if (!from) {
+                return std::unexpected(from.error());
             }
-            news_after = joined->value_or(0);
+            news_from = *from;
         }
         for (const auto& episode : episodes) {
             const bool is_news =
-                flag_new &&
-                (news_after == 0 || (episode.publishedAt.isValid() &&
-                                     episode.publishedAt.toMSecsSinceEpoch() > news_after));
+                news_from &&
+                (*news_from == 0 || (episode.publishedAt.isValid() &&
+                                     episode.publishedAt.toMSecsSinceEpoch() >= *news_from));
             const auto image = episode.imageUrl.toString();
             const auto published = nullable(episode.publishedAt);
             const auto current = known.find(episode.number);
@@ -1217,13 +1260,20 @@ Stored<void> LibraryRepository::touch(const QString& slug) {
 
 // A work saved for later that is started is followed like any other.
 Stored<void> LibraryRepository::leaveWatchLater(const QString& slug) {
-    auto result = database_.run(
-        QStringLiteral("UPDATE anime SET watch_later = 0 WHERE slug = ? AND watch_later = 1"),
-        {slug});
-    if (!result) {
-        return std::unexpected(result.error());
+    auto later = database_.run(
+        QStringLiteral("SELECT 1 FROM anime WHERE slug = ? AND watch_later = 1"), {slug});
+    if (!later) {
+        return std::unexpected(later.error());
     }
-    return {};
+    if (!later->next()) {
+        return {};
+    }
+    later->finish();
+    return moving(slug, [&]() -> Stored<void> {
+        auto result = database_.run(
+            QStringLiteral("UPDATE anime SET watch_later = 0 WHERE slug = ?"), {slug});
+        return result ? Stored<void>() : std::unexpected(result.error());
+    });
 }
 
 Stored<void> LibraryRepository::setWatchState(const QString& slug, double number, WatchState state,
@@ -1454,6 +1504,8 @@ Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
             if (!result)
                 return std::unexpected(result.error());
         }
+        if (auto ended = change_log_.endJoin(slug); !ended)
+            return ended;
         auto cleaned =
             database_.run(QStringLiteral("DELETE FROM media_file WHERE NOT EXISTS (SELECT 1 FROM "
                                          "episode_file WHERE file_id = media_file.id)"));
@@ -1837,18 +1889,20 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
                 {admission.group, admission.slug});
             if (!member)
                 return std::unexpected(member.error());
-            if (auto joins = change_log_.join(admission.slug); !joins)
-                return joins;
-            auto personal = database_.run(
-                QStringLiteral(
-                    "UPDATE anime SET archived = CASE WHEN in_library = 1 THEN archived ELSE ? "
-                    "END, notify = CASE WHEN in_library = 1 THEN notify ELSE ? END, added_at = "
-                    "COALESCE(added_at, ?), refreshed_at = CASE WHEN in_library = 0 AND "
-                    "episodes_synced_at IS NULL THEN NULL ELSE refreshed_at END, in_library = 1 "
-                    "WHERE slug = ?"),
-                {admission.archived ? 1 : 0, admission.notify ? 1 : 0, nowMs(), admission.slug});
-            if (!personal)
-                return std::unexpected(personal.error());
+            const auto admitted = moving(admission.slug, [&]() -> Stored<void> {
+                auto personal = database_.run(
+                    QStringLiteral(
+                        "UPDATE anime SET archived = CASE WHEN in_library = 1 THEN archived ELSE ? "
+                        "END, notify = CASE WHEN in_library = 1 THEN notify ELSE ? END, added_at = "
+                        "COALESCE(added_at, ?), refreshed_at = CASE WHEN in_library = 0 AND "
+                        "episodes_synced_at IS NULL THEN NULL ELSE refreshed_at END, in_library = "
+                        "1 WHERE slug = ?"),
+                    {admission.archived ? 1 : 0, admission.notify ? 1 : 0, nowMs(),
+                     admission.slug});
+                return personal ? Stored<void>() : std::unexpected(personal.error());
+            });
+            if (!admitted)
+                return admitted;
             touched_franchises.insert(admission.group);
             found.added.append(admission.slug);
             found.changed.removeAll(admission.slug);
@@ -2006,17 +2060,18 @@ Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {
                 if (!free.value(slug).seed) {
                     // Promote linked non-library installment into the library, clearing stale
                     // pre-BFS `refreshed_at` stubs so BFS fetches their detail & episodes ASAP.
-                    if (auto joins = change_log_.join(slug); !joins)
-                        return joins;
-                    auto promoted = database_.run(
-                        QStringLiteral(
-                            "UPDATE anime SET archived = ?, notify = ?, auto_download = 0, "
-                            "added_at = COALESCE(added_at, ?), refreshed_at = CASE WHEN "
-                            "episodes_synced_at IS NULL THEN NULL ELSE refreshed_at END, "
-                            "in_library = 1 WHERE slug = ?"),
-                        {all_seeds_archived ? 1 : 0, any_seed_notify ? 1 : 0, now, slug});
+                    const auto promoted = moving(slug, [&]() -> Stored<void> {
+                        auto written = database_.run(
+                            QStringLiteral(
+                                "UPDATE anime SET archived = ?, notify = ?, auto_download = 0, "
+                                "added_at = COALESCE(added_at, ?), refreshed_at = CASE WHEN "
+                                "episodes_synced_at IS NULL THEN NULL ELSE refreshed_at END, "
+                                "in_library = 1 WHERE slug = ?"),
+                            {all_seeds_archived ? 1 : 0, any_seed_notify ? 1 : 0, now, slug});
+                        return written ? Stored<void>() : std::unexpected(written.error());
+                    });
                     if (!promoted)
-                        return std::unexpected(promoted.error());
+                        return promoted;
                     result.admitted.append(slug);
                 }
             }

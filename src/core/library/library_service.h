@@ -165,9 +165,8 @@ public:
     Stored<int> restore(const QString& slug, const QList<TrashedFile>& files);
 
     // Refreshes metadata and episodes from the API, and the franchises a followed anime grows
-    // into. With `flag_new`, episodes unknown so far are new arrivals (the watcher); otherwise
-    // they are simply stored, but for those of a followed work that came out after it joined.
-    void refresh(const QString& slug, bool flag_new);
+    // into. What came out since it is followed (ChangeLog::Since) is told; the rest, stored.
+    void refresh(const QString& slug);
     // The refresh of the anime a page shows: its detail (`shown` gets it, the saved copy first)
     // and its episodes are requested at once. Episodes that arrive first wait for the detail to
     // save the anime they belong to, and are dropped when it fails. Looking at an anime never
@@ -262,13 +261,6 @@ private:
         bool complete = false; // every page is in
     };
 
-    // Where its episodes start: a known list only needs its tail.
-    struct EpisodesStart {
-        int page = 1;
-        bool synced = false;
-        bool followed = false;
-    };
-
     struct MediaRepairItem {
         QString slug;
         bool fullEpisodes = false;
@@ -284,20 +276,20 @@ private:
         bool pass = false; // of the pass over every work, until the work holds its moment
     };
 
-    // Puts in the library a work whose refresh follows; nothing for one already there.
-    Stored<void> join(const QString& slug);
+    // What puts a work in the library or changes whether it is followed: a refresh follows if it
+    // begins to be either.
+    Stored<void> move(const QString& slug, const std::function<Stored<void>()>& act);
+    // A step of it: puts it there if it is not.
+    Stored<void> keep(const QString& slug);
     void left(const QString& slug);
-    void startRefresh(const QString& slug, bool flag_new, bool full_episodes);
+    void startRefresh(const QString& slug, bool full_episodes);
     void failRefresh(const QString& slug, const api::ApiError& error);
-    void store(const api::AnimeDetail& detail, bool flag_new, bool full_episodes);
-    [[nodiscard]] EpisodesStart episodesStart(const QString& slug) const;
-    void fetchEpisodes(const QString& slug, int page, bool flag_new, const QString& as_of);
-    [[nodiscard]] bool asksForNews(const QString& slug, const EpisodesStart& start,
-                                   bool flag_new) const;
-    [[nodiscard]] bool hasJoined(const QString& slug) const;
+    void store(const api::AnimeDetail& detail, bool full_episodes);
+    [[nodiscard]] int firstPage(const QString& slug) const;
+    void fetchEpisodes(const QString& slug, int page, const QString& as_of);
     void storeHeld(const QString& slug);
-    void finishRefresh(const QString& slug, bool flag_new, const QList<double>& added);
-    void finishJoin(const QString& slug, bool named);
+    void finishRefresh(const QString& slug, bool told, const QList<double>& added);
+    void finishJoin(const QString& slug, int joins);
     // What is stored about `slug` now, to tell later whether a refresh changed it; none when it
     // cannot be read, which counts as changed.
     [[nodiscard]] std::optional<QByteArray> storedDigest(const QString& slug) const;
@@ -343,8 +335,6 @@ private:
                            std::optional<api::ApiError::Kind> error_kind,
                            std::chrono::seconds retry_after);
     void tripMediaRepairBreaker(std::chrono::milliseconds duration);
-    // Joins the library if it is not there yet; whether it did.
-    Stored<bool> keep(const QString& slug);
     Stored<void> changed(Stored<void> result, const QString& slug, bool list = false);
     Stored<Trashed> trash(const QString& slug,
                           const std::function<bool(const EpisodeRecord&)>& chosen,
@@ -356,7 +346,7 @@ private:
     std::function<QString()> download_directory_;
     MaintenancePolicy policy_;
     RelationPolicy relation_policy_;
-    QSet<QString> refreshing_;
+    QHash<QString, int> refreshing_; // and how many times each had joined when it began
     QSet<QString> full_episodes_refreshing_;
     QSet<QString> fresh_media_slugs_;
     QSet<QString> full_episodes_synced_;

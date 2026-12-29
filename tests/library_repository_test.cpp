@@ -1546,7 +1546,7 @@ private slots:
         QVERIFY(!inLibrary(sequel));
         QVERIFY(members.isEmpty());
 
-        service.refresh(slug, true);
+        service.refresh(slug);
         QTRY_COMPARE(members.size(), 1);
         QCOMPARE(members.first().first().toStringList(), QStringList{sequel});
         QTRY_VERIFY(!service.isRefreshing(slug));
@@ -1655,7 +1655,7 @@ private slots:
         QVERIFY(repository_->setInLibrary(sequel.slug, true));
         QVERIFY(repository_->setInLibrary(detail->slug, true));
 
-        service.refresh(detail->slug, true);
+        service.refresh(detail->slug);
         QTRY_VERIFY(!service.isRefreshing(detail->slug));
         const auto groups = repository_->franchises();
         QCOMPARE(groups->size(), 1);
@@ -2092,7 +2092,7 @@ private slots:
             .maxFranchiseExpansionSlugs = 64,
         });
 
-        service.refresh(s4.slug, false);
+        service.refresh(s4.slug);
 
         // One BFS wave discovers and refreshes S4 -> S3 -> S2 -> S1 completely!
         QTRY_VERIFY_WITH_TIMEOUT(
@@ -2429,7 +2429,7 @@ private slots:
         QCOMPARE((*tensei_group)->title, QStringLiteral("Tensei shitara Ken deshita"));
 
         // Manual franchise retains its custom title even when an earlier prequel joins.
-        service.refresh(custom_s2.slug, false);
+        service.refresh(custom_s2.slug);
         QTRY_VERIFY_WITH_TIMEOUT(
             inLibrary(QStringLiteral("custom-s1")) &&
                 (*repository_->anime(QStringLiteral("custom-s1")))->refreshedAt.isValid(),
@@ -2480,7 +2480,7 @@ private slots:
         });
 
         // Default (both false): neither spin-off nor alternatives join.
-        service.refresh(root.slug, false);
+        service.refresh(root.slug);
         QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(root.slug), 3000);
         QTest::qWait(50);
         QVERIFY(!inLibrary(QStringLiteral("base-spinoff")));
@@ -2515,7 +2515,7 @@ private slots:
 
         // Turning both back OFF keeps already admitted items untouched.
         service.setRelationPolicy({.includeSpinOffs = false, .includeAlternatives = false});
-        service.refresh(root.slug, false);
+        service.refresh(root.slug);
         QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(root.slug), 3000);
         QVERIFY(inLibrary(QStringLiteral("base-spinoff")));
         QVERIFY(inLibrary(QStringLiteral("base-alt")));
@@ -2570,7 +2570,7 @@ private slots:
             .defaultRateLimitBackoff = std::chrono::seconds{1},
         });
 
-        service.refresh(s3.slug, false);
+        service.refresh(s3.slug);
 
         QTRY_VERIFY_WITH_TIMEOUT(
             inLibrary(QStringLiteral("rl-s1")) &&
@@ -2730,7 +2730,7 @@ private slots:
         LibraryService service(*repository_, api);
         service.setMaintenancePolicy({.franchiseExpansionSpacing = std::chrono::milliseconds{10}});
 
-        service.refresh(s2.slug, false);
+        service.refresh(s2.slug);
         QTRY_VERIFY_WITH_TIMEOUT(
             inLibrary(QStringLiteral("uf-s1")) &&
                 (*repository_->anime(QStringLiteral("uf-s1")))->refreshedAt.isValid() &&
@@ -2784,7 +2784,7 @@ private slots:
         LibraryService service(*repository_, api);
         service.setMaintenancePolicy({.franchiseExpansionSpacing = std::chrono::milliseconds{10}});
 
-        service.refresh(s3.slug, false);
+        service.refresh(s3.slug);
         QTRY_VERIFY_WITH_TIMEOUT(
             inLibrary(QStringLiteral("ad-s1")) &&
                 (*repository_->anime(QStringLiteral("ad-s1")))->refreshedAt.isValid() &&
@@ -3166,7 +3166,7 @@ private slots:
         api::ApiClient api(network, {.baseUrl = server.url(QStringLiteral("/api/v1/"))});
         LibraryService service(*repository_, api);
         const auto refresh = [&] {
-            service.refresh(slug, false);
+            service.refresh(slug);
             QVERIFY(service.isRefreshing(slug));
             QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
         };
@@ -3248,7 +3248,7 @@ private slots:
                          [&changed](const QString& slug) { changed.append(slug); });
         const auto refresh = [&](const QString& slug) {
             changed.clear();
-            service.refresh(slug, false);
+            service.refresh(slug);
             QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
         };
 
@@ -3283,7 +3283,7 @@ private slots:
         QSignalSpy changed(&service, &LibraryService::animeChanged);
         QSignalSpy listed(&service, &LibraryService::listChanged);
 
-        service.refresh(slug, false);
+        service.refresh(slug);
         QTRY_VERIFY_WITH_TIMEOUT(!service.isRefreshing(slug), 3000);
         QCOMPARE(repository_->episodes(slug)->size(), 2); // stored all the same
         QCOMPARE(changed.size(), 0);
