@@ -13,11 +13,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
+#include <QWaitCondition>
 #include <QtEndian>
 
 #include <list>
@@ -281,6 +284,105 @@ public:
     }
 };
 
+// A disk with the downloads at `<root>/disk`, by the folder it is mounted in: another may take its
+// place, or none.
+class FakeDisk {
+public:
+    explicit FakeDisk(const QString& root) : root_(root), now_(std::make_shared<Now>()) {
+        QDir().mkpath(place());
+        set(QStringLiteral("disk"));
+    }
+
+    [[nodiscard]] QString place() const {
+        return root_ + QStringLiteral("/disk");
+    }
+    [[nodiscard]] QString downloads() const {
+        return place() + QStringLiteral("/Anime");
+    }
+
+    // Which disk a path is on, asked from any thread. The system's is that of an empty mount point.
+    [[nodiscard]] downloads::KnownDisks::VolumeOf volumeOf() const {
+        return [now = now_, place = place()](const QString& path) -> platform::Volume {
+            const QMutexLocker lock(&now->mutex);
+            if (now->hangs && QThread::currentThread() == qApp->thread()) {
+                ++now->window;
+            } else {
+                while (now->hangs) {
+                    now->answers.wait(&now->mutex);
+                }
+            }
+            if (!util::isInside(path, place) || now->volume == u"system") {
+                return {.id = QStringLiteral("system"), .root = QDir::rootPath()};
+            }
+            return {.id = now->volume, .root = place, .temporary = now->volume == u"memory"};
+        };
+    }
+
+    // With `instead` "another disk", it has an empty download folder; with "an empty mount point",
+    // what is there is the system's disk; with "nothing", there is not even that until somebody
+    // makes it.
+    void unplug(const QString& instead) {
+        move(place(), shelf());
+        if (instead == u"another disk") {
+            QVERIFY(QDir().mkpath(downloads()));
+            set(QStringLiteral("other"));
+        } else {
+            QVERIFY(instead == u"nothing" || QDir().mkpath(place()));
+            set(QStringLiteral("system"));
+        }
+    }
+    void plug() {
+        QVERIFY(QTest::qWaitFor(
+            [this] { return !QFileInfo::exists(place()) || QDir(place()).removeRecursively(); },
+            kDownloadTestTimeout));
+        move(shelf(), place());
+        set(QStringLiteral("disk"));
+    }
+    void set(const QString& volume) {
+        const QMutexLocker lock(&now_->mutex);
+        now_->volume = volume;
+    }
+    // Windows does not move nor remove a folder while a thread of the pool still reads in it.
+    static void move(const QString& from, const QString& now) {
+        QVERIFY(QTest::qWaitFor([&] { return QDir().rename(from, now); }, kDownloadTestTimeout));
+    }
+    // It does not answer, as a network folder may do, until answer(): how many times it was asked
+    // meanwhile on the thread of the window, which would have stopped.
+    void hang() {
+        const QMutexLocker lock(&now_->mutex);
+        now_->hangs = true;
+        now_->window = 0;
+    }
+    int answer() {
+        const QMutexLocker lock(&now_->mutex);
+        now_->hangs = false;
+        now_->answers.wakeAll();
+        return now_->window;
+    }
+
+    static void rows() {
+        QTest::addColumn<QString>("instead");
+        for (const auto* instead : {"another disk", "an empty mount point", "nothing"}) {
+            QTest::newRow(instead) << QString::fromLatin1(instead);
+        }
+    }
+
+private:
+    struct Now {
+        QMutex mutex;
+        QString volume;
+        bool hangs = false;
+        int window = 0;
+        QWaitCondition answers;
+    };
+    [[nodiscard]] QString shelf() const {
+        return root_ + QStringLiteral("/shelf");
+    }
+
+    QString root_;
+    std::shared_ptr<Now> now_;
+};
+
 // Reusable fixture for fast in-memory DownloadManager suites backed by FakeTransferEngine.
 struct FakeDownloadFixture {
     std::unique_ptr<QTemporaryDir> root;
@@ -323,7 +425,8 @@ struct FakeDownloadFixture {
     std::chrono::milliseconds saveRetryInterval{20};
     std::chrono::milliseconds undoTime{20};
     std::function<qint64(const QString&)> freeSpace; // the disk's when empty
-    std::function<void()> beforeStart; // what the app makes on the queue before it is read
+    std::function<void()> beforeStart;        // what the app makes on the queue before it is read
+    downloads::KnownDisks::VolumeOf volumeOf; // the system's when empty
 
     void init(bool start_manager = true) {
         root = std::make_unique<QTemporaryDir>();
@@ -374,6 +477,7 @@ struct FakeDownloadFixture {
         undoTime = std::chrono::milliseconds(20);
         freeSpace = {};
         beforeStart = {};
+        volumeOf = {};
         if (start_manager) {
             makeManager();
         }
@@ -408,14 +512,30 @@ struct FakeDownloadFixture {
         }
         manager = std::make_unique<downloads::DownloadManager>(
             downloads::DownloadManager::Services{
-                *api, *engine, *mega, *pixeldrain, *repository, *library, nullptr,
+                *api,
+                *engine,
+                *mega,
+                *pixeldrain,
+                *repository,
+                *library,
+                nullptr,
                 [this] {
                     ++jdLaunches;
                     jdLaunchedAt.append(nowUtc ? nowUtc() : QDateTime::currentDateTimeUtc());
                     return launchJd && launchJd();
                 },
-                jdLaunchWait, pollInterval, jdPollInterval, nowLocal, nowUtc, jdStartPoll,
-                engineRestartDelay, saveRetryInterval, undoTime, freeSpace},
+                jdLaunchWait,
+                pollInterval,
+                jdPollInterval,
+                nowLocal,
+                nowUtc,
+                jdStartPoll,
+                engineRestartDelay,
+                saveRetryInterval,
+                undoTime,
+                freeSpace,
+                volumeOf,
+                std::chrono::milliseconds(20)},
             [this] {
                 return downloads::DownloadSettings{.directory = downloadsDir,
                                                    .providers = providers,
@@ -495,6 +615,11 @@ struct FakeDownloadFixture {
                       [body](const HttpTestServer::Request&) {
                           return HttpTestServer::Response{.body = body};
                       });
+    }
+
+    // How many times the servers were asked for the links of a work.
+    [[nodiscard]] int askedFor(const QString& slug) const {
+        return server->count("/api/v1/anime/" + slug.toLatin1() + "/downloads/resolve");
     }
 
     [[nodiscard]] QStringList askedProviders() const {

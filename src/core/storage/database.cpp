@@ -426,6 +426,7 @@ Stored<void> Database::moment(const std::function<Stored<void>()>& body) {
 
 Stored<void> Database::within(const QString& how, const std::function<Stored<void>()>& body) {
     auto db = connection();
+    ++transactions_;
     QSqlQuery begin(db);
     if (!begin.exec(how)) {
         return std::unexpected(failure(begin.lastError()));

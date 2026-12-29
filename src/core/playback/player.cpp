@@ -203,15 +203,17 @@ PotPlayerControl platformPotPlayer() {
             .seek = platform::seekPotPlayer};
 }
 
-std::expected<void, QString> Player::play(const PlayRequest& request) {
-    if (!QFileInfo(request.filePath).isFile()) {
+std::expected<void, QString> Player::play(PlayRequest request) {
+    const auto settings = settings_();
+    request.isThere = settings.isThere;
+    if (!QFileInfo(request.filePath).isFile() ||
+        (request.isThere && !request.isThere(request.filePath))) {
         return std::unexpected(QStringLiteral("El archivo ya no está en el disco."));
     }
     next_ = {}; // one that had not started yet
     next_timer_.stop();
     ++plays_;
     closeCurrent();
-    const auto settings = settings_();
     if (settings.kind == PlayerKind::Bundled) {
         if (!settings.graphicsAdapter || settings.userMpvConfig) {
             return playWithMpv(request, settings, std::nullopt);

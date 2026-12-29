@@ -1018,11 +1018,11 @@ private slots:
         QCOMPARE(action(s), QStringLiteral("Mover a la Papelera · 2,0 GB"));
 
         // What is not there cannot be moved: a disk that is out, for one.
-        QVERIFY(QFile::rename(g.root.filePath(QStringLiteral("a2.mkv")),
-                              g.root.filePath(QStringLiteral("away.mkv"))));
-        g.library->announce(QStringLiteral("a"));
+        g.library->setWhereabouts({.of = [](const QString&) { return library::FileState::Away; }});
+        g.library->verifyFiles();
         QCOMPARE(action(g), QString());
-        QCOMPARE(value(g.view->figures(), on_disk), QStringLiteral("1/3 · 1,0 GB"));
+        QCOMPARE(value(g.view->figures(), on_disk),
+                 QStringLiteral("1/3 · 1,0 GB · El disco no está conectado"));
     }
 
     // One file with several episodes is one file: once in what it takes, and back once. While
@@ -1284,6 +1284,9 @@ private slots:
         guarded.apiUrl = server.url(QStringLiteral("/api/v1/"));
         QVERIFY(guarded.open(api::AnimeStatus::Finished, 1, 2));
         QVERIFY(guarded.keep(1));
+        QFile video(guarded.root.filePath(QStringLiteral("a1.mkv")));
+        QVERIFY(video.open(QIODevice::WriteOnly)); // only what is there is shown in its folder
+        video.close();
         const auto folder = guarded.root.filePath(QStringLiteral("Anime/Anime"));
         QVERIFY(QDir().mkpath(folder));
         guarded.manager->start(false);
@@ -1742,6 +1745,7 @@ private slots:
         }
         f.manager->setQueueRunning(false);
         f.manager->start(true);
+        QTRY_VERIFY(f.manager->disks().ready());
         downloads::KeepAhead keep(
             {.database = *f.db,
              .library = *f.library,
@@ -1812,6 +1816,113 @@ private slots:
         QVERIFY(QFile::exists(path(1)) && QFile::exists(path(2)));
         QCOMPARE(state(2), library::WatchState::Unwatched);
         QCOMPARE(binned.size(), 0);
+        f.view.reset();
+    }
+
+    // With the next episodes downloaded by themselves, a mark queues some and may send others to
+    // the bin: undone, the whole library and the queue are as they were.
+    void undoingAMarkTakesBackWhatItQueued_data() {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<bool>("bin");
+        QTest::addColumn<QString>("queued");
+        for (const bool bin : {false, true}) {
+            const auto* with = bin ? "with the bin" : "without the bin";
+            QTest::addRow("one, %s", with) << QStringLiteral("one") << bin << QStringLiteral("5");
+            QTest::addRow("a range, %s", with)
+                << QStringLiteral("range") << bin << QStringLiteral("5 6 7");
+            QTest::addRow("a selection, %s", with)
+                << QStringLiteral("selection") << bin << QStringLiteral("5 6");
+            QTest::addRow("a position, %s", with) << QStringLiteral("position") << bin << QString();
+        }
+    }
+    void undoingAMarkTakesBackWhatItQueued() {
+        QFETCH(const QString, change);
+        QFETCH(const bool, bin);
+        QFETCH(const QString, queued);
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished, 1, 12));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        const auto trash = f.root.filePath(QStringLiteral("bin"));
+        QVERIFY(QDir().mkpath(trash) && QDir().mkpath(f.downloads));
+        f.library = std::make_unique<library::LibraryService>(
+            *f.repo, *f.api, nullptr,
+            [&trash](const QString& path,
+                     qint64 /*beside*/) -> std::expected<QString, platform::TrashProblem> {
+                const auto to = QDir(trash).filePath(QFileInfo(path).fileName());
+                return QFile::rename(path, to) ? std::expected<QString, platform::TrashProblem>(to)
+                                               : std::unexpected(platform::TrashProblem::Refused);
+            },
+            [](const QString& from, const QString& path) { return QFile::rename(from, path); });
+        for (int number = 1; number <= 4; ++number) {
+            const auto path = QDir(f.downloads).filePath(QStringLiteral("a%1.mkv").arg(number));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(QByteArray(2048, 'v')) > 0);
+            file.close();
+            QVERIFY(f.repo->setEpisodeFile(slug, number, path, 2048));
+        }
+        QVERIFY(f.repo->markEpisodes(slug, {1}, true));
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        QTRY_VERIFY(f.manager->disks().ready());
+        downloads::KeepAhead keep(
+            {.database = *f.db,
+             .library = *f.library,
+             .downloads = *f.manager,
+             .settings = [&f] { return downloads::DownloadSettings{.directory = f.downloads}; },
+             .inUse = [](const QString&) { return false; }});
+        keep.start();
+        QVERIFY(keep.setRule(slug, {.episodes = 3, .binWatched = bin}));
+        app::Services services{*f.api, *f.library, *f.manager, *f.player, *f.settings};
+        services.keepAhead = &keep;
+        f.view = std::make_unique<AnimeView>(services);
+        f.view->open(slug);
+        const auto settled = [] {
+            for (int turn = 0; turn < 4; ++turn) {
+                bool done = false;
+                QTimer::singleShot(0, [&done] { done = true; });
+                QTRY_VERIFY(done);
+            }
+        };
+        QTRY_VERIFY(!f.view->refreshing());
+        settled();
+        // A file that comes back from the bin is another row of the same episode.
+        const QStringList numbers{QStringLiteral("id"), QStringLiteral("file_id")};
+        const auto rows = [&] { return everythingIn(*f.db, bin ? numbers : QStringList{}); };
+        const auto before = rows();
+        const auto in_line = [&f] {
+            QList<double> episodes;
+            for (const auto& task : f.manager->tasks()) {
+                episodes.append(task.number);
+            }
+            std::ranges::sort(episodes);
+            QStringList names;
+            for (const auto episode : episodes) {
+                names.append(QString::number(episode));
+            }
+            return names.join(u' ');
+        };
+        QCOMPARE(in_line(), QString());
+
+        if (change == u"one") {
+            f.view->markWatched(2);
+        } else if (change == u"range") {
+            f.view->markWatchedThrough(4);
+        } else if (change == u"selection") {
+            f.view->episodes()->toggle(2, false);
+            f.view->episodes()->toggle(3, false);
+            f.view->markSelection(true);
+        } else {
+            f.view->continueFrom(2, QStringLiteral("12:30"));
+        }
+        QCOMPARE(in_line(), queued);
+        settled();
+        f.view->undo();
+        QCOMPARE(in_line(), QString());
+        COMPARE_LIBRARY(rows(), before);
+        settled(); // and nothing asks for them again
+        QCOMPARE(in_line(), QString());
+        COMPARE_LIBRARY(rows(), before);
         f.view.reset();
     }
 

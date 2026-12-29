@@ -40,6 +40,7 @@ enum class TaskIssue {
     Connection,    // the file's server cannot be reached or cut the transfer
     NoSpace,       // not enough free disk space
     Storage,       // the download folder cannot be written
+    DiskAway,      // the disk of the download folder is not there (see KnownDisks, kAnotherDisk)
     Integrity,     // the decrypted file does not match its MAC
     Engine,        // aria2 is missing or stopped
 };
@@ -48,6 +49,8 @@ enum class TaskIssue {
 inline const auto kMegaStatedTime = QStringLiteral("mega-time-left");
 // The detail of a quota wait for transfer.it's quota, which is kept apart from MEGA's.
 inline const auto kTransferItQuota = QStringLiteral("transfer-it-quota");
+// The detail of a wait for a disk whose place another one has.
+inline const auto kAnotherDisk = QStringLiteral("another-disk");
 
 struct Task {
     qint64 id = 0;
@@ -110,6 +113,14 @@ struct Task {
     // Handed over without JDownloader's answer: sending it again could add the episode twice.
     [[nodiscard]] bool unconfirmed() const {
         return handedOver() && engineJobId <= 0;
+    }
+    // JDownloader has still to let it go.
+    [[nodiscard]] bool beingCancelled() const {
+        return handedOver() && (enginePhase == u"cancel_requested" || enginePhase == u"cancelling");
+    }
+    [[nodiscard]] bool waitsForAnotherDisk() const {
+        return state == TaskState::Waiting && issue == TaskIssue::DiskAway &&
+               issueDetail == kAnotherDisk;
     }
 
     bool operator==(const Task&) const = default;

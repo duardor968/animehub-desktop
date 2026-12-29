@@ -2,8 +2,6 @@
 
 #include "display.h"
 
-#include <QFileInfo>
-
 #include <algorithm>
 #include <optional>
 
@@ -13,15 +11,10 @@ namespace {
 using downloads::Task;
 using downloads::TaskState;
 
-const auto kFileGone = QStringLiteral("El archivo ya no está en el disco.");
 const auto kAnimeGone = QStringLiteral("Este anime ya no está en la biblioteca.");
 
 template <typename T> std::optional<T> found(library::Stored<std::optional<T>> stored) {
     return stored ? std::move(*stored) : std::nullopt;
-}
-
-bool onDisk(const std::optional<library::EpisodeRecord>& episode) {
-    return episode && !episode->filePath.isEmpty() && QFileInfo(episode->filePath).isFile();
 }
 
 } // namespace
@@ -81,7 +74,10 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     const auto anime = found(host_.library.entry(item.slug));
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));
     if (!anime || !episode || episode->filePath.isEmpty()) {
-        explain({item}, anime && anime->inLibrary ? kFileGone : kAnimeGone, true);
+        explain({item},
+                anime && anime->inLibrary ? display::absence(library::FileState::Deleted)
+                                          : kAnimeGone,
+                true);
         return;
     }
     if (const auto started = host_.play(*anime, *episode); !started) {
@@ -90,12 +86,18 @@ void NoticeActions::play(const NoticeTarget::Episodes& item) const {
     }
 }
 
+library::FileState
+NoticeActions::stateOf(const std::optional<library::EpisodeRecord>& episode) const {
+    return !episode || episode->filePath.isEmpty() ? library::FileState::Deleted
+                                                   : host_.missed(episode->filePath);
+}
+
 void NoticeActions::reveal(const NoticeTarget::Episodes& item) const {
     const auto episode = found(host_.library.episode(item.slug, item.numbers.first()));
-    if (onDisk(episode)) {
+    if (const auto state = stateOf(episode); library::isThere(state)) {
         host_.reveal(episode->filePath);
     } else {
-        explain({item}, kFileGone, true);
+        explain({item}, display::absence(state), true);
     }
 }
 
@@ -104,6 +106,8 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
     QList<DownloadRequests::Work> works;
     int episodes = 0;
     bool moves = false; // something of it goes in, or on
+    int away = 0;       // works on a disk that is not there
+    auto why = library::FileState::Away;
     bool held = false;
     int there = 0; // works on disk
     int gone = 0;  // works out of the library
@@ -114,8 +118,14 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
             continue;
         }
         QList<double> missing;
+        bool waits = false;
         for (const auto number : item.numbers) {
-            if (onDisk(found(host_.library.episode(item.slug, number)))) {
+            const auto state = stateOf(found(host_.library.episode(item.slug, number)));
+            if (library::isAway(state)) {
+                waits = true; // it comes back with its disk
+                why = state;
+            }
+            if (library::isThere(state) || library::isAway(state)) {
                 continue;
             }
             missing.append(number);
@@ -127,7 +137,7 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
                     (task->state == TaskState::Paused && !kept);
         }
         if (missing.isEmpty()) {
-            ++there;
+            ++(waits ? away : there);
             continue;
         }
         episodes += static_cast<int>(missing.size());
@@ -159,7 +169,9 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
         return;
     }
     const bool one = items.size() == 1 && items.first().numbers.size() == 1;
-    if (gone == 0) {
+    if (away > 0) {
+        explain(items, display::absence(why), true);
+    } else if (gone == 0) {
         explain(items, one ? QStringLiteral("El episodio ya está descargado")
                            : QStringLiteral("Los episodios ya están descargados"));
     } else if (there == 0) {

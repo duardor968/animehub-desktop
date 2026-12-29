@@ -86,6 +86,10 @@ bool waitsForMega(const Task& task) {
            task.issueDetail != kTransferItQuota;
 }
 
+bool waitsForDisk(const Task& task) {
+    return task.state == TaskState::Waiting && task.issue == TaskIssue::DiskAway;
+}
+
 // Back in line as if it had never failed nor waited.
 void clearForRetry(Task& task) {
     task.attempts = 0;
@@ -184,7 +188,9 @@ bool holdsAdded(TaskOrigin origin, EnqueuePolicy policy, const DownloadSettings&
 
 DownloadManager::DownloadManager(Services services, std::function<DownloadSettings()> settings,
                                  QObject* parent)
-    : QObject(parent), services_(std::move(services)), settings_(std::move(settings)) {
+    : QObject(parent), services_(std::move(services)), settings_(std::move(settings)),
+      disks_(services_.repository.database(),
+             services_.volumeOf ? services_.volumeOf : platform::volumeOf, services_.diskInterval) {
     services_.freeSpace = [read = services_.freeSpace ? services_.freeSpace
                                                       : freeSpaceAt](const QString& folder) {
         const auto bytes = read(folder);
@@ -205,6 +211,7 @@ DownloadManager::DownloadManager(Services services, std::function<DownloadSettin
         }
     });
     connect(&services_.transfer, &ITransferEngine::ready, this, &DownloadManager::pump);
+    connect(&disks_, &KnownDisks::changed, this, &DownloadManager::wakeForDisk);
     connect(&services_.transfer, &ITransferEngine::failed, this, [this](const QString& message) {
         if (stopping_) {
             return;
@@ -249,7 +256,6 @@ void DownloadManager::start(bool transfers) {
     started_ = true;
     transfers_enabled_ = transfers;
     Plan plan;
-    QList<std::pair<qint64, QString>> complete_files;
     if (auto all = services_.repository.all()) {
         const auto now = currentUtcTime();
         for (auto task : *all) {
@@ -281,10 +287,8 @@ void DownloadManager::start(bool transfers) {
             if (changed) {
                 edit(plan, task.id);
             }
-            if (transfers_enabled_ && inLine(task) && task.state != TaskState::Failed) {
-                if (const auto path = finishedFile(task, task.bytesTotal)) {
-                    complete_files.append({task.id, *path});
-                }
+            if (task.beingCancelled() && task.origin == TaskOrigin::Automatic) {
+                withdrawn_.insert(task.id, {}); // it leaves no row, as when it was withdrawn
             }
             // A quota outlives a restart: what waits for it says until when its server is out.
             if (waitsForMega(task) && task.retryAt > now && task.retryAt > mega_until_) {
@@ -305,6 +309,7 @@ void DownloadManager::start(bool transfers) {
             }
         });
         storeAll(plan.tasks.values(), false);
+        disks_.start(settings_().directory);
     }
     syncForcedActiveCount(false);
     emit loaded();
@@ -328,7 +333,20 @@ void DownloadManager::start(bool transfers) {
             qWarning("download queue: %s", qPrintable(abandoned.error().message));
         }
     }
-    // Finished, but closed before the queue could say so.
+    // Finished, but closed before the queue could say so. A file of its name on another disk is not
+    // its own.
+    QList<std::pair<qint64, QString>> complete_files;
+    if (transfers_enabled_) {
+        disks_.lookAgain();
+        for (const auto& task : std::as_const(tasks_)) {
+            if (!inLine(task) || task.state == TaskState::Failed || diskAway(task)) {
+                continue;
+            }
+            if (const auto path = finishedFile(task, task.bytesTotal)) {
+                complete_files.append({task.id, *path});
+            }
+        }
+    }
     for (const auto& [id, path] : std::as_const(complete_files)) {
         finish(id, path);
     }
@@ -660,6 +678,9 @@ void DownloadManager::forceBatch(const QList<qint64>& ids) {
     if (!transfers_enabled_ || stopping_) {
         return;
     }
+    for (const auto id : ids) {
+        askAgain(id, TaskOrigin::Manual, false, true);
+    }
     act([this, &ids](bool resume) {
         Plan plan;
         for (const auto id : ids) {
@@ -667,6 +688,9 @@ void DownloadManager::forceBatch(const QList<qint64>& ids) {
         }
         return plan;
     });
+    for (const auto id : ids) {
+        emit askedFor(id);
+    }
 }
 
 void DownloadManager::planForce(Plan& plan, qint64 id, bool resume) const {
@@ -689,7 +713,7 @@ void DownloadManager::planForce(Plan& plan, qint64 id, bool resume) const {
         planResume(plan, id);
         break;
     default:
-        if (it->forced) {
+        if (it->forced || it->beingCancelled()) {
             return;
         }
         break;
@@ -995,6 +1019,10 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
             forceTask(existing->id);
             return existing->id;
         }
+        askAgain(existing->id, origin, held, false);
+        if (origin == TaskOrigin::Manual) {
+            emit askedFor(existing->id);
+        }
         if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
             act([this, id = existing->id, origin, held](bool resume) {
                 Plan plan;
@@ -1005,7 +1033,7 @@ std::expected<qint64, QString> DownloadManager::enqueue(const QString& slug, dou
         }
         return existing->id;
     }
-    if (settings.directory.isEmpty() || !QDir().mkpath(settings.directory)) {
+    if (!reachable(settings.directory)) {
         return std::unexpected(QStringLiteral("La carpeta de descargas no está disponible."));
     }
     const auto folder = folderFor(slug, anime_title, settings.directory);
@@ -1104,6 +1132,15 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         release(released);
         if (forced) {
             forceBatch(known);
+        } else {
+            for (const auto id : std::as_const(known)) {
+                askAgain(id, origin, false, false);
+            }
+        }
+        if (origin == TaskOrigin::Manual) {
+            for (const auto id : std::as_const(known)) {
+                emit askedFor(id);
+            }
         }
         pump();
         return Enqueued{.added = static_cast<int>(created->size()),
@@ -1112,6 +1149,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
                             *ids, [this](qint64 id) { return goes(tasks_.value(id)); })};
     }
     const bool held = holdsAdded(origin, policy, settings);
+    Enqueued result;
     QList<qint64> known;
     QList<qint64> stopped;
     QSet<qint64> waited;
@@ -1119,6 +1157,10 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     for (const auto number : wanted) {
         if (const auto existing = activeTaskFor(slug, number)) {
             known.append(existing->id);
+            if (askAgain(existing->id, origin, held, forced)) {
+                ++result.restarted;
+                result.taskIds.append(existing->id);
+            }
             if (existing->state == TaskState::Failed || existing->state == TaskState::Paused) {
                 stopped.append(existing->id);
             }
@@ -1140,11 +1182,10 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         return plan;
     };
-    Enqueued result;
     if (fresh.isEmpty()) {
         act(restart);
     } else {
-        if (settings.directory.isEmpty() || !QDir().mkpath(settings.directory)) {
+        if (!reachable(settings.directory)) {
             return std::unexpected(QStringLiteral("La carpeta de descargas no está disponible."));
         }
         const auto folder = folderFor(slug, anime_title, settings.directory);
@@ -1180,6 +1221,11 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         placeNew(slug, entered);
     }
+    if (origin == TaskOrigin::Manual) {
+        for (const auto id : std::as_const(known)) {
+            emit askedFor(id);
+        }
+    }
     for (const auto id : std::as_const(stopped)) {
         if (const auto state = tasks_.value(id).state;
             state != TaskState::Failed && state != TaskState::Paused) {
@@ -1188,7 +1234,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     }
     for (const auto id : forced ? known : stopped) {
         if (const auto& task = tasks_.value(id);
-            forced ? task.forced
+            forced ? task.forced && !asked_again_.contains(id)
                    : (task.held && !waited.contains(id)) ||
                          (task.state != TaskState::Failed && task.state != TaskState::Paused)) {
             result.taskIds.append(id);
@@ -1203,6 +1249,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
 }
 
 bool DownloadManager::goes(const Task& task) const {
+    if (const auto again = asked_again_.constFind(task.id); again != asked_again_.cend()) {
+        return again->forced || (!again->held && queueRunning() && scheduleAllowsNormal());
+    }
     switch (task.state) {
     case TaskState::Paused:
     case TaskState::Failed:
@@ -1255,7 +1304,7 @@ void DownloadManager::pump() {
     }
     QList<Task> woken;
     for (const auto& task : std::as_const(tasks_)) {
-        if (task.state != TaskState::Waiting) {
+        if (task.state != TaskState::Waiting || waitsForDisk(task)) {
             continue;
         }
         if (!task.retryAt.isValid() || task.retryAt <= now_utc) {
@@ -1288,8 +1337,11 @@ void DownloadManager::pump() {
         wake_timer_.stop();
     }
 
+    QList<Task> diskless;
     {
         const auto current_settings = settings_();
+        auto& disks = this->disks();
+        disks.lookAgain();
         const int limit = std::max(1, current_settings.maxConcurrent);
         const int forced_limit = limit + std::max(0, current_settings.maxExtraForced);
         QList<Task> queued;
@@ -1305,9 +1357,12 @@ void DownloadManager::pump() {
             if (native) {
                 if (const auto live = live_.find(task.id);
                     live != live_.end() && !live->gid.isEmpty()) {
-                    services_.transfer.resume(live->gid);
-                    setState(task.id, TaskState::Downloading);
-                    return;
+                    if (live->disk == disks_.diskOf(QFileInfo(task.targetPath).absolutePath())) {
+                        services_.transfer.resume(live->gid);
+                        setState(task.id, TaskState::Downloading);
+                        return;
+                    }
+                    dropTransfer(task.id); // what it has is on the other disk
                 }
             }
             resolve(task.id);
@@ -1328,6 +1383,10 @@ void DownloadManager::pump() {
             return native ? taken_native : taken_jd;
         };
         const auto start_counted = [&](const Task& task) {
+            if (diskAway(task)) {
+                diskless.append(waitingForDisk(task));
+                return;
+            }
             start_queued(task);
             taken_native = running(true);
             taken_jd = running(false);
@@ -1369,6 +1428,7 @@ void DownloadManager::pump() {
             }
         }
     }
+    storeAll(diskless);
     // aria2 and JDownloader are watched each at its own pace, only while they transfer.
     const auto watch = [this](QTimer& timer, bool native) {
         const bool transferring = std::ranges::any_of(tasks_, [native](const Task& task) {
@@ -1404,6 +1464,7 @@ void DownloadManager::resolve(qint64 id) {
     task.excludedServers.clear();
     store(task);
     const bool refresh = std::exchange(live.refresh, false);
+    live.fresh = false;
 
     if (task.handedOver()) {
         task.state = TaskState::Downloading;
@@ -1674,10 +1735,15 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
                                ? QFileInfo(task.targetPath).absolutePath()
                                : task.engineDestination;
 
+    if (leftWithItsDisk(id)) {
+        return;
+    }
     // A different source means the bytes on disk belong to another file.
-    if (!task.sourceId.isEmpty() && (task.sourceId != source_id || task.provider != provider)) {
+    if (!live.fresh && !task.sourceId.isEmpty() &&
+        (task.sourceId != source_id || task.provider != provider)) {
         deletePartials(task.targetPath);
         task.bytesDone = 0;
+        live.fresh = true;
     }
     if (!hasVideoExtension(task.targetPath)) {
         task.targetPath += util::videoExtension(provider_name);
@@ -1697,10 +1763,12 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
         return;
     }
     const QFileInfo target(task.targetPath);
-    if (!QDir().mkpath(target.absolutePath())) {
+    if (!disks().make(target.absolutePath())) {
         fail(id, TaskIssue::Storage, target.absolutePath());
         return;
     }
+    disks().expect(target.absolutePath());
+    live.disk = disks().diskOf(target.absolutePath());
     // Both are MEGA-encrypted: the bytes land as `.mega` and are decrypted and checked after.
     const bool is_mega = provider == api::Provider::Mega || provider == api::Provider::TransferIt;
     live.partialPath =
@@ -1709,9 +1777,36 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
     live.megaUrl = is_mega ? url : QUrl();
     const auto control = live.partialPath + ".aria2"_L1;
     // aria2 ended while it first wrote which bytes it had: nobody knows which ones are good.
-    if (QFileInfo::exists(control + "__temp"_L1) && !QFileInfo::exists(control)) {
+    if (!live.fresh && QFileInfo::exists(control + "__temp"_L1) && !QFileInfo::exists(control)) {
         deletePartials(task.targetPath);
         task.bytesDone = 0;
+        live.fresh = true;
+    }
+    const auto once_more = [&](std::chrono::milliseconds delay) {
+        QTimer::singleShot(delay, this,
+                           [this, id, generation = live.generation, provider, source_id, url, size,
+                            provider_name, link = live.megaLink] {
+                               if (isCurrent(id, generation, TaskState::Resolving)) {
+                                   startTransfer(id, provider, source_id, url, size, provider_name,
+                                                 link);
+                               }
+                           });
+    };
+    // A partial file still to be deleted would take the new bytes with it.
+    const auto partials = partialsOf(task.targetPath);
+    if (std::ranges::any_of(
+            partials, [this](const QString& partial) { return removing_.contains(partial); })) {
+        live.fresh = true;
+        once_more(kRoomWait);
+        return;
+    }
+    if (live.fresh) {
+        const auto left = std::ranges::find_if(
+            partials, [](const QString& partial) { return QFileInfo::exists(partial); });
+        if (left != partials.end()) {
+            fail(id, TaskIssue::Storage, *left); // nobody knows whose bytes those are
+            return;
+        }
     }
     const qint64 on_disk = QFileInfo(live.partialPath).size();
     const qint64 needed = neededSpace(live.partialPath, size);
@@ -1720,14 +1815,7 @@ void DownloadManager::startTransfer(qint64 id, api::Provider provider, const QSt
             fail(id, TaskIssue::NoSpace, QString::number(needed));
             return;
         }
-        QTimer::singleShot(releasing_.isEmpty() ? 0ms : kRoomWait, this,
-                           [this, id, generation = live.generation, provider, source_id, url, size,
-                            provider_name, link = live.megaLink] {
-                               if (isCurrent(id, generation, TaskState::Resolving)) {
-                                   startTransfer(id, provider, source_id, url, size, provider_name,
-                                                 link);
-                               }
-                           });
+        once_more(removing_.isEmpty() ? 0ms : kRoomWait);
         return;
     }
 
@@ -1876,6 +1964,9 @@ void DownloadManager::finishTransfer(qint64 id) {
         services_.transfer.remove(live.gid);
         live.gid.clear();
     }
+    if (leftWithItsDisk(id)) {
+        return; // what has its place may have a half of the same name
+    }
     QFile::remove(live.partialPath + QStringLiteral(".aria2"));
     QFile::remove(live.partialPath + QStringLiteral(".aria2__temp"));
     if (live.megaLink) {
@@ -1922,7 +2013,8 @@ void DownloadManager::verifyMega(qint64 id) {
             });
         });
         QMetaObject::invokeMethod(self, [self, id, generation, source, destination, result] {
-            if (!self || !self->isCurrent(id, generation, TaskState::Verifying)) {
+            if (!self || !self->isCurrent(id, generation, TaskState::Verifying) ||
+                self->leftWithItsDisk(id)) {
                 return;
             }
             if (result) {
@@ -2031,6 +2123,7 @@ void DownloadManager::finish(qint64 id, const QString& path, bool already_record
     if (task.engine == DownloadEngine::Native) {
         deletePartials(task.targetPath);
     }
+    disks().learn({path});
     task.targetPath = path;
     task.bytesDone = file.size;
     task.bytesTotal = file.size;
@@ -2161,9 +2254,106 @@ void DownloadManager::retryLater(qint64 id, TaskIssue issue, const QString& deta
     wait(id, issue, currentUtcTime().addSecs(delay.count()), detail);
 }
 
+KnownDisks& DownloadManager::disks() {
+    if (started_ && transfers_enabled_) {
+        disks_.start(settings_().directory);
+    }
+    return disks_;
+}
+
+bool DownloadManager::diskAway(const Task& task) {
+    return isAway(disks_.folder(QFileInfo(task.targetPath).absolutePath()));
+}
+
+bool DownloadManager::useDisk(const QString& folder, bool chosen) {
+    if (chosen ? !disks().choose(folder) : !disks().accept(folder)) {
+        return false;
+    }
+    if (const auto directory = settings_().directory; util::isInside(folder, directory)) {
+        QDir().mkpath(directory); // a new disk is still without it
+    }
+    return true;
+}
+
+bool DownloadManager::useDisks(QStringList folders) {
+    folders.removeDuplicates();
+    return std::ranges::all_of(folders, [this](const QString& folder) { return useDisk(folder); });
+}
+
+bool DownloadManager::leftWithItsDisk(qint64 id) {
+    disks().lookAgain();
+    const auto& task = tasks_[id];
+    if (!diskAway(task)) {
+        return false;
+    }
+    ++live_[id].generation;
+    store(waitingForDisk(task));
+    pump();
+    return true;
+}
+
+Task DownloadManager::waitingForDisk(Task task) {
+    task.state = TaskState::Waiting;
+    task.issue = TaskIssue::DiskAway;
+    task.issueDetail =
+        disks_.folder(QFileInfo(task.targetPath).absolutePath()) == FileState::Replaced
+            ? kAnotherDisk
+            : QString();
+    task.issueProvider.reset();
+    task.retryAt = {};
+    task.bytesPerSecond = 0;
+    return task;
+}
+
+void DownloadManager::wakeForDisk() {
+    if (stopping_ || !started_ || !transfers_enabled_) {
+        return;
+    }
+    disks().lookAgain();
+    QList<Task> changed;
+    bool woken = false;
+    for (const auto& task : std::as_const(tasks_)) {
+        if (!waitsForDisk(task)) {
+            continue;
+        }
+        if (!diskAway(task)) {
+            changed.append(task);
+            changed.last().state = TaskState::Queued;
+            changed.last().issue = TaskIssue::None;
+            changed.last().issueDetail.clear();
+            woken = true;
+        } else if (auto waiting = waitingForDisk(task); waiting != task) {
+            changed.append(waiting); // another disk took its place, or left it
+        }
+    }
+    storeAll(changed);
+    if (woken) {
+        pump();
+    }
+}
+
+bool DownloadManager::reachable(const QString& directory) {
+    if (directory.isEmpty()) {
+        return false;
+    }
+    // Its episodes wait for its disk: made now, the folder would be on another one.
+    disks().lookAgain();
+    return isAway(disks_.folder(directory)) || disks_.make(directory);
+}
+
 void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     auto& task = tasks_[id];
     ++live_[id].generation;
+    withdrawn_.remove(id); // JDownloader may still have it: the person is told
+    asked_again_.remove(id);
+    if (issue == TaskIssue::Storage || issue == TaskIssue::NoSpace) {
+        disks().lookAgain();
+        if (diskAway(task)) {
+            store(waitingForDisk(task));
+            pump();
+            return;
+        }
+    }
     task.state = TaskState::Failed;
     task.held = false;
     task.forced = false;
@@ -2547,11 +2737,6 @@ qint64 DownloadManager::heldBy(const QString& target) {
     return bytes;
 }
 
-QString DownloadManager::diskOf(const QString& folder) {
-    const auto real = util::realPath(existingFolder(folder));
-    return real.isEmpty() ? QString() : QString::fromUtf8(QStorageInfo(real).device());
-}
-
 qint64 DownloadManager::missingSpace(const QString& slug) const {
     const auto disk_of = [this](const QString& path) {
         return room_.disks.value(QFileInfo(path).absolutePath());
@@ -2643,7 +2828,7 @@ void DownloadManager::readRoom(QObject* receiver, std::function<void()> then) {
 }
 
 void DownloadManager::lookAtRoom() {
-    auto partials = releasing_;
+    auto partials = removing_;
     for (const auto& target : discarded_.keys()) {
         for (const auto& partial : partialsOf(target)) {
             partials.insert(partial);
@@ -2658,10 +2843,10 @@ void DownloadManager::lookAtRoom() {
     reading_room_ = true;
     util::inPool(
         this,
-        [folders, partials, free = services_.freeSpace] {
+        [folders, partials, free = services_.freeSpace, disk_of = disks().diskAsker()] {
             Room room;
-            const auto look = [&room, &free](const QString& folder) {
-                const auto disk = diskOf(folder);
+            const auto look = [&room, &free, &disk_of](const QString& folder) {
+                const auto disk = disk_of(folder);
                 if (disk.isEmpty()) {
                     return;
                 }
@@ -2699,10 +2884,10 @@ void DownloadManager::lookAtRoom() {
 }
 
 bool DownloadManager::makeRoom(const QString& folder, qint64 missing) {
-    if (!releasing_.isEmpty()) {
+    if (!removing_.isEmpty()) {
         return true; // what was deleted may be enough once it is gone
     }
-    const auto wanted = diskOf(folder);
+    const auto wanted = disks_.diskOf(folder);
     if (wanted.isEmpty()) {
         return false;
     }
@@ -2720,8 +2905,9 @@ bool DownloadManager::makeRoom(const QString& folder, qint64 missing) {
         }
         const auto place = QFileInfo(target).absolutePath();
         const auto known = same_disk.constFind(place);
-        if (!(known != same_disk.cend() ? *known
-                                        : *same_disk.insert(place, diskOf(place) == wanted))) {
+        if (!(known != same_disk.cend()
+                  ? *known
+                  : *same_disk.insert(place, disks_.diskOf(place) == wanted))) {
             continue;
         }
         gone.append({.slug = slug, .target = target});
@@ -2734,19 +2920,11 @@ bool DownloadManager::makeRoom(const QString& folder, qint64 missing) {
         return false;
     }
     releaseDiscarded(gone);
-    for (const auto& partials : std::as_const(gone)) {
-        for (const auto& partial : partialsOf(partials.target)) {
-            if (QFileInfo::exists(partial)) {
-                releasing_.insert(partial);
-            }
-        }
-    }
     return true;
 }
 
-std::expected<QString, QString> DownloadManager::folderFor(const QString& slug,
-                                                           const QString& title,
-                                                           const QString& directory) const {
+std::expected<QString, QString>
+DownloadManager::folderFor(const QString& slug, const QString& title, const QString& directory) {
     // Out of the queue, its partial files still say which folder is the series'.
     for (const auto& [target, left] : discarded_.asKeyValueRange()) {
         const QDir folder(QFileInfo(target).absolutePath());
@@ -2755,7 +2933,7 @@ std::expected<QString, QString> DownloadManager::folderFor(const QString& slug,
             return folder.absolutePath();
         }
     }
-    return services_.library.workFolder(directory, slug, title)
+    return services_.library.workFolder(directory, slug, title, !isAway(disks_.folder(directory)))
         .transform_error([](const storage::StorageError& error) { return error.message; });
 }
 
@@ -2777,8 +2955,10 @@ void DownloadManager::removeFiles(const QStringList& paths, int attempts_left) {
         pending.clear();
     }
     for (const auto& path : paths) {
-        if (!pending.contains(path)) {
-            releasing_.remove(path);
+        if (pending.contains(path)) {
+            removing_.insert(path);
+        } else {
+            removing_.remove(path);
         }
     }
     if (!pending.isEmpty()) {
@@ -2813,8 +2993,9 @@ void DownloadManager::sweepLeftovers() {
 }
 
 void DownloadManager::removeLeftovers(const QList<Leftover>& found) {
-    if (stopping_) {
-        return;
+    disks().lookAgain();
+    if (stopping_ || isAway(disks_.folder(settings_().directory))) {
+        return; // those of another disk are not of this queue
     }
     // By the queue as it is now: an episode may have joined it while the disk was read.
     QHash<QString, bool> verifying;
@@ -2977,6 +3158,11 @@ void DownloadManager::moveBack(const QList<Task>& before) {
             if (was.state == TaskState::Resolving || was.state == TaskState::Downloading) {
                 next.state = TaskState::Queued;
             }
+            if (waitsForDisk(was)) { // it may be back: its turn says it
+                next.state = TaskState::Queued;
+                next.issue = TaskIssue::None;
+                next.issueDetail.clear();
+            }
             if (next.state == TaskState::Queued || next.state == TaskState::Waiting) {
                 if (!resume) {
                     continue;
@@ -3111,6 +3297,7 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         Task next = *it;
         given_up.append(next);
         if (next.handedOver()) {
+            asked_again_.remove(id);
             const bool busy_or_unconfirmed =
                 next.engineJobId <= 0 || (live_.contains(id) && live_.value(id).jdBusy);
             next.enginePhase = busy_or_unconfirmed ? QStringLiteral("cancel_requested")
@@ -3302,6 +3489,74 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
     }
     pump();
     return static_cast<int>(changes.changed.size() + changes.restored.size());
+}
+
+void DownloadManager::withdraw(const QList<qint64>& ids, const QList<Task>& replaced) {
+    auto back = replaced;
+    const auto before = removeAll(ids);
+    for (const auto& task : before) {
+        if (!tasks_.contains(task.id)) {
+            continue;
+        }
+        QList<Task> later;
+        back.removeIf([&](const Task& row) {
+            const bool its = row.slug == task.slug && row.number == task.number;
+            if (its) {
+                later.append(row);
+            }
+            return its;
+        });
+        withdrawn_.insert(task.id, later);
+    }
+    putBack(back);
+}
+
+bool DownloadManager::askAgain(qint64 id, TaskOrigin origin, bool held, bool forced) {
+    if (!tasks_.value(id).beingCancelled()) {
+        return false;
+    }
+    withdrawn_.remove(id);
+    auto& asked = asked_again_[id];
+    asked.origin = origin == TaskOrigin::Manual ? origin : asked.origin;
+    asked.held = asked.held && held && !forced;
+    asked.forced = asked.forced || forced;
+    return true;
+}
+
+void DownloadManager::cancelled(qint64 id) {
+    auto& task = tasks_[id];
+    if (asked_again_.contains(id)) {
+        const auto asked = asked_again_.take(id);
+        releaseJd(id);
+        live_.remove(id);
+        clearForRetry(task);
+        task.origin = asked.origin;
+        task.bytesDone = 0;
+        task.bytesPerSecond = 0;
+        task.held = asked.held;
+        task.forced = asked.forced;
+        if (task.held) {
+            task.state = TaskState::Paused;
+        }
+        store(task);
+        pump();
+        return;
+    }
+    task.state = TaskState::Cancelled;
+    task.forced = false;
+    task.bytesPerSecond = 0;
+    task.finishedAt = currentUtcTime();
+    if (const auto withdrawn = withdrawn_.constFind(id); withdrawn != withdrawn_.cend()) {
+        const auto back = *withdrawn;
+        withdrawn_.erase(withdrawn);
+        keep({.removed = {id}});
+        dropRows({id});
+        putBack(back);
+    } else {
+        store(task);
+        live_.remove(id);
+    }
+    pump();
 }
 
 void DownloadManager::retry(qint64 id) {

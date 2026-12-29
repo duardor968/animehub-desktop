@@ -13,6 +13,7 @@ qt_add_library(animehub-test-support STATIC
   support/http_test_server.h
   support/library_dump.h
   support/library_test_support.h
+  support/real_disks.h
   support/sized_videos.h
 )
 target_include_directories(animehub-test-support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support")
@@ -82,6 +83,7 @@ animehub_add_test(download-scheduler-test download_scheduler_test.cpp)
 animehub_add_test(download-manager-queue-test download_manager_queue_test.cpp)
 animehub_add_test(held-sizes-test held_sizes_test.cpp)
 animehub_add_test(keep-ahead-test keep_ahead_test.cpp)
+animehub_add_test(known-disks-test known_disks_test.cpp)
 animehub_add_test(leftovers-test leftovers_test.cpp)
 animehub_add_test(download-manager-providers-test download_manager_providers_test.cpp)
 animehub_add_test(download-manager-jd-test download_manager_jd_test.cpp)
@@ -199,6 +201,14 @@ endif()
 animehub_add_test(speed-curve-test speed_curve_test.cpp ../src/app/speed_curve.cpp ../src/app/speed_history.cpp ../src/app/display.cpp)
 target_include_directories(speed-curve-test PRIVATE ../src)
 target_link_libraries(speed-curve-test PRIVATE Qt6::Qml Qt6::Quick)
+animehub_add_test(disk-away-test disk_away_test.cpp ../src/app/anime_view.cpp ../src/app/backup_view.cpp ../src/app/downloads_view.cpp ../src/app/speed_history.cpp ../src/app/download_series_model.cpp ../src/app/storage_view.cpp ../src/app/history_view.cpp ../src/app/library_model.cpp ../src/app/download_requests.cpp ../src/app/title_search.cpp ../src/app/episode_model.cpp ../src/app/card_model.cpp ../src/app/display.cpp ../src/app/schedule.cpp ../src/app/shell.cpp ../src/app/app_settings.cpp)
+target_include_directories(disk-away-test PRIVATE ../src)
+target_link_libraries(disk-away-test PRIVATE Qt6::Qml Qt6::Gui)
+if(WIN32)
+  target_link_libraries(disk-away-test PRIVATE dwmapi)
+elseif(LINUX)
+  target_link_libraries(disk-away-test PRIVATE Qt6::DBus)
+endif()
 animehub_add_test(history-test history_test.cpp)
 animehub_add_test(record-view-test record_view_test.cpp ../src/app/history_view.cpp ../src/app/stats_view.cpp ../src/app/display.cpp)
 target_include_directories(record-view-test PRIVATE ../src)
@@ -349,6 +359,8 @@ elseif(WIN32)
   )
   target_link_libraries(notifier-test PRIVATE advapi32 ole32 oleaut32 runtimeobject)
   animehub_add_test(trash-test trash_win_test.cpp)
+  # They make disks, and Windows attends to one at a time.
+  set_tests_properties(trash-test known-disks-test disk-away-test PROPERTIES RESOURCE_LOCK disks)
 endif()
 
 # Not a test: run by hand to measure a queue of 1,000 episodes (see its header).

@@ -3,10 +3,10 @@
 #include "display.h"
 #include "library_model.h"
 #include "shell.h"
+#include "util/file_names.h"
 
 #include <QDesktopServices>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QLocale>
 #include <QRegularExpression>
@@ -22,6 +22,7 @@
 namespace animehub::app {
 
 using downloads::TaskState;
+using library::FileState;
 using library::WatchState;
 
 namespace {
@@ -173,6 +174,16 @@ QVariantMap actionable(QVariantMap figure, const QString& kind, const QString& t
 // A download that only waits to try again can try now.
 QVariantMap retryable(const QVariantMap& figure) {
     return actionable(figure, QStringLiteral("retry"), QStringLiteral("Reintentar ahora"));
+}
+
+// Another disk has the place of the one it needs: that one can be taken.
+QVariantMap replaceable(const QVariantMap& figure) {
+    return actionable(figure, QStringLiteral("disk"), QStringLiteral("Usar este disco"));
+}
+
+// Why some wait, with the way out there is.
+QVariantMap waitingFigure(const QVariantMap& figure, bool replaced) {
+    return replaced ? replaceable(figure) : retryable(figure);
 }
 
 // A typed position: complete and valid, still incomplete, or wrong (with what is wrong).
@@ -338,6 +349,13 @@ AnimeView::AnimeView(Services services, QObject* parent)
     connect(&services_.settings, &AppSettings::downloadDirectoryChanged, this, [this] {
         if (!slug_.isEmpty()) {
             invalidateFolder();
+            readAbsences(episodes_.episodes()); // where a download would go
+        }
+    });
+    connect(&services_.library, &library::LibraryService::absencesChanged, this, [this] {
+        if (!slug_.isEmpty()) {
+            readAbsences(episodes_.episodes());
+            update(groups_.action | groups_.loading);
         }
     });
     if (services_.schedule) {
@@ -505,6 +523,7 @@ void AnimeView::readLibrary() {
     }
     auto list = services_.library.repository().episodes(slug_);
     auto episodes = list ? std::move(*list) : QList<library::EpisodeRecord>();
+    readAbsences(episodes);
     if (positioned_) {
         episodes_.setEpisodes(std::move(episodes));
     } else {
@@ -517,6 +536,31 @@ void AnimeView::readLibrary() {
     }
     readNextSeason();
     update(groups_.all);
+}
+
+void AnimeView::readAbsences(const QList<library::EpisodeRecord>& episodes) {
+    QHash<double, library::FileState> absent;
+    QSet<double> elsewhere;
+    for (const auto& episode : episodes) {
+        const auto why = services_.library.absence(episode.filePath);
+        if (why == library::FileState::Here) {
+            continue;
+        }
+        absent.insert(episode.number, why);
+        if (!util::isInside(episode.filePath, services_.settings.downloadDirectory())) {
+            elsewhere.insert(episode.number);
+        }
+    }
+    episodes_.setAbsent(std::move(absent), std::move(elsewhere));
+}
+
+bool AnimeView::isThere(const library::EpisodeRecord& episode) {
+    const auto state = services_.library.missed(episode.filePath);
+    if (library::isThere(state)) {
+        return true;
+    }
+    emit message(display::absence(state), true);
+    return false;
 }
 
 QStringList AnimeView::folderInputs() const {
@@ -584,18 +628,24 @@ AnimeView::Summary AnimeView::summarize() const {
         const bool watched = episode.state == WatchState::Watched;
         summary.watched += watched ? 1 : 0;
         summary.watching = summary.watching || episode.state == WatchState::Watching;
-        if (!episode.filePath.isEmpty()) {
+        if (episodes_.hasFile(episode)) {
+            const bool away = episodes_.isAway(episode);
             ++summary.onDisk;
+            summary.away += away ? 1 : 0;
+            summary.replaced = summary.replaced ||
+                               services_.library.absence(episode.filePath) == FileState::Replaced;
             if (!files.contains(episode.filePath)) { // one may hold several episodes
                 files.insert(episode.filePath);
                 summary.diskBytes += episode.fileSize;
             }
-            summary.watchedOnDisk = summary.watchedOnDisk || watched;
+            summary.watchedOnDisk = summary.watchedOnDisk || (watched && !away);
         }
     }
-    summary.missing = episodes_.offer([](const auto&) { return true; });
-    summary.unwatchedMissing =
-        episodes_.offer([](const auto& episode) { return episode.state != WatchState::Watched; });
+    summary.missing =
+        episodes_.offer([this](const auto& episode) { return !episodes_.hasFile(episode); });
+    summary.unwatchedMissing = episodes_.offer([this](const auto& episode) {
+        return !episodes_.hasFile(episode) && episode.state != WatchState::Watched;
+    });
 
     summary.canBeCleaned = canBeCleaned(files);
 
@@ -626,6 +676,8 @@ AnimeView::Summary AnimeView::summarize() const {
             if (task.state != TaskState::Waiting) {
                 moving = true;
                 summary.transferring = summary.transferring || task.state != TaskState::Queued;
+            } else if (task.issue == downloads::TaskIssue::DiskAway) {
+                summary.disk = display::withoutPeriod(display::issue(task));
             } else if (!summary.retryAt.isValid() || task.retryAt < summary.retryAt) {
                 summary.retryAt = task.retryAt;
             }
@@ -635,6 +687,7 @@ AnimeView::Summary AnimeView::summarize() const {
     summary.active = summary.batchTotal - summary.batchDone - summary.failed;
     if (moving) {
         summary.retryAt = {};
+        summary.disk.clear();
     }
     if (summary.batchTotal > 0) {
         summary.batchProgress = (summary.batchDone + transferred) / summary.batchTotal;
@@ -662,7 +715,7 @@ AnimeView::Summary AnimeView::summarize() const {
     // Single-episode work or film: follow its one file or download directly.
     if (single()) {
         summary.target = list.first().number;
-        if (!list.first().filePath.isEmpty()) {
+        if (episodes_.hasFile(list.first())) {
             summary.primary = PrimaryAction::Play;
         } else if (!followFilm(summary)) {
             summary.primary = PrimaryAction::Download;
@@ -673,7 +726,7 @@ AnimeView::Summary AnimeView::summarize() const {
     // Dual-Role series logic:
     // 1) Target episode (the next unwatched one) is on disk.
     if (const auto target = episodes_.episode(*summary.target);
-        target && !target->filePath.isEmpty()) {
+        target && episodes_.hasFile(*target)) {
         summary.primary = PrimaryAction::Play;
         return summary;
     }
@@ -706,7 +759,7 @@ void AnimeView::summarizeSeen(Summary& summary) const {
     summary.target = episodes_.episodes().first().number;
     if (next_season_ && next_season_->available) {
         summary.primary = PrimaryAction::NextSeason;
-    } else if (single() && !episodes_.episodes().first().filePath.isEmpty()) {
+    } else if (single() && episodes_.hasFile(episodes_.episodes().first())) {
         summary.primary = PrimaryAction::Rewatch;
     } else if (!(single() ? followFilm(summary) : followDownloads(summary))) {
         summary.primary = airing()             ? PrimaryAction::Upcoming
@@ -1229,6 +1282,7 @@ QVariantList AnimeView::figures() const {
     const bool own_failed = job && job->state == TaskState::Failed;
     // The next episode's download alone, or the series' downloads together.
     const bool alone = job && summary_.active - (own_failed ? 0 : 1) == 0;
+    const bool waits_replaced = std::ranges::any_of(tasks_, &downloads::Task::waitsForAnotherDisk);
     if (alone) {
         QString state;
         switch (job->state) {
@@ -1251,15 +1305,17 @@ QVariantList AnimeView::figures() const {
         }
         if (!state.isEmpty()) {
             const auto shown = figure(QStringLiteral("Descarga"), state, -1, own_failed);
-            figures.append(job->state == TaskState::Waiting ? retryable(shown) : shown);
+            figures.append(job->state == TaskState::Waiting ? waitingFigure(shown, waits_replaced)
+                                                            : shown);
         }
     } else if (summary_.active > 0) {
-        const bool waiting =
-            !summary_.paused && !summary_.transferring && summary_.retryAt.isValid();
-        const auto state = summary_.paused         ? QStringLiteral("En pausa")
-                           : summary_.transferring ? QStringLiteral("Descargando")
-                           : waiting               ? QStringLiteral("En espera")
-                                                   : QStringLiteral("En cola");
+        const bool waiting = !summary_.paused && !summary_.transferring &&
+                             (summary_.retryAt.isValid() || !summary_.disk.isEmpty());
+        const auto state = summary_.paused              ? QStringLiteral("En pausa")
+                           : summary_.transferring      ? QStringLiteral("Descargando")
+                           : !waiting                   ? QStringLiteral("En cola")
+                           : summary_.retryAt.isValid() ? QStringLiteral("En espera")
+                                                        : summary_.disk;
         QString text;
         if (summary_.batchTotal == 1 && summary_.active == 1) {
             const auto single_it = std::ranges::find_if(
@@ -1278,7 +1334,7 @@ QVariantList AnimeView::figures() const {
                 state + QStringLiteral(" · %1/%2").arg(summary_.batchDone).arg(summary_.batchTotal);
         }
         const auto shown = figure(QStringLiteral("Descarga"), text, summary_.batchProgress);
-        figures.append(waiting ? retryable(shown) : shown);
+        figures.append(waiting ? waitingFigure(shown, waits_replaced) : shown);
     } else if (summary_.held > 0) {
         const auto state = QStringLiteral("Para más tarde");
         figures.append(figure(
@@ -1311,10 +1367,20 @@ QVariantList AnimeView::figures() const {
         const auto count = QStringLiteral("%1/%2").arg(display::count(summary_.onDisk),
                                                        display::count(episodeCount()));
         const auto separator = QStringLiteral(" · ");
-        figures.append(
-            !summary_.canBeCleaned ? figure(caption, single() ? size : count + separator + size)
-            : single()             ? actionable(figure(caption, size), clean, bin)
-                       : actionable(figure(caption, count), clean, bin + separator + size));
+        if (summary_.canBeCleaned) {
+            figures.append(single()
+                               ? actionable(figure(caption, size), clean, bin)
+                               : actionable(figure(caption, count), clean, bin + separator + size));
+        } else {
+            const auto shown =
+                figure(caption, (single() ? size : count + separator + size) +
+                                    (summary_.away > 0
+                                         ? separator + display::withoutPeriod(display::absence(
+                                                           summary_.replaced ? FileState::Replaced
+                                                                             : FileState::Away))
+                                         : QString()));
+            figures.append(summary_.replaced && !waits_replaced ? replaceable(shown) : shown);
+        }
     }
     if (const int failed = summary_.failed - (alone && own_failed ? 1 : 0); failed > 0) {
         figures.append(figure(QStringLiteral("Con error"),
@@ -1447,11 +1513,8 @@ void AnimeView::play(double number) {
          .title = single() ? title() : title() + QStringLiteral(" · ") + display::episode(number),
          .startMs = episode->positionMs});
     if (!started) {
-        if (!QFile::exists(episode->filePath)) {
-            report(services_.library.repository().clearEpisodeFile(slug_, number));
-            readLibrary();
-        }
-        emit message(display::storageError(started.error()), true);
+        emit message(
+            display::notPlayed(services_.library.missed(episode->filePath), started.error()), true);
         return;
     }
     const bool was_in_library = inLibrary();
@@ -1481,7 +1544,7 @@ void AnimeView::request(const QList<double>& numbers, std::function<void()> then
     QList<double> wanted;
     for (const auto number : numbers) {
         if (const auto episode = episodes_.episode(number);
-            episode && episode->filePath.isEmpty()) {
+            episode && episodes_.downloadable(*episode)) {
             wanted.append(number);
         }
     }
@@ -1541,6 +1604,23 @@ void AnimeView::resumeSeries() {
 
 void AnimeView::retryFailed() {
     services_.downloads.retryFailed(slug_);
+}
+
+void AnimeView::useDisk() {
+    QStringList folders;
+    for (const auto& task : std::as_const(tasks_)) {
+        if (task.waitsForAnotherDisk()) {
+            folders.append(QFileInfo(task.targetPath).absolutePath());
+        }
+    }
+    for (const auto& episode : episodes_.episodes()) {
+        if (services_.library.absence(episode.filePath) == FileState::Replaced) {
+            folders.append(downloads::KnownDisks::homeOf(episode.filePath));
+        }
+    }
+    if (!services_.downloads.useDisks(folders)) { // it may have gone meanwhile
+        emit message(display::absence(FileState::Away), true);
+    }
 }
 
 void AnimeView::retryWaiting() {
@@ -1614,7 +1694,8 @@ AnimeView::change(const std::function<library::Stored<void>()>& act) {
 }
 
 void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
-    // What the change sends to the bin by itself goes in its notice and comes back with it.
+    // What the change sends to the bin by itself goes in its notice and comes back with it, and
+    // what it queues by itself leaves the queue.
     const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
     undo_ = [this, change = std::move(change), binned] {
         if (binned) {
@@ -1622,6 +1703,9 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
             sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files);
         } else {
             takeBack(change);
+        }
+        if (services_.keepAhead) {
+            services_.keepAhead->takeBack(change.slug);
         }
     };
     emit undoable(!binned ? text
@@ -1810,6 +1894,10 @@ void AnimeView::continueFrom(double number, const QString& clock) {
 }
 
 void AnimeView::trashFile(double number) {
+    if (const auto episode = episodes_.episode(number);
+        !episode || episode->filePath.isEmpty() || !isThere(*episode)) {
+        return;
+    }
     const auto trashed = services_.library.trashFiles(slug_, {number});
     if (!trashed) {
         emit message(QStringLiteral("No se pudo guardar el cambio: ") +
@@ -1845,8 +1933,9 @@ bool AnimeView::canBeCleaned(const QSet<QString>& files) const {
     }
     // All of it goes: nothing on a disk that is out, nor what another episode needs.
     const auto shared = services_.library.repository().sharesFiles(slug_);
-    return shared && !*shared &&
-           std::ranges::all_of(files, [](const QString& path) { return QFileInfo::exists(path); });
+    return shared && !*shared && std::ranges::all_of(files, [this](const QString& path) {
+               return services_.library.absence(path) == FileState::Here;
+           });
 }
 
 void AnimeView::trashWatched() {
@@ -1907,7 +1996,7 @@ void AnimeView::showFile(double number) {
         return;
     }
     const auto episode = episodes_.episode(number);
-    if (episode && !episode->filePath.isEmpty()) {
+    if (episode && !episode->filePath.isEmpty() && isThere(*episode)) {
         if (services_.shell.reveal) {
             services_.shell.reveal(episode->filePath);
         } else {
@@ -2150,7 +2239,7 @@ bool AnimeView::canRewatch() const {
 
 bool AnimeView::rewatchDownloads() const {
     const auto& episodes = episodes_.episodes();
-    return !episodes.isEmpty() && episodes.first().filePath.isEmpty();
+    return !episodes.isEmpty() && !episodes_.hasFile(episodes.first());
 }
 
 QString AnimeView::rewatchText() const {

@@ -18,6 +18,7 @@ namespace animehub::app {
 namespace {
 
 using library::EpisodeKey;
+using library::FileState;
 using library::Kept;
 
 StorageView::Disk systemDisk(const QString& directory) {
@@ -77,6 +78,7 @@ StorageView::StorageView(library::LibraryService& library, const LibraryModel& m
     };
     // After the model: it has the titles.
     connect(&model_, &LibraryModel::entriesChanged, this, soon);
+    connect(&library_, &library::LibraryService::absencesChanged, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskAdded, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskRemoved, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this, soon](qint64 id) {
@@ -125,8 +127,20 @@ void StorageView::refresh() {
         return;
     }
     stored_ = std::move(*files);
-    files_ = stored_;
-    files_.removeIf([this](const auto& file) { return absent_.contains(file.path); });
+    files_.clear();
+    away_bytes_ = 0;
+    QSet<EpisodeKey> away;
+    for (const auto& file : std::as_const(stored_)) {
+        if (const auto state = library_.absence(file.path); library::isAway(state)) {
+            away_bytes_ += file.size;
+            for (const auto& episode : file.episodes) {
+                away.insert({episode.slug, episode.number});
+            }
+        } else if (state != FileState::Lost && !absent_.contains(file.path)) {
+            files_.append(file);
+        }
+    }
+    away_ = static_cast<int>(away.size());
     const auto rules = this->rules();
     QHash<QString, Row> works;
     total_ = 0;
@@ -208,22 +222,38 @@ void StorageView::refresh() {
 }
 
 void StorageView::readDisk() {
-    util::pool().start([receiver = QPointer(this), read = read_disk_, directory = directory_(),
-                        files = stored_] {
+    const auto directory = directory_();
+    // The folder may be another one before this one's disk answers.
+    const auto reading = ++reading_;
+    // Also with another disk in its place, or the empty folder of a mount point.
+    downloads_.disks().ask(directory,
+                           [receiver = QPointer(this), directory, reading](FileState state) {
+                               if (receiver && receiver->reading_ == reading) {
+                                   receiver->readFiles(directory, state);
+                               }
+                           });
+}
+
+void StorageView::readFiles(const QString& directory, FileState state) {
+    util::pool()->start([receiver = QPointer(this), read = read_disk_, directory, state,
+                         reading = reading_, ask = library_.asker(), files = stored_] {
         const auto in_folder = [&directory](const library::StoredFile& file) {
             return util::isInside(file.path, directory);
         };
         // With files in it, the folder is there as long as its disk is.
-        const bool gone = !QFileInfo::exists(directory) && std::ranges::any_of(files, in_folder);
+        const bool gone = library::isAway(state) ||
+                          (!QFileInfo::exists(directory) && std::ranges::any_of(files, in_folder));
         const auto disk = gone ? Disk{} : read(directory);
         qint64 own = 0;
         qint64 elsewhere = 0;
         QSet<QString> absent;
         QHash<QString, bool> here; // by folder: whether it is on that disk
         for (const auto& file : files) {
-            // Those of a folder that is gone come back with it.
-            if (!(gone && in_folder(file)) && !QFileInfo::exists(file.path)) {
-                absent.insert(file.path);
+            if (const auto where = ask(file.path); !library::isThere(where)) {
+                // Those of a folder that is gone come back with it.
+                if (!library::isAway(where) && !(gone && in_folder(file))) {
+                    absent.insert(file.path);
+                }
                 continue;
             }
             const auto folder = QFileInfo(file.path).absolutePath();
@@ -241,9 +271,10 @@ void StorageView::readDisk() {
         }
         QMetaObject::invokeMethod(
             app,
-            [receiver, disk, own, elsewhere, absent = std::move(absent)] {
-                if (receiver) {
+            [receiver, reading, disk, state, own, elsewhere, absent = std::move(absent)] {
+                if (receiver && receiver->reading_ == reading) {
                     receiver->disk_ = disk;
+                    receiver->disk_state_ = state;
                     receiver->own_ = own;
                     receiver->elsewhere_ = elsewhere;
                     const bool other = std::exchange(receiver->absent_, absent) != absent;
@@ -257,6 +288,14 @@ void StorageView::readDisk() {
             },
             Qt::QueuedConnection);
     });
+}
+
+void StorageView::useDisk() {
+    // The one that was offered may have gone meanwhile.
+    if (!downloads_.useDisk(directory_())) {
+        emit message(display::absence(FileState::Away), true);
+    }
+    readDisk();
 }
 
 void StorageView::show(QList<Row> rows) {
@@ -512,6 +551,11 @@ void StorageView::undo() {
     if (cleaned_.isEmpty() || busy()) {
         return;
     }
+    if (const auto state = library_.stateOf(cleaned_.last().files.first().file.path);
+        library::isAway(state)) {
+        emit message(display::absence(state), true); // it can still be undone, with the disk back
+        return;
+    }
     done_ = 0;
     const auto last = cleaned_.takeLast();
     moving_ = static_cast<int>(last.files.size());
@@ -575,6 +619,19 @@ QString StorageView::totalText() const {
 
 QString StorageView::episodesText() const {
     return episodes(episodes_) + QStringLiteral(" en disco");
+}
+
+QString StorageView::awayText() const {
+    return away_ > 0 ? episodes(away_) + QStringLiteral(" (") + display::bytes(away_bytes_) +
+                           QStringLiteral(") en un disco que no está conectado")
+                     : QString();
+}
+
+QString StorageView::goneText() const {
+    return library::isAway(disk_state_)
+               ? display::absence(disk_state_)
+               : QStringLiteral("No se encuentra la carpeta de descargas. Comprueba que su disco "
+                                "está conectado.");
 }
 
 QString StorageView::recoverableText() const {

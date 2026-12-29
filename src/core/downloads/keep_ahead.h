@@ -5,6 +5,8 @@
 #include "library/library_service.h"
 #include "storage/database.h"
 
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -44,13 +46,15 @@ struct BinnedEpisodes {
 // last one, one that is open or in the queue or in "A continuación", one the person brought back,
 // a file with other episodes in it, and whatever is outside the download folder all stay.
 //
-// A disk that is not there deletes nothing: its files are away, which counts as downloaded, and
-// the library gets them again once the disk is back. Meanwhile nothing is queued where they were:
-// the first download would make the folder again, and its files would look deleted. One that is
-// not there when the folder is back was deleted only if the folder is the one it was in; else it
-// is still away.
+// What became of a file is for stateOf() alone to say, by the disk each one was seen on (see
+// KnownDisks). Only one that is not there with that disk in place was deleted. With another disk in
+// its place, or none, it is away: that counts as downloaded, and the library gets it again once it
+// is back. Meanwhile nothing is queued where it was. One that is lost, never seen on the disk there
+// is, counts for nothing: neither downloaded nor refused. Nor does what goes to the bin leave any
+// disk but its own, looked at when it goes.
 //
-// A video already in the work's folder under the name a download gives it is taken as it is.
+// A video already in the work's folder under the name a download gives it is taken as it is, once
+// nobody is writing it and unless the folder is also another work's.
 //
 // The number is `anime.keep_ahead`. The rest has no column of its own yet and lives in
 // `maintenance`, a row each with the time it was said: `keep_ahead.bin/<slug>`,
@@ -70,8 +74,15 @@ public:
         // The system's by default; tests put theirs.
         std::function<bool(const QString& path)> inUse = {};
         std::function<qint64(const QString& directory)> freeSpace = {};
+        std::function<QDateTime()> now = {};
         // How often what could not be written is written again.
         std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
+        // When a video found while it was being written is looked at again; one that did not
+        // change in that time is whole. A copy may stop for a while and let the file go.
+        std::chrono::milliseconds lookAgainInterval = std::chrono::seconds(30);
+        // What one turn of the event loop gives to the works that changed: the window keeps its
+        // pace.
+        std::chrono::milliseconds turn = std::chrono::milliseconds(8);
     };
 
     explicit KeepAhead(Services services, QObject* parent = nullptr);
@@ -104,6 +115,9 @@ public:
     // Looks at the work at once, after a mark by hand, and returns what that sent to the bin for
     // the notice of the mark: binned() says nothing of it.
     std::optional<BinnedEpisodes> lookNow(const QString& slug);
+    // The mark was undone: what was queued since that look, and the rule no longer asks for,
+    // leaves the queue as if it had never been in it. A finished video stays.
+    void takeBack(const QString& slug);
 
     [[nodiscard]] Memory memory(const QString& slug) const;
     library::Stored<void> restore(const QString& slug, const Memory& memory);
@@ -122,19 +136,35 @@ private:
         QHash<double, QString> onDisk;
         QHash<double, QString> away; // on a disk that was not there
         QSet<double> lost;           // named by the copy restored at this start, and not there
+        bool unseen = false;         // the copy names some, and they have not been looked for yet
         QSet<double> watched;
         int known = 0; // how many episodes it has
         // Downloads AnimeHub started by itself that finished since the last look.
         QSet<double> arrived;
+        // Of the downloads it asked for, and the person did not after it: those since the last
+        // lookNow(), those of files that were lost, and the finished row each one replaced.
+        QSet<qint64> queued;
+        QSet<qint64> again;
+        QHash<qint64, Task> replaced;
         // By this service, since AnimeHub started or not told yet.
         QList<library::TrashedFile> binned;
-        bool wanted = false; // there may be something to queue
+        // Watched since the bin was last thought of: some may go there, once the disks are known.
+        QSet<double> finished;
+        bool wanted = false;   // there may be something to queue
+        bool reunited = false; // the library got files of it back, and has not been told
+    };
+    // A video somebody may still be writing, as it was when it was last seen to change.
+    struct Growing {
+        qint64 size = 0;
+        QDateTime modified;
+        QDateTime since; // it is whole if it stays the same for a while
     };
     using Episodes = QList<library::EpisodeState>;
     // What the library says of a work, read for many at once and in two turns: first its episodes.
     struct Reading {
         Episodes episodes;
         bool complete = false; // with the rest
+        bool learnt = false;   // catchUp() has seen it
         bool asked = false;    // in the library and with a number
         bool forLater = false;
         QString title;
@@ -154,7 +184,10 @@ private:
     library::Stored<void> readEpisodes(const QStringList& slugs);
     library::Stored<void> readEntries(const QStringList& slugs);
     library::Stored<Reading> readNow(const QString& slug);
-    // What it sent to the bin, if anything.
+    // Learns what became of the files of `slugs`, which have been read, and gives the library, in
+    // one write, those whose disk is back. Returns the ones there was time for in `turn`.
+    QStringList catchUp(const QStringList& slugs, const QElapsedTimer* turn = nullptr);
+    // What the rule asks for once it has caught up. What it sent to the bin, if anything.
     std::optional<BinnedEpisodes> look(const QString& slug);
     void snapshot(Work& work, const Episodes& episodes) const;
     // The files that are no longer there. At once, not at the next look: closed in between,
@@ -162,29 +195,47 @@ private:
     void missGone(const QString& slug, Work& work, const Episodes& episodes);
     // What the person did with the files since the last look.
     void learn(const QString& slug, Work& work, const Episodes& episodes);
-    // Gives the library the files whose disk is back; true if there was any.
-    bool reunite(const QString& slug, Work& work, const Episodes& episodes);
-    // Whether the disk or the folder `path` was in is not there, rather than the file alone.
-    [[nodiscard]] bool isAway(const QString& path) const;
-    // Whether `path`, no longer away and not there, was in the folder there is now.
-    [[nodiscard]] bool wasDeleted(const QString& path, const Work& work) const;
-    // Whether a download into the work's folder, or the first one into `directory`, would take the
-    // place of files whose disk is not there.
+    // Those of the work's that were away and are there again.
+    QList<library::EpisodeVideo> backWithTheirDisk(const QString& slug, Work& work,
+                                                   const Episodes& episodes);
+    // What became of the file at `path`: every decision about a file starts here. One that was
+    // `found`, and not left by a download, is Here only once it is whole.
+    [[nodiscard]] FileState stateOf(const QString& path, bool found);
+    // Whether downloads may go to `folder` by themselves.
+    [[nodiscard]] bool isUsable(const QString& folder);
+    // Whether a download would take the place of files that are away: `directory` or a folder of
+    // the work's is on another disk, or went with what it had.
     [[nodiscard]] bool wouldHide(const QString& directory, const Work& work);
+    // The disks may not be the ones they were: what waited for one is looked at.
+    void disksChanged();
+    // Looks at the work again in a while: something in its folder is being written.
+    void lookAgain(const QString& slug);
     void refuse(const QString& slug, Work& work, double number);
+    // The episodes the rule wants on disk now, without those the person refused or left for later.
+    [[nodiscard]] QList<double> wantedOf(const QString& slug, const Work& work,
+                                         const Reading& reading) const;
+    // Whether an episode is on disk, away or on its way. One nobody can find is not: whatever
+    // became of its file, the rule goes on.
+    [[nodiscard]] bool isHeld(const QString& slug, const Work& work,
+                              const library::EpisodeState& episode) const;
+    // Takes out of the queue `ids`, which nobody asked for but the rule.
+    void withdraw(Work& work, const QList<qint64>& ids);
     // Whether the library got a video that was on disk.
     bool fill(const QString& slug, Work& work, const Reading& reading);
-    // Gives the library those of `missing` that are in the work's folder, and leaves the rest.
+    // Gives the library those of `missing` that are in the work's `folder`, and leaves the rest.
+    // One that is still being written leaves `missing` too: it is on its way.
     library::Stored<bool> linkPresent(const QString& slug, const QString& title,
-                                      const QString& directory, QList<double>& missing, Work& work);
+                                      const QString& folder, QList<double>& missing, Work& work);
+    // `waits` says whether some may go once their disk is there.
     std::optional<BinnedEpisodes> bin(const QString& slug, const QString& title,
-                                      const Episodes& episodes);
+                                      const Episodes& episodes, bool& waits);
     [[nodiscard]] bool mayGo(const QString& slug, const library::EpisodeState& episode,
-                             const QString& directory) const;
+                             const QString& directory);
     // Files that are no longer in the bin have nothing to tell.
     void forgetUntold(const QList<library::TrashedFile>& files);
     void saveUntold();
-    // Now or, if the database refuses, until it takes them.
+    void together(const std::function<void()>& turn);
+    // Now, at the end of together() or, if the database refuses, until it takes them.
     void note(const QString& name, bool said);
     void save();
     library::Stored<void> writeNotes();
@@ -197,13 +248,18 @@ private:
     QHash<QString, Work> works_;
     QSet<QString> due_;
     QHash<QString, Reading> read_; // of the works in `due_`, until they change again
-    std::optional<bool> hides_;    // wouldHide() of the whole folder, for one turn
     QList<BinnedEpisodes> untold_;
     QTimer timer_;
+    QHash<QString, Growing> growing_;
+    QSet<QString> written_; // the works with a video somebody is writing
+    QTimer look_again_timer_;
     // What the database does not have yet, in the order it was said.
     QList<Note> unsaved_;
     bool untold_unsaved_ = false;
+    bool took_up_ = false;     // the queue of the last time
+    bool taking_back_ = false; // what leaves the queue meanwhile was not refused
     bool save_failed_ = false;
+    bool holding_ = false; // together()
     QTimer save_retry_timer_;
     bool acts_ = false;
 };

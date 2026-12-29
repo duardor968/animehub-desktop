@@ -4,7 +4,6 @@
 #include "row_reconcile.h"
 #include "util/in_pool.h"
 
-#include <QFileInfo>
 #include <QSet>
 #include <QStringList>
 
@@ -117,6 +116,8 @@ UpNextView::UpNextView(library::LibraryService& library, downloads::DownloadMana
         changed_.insert(slug);
         change_timer_.start();
     });
+    connect(&library_, &library::LibraryService::absencesChanged, this,
+            [this] { lookAtFiles(true); }); // a disk went, or came back
     connect(&downloads_, &downloads::DownloadManager::loaded, this, &UpNextView::reload);
     connect(&requests_, &DownloadRequests::laterChanged, this, &UpNextView::reload);
     for (const auto signal :
@@ -180,7 +181,10 @@ UpNextView::Row UpNextView::rowOf(UpNextEpisode episode) const {
         row.problem = row.task->state == TaskState::Failed;
     } else {
         row.action = kDownload;
-        row.detail = lost ? QStringLiteral("El archivo no está") : QStringLiteral("Sin descargar");
+        const auto why = lost ? library_.absence(episode.files.first()) : library::FileState::Here;
+        row.detail = library::isAway(why) ? display::withoutPeriod(display::absence(why))
+                     : lost ? display::withoutPeriod(display::absence(library::FileState::Lost))
+                            : QStringLiteral("Sin descargar");
         row.problem = lost;
     }
     if (row.task && !there) {
@@ -361,10 +365,10 @@ void UpNextView::lookAtFiles(bool all) {
     // A disk that sleeps, or is not there, takes seconds to answer.
     util::inPool(
         this,
-        [paths] {
+        [paths, stateOf = library_.asker()] {
             QHash<QString, bool> seen;
             for (const auto& path : paths) {
-                seen.insert(path, QFileInfo(path).isFile());
+                seen.insert(path, library::isThere(stateOf(path)));
             }
             return seen;
         },
@@ -592,7 +596,7 @@ void UpNextView::playRows(int first, bool skipping) {
         const auto& episode = rows_.at(row).episode;
         // The disk says it, not what was seen of it.
         const auto file = std::ranges::find_if(
-            episode.files, [](const QString& path) { return QFileInfo(path).isFile(); });
+            episode.files, [this](const QString& path) { return library_.isThere(path); });
         if (file == episode.files.end()) {
             if (!request && !skipping) {
                 break;
@@ -678,8 +682,14 @@ DownloadRequests::Work UpNextView::askedOf(const UpNextEpisode& episode,
                     if (row < 0 || rows_.at(row).episode.files.isEmpty()) {
                         continue;
                     }
+                    bool gone = true;
                     for (const auto& path : rows_.at(row).episode.files) {
                         on_disk_.remove(path);
+                        // Any other may be back, with its disk.
+                        gone = gone && library_.stateOf(path) == library::FileState::Deleted;
+                    }
+                    if (!gone) {
+                        continue;
                     }
                     if (auto cleared = library_.repository().clearEpisodeFile(slug, number);
                         !cleared) {

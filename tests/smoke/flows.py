@@ -15,8 +15,8 @@ import traceback
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
 from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos,
-                     queue_more_than_fits, slugify, some_files, speeds, true_sizes, versions,
-                     write_playlist)  # fmt: skip
+                     other_disk, queue_more_than_fits, slugify, some_files, speeds, take_disk, true_sizes,
+                     versions, write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -1145,6 +1145,68 @@ def anime_go_back(app):
     expect(app.sees(like="Descargar restantes (7)"), "those of after the third are to be watched again")
     app.click("Deshacer")
     app.until("all of them back", lambda: "Visto" in episode(app, 3) and "Visto" in episode(app, 6))
+
+
+@flow("disk-away", transfers=True, prepare=take_disk)
+def disk_away(app):
+    """Started without the disk of the downloads: every place says why, nothing is forgotten nor
+    offered again, and with the disk back everything is as it was."""
+    away = "El disco no está conectado"
+
+    def links():
+        return count(app, "SELECT group_concat(slug || number || '=' || file_id) FROM "
+                          "(SELECT * FROM episode_file ORDER BY slug, number, file_id)")
+
+    def refuses(what):
+        app.js("toast.hide()")
+        what()
+        app.wait("toast.visible")
+        expect(app.sees(f"{away}.", type="Toast"), f"«{away}.» and not {app.find(type='Toast')}")
+
+    before = links()
+    app.until("Inicio still has what goes on", lambda: "Hibari Station" in shelf(app, "Para ver"))
+    refuses(lambda: app.js("app.continueWatching('hibari-station')"))
+    app.anime(SERIES)
+    app.until("its page says it", lambda: away in episode(app, 4))
+    expect(not app.sees("Descargar episodio 4"), "nothing to download again")
+    expect(app.sees("Descargar episodio 5"), "what it never had, still to download")
+    refuses(lambda: app.click("Ver episodio 4"))
+    settings_page(app, "Almacenamiento")
+    app.until("Almacenamiento knows", lambda: app.js("app.storage.loaded && app.storage.diskGone"))
+    app.key("Esc")
+    expect(links() == before, "the library to keep every link")
+
+    (app.profile / "Disco fuera").rename(app.profile / "Disco")
+    app.until("the disk is back", lambda: "En disco" in episode(app, 4), 60)
+    expect(links() == before, "the library as it was")
+    app.click("Ver episodio 4")
+    app.until("mpv plays it to the end, and it is folded away as watched", lambda: not episode(app, 4), 30)
+
+
+@flow("disk-replaced", transfers=True, prepare=other_disk)
+def disk_replaced(app):
+    """Another disk has the place of the one of the downloads: nothing goes to its bin, and one
+    action, wherever it says so, takes it."""
+    other = "En esa carpeta hay otro disco"
+    take = "Usar este disco"
+    app.anime(SERIES)
+    app.until("its page says it", lambda: other in episode(app, 4))
+    app.until("with the way out", lambda: app.sees(take, type="LinkText"))
+    there = files(app, SERIES)
+    app.click("Opciones de episodio 4")
+    app.choose("Mover a la Papelera")
+    app.until("the notice offers it", lambda: app.sees(take, in_={"type": "Toast"}))
+    expect(files(app, SERIES) == there, "nothing of the other disk in the bin")
+    app.page("Descargas")
+    app.until("so does its row in Descargas", lambda: app.sees(like=take, type="ProblemButton"))
+    settings_page(app, "Almacenamiento")
+    app.until("Almacenamiento knows", lambda: app.js("app.storage.loaded && app.storage.anotherDisk"))
+    app.click(take, type="Button", in_={"name": "settingsDialog"})
+    app.until("it is taken", lambda: not app.js("app.storage.diskGone"))
+    app.key("Esc")
+    app.anime(SERIES)
+    app.until("and everything is on disk", lambda: "En disco" in episode(app, 4))
+    expect(not app.sees(take, type="LinkText"), "nothing else to say")
 
 
 @flow("anime-keyboard", transfers=True, prepare=slow_downloads)

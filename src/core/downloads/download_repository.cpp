@@ -230,6 +230,8 @@ QString issueKey(TaskIssue issue) {
         return QStringLiteral("no_space");
     case TaskIssue::Storage:
         return QStringLiteral("storage");
+    case TaskIssue::DiskAway:
+        return QStringLiteral("disk_away");
     case TaskIssue::Integrity:
         return QStringLiteral("integrity");
     case TaskIssue::Engine:
@@ -242,7 +244,7 @@ TaskIssue issueFromKey(QStringView key) {
     for (const auto issue :
          {TaskIssue::NoSource, TaskIssue::SourceRemoved, TaskIssue::Quota, TaskIssue::RateLimited,
           TaskIssue::Network, TaskIssue::Connection, TaskIssue::NoSpace, TaskIssue::Storage,
-          TaskIssue::Integrity, TaskIssue::Engine}) {
+          TaskIssue::DiskAway, TaskIssue::Integrity, TaskIssue::Engine}) {
         if (key == issueKey(issue)) {
             return issue;
         }
@@ -587,12 +589,32 @@ Stored<int> DownloadRepository::relocate(const QString& from, const QString& to)
         if (!updated)
             return std::unexpected(updated.error());
     }
-    // Notes that end in a path, after the work and, for a file that is away, its episode; and the
-    // watched episodes in the bin, with where each one was.
+    // The disks of what was in the new place before (see KnownDisks) say nothing of what is now.
+    auto disks = database_.run(QStringLiteral(
+        "SELECT name FROM maintenance WHERE name LIKE 'volume/%' OR name LIKE 'mount/%'"));
+    if (!disks)
+        return std::unexpected(disks.error());
+    QStringList stale;
+    while (disks->next()) {
+        const auto name = disks->value(0).toString();
+        const auto folder = name.section(u'/', 2);
+        if (util::isInside(folder, target) && !util::isInside(folder, source))
+            stale.append(name);
+    }
+    disks->finish();
+    for (const auto& name : std::as_const(stale)) {
+        if (auto gone =
+                database_.run(QStringLiteral("DELETE FROM maintenance WHERE name = ?"), {name});
+            !gone)
+            return std::unexpected(gone.error());
+    }
+    // Notes that end in a path, after the work and, for a file that is away, its episode, or after
+    // the disk of a file or a folder; and the watched episodes in the bin, with where each one was.
     auto notes = database_.run(
         QStringLiteral("SELECT name FROM maintenance WHERE name LIKE 'download.partial/%' OR name "
-                       "LIKE 'keep\\_ahead.away/%' ESCAPE '\\' OR name LIKE "
-                       "'keep\\_ahead.binned/%' ESCAPE '\\'"));
+                       "LIKE 'volume/%' OR name LIKE 'mount/%' OR name LIKE 'video/%' OR name LIKE "
+                       "'keep\\_ahead.away/%' ESCAPE '\\' OR name LIKE 'keep\\_ahead.binned/%' "
+                       "ESCAPE '\\'"));
     if (!notes)
         return std::unexpected(notes.error());
     QList<std::pair<QString, QString>> rewritten;
@@ -615,7 +637,8 @@ Stored<int> DownloadRepository::relocate(const QString& from, const QString& to)
                                                  QJsonDocument::Compact))});
             continue;
         }
-        const auto start = name.section(u'/', 0, name.startsWith(kPartial) ? 1 : 2).size() + 1;
+        const auto start =
+            name.section(u'/', 0, name.startsWith(u"keep_ahead.away/") ? 2 : 1).size() + 1;
         const auto path = name.mid(start);
         if (moved(path) != path)
             rewritten.append({name, name.first(start) + moved(path)});

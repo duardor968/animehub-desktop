@@ -331,6 +331,17 @@ AppController::AppController(AppPaths paths, QObject* parent)
                                                QFileInfo(executable).absolutePath());
             }},
         [this] { return settings_->downloads(); });
+    library_->setWhereabouts(
+        downloads::whereabouts([this]() -> downloads::KnownDisks& { return downloads_->disks(); }));
+    connect(settings_.get(), &AppSettings::downloadDirectoryChosen, this,
+            [this] { downloads_->useDisk(settings_->downloadDirectory(), true); });
+    // After what who wanted the file says, which is the same: with the way out.
+    connect(
+        library_.get(), &library::LibraryService::replaced, this,
+        [this](const QString& file) {
+            emit diskOffered(display::absence(library::FileState::Replaced), file);
+        },
+        Qt::QueuedConnection);
     connect(downloads_.get(), &downloads::DownloadManager::saveFailed, this, [this] {
         emit message(QStringLiteral("No se pudo guardar la cola de descargas."), true);
     });
@@ -415,7 +426,10 @@ AppController::AppController(AppPaths paths, QObject* parent)
                 .episodeLabel = display::episode,
                 .app = std::move(choice.app),
                 .systemPlayer = platform::defaultPlayer,
-                .potPlayer = playback::platformPotPlayer()};
+                .potPlayer = playback::platformPotPlayer(),
+                .isThere = [ask = library_->asker()](const QString& file) {
+                    return library::isThere(ask(file));
+                }};
         },
         [this](const QString& path) {
             return !paths_.isolated && !paths_.smoke && shell::open(path);
@@ -595,7 +609,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
             &Notices::animeAdded);
     connect(downloads_.get(), &downloads::DownloadManager::taskCompleted, this, [this](qint64 id) {
         if (const auto task = downloads_->task(id)) {
-            library_->announce(task->slug);
+            library_->arrived(task->slug, task->targetPath);
             notices_->downloadCompleted(*task);
         }
     });
@@ -664,11 +678,23 @@ void AppController::start() {
                            paths_.restore.state == backup::RestoreOutcome::State::Restored);
         if (!paths_.staleFiles) {
             backup_view_->refreshFiles();
-            library_->verifyFilesAsync();
         }
         library_->startWatching(std::chrono::milliseconds(2000));
     } else {
         keep_ahead_->start(false);
+    }
+    if (paths_.transfers && !paths_.staleFiles) {
+        // Once the disks are known, and whenever one comes or goes. What came back is linked again
+        // first: the files are looked for as the library has them when it is asked.
+        connect(&downloads_->disks(), &downloads::KnownDisks::changed, this,
+                [this, first = true]() mutable {
+                    if (!std::exchange(first, false)) {
+                        backup_view_->refreshFiles();
+                    }
+                    library_->verifyFilesAsync();
+                });
+        connect(&downloads_->disks(), &downloads::KnownDisks::left, library_.get(),
+                &library::LibraryService::verifyFilesAsync);
     }
     downloads_->setQueueRunning(settings_->queueRunning());
     connect(downloads_.get(), &downloads::DownloadManager::queueStateChanged, this,
@@ -1148,7 +1174,8 @@ void AppController::openNotice(const QString& target) {
                  }
                  update_view_->downloadNow();
                  return true;
-             }})
+             },
+         .missed = [this](const QString& file) { return library_->missed(file); }})
         .run(target);
 }
 
@@ -1176,7 +1203,7 @@ void AppController::continueWatching(const QString& slug) {
     const auto& anime = **entry;
     const auto number = *anime.resumeNumber;
     const auto episode = library_repository_->episode(slug, number);
-    if (episode && *episode && !(*episode)->filePath.isEmpty()) {
+    if (episode && *episode && library_repository_->hasFile(**episode)) {
         if (const auto started = play(anime, **episode); !started) {
             emit message(display::storageError(started.error()), true);
         }
@@ -1203,12 +1230,11 @@ std::expected<void, QString> AppController::play(const library::LibraryEntry& an
          .title = single ? anime.title
                          : anime.title + QStringLiteral(" · ") + display::episode(episode.number),
          .startMs = episode.positionMs});
-    if (started) {
-        follow(anime.slug);
-    } else if (!QFile::exists(episode.filePath) &&
-               library_repository_->clearEpisodeFile(anime.slug, episode.number)) {
-        library_->announce(anime.slug);
+    if (!started) {
+        return std::unexpected(
+            display::notPlayed(library_->missed(episode.filePath), started.error()));
     }
+    follow(anime.slug);
     return started;
 }
 

@@ -24,6 +24,7 @@ private:
     bool folder_there_ = true;
     bool update_ready_ = true;
     std::expected<void, QString> playback_;
+    library::FileState absence_ = library::FileState::Deleted; // of a file that is not there
 
     void click(Kind kind, const QList<NoticeTarget::Episodes>& items = {}, bool confirm = false) {
         seen_.clear();
@@ -72,7 +73,13 @@ private:
                      }
                      return update_ready_;
                  },
-             .downloadUpdate = [this] { return update_ready_; }})
+             .downloadUpdate = [this] { return update_ready_; },
+             .missed =
+                 [this](const QString& file) {
+                     return absence_ == library::FileState::Deleted && QFile::exists(file)
+                                ? library::FileState::Here
+                                : absence_;
+                 }})
             .run(NoticeTarget{.kind = kind, .items = items}.text());
         if (confirm) {
             QVERIFY(followed_.isEmpty());
@@ -105,6 +112,7 @@ private slots:
         folder_there_ = true;
         update_ready_ = true;
         playback_ = {};
+        absence_ = library::FileState::Deleted;
     }
 
     void cleanup() {
@@ -188,6 +196,44 @@ private slots:
         click(Kind::Download, {{kFrieren, {12}}});
         QVERIFY(seen_.isEmpty());
         QCOMPARE(f_.manager->tasks().size(), 1);
+    }
+
+    // On a disk that is not there it is not downloaded again: it comes back with it.
+    void anEpisodeWithItsDiskAwaySaysSo_data() {
+        QTest::addColumn<library::FileState>("state");
+        QTest::addColumn<QString>("away");
+        QTest::newRow("nothing") << library::FileState::Away << u"El disco no está conectado."_s;
+        QTest::newRow("another one")
+            << library::FileState::Replaced << u"En esa carpeta hay otro disco."_s;
+    }
+    void anEpisodeWithItsDiskAwaySaysSo() {
+        QFETCH(const library::FileState, state);
+        QFETCH(const QString, away);
+        for (const auto& file : {put(kFrieren, 12), put(kBebop, 1)}) {
+            // The other disk has one of the same name.
+            QVERIFY(state == library::FileState::Replaced || QFile::remove(file));
+        }
+        absence_ = state;
+        click(Kind::Reveal, {{kFrieren, {12}}});
+        QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, away}));
+        click(Kind::Download, {{kFrieren, {12}}});
+        QCOMPARE(seen_, (QStringList{u"anime "_s + kFrieren, away}));
+        click(Kind::Download, {{kFrieren, {12}}, {kBebop, {1}}});
+        QCOMPARE(seen_, (QStringList{u"downloads"_s, away}));
+        QVERIFY(f_.manager->tasks().isEmpty());
+
+        // The next one, which it does not have, is.
+        click(Kind::Download, {{kFrieren, {12, 13}}});
+        QVERIFY(seen_.isEmpty());
+        QCOMPARE(f_.listed(), (QList<Episode>{{kFrieren, 13}}));
+
+        // One nobody can tell is downloaded by who asks for it.
+        absence_ = library::FileState::Lost;
+        click(Kind::Reveal, {{kBebop, {1}}});
+        QCOMPARE(seen_,
+                 (QStringList{u"anime "_s + kBebop, u"El archivo no está en su carpeta."_s}));
+        click(Kind::Download, {{kBebop, {1}}});
+        QCOMPARE(f_.manager->tasks().size(), 2);
     }
 
     void downloadingOfAnAnimeThatLeftTheLibrarySaysSo() {

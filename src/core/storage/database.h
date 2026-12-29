@@ -65,6 +65,10 @@ public:
     [[nodiscard]] quint64 statementCount() const {
         return statements_;
     }
+    // And transactions: each one waits for the disk.
+    [[nodiscard]] quint64 transactionCount() const {
+        return transactions_;
+    }
 
 private:
     explicit Database(QString connection_name);
@@ -74,6 +78,7 @@ private:
 
     QString connection_name_;
     mutable quint64 statements_ = 0;
+    quint64 transactions_ = 0;
 };
 
 [[nodiscard]] qint64 nowMs();

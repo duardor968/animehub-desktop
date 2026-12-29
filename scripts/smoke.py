@@ -76,9 +76,11 @@ class Stand:
 
     @staticmethod
     def _folder():
-        """The same place in every run, because Ajustes shows it; another if it is taken."""
+        """The same place in every run, because Ajustes shows it; another if it is taken. On a disk:
+        /tmp may be in memory, and AnimeHub does not offer to download there."""
+        temporary = Path(tempfile.gettempdir() if WINDOWS else "/var/tmp").resolve()
         for number in range(1, 100):
-            folder = Path(tempfile.gettempdir()).resolve() / f"animehub-smoke-{number}"
+            folder = temporary / f"animehub-smoke-{number}"
             with contextlib.suppress(FileExistsError):
                 folder.mkdir()
                 return folder

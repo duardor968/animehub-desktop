@@ -6,6 +6,8 @@
 #include "util/file_names.h"
 
 #include <QElapsedTimer>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -161,6 +163,38 @@ private slots:
         page.view->readDisk();
         QTRY_VERIFY(!page.view->diskGone());
         QVERIFY(!page.view->diskText().isEmpty());
+    }
+
+    // The folder was changed while the disk of the old one had yet to answer: what it says then is
+    // of no use.
+    void theDiskOfTheOldFolderAnswersLate() {
+        Page page;
+        auto& fixture = page.fixture;
+        const auto before = fixture.downloads;
+        const auto now = fixture.root.filePath(QStringLiteral("now"));
+        QVERIFY(QDir().mkpath(before) && QDir().mkpath(now));
+        QSemaphore answers;
+        std::atomic_int asked = 0;
+        std::atomic_int answered = 0;
+        const auto let_go = qScopeGuard([&] { answers.release(); });
+        page.show([&](const QString& folder) {
+            const bool old = util::isInside(folder, before);
+            if (old) {
+                ++asked;
+                answers.acquire();
+            }
+            ++answered;
+            return StorageView::Disk{.free = (old ? 1 : 2) * kGigabyte, .total = 100 * kGigabyte};
+        });
+        QTRY_COMPARE(asked, 1);
+        fixture.downloads = now;
+        page.view->readDisk();
+        QTRY_VERIFY(!page.view->diskText().isEmpty());
+        const auto text = page.view->diskText();
+        answers.release();
+        QTRY_COMPARE(answered, 2);
+        QTest::qWait(50);
+        QCOMPARE(page.view->diskText(), text);
     }
 
     // Deleted or moved by hand: only what is on the disk counts, until it is back.

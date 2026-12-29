@@ -32,6 +32,8 @@ class StorageView final : public QAbstractListModel {
     // All of it, a file counted once: "46,3 GB", "269 episodios en disco".
     Q_PROPERTY(QString totalText READ totalText NOTIFY changed)
     Q_PROPERTY(QString episodesText READ episodesText NOTIFY changed)
+    // And what is not among it: "51 episodios (12,1 GB) en un disco que no está conectado".
+    Q_PROPERTY(QString awayText READ awayText NOTIFY changed)
     // What cleaning everything would move: "12,1 GB"; empty with nothing.
     Q_PROPERTY(QString recoverableText READ recoverableText NOTIFY changed)
     Q_PROPERTY(int recoverableCount READ recoverableCount NOTIFY changed)
@@ -49,6 +51,9 @@ class StorageView final : public QAbstractListModel {
     Q_PROPERTY(QString elsewhereText READ elsewhereText NOTIFY changed)
     // It was looked for and neither it nor the folder is there.
     Q_PROPERTY(bool diskGone READ diskGone NOTIFY changed)
+    Q_PROPERTY(QString goneText READ goneText NOTIFY changed)
+    // Because another one has its place, which useDisk() takes.
+    Q_PROPERTY(bool anotherDisk READ anotherDisk NOTIFY changed)
     Q_PROPERTY(double diskShare READ diskShare NOTIFY changed)
     Q_PROPERTY(double diskOtherShare READ diskOtherShare NOTIFY changed)
     // The rows chosen, and what cleaning them would move.
@@ -127,8 +132,13 @@ public:
     [[nodiscard]] QString diskOwnText() const;
     [[nodiscard]] QString diskOtherText() const;
     [[nodiscard]] QString elsewhereText() const;
+    [[nodiscard]] QString awayText() const;
+    [[nodiscard]] QString goneText() const;
     [[nodiscard]] bool diskGone() const {
         return disk_ && disk_->total <= 0;
+    }
+    [[nodiscard]] bool anotherDisk() const {
+        return diskGone() && disk_state_ == library::FileState::Replaced;
     }
     [[nodiscard]] double diskShare() const;
     [[nodiscard]] double diskOtherShare() const;
@@ -166,6 +176,8 @@ public:
     Q_INVOKABLE void stop();
     // Looks for the disk again.
     Q_INVOKABLE void readDisk();
+    // The disk that has the place of the one the downloads were on is the one from now on.
+    Q_INVOKABLE void useDisk();
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
     [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override;
@@ -185,6 +197,8 @@ signals:
 
 private:
     friend struct RowReconcile;
+
+    void readFiles(const QString& directory, library::FileState state);
 
     struct Row {
         QString slug;
@@ -221,6 +235,7 @@ private:
     downloads::DownloadManager& downloads_;
     std::function<QString()> directory_;
     ReadDisk read_disk_;
+    quint64 reading_ = 0; // the last one asked for: only its answer counts
     library::StorageCleaner cleaner_;
     bool active_ = false;
     bool loaded_ = false;
@@ -228,14 +243,17 @@ private:
     QList<Row> rows_;
     QList<library::StoredFile> stored_; // what the library has written down
     QSet<QString> absent_;              // of it, what the last reading of the disk did not find
-    QList<library::StoredFile> files_;  // what counts: the rest
+    QList<library::StoredFile> files_;  // what counts: the rest, on a disk that is there
     QSet<QString> selected_;
     qint64 total_ = 0;
     int episodes_ = 0;
+    qint64 away_bytes_ = 0;
+    int away_ = 0; // episodes
     qint64 recoverable_ = 0;
     int recoverable_count_ = 0;
     std::map<library::Kept, int> kept_; // the watched ones that stay
     std::optional<Disk> disk_;
+    library::FileState disk_state_ = library::FileState::Here;
     qint64 own_ = 0;       // what of it is AnimeHub's
     qint64 elsewhere_ = 0; // on other disks
     int done_ = 0;

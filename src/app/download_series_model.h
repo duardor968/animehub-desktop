@@ -46,7 +46,8 @@ struct DownloadProblem {
     QString text; // "No queda espacio en el disco"
     int count = 0;
     // "retry", "wait" (it goes on by itself; the button does not wait), "jdownloader" (its
-    // setup), "servers" (turns on the ones that have it), "remove".
+    // setup), "servers" (turns on the ones that have it), "disk" (takes the one that has the
+    // place of the folder's), "remove".
     QString action;
     QString actionText; // "Reintentar"
 

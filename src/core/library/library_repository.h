@@ -7,6 +7,7 @@
 #include "next_season.h"
 #include "storage/database.h"
 #include "up_next.h"
+#include "whereabouts.h"
 
 #include <QHash>
 #include <QList>
@@ -247,6 +248,8 @@ public:
     // With `id`, a file that comes back takes the one it had among the copies of the episode.
     Stored<void> setEpisodeFile(const QString& slug, double number, const QString& path,
                                 qint64 size, qint64 id = 0);
+    // Those of many episodes, or none of them.
+    Stored<void> setEpisodeFiles(const QList<EpisodeVideo>& videos);
     Stored<void> clearEpisodeFile(const QString& slug, double number);
     [[nodiscard]] Stored<QList<EpisodeLocation>> episodeLocations(const QString& slug,
                                                                   double number) const;
@@ -262,6 +265,15 @@ public:
 
     // Every stored file path, to check which still exist on disk.
     [[nodiscard]] Stored<QList<std::tuple<QString, double, QString>>> episodeFiles() const;
+
+    // Where the files of the library that are not there are, until the next call. A lost one
+    // (FileState::Lost) is as good as none: a LibraryEntry counts its episode among the missing
+    // ones. With two copies of an episode, the one that is there is its file.
+    Stored<void> setAbsent(const FileStates& absent);
+    // Whether the episode has a file that may be played, here or once its disk is back.
+    [[nodiscard]] bool hasFile(const auto& episode) const {
+        return !episode.filePath.isEmpty() && !lost_.contains(episode.filePath);
+    }
 
     // Every video on disk with the episodes it holds, or the one at `path` (nothing when unknown).
     [[nodiscard]] Stored<QList<StoredFile>> storedFiles() const;
@@ -323,6 +335,8 @@ private:
                             const std::function<bool(double)>& played);
     Stored<void> forgetNew(const WorkChange& change, const WorkChange::Rows& now);
     Stored<LibraryEntry> withProgress(LibraryEntry entry) const;
+    [[nodiscard]] QString notLost() const;
+    [[nodiscard]] QString fileOf(const char* episode) const;
     Stored<QList<LibraryEntry>> queryEntries(const QString& predicate) const;
     Stored<QSet<QString>> querySlugs(const QString& predicate) const;
     Stored<QList<StoryWork>> queryStoryWorks(const QString& predicate,
@@ -341,6 +355,8 @@ private:
     History history_;
     UpNext up_next_;
     ChangeLog change_log_;
+    QSet<QString> lost_;
+    QSet<QString> away_; // another copy of the episode goes before
 };
 
 } // namespace animehub::library

@@ -134,6 +134,14 @@ struct EpisodeLocation {
     qint64 id = 0;
 };
 
+// The video of an episode, to be stored.
+struct EpisodeVideo {
+    QString slug;
+    double number = 0;
+    QString path;
+    qint64 size = 0;
+};
+
 struct FranchiseRecord {
     qint64 id = 0;
     QString title;

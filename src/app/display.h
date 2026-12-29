@@ -41,6 +41,11 @@ namespace animehub::app::display {
 [[nodiscard]] QString storageError(const QString& raw);
 // Translates raw aria2 speed-limit RPC/network errors into Spanish (never leaks raw English).
 [[nodiscard]] QString speedLimitError(const QString& raw);
+// Why a video of the library is not where it was.
+[[nodiscard]] QString absence(library::FileState why);
+// Why a file does not play: where it is, or what the player says.
+[[nodiscard]] QString notPlayed(library::FileState why, const QString& error);
+[[nodiscard]] QString withoutPeriod(QString text);
 // Why files were left on disk, together: "2 en uso, 1 no cabe en la Papelera"; and as what came
 // of moving them: "Un archivo sigue en el disco: no cabe en la Papelera.". Empty with none.
 [[nodiscard]] QString keptText(const std::map<library::Kept, int>& kept);

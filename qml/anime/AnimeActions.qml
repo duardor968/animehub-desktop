@@ -236,8 +236,9 @@ Column {
                         font.features: ({ "tnum": 1 })
                         Accessible.ignored: true
                     }
-                    // «Reintentar ahora», while a download waits for its turn to try again; and
-                    // «Mover a la Papelera», once all of it is watched.
+                    // «Reintentar ahora», while a download waits for its turn to try again; «Usar este
+                    // disco», when another one has the place of its own; and «Mover a la Papelera»,
+                    // once all of it is watched.
                     LinkText {
                         anchors.verticalCenter: parent.verticalCenter
                         height: 20
@@ -250,6 +251,8 @@ Column {
                                 root.enter(InputModality.reason)
                             if (figure.modelData.kind === "clean")
                                 root.view.trashWatched()
+                            else if (figure.modelData.kind === "disk")
+                                root.view.useDisk()
                             else
                                 root.view.retryWaiting()
                         }

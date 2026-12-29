@@ -367,6 +367,9 @@ public:
     Q_INVOKABLE void retryFailed();
     // "Reintentar ahora": the series' waiting downloads try again without waiting for their time.
     Q_INVOKABLE void retryWaiting();
+    // The disk that has the place of the one of its videos, or of those that wait, is one of its
+    // own from now on.
+    Q_INVOKABLE void useDisk();
     // Asks first when downloaded bytes would be lost (cancelConfirmationNeeded).
     Q_INVOKABLE void cancelSeries(bool confirmed = false);
     Q_INVOKABLE void pauseDownload(double number);
@@ -464,7 +467,9 @@ private:
         DownloadRequests::Offer unwatchedMissing;
         int held = 0; // left for later
         int watched = 0;
-        int onDisk = 0;
+        int onDisk = 0;        // also on a disk that is not there: those of `away`
+        bool replaced = false; // another one has its place
+        int away = 0;
         qint64 diskBytes = 0;
         bool watchedOnDisk = false;
         bool canBeCleaned = false; // watched whole, and all of it can go to the bin
@@ -474,6 +479,7 @@ private:
         bool transferring = false; // a file is found, transferred or checked
         int active = 0;            // unfinished downloads that are not failed nor held
         QDateTime retryAt;         // valid when what runs only waits to try again
+        QString disk;              // what runs only waits for its disk: why, as its row says it
         int batchDone = 0;
         int batchTotal = 0;
         double batchProgress = 0;
@@ -481,6 +487,10 @@ private:
         qint64 partialBytes = 0;
     };
     void readLibrary();
+    // Which of `episodes` have a file that is not there, and why.
+    void readAbsences(const QList<library::EpisodeRecord>& episodes);
+    // Whether the episode's file is there; says why when it is not.
+    [[nodiscard]] bool isThere(const library::EpisodeRecord& episode);
     void readTasks();
     [[nodiscard]] QList<qint64> movableToLater(double number) const;
     void fetchDetail();

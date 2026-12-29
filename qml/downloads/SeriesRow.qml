@@ -400,6 +400,14 @@ FocusScope {
         Row {
             spacing: 2
 
+            ProblemButton {
+                flat: true
+                downloads: root.downloads
+                slug: root.slug
+                title: root.title
+                problem: root.problemAction
+                actionText: root.problemActionText
+            }
             Button {
                 visible: root.filesGone || root.watchText !== ""
                 flat: true

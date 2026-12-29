@@ -5,6 +5,7 @@
 #include "download_repository.h"
 #include "download_scheduler.h"
 #include "jdownloader.h"
+#include "known_disks.h"
 #include "library/library_repository.h"
 #include "mega.h"
 #include "pixeldrain.h"
@@ -100,6 +101,10 @@ public:
         // The free bytes of the disk a folder is on, below zero when it does not say; the disk's
         // own answer when not given.
         std::function<qint64(const QString& folder)> freeSpace;
+        // Which disk a path is on: platform::volumeOf() when not given.
+        KnownDisks::VolumeOf volumeOf;
+        // How often a disk that is not there is looked for.
+        std::chrono::milliseconds diskInterval = std::chrono::seconds(15);
     };
 
     // MEGA's transfer quota ran out for this IP: MEGA is skipped until `until`. `known` says
@@ -199,6 +204,9 @@ public:
     // asked for again meanwhile, or that JDownloader is still cancelling, stays as it is. Returns
     // how many came back.
     int putBack(const QList<Task>& tasks);
+    // Takes `ids` out of the queue as if they had never been in it: the finished rows they
+    // replaced are back, and none of them is left as cancelled.
+    void withdraw(const QList<qint64>& ids, const QList<Task>& replaced);
     void pauseAll();
     // What pausing all stopped goes on; with nothing left of that, all that is paused.
     void resumeAll();
@@ -249,6 +257,14 @@ public:
     // Completed, but the library could not record its video yet: that is tried again.
     [[nodiscard]] bool recordPending(qint64 id) const;
     [[nodiscard]] bool recordPending(const QString& slug, double number) const;
+    // The disks of the download folder the settings name now, and of the rest of the library.
+    [[nodiscard]] KnownDisks& disks();
+    // The person says that the disk that has the place of the one `folder` was on is one of its own
+    // from now on, by its button or because they have `chosen` the folder: what waits for it goes
+    // on. False when there is none.
+    bool useDisk(const QString& folder, bool chosen = false);
+    // Each of `folders`, by the button.
+    bool useDisks(QStringList folders);
 
 signals:
     void loaded(); // the queue saved by the previous session is ready
@@ -259,6 +275,8 @@ signals:
     void taskFailed(qint64 id);
     // The person cancelled these episodes, or took them out of the queue without their video.
     void dismissed(const QString& slug, const QList<double>& numbers);
+    // The person asked for an episode that was already in the queue, or forced it.
+    void askedFor(qint64 id);
     void megaQuotaChanged();
     void queueStateChanged();
     // The settings hold what is added, or no longer do: whoever has them says so.
@@ -279,12 +297,15 @@ private:
         std::optional<mega::FileLink> megaLink;
         QUrl megaUrl; // the temporary URL being downloaded; memory only
         QString partialPath;
+        QString disk; // where `gid` writes
         std::shared_ptr<std::atomic<bool>> cancel;
         QDateTime savedAt;
         bool jdBusy = false;
         int jdLaunches = 0; // times this hand-over started JDownloader
         // The next request for its source asks the API to look again (a retry by the user).
         bool refresh = false;
+        // This start deleted the partial files there were: it goes on once none is left.
+        bool fresh = false;
     };
     // What one action changes, saved in one transaction before it is applied.
     struct Plan {
@@ -348,6 +369,7 @@ private:
                    myjd::Client::Callback<QJsonValue> done);
     void observeJd(qint64 id, const QJsonArray& links);
     void cancelJd(qint64 id, bool collector = false);
+    void cancelled(qint64 id); // JDownloader has nothing of it
     void finishTransfer(qint64 id);
     void verifyMega(qint64 id);
     // The video this task already left under its final name, if the disk proves it.
@@ -368,6 +390,19 @@ private:
     void wait(qint64 id, TaskIssue issue, const QDateTime& until, const QString& detail = {});
     void retryLater(qint64 id, TaskIssue issue, const QString& detail = {});
     void fail(qint64 id, TaskIssue issue, const QString& detail = {});
+    // Whether the disk the task's video goes to is not there: its folder is not made again on
+    // whatever has its place. The task waits, and goes on by itself once the disk is back.
+    [[nodiscard]] bool diskAway(const Task& task);
+    // Notes that `id`, which JDownloader is letting go of, was asked for again. False for any
+    // other.
+    bool askAgain(qint64 id, TaskOrigin origin, bool held, bool forced);
+    [[nodiscard]] Task waitingForDisk(Task task);
+    // Looks for the disk of `id`, which is about to write on it or to take what is there: if it is
+    // not there, it waits for it from now on.
+    bool leftWithItsDisk(qint64 id);
+    void wakeForDisk();
+    // Whether episodes may be asked for into `directory`, made if it has to be.
+    [[nodiscard]] bool reachable(const QString& directory);
     void setState(qint64 id, TaskState state);
     void store(const Task& task, bool announce = true);
     // Keeps `batch`, then puts it in memory and announces it: a taskChanged slot reads what it
@@ -395,6 +430,8 @@ private:
     // Stops whatever moves the task's bytes; `stopped` runs once the files are free.
     void dropTransfer(qint64 id, std::function<void()> stopped = {});
     void deletePartials(const QString& final_path);
+    // What cannot be removed yet is in `removing_` until it is, or until the attempts run out:
+    // meanwhile nothing may be written under those names.
     void removeFiles(const QStringList& paths, int attempts_left);
     // The same for the episodes that leave the queue, maybe a thousand, after `wait`: which of
     // them have any is asked off the interface's thread.
@@ -405,9 +442,6 @@ private:
     // Whether the disk of `folder` is getting the `missing` bytes from partial files that only
     // wait for an undo: the oldest go first, and none when all of them would not be enough.
     bool makeRoom(const QString& folder, qint64 missing);
-    // Which disk a folder is on, made or still to be made; empty when that cannot be told, and then
-    // there is no room on it to ask about.
-    [[nodiscard]] static QString diskOf(const QString& folder);
     // The free bytes the task's transfer into `partial` needs, with room to decrypt what MEGA
     // sends.
     [[nodiscard]] static qint64 neededSpace(const QString& partial, qint64 size);
@@ -417,7 +451,7 @@ private:
     void settlePartials(const QList<AbandonedPartials>& left);
     // The folder under `directory` for the series' new episodes.
     [[nodiscard]] std::expected<QString, QString>
-    folderFor(const QString& slug, const QString& title, const QString& directory) const;
+    folderFor(const QString& slug, const QString& title, const QString& directory);
     void removeLeftovers(const QList<Leftover>& found);
     [[nodiscard]] bool isCurrent(qint64 id, quint64 generation, TaskState state) const;
     // Tasks holding one of the `maxConcurrent` slots of their kind: native ones looking for
@@ -495,6 +529,15 @@ private:
     QHash<qint64, Task> undeleted_;
     QHash<qint64, FinishedFile> unrecorded_;
     bool save_failure_reported_ = false;
+    // withdraw() waits for JDownloader to let go of these.
+    QHash<qint64, QList<Task>> withdrawn_;
+    // Asked for again while JDownloader lets go of them: they start over then.
+    struct AskedAgain {
+        TaskOrigin origin = TaskOrigin::Automatic;
+        bool held = true;
+        bool forced = false;
+    };
+    QHash<qint64, AskedAgain> asked_again_;
     struct Discarded {
         QString slug;
         quint64 search = 0; // the one that looks for its files
@@ -504,8 +547,8 @@ private:
     // starts from nothing.
     QHash<QString, Discarded> discarded_;
     quint64 discard_search_ = 0;
-    // Files deleted to make room that aria2 has not let go of yet.
-    QSet<QString> releasing_;
+    // Files to delete that aria2 has not let go of yet.
+    QSet<QString> removing_;
     // What readRoom() found.
     struct Room {
         QHash<QString, QString> disks; // by the folder: those that could be told
@@ -515,6 +558,7 @@ private:
     Room room_;
     QList<std::function<void()>> room_askers_;
     bool reading_room_ = false;
+    KnownDisks disks_;
     QNetworkAccessManager jd_network_;
     bool started_ = false;
     bool transfers_enabled_ = true;

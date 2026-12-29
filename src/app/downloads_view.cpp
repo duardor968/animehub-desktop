@@ -141,7 +141,7 @@ QString phaseName(const Task& task) {
         return QStringLiteral("En espera");
     if (task.enginePhase == u"moving" || task.enginePhase == u"starting")
         return QStringLiteral("Preparando descarga");
-    if (task.enginePhase == u"cancelling" || task.enginePhase == u"cancel_requested")
+    if (task.beingCancelled())
         return QStringLiteral("Cancelación pendiente");
     if (task.enginePhase == u"launching")
         return QStringLiteral("Abriendo JDownloader");
@@ -210,12 +210,7 @@ QString onlyIn(const QString& lead, const QList<api::Provider>& servers) {
                             : names.join(QStringLiteral(", ")) + QStringLiteral(" y ") + last);
 }
 
-QString withoutPeriod(QString text) {
-    if (text.endsWith(QLatin1Char('.'))) {
-        text.chop(1);
-    }
-    return text;
-}
+using display::withoutPeriod;
 
 bool movingTransfer(const Task& task) {
     return task.state == TaskState::Downloading &&
@@ -226,11 +221,13 @@ int percentInt(double fraction) {
     return std::clamp(static_cast<int>(std::lround(fraction * 100.0)), 0, 99);
 }
 
-// Whether it is to download without the person: now, at its turn, or at an hour that is known.
+// Whether it is to download without the person: now, at its turn, or at an hour that is known. What
+// waits for its disk does once they connect it.
 bool goesByItself(const Task& task, const downloads::DownloadManager& manager) {
-    return manager.goes(task) ||
-           ((task.state == TaskState::Queued || task.state == TaskState::Waiting) &&
-            manager.queueRunning() && manager.nextScheduleStart().isValid());
+    return task.issue != downloads::TaskIssue::DiskAway &&
+           (manager.goes(task) ||
+            ((task.state == TaskState::Queued || task.state == TaskState::Waiting) &&
+             manager.queueRunning() && manager.nextScheduleStart().isValid()));
 }
 
 // What a series, or the whole line, still has to download of what goes on by itself: what is
@@ -341,11 +338,15 @@ QString stateGroupOf(TaskState state) {
     return QStringLiteral("queued");
 }
 
-QString stateTextOf(const Task& task, bool on_disk, bool queue_running, bool schedule_blocked,
-                    const QDateTime& next_schedule_start, bool disconnected) {
+// Why the video of a finished download is not there; empty when it is.
+const auto kDeleted = QStringLiteral("Archivo eliminado");
+
+QString stateTextOf(const Task& task, const QString& gone, bool queue_running,
+                    bool schedule_blocked, const QDateTime& next_schedule_start,
+                    bool disconnected) {
     switch (task.state) {
     case TaskState::Completed:
-        return on_disk ? QStringLiteral("Completado") : QStringLiteral("Archivo eliminado");
+        return gone.isEmpty() ? QStringLiteral("Completado") : gone;
     case TaskState::Downloading:
         if (!movingTransfer(task)) {
             return phaseName(task);
@@ -418,15 +419,17 @@ QString percentTextOf(const Task& task, bool queue_running, bool schedule_blocke
     return {};
 }
 
-QString sizeTextOf(const Task& task, bool on_disk, qint64 disk_size) {
+QString sizeTextOf(const Task& task, const QString& gone, qint64 disk_size) {
     if (task.state == TaskState::Completed) {
         const qint64 sz = task.bytesTotal > 0 ? task.bytesTotal : disk_size;
-        if (on_disk) {
+        if (gone.isEmpty()) {
             return sz > 0 ? display::bytes(sz) + QStringLiteral(" · En disco")
                           : QStringLiteral("En disco");
         }
-        return sz > 0 ? display::bytes(sz) + QStringLiteral(" · Eliminado")
-                      : QStringLiteral("Archivo eliminado");
+        if (gone != kDeleted) {
+            return sz > 0 ? display::bytes(sz) + QStringLiteral(" · ") + gone : gone;
+        }
+        return sz > 0 ? display::bytes(sz) + QStringLiteral(" · Eliminado") : gone;
     }
     // Being checked, there is nothing of it left to come.
     if (task.state == TaskState::Verifying) {
@@ -668,6 +671,9 @@ QString actionText(const QString& action, bool unused) {
     if (action == u"servers") {
         return QStringLiteral("Activar y reintentar");
     }
+    if (action == u"disk") {
+        return QStringLiteral("Usar este disco");
+    }
     return action == u"remove" ? QStringLiteral("Quitar de la lista")
                                : QStringLiteral("Reintentar");
 }
@@ -728,20 +734,12 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
                              Shell shell)
     : QObject(parent), manager_(manager), library_(library), player_(player), settings_(settings),
       shell_(std::move(shell)), requests_(manager, library),
-      disk_probe_([](const QString& path, bool directory) {
-          const QFileInfo file(path);
-          return directory ? file.isDir() : file.isFile();
-      }),
       notifier_(staticMetaObject,
                 {"speedChanged", "totalChanged", "offerChanged", "windowShownChanged"}) {
     rebuild_timer_.setSingleShot(true);
     rebuild_timer_.setInterval(60);
     connect(&rebuild_timer_, &QTimer::timeout, this, &DownloadsView::rebuild);
-    const auto full_later = [this] {
-        invalidateDiskCache();
-        completed_dirty_ = true;
-        rebuildLater();
-    };
+    const auto full_later = [this] { lookAgain(); };
     // A task's file and folder are looked at again when that task changes, not on every change.
     const auto task_later = [this](qint64 id) {
         if (const auto task = manager_.task(id)) {
@@ -751,6 +749,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
         rebuildLater();
     };
     connect(&manager_, &downloads::DownloadManager::loaded, this, full_later);
+    connect(&library_, &library::LibraryService::absencesChanged, this, full_later);
     connect(&manager_, &downloads::DownloadManager::taskAdded, this, [this, task_later](qint64 id) {
         if (!line_moves_) {
             finished_.clear(); // the line starts over with it
@@ -763,8 +762,6 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     });
     connect(&manager_, &downloads::DownloadManager::taskRemoved, this, [this](qint64 id) {
         seen_.remove(id);
-        // Cancelling may take an empty folder with it; the folders are few, the files many.
-        dir_exists_cache_.clear();
         completed_dirty_ = true;
         rebuildLater();
     });
@@ -845,9 +842,8 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     rebuild();
 }
 
-void DownloadsView::setDiskProbe(DiskProbe probe) {
-    disk_probe_ = std::move(probe);
-    invalidateDiskCache();
+library::FileState DownloadsView::stateOf(const QString& path) const {
+    return path.isEmpty() ? library::FileState::Deleted : library_.absence(path);
 }
 
 void DownloadsView::setConnectionProbe(ConnectionProbe probe, ConnectionPace::Times times) {
@@ -897,58 +893,15 @@ void DownloadsView::connectionGoesOn(bool transfers) {
     }
 }
 
-bool DownloadsView::fileExists(const QString& path) {
-    if (path.isEmpty()) {
-        return false;
-    }
-    if (const auto it = file_exists_cache_.constFind(path); it != file_exists_cache_.cend()) {
-        return *it;
-    }
-    const bool exists = disk_probe_(path, false);
-    file_exists_cache_.insert(path, exists);
-    return exists;
-}
-
-bool DownloadsView::dirExists(const QString& path) {
-    if (path.isEmpty()) {
-        return false;
-    }
-    if (const auto it = dir_exists_cache_.constFind(path); it != dir_exists_cache_.cend()) {
-        return *it;
-    }
-    const bool exists = disk_probe_(path, true);
-    dir_exists_cache_.insert(path, exists);
-    return exists;
-}
-
-bool DownloadsView::hasExistingFolder(const QList<Task>& tasks) {
-    for (const auto& task : tasks) {
-        if (dirExists(QFileInfo(task.targetPath).absolutePath())) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void DownloadsView::invalidateDiskCache() {
+void DownloadsView::lookAgain() {
     worded_.clear();
-    file_exists_cache_.clear();
-    dir_exists_cache_.clear();
+    completed_dirty_ = true;
+    rebuildLater();
 }
 
 void DownloadsView::invalidateSeries(const QString& slug) {
     worded_.remove(slug);
-    if (const auto known = infos_.constFind(slug); known != infos_.cend()) {
-        for (const auto& episode : known->episodes) {
-            file_exists_cache_.remove(episode.filePath);
-        }
-        infos_.erase(known);
-    }
-    for (const auto& task : manager_.tasks()) {
-        if (task.slug == slug) {
-            dir_exists_cache_.remove(QFileInfo(task.targetPath).absolutePath());
-        }
-    }
+    infos_.remove(slug);
 }
 
 void DownloadsView::invalidateTask(const Task& task) {
@@ -956,13 +909,6 @@ void DownloadsView::invalidateTask(const Task& task) {
         const auto known = std::ranges::find(worded->tasks, task.id, &Task::id);
         if (known != worded->tasks.end()) {
             *known = {}; // only this one is worded again
-        }
-    }
-    dir_exists_cache_.remove(QFileInfo(task.targetPath).absolutePath());
-    if (const auto known = infos_.constFind(task.slug); known != infos_.cend()) {
-        if (const auto episode = known->episodes.constFind(task.number);
-            episode != known->episodes.cend()) {
-            file_exists_cache_.remove(episode->filePath);
         }
     }
 }
@@ -997,7 +943,7 @@ std::optional<double> DownloadsView::nextToWatch(const QString& slug, const QLis
     const auto& series = info(slug);
     const auto on_disk = [this, &series](double number) {
         const auto it = series.episodes.constFind(number);
-        return it != series.episodes.cend() && !it->filePath.isEmpty() && fileExists(it->filePath);
+        return it != series.episodes.cend() && library::isThere(stateOf(it->filePath));
     };
     if (series.resumeNumber && on_disk(*series.resumeNumber)) {
         return series.resumeNumber;
@@ -1056,6 +1002,9 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
     double fraction = 0;
     int files = 0;
     int gone = 0;
+    int lost = 0;     // of those
+    int away = 0;     // with their disk
+    int replaced = 0; // of those, with another one in its place
     qint64 file_bytes = 0;
     qsizetype last_in_line = -1;
     QDateTime finished_at; // the last episode that finished
@@ -1066,10 +1015,20 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
 
     for (const auto& task : tasks) {
         const auto episode = series.episodes.constFind(task.number);
-        const bool on_disk = task.state == TaskState::Completed &&
-                             episode != series.episodes.cend() && fileExists(episode->filePath);
-        const bool file_gone =
-            task.state == TaskState::Completed && !on_disk && !manager_.recordPending(task.id);
+        const auto state =
+            task.state == TaskState::Completed
+                ? stateOf(episode != series.episodes.cend() ? episode->filePath : QString())
+                : library::FileState::Deleted;
+        const bool on_disk = library::isThere(state);
+        // Why it is not, once the library has it.
+        const auto absence =
+            on_disk || task.state != TaskState::Completed || manager_.recordPending(task.id)
+                ? library::FileState::Here
+                : state;
+        const QString file_gone = absence == library::FileState::Here ? QString()
+                                  : absence == library::FileState::Deleted
+                                      ? kDeleted
+                                      : withoutPeriod(display::absence(absence));
         switch (task.state) {
         case TaskState::Completed:
             ++done;
@@ -1109,7 +1068,11 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
             partial += downloadedBytes(task);
             partial_numbers.append(task.number);
         }
-        gone += file_gone ? 1 : 0;
+        away += library::isAway(absence) ? 1 : 0;
+        replaced += absence == library::FileState::Replaced ? 1 : 0;
+        lost += absence == library::FileState::Lost ? 1 : 0;
+        gone +=
+            absence == library::FileState::Deleted || absence == library::FileState::Lost ? 1 : 0;
         if (on_disk) {
             ++files;
             file_bytes += episode->fileSize;
@@ -1142,19 +1105,21 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
              .title = episode != series.episodes.cend() ? episode->title : QString(),
              .image = episode != series.episodes.cend() ? episode->imageUrl : QUrl(),
              .stateGroup = stateGroupOf(task.state),
-             .stateText = stateTextOf(task, !file_gone, queue_running, schedule_blocked,
+             .stateText = stateTextOf(task, file_gone, queue_running, schedule_blocked,
                                       next_schedule_start, context.disconnected),
              .progress = downloadedShare(task),
              .percentText = percentTextOf(task, queue_running, schedule_blocked),
              .speedText = task.state == TaskState::Downloading && task.bytesPerSecond > 0
                               ? display::speed(task.bytesPerSecond)
                               : QStringLiteral("—"),
-             .sizeText = sizeTextOf(task, !file_gone,
+             .sizeText = sizeTextOf(task, file_gone,
                                     episode != series.episodes.cend() ? episode->fileSize : 0),
              .etaText = etaTextOf(task, manager_),
              .provider = providerTextOf(task),
              .filePath = on_disk ? episode->filePath : QString(),
-             .detail = file_gone ? QStringLiteral("Archivo eliminado") : taskDetail(task),
+             .detail = file_gone.isEmpty()     ? taskDetail(task)
+                       : file_gone == kDeleted ? file_gone
+                                               : display::absence(absence),
              .problem = task.state == TaskState::Failed,
              .hasFile = on_disk,
              .canPause = pausable(task, queue_running, schedule_blocked),
@@ -1215,7 +1180,18 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         // A finished series says how many episodes it brought and when, as Steam's completed list.
         QStringList summary;
         if (row.filesGone) {
-            summary.append(QStringLiteral("Archivos eliminados"));
+            summary.append(lost == 0   ? QStringLiteral("Archivos eliminados")
+                           : lost == 1 ? withoutPeriod(display::absence(library::FileState::Lost))
+                                       : QStringLiteral("Los archivos no están en su carpeta"));
+        } else if (replaced > 0) {
+            const auto why = display::absence(library::FileState::Replaced);
+            row.problems = {{.text = withoutPeriod(why),
+                             .count = replaced,
+                             .action = QStringLiteral("disk"),
+                             .actionText = actionText(QStringLiteral("disk"), false)}};
+            row.problemText = row.problems.first().text;
+        } else if (done > 0 && away == done) {
+            summary.append(withoutPeriod(display::absence(library::FileState::Away)));
         }
         summary.append(count(done, QStringLiteral("1 episodio"), QStringLiteral("%1 episodios")));
         if (!size.isEmpty()) {
@@ -1260,7 +1236,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
             row.watchText = QStringLiteral("Ver ep. ") + display::episodeNumber(*next);
         }
     }
-    row.hasFolder = files > 0 && hasExistingFolder(tasks);
+    row.hasFolder = files > 0;
     worded.row = std::move(row);
     return worded;
 }
@@ -1540,6 +1516,7 @@ void DownloadsView::rebuild() {
         bool one_series = true;
         bool noticed = !notice.isEmpty();
         bool timed = true; // JDownloader's own waits have no time
+        bool away = true;  // for a disk, which has none either
         for (const auto& task : tasks) {
             if (task.state != TaskState::Waiting) {
                 continue;
@@ -1548,6 +1525,7 @@ void DownloadsView::rebuild() {
             one_series = one_series && task.slug == next->slug;
             noticed = noticed && !noticeFor(task, quota).isEmpty();
             timed = timed && native(task);
+            away = away && task.issue == downloads::TaskIssue::DiskAway;
             if (task.retryAt.isValid() && (!at.isValid() || task.retryAt < at)) {
                 at = task.retryAt;
             }
@@ -1556,8 +1534,9 @@ void DownloadsView::rebuild() {
         if (one_series) {
             tail.append(episodesText(numbers));
         }
-        tail.append(noticed || !timed || !at.isValid() ? QStringLiteral("En espera")
-                                                       : display::retry(at));
+        tail.append(away                                 ? withoutPeriod(display::issue(*next))
+                    : noticed || !timed || !at.isValid() ? QStringLiteral("En espera")
+                                                         : display::retry(at));
         QString text = one_series
                            ? next->animeTitle
                            : QStringLiteral("%1 episodios").arg(display::count(numbers.size()));
@@ -1676,6 +1655,9 @@ void DownloadsView::rebuild() {
 
 QString DownloadsView::actionFor(const Task& task) const {
     if (task.state == TaskState::Waiting) {
+        if (task.waitsForAnotherDisk()) {
+            return QStringLiteral("disk");
+        }
         // Without JDownloader's answer it cannot be sent again.
         return task.unconfirmed() ? QStringLiteral("jdownloader") : QStringLiteral("wait");
     }
@@ -1730,6 +1712,9 @@ QList<DownloadProblem> DownloadsView::problemsOf(const QList<Task>& tasks) const
         }
         if (failedInJdownloader(task)) {
             return number + QStringLiteral(" con error en JDownloader");
+        }
+        if (reason.action == u"disk") {
+            return number + QStringLiteral(" con otro disco en la carpeta");
         }
         const auto server =
             task.issue == TaskIssue::Quota
@@ -1839,8 +1824,7 @@ void DownloadsView::taskChanged(qint64 id) {
     rebuildLater();
     const auto task = manager_.task(id);
     if (!task) {
-        invalidateDiskCache();
-        completed_dirty_ = true;
+        lookAgain();
         return;
     }
     const auto last = seen_.constFind(id);
@@ -2150,9 +2134,8 @@ void DownloadsView::setWindowShown(bool shown) {
     }
     window_shown_ = shown;
     if (shown) {
-        invalidateDiskCache();
-        completed_dirty_ = true;
-        rebuildLater();
+        library_.verifyFilesAsync(); // the person may have moved files meanwhile
+        lookAgain();
     }
     emit windowShownChanged();
     tellBinned();
@@ -2428,7 +2411,32 @@ void DownloadsView::moveEpisode(qint64 id, Move where) {
     reorderNow();
 }
 
+void DownloadsView::useDisk(const QStringList& folders) {
+    if (!manager_.useDisks(folders)) { // it may have gone meanwhile
+        emit message(display::absence(library::FileState::Away), true);
+    }
+}
+
+void DownloadsView::useDiskOf(const QString& file) {
+    useDisk({downloads::KnownDisks::homeOf(file)});
+}
+
 void DownloadsView::fixProblem(const QString& slug, const QString& action) {
+    if (action == u"disk") {
+        const auto episodes = info(slug).episodes;
+        QStringList folders;
+        for (const auto& task : tasksOf(slug)) {
+            const auto file = episodes.value(task.number).filePath;
+            if (task.waitsForAnotherDisk()) {
+                folders.append(QFileInfo(task.targetPath).absolutePath());
+            } else if (task.state == TaskState::Completed &&
+                       library_.absence(file) == library::FileState::Replaced) {
+                folders.append(downloads::KnownDisks::homeOf(file));
+            }
+        }
+        useDisk(folders);
+        return;
+    }
     QList<qint64> ids;
     QList<api::Provider> servers;
     for (const auto& task : tasksOf(slug)) {
@@ -2549,8 +2557,7 @@ void DownloadsView::trashSeries(const QString& slug) {
         emit message(kept, true);
         return;
     }
-    invalidateDiskCache();
-    completed_dirty_ = true;
+    lookAgain();
     // What did go can come back, also when something stayed.
     const auto rows = kept.isEmpty() ? manager_.removeAll(finishedOf(slug)) : QList<Task>();
     const auto text = count(library::episodesIn(trashed->files),
@@ -2565,8 +2572,7 @@ void DownloadsView::trashSeries(const QString& slug) {
     }
     undo_ = [this, slug, rows, files = std::move(files)] {
         const auto restored = library_.restore(slug, files);
-        invalidateDiskCache();
-        completed_dirty_ = true;
+        lookAgain();
         if (!restored) {
             emit message(QStringLiteral("No se pudo guardar el cambio: ") +
                              display::storageError(restored.error().message),
@@ -2591,9 +2597,7 @@ void DownloadsView::setKeepAhead(downloads::KeepAhead& keep_ahead) {
     keep_ahead_ = &keep_ahead;
     connect(&keep_ahead, &downloads::KeepAhead::binned, this,
             [this](const downloads::BinnedEpisodes&) {
-                invalidateDiskCache();
-                completed_dirty_ = true;
-                rebuildLater();
+                lookAgain();
                 tellBinned();
             });
     if (auto* application = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
@@ -2647,9 +2651,7 @@ void DownloadsView::tellBinned() {
             }
             missing += library::filesIn(binned.files) - *restored;
         }
-        invalidateDiskCache();
-        completed_dirty_ = true;
-        rebuildLater();
+        lookAgain();
         sayMissingInBin(missing);
     };
     emit undoable(text);
@@ -2662,16 +2664,17 @@ void DownloadsView::undo() {
 }
 
 void DownloadsView::downloadAgain(const QString& slug) {
-    invalidateDiskCache();
-    completed_dirty_ = true;
+    lookAgain();
     const auto& series = info(slug);
     QList<double> numbers;
     QString title;
     for (const auto& task : tasksOf(slug)) {
         const auto episode = series.episodes.constFind(task.number);
-        const bool on_disk = episode != series.episodes.cend() && !episode->filePath.isEmpty() &&
-                             QFileInfo(episode->filePath).isFile();
-        if (task.state == TaskState::Completed && !on_disk && !manager_.recordPending(task.id)) {
+        const auto path = episode != series.episodes.cend() ? episode->filePath : QString();
+        if (task.state != TaskState::Completed || manager_.recordPending(task.id)) {
+            continue;
+        }
+        if (const auto state = stateOf(path); !library::isThere(state) && !library::isAway(state)) {
             numbers.append(task.number);
             title = task.animeTitle; // its new download takes the row
         }
@@ -2702,7 +2705,14 @@ void DownloadsView::openSeriesFolder(const QString& slug) {
     if (settings_.isolated()) {
         return;
     }
-    const auto folder = folderOf(tasksOf(slug));
+    const auto tasks = tasksOf(slug);
+    const auto& episodes = info(slug).episodes;
+    const auto there = std::ranges::find_if(tasks, [&](const Task& task) {
+        return library::isThere(stateOf(episodes.value(task.number).filePath));
+    });
+    const auto folder = there == tasks.end()
+                            ? folderOf(tasks)
+                            : QFileInfo(episodes.value(there->number).filePath).absolutePath();
     if (QFileInfo(folder).isDir()) {
         if (shell_.open) {
             shell_.open(folder);
@@ -2767,7 +2777,7 @@ void DownloadsView::play(qint64 id) {
 void DownloadsView::playEpisode(const QString& slug, double number, const QString& title) {
     const auto episode = library_.repository().episode(slug, number);
     if (!episode || !*episode || (*episode)->filePath.isEmpty()) {
-        emit message(QStringLiteral("El archivo ya no está en el disco."), true);
+        emit message(display::absence(library::FileState::Deleted), true);
         return;
     }
     const auto& record = **episode;
@@ -2778,7 +2788,7 @@ void DownloadsView::playEpisode(const QString& slug, double number, const QStrin
                       .title = title + QStringLiteral(" · ") + display::episode(number),
                       .startMs = record.positionMs});
     if (!started) {
-        emit message(display::storageError(started.error()), true);
+        emit message(display::notPlayed(library_.missed(record.filePath), started.error()), true);
         return;
     }
     follow(slug);
@@ -2796,7 +2806,7 @@ void DownloadsView::showFile(qint64 id) {
         return;
     }
     const auto task = manager_.task(id);
-    if (task && QFileInfo::exists(task->targetPath)) {
+    if (task && library_.isThere(task->targetPath)) {
         if (shell_.reveal) {
             shell_.reveal(task->targetPath);
         } else {

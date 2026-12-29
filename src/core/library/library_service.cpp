@@ -4,10 +4,8 @@
 #include "util/file_names.h"
 #include "util/in_pool.h"
 
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
-#include <QMetaObject>
 #include <QPointer>
 #include <QRandomGenerator>
 
@@ -17,6 +15,11 @@
 
 namespace animehub::library {
 namespace {
+
+// Without anybody who knows the disks.
+FileState onAnyDisk(const QString& path) {
+    return QFileInfo::exists(path) ? FileState::Here : FileState::Deleted;
+}
 
 using namespace std::chrono_literals;
 using namespace Qt::StringLiterals;
@@ -40,8 +43,7 @@ LibraryService::LibraryService(LibraryRepository& repository, api::ApiClient& ap
       disk_{.moveToTrash = move_to_trash ? std::move(move_to_trash) : platform::moveToTrash,
             .restoreFromTrash =
                 restore_from_trash ? std::move(restore_from_trash) : platform::restoreFromTrash,
-            .inUse = in_use ? std::move(in_use) : platform::isFileInUse},
-      alive_(std::make_shared<LibraryService*>(this)) {
+            .inUse = in_use ? std::move(in_use) : platform::isFileInUse} {
     recent_timer_.setInterval(policy_.homeInterval);
     connect(&recent_timer_, &QTimer::timeout, this, &LibraryService::watchHome);
     changes_timer_.setSingleShot(true);
@@ -130,9 +132,7 @@ void LibraryService::hastenSweep(std::chrono::milliseconds spacing) {
     }
 }
 
-LibraryService::~LibraryService() {
-    alive_.reset();
-}
+LibraryService::~LibraryService() = default;
 
 Stored<void> LibraryService::changed(Stored<void> result, const QString& slug, bool list) {
     if (result) {
@@ -594,6 +594,7 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
     if (!protected_paths.isEmpty()) {
         trashed.kept[Kept::Shared] = static_cast<int>(protected_paths.size());
     }
+    QString replaced_at;
     std::optional<storage::StorageError> error;
     bool touched = false;
     for (const auto& episode : *episodes) {
@@ -606,6 +607,16 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
             if (protected_paths.contains(location.path))
                 continue;
             const QFileInfo file(location.path);
+            // Only what is there on its own disk goes, and only what was deleted is forgotten.
+            const auto state = stateOf(location.path);
+            if (state != FileState::Here && state != FileState::Deleted) {
+                if (state != FileState::Lost) {
+                    ++trashed.failed;
+                    ++trashed.kept[keptOn(state)];
+                    replaced_at = state == FileState::Replaced ? location.path : replaced_at;
+                }
+                continue;
+            }
             const auto already_moved =
                 std::ranges::find(trashed.files, location.path, &TrashedFile::path);
             if (already_moved != trashed.files.end()) {
@@ -613,7 +624,7 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
                 mapping.number = episode.number;
                 trashed.files.append(std::move(mapping));
             }
-            if (file.exists()) {
+            if (state == FileState::Here) {
                 const auto size = file.size();
                 const auto trash_path = disk_.toBin(location.path, trashed.bytes);
                 if (!trash_path) {
@@ -649,13 +660,47 @@ Stored<Trashed> LibraryService::trash(const QString& slug,
     if (touched) {
         emit animeChanged(slug);
     }
+    if (trashed.count == 0 && !replaced_at.isEmpty()) { // else its undo is what is offered
+        emit replaced(replaced_at);
+    }
     if (error) {
         return std::unexpected(*error);
     }
     return trashed;
 }
 
+Kept keptOn(FileState state) {
+    switch (state) {
+    case FileState::Away:
+        return Kept::Away;
+    case FileState::Replaced:
+        return Kept::Replaced;
+    case FileState::Deleted:
+    case FileState::Lost:
+        return Kept::Missing;
+    case FileState::Here:
+    case FileState::BeingWritten:
+    case FileState::Unknown:
+        break;
+    }
+    return Kept::InUse;
+}
+
+FileState LibraryService::stateOf(const QString& path) const {
+    return whereabouts_.of ? whereabouts_.of(path) : onAnyDisk(path);
+}
+
+Whereabouts::Ask LibraryService::asker() const {
+    return whereabouts_.asker ? whereabouts_.asker() : onAnyDisk;
+}
+
 Stored<int> LibraryService::restore(const QString& slug, const QList<TrashedFile>& files) {
+    if (std::ranges::any_of(
+            files, [this](const TrashedFile& file) { return isAway(stateOf(file.path)); })) {
+        // They would come back to whatever has the place of their disk.
+        return std::unexpected(
+            storage::StorageError{QStringLiteral("the disk of the files is not there")});
+    }
     int restored = 0;
     QSet<QString> restored_paths;
     std::optional<storage::StorageError> error;
@@ -2000,6 +2045,11 @@ void LibraryService::announce(const QString& slug) {
     emit animeChanged(slug);
 }
 
+void LibraryService::arrived(const QString& slug, const QString& file) {
+    forgetAbsence(file);
+    announce(slug);
+}
+
 std::optional<QByteArray> LibraryService::storedDigest(const QString& slug) const {
     const auto stamp = repository_.contentStamp(slug);
     if (!stamp) {
@@ -2038,73 +2088,126 @@ void LibraryService::verifyFiles() {
     if (!files) {
         return;
     }
-    QSet<QString> touched;
+    FileStates found;
     for (const auto& [slug, number, path] : *files) {
-        if (!QFileInfo::exists(path) && repository_.removeEpisodeFile(slug, number, path)) {
-            touched.insert(slug);
+        if (!found.contains(path)) {
+            found.insert(path, stateOf(path));
         }
     }
-    for (const auto& slug : touched) {
-        emit animeChanged(slug);
-    }
-    if (!touched.isEmpty()) {
-        emit listChanged();
-    }
+    noteAbsences(*files, found);
 }
 
 void LibraryService::verifyFilesAsync() {
     if (verifying_files_) {
+        verify_again_ = true;
         return;
     }
     const auto files = repository_.episodeFiles();
     if (!files || files->isEmpty()) {
         return;
     }
-    auto* app = QCoreApplication::instance();
-    if (!app) {
-        verifyFiles();
+    QStringList paths;
+    for (const auto& file : *files) {
+        paths.append(std::get<2>(file));
+    }
+    paths.removeDuplicates();
+    const auto note = [self = QPointer(this), files = *files](const FileStates& found) {
+        if (!self) {
+            return;
+        }
+        self->verifying_files_ = false;
+        self->noteAbsences(files, found);
+        if (std::exchange(self->verify_again_, false)) {
+            self->verifyFilesAsync();
+        }
+    };
+    verifying_files_ = true;
+    if (whereabouts_.find) {
+        verifying_files_ = whereabouts_.find(paths, note);
         return;
     }
-    verifying_files_ = true;
-    using FileTuple = std::tuple<QString, double, QString>;
-    auto snapshot = *files;
-    QPointer<LibraryService> self(this);
-    std::weak_ptr<LibraryService*> token(alive_);
-    util::pool().start([app, self, token, snapshot = std::move(snapshot)] {
-        QList<FileTuple> missing;
-        for (const auto& item : snapshot) {
-            if (token.expired()) {
-                return;
+    util::inPool(
+        this,
+        [paths] {
+            FileStates found;
+            for (const auto& path : paths) {
+                if (!QFileInfo::exists(path)) {
+                    found.insert(path, FileState::Deleted);
+                }
             }
-            if (!QFileInfo::exists(std::get<2>(item))) {
-                missing.append(item);
+            return found;
+        },
+        note);
+}
+
+void LibraryService::noteAbsences(const QList<EpisodeFile>& files, const FileStates& found) {
+    QSet<QString> touched;
+    FileStates absent;
+    for (const auto& [slug, number, path] : files) {
+        const auto state = found.value(path, FileState::Here);
+        if (state == FileState::Deleted) {
+            // Unless it was downloaded again meanwhile.
+            if (!QFileInfo::exists(path) && repository_.removeEpisodeFile(slug, number, path)) {
+                touched.insert(slug);
+            }
+        } else if (state != FileState::Here) {
+            absent.insert(path, state);
+        }
+    }
+    const bool other = setAbsent(absent);
+    for (const auto& slug : std::as_const(touched)) {
+        emit animeChanged(slug);
+    }
+    if (!touched.isEmpty()) {
+        emit listChanged();
+    }
+    if (other) {
+        emit absencesChanged();
+    }
+}
+
+bool LibraryService::setAbsent(const FileStates& absent) {
+    if (absent == absent_) {
+        return false;
+    }
+    absent_ = absent;
+    if (const auto told = repository_.setAbsent(absent_); !told) {
+        qWarning("library: %s", qPrintable(told.error().message));
+    }
+    return true;
+}
+
+FileState LibraryService::missed(const QString& path) {
+    const auto state = stateOf(path);
+    if (state == FileState::Deleted) {
+        const auto episodes =
+            repository_.episodeFileMappings(path).value_or(QList<std::tuple<QString, double>>());
+        QSet<QString> works;
+        for (const auto& [slug, number] : episodes) {
+            if (repository_.removeEpisodeFile(slug, number, path)) {
+                works.insert(slug);
             }
         }
-        QMetaObject::invokeMethod(
-            app,
-            [self, token, missing = std::move(missing)] {
-                if (!self || token.expired()) {
-                    return;
-                }
-                self->verifying_files_ = false;
-                if (missing.isEmpty()) {
-                    return;
-                }
-                QSet<QString> touched;
-                for (const auto& [slug, number, path] : missing) {
-                    if (self->repository_.removeEpisodeFile(slug, number, path)) {
-                        touched.insert(slug);
-                    }
-                }
-                for (const auto& slug : touched) {
-                    emit self->animeChanged(slug);
-                }
-                if (!touched.isEmpty()) {
-                    emit self->listChanged();
-                }
-            },
-            Qt::QueuedConnection);
-    });
+        for (const auto& slug : std::as_const(works)) {
+            emit animeChanged(slug);
+        }
+        forgetAbsence(path);
+    } else if (state != absence(path)) {
+        // Whatever took it may have taken more.
+        verifyFilesAsync();
+    }
+    if (state == FileState::Replaced) {
+        emit replaced(path);
+    }
+    return state;
+}
+
+void LibraryService::forgetAbsence(const QString& path) {
+    auto absent = absent_;
+    absent.remove(path);
+    if (setAbsent(absent)) {
+        emit absencesChanged();
+    }
 }
 
 } // namespace animehub::library

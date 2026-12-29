@@ -258,6 +258,8 @@ signals:
     void pageRequested(int page);
     void placeChanged();
     void message(const QString& text, bool problem);
+    // The same, of a file with another disk in the place of its own: DownloadsView::useDiskOf().
+    void diskOffered(const QString& text, const QString& file);
 
 private:
     void setupTray();

@@ -196,6 +196,9 @@ QString storageError(const QString& raw) {
     if (lower.contains(QLatin1StringView("invalid media path"))) {
         return QStringLiteral("No se pudo registrar el archivo de vídeo.");
     }
+    if (lower.contains(QLatin1StringView("the disk of the files is not there"))) {
+        return absence(library::FileState::Away);
+    }
     if (lower.contains(QLatin1StringView("vanished"))) {
         return QStringLiteral("La descarga ya no existe.");
     }
@@ -234,6 +237,35 @@ QString speedLimitError(const QString& raw) {
     return QStringLiteral("No se pudo aplicar el límite de velocidad en el motor de descargas.");
 }
 
+QString absence(library::FileState why) {
+    switch (why) {
+    case library::FileState::Away:
+        return issue(downloads::TaskIssue::DiskAway);
+    case library::FileState::Replaced:
+        return QStringLiteral("En esa carpeta hay otro disco.");
+    case library::FileState::Lost:
+        return QStringLiteral("El archivo no está en su carpeta.");
+    case library::FileState::Unknown:
+        return QStringLiteral("No se puede leer el archivo.");
+    case library::FileState::Here:
+    case library::FileState::BeingWritten:
+    case library::FileState::Deleted:
+        break;
+    }
+    return QStringLiteral("El archivo ya no está en el disco.");
+}
+
+QString notPlayed(library::FileState why, const QString& error) {
+    return why == library::FileState::Here ? storageError(error) : absence(why);
+}
+
+QString withoutPeriod(QString text) {
+    if (text.endsWith(QLatin1Char('.'))) {
+        text.chop(1);
+    }
+    return text;
+}
+
 namespace {
 
 QString left(library::Kept reason, int count) {
@@ -254,6 +286,10 @@ QString left(library::Kept reason, int count) {
                           : QStringLiteral("no caben en la Papelera");
     case Kept::NoBin:
         return QStringLiteral("en un disco sin Papelera");
+    case Kept::Away:
+        return QStringLiteral("en un disco que no está conectado");
+    case Kept::Replaced:
+        return QStringLiteral("con otro disco en la carpeta");
     case Kept::Missing:
         break; // nothing is left
     }
@@ -281,6 +317,12 @@ QString leftOnDisk(const std::map<library::Kept, int>& kept) {
         return {};
     }
     const auto [reason, count] = *kept.begin();
+    if (kept.size() == 1 && reason == library::Kept::Away) {
+        return absence(library::FileState::Away);
+    }
+    if (kept.size() == 1 && reason == library::Kept::Replaced) {
+        return absence(library::FileState::Replaced);
+    }
     // Being somewhere, and not fitting: "está en uso", "no cabe en la Papelera".
     const auto why = kept.size() > 1                   ? keptText(kept)
                      : reason == library::Kept::TooBig ? left(reason, count)
@@ -341,6 +383,8 @@ QString issue(downloads::TaskIssue issue) {
         return QStringLiteral("No queda espacio en el disco.");
     case TaskIssue::Storage:
         return QStringLiteral("No se puede escribir en la carpeta de descargas.");
+    case TaskIssue::DiskAway:
+        return QStringLiteral("El disco no está conectado.");
     case TaskIssue::Integrity:
         return QStringLiteral("El archivo llegó dañado varias veces.");
     case TaskIssue::Engine:
@@ -358,6 +402,10 @@ QString issue(const downloads::Task& task) {
     if (task.issue == downloads::TaskIssue::Quota &&
         task.issueDetail == downloads::kTransferItQuota) {
         return QStringLiteral("%1 llegó a su límite.").arg(provider(api::Provider::TransferIt));
+    }
+    if (task.issue == downloads::TaskIssue::DiskAway &&
+        task.issueDetail == downloads::kAnotherDisk) {
+        return absence(library::FileState::Replaced);
     }
     return issue(task.issue);
 }
@@ -387,6 +435,8 @@ QString issueCount(downloads::TaskIssue issue, qsizetype count,
             return QStringLiteral("sin espacio en el disco");
         case TaskIssue::Storage:
             return QStringLiteral("sin acceso a la carpeta de descargas");
+        case TaskIssue::DiskAway:
+            return QStringLiteral("en espera del disco");
         case TaskIssue::Integrity:
             return count == 1 ? QStringLiteral("dañado") : QStringLiteral("dañados");
         case TaskIssue::Engine:
@@ -582,6 +632,9 @@ QString download(const downloads::Task& task) {
         if (task.issue == downloads::TaskIssue::Quota &&
             task.issueDetail == downloads::kMegaStatedTime) {
             return megaQuota(task.retryAt, true, {});
+        }
+        if (task.issue == downloads::TaskIssue::DiskAway) {
+            return issue(task); // it goes on when the disk is back, not at a time
         }
         return issue(task) + QLatin1Char(' ') + retry(task.retryAt) + QLatin1Char('.');
     case TaskState::Completed: {

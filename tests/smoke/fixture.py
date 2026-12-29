@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -654,6 +655,41 @@ def lose_videos(_run, profile):
     true_sizes(None, profile)  # they are known by it
     (profile / "downloads").rename(profile / "gone")
     (profile / "downloads").mkdir()
+
+
+def take_disk(run, profile):
+    """The downloads are on another disk, by a link in their place, and it is not there."""
+    true_sizes(run, profile)
+    disk = profile / "Disco"
+    (profile / "downloads").rename(disk)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(disk), str(profile / "downloads"))
+    else:
+        (profile / "downloads").symlink_to(disk, target_is_directory=True)
+    disk.rename(profile / "Disco fuera")
+
+
+def other_disk(_run, profile):
+    """AnimeHub knew the downloads on another disk: this one, with its videos, has their place. One
+    of the series is still among the finished ones of Descargas."""
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        paths = [path for (path,) in db.execute(
+            "SELECT DISTINCT path FROM media_file JOIN episode_file ON file_id = id")]  # fmt: skip
+        db.executemany(
+            "INSERT INTO maintenance (name, done_at) VALUES (?, 1)",
+            [(f"volume/serial%3Aelsewhere/{(profile / 'downloads').as_posix()}",)]
+            + [(f"video/serial%3Aelsewhere/{path}",) for path in paths],
+        )
+        db.execute(
+            "INSERT INTO download (slug, number, anime_title, origin, state, target_path, bytes_done,"
+            " bytes_total, attempts, queue_order, created_at, updated_at, finished_at, forced) "
+            "SELECT slug, number, title, 'manual', 'completed', path, size, size, 0, number, at, at,"
+            " at, 0 FROM episode_file JOIN media_file f ON f.id = file_id JOIN anime USING (slug), "
+            "(SELECT MAX(state_at) AS at FROM episode) WHERE slug = 'lemon-soda-detectives'"
+        )
+    db.close()
 
 
 def fill_disk(profile, count):

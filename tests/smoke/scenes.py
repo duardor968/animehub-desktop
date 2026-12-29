@@ -7,8 +7,9 @@ from pathlib import Path
 
 from app import Failure, rows_of
 from anilist import RETURN
-from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, lose_videos, move_videos,
-                     queue_more_than_fits, slugify, some_files, speeds, versions, write_playlist)  # fmt: skip
+from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, lose_videos,
+                     move_videos, other_disk, queue_more_than_fits, slugify, some_files, speeds, versions,
+                     write_playlist)  # fmt: skip
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -1125,6 +1126,26 @@ def storage_gone(app, shot):
     app.wait("app.storage.diskGone")
     app.settle()
     shot(app, "page")
+
+
+@group("disk-replaced", transfers=True, prepare=other_disk)
+def disk_replaced(app, shot):
+    """Another disk has the place of the one of the downloads, in the four places that say so."""
+    app.anime("Lemon Soda Detectives")
+    app.until("its page says it", lambda: app.sees("Usar este disco"))
+    shot(app, "anime")
+    app.js("app.diskOffered('En esa carpeta hay otro disco.', '')")
+    app.wait("toast.visible")
+    shot(app, "notice")
+    app.js("toast.hide()")
+    app.js("app.library.downloadPendingOf('suna-no-tokei')")
+    app.page("Descargas")
+    app.until("the finished and those that wait", lambda: len(app.find(type="ProblemButton")) == 2)
+    shot(app, "downloads")
+    storage_of(app)
+    app.wait("app.storage.anotherDisk")
+    app.settle()
+    shot(app, "storage")
 
 
 @group("storage-lost", prepare=lose_videos)

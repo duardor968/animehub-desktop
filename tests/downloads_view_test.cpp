@@ -484,9 +484,12 @@ private slots:
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         QCOMPARE(view.completed()->rows().size(), 1);
+        f.library->verifyFilesAsync(); // as AnimeHub does once it knows the disks
+        QTRY_VERIFY(view.completed()->rows().first().filesGone);
+        QTRY_VERIFY(view.completed()->rows().first().summary.startsWith(
+            QStringLiteral("Archivos eliminados · 2 episodios")));
         const auto& series = view.completed()->rows().first();
         QVERIFY(series.filesGone);
-        QVERIFY(series.summary.startsWith(QStringLiteral("Archivos eliminados · 2 episodios")));
         QCOMPARE(series.watchText, QString());
         QVERIFY(!series.hasFolder);
         QCOMPARE(series.filesOnDisk, 0);
@@ -574,6 +577,27 @@ private slots:
         app::DownloadsView off(*away.manager, *away.library, *away.player, *away.settings);
         QCOMPARE(off.barText(), QStringLiteral("Sin conexión · A · Ep. 3 · ") + at(600));
         QVERIFY(off.offline());
+    }
+
+    // Without its disk a download has no time to try again: no place gives one.
+    void aDiskThatIsNotThereIsSaidWhereTheDownloadShows() {
+        Fixture f;
+        QVERIFY(f.open());
+        auto waiting = f.add(1, downloads::TaskState::Waiting);
+        QVERIFY(waiting);
+        waiting->issue = downloads::TaskIssue::DiskAway;
+        QVERIFY(f.queue->save(*waiting));
+        f.manager->start(false);
+        QCOMPARE(f.manager->task(waiting->id)->issue, downloads::TaskIssue::DiskAway);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto said = QStringLiteral("El disco no está conectado");
+        const auto& row = view.current()->rows().first();
+        QCOMPARE(row.problemText, said);
+        QCOMPARE(row.episodes.first().detail, said + u'.');
+        QVERIFY(row.canRetryNow);
+        QVERIFY(!row.canRetry);
+        QVERIFY2(view.barText().endsWith(QStringLiteral(" · Ep. 1 · ") + said),
+                 qPrintable(view.barText()));
     }
 
     // One time for one wait: an episode waiting for its own retry does not borrow another
@@ -2176,9 +2200,9 @@ private slots:
         QCOMPARE(episode.sizeText, QStringLiteral("—"));
     }
 
-    // Files and folders are looked at again for what changed: not for an anime without
-    // downloads, only that series' for one with them, only that task's when a task moves.
-    void diskIsLookedAtForWhatChanged() {
+    // A disk may take minutes to answer, or never do it: the list goes by what the library found
+    // the last time, off the window's thread, and asks it to look again when it may have changed.
+    void theListReadsNoDisk() {
         Fixture f;
         QVERIFY(f.open());
         QVERIFY(f.addOnDisk(1, 100'000'000));
@@ -2189,51 +2213,60 @@ private slots:
         QVERIFY(f.repo->saveSnapshot(other));
         const auto b_task = f.addFor(other.slug, other.title, 1, downloads::TaskState::Completed);
         QVERIFY(b_task);
-        QVERIFY(QDir().mkpath(QFileInfo(b_task->targetPath).absolutePath()));
-        QFile b_file(b_task->targetPath);
-        QVERIFY(b_file.open(QIODevice::WriteOnly));
-        b_file.close();
         QVERIFY(f.repo->setEpisodeFile(other.slug, 1, b_task->targetPath, 0));
         library::AnimeRecord unrelated;
         unrelated.slug = QStringLiteral("c");
         unrelated.title = QStringLiteral("C");
         QVERIFY(f.repo->saveSnapshot(unrelated));
         QVERIFY(f.repo->setInLibrary(unrelated.slug, true));
+
+        int looks = 0;
+        int rounds = 0;
+        library::FileStates found;
+        const auto look = [&looks](const QString&) {
+            ++looks;
+            return library::FileState::Here;
+        };
+        f.library->setWhereabouts(
+            {.of = look,
+             .asker = [look] { return library::Whereabouts::Ask(look); },
+             .find =
+                 [&](const QStringList&, std::function<void(const library::FileStates&)> then) {
+                     ++rounds;
+                     QMetaObject::invokeMethod(
+                         f.library.get(), [&found, then = std::move(then)] { then(found); },
+                         Qt::QueuedConnection);
+                     return true;
+                 }});
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
-        QStringList looked;
-        view.setDiskProbe([&looked](const QString& path, bool directory) {
-            looked.append(path);
-            const QFileInfo file(path);
-            return directory ? file.isDir() : file.isFile();
-        });
+        QTRY_COMPARE(view.completed()->rows().size(), 2);
+        const auto b_away = [&] {
+            const auto* row = view.completed()->row(other.slug);
+            return row && row->summary.startsWith(
+                              QString(app::display::absence(library::FileState::Away)).chopped(1));
+        };
+        QVERIFY(!b_away());
+
+        // The person may have moved files, or taken the disk, meanwhile.
+        rounds = 0;
+        found = {{b_task->targetPath, library::FileState::Away}};
         view.setWindowShown(false);
-        view.setWindowShown(true); // everything once: the user may have moved files meanwhile
-        QTRY_VERIFY(!looked.isEmpty());
-        QTest::qWait(100);
-        QVERIFY(looked.size() >= 5); // a's two files and folder, b's file and folder
-        QCOMPARE(view.completed()->rows().size(), 2);
+        view.setWindowShown(true);
+        QCOMPARE(rounds, 1);
+        QTRY_VERIFY(b_away());
 
-        looked.clear();
         f.library->announce(unrelated.slug);
-        QTest::qWait(150);
-        QCOMPARE(looked, QStringList());
-
         f.library->announce(f.anime.slug); // the player saved a position
-        QTRY_VERIFY(!looked.isEmpty());
-        QTest::qWait(100);
-        for (const auto& path : std::as_const(looked)) {
-            QVERIFY2(path.contains(QStringLiteral("/Anime/a")), qPrintable(path));
-        }
-
-        looked.clear();
         emit f.manager->taskChanged(b_task->id);
-        QTRY_VERIFY(!looked.isEmpty());
-        QTest::qWait(100);
-        for (const auto& path : std::as_const(looked)) {
-            QVERIFY2(path.contains(QStringLiteral("/Anime/b")), qPrintable(path));
-        }
-        QVERIFY(looked.size() <= 2); // its file and its folder
+        QTest::qWait(150);
+        QCOMPARE(rounds, 1);
+        QVERIFY(b_away());
+
+        found = {};
+        f.library->verifyFilesAsync(); // it is back
+        QTRY_VERIFY(!b_away());
+        QCOMPARE(looks, 0);
     }
 
     void jdActiveFromTasks() {
@@ -2719,6 +2752,9 @@ private slots:
         f.reloadManager(false);
         app::DownloadsView after(*f.manager, *f.library, player, *f.settings);
         QCOMPARE(after.completed()->rows().size(), 1);
+        QSignalSpy looked(f.library.get(), &library::LibraryService::animeChanged);
+        f.library->verifyFilesAsync(); // as AnimeHub does once it knows the disks
+        QTRY_VERIFY(!looked.isEmpty());
         QCOMPARE(after.completed()->rows().first().watchText, QStringLiteral("Volver a ver"));
         after.watchNext(QStringLiteral("a"));
         QCOMPARE(played, QStringList{jd2.targetPath});
@@ -3160,6 +3196,9 @@ private slots:
             QStringLiteral("No queda espacio en el disco"), {}, retry, again);
         row("folder", TaskState::Failed, TaskIssue::Storage, QStringLiteral("D:/x"),
             QStringLiteral("No se puede escribir en la carpeta de descargas"), {}, retry, again);
+        row("disk away", TaskState::Waiting, TaskIssue::DiskAway, {},
+            QStringLiteral("El disco no está conectado"), {}, QStringLiteral("wait"),
+            QStringLiteral("Reintentar ahora"));
         row("damaged", TaskState::Failed, TaskIssue::Integrity, {},
             QStringLiteral("El archivo llegó dañado varias veces"), QStringLiteral("2 dañados"),
             retry, again);
@@ -3216,7 +3255,9 @@ private slots:
             task->issue = static_cast<downloads::TaskIssue>(issue);
             task->issueDetail = detail;
             task->engineSubmission = submission;
-            if (task->state == downloads::TaskState::Waiting) {
+            // A disk comes back when it does, not at a time.
+            if (task->state == downloads::TaskState::Waiting &&
+                task->issue != downloads::TaskIssue::DiskAway) {
                 task->retryAt = QDateTime(QDate::currentDate().addDays(1), QTime(15, 20));
             }
             return static_cast<bool>(f.queue->save(*task));
@@ -3353,7 +3394,8 @@ private slots:
         f.manager->start(false);
         app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
         const QList<QUrl> there{QUrl::fromLocalFile(first->targetPath)};
-        QCOMPARE(view.files(f.anime.slug), there);
+        f.library->verifyFilesAsync(); // as AnimeHub does once it knows the disks
+        QTRY_COMPARE(view.files(f.anime.slug), there);
         QCOMPARE(view.files(f.anime.slug, first->id), there);
         QVERIFY(view.files(f.anime.slug, second->id).isEmpty());
         QVERIFY(view.files(QStringLiteral("other")).isEmpty());

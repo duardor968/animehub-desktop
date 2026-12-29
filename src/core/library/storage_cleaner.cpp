@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <future>
+#include <optional>
 #include <utility>
 
 namespace animehub::library {
@@ -168,9 +169,12 @@ void StorageCleaner::cleanNext() {
         }
         const auto moved = offThread(
             this,
-            [path = file.path, others = job.nameSakes.of(file.path),
+            [ask = library_.asker(), path = file.path, others = job.nameSakes.of(file.path),
              root = job.rules.downloadDirectory, disk = library_.disk(),
              beside = job.result.bytes]() -> Moved {
+                if (const auto state = ask(path); state != FileState::Here) {
+                    return {.kept = keptOn(state)};
+                }
                 const QFileInfo info(path);
                 if (!info.isFile()) {
                     return {.kept = Kept::Missing};
@@ -250,21 +254,35 @@ void StorageCleaner::restoreNext() {
         const auto cleaned = job.files.at(job.next++);
         const auto back = offThread(
             this,
-            [file = cleaned.file, disk = library_.disk()] {
+            [ask = library_.asker(), file = cleaned.file,
+             disk = library_.disk()]() -> std::optional<bool> {
+                if (isAway(ask(file.path))) {
+                    return std::nullopt; // it would come back to whatever has its disk's place
+                }
                 // Its folder may have gone with its last file. A newer file in its place stays.
                 return !QFileInfo::exists(file.path) &&
                        QDir().mkpath(QFileInfo(file.path).absolutePath()) &&
                        disk.restoreFromTrash(file.trashPath, file.path);
             },
-            [this, cleaned](bool back) {
-                if (back) {
+            [this, cleaned](std::optional<bool> back) {
+                if (!back) {
+                    --job_->next;
+                    job_->stopped = true;
+                    restoreNext();
+                    return;
+                }
+                if (*back) {
                     follow(cleaned.slug);
                 }
-                noteRestored(cleaned, back);
+                noteRestored(cleaned, *back);
                 emit progress(static_cast<int>(job_->next), static_cast<int>(job_->files.size()));
                 restoreNext();
             });
-        job.settle = [this, cleaned, back] { noteRestored(cleaned, back.get()); };
+        job.settle = [this, cleaned, back] {
+            if (const auto done = back.get()) {
+                noteRestored(cleaned, *done);
+            }
+        };
         return;
     }
     announce();

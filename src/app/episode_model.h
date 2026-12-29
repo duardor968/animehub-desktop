@@ -4,6 +4,7 @@
 #include "download_requests.h"
 #include "downloads/download_types.h"
 #include "library/library_types.h"
+#include "library/whereabouts.h"
 
 #include <QAbstractListModel>
 #include <QSet>
@@ -127,8 +128,17 @@ public:
     }
     [[nodiscard]] std::optional<library::EpisodeRecord> episode(double number) const;
     [[nodiscard]] std::optional<downloads::Task> task(double number) const;
-    // What a download of those of `among` asks for: without a file nor an unfinished task (not
-    // even paused or failed), or left for later.
+    // Why the files that are not there are not, by episode; and those of a disk that is not there
+    // that would be downloaded to another place.
+    void setAbsent(QHash<double, library::FileState> absent, QSet<double> elsewhere);
+    // Also on a disk that is not there: it comes back with it.
+    [[nodiscard]] bool hasFile(const library::EpisodeRecord& episode) const;
+    [[nodiscard]] bool isAway(const library::EpisodeRecord& episode) const;
+    // What can be asked for: what has no file, and what is on a disk that is not there and would go
+    // to another place.
+    [[nodiscard]] bool downloadable(const library::EpisodeRecord& episode) const;
+    // What a download of those of `among` asks for: downloadable() and without an unfinished task
+    // (not even paused or failed), or left for later.
     [[nodiscard]] DownloadRequests::Offer
     offer(const std::function<bool(const library::EpisodeRecord&)>& among) const;
     [[nodiscard]] DownloadRequests::Offer selectedOffer() const;
@@ -210,6 +220,8 @@ private:
     QList<library::EpisodeRecord> episodes_;
     QHash<double, downloads::Task> tasks_;
     const DownloadRequests* requests_;
+    QHash<double, library::FileState> absent_;
+    QSet<double> elsewhere_;
     QSet<double> selected_;
     std::optional<double> anchor_;
     int page_ = 0;

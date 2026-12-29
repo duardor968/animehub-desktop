@@ -354,7 +354,8 @@ private slots:
                  qPrintable(rows.at(2)));
         QCOMPARE(rows.at(3), QStringLiteral("dandadan 4 · En cola [pause]"));
         QCOMPARE(rows.at(4), QStringLiteral("dandadan 5 · Sin descargar [download]"));
-        QCOMPARE(rows.at(5), QStringLiteral("frieren 1 · El archivo no está [download]"));
+        QCOMPARE(rows.at(5),
+                 QStringLiteral("frieren 1 · El archivo no está en su carpeta [download]"));
         QCOMPARE(read(4, UpNextView::ActionTextRole).toString(), QStringLiteral("Descargar"));
         QCOMPARE(read(5, UpNextView::ActionTextRole).toString(),
                  QStringLiteral("Volver a descargar"));

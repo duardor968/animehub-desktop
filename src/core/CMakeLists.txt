@@ -61,6 +61,8 @@ qt_add_library(animehub-core STATIC
   downloads/keep_ahead.h
   downloads/held_sizes.cpp
   downloads/held_sizes.h
+  downloads/known_disks.cpp
+  downloads/known_disks.h
   downloads/leftovers.cpp
   downloads/leftovers.h
   downloads/download_manager_jd.cpp
@@ -103,6 +105,7 @@ qt_add_library(animehub-core STATIC
   library/storage_cleaner.h
   library/up_next.cpp
   library/up_next.h
+  library/whereabouts.h
   library/work_change.cpp
   library/work_folders.cpp
   library/work_folders.h

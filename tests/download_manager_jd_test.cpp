@@ -441,6 +441,126 @@ private slots:
         QVERIFY(!jd.moved);
     }
 
+    // Taken out of the queue by AnimeHub and not let go by JDownloader, it is there to be seen;
+    // what the person does with it from then on is as with any other.
+    void whatJDownloaderDoesNotLetGoIsThePersonsAgain() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic);
+        QVERIFY(id);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        f_.server->json("/downloadsV2/queryLinks", "{\"data\":null}");
+        f_.manager->withdraw({*id}, {});
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(*id)->state, TaskState::Failed, kDownloadTestTimeout);
+        jd.install(*f_.server);
+        f_.manager->retry(*id);
+        f_.manager->cancel(*id);
+        QTRY_COMPARE_WITH_TIMEOUT(jd.removed, 1, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(*id) || !f_.taskOf(*id)->active(),
+                                 kDownloadTestTimeout);
+        QVERIFY(f_.taskOf(*id));
+        QCOMPARE(f_.taskOf(*id)->state, TaskState::Cancelled);
+    }
+
+    // Red zone: asked for again while JDownloader lets go of it, it starts over once it has.
+    void askedForAgainWhileJDownloaderLetsGoItStartsOver_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<bool>("withdrawn"); // by AnimeHub, else cancelled by hand
+        for (const bool withdrawn : {true, false}) {
+            for (const auto* how :
+                 {"added", "one by one", "for later", "first", "from the list", "then cancelled"}) {
+                QTest::addRow("%s, %s", withdrawn ? "withdrawn" : "cancelled", how)
+                    << QString::fromLatin1(how) << withdrawn;
+            }
+        }
+    }
+    void askedForAgainWhileJDownloaderLetsGoItStartsOver() {
+        QFETCH(const QString, how);
+        QFETCH(const bool, withdrawn);
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        bool letsGo = false;
+        f_.server->route("GET", "/linkgrabberv2/abort", [&letsGo](const auto&) {
+            return letsGo ? HttpTestServer::Response{.body = "{\"data\":true}"}
+                          : HttpTestServer::Response{.status = 503};
+        });
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        if (withdrawn) {
+            f_.manager->withdraw({id}, {});
+        } else {
+            f_.manager->cancel(id);
+        }
+        QVERIFY(f_.taskOf(id)->beingCancelled());
+        const bool later = how == u"for later";
+        const bool forced = how == u"first" || how == u"from the list";
+        f_.enqueueStartsQueue = !later;
+        if (how == u"one by one") {
+            QCOMPARE(*f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual), id);
+        } else if (how == u"from the list") {
+            f_.manager->forceTask(id);
+        } else {
+            const auto queued = f_.manager->enqueueMany(
+                kFrieren, {1}, titleOf(kFrieren), TaskOrigin::Manual, {}, {},
+                forced ? EnqueuePolicy::Force : EnqueuePolicy::FollowSettings);
+            QVERIFY(queued);
+            QCOMPARE(queued->restarted, 1);
+            QCOMPARE(queued->taskIds, QList<qint64>{id});
+            QCOMPARE(queued->started, !later);
+        }
+        if (how == u"then cancelled") {
+            f_.manager->cancel(id);
+        }
+        letsGo = true;
+        jd.moved = false;
+        if (how == u"then cancelled") {
+            QTRY_VERIFY_WITH_TIMEOUT(f_.taskOf(id)->state == TaskState::Cancelled,
+                                     kDownloadTestTimeout);
+            QCOMPARE(jd.submissions, 1);
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->beingCancelled(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->origin, TaskOrigin::Manual);
+        QCOMPARE(f_.taskOf(id)->held, later);
+        QCOMPARE(f_.taskOf(id)->forced, forced);
+        if (later) {
+            QCOMPARE(f_.taskOf(id)->state, TaskState::Paused);
+            QCOMPARE(jd.submissions, 1);
+            f_.manager->resume(id);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 2, kDownloadTestTimeout);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        QCOMPARE(f_.manager->tasks().size(), 1);
+    }
+
+    // Withdrawn by AnimeHub, and closed before JDownloader let it go: it leaves no trace either.
+    void whatWasWithdrawnLeavesNoRowAfterAClose() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        bool letsGo = false;
+        f_.server->route("GET", "/linkgrabberv2/abort", [&letsGo](const auto&) {
+            return letsGo ? HttpTestServer::Response{.body = "{\"data\":true}"}
+                          : HttpTestServer::Response{.status = 503};
+        });
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        f_.manager->withdraw({id}, {});
+        f_.restart();
+        QVERIFY(f_.taskOf(id));
+        letsGo = true;
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id), kDownloadTestTimeout);
+        QCOMPARE(f_.repository->all()->size(), 0);
+    }
+
     void jdFinishedWithoutLocalMediaDoesNotComplete() {
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();

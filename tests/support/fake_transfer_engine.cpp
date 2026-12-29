@@ -85,7 +85,8 @@ void FakeTransferEngine::add(const Request& request, QObject* context, AddDone d
 
 void FakeTransferEngine::pause(const QString& gid) {
     ++pause_count_;
-    if (const auto it = entries_.find(gid); it != entries_.end()) {
+    if (const auto it = entries_.find(gid);
+        it != entries_.end() && it->status == Transfer::Status::Active) { // as aria2: not one over
         it->status = Transfer::Status::Paused;
         it->bytesPerSecond = 0;
     }

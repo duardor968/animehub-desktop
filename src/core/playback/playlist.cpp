@@ -44,6 +44,9 @@ QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayR
                                .filePath = nativeFile(request.filePath),
                                .title = request.title,
                                .startMs = request.startMs}};
+    const auto is_there = [&request](const QString& file) {
+        return QFileInfo(file).isFile() && (!request.isThere || request.isThere(file));
+    };
     if (request.then) {
         QHash<QString, qsizetype> files{{fileKey(items.first().filePath), 0}};
         for (auto item : *request.then) {
@@ -51,7 +54,7 @@ QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayR
             const auto file = fileKey(item.filePath);
             if (const auto same = files.constFind(file); same != files.cend()) {
                 items[*same].sharing.append({.slug = item.slug, .number = item.number});
-            } else if (QFileInfo(item.filePath).isFile()) {
+            } else if (is_there(item.filePath)) {
                 files.insert(file, items.size());
                 items.append(std::move(item));
             }
@@ -69,7 +72,7 @@ QList<PlaylistItem> playlistFor(library::LibraryRepository& library, const PlayR
         std::ranges::sort(later, {}, &library::EpisodeRecord::number);
         for (const auto& episode : later) {
             if (episode.number <= request.number || episode.state == library::WatchState::Watched ||
-                episode.filePath.isEmpty() || !QFileInfo(episode.filePath).isFile()) {
+                episode.filePath.isEmpty() || !is_there(episode.filePath)) {
                 continue;
             }
             items.append(

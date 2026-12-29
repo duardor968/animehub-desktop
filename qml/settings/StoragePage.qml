@@ -19,7 +19,6 @@ Item {
     readonly property StorageView storage: app.storage
     readonly property bool choosing: storage.selectedCount > 0
     readonly property bool narrow: width - 2 * margin < 560
-    readonly property string gone: "No se encuentra la carpeta de descargas. Comprueba que su disco está conectado."
 
     // What had the keyboard went with its anime: it goes to what comes next, undoing it.
     function keepKeyboard() {
@@ -153,6 +152,15 @@ Item {
             }
         }
 
+        Label {
+            Layout.fillWidth: true
+            Layout.topMargin: 2
+            visible: text !== ""
+            text: page.storage.awayText
+            color: Tokens.secondary
+            wrapMode: Text.Wrap
+        }
+
         DiskBar {
             Layout.fillWidth: true
             Layout.topMargin: 12
@@ -197,9 +205,9 @@ Item {
             Layout.fillWidth: true
             Layout.topMargin: 12
             visible: page.storage.diskGone
-            text: page.gone
-            action: "Reintentar"
-            onActed: page.look()
+            text: page.storage.goneText
+            action: page.storage.anotherDisk ? "Usar este disco" : "Reintentar"
+            onActed: page.storage.anotherDisk ? page.storage.useDisk() : page.look()
         }
 
         SettingRow {

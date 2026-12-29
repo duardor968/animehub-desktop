@@ -78,6 +78,9 @@ struct PlayerSettings {
     PotPlayerControl potPlayer;
     // Starts any other player; unset, for real.
     PlayerStart startPlayer;
+    // Whether a file that is there is the library's own, and not one of its name on another disk;
+    // unset, any is.
+    std::function<bool(const QString& file)> isThere;
 };
 
 // How PotPlayer is started for `request`: in its own process ("/new"), at the start position,
@@ -135,7 +138,7 @@ public:
     ~Player() override;
 
     // What fails after it returned is told by `problem`.
-    std::expected<void, QString> play(const PlayRequest& request);
+    std::expected<void, QString> play(PlayRequest request);
     [[nodiscard]] bool isTracking() const;
 
 signals:

@@ -33,6 +33,8 @@ struct PlayRequest {
     qint64 startMs = 0;
     // What goes after it, of any work (the person's playlist); unset, the next ones of its own.
     std::optional<QList<PlaylistItem>> then;
+    // Whether a file is there to be played (PlayerSettings::isThere).
+    std::function<bool(const QString& file)> isThere = {};
 };
 
 // "Episodio 12,5" for an episode number, as the app shows it; unset, a plain one.

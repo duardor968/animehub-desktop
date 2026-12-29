@@ -159,10 +159,6 @@ public:
     // Tells what `keep_ahead` moves to the bin, with its undo.
     void setKeepAhead(downloads::KeepAhead& keep_ahead);
 
-    // Whether a path is on disk, as a file or as a folder (`directory`); tests count the looks.
-    using DiskProbe = std::function<bool(const QString& path, bool directory)>;
-    void setDiskProbe(DiskProbe probe);
-
     // Asks whether the computer has a connection: it is the answer that says there is none, never
     // the silence. It is asked at `times`, while nothing of what downloads arrives.
     using ConnectionProbe = std::function<void(std::function<void(bool online)> answer)>;
@@ -387,6 +383,8 @@ public:
     Q_INVOKABLE void retryOffline();
     // The action of a series' problems (DownloadProblem::action) on every episode it is for.
     Q_INVOKABLE void fixProblem(const QString& slug, const QString& action);
+    // The disk that has the place of the one of `file` is one of its folder's from now on.
+    Q_INVOKABLE void useDiskOf(const QString& file);
     // `Up` and `Down` go past the series shown next to it in its section, `First` and `Last` to
     // the ends of the whole line; an episode moves among its series' unfinished ones.
     Q_INVOKABLE void move(const QString& slug, animehub::app::DownloadsView::Move where);
@@ -523,10 +521,11 @@ private:
     [[nodiscard]] bool speedIsOld(const QList<downloads::Task>& tasks) const;
     void lookAtSpeed(const QList<downloads::Task>& tasks);
     const SeriesInfo& info(const QString& slug);
-    [[nodiscard]] bool fileExists(const QString& path);
-    [[nodiscard]] bool dirExists(const QString& path);
-    [[nodiscard]] bool hasExistingFolder(const QList<downloads::Task>& tasks);
-    void invalidateDiskCache();
+    // Where a file of the library is, as the library found it last: no disk is read here.
+    [[nodiscard]] library::FileState stateOf(const QString& path) const;
+    void useDisk(const QStringList& folders);
+    // Everything is told again, as the library has it now.
+    void lookAgain();
     // What is known of one series and its files; and of one task's file and folder.
     void invalidateSeries(const QString& slug);
     void invalidateTask(const downloads::Task& task);
@@ -585,9 +584,6 @@ private:
     QHash<QString, SeriesInfo> infos_;
     QHash<QString, Worded> worded_;
     Context context_;
-    QHash<QString, bool> file_exists_cache_;
-    QHash<QString, bool> dir_exists_cache_;
-    DiskProbe disk_probe_;
     NotifySnapshot notifier_;
     std::function<void()> undo_;
     downloads::KeepAhead* keep_ahead_ = nullptr;

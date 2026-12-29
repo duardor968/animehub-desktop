@@ -487,6 +487,10 @@ ApplicationWindow {
             window.undoAnswered = true
             toast.show(text, problem)
         }
+        function onDiskOffered(text, file) {
+            window.undoAnswered = true
+            toast.show(text, true, "Usar este disco", () => window.app.downloads.useDiskOf(file))
+        }
         function onPostUpdateReady(version) {
             if (!window.visible) {
                 window.pendingPostUpdateVersion = version
