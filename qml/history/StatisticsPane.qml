@@ -11,6 +11,7 @@ Flickable {
     required property StatsView stats
     required property AppSettings settings
     property real topInset: 0
+    property real emptyTop: topInset
     property real sidePadding: Theme.section
     readonly property real scrolledBy: contentY
     readonly property real pinnedTop: topInset
@@ -230,8 +231,8 @@ Flickable {
     }
 
     EmptyState {
-        x: (root.width - width) / 2
-        y: Math.max(column.y + 72, (root.height - height) * 0.45)
+        x: Math.round((root.width - width) / 2)
+        y: Math.max(column.y + 72, root.emptyTop)
         width: Math.min(column.width, 480)
         visible: root.read ? !root.told : !root.stats.loading
         glyph: !root.read ? Theme.icon.warning : root.stats.empty ? "e9d9" : ""

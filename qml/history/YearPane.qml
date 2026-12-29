@@ -10,6 +10,7 @@ Flickable {
 
     required property YearView view
     property real topInset: 0
+    property real emptyTop: topInset
     property real sidePadding: Theme.section
     property real leftZone: 0
     readonly property real scrolledBy: contentY
@@ -283,8 +284,8 @@ Flickable {
         }
     }
     EmptyState {
-        x: (root.width - width) / 2
-        y: Math.max(column.y + 96, (root.height - height) * 0.45)
+        x: Math.round((root.width - width) / 2)
+        y: Math.max(column.y + 96, root.emptyTop)
         width: Math.min(column.width, 480)
         visible: !root.told && !root.view.loading
         glyph: !root.read ? Theme.icon.warning : root.blank ? Theme.icon.star : ""

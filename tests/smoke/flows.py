@@ -4669,6 +4669,20 @@ def history(app):
     expect(SERIES in lines()[0], "from its beginning")
 
 
+@flow("history-empty", variant="empty")
+def history_empty(app):
+    """With nothing watched, its three parts say so in the same place."""
+    for height in (720, 600):
+        app.js(f"window.height = {height}")
+        app.settle()
+        tops = {}
+        for part in ("history", "statistics", "year"):
+            app.js(f"libraryPage.openHistory('{part}')")
+            app.until(f"{part} is read", lambda: app.sees(type="EmptyState"))
+            tops[part] = app.find(role="Heading", in_={"type": "EmptyState"})[0]["box"][1]
+        expect(len(set(tops.values())) == 1, f"the three titles at one height, not {tops}")
+
+
 @flow("history-long", variant="many")
 def history_long(app):
     """End, on twenty thousand lines of which it has read a few, goes to the last one of all."""

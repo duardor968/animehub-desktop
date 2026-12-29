@@ -11,6 +11,7 @@ Item {
 
     required property HistoryView history
     property real topInset: 0
+    property real emptyTop: topInset
     property real sidePadding: Theme.section
 
     signal opened(string slug, real episode)
@@ -224,7 +225,7 @@ Item {
 
     EmptyState {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: root.topInset + Math.max(24, (parent.height - root.topInset - height) * 0.4)
+        y: root.emptyTop
         width: Math.min(parent.width - 2 * root.sidePadding, 480)
         visible: root.history.active && !list.visible
         glyph: root.history.empty ? Theme.icon.history : Theme.icon.warning

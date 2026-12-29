@@ -22,6 +22,9 @@ Item {
     readonly property var keys: ["history", "statistics", "year"]
     readonly property real sidePadding: Theme.section
     readonly property real headHeight: head.y + head.height + 8
+    // Where each part begins to say that it has nothing: from one to another it stays in its place,
+    // however long it is.
+    readonly property real emptyTop: headHeight + Math.max(24, (height - headHeight) * 0.4 - 50.8)
     readonly property bool onDiary: visible && tab === "history"
     readonly property bool onStatistics: visible && tab === "statistics"
     readonly property bool onYear: visible && tab === "year"
@@ -51,6 +54,7 @@ Item {
         sourceComponent: HistoryDiary {
             history: root.app.history
             topInset: root.headHeight
+            emptyTop: root.emptyTop
             sidePadding: root.sidePadding
             onOpened: (slug, episode) => root.opened(slug, episode)
         }
@@ -62,6 +66,7 @@ Item {
             stats: root.app.stats
             settings: root.app.settings
             topInset: root.headHeight
+            emptyTop: root.emptyTop
             sidePadding: root.sidePadding
             onOpened: slug => root.opened(slug, -1)
         }
@@ -72,6 +77,7 @@ Item {
         sourceComponent: YearPane {
             view: root.app.yearInReview
             topInset: root.headHeight
+            emptyTop: root.emptyTop
             sidePadding: root.sidePadding
             leftZone: root.leftZone
             onOpened: slug => root.opened(slug, -1)
