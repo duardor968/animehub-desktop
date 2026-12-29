@@ -235,38 +235,52 @@ struct Fixture {
 };
 
 // An hour of a download that gets its bytes as `arrives` says, with the server answering as
-// `online` does (nothing: a byte comes before its answer): when it was asked, and when «Sin
-// conexión» began.
+// `online` does (nothing: never), `late` seconds after: when it was asked, and when «Sin conexión»
+// began and ended.
 struct Hour {
     QList<double> asked;
+    QList<double> held; // of them, those told nothing of a cut: a "yes", or a byte before it
     QList<double> cut;
+    QList<double> back;
 };
 template <typename Arrives, typename Online>
-Hour hourOf(const Arrives& arrives, const Online& online, double hours = 1) {
+Hour hourOf(const Arrives& arrives, const Online& online, double hours = 1, double late = 0) {
     using Time = app::ConnectionPace::Time;
     app::ConnectionPace pace{app::ConnectionPace::Times{}};
     Hour hour;
     Time since{};
     bool cut = false;
+    const auto say = [&hour, &cut](bool is, double second) {
+        if (std::exchange(cut, is) != is) {
+            (is ? hour.cut : hour.back).append(second);
+        }
+    };
+    std::optional<std::pair<double, bool>> answer; // on its way
     for (Time now{}; now < std::chrono::duration<double, std::ratio<3600>>(hours);
          now += std::chrono::milliseconds(100)) {
         const double second = static_cast<double>(now.count()) / 1000;
         if (arrives(second)) {
-            pace.arrived(now);
+            pace.arrived();
             since = now;
-            cut = false;
-        } else if (pace.wait(now, since, {}) == Time::zero()) {
-            pace.asked(now);
+            if (!pace.checking() && std::exchange(answer, {})) {
+                hour.held.append(hour.asked.last());
+            }
+            say(false, second);
+        }
+        if ((!answer || pace.checking()) && pace.wait(now, since, {}) == Time::zero()) {
+            pace.asked(now, since);
             hour.asked.append(second);
-            const std::optional<bool> answer = online(second);
-            if (!answer) {
-                continue;
+            answer.reset();
+            if (const std::optional<bool> is = online(second)) {
+                answer = {second + late, *is};
             }
-            pace.answered(now, *answer);
-            if (!*answer && !cut) {
-                hour.cut.append(second);
+        }
+        if (answer && second >= answer->first) {
+            const bool is = std::exchange(answer, {})->second;
+            if (is && !cut && !pace.checking()) {
+                hour.held.append(hour.asked.last());
             }
-            cut = !*answer;
+            say(pace.answered(now, is), second);
         }
     }
     return hour;
@@ -1272,12 +1286,15 @@ private slots:
             int asked = 0;
             QElapsedTimer since;
             qint64 apart = 0; // of the last two times
+            std::function<void(bool)> unanswered;
             view.setConnectionProbe(
                 [&](const std::function<void(bool)>& answer) {
                     ++asked;
                     apart = since.isValid() ? since.restart() : (since.start(), 0);
                     if (answers) {
                         answer(online);
+                    } else {
+                        unanswered = answer;
                     }
                 },
                 {.quiet = std::chrono::milliseconds(80),
@@ -1343,6 +1360,14 @@ private slots:
             QVERIFY(!view.disconnected());
             QCOMPARE(view.current()->rows().first().summary, QStringLiteral("Descargando ep. 1"));
             QCOMPARE(view.barSpeedText(), QStringLiteral("1,0 MB/s"));
+
+            // The server is asked then, and more bytes do not make its answer old: it was the
+            // connection, and the next cut is said as soon as the first one.
+            f.engine->setProgress(gid, 60'000, 100'000, 1'000'000);
+            QTRY_COMPARE(f.manager->tasks().first().bytesDone, 60'000);
+            answers = true;
+            unanswered(true);
+            QTRY_COMPARE_WITH_TIMEOUT(view.barText(), said, 20'000);
         }
         f.cleanup();
     }
@@ -1375,9 +1400,10 @@ private slots:
         const auto gone = hourOf(always(false), always(false));
         QCOMPARE(gone.asked.first(7), (QList<double>{3, 18, 33, 48, 63, 128, 193}));
 
-        // The server is down and what downloads gets its bytes in fits: it is not the connection.
+        // The server is down and what downloads gets its bytes in fits: it is not the connection,
+        // as the question with bytes coming tells.
         const auto down = hourOf(every(3.6), always(false));
-        QCOMPARE(down.asked, QList<double>{3});
+        QCOMPARE(down.asked, (QList<double>{3, 3.6}));
         QCOMPARE(down.cut, QList<double>{3});
 
         // A second cut is told as soon as the first one.
@@ -1386,11 +1412,17 @@ private slots:
         };
         QCOMPARE(hourOf(twice, [&twice](double second) { return twice(second); }).cut,
                  (QList<double>{103, 403}));
+        // Also when the transfer took its time to go on after the first one.
+        const auto slow = [](double second) {
+            return second <= 10 || (second > 100 && second <= 105);
+        };
+        QCOMPARE(hourOf(slow, [](double second) { return second > 20 && second <= 105; }).cut,
+                 (QList<double>{13, 108}));
 
         for (const auto& hour : {silent, halting, gone, down}) {
             QVERIFY(mostInAnHour(hour.asked) <= 60);
         }
-        // Whatever comes and goes.
+        // Whatever comes and goes, and however late it answers.
         QRandomGenerator random(20);
         for (int round = 0; round < 40; ++round) {
             const double period = 3.1 + random.bounded(60.0);
@@ -1398,11 +1430,89 @@ private slots:
             const double answers = 1 + random.bounded(600.0);
             const auto asked =
                 hourOf([&](double second) { return std::fmod(second, period) < period * share; },
-                       [&](double second) { return std::fmod(second, answers) < answers / 2; }, 4)
+                       [&](double second) { return std::fmod(second, answers) < answers / 2; }, 4,
+                       round % 2 * random.bounded(20.0))
                     .asked;
             QVERIFY2(mostInAnHour(asked) <= 60,
                      qPrintable(QStringLiteral("%1 %2 %3").arg(period).arg(share).arg(answers)));
         }
+    }
+
+    // The two promises, in hours of cuts of every length: «Sin conexión» is said three seconds into
+    // a cut, or a minute and a half after that when twenty questions were asked in the hour before,
+    // and it goes with the first byte, or in a minute and a half without one; and nobody asks more
+    // than sixty times.
+    void aCutIsSaidAndGoesInTime() {
+        struct Cut {
+            double begin;
+            double end;
+            double bytes; // the transfer may take its time to go on
+        };
+        constexpr double kStep = 0.1;
+        QRandomGenerator random(29);
+        const auto between = [&random](double least, double most) {
+            return least * std::pow(most / least, random.generateDouble()); // of every size
+        };
+        int soon = 0;
+        int spent = 0;
+        for (int round = 0; round < 60; ++round) {
+            const double calm = between(20, 1200);
+            const double late = round % 3 == 0 ? 0 : between(0.1, 4);
+            QList<Cut> cuts;
+            for (double at = between(5, calm); at < 7200;) {
+                const double end = at + between(1, 900);
+                cuts.append({at, end, end + (round % 2 == 0 ? 0 : between(0.1, 300))});
+                at = cuts.last().bytes + between(5, calm);
+            }
+            const auto in = [&cuts](double second, double Cut::* end) {
+                return std::ranges::any_of(
+                    cuts, [&](const Cut& cut) { return second > cut.begin && second < cut.*end; });
+            };
+            const auto hour =
+                hourOf([&](double second) { return !in(second, &Cut::bytes); },
+                       [&](double second) { return !in(second, &Cut::end); }, 2, late);
+            QVERIFY(mostInAnHour(hour.asked) <= 60);
+            const auto first_after = [](const QList<double>& times, double second) {
+                const auto it = std::ranges::lower_bound(times, second);
+                return it == times.end() ? std::numeric_limits<double>::infinity() : *it;
+            };
+            for (const auto& cut : cuts) {
+                const auto asked_before = std::ranges::count_if(hour.asked, [&](double second) {
+                    return second > cut.begin + 3 - 3600 && second < cut.begin + 3;
+                });
+                double wait = asked_before < 20 ? 3 : 93;
+                // One that was over before it was asked, or answered: another one right after is
+                // said when it is asked again.
+                for (const auto second : hour.held) {
+                    if (second < cut.begin) {
+                        wait = std::max(wait, second + late + 65 - cut.begin);
+                    }
+                }
+                const double most = wait + late + 3 * kStep;
+                const auto why = [&] {
+                    return QStringLiteral("round %1: %2 to %3, bytes at %4, %5 asked, late %6")
+                        .arg(round)
+                        .arg(cut.begin)
+                        .arg(cut.end)
+                        .arg(cut.bytes)
+                        .arg(asked_before)
+                        .arg(late);
+                };
+                const double said = first_after(hour.cut, cut.begin);
+                if (cut.begin + most < std::min(cut.end, 7200.0)) {
+                    ++(asked_before < 20 ? soon : spent);
+                    QVERIFY2(said <= cut.begin + most, qPrintable(why()));
+                }
+                if (said < cut.end) {
+                    const double gone = first_after(hour.back, cut.end - kStep);
+                    QVERIFY2(gone <= std::min(cut.bytes, cut.end + 90 + late) + 3 * kStep ||
+                                 cut.bytes > 7100,
+                             qPrintable(why()));
+                }
+            }
+        }
+        QVERIFY(soon > 200);
+        QVERIFY(spent > 20);
     }
 
     // JDownloader is only asked how far it is every few seconds: until then its silence says

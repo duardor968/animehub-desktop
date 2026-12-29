@@ -862,22 +862,28 @@ void DownloadsView::waitForSilence() {
 }
 
 void DownloadsView::askConnection() {
-    pace_.asked(steadyNow());
+    pace_.asked(steadyNow(), silent_since_);
+    if (pace_.checking()) {
+        waitForSilence(); // the bytes may stop before the answer
+    }
     connection_probe_([this, question = ++question_](bool online) {
         if (question != question_) {
             return;
         }
-        pace_.answered(steadyNow(), online);
-        waitForSilence();
-        if (disconnected_ == online) {
-            disconnected_ = !online;
+        const bool cut = pace_.answered(steadyNow(), online);
+        if (transfers_) {
+            waitForSilence();
+        }
+        if (std::exchange(disconnected_, cut) != cut) {
             reorderNow();
         }
     });
 }
 
 void DownloadsView::connectionGoesOn(bool transfers) {
-    ++question_;
+    if (!pace_.checking()) {
+        ++question_;
+    }
     silent_since_ = steadyNow();
     if (transfers) {
         waitForSilence();
@@ -1856,7 +1862,7 @@ void DownloadsView::taskChanged(qint64 id) {
         if (now > last->bytes) {
             session_bytes_ += now - last->bytes;
             if (connection_probe_) {
-                pace_.arrived(steadyNow());
+                pace_.arrived();
                 connectionGoesOn(true);
             }
             emit totalChanged();

@@ -3,13 +3,23 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <deque>
 #include <optional>
+#include <utility>
 
 namespace animehub::app {
 
-// When the server is asked whether the computer has a connection: never while bytes arrive, once
-// for a silence, and less and less. Whatever stops and comes back, never more than sixty times in
-// an hour. The times are those of a clock that only goes forward.
+// When the server is asked whether the computer has a connection, and what its answer means.
+//
+// It asks at three seconds without a byte, and once more when bytes come back after a "no": a "no"
+// then is the server's own, and until it says "yes" it takes fifteen seconds without a byte to ask
+// it. Without a connection it asks again every fifteen seconds for a minute, and then, as after a
+// "yes" or a question a byte came before, not before sixty-five. From the twentieth question of an
+// hour on none comes before ninety: never more than sixty in any hour (twenty, and forty times
+// ninety seconds).
+//
+// The times are those of a clock that only goes forward.
 class ConnectionPace {
 public:
     using Time = std::chrono::milliseconds;
@@ -17,61 +27,90 @@ public:
     struct Times {
         // A silence longer than the cuts a transfer gets over on its own.
         Time quiet = std::chrono::seconds(3);
-        // After an answer: a cut before this is the same silence. A little over a minute, for the
-        // hour to have room for the first ones of a computer without a connection.
         Time again = std::chrono::seconds(65);
-        // Without a connection, for the first minute of it; that minute comes once an hour.
         Time soon = std::chrono::seconds(15);
         Time first = std::chrono::minutes(1);
-        Time hour = std::chrono::hours(1);
+        Time apart = std::chrono::seconds(90);
+        std::size_t freely = 20;
     };
 
     explicit ConnectionPace(Times times) : times_(times) {}
 
-    // What is left at `now` of a silence that began at `since` to ask; it lasts `more` when what is
-    // missed is only told every so often.
+    // What is left at `now` to ask, with the last byte at `since`; a silence lasts `more` when what
+    // is missed is only told every so often.
     [[nodiscard]] Time wait(Time now, Time since, Time more) const {
-        const bool halting = halting_ && now - *halting_ < times_.hour;
-        auto at = since + (halting ? std::max(times_.quiet, times_.soon) : times_.quiet) + more;
+        auto at =
+            since + (server_down_ ? std::max(times_.quiet, times_.soon) : times_.quiet) + more;
         if (next_) {
             at = std::max(at, *next_);
         }
+        if (isBack(now, since)) {
+            at = now;
+        }
+        if (asked_.size() >= times_.freely &&
+            now - asked_[asked_.size() - times_.freely] < std::chrono::hours(1)) {
+            at = std::max(at, asked_.back() + times_.apart);
+        }
         return std::max(Time::zero(), at - now);
     }
-    // An answer may never come, or come after a byte.
-    void asked(Time now) {
-        next_ = now + times_.again;
+    void asked(Time now, Time since) {
+        checking_ = isBack(now, since);
+        if (checking_) {
+            back_ = false;
+        } else {
+            next_ = now + times_.again; // the answer may never come, or come after a byte
+        }
+        asked_.push_back(now);
+        if (asked_.size() > times_.freely) {
+            asked_.pop_front();
+        }
     }
-    void answered(Time now, bool online) {
+    // Whether the last question is about the server and not about a silence: bytes do not make it
+    // old.
+    [[nodiscard]] bool checking() const {
+        return checking_;
+    }
+    // Whether there is no connection.
+    bool answered(Time now, bool online) {
+        if (std::exchange(checking_, false)) {
+            server_down_ = !online;
+            if (online) {
+                next_.reset(); // the next silence is another one
+            }
+            return false;
+        }
         if (online) {
-            offline_.reset();
+            server_down_ = false;
+            arrived();
         } else {
             offline_ = offline_.value_or(now);
-            if (!cut_ || now - *cut_ >= times_.hour) {
-                cut_ = now;
-            }
         }
-        next_ = now + (!online && now - *cut_ < times_.first ? times_.soon : times_.again);
+        next_ = now + (offline_ && now - *offline_ < times_.first ? times_.soon : times_.again);
+        return !online;
     }
     // Whether there was none the last time, and nobody is to ask again yet.
     [[nodiscard]] bool offline(Time now) const {
         return offline_ && next_ && now < *next_;
     }
-    // Bytes right after there was no connection: it was the server that did not answer, and what
-    // downloads comes with silences of its own.
-    void arrived(Time now) {
-        if (offline_ && now - *offline_ < times_.soon) {
-            halting_ = now;
-        }
+    // The connection is back, as a byte or a "yes" says.
+    void arrived() {
+        back_ = back_ || offline_;
         offline_.reset();
     }
 
 private:
+    // Whether bytes come again after a "no" and nobody has asked since.
+    [[nodiscard]] bool isBack(Time now, Time since) const {
+        return back_ && now - since < times_.quiet;
+    }
+
     Times times_;
-    std::optional<Time> next_;    // not before
-    std::optional<Time> offline_; // the first answer that there is none, since the last byte
-    std::optional<Time> cut_;     // the first of them in an hour
-    std::optional<Time> halting_; // when it was last seen to be
+    std::deque<Time> asked_;      // the last ones, no more than those that are free
+    std::optional<Time> next_;    // not before, for a silence
+    std::optional<Time> offline_; // the first "no" since the last byte
+    bool back_ = false;
+    bool checking_ = false;
+    bool server_down_ = false; // it says "no" while bytes come
 };
 
 } // namespace animehub::app
