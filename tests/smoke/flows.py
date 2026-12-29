@@ -2419,6 +2419,60 @@ def franchise_bar(app):
     expect(action in app.focus()["labels"], f"the same action of the header with the keyboard, not {app.focus()}")
 
 
+@flow("franchise-still", transfers=True, prepare=slow_downloads)
+def franchise_still(app):
+    """Down the page of a franchise, what happens to its works changes them where they are."""
+    works = rows_of("Animes de la franquicia")
+    title, film, seen = "A media tarde", "Kinmokusei", "Jikan Yohaku"
+    app.long_franchise(title)
+    app.js(f"app.library.downloadWorks(['{slugify(film)}'])")
+    app.until("the film on its way", lambda: "downloading" in states(app, film).values())
+    app.anime(seen)
+    app.click(title, role="ListItem")
+    app.scroll(works)
+    app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = count - 1", **works)
+    app.settle()
+    last = app.focus()["labels"][0]
+    app.hover(like=last, type="PosterCard", in_=works)
+
+    def place():
+        """Who is under the pointer, who has the keyboard and where in the window."""
+        under = [card["labels"][0] for at, card in enumerate(app.find(type="PosterCard", in_=works))
+                 if app.js("hovered", type="PosterCard", in_=works, nth=at)]  # fmt: skip
+        return under, app.focus()["labels"][0], app.focus()["box"]
+
+    def said(work):
+        return app.js(f"Array.from(franchise.works).find(work => work.slug === '{slugify(work)}').line",
+                      type="FranchisePage")  # fmt: skip
+
+    before = place()
+    expect(at(app, works) > 0 and before[:2] == ([last], last), f"the last one with both, not {before}")
+    line = said(seen)
+    app.js("app.libraryAnime.markAllWatched()")
+    app.until("one of them watched", lambda: said(seen) != line)
+    app.settle()
+    expect(place() == before, f"all as it was, {before}, not {place()}")
+    line = said(film)
+    app.run.gate.set()
+    app.until("the film on the disk", lambda: set(states(app, film).values()) == {"completed"})
+    app.until("and its poster says so", lambda: said(film) != line)
+    app.settle()
+    app.until("the bar of the downloads gone", lambda: not app.js("app.downloads.barVisible"))
+    app.settle()
+    # The end of the page is that much lower.
+    expect(place()[:2] == before[:2], f"the same one with both, {before}, not {place()}")
+    expect(app.js("atYEnd", **works), "still at the end")
+
+    # One goes out and comes back: the others glide, and the keyboard stays with its own.
+    slug = app.js("franchise.works[franchise.works.length - 3].slug", type="FranchisePage")
+    for included in ("false", "true"):
+        app.js(f"app.library.setFranchiseMember(franchise.id, '{slug}', {included})", type="FranchisePage")
+        way = app.frames("currentItem.x", 40, **works)
+        expect(len(set(way)) > 4, f"seen on its way, not {way}")
+        app.settle()
+        expect(app.focus()["labels"][0] == last, f"the keyboard on {last}, not {app.focus()}")
+
+
 @flow("home-narrow")
 def home_narrow(app):
     """However wide the list is, the button beside «Para descargar» leaves its title whole."""

@@ -1,6 +1,7 @@
 #include "library_model.h"
 
 #include "display.h"
+#include "row_reconcile.h"
 #include "schedule.h"
 
 #include <algorithm>
@@ -2263,6 +2264,41 @@ QVariantMap LibraryModel::franchiseNext(qint64 id) const {
             {QStringLiteral("text"), step.text}};
 }
 
+void FranchiseWorks::show(const QVariantMap& franchise) {
+    QList<QVariantMap> works;
+    for (const auto& work : franchise.value(QStringLiteral("works")).toList()) {
+        works.append(work.toMap());
+    }
+    if (const auto id = franchise.value(QStringLiteral("id")); id != franchise_id_) {
+        beginResetModel();
+        franchise_id_ = id;
+        works_ = works;
+        endResetModel();
+        return;
+    }
+    RowReconcile::apply(
+        *this, works_, works,
+        [](const QVariantMap& work) { return work.value(QStringLiteral("slug")).toString(); },
+        [](const QVariantMap& a, const QVariantMap& b) {
+            return a == b ? QList<int>() : QList<int>{Qt::UserRole};
+        });
+}
+
+int FranchiseWorks::rowCount(const QModelIndex& parent) const {
+    return parent.isValid() ? 0 : static_cast<int>(works_.size());
+}
+
+QVariant FranchiseWorks::data(const QModelIndex& index, int role) const {
+    return index.isValid() && index.row() < works_.size() && role == Qt::UserRole
+               ? QVariant(works_[index.row()])
+               : QVariant();
+}
+
+QHash<int, QByteArray> FranchiseWorks::roleNames() const {
+    static const QHash<int, QByteArray> kRoles{{Qt::UserRole, "modelData"}};
+    return kRoles;
+}
+
 void LibraryModel::rebuildFranchise() {
     QVariantMap value;
     if (const auto* it = franchiseFor(selected_franchise_)) {
@@ -2351,7 +2387,9 @@ void LibraryModel::rebuildFranchise() {
     }
     if (value != franchise_) {
         franchise_ = std::move(value);
+        // First, whose they are: the page keeps the place of the one it leaves.
         emit franchiseChanged();
+        franchise_works_.show(franchise_);
     }
 }
 

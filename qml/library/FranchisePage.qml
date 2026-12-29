@@ -106,6 +106,12 @@ Item {
         }
     }
 
+    component Glide: ParallelAnimation {
+        NumberAnimation { properties: "x,y"; duration: Tokens.medium; easing.type: Easing.OutCubic }
+        // One that was still coming when it is moved.
+        NumberAnimation { property: "opacity"; to: 1; duration: Tokens.medium }
+    }
+
     component Head: Item {
         id: head
 
@@ -230,7 +236,7 @@ Item {
         readonly property real pinnedTop: Tokens.topBarHeight + bar.reach
 
         anchors.fill: parent
-        model: root.workList
+        model: root.model.franchiseWorks
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
@@ -244,6 +250,16 @@ Item {
         highlightFollowsCurrentItem: false
         Accessible.name: "Animes de la franquicia"
         ScrollBar.vertical: ScrollBar { topPadding: Tokens.topBarHeight + 3 }
+
+        // One comes in, another goes out, and the rest glide to their place.
+        add: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.medium }
+        }
+        remove: Transition {
+            NumberAnimation { property: "opacity"; to: 0; duration: Tokens.fast }
+        }
+        move: Transition { Glide {} }
+        displaced: Transition { Glide {} }
 
         header: Head { width: works.span }
 

@@ -23,6 +23,28 @@
 
 namespace animehub::app {
 
+// The works of the open franchise: each one whole, as `modelData`. A change of one of them is of
+// its row alone, so that the page stays where it is.
+class FranchiseWorks final : public QAbstractListModel {
+    Q_OBJECT
+
+public:
+    using QAbstractListModel::QAbstractListModel;
+
+    // Those of LibraryModel::franchise.
+    void show(const QVariantMap& franchise);
+
+    [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
+    [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override;
+    [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
+
+private:
+    friend struct RowReconcile;
+
+    QVariant franchise_id_;
+    QList<QVariantMap> works_;
+};
+
 // The library list on the left of the Library page, with its filter and search, plus the home
 // shown when nothing is selected: the shelves of what is ready to watch and what to download,
 // and the grid. The filter applies to the list and the grid; a search looks through the whole
@@ -61,6 +83,7 @@ class LibraryModel final : public QAbstractListModel {
     Q_PROPERTY(bool archivedOnly READ archivedOnly WRITE setArchivedOnly NOTIFY archivedOnlyChanged)
     Q_PROPERTY(int archivedCount READ archivedCount NOTIFY countChanged)
     Q_PROPERTY(QVariantMap franchise READ franchise NOTIFY franchiseChanged)
+    Q_PROPERTY(QAbstractItemModel* franchiseWorks READ franchiseWorks CONSTANT FINAL)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     // The library could not be read: what is on view may not be all of it, or nothing.
     Q_PROPERTY(bool unreadable READ unreadable NOTIFY unreadableChanged FINAL)
@@ -245,6 +268,9 @@ public:
     }
     QVariantMap franchise() const {
         return franchise_;
+    }
+    [[nodiscard]] QAbstractItemModel* franchiseWorks() {
+        return &franchise_works_;
     }
     QString error() const {
         return error_;
@@ -628,6 +654,7 @@ private:
     int archived_count_ = 0;
     qint64 selected_franchise_ = 0;
     QVariantMap franchise_;
+    FranchiseWorks franchise_works_;
     QString error_;
     bool unreadable_ = false;
     bool unused_ = false;
