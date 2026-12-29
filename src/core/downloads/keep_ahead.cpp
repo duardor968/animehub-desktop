@@ -863,7 +863,12 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
         return false; // once the disk is back
     }
     const auto on_its_way = [&](double number) {
-        return downloads.activeTaskFor(slug, number) || downloads.recordPending(slug, number);
+        const auto task = downloads.activeTaskFor(slug, number);
+        return (task && task->inQueue()) || downloads.recordPending(slug, number);
+    };
+    // The person starts it, when it is time.
+    const auto left_for_later = [&](double number) {
+        return downloads.activeTaskFor(slug, number).value_or(Task{}).held;
     };
     // From the episode "Continuar" plays.
     const auto& from = reading.resume;
@@ -879,7 +884,7 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
         if (!episode.filePath.isEmpty() || work.away.contains(episode.number) ||
             on_its_way(episode.number)) {
             ++held;
-        } else if (!work.skipped.contains(episode.number)) {
+        } else if (!work.skipped.contains(episode.number) && !left_for_later(episode.number)) {
             missing.append(episode.number);
         }
     }
@@ -909,8 +914,7 @@ bool KeepAhead::fill(const QString& slug, Work& work, const Reading& reading) {
             work.wanted = true; // it would only pile up failed downloads
             return *linked;
         }
-        if (task.state != TaskState::Failed && task.state != TaskState::Completed &&
-            task.state != TaskState::Cancelled) {
+        if (task.inQueue() && task.state != TaskState::Failed) {
             room -= std::max<qint64>(0, (task.bytesTotal > 0 ? task.bytesTotal : largest) -
                                             task.bytesDone);
         }

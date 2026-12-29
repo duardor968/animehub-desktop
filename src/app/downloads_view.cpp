@@ -1804,7 +1804,7 @@ DownloadsView::offerFor(const Task& task) const {
 
 DownloadsView::OfferMatch DownloadsView::offerMatch(Offer kind) const {
     OfferMatch match;
-    for (const auto& task : manager_.tasks()) {
+    for (const auto& task : tasks()) {
         const auto [offer, servers] = offerFor(task);
         if (offer != kind) {
             continue;
@@ -1942,7 +1942,7 @@ void DownloadsView::acceptOffer(bool never) {
 
 void DownloadsView::retryWithJdownloader() {
     QList<qint64> retried;
-    for (const auto& task : manager_.tasks()) {
+    for (const auto& task : tasks()) {
         const bool only_there = task.state == TaskState::Failed &&
                                 (task.issue == downloads::TaskIssue::NoSource ||
                                  task.issue == downloads::TaskIssue::SourceRemoved) &&
@@ -2104,7 +2104,7 @@ void DownloadsView::retryWaiting(const QString& slug) {
 
 void DownloadsView::retryOffline() {
     QList<qint64> ids;
-    for (const auto& task : manager_.tasks()) {
+    for (const auto& task : tasks()) {
         if (task.state == TaskState::Waiting && task.issue == downloads::TaskIssue::Network) {
             ids.append(task.id);
         }
@@ -2151,12 +2151,12 @@ void DownloadsView::move(const QString& slug, Move where) {
 
 void DownloadsView::moveEpisode(qint64 id, Move where) {
     const auto moved = manager_.task(id);
-    if (!moved || !inLine(moved->state)) {
+    if (!moved || !moved->inQueue()) {
         return;
     }
     QList<qint64> order;
     for (const auto& task : manager_.tasks()) {
-        if (task.slug == moved->slug && inLine(task.state)) {
+        if (task.slug == moved->slug && task.inQueue()) {
             order.append(task.id);
         }
     }

@@ -1242,10 +1242,8 @@ QVariantList AnimeView::figures() const {
                                                    : QStringLiteral("En cola");
         QString text;
         if (summary_.batchTotal == 1 && summary_.active == 1) {
-            const auto single_it = std::ranges::find_if(tasks_, [](const auto& t) {
-                return t.state != TaskState::Completed && t.state != TaskState::Cancelled &&
-                       t.state != TaskState::Failed;
-            });
+            const auto single_it = std::ranges::find_if(
+                tasks_, [](const auto& t) { return t.inQueue() && t.state != TaskState::Failed; });
             if (single_it != tasks_.end()) {
                 const auto ep = display::shortEpisode(single_it->number);
                 if (summary_.transferring && single_it->bytesTotal > 0) {

@@ -96,6 +96,11 @@ struct Task {
         return state != TaskState::Completed && state != TaskState::Cancelled &&
                state != TaskState::Failed;
     }
+    // Its turn comes, came or failed. What was left for later is in no queue: whoever counts,
+    // orders or makes room for the queue asks this.
+    [[nodiscard]] bool inQueue() const {
+        return !held && state != TaskState::Completed && state != TaskState::Cancelled;
+    }
     // Handed over to JDownloader: from then on JDownloader moves the bytes and AnimeHub only
     // watches, so it can neither pause nor resume it.
     [[nodiscard]] bool handedOver() const {

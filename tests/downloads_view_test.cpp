@@ -2212,6 +2212,34 @@ private slots:
         QCOMPARE(line(), QStringLiteral("a|dbc"));
     }
 
+    // An episode moves among those in line: what was left for later has no place there.
+    void whatIsForLaterDoesNotMoveInLine() {
+        Fixture f;
+        QVERIFY(f.open());
+        QVERIFY(f.add(1, downloads::TaskState::Queued));
+        QVERIFY(f.add(2, downloads::TaskState::Queued));
+        QVERIFY(f.add(3, downloads::TaskState::Queued));
+        f.manager->setQueueRunning(false);
+        f.manager->start(true);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        const auto id = [&](double number) {
+            return f.manager->activeTaskFor(QStringLiteral("a"), number)->id;
+        };
+        f.manager->moveToLater({id(2)});
+        QVERIFY(f.manager->task(id(2))->held);
+        QList<double> moved; // each turn of the button moves it past one that is seen
+        view.moveEpisode(id(3), app::DownloadsView::Move::Up);
+        for (const auto& task : f.manager->tasks()) {
+            if (!task.held) {
+                moved.append(task.number);
+            }
+        }
+        QCOMPARE(moved, (QList<double>{3, 1}));
+        const auto before = f.manager->tasks();
+        view.moveEpisode(id(2), app::DownloadsView::Move::First);
+        QCOMPARE(f.manager->tasks(), before);
+    }
+
     // «Volver a descargar» for later is held, with the queue as it was: the list and the actions of
     // the queue leave it where it is.
     void whatIsDownloadedAgainForLaterIsHeld() {

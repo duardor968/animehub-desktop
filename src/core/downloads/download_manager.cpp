@@ -1135,7 +1135,11 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
         }
         result.added = static_cast<int>(created->size());
         apply(plan);
-        placeNew(slug, *created);
+        auto entered = *created; // with the ones that were held, new in line too
+        for (const auto id : std::as_const(plan.released)) {
+            entered.append(plan.tasks.value(id));
+        }
+        placeNew(slug, entered);
     }
     for (const auto id : std::as_const(stopped)) {
         if (const auto state = tasks_.value(id).state;
@@ -2673,7 +2677,7 @@ bool DownloadManager::pauseTask(qint64 id) {
 }
 
 bool DownloadManager::canMoveToLater(const Task& task) {
-    return inLine(task) && !task.held && !task.handedOver() && task.state != TaskState::Verifying;
+    return task.inQueue() && !task.handedOver() && task.state != TaskState::Verifying;
 }
 
 bool DownloadManager::pauseBatch(const QList<qint64>& ids, Stop how) {
@@ -2830,7 +2834,7 @@ qint64 DownloadManager::lastPlace(const Plan& plan, const QString& slug) const {
     std::optional<qint64> own;
     const auto count = [&](const Task& task) {
         last = std::max(last, task.queueOrder);
-        if (task.slug == slug && inLine(task) && !task.held) {
+        if (task.slug == slug && task.inQueue()) {
             own = std::max(own.value_or(task.queueOrder), task.queueOrder);
         }
     };

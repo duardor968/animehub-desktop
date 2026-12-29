@@ -79,14 +79,14 @@ private slots:
     }
 
     // The switch that holds what the person adds says nothing of what the rule brings, nor does it
-    // stop the queue; one the person left for later counts, and the rule does not start it.
+    // stop the queue; one the person left for later stays there, in the place of none.
     void theSwitchForWhatIsAddedDoesNotHoldTheRule() {
         f_.enqueueStartsQueue = false;
         f_.manager->setQueueRunning(true);
         QVERIFY(f_.enqueueMany(kFrieren, {2}));
         QVERIFY(keep_->setRule(kFrieren, {.episodes = 3}));
         settle();
-        QCOMPARE(queued(), (QList<double>{1, 2, 3}));
+        QCOMPARE(queued(), (QList<double>{1, 2, 3, 4}));
         QVERIFY(f_.manager->queueRunning());
         QCOMPARE(f_.manager->heldCount(), 1);
         QVERIFY(f_.taskFor(kFrieren, 2)->held);
@@ -281,6 +281,27 @@ private slots:
         room_ = 1LL << 40;
         restart();
         QCOMPARE(queued(), (QList<double>{2, 3, 4}));
+    }
+
+    // What was left for later is nobody's queue: it takes neither the room of the ones that come
+    // nor their place, and it stays there.
+    void whatIsForLaterIsNotInTheWay() {
+        constexpr qint64 margin = 256LL * 1024 * 1024;
+        store(1, 1000);
+        QVERIFY(f_.manager->enqueueMany(kFrieren, {2, 5}, titleOf(kFrieren), TaskOrigin::Manual, {},
+                                        std::nullopt, downloads::EnqueuePolicy::EnqueueOnly));
+        for (const double number : {2, 5}) {
+            f_.manager->noteSize(taskId(number), 1LL << 39);
+        }
+        room_ = margin + 2500; // for one and its decrypted copy
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 2}));
+        settle();
+        QCOMPARE(queued(), (QList<double>{2, 3, 5}));
+        QVERIFY(!f_.taskFor(kFrieren, 3)->held);
+        QCOMPARE(f_.manager->heldCount(), 2);
+        room_ = 1LL << 40;
+        restart();
+        QCOMPARE(queued(), (QList<double>{2, 3, 5})); // the stored one and the next
     }
 
     void aDownloadThatDidNotFitHoldsBackTheRestUntilItWould() {

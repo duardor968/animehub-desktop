@@ -609,7 +609,7 @@ AppController::AppController(AppPaths paths, QObject* parent)
     // until it is installed.
     connect(downloads_.get(), &downloads::DownloadManager::taskAdded, this, [this](qint64 id) {
         const auto task = downloads_->task(id);
-        if (task && task->engine == downloads::DownloadEngine::Native &&
+        if (task && task->inQueue() && task->engine == downloads::DownloadEngine::Native &&
             QStandardPaths::findExecutable(QStringLiteral("aria2c")).isEmpty()) {
             emit message(
                 QStringLiteral(

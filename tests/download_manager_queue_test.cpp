@@ -574,6 +574,23 @@ private slots:
         QCOMPARE(f_.repository->all()->size(), 1);
     }
 
+    // One left for later goes in as a new one: by its number, after the order given by hand.
+    void whatWasHeldEntersInItsPlace() {
+        f_.manager->setQueueRunning(false);
+        QVERIFY(f_.enqueueMany(kFrieren, {3, 5}));
+        f_.manager->reorderEpisodes(kFrieren,
+                                    {f_.taskFor(kFrieren, 5)->id, f_.taskFor(kFrieren, 3)->id});
+        QVERIFY(f_.manager->enqueueMany(kFrieren, {2}, titleOf(kFrieren), TaskOrigin::Manual, {},
+                                        std::nullopt, EnqueuePolicy::EnqueueOnly));
+        QVERIFY(f_.taskFor(kFrieren, 2)->held);
+        QVERIFY(f_.enqueueMany(kFrieren, {2, 4}));
+        QList<double> line;
+        for (const auto& task : f_.manager->tasks()) {
+            line.append(task.number);
+        }
+        QCOMPARE(line, (QList<double>{5, 3, 2, 4}));
+    }
+
     void enqueueOnlyAndAutostartOffHoldWhatIsAddedWithTheQueueRunning() {
         const QByteArray payload(16 * 1024, 'A');
         const auto expected_sha = QString::fromLatin1(
