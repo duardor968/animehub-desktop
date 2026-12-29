@@ -70,11 +70,18 @@ FocusScope {
             Accessible.description: [row.actionText, row.sortable ? "Alt+↑ y Alt+↓ para moverlo" : ""]
                                     .filter(part => part !== "").join(". ")
             Accessible.onPressAction: click()
-            ToolTip.visible: row.lit && !row.floating && !stepButton.hovered && !more.hovered
-                             && (titleLabel.truncated || labelLine.truncated || detailLine.truncated)
-            ToolTip.delay: Tokens.tooltipDelay
-            ToolTip.timeout: Tokens.tooltipTimeout
-            ToolTip.text: [row.title, row.label, row.detail].filter(part => part !== "").join("\n")
+            // Under it: over the first row are the list's own actions.
+            ToolTip {
+                readonly property real beneath: rowButton.height + 6
+                readonly property bool fits: visible && rowButton.mapToItem(null, 0, beneath + implicitHeight).y + 8 <= rowButton.Window.height
+
+                y: fits ? beneath : -implicitHeight - 6
+                visible: row.lit && !row.floating && !stepButton.hovered && !more.hovered
+                         && (titleLabel.truncated || labelLine.truncated || detailLine.truncated)
+                delay: Tokens.tooltipDelay
+                timeout: Tokens.tooltipTimeout
+                text: [row.title, row.label, row.detail].filter(part => part !== "").join("\n")
+            }
             onClicked: row.press()
             Keys.onReturnPressed: row.press()
             Keys.onEnterPressed: row.press()

@@ -1761,6 +1761,29 @@ def playlist_sizes(app):
     expect(app.js(down, **rows) == before, f"the same row on top, not {before} and {app.js(down, **rows)}")
 
 
+@flow("playlist-tip", prepare=lambda run, profile: write_playlist(
+    profile, [("El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas", 20)]
+    + [("Kaze no Kōkai", number) for number in range(1, 12)]))  # fmt: skip
+def playlist_tip(app):
+    """The whole name of a cut row leaves the list's own actions in sight."""
+    app.js("window.width = 820")
+    app.js("libraryPage.openPlaylist()")
+    app.settle()
+    app.hover(like="El cartógrafo", role="ListItem", in_=rows_of(PLAYLIST))
+    app.until("its whole name", lambda: app.sees(like="mareas", type="ToolTip"))
+    expect(all(app.frames("visible", 30, like="mareas", type="ToolTip")), "and it stays")
+    x, y, width, height = app.js("[parent.mapToItem(null, x, 0).x, parent.mapToItem(null, 0, y).y, width, height]",
+                                 like="mareas", type="ToolTip")  # fmt: skip
+    row = app.find(like="El cartógrafo", role="ListItem", in_=rows_of(PLAYLIST))[0]["box"][1]
+    above = [button for button in app.find(type="Button", in_=rows_of(PLAYLIST)) if button["box"][1] < row]
+    expect(any("Reproducir" in button["labels"] for button in above), f"the list's own actions over it, not {above}")
+    for button in above:
+        left, top, wide, tall = button["box"]
+        expect(left + wide <= x or x + width <= left or top + tall <= y or y + height <= top,
+               f"«{button['labels'][0]}» clear of it: {button['box']} under {[x, y, width, height]}")
+    expect(y + height <= app.js("window.height"), "and it whole in the window")
+
+
 @flow("playlist-shelf", prepare=lambda run, profile: write_playlist(
     profile, [("Hibari Station", 10), (SERIES, 3), ("Inu to Densha", 1), ("Ō", 9)]))
 def playlist_shelf(app):
