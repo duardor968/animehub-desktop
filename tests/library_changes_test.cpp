@@ -6,6 +6,7 @@
 #include "library/library_service.h"
 
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -43,9 +44,14 @@ class Network final : public QNetworkAccessManager {
 public:
     explicit Network(QStringList& works) : works_(works) {}
 
+    std::function<void(const QUrl&)> asks; // called as each request leaves
+
 protected:
     QNetworkReply* createRequest(Operation operation, const QNetworkRequest& request,
                                  QIODevice* body) override {
+        if (asks) {
+            asks(request.url());
+        }
         const auto parts = request.url().path().split(u'/');
         if (parts.size() == 5 && parts.at(3) == u"anime" && parts.at(4) != u"changes") {
             works_.append(parts.at(4));
@@ -66,7 +72,7 @@ class LibraryChangesTest final : public QObject {
     std::unique_ptr<FakeApi> server_;
     std::unique_ptr<storage::Database> database_;
     std::unique_ptr<LibraryRepository> repository_;
-    std::unique_ptr<QNetworkAccessManager> network_;
+    std::unique_ptr<Network> network_;
     std::unique_ptr<api::ApiClient> api_;
     std::unique_ptr<LibraryService> service_;
     QList<std::pair<QString, QList<double>>> told_;
@@ -626,50 +632,55 @@ private slots:
         QCOMPARE(told_.size(), 1);
     }
 
-    // Point 6: nothing at all is asked while the server says to wait.
+    // Point 6: nothing begins to be asked while the server says to wait. By when each request
+    // leaves, since the answer that said so was heard: what left before could not know, and goes on
+    // with its list; a computer that stalls only makes the next one later.
     void waitsAsLongAsItIsTold() {
         own(u"one"_s);
         own(u"two"_s);
         upToDate();
         server_->change(u"one"_s, 1);
         server_->change(u"two"_s, 1);
-        QElapsedTimer since;
-        int limited = 0;
-        server_->onWork = [&](const QString&, bool) -> std::optional<FakeApi::Response> {
-            if (limited++ > 0) {
-                return std::nullopt;
-            }
-            since.start();
-            return FakeApi::Response{.status = 429, .headers = {{"Retry-After", "1"}}};
+        const FakeApi::Response wait{.status = 429, .headers = {{"Retry-After", "1"}}};
+        bool limit = true;
+        server_->onWork = [&](const QString&, bool) {
+            return std::exchange(limit, false) ? std::optional(wait) : std::nullopt;
         };
         auto often = policy();
         often.changesInterval = 50ms;
         often.changesRetry = 50ms;
         often.sweepSpacing = 200ms;
         start(often);
-        QTRY_COMPARE(limited, 1);
-        QTRY_COMPARE(service_->isRefreshing(u"one"_s), false);
-        const auto asked = server_->requests();
+        QElapsedTimer heard;
+        qint64 next = -1; // the first request after that, whatever it asks for
+        connect(network_.get(), &QNetworkAccessManager::finished, this, [&](QNetworkReply* reply) {
+            if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 429) {
+                heard.start();
+                next = -1;
+            }
+        });
+        network_->asks = [&](const QUrl& url) {
+            if (heard.isValid() && next < 0 && !url.path().endsWith(u"/episodes")) {
+                next = heard.elapsed();
+            }
+        };
+        QTRY_VERIFY(heard.isValid());
+        QCoreApplication::processEvents();
         service_->checkNow();
-        QTest::qWait(600);
-        QCOMPARE(server_->requests(), asked);
         QTRY_COMPARE(told_.size(), 2);
-        QVERIFY2(since.elapsed() >= 950, qPrintable(QString::number(since.elapsed())));
+        QVERIFY2(next >= 950, qPrintable(QString::number(next)));
         QTRY_COMPARE(keptUntil(), server_->until());
 
         // The question itself, too.
-        bool limit = true;
-        server_->onChanges = [&](const QString&) -> std::optional<FakeApi::Response> {
-            if (!std::exchange(limit, false)) {
-                return std::nullopt;
-            }
-            since.start();
-            return FakeApi::Response{.status = 429, .headers = {{"Retry-After", "1"}}};
+        heard.invalidate();
+        limit = true;
+        server_->onChanges = [&](const QString&) {
+            return std::exchange(limit, false) ? std::optional(wait) : std::nullopt;
         };
-        QTRY_VERIFY(!limit);
-        const auto questions = server_->sinces.size();
-        QTRY_VERIFY(server_->sinces.size() > questions);
-        QVERIFY2(since.elapsed() >= 950, qPrintable(QString::number(since.elapsed())));
+        QTRY_VERIFY(heard.isValid());
+        QTRY_VERIFY(next >= 0);
+        QVERIFY2(next >= 950, qPrintable(QString::number(next)));
+        network_->asks = {};
     }
 
     // One the API no longer has is as written; a page of something in between is no answer.
