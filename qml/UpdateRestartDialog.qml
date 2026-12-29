@@ -22,8 +22,8 @@ ModalDialog {
         width: 412
         visible: dialog.activeCount > 0 // they may end with this open
         wrapMode: Text.Wrap
-        color: Tokens.muted
-        lineHeight: 1.4
+        color: Tokens.secondary
+        lineHeight: 1.2
         text: dialog.activeCount === 1 ? "Se detiene 1 descarga y sigue al volver."
                                        : "Se detienen " + Theme.count(dialog.activeCount) + " descargas y siguen al volver."
     }

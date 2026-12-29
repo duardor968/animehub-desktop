@@ -144,6 +144,7 @@ ModalDialog {
             text: "Todavía no hay copias en este equipo."
             color: Tokens.secondary
             wrapMode: Text.Wrap
+            lineHeight: 1.2
         }
 
         GridLayout {

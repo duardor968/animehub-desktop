@@ -38,6 +38,8 @@ ModalDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
+            color: Tokens.secondary
+            lineHeight: 1.2
             text: "Las descargas y los avisos siguen en segundo plano."
                   + (dialog.app.quitNote !== "" ? " " + dialog.app.quitNote : "")
         }

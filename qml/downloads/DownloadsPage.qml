@@ -534,6 +534,7 @@ Item {
             text: removeDialog.detail
             color: Tokens.secondary
             wrapMode: Text.Wrap
+            lineHeight: 1.2
         }
 
         footer: DialogFoot {

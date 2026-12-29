@@ -427,7 +427,7 @@ private slots:
         const auto damaged = app.view.copies().last().toMap();
         QCOMPARE(damaged.value(u"kind"_s).toString(), u"Dañada"_s);
         QVERIFY(damaged.value(u"date"_s).toString().endsWith(u"3:04"));
-        QCOMPARE(damaged.value(u"content"_s).toString(), u"Se recupera lo que se pueda leer"_s);
+        QCOMPARE(damaged.value(u"content"_s).toString(), u"Puede no recuperarse entera"_s);
         app.view.openCopyAt(damaged.value(u"path"_s).toString());
         // Of the copy, not of the library in use.
         QTRY_COMPARE(app.view.problem(),

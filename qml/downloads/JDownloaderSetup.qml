@@ -107,6 +107,8 @@ ModalDialog {
     component Line: Label {
         Layout.preferredWidth: dialog.columnWidth
         wrapMode: Text.Wrap
+        color: Tokens.secondary
+        lineHeight: 1.2
     }
     component Field: TextField {
         Layout.preferredWidth: 320

@@ -89,6 +89,7 @@ ModalDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             color: dialog.inverted ? Tokens.danger : Tokens.secondary
+            lineHeight: 1.2
             text: dialog.inverted ? "El episodio inicial no puede ser mayor que el final."
                   : dialog.count === 0 ? "Ya está todo en disco o en Descargas"
                   : (dialog.count === 1 ? "1 episodio, en:" : Theme.count(dialog.count) + " episodios, en:")

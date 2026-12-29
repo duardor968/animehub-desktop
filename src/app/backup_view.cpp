@@ -49,7 +49,7 @@ QString kindText(BackupKind kind) {
 
 // What it holds, or what can be expected of one in pieces.
 QString heldText(const BackupManifest& copy) {
-    return copy.kind == BackupKind::Damaged ? QStringLiteral("Se recupera lo que se pueda leer")
+    return copy.kind == BackupKind::Damaged ? QStringLiteral("Puede no recuperarse entera")
                                             : BackupView::contentText(copy);
 }
 
