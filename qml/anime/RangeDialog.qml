@@ -90,7 +90,7 @@ ModalDialog {
             wrapMode: Text.Wrap
             color: dialog.inverted ? Tokens.danger : Tokens.secondary
             text: dialog.inverted ? "El episodio inicial no puede ser mayor que el final."
-                  : dialog.count === 0 ? "Ya está todo en disco o en la cola"
+                  : dialog.count === 0 ? "Ya está todo en disco o en Descargas"
                   : (dialog.count === 1 ? "1 episodio, en:" : dialog.count + " episodios, en:")
         }
 

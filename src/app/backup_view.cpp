@@ -261,7 +261,7 @@ QString BackupView::leftOutText() {
     return QStringLiteral(
         "La copia guarda la biblioteca, los episodios vistos, los ajustes y la ruta de cada vídeo "
         "descargado. No incluye los vídeos, las cuentas y contraseñas, los dispositivos "
-        "vinculados, la cola ni la carpeta de descargas, el proxy ni la conexión con "
+        "vinculados, las descargas sin terminar ni su carpeta, el proxy ni la conexión con "
         "JDownloader.");
 }
 
@@ -368,8 +368,8 @@ QVariantMap BackupView::restoring() const {
             {QStringLiteral("current"), current_},
             {QStringLiteral("note"),
              QStringLiteral("Sustituye tu biblioteca y tus ajustes. Antes se guarda una copia de "
-                            "lo que tienes ahora, y la cola de descargas de este equipo se queda "
-                            "como está. AnimeHub se cerrará y volverá a abrirse.")}};
+                            "lo que tienes ahora, y las descargas de este equipo se quedan como "
+                            "están. AnimeHub se cerrará y volverá a abrirse.")}};
 }
 
 void BackupView::restore() {
