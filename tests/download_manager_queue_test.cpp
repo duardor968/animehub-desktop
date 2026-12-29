@@ -2443,6 +2443,16 @@ private slots:
         QCOMPARE(f_.taskFor(kFrieren, 3)->bytesDone, half);
     }
 
+    // Nor is anything given up, or stopped, for a disk that does not say its room.
+    void aDiskThatDoesNotSayItsRoomStopsNothing() {
+        const auto [removed, partials] = removeHalfDone({1});
+        room_ = [] { return qint64(-1); };
+        const auto id = downloadBebop();
+        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->active(), kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Completed);
+        QCOMPARE(QFileInfo(partials[1]).size(), megaEncrypted().size() / 2);
+    }
+
     // Red zone: bytes that would not make enough room are not given up for nothing.
     void noUndoIsLostForRoomThatWouldNotBeEnough() {
         const auto half = megaEncrypted().size() / 2;

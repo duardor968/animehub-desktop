@@ -119,8 +119,7 @@ QStringList partialsOf(const QString& final_path) {
 constexpr qint64 kUnknownRoom = std::numeric_limits<qint64>::max();
 
 qint64 freeSpaceAt(const QString& folder) {
-    const QStorageInfo storage(folder);
-    return storage.isValid() ? storage.bytesAvailable() : kUnknownRoom;
+    return QStorageInfo(folder).bytesAvailable();
 }
 
 // Whether the task is to take room on its disk: not what waits for the person to try it again, nor
@@ -186,9 +185,11 @@ bool holdsAdded(TaskOrigin origin, EnqueuePolicy policy, const DownloadSettings&
 DownloadManager::DownloadManager(Services services, std::function<DownloadSettings()> settings,
                                  QObject* parent)
     : QObject(parent), services_(std::move(services)), settings_(std::move(settings)) {
-    if (!services_.freeSpace) {
-        services_.freeSpace = freeSpaceAt;
-    }
+    services_.freeSpace = [read = services_.freeSpace ? services_.freeSpace
+                                                      : freeSpaceAt](const QString& folder) {
+        const auto bytes = read(folder);
+        return bytes < 0 ? kUnknownRoom : bytes;
+    };
     jd_network_.setProxy(QNetworkProxy::NoProxy);
     poll_timer_.setInterval(services_.pollInterval);
     connect(&poll_timer_, &QTimer::timeout, this, &DownloadManager::poll);

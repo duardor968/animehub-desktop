@@ -97,7 +97,8 @@ public:
         std::chrono::milliseconds saveRetryInterval = std::chrono::seconds(5);
         // How long the partial files of what removeAll() took out wait for putBack().
         std::chrono::milliseconds undoTime = std::chrono::seconds(60);
-        // The free bytes of the disk a folder is on; the disk's own answer when not given.
+        // The free bytes of the disk a folder is on, below zero when it does not say; the disk's
+        // own answer when not given.
         std::function<qint64(const QString& folder)> freeSpace;
     };
 

@@ -1827,6 +1827,8 @@ private slots:
         f.reloadManager();
         // Nothing is known of it: a disk that is full says so all the same.
         QCOMPARE(f.missingSpace(b), kMargin);
+        room = -1; // one that does not say it: nothing is known, nothing is told
+        QCOMPARE(f.missingSpace(b), 0);
         room = kMargin;
         QCOMPARE(f.missingSpace(b), 0);
         room = 0;
