@@ -472,9 +472,7 @@ ApplicationWindow {
         id: toast
         onYielded: window.takeKeyboard()
         readonly property bool selectionBarVisible:
-            (tabs.currentIndex === 0 && (libraryPage?.selectionBarVisible === true
-                                         || (libraryPage?.selected ?? "") !== ""
-                                            && window.app.libraryAnime.episodes.selectedCount > 0))
+            (tabs.currentIndex === 0 && libraryPage?.selectionBarVisible === true)
             || (tabs.currentIndex === 1 && catalogPage?.selectionBarVisible === true)
         // Over a dialog it goes to the top of the window: a dialog has its buttons at its foot. It
         // stays there until it leaves, should the dialog close before.

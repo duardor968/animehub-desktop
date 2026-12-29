@@ -391,7 +391,7 @@ def adding(app):
     app.until("nothing left there", lambda: not app.sees("Más tarde", role="Heading"))
     app.click("Deshacer")
     app.until("all of it back", lambda: held(THIRD) == 12)
-    app.click("Descargar todo (12)")
+    app.click(f"Descargar, {THIRD}")
     app.until("all in line", lambda: held(THIRD) == 0 and not app.sees("Más tarde", role="Heading"))
 
 
@@ -499,6 +499,21 @@ def moving_to_later(app):
     app.key("Esc")
     app.key("Ctrl+z")
     app.until("back in the queue", lambda: held(FIRST) == 0)
+
+    app.click("Más opciones")
+    app.choose(move)
+    app.until("all of it again", lambda: held(FIRST) == 8)
+    app.click("Más opciones")
+    app.choose("Elegir episodios…")
+    app.settle()
+    bar, notice = (app.find(type=kind)[0]["box"] for kind in ("SelectionBar", "Toast"))
+    expect(notice[1] + notice[3] <= bar[1], f"the notice over the bar of the chosen ones, not {notice} on {bar}")
+    app.key("Esc")
+    app.page("Descargas")
+    whole = lambda: app.sees("Descargar todo (8)")  # noqa: E731
+    expect(not whole(), "with one work alone there, its row says it all")
+    app.js("laterFolded = true", name="downloadsPage")
+    app.until("folded, its heading does", whole)
 
 
 @flow("anime-steady", transfers=True, prepare=slow_downloads,

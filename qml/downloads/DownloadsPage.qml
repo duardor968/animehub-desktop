@@ -385,7 +385,10 @@ Item {
                     page.release()
                     page.laterFolded = !page.laterFolded
                 }
-                tools: LaterTools { later: page.later }
+                tools: LaterTools {
+                    later: page.later
+                    unfolded: !page.laterFolded
+                }
             }
 
             Column {

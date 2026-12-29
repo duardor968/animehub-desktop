@@ -8,6 +8,8 @@ Row {
     id: root
 
     required property LaterView later
+    // The section's rows are on view.
+    property bool unfolded: true
 
     spacing: 2
     rightPadding: -6 // ends where its rows do
@@ -28,7 +30,7 @@ Row {
         }
     }
     Button {
-        visible: root.later.ready > 1
+        visible: root.later.ready > 1 && !(root.unfolded && root.later.series.count === 1) // its row has it
         flat: true
         text: "Descargar todo (" + root.later.ready + ")"
         icon.source: Theme.source(Theme.icon.download)

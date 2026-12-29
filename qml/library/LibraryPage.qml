@@ -83,6 +83,7 @@ Item {
 
     // Something floats over the foot of the page.
     readonly property bool selectionBarVisible: beside.pane === 3 && (gridPane.item as LibraryGrid)?.selecting === true
+                                                || beside.pane === 1 && animePage?.selecting === true
     readonly property AnimePage animePage: animePane.item as AnimePage
     readonly property FranchisePage franchisePage: franchisePane.item as FranchisePage
 

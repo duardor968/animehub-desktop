@@ -63,7 +63,8 @@ Column {
         width: root.width
         title: root.title
         count: root.series.count
-        details: later ? [[later.summary], [later.problem, Tokens.danger]] : []
+        // Of one work, its row says it.
+        details: later && (series.count > 1 || root.folded) ? [[later.summary], [later.problem, Tokens.danger]] : []
         folded: root.folded
         onToggled: root.foldToggled()
     }
