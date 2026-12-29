@@ -699,6 +699,11 @@ def downloads_scheduled(app, shot):
     shot(app, "minute")
     app.key("Space")
     shot(app, "minutes")
+    app.key("Esc", "Esc")
+    app.click(name="scheduleTriggerButton")
+    app.click("Empezar a las")
+    app.click("Empezar: +1 h")
+    shot(app, "once")
 
 
 def queue(*changes):
