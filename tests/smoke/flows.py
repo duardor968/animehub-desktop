@@ -3903,6 +3903,15 @@ def storage(app):
     app.until("told once", lambda: len(app.find("2 episodios recuperados", type="Toast")) == 1)
     expect(len(app.find(type="Toast")) == 1, "and nothing else")
     app.until("the same figures again", lambda: app.js("app.storage.totalText") == before)
+    # From another category it is told once too, by the window.
+    clean("Yoru no Zakkaya")
+    app.click("General", in_=rows_of("Categorías"))
+    app.key("Ctrl+z")
+    app.until("back from there", lambda: len(files(app, "Yoru no Zakkaya")) == 2)
+    app.until("told there", lambda: app.sees("2 episodios recuperados", type="Toast"))
+    expect(len(app.find(type="Toast")) == 1, "once")
+    app.click("Almacenamiento", in_=rows_of("Categorías"))
+    app.until("the same figures there", lambda: app.js("app.storage.totalText") == before)
     # Taken back with its button, the one before is not it, though it says the same.
     clean("El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas")
     left = videos()

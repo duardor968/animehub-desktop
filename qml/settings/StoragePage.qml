@@ -52,7 +52,12 @@ Item {
             app.backup.refreshFiles()
     }
 
-    onShownChanged: follow()
+    onShownChanged: {
+        follow()
+        // Over the other categories too, it would outlive what it offers. It is still at the start.
+        if (!shown && outcome.actionText === "Deshacer")
+            outcome.hide()
+    }
     Component.onCompleted: follow()
     Component.onDestruction: storage.active = false
     // Out of the selection before out of Ajustes.
@@ -64,6 +69,8 @@ Item {
 
     Connections {
         target: page.storage
+        // From another category it is the window that says it.
+        enabled: page.shown
         function onMessage(text, problem) { outcome.show(text, problem) }
         // At its start the page says the same, with the same button.
         function onUndoable(text) {
