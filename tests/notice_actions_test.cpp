@@ -25,7 +25,7 @@ private:
     bool update_ready_ = true;
     std::expected<void, QString> playback_;
 
-    void click(Kind kind, const QList<NoticeTarget::Episodes>& items = {}) {
+    void click(Kind kind, const QList<NoticeTarget::Episodes>& items = {}, bool confirm = false) {
         seen_.clear();
         followed_.clear();
         const auto see = [this](const QString& what) {
@@ -74,6 +74,10 @@ private:
                  },
              .downloadUpdate = [this] { return update_ready_; }})
             .run(NoticeTarget{.kind = kind, .items = items}.text());
+        if (confirm) {
+            QVERIFY(followed_.isEmpty());
+            requests.confirm(); // the actions lived for the click alone
+        }
     }
 
     QString put(const QString& slug, double number) {
@@ -153,6 +157,19 @@ private slots:
         click(Kind::Download, {{kFrieren, {11, 12}}});
         QCOMPARE(seen_, (QStringList{u"downloads"_s, u"Los episodios ya están en la cola"_s}));
         QCOMPARE(f_.manager->tasks().size(), 3);
+    }
+
+    void downloadingManyIsAskedFirstAndDoneOnceConfirmed() {
+        QList<double> many;
+        for (int number = 1; number <= DownloadRequests::kConfirmFrom; ++number) {
+            many.append(number);
+        }
+        click(Kind::Download, {{kFrieren, many}});
+        QVERIFY(f_.manager->tasks().isEmpty());
+        QVERIFY(followed_.isEmpty());
+        click(Kind::Download, {{kFrieren, many}}, true);
+        QCOMPARE(f_.manager->tasks().size(), many.size());
+        QCOMPARE(followed_, QStringList{kFrieren});
     }
 
     void downloadingWhatIsAlreadyThereSaysSo() {

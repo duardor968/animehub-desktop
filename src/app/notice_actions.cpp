@@ -135,8 +135,9 @@ void NoticeActions::download(const QList<NoticeTarget::Episodes>& items) const {
                       .title = anime->title,
                       .numbers = missing,
                       .single = anime->episodeCount.value_or(0) == 1,
-                      .join = [this, slug = item.slug]() -> library::Stored<void> {
-                          host_.follow(slug);
+                      // Asked first, it is done once these actions are gone.
+                      .join = [follow = host_.follow, slug = item.slug]() -> library::Stored<void> {
+                          follow(slug);
                           return {};
                       }});
     }
