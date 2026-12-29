@@ -320,7 +320,8 @@ void UpNextView::summarize() {
         }
         now.playable = now.playable || row.action == kPlay;
         now.missing += row.action == kDownload ? 1 : 0;
-        downloading = downloading || (row.task && row.task->active());
+        downloading = downloading ||
+                      (row.task && row.task->inQueue() && row.task->state != TaskState::Failed);
         lost = lost && row.action == kDownload && row.problem;
     }
     if (left > 0) {

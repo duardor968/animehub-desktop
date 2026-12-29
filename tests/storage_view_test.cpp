@@ -443,6 +443,32 @@ private slots:
                                 "en un archivo."));
     }
 
+    // Another copy of one that is watched: only what is in the queue keeps the one there is.
+    void whatWaitsForLaterCanGo() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        const auto path = fixture.keep(kA, 1);
+        fixture.manager->setQueueRunning(false);
+        QVERIFY(fixture.manager->enqueue(kA, 1, QStringLiteral("Anime"),
+                                         downloads::TaskOrigin::Manual));
+        const auto id = fixture.manager->activeTaskFor(kA, 1)->id;
+        page.show();
+        QCOMPARE(page.view->recoverableCount(), 0);
+        fixture.manager->moveToLater({id});
+        QTRY_COMPARE(page.view->recoverableCount(), 1);
+        fixture.manager->release({id});
+        QTRY_COMPARE(page.view->recoverableCount(), 0);
+        fixture.manager->moveToLater({id});
+        QTRY_COMPARE(page.view->recoverableCount(), 1);
+        page.view->cleanAll();
+        QSignalSpy undoable(page.view.get(), &StorageView::undoable);
+        page.view->confirm();
+        QVERIFY(undoable.wait());
+        QVERIFY(!QFile::exists(path));
+        QCOMPARE(fixture.manager->heldCount(), 1);
+    }
+
     // It follows the library while it is on view, and reads nothing while it is not.
     void followsTheLibraryOnlyOnView() {
         Page page;

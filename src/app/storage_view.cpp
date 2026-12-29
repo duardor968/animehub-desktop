@@ -80,8 +80,9 @@ StorageView::StorageView(library::LibraryService& library, const LibraryModel& m
     connect(&downloads_, &downloads::DownloadManager::taskAdded, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskRemoved, this, soon);
     connect(&downloads_, &downloads::DownloadManager::taskChanged, this, [this, soon](qint64 id) {
+        // Out of the queue or into it.
         if (const auto task = downloads_.task(id);
-            task && task->state == downloads::TaskState::Cancelled) {
+            task && (!task->inQueue() || task->state == downloads::TaskState::Queued)) {
             soon();
         }
     });
@@ -112,7 +113,8 @@ void StorageView::setActive(bool active) {
 library::CleanupRules StorageView::rules() const {
     return {.downloadDirectory = directory_(),
             .queued = [&downloads = downloads_](const QString& slug, double number) {
-                return downloads.activeTaskFor(slug, number).has_value();
+                const auto task = downloads.activeTaskFor(slug, number);
+                return task && task->inQueue();
             }};
 }
 

@@ -780,6 +780,24 @@ private slots:
         QCOMPARE(refused(), (QStringList{u"keep_ahead.keep/%1/1"_s.arg(kFrieren)}));
     }
 
+    // Left for later, another copy of a watched one is not on its way: the one there is goes.
+    void whatWaitsForLaterDoesNotKeepTheWatchedOne() {
+        for (const double number : {1, 2, 3}) {
+            store(number);
+        }
+        QVERIFY(keep_->setRule(kFrieren, {.episodes = 1, .binWatched = true}));
+        settle();
+        for (const double number : {1, 2}) {
+            QVERIFY(f_.manager->enqueue(kFrieren, number, titleOf(kFrieren), TaskOrigin::Manual));
+        }
+        f_.manager->moveToLater({taskId(1)});
+        watch(1);
+        watch(2);
+        QVERIFY(!QFile::exists(pathOf(1)));
+        watch(3);
+        QVERIFY(QFile::exists(pathOf(2))); // in the queue
+    }
+
     // Closed before anyone saw the notice, it is given at the next start, with its undo.
     void whatWentToTheBinIsRememberedUntilTold() {
         for (const double number : {1, 2, 3}) {

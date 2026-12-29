@@ -1037,7 +1037,8 @@ std::optional<BinnedEpisodes> KeepAhead::bin(const QString& slug, const QString&
 
 bool KeepAhead::mayGo(const QString& slug, const EpisodeState& episode,
                       const QString& directory) const {
-    if (directory.isEmpty() || services_.downloads.activeTaskFor(slug, episode.number)) {
+    const auto task = services_.downloads.activeTaskFor(slug, episode.number);
+    if (directory.isEmpty() || (task && task->inQueue())) {
         return false;
     }
     const auto& repository = services_.library.repository();

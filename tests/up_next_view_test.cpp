@@ -336,6 +336,11 @@ private slots:
     void whyNothingPlays() {
         view_->append(kDandadan, {1});
         QCOMPARE(view_->blocked(), QStringLiteral("Ningún episodio está descargado"));
+        // Left for later, nothing of it is on its way.
+        f_->starts = false;
+        QVERIFY(f_->manager->enqueue(kDandadan, 1, kDandadan, downloads::TaskOrigin::Manual));
+        QTRY_COMPARE(rows().first(), QStringLiteral("dandadan 1 · En Descargas [start]"));
+        QCOMPARE(view_->blocked(), QStringLiteral("Ningún episodio está descargado"));
         view_->remove(0);
         QCOMPARE(view_->blocked(), QString());
         const auto gone = f_->keep(kFrieren, 1);
