@@ -31,10 +31,10 @@ Item {
     function focusTitle(reason) { (works.headerItem as Head)?.focusTitle(reason ?? InputModality.reason) }
     function group() { return { id: franchise.id, title: franchise.title, works: slugs } }
     function act(slug, action) {
-        if (action === "retry")
-            model.retryDownloads(slug)
+        if (action === "play")
+            app.continueWatching(slug)
         else
-            app.continueWatching(slug) // plays its next episode, or brings it to disk
+            model.act(slug)
     }
 
     // Another franchise, or this one opened again, from its beginning; back to it, as it was left.
@@ -94,7 +94,7 @@ Item {
             icon.source: Theme.source(step === "play" ? Theme.icon.play
                                       : step === "retry" ? Theme.icon.retry : Theme.icon.download)
             Accessible.name: text + ", " + (root.franchise.nextLine ?? "")
-            onClicked: root.act(root.franchise.nextSlug, step)
+            onClicked: root.app.continueWatching(root.franchise.nextSlug)
         }
         ToolButton {
             id: more

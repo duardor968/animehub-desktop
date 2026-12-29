@@ -227,7 +227,7 @@ public:
 
     Q_INVOKABLE void openLibraryAnime(const QString& slug);
     Q_INVOKABLE void openCatalogAnime(const QString& slug);
-    // Plays the episode the anime resumes at if it is on disk; otherwise downloads it.
+    // Plays the episode the anime resumes at if it is on disk; otherwise brings it there.
     Q_INVOKABLE void continueWatching(const QString& slug);
     Q_INVOKABLE void requestClose();
     Q_INVOKABLE void closeTo(AppSettings::CloseAction action, bool remember);

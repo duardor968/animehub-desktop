@@ -1032,6 +1032,19 @@ QString AnimeView::batchDownloadText() const {
         later, rest ? QStringLiteral("restantes") : QStringLiteral("todo"), count);
 }
 
+QString AnimeView::missingText() const {
+    const auto& [numbers, later] = summary_.missing;
+    const auto& unwatched = summary_.unwatchedMissing;
+    if (unwatched.numbers == numbers) {
+        return batchDownloadText();
+    }
+    // Those left for later are what the button starts: these are the watched ones alone.
+    const bool also = !unwatched.numbers.isEmpty() && unwatched.later == later;
+    return display::downloadLabel(
+        later, also ? QStringLiteral("también los vistos") : QStringLiteral("vistos"),
+        static_cast<int>(numbers.size()));
+}
+
 // "Descargar ep. 9", or a work of one file by what it is.
 QString AnimeView::downloadText(double number) const {
     const bool later = requests_.later() && !episodes_.task(number);

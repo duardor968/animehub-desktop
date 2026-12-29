@@ -1160,7 +1160,7 @@ void AppController::continueWatching(const QString& slug) {
         }
         return;
     }
-    library_model_->downloadWork(slug, anime.title, anime.posterUrl, {number});
+    library_model_->bring(anime);
 }
 
 void AppController::follow(const QString& slug) {

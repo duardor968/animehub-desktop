@@ -126,6 +126,9 @@ class AnimeView final : public QObject {
     Q_PROPERTY(int missingCount READ missingCount NOTIFY actionChanged)
     Q_PROPERTY(int unwatchedMissingCount READ unwatchedMissingCount NOTIFY actionChanged)
     Q_PROPERTY(bool missingLater READ missingLater NOTIFY actionChanged FINAL)
+    // What asking for all of them says, the button's own text when they are the same ones:
+    // "Descargar también los vistos (12)", "Añadir vistos a descargas (4)".
+    Q_PROPERTY(QString missingText READ missingText NOTIFY actionChanged FINAL)
     Q_PROPERTY(double firstMissing READ firstMissing NOTIFY actionChanged)
     Q_PROPERTY(double firstNumber READ firstNumber NOTIFY actionChanged)
     Q_PROPERTY(double lastNumber READ lastNumber NOTIFY actionChanged)
@@ -258,6 +261,7 @@ public:
     [[nodiscard]] double primaryProgress() const;
     [[nodiscard]] bool showSecondaryDownload() const;
     [[nodiscard]] QString batchDownloadText() const;
+    [[nodiscard]] QString missingText() const;
     [[nodiscard]] int missingCount() const {
         return static_cast<int>(summary_.missing.numbers.size());
     }

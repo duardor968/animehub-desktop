@@ -75,13 +75,10 @@ FocusScope {
             activated(slug)
     }
     function act(slug, action) {
-        if (action === "play") {
+        if (action === "play")
             app.continueWatching(slug)
-        } else if (action === "retry") {
-            library.retryDownloads(slug)
-        } else {
-            library.downloadPendingOf(slug)
-        }
+        else
+            library.act(slug)
     }
     function openMenu(row, anchor) {
         if (row.isGroup)

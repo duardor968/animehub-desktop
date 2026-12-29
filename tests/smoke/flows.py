@@ -1930,6 +1930,17 @@ def franchise(app):
     expect(app.js("count", **works) == 4, "it back in its place")
 
 
+@flow("franchise-downloads", settings={"downloads/queueRunning": "false"}, transfers=True)
+def franchise_downloads(app):
+    """The poster of a work in its franchise downloads all that its button says."""
+    title, works = "Minatogawa Rowing", rows_of("Animes de la franquicia")
+    app.click(title, role="ListItem")
+    app.hover(like="Minatogawa Rowing 2,", in_=works)
+    app.press(like="Descargar 6 ep.", in_=works)
+    app.until("all six", lambda: states(app, "Minatogawa Rowing 2") == dict.fromkeys(range(7, 13), "queued"))
+    expect(told(app) == "6 episodios de Minatogawa Rowing 2 en cola. La cola está en pausa", f"said, not {told(app)}")
+
+
 @flow("franchise-bar")
 def franchise_bar(app):
     """What to do with a long franchise stays at hand down its page, for the pointer and the keyboard."""
@@ -2124,10 +2135,12 @@ def chosen(app):
     app.click(like="Fuyu no Denwa", in_=WORKS)
     expect(app.sees("1 franquicia · 5 animes", in_=CHOSEN), "one more anime")
     facts = app.js("facts", type="SelectionActions")
-    left, whole = int(facts["missing"]), int(facts["whole"])
+    left, more = int(facts["missing"]), facts["wholeText"]
+    whole = int(re.search(r"\((\d+)\)$", more)[1])
     expect(0 < left < whole, f"some left and some watched, not {left} and {whole}")
+    expect(more == f"Descargar también los vistos ({whole})", f"the watched ones too, not {more}")
     app.click("Más opciones", in_=CHOSEN)
-    app.choose(f"Descargar también los vistos ({whole})")
+    app.choose(more)
     expect(app.sees(f"¿Descargar {whole} episodios?"), "it asked first")
     app.click("Cancelar")
     app.click(f"Descargar restantes ({left})", type="Button", in_=CHOSEN)

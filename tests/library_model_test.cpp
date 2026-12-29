@@ -593,7 +593,7 @@ private slots:
         };
         QCOMPARE(text(selected, "chosen"), QStringLiteral("2 animes"));
         QCOMPARE(text(selected, "downloadText"), QStringLiteral("Descargar restantes (4)"));
-        QCOMPARE(selected.value(QStringLiteral("whole")).toInt(), 5);
+        QCOMPARE(text(selected, "wholeText"), QStringLiteral("Descargar también los vistos (5)"));
         QCOMPARE(text(model.selection({b}), "downloadText"), QStringLiteral("Descargar todo (2)"));
         QCOMPARE(text(model.selection({b}), "chosen"), QStringLiteral("1 anime"));
         QCOMPARE(model.selection({c}).value(QStringLiteral("missing")).toInt(), 0);
@@ -650,11 +650,12 @@ private slots:
         QTRY_VERIFY(!model.selection({a}).value(QStringLiteral("watchLater")).toBool());
         QTRY_COMPARE(model.selection({a, b}).value(QStringLiteral("missing")).toInt(), 0);
         // The watched ones, which that left out.
-        QCOMPARE(model.selection({a, b, c}).value(QStringLiteral("whole")).toInt(), 3);
+        QCOMPARE(text(model.selection({a, b, c}), "wholeText"),
+                 QStringLiteral("Descargar vistos (3)"));
         model.downloadWorks({a, b, c}, true);
         QCOMPARE(told.takeLast().first().toString(),
                  QStringLiteral("3 episodios de 3 animes en cola. La cola está en pausa"));
-        QTRY_COMPARE(model.selection({a, b, c}).value(QStringLiteral("whole")).toInt(), 0);
+        QTRY_COMPARE(text(model.selection({a, b, c}), "wholeText"), QString());
 
         QVERIFY(model.removePersonal({c}));
         QCOMPARE(message.takeLast().first().toString(),
@@ -2484,6 +2485,163 @@ private slots:
         QVERIFY(world.manager->queueRunning());
         QCOMPARE(world.manager->activeTaskFor(QStringLiteral("before"), 1)->state,
                  downloads::TaskState::Queued);
+    }
+
+    // What the bar of the chosen ones says is what it asks for: with the ones left for later, and
+    // with the watched ones.
+    void theChosenOnesDownloadWhatTheirBarSays_data() {
+        QTest::addColumn<QList<double>>("held");
+        QTest::addColumn<bool>("later"); // what is asked for is left for later
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("whole");
+        using Held = QList<double>;
+        const auto left = QStringLiteral("Añadir restantes a descargas (%1)");
+        QTest::newRow("nothing held")
+            << Held{} << true << left.arg(2)
+            << QStringLiteral("Añadir también los vistos a descargas (4)");
+        QTest::newRow("one held") << Held{3} << true << QStringLiteral("Añadir ep. 4 a descargas")
+                                  << QStringLiteral("Añadir también los vistos a descargas (3)");
+        QTest::newRow("all of them held")
+            << Held{3, 4} << true << QStringLiteral("Descargar restantes (2)")
+            << QStringLiteral("Añadir vistos a descargas (2)");
+        QTest::newRow("the watched ones too")
+            << Held{1, 2, 3, 4} << true << QStringLiteral("Descargar restantes (2)")
+            << QStringLiteral("Descargar también los vistos (4)");
+        QTest::newRow("the watched ones alone") << Held{1, 2} << true << left.arg(2) << QString();
+        QTest::newRow("the watched ones alone, and nothing for later")
+            << Held{1, 2} << false << QStringLiteral("Descargar restantes (2)")
+            << QStringLiteral("Descargar también los vistos (4)");
+        QTest::newRow("to start at once")
+            << Held{3} << false << QStringLiteral("Descargar restantes (2)")
+            << QStringLiteral("Descargar también los vistos (4)");
+    }
+    void theChosenOnesDownloadWhatTheirBarSays() {
+        QFETCH(QList<double>, held);
+        QFETCH(bool, later);
+        QFETCH(QString, text);
+        QFETCH(QString, whole);
+        const auto run = QStringLiteral("run");
+        for (const bool watched_too : {false, true}) {
+            LibraryFixture world;
+            QVERIFY(world.add(run, QStringLiteral("Run"), 4, 2));
+            world.manager->setQueueRunning(false);
+            world.starts = false;
+            if (!held.isEmpty()) {
+                QVERIFY(world.manager->enqueueMany(run, held, QStringLiteral("Run"),
+                                                   downloads::TaskOrigin::Manual));
+            }
+            world.starts = !later;
+            LibraryModel model(*world.service, *world.manager, *world.api);
+            const auto facts = model.selection({run});
+            QCOMPARE(facts.value(QStringLiteral("downloadText")).toString(), text);
+            QCOMPARE(facts.value(QStringLiteral("wholeText")).toString(), whole);
+
+            const auto said = watched_too ? whole : text;
+            if (said.isEmpty()) {
+                continue; // it is not offered
+            }
+            const bool adds = said.startsWith(QStringLiteral("Añadir"));
+            static const QRegularExpression figure(QStringLiteral("\\((\\d+)\\)$"));
+            const auto count = figure.match(said).captured(1);
+            const auto before = world.manager->heldCount();
+            const auto line = [&world] {
+                return std::ranges::count_if(world.manager->tasks(), &downloads::Task::inQueue);
+            };
+            model.downloadWorks({run}, watched_too);
+            const auto done = adds ? world.manager->heldCount() - before : line();
+            QCOMPARE(done, count.isEmpty() ? 1 : count.toInt());
+            QCOMPARE(adds ? line() : 0, 0);
+        }
+    }
+
+    // Everything it lacks is watched: that is what the bar says, with no "also" behind it.
+    void theChosenOnesAllWatchedSayIt() {
+        const auto run = QStringLiteral("run");
+        LibraryFixture world;
+        QVERIFY(world.add(run, QStringLiteral("Run"), 3, 3));
+        world.manager->setQueueRunning(false);
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        const auto said = [&](const char* key) {
+            return model.selection({run}).value(QLatin1StringView(key)).toString();
+        };
+        QCOMPARE(said("wholeText"), QStringLiteral("Descargar vistos (3)"));
+        world.starts = false;
+        QVERIFY(world.manager->enqueueMany(run, {1, 2, 3}, QStringLiteral("Run"),
+                                           downloads::TaskOrigin::Manual));
+        emit world.manager->addingChanged();
+        QTRY_COMPARE(said("downloadText"), QStringLiteral("Descargar vistos (3)"));
+        QCOMPARE(said("wholeText"), QString());
+    }
+
+    // The button of a franchise does what it says with the episode it goes on with, however its
+    // download is; the queue does not move, nor anything else of the work.
+    void theNextOfAFranchiseIsBroughtAsItsButtonSays_data() {
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("then");
+        const auto row = [](const char* state, const char* action, const char* text,
+                            const char* then) {
+            QTest::newRow(state) << QString::fromLatin1(state) << QString::fromLatin1(action)
+                                 << QString::fromUtf8(text) << QString::fromLatin1(then);
+        };
+        row("nothing", "download", "Añadir ep. 1 a descargas", "held");
+        row("held", "start", "Descargar ep. 1", "queued");
+        row("paused", "resume", "Reanudar ep. 1", "queued");
+        row("failed", "retry", "Reintentar ep. 1", "queued");
+    }
+    void theNextOfAFranchiseIsBroughtAsItsButtonSays() {
+        QFETCH(QString, state);
+        QFETCH(QString, action);
+        QFETCH(QString, text);
+        QFETCH(QString, then);
+        const auto run = QStringLiteral("run");
+        LibraryFixture world;
+        QVERIFY(world.add(run, QStringLiteral("Run"), 3));
+        QVERIFY(world.add(QStringLiteral("two"), QStringLiteral("Run 2"), 2));
+        world.manager->setQueueRunning(false);
+        const auto task = [&] { return world.manager->activeTaskFor(run, 1); };
+        if (state != u"nothing") {
+            auto stored = world.queue->create(run, 1, QStringLiteral("Run"), api::Audio::Sub,
+                                              downloads::TaskOrigin::Manual, world.downloads);
+            QVERIFY(stored);
+            stored->state =
+                state == u"failed" ? downloads::TaskState::Failed : downloads::TaskState::Paused;
+            stored->held = state == u"held";
+            QVERIFY(world.queue->save(*stored));
+        }
+        world.manager->start(true);
+        world.starts = false;
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QVERIFY(model.createFranchise(QStringLiteral("Runs"), {run, QStringLiteral("two")}));
+        QCOMPARE(model.franchise().value(QStringLiteral("nextAction")).toString(), action);
+        QCOMPARE(model.franchise().value(QStringLiteral("nextText")).toString(), text);
+        model.bring((*world.repo->entry(run)).value());
+        QVERIFY(task());
+        QCOMPARE(task()->held, then == u"held");
+        QCOMPARE(task()->state == downloads::TaskState::Queued, then == u"queued");
+        QCOMPARE(world.manager->tasks().size(), 1);
+        QVERIFY(!world.manager->queueRunning());
+    }
+
+    // The button of a card asks for all it says, wherever the card is.
+    void aCardDownloadsWhatItsButtonSays() {
+        const auto run = QStringLiteral("run");
+        LibraryFixture world;
+        QVERIFY(world.add(run, QStringLiteral("Run"), 4, 1));
+        world.manager->setQueueRunning(false);
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        const auto text = [&] {
+            for (int row = 0; row < model.rowCount(); ++row) {
+                if (model.index(row).data(LibraryModel::SlugRole).toString() == run) {
+                    return model.index(row).data(LibraryModel::ActionTextRole).toString();
+                }
+            }
+            return QString();
+        };
+        QCOMPARE(text(), QStringLiteral("Descargar 3 ep."));
+        model.act(run);
+        QCOMPARE(world.manager->tasks().size(), 3);
     }
 
     // The menu of a card says what it added and whether it waits.

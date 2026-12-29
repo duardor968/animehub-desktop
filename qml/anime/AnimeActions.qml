@@ -346,12 +346,9 @@ Flow {
         // stays it may not be there.
         MenuEntry {
             id: missingEntry
-            readonly property int unwatched: root.view.unwatchedMissingCount
             wanted: !root.view.single && root.view.missingCount > 0
-                    && (unwatched < root.view.missingCount || !root.downloads)
-            text: unwatched === root.view.missingCount ? root.view.batchDownloadText
-                  : Theme.downloadLabel(unwatched === 0 ? "vistos" : "también los vistos", root.view.missingLater)
-                    + " (" + root.view.missingCount + ")"
+                    && (text !== root.view.batchDownloadText || !root.downloads)
+            text: root.view.missingText
             onTriggered: root.view.downloadMissing()
         }
         MenuEntry {

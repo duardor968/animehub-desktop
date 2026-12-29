@@ -162,7 +162,7 @@ Item {
         // The button leaves out what is watched.
         MenuEntry {
             id: wholeEntry
-            wanted: !root.archive && root.facts.whole > root.facts.missing
+            wanted: !root.archive && text !== ""
             text: root.facts.wholeText ?? ""
             onTriggered: root.library.downloadWorks(root.slugs, true)
         }

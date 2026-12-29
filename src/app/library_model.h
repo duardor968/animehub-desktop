@@ -261,8 +261,8 @@ public:
     Q_INVOKABLE QVariantList sampleWorks() const;
     // What they are, as the page shows them (`chosen`, and `animes` alone where that is long), and
     // what can be done with them: `missing`, the unwatched episodes to download, by its name
-    // (`downloadText`); `whole`, with the watched ones too, by its own (`wholeText`); `favorite`
-    // and `watchLater` when all of them are, and `title` with a single one.
+    // (`downloadText`), and `wholeText` with the watched ones too, empty when they are the same
+    // ones; `favorite` and `watchLater` when all of them are, and `title` with a single one.
     Q_INVOKABLE QVariantMap selection(const QStringList& slugs) const;
     Q_INVOKABLE void setFavorite(const QStringList& slugs, bool favorite);
     Q_INVOKABLE void setWatchLater(const QStringList& slugs, bool later);
@@ -379,6 +379,10 @@ public:
     Q_INVOKABLE void addForLater(const QString& slug, const QString& title, const QUrl& poster);
     Q_INVOKABLE void downloadWork(const QString& slug, const QString& title, const QUrl& poster,
                                   const QList<double>& numbers);
+    // What the button of its card does, by `action`: retry what failed, or ask for what it lacks.
+    Q_INVOKABLE void act(const QString& slug);
+    // Brings to disk the episode a work goes on with, as the button of its franchise says.
+    void bring(const library::LibraryEntry& entry);
     // What is between the library and an anime: its franchise, {id, title}. Empty
     // when it has none, when the franchise holds only this series or carries its name.
     Q_INVOKABLE QVariantMap franchiseStep(const QString& slug) const;
@@ -486,10 +490,18 @@ private:
     [[nodiscard]] static bool following(const library::LibraryEntry& entry);
     [[nodiscard]] static bool toWatch(const library::LibraryEntry& entry);
     [[nodiscard]] QList<double> pendingOf(const library::LibraryEntry& entry) const;
+    // What there is to do with the episode a work goes on with, and how it is said.
+    struct Step {
+        QString action; // play, download, start, resume, retry; busy while it runs or waits
+        QString text;
+    };
+    [[nodiscard]] Step stepOf(const library::LibraryEntry& entry) const;
     // Seen, stored or on its way in some part: what it lacks is the rest.
     [[nodiscard]] bool begun(const library::LibraryEntry& entry) const;
     // Those not on disk nor queued, whether it is followed or not.
     [[nodiscard]] QList<double> missingOf(const library::LibraryEntry& entry) const;
+    // What was left for later of it: the unwatched ones, or all where only watched ones were.
+    [[nodiscard]] QList<double> heldOf(const library::LibraryEntry& entry) const;
     struct Lacking {
         struct Work {
             const library::LibraryEntry* entry = nullptr;
@@ -499,6 +511,7 @@ private:
         QList<Work> works;
         int count = 0;
         bool later = false; // asking leaves them for later
+        bool seen = false;  // all of them are watched
         QString problem;
     };
     [[nodiscard]] Lacking lackingOf(const QStringList& slugs, bool watched_too) const;
