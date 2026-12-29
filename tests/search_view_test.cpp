@@ -563,6 +563,8 @@ private slots:
         for (const auto& [text, id] :
              {std::pair{QStringLiteral("historial"), QStringLiteral("page.history")},
               std::pair{QStringLiteral("estadisticas"), QStringLiteral("page.statistics")},
+              std::pair{QStringLiteral("esta semana"), QStringLiteral("page.statistics")},
+              std::pair{QStringLiteral("este mes"), QStringLiteral("page.statistics")},
               std::pair{QStringLiteral("resumen"), QStringLiteral("page.year")},
               std::pair{QStringLiteral("miniaturas"), QStringLiteral("settings.downloads")},
               std::pair{QStringLiteral("tema"), QStringLiteral("settings.appearance")},

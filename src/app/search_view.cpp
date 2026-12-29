@@ -387,7 +387,7 @@ QList<SearchView::Action> SearchView::actions() {
          .words = QStringLiteral("lo que he visto vistos recientes")},
         {.id = QStringLiteral("page.statistics"),
          .title = QStringLiteral("Estadísticas"),
-         .words = QStringLiteral("tiempo horas géneros racha")},
+         .words = QStringLiteral("esta semana este mes este año tiempo horas géneros racha")},
         {.id = QStringLiteral("page.year"),
          .title = QStringLiteral("Resumen del año"),
          .words = QStringLiteral("wrapped replay anual imagen compartir")},

@@ -30,6 +30,9 @@ Item {
     readonly property bool onYear: visible && tab === "year"
     readonly property int offered: app.yearInReview.offered
 
+    // Asked for by its name: at the part on view, which is there before what it reads.
+    function enter(reason) { tabs.currentItem.forceActiveFocus(reason) }
+
     // TabBar moves its own index at a click: it is told, never bound.
     function followTab() { tabs.currentIndex = Math.max(0, keys.indexOf(tab)) }
     onTabChanged: followTab()

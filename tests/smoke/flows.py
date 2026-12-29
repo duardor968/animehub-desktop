@@ -4839,6 +4839,16 @@ def where(app):
     return f"{place} {kept}"
 
 
+IN_THE_PAGE = """(() => {
+    const page = tabs.currentIndex === 0 ? libraryPage.besideItem()
+                 : [null, catalogPlace, schedulePlace, downloadsPlace][tabs.currentIndex].item
+    let item = activeFocusItem
+    while (item && item !== page)
+        item = item.parent
+    return item !== null && page !== null
+})()"""
+
+
 @flow("everywhere-places", prepare=connect_anilist)
 def everywhere_places(app):
     """Every page and filter Ctrl+K offers, from every page: it ends where its name says."""
@@ -4915,6 +4925,10 @@ def everywhere_places(app):
                     end = end.replace('"archive":false', '"archive":true')
             if found != end:
                 wrong.append(f"{name} from {place}: {found}, not {end}")
+            # And the keyboard goes there too: not to a tab, nor to the list beside the page.
+            stop = app.focus()
+            if not stop or not stop["shown"] or stop["type"] == "PageTab" or not app.js(IN_THE_PAGE):
+                wrong.append(f"{name} from {place}: the keyboard on {stop}")
     expect(not wrong, "each to end in its place:\n" + "\n".join(wrong))
     app.js("app.library.archivedOnly = false; app.library.filter = 7")
     app.js("app.library.archivedOnly = true")  # as its own entry of the menu does

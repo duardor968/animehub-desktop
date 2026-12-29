@@ -91,6 +91,8 @@ ModalDialog {
                     app.message(told, false)
             })
         }
+        if (/^(page|filter|genre|catalog)\./.test(id) && id !== "page.storage")
+            shell.enterPage()
     }
     // Closed first: the place that opens is reached from the one under the panel, and goes back to it.
     Connections {
@@ -196,7 +198,7 @@ ModalDialog {
             font.family: Tokens.display
             font.pixelSize: 18
             background: null
-            placeholderText: "Buscar anime, páginas y acciones"
+            placeholderText: "Buscar animes, páginas y acciones"
             Accessible.name: "Buscar"
             Accessible.description: result.text
             onTextChanged: root.search.query = text

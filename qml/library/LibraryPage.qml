@@ -159,6 +159,9 @@ Item {
             animePage.focusTitle(reason)
     }
 
+    // What is on view beside the list.
+    function besideItem() { return Array.from(beside.children).find(place => place.shown)?.item ?? null }
+
     function focusSearch() {
         if (list.visible)
             list.focusSearch()

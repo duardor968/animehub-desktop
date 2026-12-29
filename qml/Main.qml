@@ -151,6 +151,24 @@ ApplicationWindow {
     function takeKeyboard() {
         tabs.itemAt(tabs.currentIndex).forceActiveFocus(openingReason())
     }
+    // The keyboard in the page that was asked for by its name (Ctrl+K), where it says (`enter`) or at the
+    // first thing in it, unless it is in there already.
+    function enterPage() {
+        const place = [libraryPlace, catalogPlace, schedulePlace, downloadsPlace][tabs.currentIndex]
+        const page = tabs.currentIndex === 0 ? libraryPage.besideItem() : place.item
+        const holds = item => {
+            while (item && item !== page)
+                item = item.parent
+            return item === page
+        }
+        if (!page || activeFocusItem?.visible && holds(activeFocusItem))
+            return
+        const first = page.nextItemInFocusChain(true)
+        if (page.enter)
+            page.enter(InputModality.reason)
+        else if (first && holds(first))
+            first.forceActiveFocus(InputModality.reason)
+    }
     // Places change after the click that changes them: one record per move, not per property.
     Timer {
         id: rememberLater
@@ -445,6 +463,7 @@ ApplicationWindow {
         }
     }
     Place {
+        id: downloadsPlace
         index: 3
         sourceComponent: DownloadsPage {
             objectName: "downloadsPage"
