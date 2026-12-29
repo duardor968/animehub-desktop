@@ -60,12 +60,13 @@ void HeldSizes::setLooking(bool looking) {
 }
 
 HeldSizes::Answer HeldSizes::answer(const Task& task) const {
-    return task.bytesTotal > 0 ? Answer::Sized : answers_.value(task.id, Answer::Pending);
+    return answers_.value(task.id, task.bytesTotal > 0 ? Answer::Sized : Answer::Pending);
 }
 
 void HeldSizes::lookAgain(const QList<qint64>& ids) {
     for (const auto id : ids) {
-        if (answers_.remove(id)) {
+        if (const auto known = answers_.find(id); known != answers_.end()) {
+            *known = Answer::Pending;
             again_.insert(id);
         }
     }
@@ -78,6 +79,12 @@ void HeldSizes::serversChanged() {
     stale_ = busy_;
     answers_.clear();
     links_.clear();
+    // One whose size is known may have been only at a server that is off now.
+    for (const auto& task : manager_.tasks()) {
+        if (task.held && task.bytesTotal > 0) {
+            answers_.insert(task.id, Answer::Pending);
+        }
+    }
     retry_.stop();
     emit changed();
     next();
@@ -227,8 +234,14 @@ void HeldSizes::askSize(qint64 id, QList<api::ResolvedLink> links, bool unsized)
 void HeldSizes::settle(qint64 id, Answer answer) {
     const bool counts = answered();
     offline_ = false;
-    if (counts && answer != Answer::Sized && manager_.task(id).value_or(Task{}).held) {
-        answers_.insert(id, answer);
+    if (const auto task = manager_.task(id); task && task->held) {
+        if (!counts) {
+            answers_.insert(id, Answer::Pending); // also with the size it gave
+        } else if (task->bytesTotal > 0 && answer != Answer::Missing) {
+            answers_.remove(id);
+        } else {
+            answers_.insert(id, answer);
+        }
     }
     emit changed();
     next();

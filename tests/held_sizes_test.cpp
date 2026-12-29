@@ -160,6 +160,29 @@ private slots:
         sizes_->serversChanged();
         QTRY_COMPARE(answer(kFrieren, 1), Answer::Sized);
         QCOMPARE(task(kFrieren, 1).bytesTotal, 200'000'000);
+        QTRY_COMPARE(answer(kFrieren, 2), Answer::Sized);
+
+        // A size that is known says nothing of the servers there are now, one after another.
+        f_.providers = {api::Provider::Pixeldrain};
+        sizes_->serversChanged();
+        QCOMPARE(answer(kFrieren, 2), Answer::Pending);
+        QTRY_COMPARE(answer(kFrieren, 2), Answer::Missing);
+        QTRY_COMPARE(answer(kFrieren, 1), Answer::Sized);
+        QCOMPARE(task(kFrieren, 2).bytesTotal, 300'000'000);
+        // Looked for again, it is not taken for found.
+        sizes_->lookAgain({task(kFrieren, 2).id});
+        QCOMPARE(answer(kFrieren, 2), Answer::Pending);
+        QTRY_COMPARE(answer(kFrieren, 2), Answer::Missing);
+        f_.providers = {api::Provider::Mega};
+        sizes_->serversChanged();
+        QTRY_COMPARE(answer(kFrieren, 2), Answer::Sized);
+        QTRY_COMPARE(answer(kFrieren, 1), Answer::Missing);
+        // At another server it takes what that one says.
+        videos_->put(kFrieren, {2}, {Place::Pixeldrain});
+        f_.providers = {api::Provider::Pixeldrain};
+        sizes_->serversChanged();
+        QTRY_COMPARE(answer(kFrieren, 2), Answer::Sized);
+        QCOMPARE(task(kFrieren, 2).bytesTotal, 200'000'000);
 
         // Changed while they are being asked, what they answer does not count.
         f_.providers = {api::Provider::Mega};
@@ -169,6 +192,17 @@ private slots:
         f_.providers = {api::Provider::Pixeldrain};
         sizes_->serversChanged();
         QTRY_COMPARE(answer(kBebop, 1), Answer::Sized);
+
+        // Not even the size it gives.
+        f_.providers = {api::Provider::Mega};
+        videos_->put(kDandadan, {1}, {Place::Mega});
+        QSignalSpy linked(sizes_.get(), &downloads::HeldSizes::changed);
+        leave(kDandadan, {1});
+        QVERIFY(linked.wait()); // and MEGA is asked for it
+        f_.providers = {api::Provider::Pixeldrain};
+        sizes_->serversChanged();
+        QTRY_COMPARE(task(kDandadan, 1).bytesTotal, 300'000'000);
+        QTRY_COMPARE(answer(kDandadan, 1), Answer::Missing);
     }
 
     // The answer that comes once it has started, or is out, says nothing of it if it is left for
@@ -179,8 +213,9 @@ private slots:
         const auto first = task(kFrieren, 1);
         sizes_->setLooking(true); // asked
         const auto out = f_.manager->removeAll({first.id});
-        QTRY_COMPARE(videos_->asked.size(), 1);
-        QTest::qWait(50);
+        QSignalSpy answered(sizes_.get(), &downloads::HeldSizes::changed);
+        QVERIFY(answered.wait());
+        QCOMPARE(videos_->asked.size(), 1);
         videos_->put(kFrieren, {1}, {Place::Mega});
         QCOMPARE(f_.manager->putBack(out), 1);
         QTRY_COMPARE(answer(kFrieren, 1), Answer::Sized);
@@ -191,7 +226,7 @@ private slots:
         leave(kBebop, {1});
         QVERIFY(linked.wait());
         const auto gone = f_.manager->removeAll({task(kBebop, 1).id});
-        QTest::qWait(50);
+        QVERIFY(linked.wait());
         videos_->put(kBebop, {1}, {Place::Mega});
         QCOMPARE(f_.manager->putBack(gone), 1);
         QTRY_COMPARE(answer(kBebop, 1), Answer::Sized);

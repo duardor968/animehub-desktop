@@ -55,7 +55,7 @@ private:
     api::ApiClient& api_;
     mega::Api& mega_;
     pixeldrain::Api& pixeldrain_;
-    QHash<qint64, Answer> answers_;                 // Unsized and Missing
+    QHash<qint64, Answer> answers_;                 // what the size of the task does not say
     QHash<qint64, QList<api::ResolvedLink>> links_; // of the series being asked for; memory only
     QSet<qint64> again_;                            // the API looks again for these
     QTimer retry_;

@@ -2821,7 +2821,8 @@ void DownloadManager::release(const QList<qint64>& ids, bool force) {
 
 void DownloadManager::noteSize(qint64 id, qint64 size) {
     const auto known = tasks_.constFind(id);
-    if (known == tasks_.cend() || !known->held || known->bytesTotal > 0 || size <= 0) {
+    if (known == tasks_.cend() || !known->held || size <= 0 || known->bytesTotal == size ||
+        (known->bytesTotal > 0 && known->bytesDone > 0)) {
         return;
     }
     auto task = *known;

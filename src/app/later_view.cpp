@@ -100,7 +100,10 @@ QString LaterView::sizeText(const QList<Task>& tasks) const {
     for (const auto& task : tasks) {
         switch (sizes_.answer(task)) {
         case Answer::Pending:
-            return sizes_.offline() ? QString() : QStringLiteral("Buscando enlaces…");
+            if (task.bytesTotal <= 0) {
+                return sizes_.offline() ? QString() : QStringLiteral("Buscando enlaces…");
+            }
+            [[fallthrough]]; // asked again; what it was stays meanwhile
         case Answer::Sized:
             known += task.bytesTotal;
             ++sized;
