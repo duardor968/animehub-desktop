@@ -270,11 +270,17 @@ void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
     emit told(text, {}, true, false);
 }
 
+bool DownloadRequests::queueGoesAt(const QDateTime& at) const {
+    return downloads_.queueRunning() &&
+           downloads::evaluate(downloads_.settings().schedule, at.toLocalTime()).allowed;
+}
+
 QString DownloadRequests::hourText(int count, const QDateTime& at) const {
-    const auto settings = downloads_.settings();
-    const bool goes = downloads_.queueRunning() &&
-                      downloads::evaluate(settings.schedule, at.toLocalTime()).allowed;
-    return goes ? display::startsAt(count, at) : display::joinsQueueAt(count, at);
+    return queueGoesAt(at) ? display::startsAt(count, at) : display::joinsQueueAt(count, at);
+}
+
+QString DownloadRequests::hourText(int count, const QDateTime& at, const QDateTime& now) const {
+    return queueGoesAt(at) ? display::nextHour(at, now) : display::joinsQueueAt(count, at, now);
 }
 
 // The queue as it is now says why what went in waits, if it does.

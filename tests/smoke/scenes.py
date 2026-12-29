@@ -841,6 +841,7 @@ def downloads_later_paused(app, shot):
     app.page("Descargas")
     app.js(f"contentY = {app.js('topOf(parts[2])', name='downloadsPage')} - 120", **DOWNLOADS)
     app.click("Empezar a las…")
+    shot(app, "choosing")
     app.click("Aplicar la hora")
     if not app.sees("Pasan a la cola a las 23:00"):
         raise Failure("the hour did not say what the paused queue does")

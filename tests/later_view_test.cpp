@@ -388,6 +388,29 @@ private slots:
                  QStringLiteral("2 episodios de Sousou no Frieren en cola. Empiezan a las 01:00"));
     }
 
+    // An hour being chosen says its day, and that it only joins the queue when it does.
+    void anHourBeingChosenSaysItsDay() {
+        leave(kFrieren, {1, 2});
+        QTRY_COMPARE(view_->count(), 2);
+        f_.manager->setQueueRunning(true);
+        const auto now = QDateTime(QDate(2026, 12, 28), QTime(18, 0)).toMSecsSinceEpoch();
+        QCOMPARE(view_->chosenText(23 * 60, now), QStringLiteral("Hoy a las 23:00"));
+        QCOMPARE(view_->chosenText(18 * 60, now), QStringLiteral("Mañana a las 18:00"));
+        QCOMPARE(view_->chosenText(18 * 60, now - 1), QStringLiteral("Hoy a las 18:00"));
+        f_.schedule = {.mode = downloads::ScheduleMode::Window,
+                       .startMinute = 22 * 60,
+                       .endMinute = 24 * 60 - 1};
+        QCOMPARE(view_->chosenText(23 * 60, now), QStringLiteral("Hoy a las 23:00"));
+        QCOMPARE(view_->chosenText(2 * 60, now),
+                 QStringLiteral("Pasan a la cola mañana a las 02:00"));
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(view_->chosenText(23 * 60, now),
+                 QStringLiteral("Pasan a la cola hoy a las 23:00"));
+        view_->removeEpisode(f_.manager->activeTaskFor(kFrieren, 2)->id);
+        QTRY_COMPARE(view_->count(), 1);
+        QCOMPARE(view_->chosenText(23 * 60, now), QStringLiteral("Pasa a la cola hoy a las 23:00"));
+    }
+
     // With nothing left by then, it is forgotten: what is added after it waits for the person.
     void anHourWithNothingIsForgotten() {
         view_->setStart(23 * 60);

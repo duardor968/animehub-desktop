@@ -279,6 +279,11 @@ QString LaterView::startText() const {
     return at.isValid() ? requests_.hourText(count_, at) : QString();
 }
 
+QString LaterView::chosenText(int minute, qint64 now) const {
+    const auto from = QDateTime::fromMSecsSinceEpoch(now);
+    return requests_.hourText(count_, downloads::nextAt(minute, from), from);
+}
+
 void LaterView::setStart(int minute) {
     if (minute < 0) {
         settings_.setLaterStart({});

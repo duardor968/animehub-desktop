@@ -78,6 +78,9 @@ public:
     // Out of Descargas, with its undo.
     Q_INVOKABLE void remove(const QString& slug = {});
     Q_INVOKABLE void removeEpisode(qint64 id);
+    // What that hour would do, set at `now` (ms since the epoch): "Hoy a las 23:00", "Pasan a la
+    // cola mañana a las 02:00".
+    [[nodiscard]] Q_INVOKABLE QString chosenText(int minute, qint64 now) const;
     // The next time it is that minute of the day; -1, no hour.
     Q_INVOKABLE void setStart(int minute);
 

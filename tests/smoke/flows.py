@@ -393,6 +393,16 @@ def adding(app):
     app.click("Empezar a las…")
     app.click(like="Inicio, hora", role="EditableText")
     app.type("5")
+    app.key("Tab")
+
+    def day(hour):
+        return "Hoy" if app.js("app.downloads.startMinute(Date.now())") < hour * 60 else "Mañana"
+
+    expect(app.sees(f"{day(5)} a las 05:00"), "which day that is")
+    app.js("app.downloads.pauseQueue()")
+    app.until("with the queue paused, what it does", lambda: app.sees(f"Pasan a la cola {day(5).lower()} a las 05:00"))
+    app.js("app.downloads.resumeAll()")
+    app.until("and going again", lambda: app.sees(f"{day(5)} a las 05:00"))
     app.key("Esc")
     expect(app.sees("Empezar a las…"), "looked at and left, it has no hour")
     app.click("Empezar a las…")

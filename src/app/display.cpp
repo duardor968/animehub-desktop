@@ -431,12 +431,16 @@ QString when(const QDateTime& at, const QDateTime& now) {
     return name + (name.front().isDigit() ? QStringLiteral(", ") : QStringLiteral(" ")) + time(at);
 }
 
+QString nextHour(const QDateTime& at, const QDateTime& now) {
+    return QStringLiteral("%1 a las %2")
+        .arg(day(at.date(), now.date()), at.time().toString(QStringLiteral("HH:mm")));
+}
+
 QString singleStart(const QDateTime& at, const QDateTime& now) {
     if (at <= now) {
         return QStringLiteral("La hora ya ha pasado: empieza al cerrar");
     }
-    return QStringLiteral("%1 a las %2, una sola vez")
-        .arg(day(at.date(), now.date()), at.time().toString(QStringLiteral("HH:mm")));
+    return nextHour(at, now) + QStringLiteral(", una sola vez");
 }
 
 QString retry(const QDateTime& at) {
@@ -494,6 +498,13 @@ QString joinsQueueAt(int count, const QDateTime& at) {
     return (count == 1 ? QStringLiteral("Pasa a la cola a las ")
                        : QStringLiteral("Pasan a la cola a las ")) +
            time(at);
+}
+
+QString joinsQueueAt(int count, const QDateTime& at, const QDateTime& now) {
+    auto when = nextHour(at, now);
+    when.front() = when.front().toLower();
+    return (count == 1 ? QStringLiteral("Pasa a la cola ") : QStringLiteral("Pasan a la cola ")) +
+           when;
 }
 
 QString episodes(int count) {

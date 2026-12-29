@@ -60,6 +60,8 @@ namespace animehub::app::display {
 [[nodiscard]] QString day(const QDate& day, const QDate& today);
 // That day and the time: "Martes 11:42", "Hoy 22:00", "7 nov, 11:42".
 [[nodiscard]] QString when(const QDateTime& at, const QDateTime& now);
+// An hour to come: "Hoy a las 18:35", "Mañana a las 02:00". Both of the same time zone.
+[[nodiscard]] QString nextHour(const QDateTime& at, const QDateTime& now);
 // When a queue that waits for its hour starts: "Hoy a las 18:35, una sola vez". Both of the same
 // time zone.
 [[nodiscard]] QString singleStart(const QDateTime& at, const QDateTime& now);
@@ -80,6 +82,8 @@ namespace animehub::app::display {
 [[nodiscard]] QString startsAt(int count, const QDateTime& at);
 // When it only goes in line: "Pasa a la cola a las 23:00", "Pasan a la cola a las 23:00".
 [[nodiscard]] QString joinsQueueAt(int count, const QDateTime& at);
+// The same with its day, for an hour being chosen: "Pasan a la cola mañana a las 02:00".
+[[nodiscard]] QString joinsQueueAt(int count, const QDateTime& at, const QDateTime& now);
 // "1 episodio", "12 episodios".
 [[nodiscard]] QString episodes(int count);
 // MEGA's quota and what the episode does meanwhile: "MEGA llegó a su límite · se libera a las

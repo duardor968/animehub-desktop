@@ -61,6 +61,8 @@ public:
     // What becomes of as many left for later at their hour: "Empiezan a las 23:00", or that they
     // only join the queue, when it is paused or not in its hours by then.
     [[nodiscard]] QString hourText(int count, const QDateTime& at) const;
+    // The same of an hour being chosen, with its day: "Hoy a las 23:00".
+    [[nodiscard]] QString hourText(int count, const QDateTime& at, const QDateTime& now) const;
     // What was left for later goes in line, or ahead of it; `left` says what of it does not.
     void start(const QList<qint64>& ids, bool force = false, const QString& left = {});
 
@@ -95,6 +97,8 @@ private:
     void add(const QList<Work>& works);
     void tell(Moved moved, bool later, bool force);
     void takeBack(const Moved& moved);
+    // Whether the queue, as it is now, downloads at that hour.
+    [[nodiscard]] bool queueGoesAt(const QDateTime& at) const;
 
     downloads::DownloadManager& downloads_;
     library::LibraryService& library_;
