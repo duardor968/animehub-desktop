@@ -297,6 +297,12 @@ private slots:
         view_->setStart(23 * 60);
         QCOMPARE(settings_->laterStart(), QDateTime(QDate(2026, 12, 28), QTime(23, 0)));
         QCOMPARE(changed.size(), 3);
+        // The night the clock goes back, 02:30 comes again half an hour before three.
+        const QTimeZone madrid(QByteArrayLiteral("Europe/Madrid"));
+        now_ = QDateTime(QDate(2026, 10, 25), QTime(0, 40), QTimeZone::UTC).toTimeZone(madrid);
+        view_->setStart(2 * 60 + 30);
+        QCOMPARE(settings_->laterStart(),
+                 QDateTime(QDate(2026, 10, 25), QTime(1, 30), QTimeZone::UTC));
         view_->setStart(-1);
         QCOMPARE(view_->startMinute(), -1);
 

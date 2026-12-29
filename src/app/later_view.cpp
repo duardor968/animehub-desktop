@@ -1,6 +1,7 @@
 #include "later_view.h"
 
 #include "display.h"
+#include "downloads/download_scheduler.h"
 
 #include <algorithm>
 #include <utility>
@@ -283,14 +284,7 @@ void LaterView::setStart(int minute) {
         settings_.setLaterStart({});
         return;
     }
-    const auto now = now_().toLocalTime();
-    const QTime time(minute / 60 % 24, minute % 60);
-    auto at = now.date().startOfDay();
-    at.setTime(time);
-    if (at <= now) {
-        at = QDateTime(now.date().addDays(1), time);
-    }
-    settings_.setLaterStart(at);
+    settings_.setLaterStart(downloads::nextAt(minute, now_()));
 }
 
 void LaterView::watchClock() {
