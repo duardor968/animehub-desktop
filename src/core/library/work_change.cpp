@@ -51,6 +51,12 @@ NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = a.slug AND
 )sql";
 constexpr auto kNoFiles = " AND NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = a.slug)";
 
+// Of an episode `e`: nothing else of the library holds it, and it can go without taking that along.
+constexpr auto kLoose =
+    "NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND f.number = e.number) AND "
+    "NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = e.slug AND u.number = e.number) AND "
+    "NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = e.slug AND d.number = e.number)";
+
 constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
 constexpr std::array kMarkColumns = {"number",   "source",     "started_at",
                                      "ended_at", "watched_ms", "finished"};
@@ -394,7 +400,7 @@ Stored<LibraryRepository::Undone> LibraryRepository::undo(const WorkChange& chan
             (before.anime[kWatchLater].toBool() && !after.anime[kWatchLater].toBool());
         const bool goes_on =
             started &&
-            ((joined ? now->anime.sliced(kExisting) != after.anime.sliced(kExisting)
+            ((joined ? now->anime != after.anime
                      : std::ranges::any_of(kGoingOn,
                                            [&](qsizetype column) {
                                                return now->anime[column] != after.anime[column];
@@ -433,20 +439,8 @@ Stored<LibraryRepository::Undone> LibraryRepository::undo(const WorkChange& chan
         if (auto done = undoPlace(change, *now, *was, *is, played); !done) {
             return done;
         }
-        if (!since && !is->followed && !goes_on) {
+        if (!since && !is->followed) {
             if (auto done = forgetNew(change, *now); !done) {
-                return done;
-            }
-        }
-        if (!goes_on && !before.byHand && after.byHand) {
-            if (auto done = database_.run(
-                    QStringLiteral("DELETE FROM maintenance WHERE name = 'by_hand/' || ?"), {slug});
-                !done) {
-                return std::unexpected(done.error());
-            }
-        }
-        if (before.byHand && !after.byHand) {
-            if (auto done = markByHand(slug); !done) {
                 return done;
             }
         }
@@ -485,6 +479,19 @@ Stored<LibraryRepository::Undone> LibraryRepository::undo(const WorkChange& chan
         undone.any = is_now->anime != now->anime || is_now->episodes != now->episodes ||
                      is_now->marks != now->marks || is_now->excluded != now->excluded ||
                      is_now->upNext.chosen != now->upNext.chosen;
+        // Whose it is goes back with the rest, and with nothing else to take back it stays his.
+        if (undone.any && !goes_on && !before.byHand && after.byHand) {
+            if (auto done = database_.run(
+                    QStringLiteral("DELETE FROM maintenance WHERE name = 'by_hand/' || ?"), {slug});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+        if (undone.any && before.byHand && !after.byHand) {
+            if (auto done = markByHand(slug); !done) {
+                return done;
+            }
+        }
         return {};
     });
     if (!stored) {
@@ -552,13 +559,8 @@ Stored<bool> LibraryRepository::forgetSeen(const WorkChange& change, const WorkC
         }
         const auto done = database_.run(
             QStringLiteral("DELETE FROM episode AS e WHERE slug = ? AND number = ? AND "
-                           "(? = 0 OR published_at >= ?) AND "
-                           "NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = e.slug AND "
-                           "f.number = e.number) AND "
-                           "NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = e.slug AND "
-                           "u.number = e.number) AND "
-                           "NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = e.slug AND "
-                           "d.number = e.number)"),
+                           "(? = 0 OR published_at >= ?) AND ") +
+                QLatin1StringView(kLoose),
             {slug, number, **from, **from});
         if (!done) {
             return std::unexpected(done.error());
@@ -600,14 +602,16 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     });
     for (const auto& [number, left] : after.episodes.asKeyValueRange()) {
         if (!before.episodes.contains(number)) {
-            // Made for the mark. One the list has brought since is known, and no news.
+            // Made for the mark. One the list has brought since is known, and no news; and one that
+            // has its file by now, or is asked for, stays with it.
             const auto row = now.episodes.value(number);
             if (row != left && !gaveWay(row, left)) {
                 continue;
             }
             for (const auto& sql :
-                 {QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ? AND "
-                                 "source_episode_id = ''"),
+                 {QStringLiteral("DELETE FROM episode AS e WHERE slug = ? AND number = ? AND "
+                                 "source_episode_id = '' AND ") +
+                      QLatin1StringView(kLoose),
                   QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, state_at = NULL, "
                                  "duration_ms = 0 WHERE slug = ? AND number = ?")}) {
                 if (auto done = database_.run(sql, {slug, number}); !done) {

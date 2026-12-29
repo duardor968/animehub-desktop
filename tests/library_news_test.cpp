@@ -1536,8 +1536,18 @@ private slots:
         QCOMPARE(countOf(u"new"_s), 1);
     }
 
-    // Marked before its list is in, and taken back once it is: the episode is one it already had.
+    // Marked before its list is in, and taken back once it is: the episode is one it already had,
+    // and keeps the file it has been given since.
+    void aMarkTakenBackIsNoNews_data() {
+        QTest::addColumn<bool>("filed");
+        QTest::addColumn<bool>("listed");
+        QTest::newRow("as it was") << false << true;
+        QTest::newRow("with its file") << true << true;
+        QTest::newRow("with its file, and no list yet") << true << false;
+    }
     void aMarkTakenBackIsNoNews() {
+        QFETCH(const bool, filed);
+        QFETCH(const bool, listed);
         server_->add(u"new"_s, u"AIRING"_s, 3);
         start();
         settle();
@@ -1546,14 +1556,57 @@ private slots:
         const auto marked =
             service_->change(u"new"_s, [&] { return service_->markEpisodes(u"new"_s, {1}, true); });
         QVERIFY(marked);
+        if (listed) {
+            settle();
+            QCOMPARE(repository_->episodes(u"new"_s)->size(), 3);
+        }
+        const auto file = root_->filePath(u"new-1.mp4"_s);
+        if (filed) {
+            QVERIFY(repository_->setEpisodeFile(u"new"_s, 1, file, 1000));
+        }
+        QVERIFY(*service_->undo(*marked));
+        QCOMPARE(repository_->episodes(u"new"_s)->first().state, WatchState::Unwatched);
+        QCOMPARE(repository_->episodes(u"new"_s)->first().filePath, filed ? file : QString());
         settle();
         QCOMPARE(repository_->episodes(u"new"_s)->size(), 3);
-        QVERIFY(*service_->undo(*marked));
-        QCOMPARE(repository_->episodes(u"new"_s)->size(), 3);
-        QCOMPARE(repository_->episodes(u"new"_s)->first().state, WatchState::Unwatched);
         look(u"new"_s);
         QCOMPARE(toldOf(u"new"_s), QList<double>());
         QCOMPARE(countOf(u"new"_s), 0);
+    }
+
+    // Told of while he followed it by its notices, and one of it played: the notices are taken back
+    // whatever was played, and what they told of does not stay as new.
+    void whatNoticesTakenBackToldOfIsNotNew() {
+        own(u"one"_s);
+        QVERIFY(repository_->setFlag(u"one"_s, Flag::Notify, false));
+        upToDate();
+        start();
+        settle();
+        const auto followed = service_->change(
+            u"one"_s, [&] { return service_->setFlag(u"one"_s, Flag::Notify, true); });
+        QVERIFY(followed);
+        out(u"one"_s);
+        look(u"one"_s);
+        QCOMPARE(newOf(u"one"_s), QList<double>{4});
+        QVERIFY(repository_->setWatchState(u"one"_s, 1, WatchState::Watching, 200'000));
+        QVERIFY(*service_->undo(*followed));
+        QVERIFY(!(*repository_->anime(u"one"_s))->followed());
+        QCOMPARE(newOf(u"one"_s), QList<double>());
+        QCOMPARE((*repository_->episodes(u"one"_s))[0].state, WatchState::Watching);
+    }
+
+    // Added, and put away since: it stays there, not out of the library and archived at once.
+    void whatWasPutAwaySinceStays() {
+        server_->add(u"new"_s, u"AIRING"_s, 3);
+        start();
+        settle();
+        const auto added =
+            service_->change(u"new"_s, [&] { return service_->add(recordOf(u"new"_s)); });
+        QVERIFY(added);
+        QVERIFY(service_->archive(u"new"_s, true));
+        QVERIFY(!*service_->undo(*added));
+        const auto work = **repository_->anime(u"new"_s);
+        QVERIFY(work.inLibrary && work.archived);
     }
 
     // A library of 0.7.1, which kept none of these moments: its counts stay, and nothing it had, or
@@ -1661,6 +1714,14 @@ private:
                 }
             } else {
                 loosen(downloaded, Due::Yes, Due::Maybe);
+            }
+        }
+        // Not followed any more, nor before: what it was told of since is no longer new.
+        void forget(const His& before) {
+            for (const auto& [number, is_due] : due.asKeyValueRange()) {
+                if (!before.due.contains(number) && is_due != Due::No) {
+                    is_due = Due::Quiet;
+                }
             }
         }
         // As it was before, with what came out since.
@@ -1925,7 +1986,7 @@ private:
         const int length = 6 + random.bounded(14);
         for (int step = 0; step < length && !QTest::currentTestFailed(); ++step) {
             bool done = true;
-            switch (random.bounded(30)) {
+            switch (random.bounded(32)) {
             case 0:
             case 1:
             case 2: { // an episode comes out
@@ -2081,6 +2142,9 @@ private:
                 } else { // gone on with since: only a part of it goes back
                     std::swap(found, his);
                     his.became(found, spoken_);
+                    if (was_followed && !before.followed() && !his.followed()) {
+                        his.forget(before);
+                    }
                 }
                 break;
             }
@@ -2264,6 +2328,21 @@ private:
                     [](His&) {});
                 break;
             }
+            case 27: // one of its episodes has its file, or it is put away, by somebody else
+            case 28: {
+                if (!his.inside) {
+                    continue;
+                }
+                const auto number = 1 + random.bounded(3);
+                const bool filed = random.bounded(3) != 0;
+                if (!(filed ? repository_->setEpisodeFile(
+                                  a, number, root_->filePath(u"a-%1.mp4"_s.arg(number)), 1000)
+                            : service_->archive(a, true))) {
+                    return u"it was not kept"_s;
+                }
+                steps << (filed ? u"file %1"_s.arg(number) : u"put away"_s);
+                break;
+            }
             default: // or it is asked for, or played, by nobody who takes anything back
                 if (!his.inside) {
                     continue;
@@ -2296,6 +2375,8 @@ private:
             if (const auto work = (*repository_->anime(a)).value_or(AnimeRecord{});
                 work.inLibrary != his.inside || work.followed() != his.followed()) {
                 return u"it is followed, or not, as it should not after: "_s + steps.join(u", "_s);
+            } else if (work.archived && !work.inLibrary) {
+                return u"it is archived out of the library after: "_s + steps.join(u", "_s);
             }
             if (random.bounded(2) == 0) {
                 settle();
