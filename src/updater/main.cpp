@@ -31,7 +31,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr DWORD kDefaultParentWaitMs = 15'000;
-constexpr DWORD kDefaultHealthWaitMs = 15'000;
+constexpr DWORD kDefaultHealthWaitMs = 60'000;      // it may start with the computer, a slow one
 constexpr wchar_t kStandIn[] = L".stand-in";        // in the folder of the backup
 constexpr wchar_t kUpdaterLock[] = L"updater.lock"; // in `.update`, as the next one
 constexpr wchar_t kStandInLock[] = L"stand-in.lock";
@@ -685,13 +685,15 @@ bool copyFileWithRetry(const fs::path& src, const fs::path& dst) {
     return false;
 }
 
-void deleteFileWithRetry(const fs::path& p) {
+// Whether it is not there any more.
+bool deleteFileWithRetry(const fs::path& p) {
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
         if (DeleteFileW(p.c_str()) != FALSE || GetLastError() == ERROR_FILE_NOT_FOUND) {
-            return;
+            return true;
         }
         Sleep(kFileOpRetryDelayMs);
     }
+    return false;
 }
 
 // That name, or one beside it with the same filename when somebody still has the file that has it:
@@ -890,6 +892,29 @@ std::optional<Plan> loadPlan(const fs::path& plan_path) {
             plan.filesToDelete.push_back(rel_s);
         }
     }
+
+    // It is of the folder it is in, and not of the one it was written in: a drive changes its
+    // letter, and a folder its name or is copied, with the first one still there.
+    const fs::path here = plan_path.parent_path().parent_path();
+    const auto follow = [&here, from = plan.installDir](fs::path& path) {
+        const fs::path inside = path.lexically_relative(from);
+        if (!inside.empty() && *inside.begin() != L"..") {
+            path = here / inside;
+        }
+    };
+    for (fs::path* path :
+         {&plan.stagingDir, &plan.backupDir, &plan.pendingEnginesDir, &plan.dbPath,
+          &plan.dbBackupPath, &plan.settingsPath, &plan.settingsBackupPath, &plan.statePath,
+          &plan.stateBackupPath, &plan.newInstalledManifestPath}) {
+        follow(*path);
+    }
+    for (auto& file : plan.filesToInstall) {
+        follow(file.stagedPath);
+    }
+    // What Windows has as installed is the first one.
+    std::error_code ec;
+    plan.installedMode = plan.installedMode && fs::equivalent(plan.installDir, here, ec);
+    plan.installDir = here;
     return plan;
 }
 
@@ -1017,6 +1042,7 @@ std::string installedVersion(const fs::path& install) {
 // one was touched. The versions before 1.0 write the same one, never with `kGoingBack`.
 constexpr std::string_view kApplying = "applying";
 constexpr std::string_view kGoingBack = "going-back"; // the person's data is as it has to be
+constexpr std::string_view kEnded = "ended";          // only its plan is left, that was held
 
 std::string readJournal(const fs::path& path, const Plan& plan) {
     std::ifstream in(path, std::ios::binary);
@@ -1089,7 +1115,12 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     }
     const auto plan_opt = loadPlan(plan_path);
     if (!plan_opt) {
-        DeleteFileW(plan_path.c_str()); // the next start would come back to it
+        // The next start would come back to it. Of one cut among its files it is all there is to
+        // end it with, and it may be read then.
+        std::error_code failed;
+        if (!fs::exists(plan_path.parent_path() / L"journal.json", failed)) {
+            DeleteFileW(plan_path.c_str());
+        }
         return 2;
     }
     Plan plan = *plan_opt;
@@ -1183,8 +1214,11 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     std::error_code ec;
     // The plan first: from then on this update is over, for whoever opens AnimeHub.
     const auto close_plan = [&] {
-        deleteFileWithRetry(plan_path);
-        fs::remove(journal_path, ec);
+        if (deleteFileWithRetry(plan_path)) {
+            fs::remove(journal_path, ec);
+        } else {
+            writeJournal(journal_path, plan, kEnded);
+        }
         fs::remove(plan.dbPath.wstring() + L".restoring", ec); // of one that was cut short
         fs::remove_all(plan.backupDir, ec);
         fs::remove_all(plan.stagingDir, ec);
@@ -1235,13 +1269,13 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
                     if (!isProgram(f) && !put_back(aside(f.relativePath), target) &&
                         had != nullptr && had->field(f.relativePath) == nullptr &&
                         !fs::exists(f.stagedPath, ec) && sha256FileHex(target) == f.sha256) {
-                        deleteFileWithRetry(target); // new in this version, and put
+                        whole = deleteFileWithRetry(target) && whole; // new, and put
                         pruneEmptyParents(target.parent_path(), plan.installDir);
                     }
                 }
                 if (!put_back(manifest_bak, manifest_dst) &&
                     installedVersion(plan.installDir) == plan.newVersion) {
-                    deleteFileWithRetry(manifest_dst);
+                    whole = deleteFileWithRetry(manifest_dst) && whole;
                 }
             }
             // With a file still to go back, whoever opens it goes on with this.
@@ -1280,6 +1314,10 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         perform_rollback(reason, !options.noRelaunch);
         return code;
     };
+    if (found == kEnded) {
+        close_plan();
+        return 0;
+    }
     if (found == kGoingBack) {
         return give_up("cut_short", 10);
     }
@@ -1316,10 +1354,9 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             return give_up("delete_move_failed:" + rel, 7);
         }
     }
-    // In a folder without a manifest, what the way back has to know: which files are new.
+    // In a folder without its manifest, what the way back has to know: which files are new.
     const auto noteWhatWasThere = [&] {
-        const auto manifest = installedManifest(manifest_dst);
-        if (manifest && manifest->field("files") != nullptr) {
+        if (installedVersion(plan.installDir) == plan.oldVersion) {
             return true;
         }
         std::string files;

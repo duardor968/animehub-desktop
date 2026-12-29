@@ -8,12 +8,14 @@
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QNetworkAccessManager>
 #include <QProcess>
 #include <QRegularExpression>
@@ -30,6 +32,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -209,6 +212,9 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
     }
     if (behavior == "hand-over") {
         return 0; // as a start that finds another AnimeHub open
+    }
+    if (behavior == "late") { // well, on a computer that is slow
+        QThread::sleep(std::chrono::seconds(17));
     }
     if (behavior == "slow") {
         QThread::sleep(std::chrono::seconds(3));
@@ -574,6 +580,16 @@ public:
             {QStringLiteral("sha256"), hash}});
         writePlan({{QStringLiteral("filesToInstall"), files_}});
         writeManifest(kNewManifest, "new");
+    }
+    // From then on the plan is as it was written in `folder`: this one is that one moved, or a
+    // copy.
+    void cameFrom(const QString& folder) {
+        const auto written = [](const QString& path) {
+            return QDir::toNativeSeparators(path).replace(u'\\', QStringLiteral("\\\\")).toUtf8();
+        };
+        auto text = readFileBytes(path(kPlan));
+        text.replace(written(QDir::cleanPath(path())), written(QDir::cleanPath(folder)));
+        writeFileBytes(path(kPlan), text);
     }
     // The updater of the new version, in the staging folder, and the one of before in its place.
     void putUpdater(const QByteArray& before = {}) {
@@ -2010,6 +2026,110 @@ private slots:
         QVERIFY(update.isWhole("new"));
     }
 
+    // A drive changes its letter, and a folder its name or is copied: whoever is opened there ends
+    // the update there, and what is where it began is not touched.
+    void aFolderThatIsSomewhereElseIsEndedThere_data() {
+        QTest::addColumn<QByteArray>("behavior");
+        QTest::addColumn<bool>("there");
+        QTest::newRow("moved") << QByteArray("healthy") << false;
+        QTest::newRow("moved, and goes back") << QByteArray("hand-over") << false;
+        QTest::newRow("a copy") << QByteArray("healthy") << true;
+        QTest::newRow("a copy, and goes back") << QByteArray("hand-over") << true;
+    }
+    void aFolderThatIsSomewhereElseIsEndedThere() {
+        QFETCH(QByteArray, behavior);
+        QFETCH(bool, there);
+        namespace fs = std::filesystem;
+        CutUpdate update(behavior);
+        // With its library inside, as a portable one: this new version changes it and ends.
+        const QList<std::pair<QString, QString>> data{
+            {QStringLiteral("dbPath"), QStringLiteral("dbBackupPath")},
+            {QStringLiteral("settingsPath"), QStringLiteral("settingsBackupPath")},
+            { QStringLiteral("statePath"),
+              QStringLiteral("stateBackupPath") }};
+        QJsonObject paths;
+        for (const auto& [file, copy] : data) {
+            const auto name = QStringLiteral("data/") + file;
+            writeFileBytes(update.path(name), "after");
+            writeFileBytes(update.path(name + QStringLiteral(".bak")), "before");
+            paths.insert(file, QDir::toNativeSeparators(update.path(name)));
+            paths.insert(copy,
+                         QDir::toNativeSeparators(update.path(name + QStringLiteral(".bak"))));
+        }
+        update.writePlan(paths);
+        update.cutAmongTheFiles();
+        QVERIFY(update.isReady());
+        const QTemporaryDir temp;
+        const auto before = temp.filePath(QStringLiteral("before"));
+        update.cameFrom(before);
+        const auto content = [&before] {
+            QMap<QString, QByteArray> files;
+            for (QDirIterator file(before, QDir::Files | QDir::Hidden,
+                                   QDirIterator::Subdirectories);
+                 file.hasNext();) {
+                const auto path = file.next();
+                files.insert(path, readFileBytes(path));
+            }
+            return files;
+        };
+        if (there) {
+            fs::copy(QFileInfo(update.path()).filesystemFilePath(),
+                     QFileInfo(before).filesystemFilePath(), fs::copy_options::recursive);
+        }
+        const auto as_it_was = content();
+        QCOMPARE(!as_it_was.isEmpty(), there);
+        QProcess pressed;
+        UnseenDesktop desktop(pressed);
+        pressed.start(update.path(QStringLiteral("AnimeHub.exe")), QStringList());
+        QVERIFY(pressed.waitForFinished(5'000));
+        QTRY_COMPARE_WITH_TIMEOUT(update.opened(), QByteArray("\n"), 20'000);
+        QVERIFY(update.isWhole(behavior == "healthy" ? "new" : "old"));
+        QVERIFY(update.isClosed());
+        for (const auto& [file, copy] : data) {
+            QCOMPARE(readFileBytes(update.path(QStringLiteral("data/") + file)),
+                     behavior == "healthy" ? QByteArray("after") : QByteArray("before"));
+        }
+        QCOMPARE(content(), as_it_was);
+    }
+
+    // 15 s were few for a new version that starts with the computer.
+    void aNewVersionThatIsSlowIsWaitedFor() {
+        const CutUpdate update("late");
+        QVERIFY(update.isReady());
+        QProcess updater;
+        updater.start(
+            QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE),
+            {QStringLiteral("--apply"), update.path(CutUpdate::kPlan), QStringLiteral("--resume")});
+        QVERIFY(updater.waitForFinished(40'000));
+        QCOMPARE(updater.exitCode(), 0);
+        QVERIFY(update.isWhole("new"));
+        QVERIFY(update.isClosed());
+    }
+
+    // Done, and somebody keeps the plan for a while: the next start has only to take it away.
+    void aPlanThatIsDoneIsNotDoneAgain_data() {
+        whatWaitsForThePlayerIsOfTheUpdate_data();
+    }
+    void aPlanThatIsDoneIsNotDoneAgain() {
+        QFETCH(QByteArray, behavior);
+        QFETCH(int, code);
+        const CutUpdate update(behavior);
+        QVERIFY(update.isReady());
+        {
+            const Held plan(update.path(CutUpdate::kPlan));
+            QVERIFY(plan.is());
+            QCOMPARE(update.apply(), code);
+        }
+        const auto version = code == 0 ? QByteArray("new") : QByteArray("old");
+        const auto reason = update.reason();
+        QVERIFY(QFileInfo::exists(update.path(CutUpdate::kPlan)));
+        QVERIFY(update.isWhole(version));
+        QCOMPARE(update.apply(), 0);
+        QCOMPARE(update.reason(), reason);
+        QVERIFY(update.isWhole(version));
+        QVERIFY(update.isClosed());
+    }
+
     // Without room for a copy of what stands in, or without it, the one that began the update.
     void whoeverBeganTheUpdateEndsIt() {
         CutUpdate update;
@@ -2030,6 +2150,9 @@ private slots:
         QTest::addColumn<QByteArray>("manifest");
         QTest::newRow("without it") << QByteArray();
         QTest::newRow("with one that cannot be read") << QByteArray("{");
+        // As an installer without the pack of updates left it.
+        QTest::newRow("with that of another version")
+            << QByteArray(R"({"version":"0.7.1","files":{"added.dll":{},"qml/added.txt":{}}})");
     }
     void aFolderWithoutAManifestGoesBackWhole() {
         QFETCH(QByteArray, manifest);
@@ -2344,21 +2467,33 @@ private slots:
         }
     }
 
+    void whatCannotGoBackYetIsLeftForTheNextStart_data() {
+        QTest::addColumn<QString>("held");
+        QTest::newRow("a file of before") << CutUpdate::files().at(1);
+        QTest::newRow("a new one") << QStringLiteral("added.dll");
+        QTest::newRow("the new manifest") << CutUpdate::kManifest;
+    }
     void whatCannotGoBackYetIsLeftForTheNextStart() {
+        QFETCH(QString, held);
         CutUpdate update("slow");
         QVERIFY(update.isReady());
+        const bool no_manifest = held == CutUpdate::kManifest;
+        if (no_manifest) {
+            QVERIFY(QFile::remove(update.path(held)));
+        }
         const auto two = CutUpdate::files().at(1);
         QProcess updater;
         update.start(updater);
         QTRY_COMPARE(readFileBytes(update.path(CutUpdate::kManifest)), update.manifest("new"));
         {
-            const Held file(update.path(two)); // as the new version starts
+            const Held file(update.path(held)); // as the new version starts
             QVERIFY(file.is());
             QVERIFY(updater.waitForFinished(20'000));
         }
         QCOMPARE(updater.exitCode(), 10);
         QCOMPARE(update.reason(), QStringLiteral("startup_timeout"));
-        QCOMPARE(readFileBytes(update.path(two)), "new " + two.toUtf8());
+        QCOMPARE(readFileBytes(update.path(two)), (held == two ? "new " : "old ") + two.toUtf8());
+        QVERIFY(QFileInfo::exists(update.path(held)));
         QVERIFY(QFileInfo::exists(update.path(CutUpdate::kPlan)));
         QCOMPARE(readFileBytes(update.aside(two)), "old " + two.toUtf8());
         // All that it needs to begin again stays, also what is back already.
@@ -2367,14 +2502,23 @@ private slots:
         QCOMPARE(readFileBytes(update.path(one)), "old " + one.toUtf8());
         QVERIFY(update.isStandInThere()); // AnimeHub would open with files of both
         QCOMPARE(update.apply(), 10);
+        if (no_manifest) {
+            QVERIFY(!QFileInfo::exists(update.path(held)));
+            writeFileBytes(update.path(held), update.manifest("old")); // the rest is as it was
+        }
         QVERIFY(update.isWhole("old"));
         QVERIFY(update.isClosed());
     }
 
-    // Every start would come back to it.
+    // Every start would come back to it. Of one that was cut among its files it is all there is to
+    // end it with, and it may be read the next time.
     void aPlanThatCannotBeReadGoes() {
         const CutUpdate update;
         writeFileBytes(update.path(CutUpdate::kPlan), "{");
+        update.writeJournal("applying");
+        QCOMPARE(update.apply(), 2);
+        QVERIFY(QFileInfo::exists(update.path(CutUpdate::kPlan)));
+        QVERIFY(QFile::remove(update.path(QStringLiteral(".update/journal.json"))));
         QCOMPARE(update.apply(), 2);
         QVERIFY(!QFileInfo::exists(update.path(CutUpdate::kPlan)));
         QVERIFY(update.isWhole("old"));
@@ -2439,7 +2583,10 @@ private slots:
         }
         writeFileBytes(without.path(running), "its copy");
         qunsetenv("ANIMEHUB_UPDATE_RESUMED");
-        QCOMPARE(UpdateService::resumeUpdate(without.path(), false), std::nullopt);
+        for (const auto* there : {"new", "old"}) { // cut before the manifest, or after it
+            writeFileBytes(without.path(CutUpdate::kManifest), without.manifest(there));
+            QCOMPARE(UpdateService::resumeUpdate(without.path(), false), std::nullopt);
+        }
         QVERIFY(!qEnvironmentVariableIsSet("ANIMEHUB_UPDATE_RESUMED"));
         QVERIFY(QFileInfo::exists(without.path(CutUpdate::kPlan)));
         QCOMPARE(readFileBytes(without.path(running)), QByteArray("its copy"));
@@ -2475,22 +2622,27 @@ private slots:
         }
         qunsetenv("ANIMEHUB_UPDATE_RESUMED");
 
-        // An update of another version or of another folder is not taken up.
-        for (const auto& change :
-             {QJsonObject{{QStringLiteral("oldVersion"), QStringLiteral("0.9.0")},
-                          { QStringLiteral("newVersion"),
-                            QStringLiteral("0.9.1") }},
-              QJsonObject {
-                  { QStringLiteral("installDir"),
-                    without.path() }
-              }}) {
-            CutUpdate stale;
-            stale.putUpdater();
-            stale.writePlan(change);
-            QVERIFY(stale.isReady());
-            QCOMPARE(UpdateService::resumeUpdate(stale.path(), false), std::nullopt);
-            QVERIFY(!QFileInfo::exists(stale.path(CutUpdate::kPlan)));
-        }
+        // In a folder that has been moved since, too.
+        CutUpdate moved;
+        moved.putUpdater();
+        moved.cameFrom(without.path());
+        QVERIFY(moved.isReady());
+        QCOMPARE(UpdateService::resumeUpdate(moved.path(), false),
+                 std::optional(QStringLiteral("1.0.1")));
+        QTRY_VERIFY(!QFileInfo::exists(moved.path(CutUpdate::kPlan)));
+        QTRY_VERIFY(moved.isClosed());
+        QVERIFY(moved.isWhole("new"));
+        qunsetenv("ANIMEHUB_UPDATE_RESUMED");
+
+        // An update of another version is not taken up.
+        CutUpdate stale;
+        stale.putUpdater();
+        stale.writePlan({{QStringLiteral("oldVersion"), QStringLiteral("0.9.0")},
+                         { QStringLiteral("newVersion"),
+                           QStringLiteral("0.9.1") }});
+        QVERIFY(stale.isReady());
+        QCOMPARE(UpdateService::resumeUpdate(stale.path(), false), std::nullopt);
+        QVERIFY(!QFileInfo::exists(stale.path(CutUpdate::kPlan)));
     }
 #endif
 
@@ -2532,6 +2684,31 @@ private slots:
         QVERIFY(QFile::remove(plan));
         UpdateService::removeEarlierCopy(install);
         QVERIFY(!QFileInfo::exists(QFileInfo(kept).path()));
+    }
+
+    // The new version is open, and the library is of it from now on: the updater, that could not go
+    // back yet, would put the one before, which cannot open that library.
+    void theNewVersionThatIsOpenedEndsItsUpdate() {
+        const auto version = QCoreApplication::applicationVersion();
+        const auto back =
+            qScopeGuard([&version] { QCoreApplication::setApplicationVersion(version); });
+        QCoreApplication::setApplicationVersion(QStringLiteral("1.0.1"));
+        const QTemporaryDir temp;
+        const auto install = temp.filePath(QStringLiteral("install"));
+        const auto plan = install + QStringLiteral("/.update/plan.json");
+        const auto kept = install + QStringLiteral("/.update/backup/one.dll");
+        writeFileBytes(plan, R"({"oldVersion":"1.0.0","newVersion":"1.0.1"})");
+        writeFileBytes(kept, "old");
+        // Among the files, as those before 1.0 leave it, that is still to be ended.
+        writeFileBytes(install + QStringLiteral("/installed-manifest.json"),
+                       R"({"schemaVersion":1,"version":"1.0.0","files":{}})");
+        UpdateService::removeEarlierCopy(install);
+        QVERIFY(QFileInfo::exists(plan) && QFileInfo::exists(kept));
+        writeFileBytes(install + QStringLiteral("/installed-manifest.json"),
+                       R"({"schemaVersion":1,"version":"1.0.1","files":{}})");
+        UpdateService::removeEarlierCopy(install);
+        QVERIFY(!QFileInfo::exists(plan));
+        QVERIFY(!QFileInfo::exists(kept));
     }
 
     void whatIsReadyIsAppliedOnClosing() {
@@ -2597,7 +2774,24 @@ private slots:
     }
 
     // Downloaded before the computer closed, it is put at the next start, without asking anybody.
+    void whatWasReadyIsPutAtTheNextStart_data() {
+        QTest::addColumn<QByteArray>("manifest");
+        QTest::newRow("without a manifest") << QByteArray();
+        // As an installer without the pack of updates left it: it knows neither this updater nor
+        // which release this is.
+        const QJsonObject record{{QStringLiteral("size"), 7},
+                                 {QStringLiteral("sha256"), QString(64, u'a')}};
+        QTest::newRow("with that of another version")
+            << QJsonDocument(
+                   QJsonObject{{QStringLiteral("schemaVersion"), 1},
+                               {QStringLiteral("version"), QStringLiteral("0.3.0")},
+                               {QStringLiteral("releaseSeq"), 9},
+                               {QStringLiteral("files"),
+                                QJsonObject{{QStringLiteral("AnimeHubUpdater.exe"), record}}}})
+                   .toJson();
+    }
     void whatWasReadyIsPutAtTheNextStart() {
+        QFETCH(QByteArray, manifest);
         const auto again = qScopeGuard([] { qunsetenv("ANIMEHUB_UPDATE_RESUMED"); });
         Published published;
         const auto data = published.path(QStringLiteral("data"));
@@ -2609,6 +2803,10 @@ private slots:
         QStringList asked;
         const auto updater = published.path(QStringLiteral("install/AnimeHubUpdater.exe"));
         writeFileBytes(updater, "updater");
+        if (!manifest.isEmpty()) {
+            writeFileBytes(published.path(QStringLiteral("install/installed-manifest.json")),
+                           manifest);
+        }
         const auto half =
             published.path(QStringLiteral("install/.update/AnimeHubUpdater-run.exe.tmp"));
         writeFileBytes(half, "of a copy that was cut short");

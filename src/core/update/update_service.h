@@ -116,7 +116,7 @@ public:
     static void openOnceUpdated(const QString& install_dir, const QString& new_version,
                                 const QStringList& arguments, bool quiet);
     // Tells the updater that the new version can run here, so that it keeps it: without a word in
-    // 15 s, it puts back the version before and the library as it was. False when nobody waits.
+    // 60 s, it puts back the version before and the library as it was. False when nobody waits.
     static bool signalHealthy(const QString& verify_token);
 
     // Persisted preferences & configuration.

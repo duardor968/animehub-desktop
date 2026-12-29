@@ -83,6 +83,8 @@ Type: filesandordirs; Name: "{app}\sqldrivers"
 Type: filesandordirs; Name: "{app}\styles"
 Type: filesandordirs; Name: "{app}\tls"
 Type: files; Name: "{app}\*.dll"
+; Of the version before: a setup built without the pack of updates brings none of its own.
+Type: files; Name: "{app}\installed-manifest.json"
 
 [Files]
 ; Main application files (including AnimeHubUpdater.exe when staged), excluding engines\mpv and
@@ -132,6 +134,7 @@ Type: filesandordirs; Name: "{app}\styles"
 Type: filesandordirs; Name: "{app}\tls"
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\AnimeHubUpdater.exe"
+Type: files; Name: "{app}\installed-manifest.json"
 Type: files; Name: "{app}\AnimeHub.exe.old"
 Type: files; Name: "{app}\AnimeHubUpdater.exe.old"
 Type: dirifempty; Name: "{app}"

@@ -136,15 +136,23 @@ wholeStaging(const QString& install_dir, const QList<UpdateFileEntry>& entries) 
     return files.values();
 }
 
-// Of the updater there, as it was installed. Without a manifest that says it, as it is: that its
-// copy is whole, at least.
-QByteArray updaterHash(const QString& install_dir) {
-    const QDir install(install_dir);
-    const auto installed =
-        loadInstalledManifest(install.filePath(QStringLiteral("installed-manifest.json")));
+// What was installed here, if it is one of `versions`: an installer without the pack of updates
+// leaves the manifest of the one before.
+std::optional<InstalledManifest> installedManifest(const QString& install_dir,
+                                                   const QStringList& versions) {
+    auto manifest = loadInstalledManifest(
+        QDir(install_dir).filePath(QStringLiteral("installed-manifest.json")));
+    return manifest && versions.contains(manifest->version) ? std::move(manifest) : std::nullopt;
+}
+
+// Of the updater there, as it was installed with one of `versions`. Without a manifest that says
+// it, as it is: that its copy is whole, at least.
+QByteArray updaterHash(const QString& install_dir, const QStringList& versions) {
+    const auto installed = installedManifest(install_dir, versions);
     const auto hash = installed ? installed->files.value(kHelper).sha256 : QByteArray();
-    return hash.isEmpty() ? computeFileSha256(install.filePath(kHelper)).value_or(QByteArray())
-                          : hash;
+    return hash.isEmpty()
+               ? computeFileSha256(QDir(install_dir).filePath(kHelper)).value_or(QByteArray())
+               : hash;
 }
 
 // Puts a copy of `updater` where it runs from, so that it can change itself too. Only a copy with
@@ -457,6 +465,14 @@ bool UpdateService::isEarlierCopy(const QString& install_dir, qint64 process) {
 void UpdateService::removeEarlierCopy(const QString& install_dir) {
     QFile::remove(QDir(workFolder(install_dir)).filePath(kOpener));
     auto plan = readPlan(install_dir);
+    // With the new version whole and open, the library is of it from now on: the updater, that had
+    // still to go back, would put one that cannot open it.
+    const auto mine = QCoreApplication::applicationVersion();
+    if (plan.value(QStringLiteral("newVersion")) == mine &&
+        installedManifest(install_dir, {mine})) {
+        QFile::remove(planPath(install_dir));
+        plan = {};
+    }
     if (plan.isEmpty()) {
         removeFolder(asideFolder(install_dir));
         return;
@@ -498,10 +514,9 @@ std::optional<QString> UpdateService::resumeUpdate(const QString& install_dir, b
 #ifdef Q_OS_WIN
     const auto plan = readPlan(install_dir);
     const auto version = plan.value(QStringLiteral("newVersion")).toString();
-    const auto mine = QCoreApplication::applicationVersion();
-    if ((version != mine && plan.value(QStringLiteral("oldVersion")).toString() != mine) ||
-        QDir(plan.value(QStringLiteral("installDir")).toString()) != QDir(install_dir)) {
-        // Whoever installed this AnimeHub, or moved its folder, has done with it since.
+    const auto old = plan.value(QStringLiteral("oldVersion")).toString();
+    if (const auto mine = QCoreApplication::applicationVersion(); version != mine && old != mine) {
+        // Whoever installed this AnimeHub has done with it since.
         QFile::remove(planPath(install_dir));
         return std::nullopt;
     }
@@ -519,7 +534,7 @@ std::optional<QString> UpdateService::resumeUpdate(const QString& install_dir, b
     }
     if (!readyUpdater(install_dir, QDir(stagingFolder(install_dir)).filePath(kHelper), hash) &&
         !readyUpdater(install_dir, in_place, hash) &&
-        !readyUpdater(install_dir, in_place, updaterHash(install_dir))) {
+        !readyUpdater(install_dir, in_place, updaterHash(install_dir, {old, version}))) {
         return std::nullopt;
     }
     const QDir work(workFolder(install_dir));
@@ -1246,9 +1261,8 @@ void UpdateService::savePersistentState() {
 std::uint64_t UpdateService::effectiveInstalledReleaseSeq() const {
     std::uint64_t seq = persisted_release_seq_;
     if (!context_.installDir.isEmpty()) {
-        if (const auto installed = loadInstalledManifest(
-                QDir(context_.installDir).filePath(QStringLiteral("installed-manifest.json")));
-            installed) {
+        if (const auto installed =
+                installedManifest(context_.installDir, {context_.currentVersion.toString()})) {
             seq = std::max(seq, installed->releaseSeq);
         }
     }
@@ -1652,7 +1666,8 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
 
     QString helper_to_run = context_.updaterHelperPath;
     if (QFileInfo::exists(helper_to_run)) {
-        if (!readyUpdater(context_.installDir, helper_to_run, updaterHash(context_.installDir))) {
+        if (!readyUpdater(context_.installDir, helper_to_run,
+                          updaterHash(context_.installDir, {context_.currentVersion.toString()}))) {
             error_message_ = QStringLiteral("The updater is not as it was installed");
             setState(UpdateState::Error);
             emit errorOccurred(error_message_);
