@@ -2825,12 +2825,97 @@ def rest_on(app, title):
 
 
 def work_place(app, title, number):
-    """Where in the window so many a work behind the poster of a franchise is seen, once open."""
+    """Where in the window so many a work behind the poster of a franchise is seen, or will be once open."""
     x, y, width, _ = app.find(like=title, type="PosterCard", in_=WORKS)[0]["box"]
     before = number - 1
-    begins, seen = app.js(f"fan.fanned ? [fan.edge + fan.asideAt({before}), fan.asideAt({number}) - fan.asideAt({before})]"
+    begins, seen = app.js(f"fan.fanned || fan.unfold > 0 ? [fan.beginsAt({before}), {number} < fan.shown ? fan.beginsAt({number}) - fan.beginsAt({before}) : fan.strip]"
                           f" : [fan.edge + fan.strip * {before}, fan.strip]", like=title, type="PosterCard")
     return [x + begins + seen * 0.3, y + width]
+
+
+@flow("franchise-drawn")
+def franchise_drawn(app):
+    """What answers the hand is what is drawn under it, also while it opens; one that trembles between two
+    changes nothing."""
+    app.click("Animes", role="ListItem")
+    app.js("window.width = 820")
+    app.settle()
+    fewer = app.js("columns", **WORKS)
+    app.js("window.width = 1366")
+    app.settle()
+    columns = app.js("columns", **WORKS)
+    first = 0
+    for number in range(1, columns + 1):
+        end = first + (5 if number in (fewer, columns) else 2)
+        app.js(f"app.library.createFranchise('A {number}', app.library.allWorks().slice({first}, {end}))")
+        first = end
+    app.settle()
+
+    def card(number):
+        return {"like": f"A {number}", "type": "PosterCard"}
+
+    def come(number):
+        app.send("away")
+        app.settle()
+        rest_on(app, f"A {number}")
+
+    # Where each is drawn, from the left of the window.
+    def drawn(number):
+        x, y, width, _ = app.find(**card(number), in_=WORKS)[0]["box"]
+        sides = app.js("[0, 1, 2, 3].map(place => fan.edge + fan.asideAt(place))", **card(number))
+        return [x + side for side in sides], y + width * 0.9
+
+    for number, choosing in ((fewer, False), (columns, True)):
+        if choosing:
+            app.send("away")
+            app.settle()
+            app.press(f"Seleccionar A {fewer - 1}", in_=WORKS)
+        for came, goes in itertools.permutations((1, 2, 3), 2):
+            come(number)
+            app.step(at=work_place(app, f"A {number}", came), ms=16)
+            for _ in range(40):
+                app.step(ms=16)
+                if app.js("fan.fan > 0.2", **card(number)):
+                    break
+            sides, middle = drawn(number)
+            at = (sides[goes - 1] + sides[goes]) / 2
+            app.step(at=[at, middle], ms=1)
+            sides, _ = drawn(number)
+            pointed, opening = app.js("[fan.pointed, fan.fan]", **card(number))
+            expect(0.2 < opening < 1, f"while it opens, not at {opening}")
+            expect(pointed >= 0 and sides[pointed] - 2.5 <= at < sides[pointed + 1] + 2.5,
+                   f"the one that is drawn there, not {pointed + 1}, {number}, {came} to {goes}")
+            if choosing:
+                app.step(button="down")
+                app.step(button="up")
+                chosen = app.js("inside.findIndex(work => picked[work.slug])", **card(number))
+                expect(chosen == pointed, f"the one that is lit by a click, not {chosen + 1}, {came} to {goes}")
+                app.step(button="down")
+                app.step(button="up")
+    app.key("Esc")
+
+    def trembles(number, place):
+        said = []
+        for frame in range(40):
+            app.step(at=[place[0] + (2 if frame % 2 else -2), place[1]], ms=16)
+            said.append(app.js("[fan.pointed, fan.inside]", **card(number)))
+        return sum(one != other for one, other in itertools.pairwise(said))
+
+    for way in ("side", "books"):
+        app.js(f"app.settings.franchisePosters = '{way}'")
+        for number, shift in ((fewer, 0), (columns, 1.5)):
+            for border in (0, 1, 2):
+                come(number)
+                app.step(at=work_place(app, f"A {number}", border + 1), ms=100)
+                if way == "side":
+                    app.wait("fan.fan === 1", **card(number))
+                app.settle()
+                x, y, width, _ = app.find(**card(number), in_=WORKS)[0]["box"]
+                begins = x + app.js(f"{border} ? fan.beginsAt({border}) : fan.brink", **card(number))
+                app.step(at=[begins + 3, y + width * 0.9], ms=300)
+                changes = trembles(number, [begins + shift, y + (25 if border == 0 else width * 0.9)])
+                expect(changes <= 2, f"{changes} changes in a hand that trembles at {border}, {number}, {way}")
+    app.js("app.settings.franchisePosters = 'side'")
 
 
 @flow("franchise-hand")
@@ -2930,7 +3015,8 @@ def franchise_edge(app):
     title = f"A {columns}"
     for number in range(1, columns + 1):
         first = (number - 1) * 2
-        app.js(f"app.library.createFranchise('A {number}', app.library.allWorks().slice({first}, {first + (5 if number == columns else 2)}))")
+        end = first + (5 if number == columns else 2)
+        app.js(f"app.library.createFranchise('A {number}', app.library.allWorks().slice({first}, {end}))")
     app.settle()
     card = {"like": title, "type": "PosterCard"}
     x, y, width, _ = app.find(**card, in_=WORKS)[0]["box"]

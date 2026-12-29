@@ -82,10 +82,10 @@ Item {
     onSelectingChanged: if (selecting && focused >= 0) leave()
 
     property bool open: false
-    onOpenChanged: open ? area.enter() : area.came = -1
+    onOpenChanged: open ? area.enter() : area.holds = false
     readonly property bool opens: wanted && shown > 0 && (!selecting || pointing)
     // The pointer or the keyboard is with the works.
-    readonly property bool inside: open && (pointing ? area.came >= 0 : focused >= 0)
+    readonly property bool inside: open && (pointing ? area.holds : focused >= 0)
     property bool fanned: false
     // There is room for more than what the gap gives.
     readonly property bool fans: !books && each > strip + 4
@@ -97,10 +97,8 @@ Item {
         pace.begins = true
         if (!inside) {
             Qt.callLater(settle)
-        } else if (!pointing && fans) {
-            measure()
-            sidesAt = [0, 1, 2, 3].map(place => place * wing - missing)
-            fanned = true
+        } else if (!pointing) {
+            fanWhole()
         }
     }
     onOnPosterChanged: if (!onPoster) Qt.callLater(settle)
@@ -186,14 +184,15 @@ Item {
     Behavior on spread { enabled: !root.away; NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
     property real fan: fanned ? 1 : 0
     Behavior on fan { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
-    // Where in the fan the right side of the poster is, and that of each, from that of the poster at rest. None goes by the pointer:
-    // it follows one that goes away from it, and those past it share what there is, until they reach their
-    // place. Those the pointer goes to stay where they are seen.
+    // Where in the fan the right side of the poster goes, and that of each, from that of the poster at rest.
+    // None goes by the pointer: it follows one that goes away from it, and those past it share what there is,
+    // until they reach their place. Those the pointer goes to stay where they are seen.
     property list<real> sidesAt: [0, 0, 0, 0]
+    // How far each is by now from where it is with no fan.
     component Side: QtObject {
         required property int place
-        property real at: root.sidesAt[place]
-        Behavior on at { enabled: root.fan > 0 && !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+        property real off: root.fanned ? root.sidesAt[place] - root.gapAt(place) : 0
+        Behavior on off { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
     }
     readonly property list<Side> sides: [Side { place: 0 }, Side { place: 1 }, Side { place: 2 }, Side { place: 3 }]
     // How much of what the last one says, as there is room in it.
@@ -246,19 +245,26 @@ Item {
     function measure() {
         wing = each
         missing = Math.max(0, shown * each - beside)
+        within = -2
+        heading = 0
     }
-    // How far it is there, and its right side, once all is where it goes.
-    readonly property real lean: fanned ? sidesAt[0] : 0
+    function placeOf(place: int): real { return place * wing - missing }
+    // How far the poster is there, and its right side.
+    readonly property real lean: asideAt(0)
     readonly property real brink: frontWidth + lean
 
     function openFan() {
         measure()
-        sidesAt = [0, 1, 2, 3].map(place => place * strip)
-        within = -2
-        heading = 0
+        sidesAt = [0, 1, 2, 3].map(asideAt)
         last = at.x
         part(at.x)
         fanned = inside || sidesAt[1] - sidesAt[0] > strip + 4
+    }
+    // With the keyboard nothing is in its way.
+    function fanWhole() {
+        measure()
+        sidesAt = [0, 1, 2, 3].map(placeOf)
+        fanned = fans
     }
     // To the right, 1, or to the left, -1.
     property int heading: 0
@@ -274,9 +280,8 @@ Item {
         last = at
         if (turned)
             heading = to
-        const next = turned ? sides.map(side => side.at) : [...sidesAt]
-        const on = inside ? area.seen(at) : -1, x = at - edge
-        const place = index => index * wing - missing
+        const next = turned ? [0, 1, 2, 3].map(asideAt) : [...sidesAt]
+        const on = inside ? area.look() : -1, x = at - edge
         if (on !== within) {
             within = on
             toLeft = Math.max(6, x - (next[on] ?? 0))
@@ -284,19 +289,26 @@ Item {
             toRight = on < 0 ? 12 : Math.max(6, next[on + 1] - x)
         }
         for (let i = on + 1; i <= shown && to <= 0; ++i) {
-            const least = i === on + 1 ? x + toRight : next[on + 1] + (place(shown) - next[on + 1]) * (i - on - 1) / (shown - on - 1)
-            next[i] = Math.max(place(i), Math.min(next[i], least))
+            const least = i === on + 1 ? x + toRight : next[on + 1] + (placeOf(shown) - next[on + 1]) * (i - on - 1) / (shown - on - 1)
+            next[i] = Math.max(placeOf(i), Math.min(next[i], least))
         }
         for (let i = on; i >= 0 && to >= 0; --i) {
-            const most = i === on ? x - toLeft : place(0) + (next[on] - place(0)) * i / on
-            next[i] = Math.min(place(i), Math.max(next[i], most))
+            const most = i === on ? x - toLeft : placeOf(0) + (next[on] - placeOf(0)) * i / on
+            next[i] = Math.min(placeOf(i), Math.max(next[i], most))
         }
+        // The last one only grows.
+        next[shown] = Math.max(next[shown], placeOf(shown))
         sidesAt = next
     }
 
-    // How far to the side each looks out from behind the poster.
+    // How far to the side each looks out from behind the poster: in the gap, and as it is drawn.
+    function gapAt(place: int): real { return Math.min(end - edge, place * strip) }
     function asideAt(place: int): real {
-        return mix(mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread), sides[place]?.at ?? 0, fan)
+        return mix(peek * Math.min(place, 2), gapAt(place), spread) + (sides[place]?.off ?? 0)
+    }
+    // Where what is seen of each begins. All that is drawn on them and what answers the pointer go by it.
+    function beginsAt(index: int): real {
+        return books ? (volumes.itemAt(index) as Item)?.x ?? 0 : edge + asideAt(index)
     }
 
     component Cover: Picture {
@@ -392,7 +404,7 @@ Item {
                 // gives: those after it do not move.
                 property real wide: root.strip + (root.latest === index ? root.edge - root.start : 0)
                 Behavior on wide { enabled: root.unfold > 0; NumberAnimation { duration: Tokens.fast * 1.2; easing.type: Easing.OutCubic } }
-                readonly property real taken: root.mix(root.spine, root.mix(root.strip, wide, root.unfold), root.spread)
+                readonly property real taken: root.mix(root.spine, root.strip, root.spread) + (wide - root.strip) * root.unfold
 
                 x: {
                     // A card that scrolls in has every spine the same.
@@ -404,7 +416,7 @@ Item {
                     return from
                 }
                 // The last one ends where the shelf does, however far along each of the others is.
-                width: Math.max(1, index === root.shown - 1 ? root.mix(root.width + root.peek, root.end, root.spread) - 1 - x : taken - 1)
+                width: Math.max(1, index === root.shown - 1 ? area.end - 1 - x : taken - 1)
                 height: root.height
                 visible: index < root.shown
 
@@ -440,7 +452,7 @@ Item {
     // Fanned, the last one says how many more there are after it, in the middle of what is seen of it.
     Loader {
         active: root.remaining > 0 && root.tail > 0
-        x: root.edge + (root.asideAt(root.shown - 1) + root.asideAt(root.shown) - width) / 2
+        x: (root.beginsAt(root.shown - 1) + area.end - width) / 2
         y: (root.height - height) / 2
         opacity: root.tail * (root.latest === root.shown - 1 ? 1 - root.spot : 1)
         sourceComponent: Label {
@@ -460,9 +472,8 @@ Item {
 
         Rectangle {
             required property int index
-            readonly property Item volume: root.books ? volumes.itemAt(index) : null
-            readonly property real begins: volume?.x ?? root.edge + root.asideAt(index)
-            readonly property real seen: volume?.width ?? root.edge + root.asideAt(index + 1) - begins
+            readonly property real begins: root.beginsAt(index)
+            readonly property real seen: (index === root.shown - 1 ? area.end : root.beginsAt(index + 1)) - begins
 
             z: 1
             visible: root.picks[index] === true && index < root.shown && (root.books || seen >= 4)
@@ -516,7 +527,7 @@ Item {
         parent: root.above
         z: 2
         active: root.remaining > 0 && root.latest === root.shown - 1 && Math.max(root.ahead, root.unfold, root.spot) > 0
-        x: (root.books ? root.end : root.edge + root.asideAt(root.shown)) - width - 4
+        x: area.end - width - 4
         y: root.height - height - 6
         sourceComponent: Rectangle {
             implicitWidth: more.implicitWidth + 12
@@ -581,64 +592,65 @@ Item {
         // It begins at the left of the card, where the poster goes in the last column, and does not move: from
         // the poster's place, where the pointer is. Asked each time: `mouseX` is told after `containsMouse`.
         function here(): real { return mouseX + x }
-        // The one by which the pointer came to them, while it is with them, or -1.
-        property int came: -1
-        // Where: a hand that trembles stays on it.
-        property real cameAt: 0
+        // The pointer came to them, and is with them since.
+        property bool holds: false
         function enter() {
             const at = here()
             if (!containsMouse || !root.open)
                 return
             // Past them on the poster, where it went to the left of the card.
-            if (came >= 0 && at < ground)
-                came = -1
-            if (came < 0 && at >= root.brink) {
-                cameAt = at
-                came = seen(at)
-            }
-            if (came >= 0 && root.fanned)
+            holds = at >= (holds ? ground : front)
+            if (!holds)
+                return
+            look()
+            if (root.fanned)
                 root.part(at)
         }
-        // Where one ends, or the poster.
-        function sideOf(place: int): real {
-            return root.edge + (root.fanned ? root.sidesAt[place] : place * root.strip)
-        }
-        function seen(at: real): int {
-            let index = 0
-            while (index < root.shown - 1 && at >= sideOf(index + 1))
-                ++index
-            return index
-        }
         onMouseXChanged: enter()
-        onContainsMouseChanged: containsMouse ? enter() : came = -1
+        onContainsMouseChanged: containsMouse ? enter() : holds = false
+        onHoldsChanged: look()
 
-        readonly property int under: {
-            if (!containsMouse || !root.open || came < 0)
-                return -1
-            const at = here()
-            if (!root.books)
-                return seen(at)
-            // The shelf went over the poster: the one they were entered by goes from there to where it was.
-            const left = Math.min(root.edge + came * root.strip, cameAt - 3)
-            return at >= left ? Math.max(came, seen(at)) : Math.max(0, Math.floor((at - ground) / (left - ground) * came))
+        // The one that is drawn where the pointer is, also as they move under it. One that trembles between two,
+        // by as much as this from where it came to one, stays on it: a volume has the room for it.
+        readonly property real tremble: 5
+        property real cameAt: 0
+        property int under: -1
+        function look(): int {
+            const at = here(), last = holds ? root.shown - 1 : -1
+            const slack = under < 0 || root.books || Math.abs(at - cameAt) > tremble ? 0 : tremble / 2
+            let index = Math.min(0, last)
+            while (index < last && at >= root.beginsAt(index + 1) + (index < under ? -slack : slack))
+                ++index
+            if (index !== under)
+                cameAt = at
+            return under = index
         }
+        // Once all of them are where the frame draws them, and not in the middle of it.
+        readonly property var drawn: holds ? Array.from({ length: root.shown }, (_, index) => root.beginsAt(index)) : null
+        onDrawnChanged: Qt.callLater(look)
 
-        readonly property real ground: Math.max(0, root.start + root.lean)
+        // Where the first of them begins, also while the shelf goes back; where their ground does, and where the
+        // last one ends.
+        readonly property real front: Math.min(root.brink, shelf.begins)
+        readonly property real ground: Math.min(root.brink - tremble, root.books ? shelf.begins : Math.max(0, root.start + root.lean))
+        readonly property real end: root.books ? root.mix(root.width + root.peek, root.end, root.spread) : root.edge + root.asideAt(root.shown)
+        // The gap, which is of nobody else, is theirs from the moment they open into it.
+        readonly property real reach: root.open ? Math.max(end, root.end) : end
 
         parent: root.above
         z: 4
         visible: root.shown > 0
         x: -root.width
-        width: end - x
-        readonly property real end: root.fanned ? root.edge + root.shown * root.wing - root.missing : root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)
+        width: reach - x
         height: root.height
-        // Of the poster, what is out of the card, and the rest only once they have the pointer, and not its
-        // corner.
+        // Of the poster, what is out of the card, and their ground once they have the pointer, but not its
+        // corner. One that trembles on the side of the poster stays with them too.
         containmentMask: QtObject {
             function contains(point: point): bool {
                 const at = point.x + area.x
-                return at >= Math.min(0, root.lean) && at < area.end && point.y >= 0 && point.y < area.height
-                        && (at < 0 || at >= root.brink || (area.came >= 0 && at >= area.ground && point.y >= root.corner && (root.books || !root.selecting)))
+                const slack = area.holds ? area.tremble : 0
+                return at >= Math.min(0, root.lean) && at < area.reach && point.y >= 0 && point.y < area.height
+                        && (at < 0 || at >= root.brink - slack || (point.y >= root.corner - slack && at >= (area.holds && (root.books || !root.selecting) ? area.ground : area.front)))
             }
         }
         hoverEnabled: true
