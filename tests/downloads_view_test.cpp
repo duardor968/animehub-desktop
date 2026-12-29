@@ -1707,6 +1707,13 @@ private slots:
             << QList{downloads::Task{}} << nights << day(2, 0) << timed << true;
         QTest::newRow("in its hours, to end in twenty seconds")
             << QList{downloads::Task{}} << nights << day(6, 59).addSecs(40) << all << false;
+        // «Descargar ahora» before a window of one minute, which the whole line outlives or not.
+        const downloads::DownloadSchedule minute{
+            .mode = ScheduleMode::Window, .startMinute = 15 * 60, .endMinute = 15 * 60 + 1};
+        QTest::newRow("before its hours, to end after them")
+            << QList{downloads::Task{}} << minute << day(14, 59).addSecs(58) << all << true;
+        QTest::newRow("before its hours, to end within them")
+            << QList{downloads::Task{}} << minute << day(14, 59).addSecs(50) << timed << true;
         const downloads::Task waits{.state = State::Downloading,
                                     .engine = DownloadEngine::JDownloaderLocal,
                                     .engineJobId = 42,
@@ -1783,6 +1790,7 @@ private slots:
         app::AppSettings settings(f.root->filePath(QStringLiteral("settings.ini")), f.downloadsDir);
         {
             app::DownloadsView view(*f.manager, library, player, settings);
+            f.manager->setQueueRunning(true, true);
             QTRY_COMPARE_WITH_TIMEOUT(view.totalSpeedText(), QStringLiteral("3,0 MB/s"), 20'000);
             QTRY_COMPARE_WITH_TIMEOUT(view.lineLeftText(), line, 20'000);
             for (const auto& task : f.manager->tasks()) {

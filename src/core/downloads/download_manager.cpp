@@ -407,9 +407,16 @@ QDateTime DownloadManager::nextScheduleStart() const {
 }
 
 bool DownloadManager::scheduleStopsWithin(qint64 seconds) const {
-    return !next_schedule_start_.isValid() && next_schedule_change_.isValid() &&
-           currentLocalTime().secsTo(next_schedule_change_) < seconds &&
-           !evaluate(last_schedule_, next_schedule_change_).allowed;
+    const auto end = currentLocalTime().addSecs(seconds);
+    // What goes before its hours goes on into them: it is their end that stops it.
+    for (auto change = next_schedule_change_; change.isValid() && change < end;) {
+        const auto then = evaluate(last_schedule_, change);
+        if (!then.allowed) {
+            return true;
+        }
+        change = then.nextChangeLocal;
+    }
+    return false;
 }
 
 bool DownloadManager::scheduleOverridden() const {
