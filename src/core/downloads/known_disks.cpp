@@ -190,9 +190,6 @@ FileState KnownDisks::Known::file(const QString& path, Seen& seen, QString* home
     if (presence == Presence::Unreadable) {
         return FileState::Unknown;
     }
-    if (presence == Presence::Missing && link) {
-        return FileState::Away;
-    }
     if (link) {
         if (const auto target = look(on, seen).state; isAway(target)) {
             return target;
@@ -210,6 +207,10 @@ FileState KnownDisks::Known::file(const QString& path, Seen& seen, QString* home
     }
     if (isAway(found.state) || presence == Presence::There) {
         return found.state;
+    }
+    if (link) {
+        // It leads to nothing on a disk that is there. One that was never seen may be another one.
+        return memory.placeOf(on) || look(on, seen) == Found{} ? FileState::Lost : FileState::Away;
     }
     const auto video = memory.videos.constFind(keyOf(path));
     if (video == memory.videos.cend()) {
@@ -390,8 +391,14 @@ QString KnownDisks::homeOf(const QString& file) {
     if (!isLink(file)) {
         return folderOf(file);
     }
-    const auto real = util::realPath(file);
-    return folderOf(real.isEmpty() ? QFileInfo(file).symLinkTarget() : real);
+    if (const auto real = util::realPath(file); !real.isEmpty()) {
+        return folderOf(real);
+    }
+    auto at = file;
+    for (int links = 0; links < 40 && isLink(at); ++links) { // as many as Linux follows
+        at = QFileInfo(at).symLinkTarget();
+    }
+    return folderOf(at);
 }
 
 QString KnownDisks::Known::diskOf(const QString& folder, Seen& seen) const {

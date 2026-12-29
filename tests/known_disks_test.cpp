@@ -411,6 +411,60 @@ private slots:
         QCOMPARE(state(), FileState::Here);
     }
 
+    // The video a link leads to, deleted by hand on a disk that is there, is missing, and not on a
+    // disk to wait for; nor is it forgotten: the link is still there.
+    void aLinkWhoseVideoWasDeletedIsMissing_data() {
+        QTest::addColumn<int>("links"); // one to another, until the video
+        QTest::addColumn<bool>("named");
+        QTest::newRow("a disk") << 1 << true;
+        QTest::newRow("a disk, through another link") << 2 << true;
+        QTest::newRow("a disk without a name") << 1 << false;
+    }
+    void aLinkWhoseVideoWasDeletedIsMissing() {
+        QFETCH(const int, links);
+        QFETCH(const bool, named);
+        const auto shelf = f_.root->filePath(u"shelf"_s);
+        const auto kept = shelf + u"/Videos/one.mp4"_s;
+        const auto path = f_.downloadsDir + u"/Frieren/01.mp4"_s;
+        FakeTransferEngine::writeBytes(kept, "video");
+        auto to = kept;
+        for (int left = links; left > 0; --left) {
+            const auto link = left == 1 ? path : f_.downloadsDir + u"/Links/%1.mp4"_s.arg(left);
+            QVERIFY(QDir().mkpath(QFileInfo(link).absolutePath()));
+            std::error_code refused;
+            std::filesystem::create_symlink(to.toStdU16String(), link.toStdU16String(), refused);
+            if (refused) {
+                QSKIP("the system does not let it make a link");
+            }
+            to = link;
+        }
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
+        KnownDisks disks(
+            *f_.database,
+            [shelf, named](const QString& at) -> platform::Volume {
+                return util::isInside(at, shelf)
+                           ? platform::Volume{.id = named ? u"mine"_s : QString(), .root = shelf}
+                           : platform::Volume{.id = u"system"_s, .root = QDir::rootPath()};
+            },
+            std::chrono::hours(1));
+        disks.start(f_.downloadsDir);
+        QTRY_VERIFY(disks.ready());
+        const auto state = [&] {
+            disks.lookAgain();
+            return disks.file(path);
+        };
+        QCOMPARE(state(), FileState::Here);
+        QVERIFY(QFile::remove(kept));
+        QCOMPARE(state(), FileState::Lost);
+        QVERIFY(QDir().rename(shelf, shelf + u" away"_s));
+        QCOMPARE(state(), FileState::Away);
+        QVERIFY(QDir().rename(shelf + u" away"_s, shelf));
+        QCOMPARE(state(), FileState::Lost);
+        // Nor is it told of the link itself while its own disk is not there.
+        QVERIFY(QDir().rename(f_.downloadsDir, f_.downloadsDir + u" away"_s));
+        QVERIFY(state() != FileState::Lost || !QFileInfo(path).isSymLink());
+    }
+
     // A disk may take minutes to answer: what is looked for does not wait for it on the thread of
     // the window.
     void whatIsLookedForWaitsElsewhere() {
