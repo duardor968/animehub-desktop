@@ -82,10 +82,13 @@ Card {
                             : ""
     Accessible.checkable: selectable && selecting
     Accessible.checked: selected
-    ToolTip.visible: (hovered || focusShown || workAhead !== null) && !disc.hovered && !ribbonHover.hovered && title.truncated
+    readonly property bool cut: (hovered || focusShown || workAhead !== null) && !disc.hovered && !ribbonHover.hovered && title.truncated
+    ToolTip.visible: cut
     ToolTip.delay: Tokens.tooltipDelay
     ToolTip.timeout: Tokens.tooltipTimeout
     ToolTip.text: title.text
+    // From one work to another. Qt says the name it had when it began to wait.
+    ToolTip.onTextChanged: if (cut) ToolTip.show(ToolTip.text)
 
     HoverHandler { id: pointer }
 

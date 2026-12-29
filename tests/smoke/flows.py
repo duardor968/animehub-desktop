@@ -2948,6 +2948,28 @@ def franchise_drawn(app):
             app.key("Esc")
 
 
+@flow("franchise-name")
+def franchise_name(app):
+    """The name that does not fit is said whole: that of the work the hand is on, not of one it came by."""
+    title = "A media tarde"
+    app.click("Animes", role="ListItem")
+    works = app.js("app.library.allWorks()")
+    long = next(at for at, work in enumerate(works) if len(work) > 60)
+    app.js(f"app.library.createFranchise('{title}', {json.dumps(works[long - 2:long + 4])})")
+    app.js("app.settings.franchisePosters = 'books'")
+    app.settle()
+    card = {"like": title, "type": "PosterCard"}
+    rest_on(app, title)
+    names = app.js("fan.works.map(work => work.title)", **card)
+    last = next(at for at, name in enumerate(names) if len(name) > 60)
+    for number in range(1, last + 2):
+        app.step(at=work_place(app, title, number), ms=16)
+        app.js("ToolTip.toolTip.text", **card)
+    app.wait("ToolTip.toolTip.visible", **card)
+    said, name = app.js("[ToolTip.toolTip.text, ToolTip.text]", **card)
+    expect(said == name and len(name) > 60, f"the name of the one under the hand, {name}, not {said}")
+
+
 @flow("franchise-hand")
 def franchise_hand(app):
     """A hand that goes to the corner of a franchise finds it where it was, one that goes to the next
