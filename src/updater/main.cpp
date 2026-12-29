@@ -32,7 +32,9 @@ namespace {
 
 constexpr DWORD kDefaultParentWaitMs = 15'000;
 constexpr DWORD kDefaultHealthWaitMs = 15'000;
-constexpr wchar_t kStandIn[] = L".stand-in"; // in the folder of the backup
+constexpr wchar_t kStandIn[] = L".stand-in";        // in the folder of the backup
+constexpr wchar_t kUpdaterLock[] = L"updater.lock"; // in `.update`, as the next one
+constexpr wchar_t kStandInLock[] = L"stand-in.lock";
 constexpr int kFileOpRetries = 30;
 constexpr DWORD kFileOpRetryDelayMs = 100;
 constexpr wchar_t kInnoUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
@@ -587,6 +589,53 @@ fs::path thisProgram() {
     return self.data();
 }
 
+// A file that a single program has at a time, whoever started it and from whichever account. It has
+// it until this goes, or until it is ended.
+class FileLock {
+public:
+    explicit FileLock(const fs::path& path) {
+        for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
+            file_ = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+            error_ = file_ == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+            if (error_ == ERROR_SUCCESS || error_ == ERROR_PATH_NOT_FOUND) {
+                return;
+            }
+            Sleep(kFileOpRetryDelayMs);
+        }
+    }
+    ~FileLock() {
+        if (isTaken()) {
+            CloseHandle(file_);
+        }
+    }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+
+    [[nodiscard]] bool isTaken() const {
+        return file_ != INVALID_HANDLE_VALUE;
+    }
+    // Another one has had it all this time.
+    [[nodiscard]] bool isOfAnother() const {
+        return error_ == ERROR_SHARING_VIOLATION;
+    }
+    // Whether a program has it now. To ask does not take it.
+    static bool isHeld(const fs::path& path) {
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return GetLastError() == ERROR_SHARING_VIOLATION;
+        }
+        CloseHandle(file);
+        return false;
+    }
+
+private:
+    HANDLE file_ = INVALID_HANDLE_VALUE;
+    DWORD error_ = ERROR_SUCCESS;
+};
+
 // `denied`: whether to insist also when it is refused, as it is while a program runs from `dst`.
 bool moveFileWithRetry(const fs::path& src, const fs::path& dst, bool denied = true) {
     std::error_code ec;
@@ -621,8 +670,14 @@ bool flushToDisk(const fs::path& path) {
 // The copy is on the disk, whole, once this returns true.
 bool copyFileWithRetry(const fs::path& src, const fs::path& dst) {
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
-        if (CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE && flushToDisk(dst)) {
-            return true;
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE) {
+            if (flushToDisk(dst)) {
+                return true;
+            }
+        } else if (const DWORD error = GetLastError(); error == ERROR_DISK_FULL ||
+                                                       error == ERROR_FILE_NOT_FOUND ||
+                                                       error == ERROR_PATH_NOT_FOUND) {
+            break; // to insist gives neither room nor the file
         }
         Sleep(kFileOpRetryDelayMs);
     }
@@ -637,6 +692,22 @@ void deleteFileWithRetry(const fs::path& p) {
         }
         Sleep(kFileOpRetryDelayMs);
     }
+}
+
+// That name, or one beside it with the same filename when somebody still has the file that has it:
+// by the filename a program that runs from there is known.
+fs::path freeName(const fs::path& path) {
+    fs::path name = path;
+    for (int other = 1; DeleteFileW(name.c_str()) == FALSE && other < kFileOpRetries; ++other) {
+        if (const DWORD error = GetLastError();
+            error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            break;
+        }
+        name = path.parent_path() / (L"." + std::to_wstring(other)) / path.filename();
+    }
+    std::error_code ec;
+    fs::create_directories(name.parent_path(), ec);
+    return name;
 }
 
 void writeTextFile(const fs::path& p, std::string_view text) {
@@ -961,30 +1032,44 @@ std::string readJournal(const fs::path& path, const Plan& plan) {
                : std::string{};
 }
 
-bool writeJournal(const fs::path& path, const Plan& plan, std::string_view state) {
+// What was at `path` stays until all of it is on the disk.
+bool writeWhole(const fs::path& path, std::string_view text) {
     const fs::path whole(path.wstring() + L".tmp");
-    writeTextFile(whole, "{\"state\":\"" + std::string(state) + "\",\"oldVersion\":\"" +
-                             jsonEscape(plan.oldVersion) + "\",\"newVersion\":\"" +
-                             jsonEscape(plan.newVersion) + "\"}\n");
+    writeTextFile(whole, text);
     return flushToDisk(whole) && moveFileWithRetry(whole, path);
+}
+
+bool writeJournal(const fs::path& path, const Plan& plan, std::string_view state) {
+    return writeWhole(path, "{\"state\":\"" + std::string(state) + "\",\"oldVersion\":\"" +
+                                jsonEscape(plan.oldVersion) + "\",\"newVersion\":\"" +
+                                jsonEscape(plan.newVersion) + "\"}\n");
 }
 
 // Puts `ready` in the place of `target`, that stays as `aside`: in one step, on the disks where
 // that one is already another name of it. What cannot be replaced, because somebody has it loaded,
 // is moved to `running` first; `open`, an AnimeHub that runs from it, always: by that it is known.
+// If then the new one cannot be put, it comes back.
 bool replaceProgramFile(const fs::path& ready, const fs::path& target, const fs::path& aside,
                         const fs::path& running, bool open = false) {
     std::error_code ec;
+    fs::path moved;
     if (fs::exists(target, ec)) {
         const bool kept = fs::exists(aside, ec);
         if (kept && !open && moveFileWithRetry(ready, target, false)) {
             return true;
         }
-        if (!moveFileWithRetry(target, kept ? running : aside)) {
+        moved = kept ? freeName(running) : aside;
+        if (!moveFileWithRetry(target, moved)) {
             return false;
         }
     }
-    return moveFileWithRetry(ready, target);
+    if (moveFileWithRetry(ready, target)) {
+        return true;
+    }
+    if (!moved.empty()) {
+        moveFileWithRetry(moved, target);
+    }
+    return false;
 }
 
 struct ApplyOptions {
@@ -996,6 +1081,12 @@ struct ApplyOptions {
 };
 
 int runApply(const fs::path& plan_path, const ApplyOptions& options) {
+    // One updater for each folder: two would undo what the other does. The one that comes late
+    // leaves it all to the first, the plan too.
+    const FileLock turn(plan_path.parent_path() / kUpdaterLock);
+    if (!turn.isTaken()) {
+        return 13;
+    }
     const auto plan_opt = loadPlan(plan_path);
     if (!plan_opt) {
         DeleteFileW(plan_path.c_str()); // the next start would come back to it
@@ -1011,6 +1102,7 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     const fs::path journal_path = work_dir / L"journal.json";
     const fs::path manifest_dst = plan.installDir / L"installed-manifest.json";
     const fs::path manifest_bak = plan.backupDir / L"installed-manifest.json";
+    const fs::path was_there = plan.backupDir / L".before.json"; // when no manifest says it
     const auto inPlace = [&plan](const std::string& rel) {
         return plan.installDir / fs::path(utf8ToWide(rel));
     };
@@ -1026,27 +1118,39 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     };
     // Another name of `file`, or a copy, to be put in the place of something: `file` stays.
     const auto another = [&plan](const fs::path& file) {
-        const fs::path again = plan.backupDir / L".again";
-        DeleteFileW(again.c_str());
+        const fs::path again = freeName(plan.backupDir / L".again");
         return CreateHardLinkW(again.c_str(), file.c_str(), nullptr) != FALSE ||
-                       (CopyFileW(file.c_str(), again.c_str(), FALSE) != FALSE &&
-                        flushToDisk(again))
+                       copyFileWithRetry(file, again)
                    ? again
                    : file;
     };
+    // A copy of `file` that has that name only once it is whole.
+    const auto copyTo = [&plan](const fs::path& file, const fs::path& copy) {
+        const fs::path half = freeName(plan.backupDir / L".again");
+        return copyFileWithRetry(file, half) && moveFileWithRetry(half, copy);
+    };
     const auto standIn = [&](const fs::path& running) {
         const fs::path whole = plan.backupDir / kStandIn;
+        const fs::path place = inPlace(program);
         std::error_code failed;
-        if (!fs::exists(whole, failed)) {
-            const fs::path half = plan.backupDir / L".again";
-            if (!copyFileWithRetry(thisProgram(), half) || !moveFileWithRetry(half, whole)) {
-                return false;
-            }
+        const bool ready = fs::exists(whole, failed);
+        // There already, by a cut. Without room for another, it is the only one.
+        if (const auto mine = sha256FileHex(ready ? whole : thisProgram());
+            mine && sha256FileHex(place) == mine) {
+            return true;
         }
-        return fs::equivalent(whole, inPlace(program), failed) ||
-               replaceProgramFile(another(whole), inPlace(program), aside(program),
+        return (ready || copyTo(thisProgram(), whole)) &&
+               replaceProgramFile(another(whole), place, aside(program),
                                   running / fs::path(utf8ToWide(program)),
-                                  isExecutableRunningAtPath(inPlace(program)));
+                                  isExecutableRunningAtPath(place));
+    };
+    // AnimeHub.exe again, in one step too. Whoever runs from the place this program had there, as
+    // one that says something and waits to be read, is moved aside if it does not end in 3 s.
+    const auto standOut = [&](const fs::path& ready, const fs::path& running) {
+        return moveFileWithRetry(ready, inPlace(program)) ||
+               (!isInUse(ready) &&
+                replaceProgramFile(ready, inPlace(program), aside(program),
+                                   running / fs::path(utf8ToWide(program)), true));
     };
 
     // 1. Wait for parent AnimeHub.exe to exit.
@@ -1099,9 +1203,10 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         fs::remove_all(plan.pendingEnginesDir, ec);
         bool whole = true;
         if (touched) {
-            // The one of before has its other name, or is still in its place.
-            const auto before =
-                installedManifest(fs::exists(manifest_bak, ec) ? manifest_bak : manifest_dst);
+            // The manifest of before has its other name, or is still in its place.
+            const auto before = installedManifest(fs::exists(was_there, ec)      ? was_there
+                                                  : fs::exists(manifest_bak, ec) ? manifest_bak
+                                                                                 : manifest_dst);
             const auto* had = before ? before->field("files") : nullptr;
             writeJournal(journal_path, plan, kGoingBack);
             // Not what had still to change, which is the same file.
@@ -1141,7 +1246,7 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             }
             // With a file still to go back, whoever opens it goes on with this.
             if (covers && whole) {
-                whole = moveFileWithRetry(another(aside(program)), inPlace(program));
+                whole = standOut(another(aside(program)), newer);
             }
         }
         if (plan.installedMode && !plan.oldVersion.empty()) {
@@ -1211,6 +1316,20 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             return give_up("delete_move_failed:" + rel, 7);
         }
     }
+    // In a folder without a manifest, what the way back has to know: which files are new.
+    const auto noteWhatWasThere = [&] {
+        const auto manifest = installedManifest(manifest_dst);
+        if (manifest && manifest->field("files") != nullptr) {
+            return true;
+        }
+        std::string files;
+        for (const auto& f : plan.filesToInstall) {
+            if (fs::exists(inPlace(f.relativePath), ec)) {
+                files += (files.empty() ? "\"" : ",\"") + jsonEscape(f.relativePath) + "\":0";
+            }
+        }
+        return writeWhole(was_there, "{\"files\":{" + files + "}}\n");
+    };
     if (!touched) {
         for (int attempt = 0; attempt < kFileOpRetries && fs::exists(plan.backupDir, ec);
              ++attempt) {
@@ -1218,7 +1337,8 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             Sleep(attempt == 0 ? 0 : kFileOpRetryDelayMs);
         }
         // An AnimeHub of an update before may run from there.
-        if (fs::exists(plan.backupDir, ec) || !writeJournal(journal_path, plan, kApplying)) {
+        if (fs::exists(plan.backupDir, ec) || !noteWhatWasThere() ||
+            !writeJournal(journal_path, plan, kApplying)) {
             return give_up("backup_not_ready", 5);
         }
         touched = true;
@@ -1226,11 +1346,14 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     // Another name of each file that is to be replaced, on the disks that know of that.
     const auto keep = [&ec](const fs::path& target, const fs::path& backup) {
         fs::create_directories(backup.parent_path(), ec);
-        CreateHardLinkW(backup.c_str(), target.c_str(), nullptr);
+        return CreateHardLinkW(backup.c_str(), target.c_str(), nullptr) != FALSE ||
+               fs::exists(backup, ec);
     };
     for (const auto& f : to_swap) {
-        if (fs::exists(f.stagedPath, ec)) {
-            keep(inPlace(f.relativePath), aside(f.relativePath));
+        if (fs::exists(f.stagedPath, ec) && !keep(inPlace(f.relativePath), aside(f.relativePath)) &&
+            isProgram(f)) {
+            // On the others a copy, of this one: it is never missing, not for a moment.
+            copyTo(inPlace(f.relativePath), aside(f.relativePath));
         }
     }
     const bool has_manifest = fs::exists(plan.newInstalledManifestPath, ec);
@@ -1269,7 +1392,7 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
                                             manifest_bak, running / L"installed-manifest.json")) {
         return give_up("stage_move_failed:installed-manifest.json", 6);
     }
-    if (covers && !moveFileWithRetry(last->stagedPath, inPlace(program))) {
+    if (covers && !standOut(last->stagedPath, running)) {
         return give_up("stage_move_failed:" + program, 6);
     }
 
@@ -1363,8 +1486,10 @@ constexpr wchar_t kCannotOpen[] =
     L"instalar AnimeHub: tu biblioteca y tus descargas se conservan.";
 
 bool isUpdating(const fs::path& install) {
+    // One of another account is known only by its lock, and one of before 1.0 has none.
     return isExecutableRunningAtPath(install / L".update" / L"AnimeHubUpdater-run.exe") ||
-           isExecutableRunningAtPath(install / L"AnimeHubUpdater.exe");
+           isExecutableRunningAtPath(install / L"AnimeHubUpdater.exe") ||
+           FileLock::isHeld(install / L".update" / kUpdaterLock);
 }
 
 bool launch(const fs::path& exe, const std::vector<std::wstring>& args) {
@@ -1433,35 +1558,29 @@ int runOpenOnceUpdated(const Opening& opening) {
 constexpr wchar_t kResumed[] = L"ANIMEHUB_UPDATE_RESUMED";
 
 // Has the update that was cut short go on, unless it is not or this was opened after trying, and
-// AnimeHub opened when it ends. It ends itself at once, as an AnimeHub would: the updater needs its
-// place.
-int runInPlaceOfAnimeHub(std::vector<std::wstring> args) {
-    const auto take = [&args](std::wstring_view option) {
-        return std::erase_if(args, [option](const std::wstring& arg) {
-                   return equalsCaseInsensitive(arg, option);
-               }) > 0;
-    };
-    if (take(L"--quit")) {
-        return 0;
-    }
-    // What a notice started has nothing to answer to any more.
-    take(L"--notification");
-    take(L"-Embedding");
-    const bool quiet = take(L"--tray"); // nobody is waiting for it at the screen
-    const std::vector<std::wstring> tray(quiet ? 1 : 0, L"--tray");
-    args.insert(args.end(), tray.begin(), tray.end());
-
+// AnimeHub opened when it ends. False when it cannot.
+bool openThroughTheUpdate(const std::vector<std::wstring>& args, bool quiet) {
     const fs::path self = thisProgram();
     const fs::path install = self.parent_path();
     const fs::path work = install / L".update";
     const fs::path plan_path = work / L"plan.json";
     const fs::path updater = work / L"AnimeHubUpdater-run.exe";
+    // Pressed several times, one after the other: each finds what the one before has begun.
+    const FileLock turn(work / kStandInLock);
+    if (!turn.isTaken()) {
+        return turn.isOfAnother();
+    }
     const auto plan = loadPlan(plan_path);
     if (!isUpdating(install)) {
+        if (!plan && !std::ranges::contains(processesAtPath(self), GetCurrentProcessId())) {
+            return true; // moved aside by an update that has ended since, and is opened already
+        }
         // As AnimeHub does: it is tried once, or it would go on for ever.
         const fs::path half = work / L"AnimeHubUpdater-run.exe.tmp";
         std::vector<std::wstring> order{L"--apply", plan_path.wstring(), L"--resume"};
-        order.insert(order.end(), tray.begin(), tray.end());
+        if (quiet) {
+            order.emplace_back(L"--tray");
+        }
         std::error_code ec;
         if (!plan || GetEnvironmentVariableW(kResumed, nullptr, 0) != 0 ||
             SetEnvironmentVariableW(kResumed, L"1") == FALSE ||
@@ -1470,10 +1589,7 @@ int runInPlaceOfAnimeHub(std::vector<std::wstring> args) {
                moveFileWithRetry(half, updater)) &&
              !fs::exists(updater, ec)) ||
             !launch(updater, order)) {
-            if (!quiet) {
-                tell(kCannotOpen);
-            }
-            return 12;
+            return false;
         }
     }
 
@@ -1494,8 +1610,28 @@ int runInPlaceOfAnimeHub(std::vector<std::wstring> args) {
     order.insert(order.end(), args.begin(), args.end());
     // Not a copy of the file of this name, which may be AnimeHub by now: then, or without room,
     // that one is opened, and if it is still this program it comes back here until the update ends.
-    if ((copyFileWithRetry(updater, opener) && launch(opener, order)) ||
-        (SetEnvironmentVariableW(kResumed, L"1") != FALSE && launch(self, args))) {
+    return (copyFileWithRetry(updater, opener) && launch(opener, order)) ||
+           (SetEnvironmentVariableW(kResumed, L"1") != FALSE && launch(self, args));
+}
+
+// It ends itself at once, as an AnimeHub would: the updater needs its place.
+int runInPlaceOfAnimeHub(std::vector<std::wstring> args) {
+    const auto take = [&args](std::wstring_view option) {
+        return std::erase_if(args, [option](const std::wstring& arg) {
+                   return equalsCaseInsensitive(arg, option);
+               }) > 0;
+    };
+    if (take(L"--quit")) {
+        return 0;
+    }
+    // What a notice started has nothing to answer to any more.
+    take(L"--notification");
+    take(L"-Embedding");
+    const bool quiet = take(L"--tray"); // nobody is waiting for it at the screen
+    if (quiet) {
+        args.emplace_back(L"--tray");
+    }
+    if (openThroughTheUpdate(args, quiet)) {
         return 0;
     }
     if (!quiet) {

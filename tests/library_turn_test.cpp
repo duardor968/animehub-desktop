@@ -531,13 +531,22 @@ private slots:
         QVERIFY(order.open(QIODevice::ReadOnly));
         QVERIFY(order.readAll().startsWith("--open-once-updated\n1.0.1\n"));
 #endif
-        // The one that the updater starts is the new one.
+        // The one that the updater starts is the new one. What the updater has still to go back
+        // with stays: it is not known yet whether this one is well.
+        const auto plan = start.installFolder + QStringLiteral("/.update/plan.json");
+        const QByteArray with_copies = R"({"newVersion":"1.0.1","dbBackupPath":"a"})";
+        write(plan, with_copies);
         start.updated = true;
         {
             FileLock lock(app::lockPath(data_));
             QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
         }
         QCOMPARE(asked, 1);
+        QFile there(plan);
+        QVERIFY(there.open(QIODevice::ReadOnly));
+        QCOMPARE(there.readAll(), with_copies);
+        there.close();
+        QVERIFY(there.remove());
         // Nothing to put.
         start.updated = false;
         version.clear();

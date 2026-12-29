@@ -136,16 +136,24 @@ wholeStaging(const QString& install_dir, const QList<UpdateFileEntry>& entries) 
     return files.values();
 }
 
+// Of the updater there, as it was installed. Without a manifest that says it, as it is: that its
+// copy is whole, at least.
 QByteArray updaterHash(const QString& install_dir) {
-    const auto installed = loadInstalledManifest(
-        QDir(install_dir).filePath(QStringLiteral("installed-manifest.json")));
-    return installed ? installed->files.value(kHelper).sha256 : QByteArray();
+    const QDir install(install_dir);
+    const auto installed =
+        loadInstalledManifest(install.filePath(QStringLiteral("installed-manifest.json")));
+    const auto hash = installed ? installed->files.value(kHelper).sha256 : QByteArray();
+    return hash.isEmpty() ? computeFileSha256(install.filePath(kHelper)).value_or(QByteArray())
+                          : hash;
 }
 
 // Puts a copy of `updater` where it runs from, so that it can change itself too. Only a copy with
-// that hash, once it is whole: what was there stays until then.
+// that hash, once it is whole: what was there stays until then, and for good if it has it already.
 bool readyUpdater(const QString& install_dir, const QString& updater, const QByteArray& sha256) {
     const auto running = QDir(workFolder(install_dir)).filePath(kRunningHelper);
+    if (const auto hash = computeFileSha256(running); hash && *hash == sha256) {
+        return true;
+    }
     const auto copy = running + QStringLiteral(".tmp");
     QFile::remove(copy);
     if (QFile::copy(updater, copy)) {
@@ -156,6 +164,12 @@ bool readyUpdater(const QString& install_dir, const QString& updater, const QByt
     }
     QFile::remove(copy);
     return false;
+}
+
+// Whether an updater has the folder, of whichever account. Those before 1.0 say nothing.
+bool isFolderTaken(const QString& install_dir) {
+    return platform::isFileInUse(
+        QDir(workFolder(install_dir)).filePath(QStringLiteral("updater.lock")));
 }
 
 QJsonObject readPlan(const QString& install_dir) {
@@ -468,7 +482,8 @@ UpdateService::runningUpdate(const QString& install_dir) {
     const auto here = [&](DWORD, const QString& running) {
         return util::isInside(running, folder);
     };
-    if (!anyProcess(kRunningHelper, here) && !anyProcess(kHelper, here)) {
+    if (!isFolderTaken(install_dir) && !anyProcess(kRunningHelper, here) &&
+        !anyProcess(kHelper, here)) {
         return std::nullopt;
     }
     return RunningUpdate{.newVersion = plan.value(QStringLiteral("newVersion")).toString(),
@@ -1606,6 +1621,12 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
     if (!prepared_plan_) {
         return false;
     }
+    if (isFolderTaken(context_.installDir)) { // its plan is not to be lost
+        error_message_ = QStringLiteral("Another update of this folder has not ended");
+        setState(UpdateState::Error);
+        emit errorOccurred(error_message_);
+        return false;
+    }
 
     setState(UpdateState::Applying);
 
@@ -1631,11 +1652,7 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
 
     QString helper_to_run = context_.updaterHelperPath;
     if (QFileInfo::exists(helper_to_run)) {
-        auto hash = updaterHash(context_.installDir);
-        if (hash.isEmpty()) { // installed without a manifest: that the copy is whole, at least
-            hash = computeFileSha256(helper_to_run).value_or(QByteArray());
-        }
-        if (!readyUpdater(context_.installDir, helper_to_run, hash)) {
+        if (!readyUpdater(context_.installDir, helper_to_run, updaterHash(context_.installDir))) {
             error_message_ = QStringLiteral("The updater is not as it was installed");
             setState(UpdateState::Error);
             emit errorOccurred(error_message_);

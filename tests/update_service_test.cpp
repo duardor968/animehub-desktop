@@ -1,5 +1,6 @@
 #include "http_test_server.h"
 #include "monocypher-ed25519.h"
+#include "platform/file_use.h"
 #include "update/ahpack.h"
 #include "update/update_service.h"
 
@@ -7,6 +8,7 @@
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -33,6 +35,7 @@
 #include <optional>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -727,6 +730,7 @@ public:
     }
 
     static inline const auto kPlan = QStringLiteral(".update/plan.json");
+    static inline const auto kLock = QStringLiteral(".update/updater.lock"); // of the updater
     static inline const auto kManifest = QStringLiteral("installed-manifest.json");
     static inline const auto kNewManifest = QStringLiteral(".update/installed-manifest.new.json");
 
@@ -1786,14 +1790,33 @@ private slots:
     void whatThePersonOpensIsWholeAllAlong_data() {
         QTest::addColumn<QByteArray>("behavior");
         QTest::addColumn<int>("code");
-        QTest::newRow("forward") << QByteArray("healthy") << 0;
-        QTest::newRow("and back") << QByteArray("hand-over") << 10;
+        QTest::addColumn<bool>("other_name");
+        QTest::newRow("forward") << QByteArray("healthy") << 0 << true;
+        QTest::newRow("and back") << QByteArray("hand-over") << 10 << true;
+        // As on an exFAT disk, where a file has only one.
+        QTest::newRow("forward, by a copy") << QByteArray("healthy") << 0 << false;
+        QTest::newRow("and back, by a copy") << QByteArray("hand-over") << 10 << false;
     }
     void whatThePersonOpensIsWholeAllAlong() {
         QFETCH(QByteArray, behavior);
         QFETCH(int, code);
+        QFETCH(bool, other_name);
         CutUpdate update(behavior);
         update.writePlan({{QStringLiteral("parentPid"), 0}});
+        const QTemporaryDir names;
+        if (!other_name) { // Windows gives a file 1024 names, and no more
+            const auto native = [](const QString& path) {
+                return QDir::toNativeSeparators(path).toStdWString();
+            };
+            const auto from = native(update.path(QStringLiteral("AnimeHub.exe")));
+            int given = 1;
+            while (given <= 1024 &&
+                   CreateHardLinkW(native(names.filePath(QString::number(given))).c_str(),
+                                   from.c_str(), nullptr) != FALSE) {
+                ++given;
+            }
+            QCOMPARE(given, 1024);
+        }
         FolderWatch folder(update.path());
         QVERIFY(update.isReady() && folder.isReady());
         QCOMPARE(update.apply({}), code);
@@ -1815,6 +1838,11 @@ private slots:
             const auto kept = arrived.indexOf(QStringLiteral(".update/backup/") + name);
             QVERIFY2(kept >= 0 && kept < began, qPrintable(name));
         }
+        // That of AnimeHub.exe too, before what stands in for it is ready. A copy gets it once it
+        // is whole.
+        const auto kept = arrived.indexOf(QStringLiteral(".update/backup/") + program);
+        QVERIFY(kept < arrived.indexOf(QStringLiteral(".update/backup/.stand-in")));
+        QCOMPARE(arrived.value(kept - 1) == u".update/backup/.again", !other_name);
         QVERIFY(update.isWhole(code == 0 ? "new" : "old"));
         // Nobody has asked for anything else since: it opens as it was going to.
         QTRY_COMPARE(update.opened(), code == 0 ? QByteArray() : QByteArray("--sign-in\n"));
@@ -1833,8 +1861,12 @@ private slots:
         const QByteArray healthy = "healthy";
         const QByteArray fails = "hand-over";
         QTest::newRow("by hand") << with << healthy << 1 << QByteArray("--sign-in|a \"b\" c\n");
-        QTest::newRow("pressed twice")
-            << with << healthy << 2 << QByteArray("--sign-in|a \"b\" c\n");
+        for (const int times : {2, 5, 10}) {
+            QTest::addRow("pressed %d times", times)
+                << with << healthy << times << QByteArray("--sign-in|a \"b\" c\n");
+            QTest::addRow("pressed %d times, and goes back", times)
+                << with << fails << times << QByteArray("\n");
+        }
         QTest::newRow("with the computer") << tray << healthy << 1 << QByteArray("--tray\n");
         QTest::newRow("by a notice")
             << QStringList{QStringLiteral("--notification"), QStringLiteral("-Embedding")}
@@ -1851,22 +1883,168 @@ private slots:
         CutUpdate update(behavior);
         update.cutAmongTheFiles();
         QVERIFY(update.isReady());
+        std::vector<std::unique_ptr<QProcess>> pressed;
         for (int i = 0; i < times; ++i) {
-            QProcess pressed;
-            pressed.start(update.path(QStringLiteral("AnimeHub.exe")), arguments);
-            QVERIFY(pressed.waitForFinished(5'000)); // the updater needs its place
-            QCOMPARE(pressed.exitCode(), 0);
+            auto& program = *pressed.emplace_back(std::make_unique<QProcess>());
+            program.start(update.path(QStringLiteral("AnimeHub.exe")), arguments);
+            QVERIFY(program.waitForStarted());
+        }
+        for (const auto& program : pressed) {
+            QVERIFY(program->waitForFinished(20'000)); // the updater needs its place
+            QCOMPARE(program->exitCode(), 0);
         }
         QTRY_COMPARE_WITH_TIMEOUT(update.opened(), opened, 20'000);
+        // Nobody else is on the way to open it.
+        QTRY_VERIFY(!UpdateService::isExecutableRunningAtPath(
+            update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
+        QTRY_VERIFY(!animehub::platform::isFileInUse(update.path(CutUpdate::kLock)));
+        QCOMPARE(update.opened(), opened);
         UpdateService::removeEarlierCopy(update.path()); // what one that was ending had in use
         QVERIFY(update.isClosed());
         QVERIFY(update.isWhole(behavior == "healthy" ? "new" : "old"));
-        QTest::qWait(500);
-        QCOMPARE(update.opened(), opened);
         const bool hidden = arguments.contains(QStringLiteral("--tray"));
         QCOMPARE(update.verified(), behavior != "healthy" ? QByteArray()
                                     : hidden              ? QByteArray("--tray\n")
                                                           : QByteArray("\n"));
+    }
+
+    // Whoever has the folder is the only one that changes it, the plan too, even if it is of
+    // another account and nobody sees its process.
+    void aFolderHasOneUpdater() {
+        CutUpdate update;
+        update.cutAmongTheFiles();
+        const auto plan = readFileBytes(update.path(CutUpdate::kPlan));
+        Held other(update.path(CutUpdate::kLock), 0);
+        QVERIFY(update.isReady() && other.is());
+        QCOMPARE(update.apply(), 13);
+        QVERIFY(update.isStandInThere());
+        QCOMPARE(readFileBytes(update.path(CutUpdate::kPlan)), plan);
+        QVERIFY(UpdateService::runningUpdate(update.path()));
+        // One that is pressed meanwhile starts no other, and waits for that one.
+        const auto running = update.path(QStringLiteral(".update/AnimeHubUpdater-run.exe"));
+        QVERIFY(QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE), running));
+        FolderWatch folder(update.path());
+        QProcess pressed;
+        pressed.start(update.path(QStringLiteral("AnimeHub.exe")), QStringList());
+        QVERIFY(pressed.waitForFinished(5'000));
+        QCOMPARE(pressed.exitCode(), 0);
+        QCOMPARE(folder.arrived().filter(QStringLiteral("AnimeHubUpdater-run.exe")), QStringList());
+        QVERIFY(UpdateService::isExecutableRunningAtPath(
+            update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
+        QVERIFY(update.opened().isEmpty());
+        other.letGo(); // ended without having done it: what is opened does it
+        QTRY_COMPARE_WITH_TIMEOUT(update.opened(), QByteArray("\n"), 20'000);
+        QVERIFY(update.isWhole("new"));
+        QVERIFY(!UpdateService::runningUpdate(update.path()));
+    }
+
+    // The one that is late, when the first has already done it all.
+    void whoIsPressedLateLeavesItToTheFirst_data() {
+        QTest::addColumn<bool>("ended");
+        QTest::newRow("still at it") << false;
+        QTest::newRow("with the update ended") << true;
+    }
+    void whoIsPressedLateLeavesItToTheFirst() {
+        QFETCH(bool, ended);
+        CutUpdate update;
+        update.cutAmongTheFiles();
+        Held first(update.path(QStringLiteral(".update/stand-in.lock")), 0);
+        QVERIFY(update.isReady() && first.is());
+        QProcess late;
+        UnseenDesktop desktop(late);
+        const auto program = QStringLiteral("AnimeHub.exe");
+        late.start(update.path(program), QStringList());
+        QVERIFY(late.waitForStarted());
+        if (ended) {
+            update.move(program, QStringLiteral(".update/backup/running/") + program);
+            QVERIFY(QFile::remove(update.path(CutUpdate::kPlan)) && update.isReady());
+            first.letGo();
+        }
+        QCOMPARE(desktop.message(4'000, true), QString());
+        QVERIFY(late.waitForFinished(5'000));
+        QCOMPARE(late.exitCode(), 0);
+        QVERIFY(!QFileInfo::exists(update.path(QStringLiteral(".update/AnimeHubOpener.exe"))));
+        QVERIFY(update.opened().isEmpty());
+    }
+
+    // One that has said something and waits to be read runs from the place that AnimeHub needs.
+    void whoRunsInThePlaceOfAnimeHubIsMovedAside_data() {
+        whatWaitsForThePlayerIsOfTheUpdate_data();
+    }
+    void whoRunsInThePlaceOfAnimeHubIsMovedAside() {
+        QFETCH(QByteArray, behavior);
+        QFETCH(int, code);
+        CutUpdate update(behavior);
+        update.cutAmongTheFiles();
+        QVERIFY(update.isReady());
+        QProcess says;
+        UnseenDesktop desktop(says);
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("ANIMEHUB_UPDATE_RESUMED"), QStringLiteral("1"));
+        says.setProcessEnvironment(environment);
+        says.start(update.path(QStringLiteral("AnimeHub.exe")), QStringList());
+        QVERIFY(!desktop.message(5'000, false).isEmpty());
+        QProcess updater;
+        update.start(updater);
+        QVERIFY(updater.waitForFinished(30'000));
+        QCOMPARE(updater.exitCode(), code);
+        QVERIFY(update.isWhole(code == 0 ? "new" : "old"));
+        QVERIFY(!QFileInfo::exists(update.path(CutUpdate::kPlan)));
+        QVERIFY(says.state() == QProcess::Running);
+        QVERIFY(!desktop.message(1'000, true).isEmpty());
+        QVERIFY(says.waitForFinished(5'000));
+    }
+
+    // What is there already is not put again: without room for another copy, it is the only one.
+    void whatStandsInAlreadyStays() {
+        CutUpdate update;
+        update.cutAmongTheFiles();
+        const auto one = QStringLiteral(".stand-in");
+        QVERIFY(update.isReady() && QFile::remove(update.aside(one)));
+        FolderWatch folder(update.path());
+        QVERIFY(folder.isReady());
+        QCOMPARE(update.apply(), 0);
+        const auto arrived = folder.arrived();
+        QCOMPARE(arrived.count(QStringLiteral("AnimeHub.exe")), 1);
+        QCOMPARE(arrived.filter(one), QStringList());
+        QVERIFY(update.isWhole("new"));
+    }
+
+    // Without room for a copy of what stands in, or without it, the one that began the update.
+    void whoeverBeganTheUpdateEndsIt() {
+        CutUpdate update;
+        update.cutAmongTheFiles();
+        QVERIFY(update.isReady() && QFile::remove(update.aside(QStringLiteral(".stand-in"))));
+        QVERIFY(QFile::copy(QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE),
+                            update.path(QStringLiteral(".update/AnimeHubUpdater-run.exe"))));
+        QProcess pressed;
+        pressed.start(update.path(QStringLiteral("AnimeHub.exe")), QStringList());
+        QVERIFY(pressed.waitForFinished(2'500)); // it does not insist on what is not there
+        QTRY_COMPARE_WITH_TIMEOUT(update.opened(), QByteArray("\n"), 20'000);
+        QVERIFY(update.isWhole("new"));
+    }
+
+    // The packages to try, and those of before 1.0, have no manifest: which files are new is
+    // written down before the first one changes.
+    void aFolderWithoutAManifestGoesBackWhole_data() {
+        QTest::addColumn<QByteArray>("manifest");
+        QTest::newRow("without it") << QByteArray();
+        QTest::newRow("with one that cannot be read") << QByteArray("{");
+    }
+    void aFolderWithoutAManifestGoesBackWhole() {
+        QFETCH(QByteArray, manifest);
+        CutUpdate update("hand-over");
+        update.writePlan({{QStringLiteral("parentPid"), 0}});
+        const auto path = update.path(CutUpdate::kManifest);
+        QVERIFY(update.isReady() && QFile::remove(path));
+        if (!manifest.isEmpty()) {
+            writeFileBytes(path, manifest);
+        }
+        QCOMPARE(update.apply({}), 10);
+        QCOMPARE(readFileBytes(path), manifest);
+        writeFileBytes(path, update.manifest("old")); // the rest is as it was
+        QVERIFY(update.isWhole("old"));
+        QVERIFY(update.isClosed());
     }
 
     // What it cannot do it says, once.
@@ -1930,6 +2108,7 @@ private slots:
         QTest::addColumn<QString>("name");
         QTest::addColumn<bool>("lets_go");
         QTest::newRow("a file") << QStringLiteral("three.txt") << true;
+        QTest::newRow("a file, for good") << QStringLiteral("three.txt") << false;
         QTest::newRow("AnimeHub.exe") << QStringLiteral("AnimeHub.exe") << true;
         QTest::newRow("AnimeHub.exe, for good") << QStringLiteral("AnimeHub.exe") << false;
     }
@@ -1940,26 +2119,37 @@ private slots:
         QVERIFY(update.isReady());
         Held file(update.staged(name), FILE_SHARE_READ | FILE_SHARE_WRITE);
         QVERIFY(file.is());
+        FolderWatch folder(update.path());
         QProcess updater;
         update.start(updater);
-        QTRY_VERIFY(update.isStandInThere());
-        for (int i = 0; i < 40; ++i) {
-            QVERIFY(QFileInfo::exists(update.path(name)));
-            QTest::qWait(20);
-        }
-        QVERIFY(updater.state() == QProcess::Running);
+        // Everything before it has changed: it is this one that is waited for.
+        const auto last =
+            name == u"three.txt" ? QStringLiteral("platforms/plugin.dll") : CutUpdate::kManifest;
+        const auto before = readFileBytes(update.path(last));
+        QTRY_VERIFY(readFileBytes(update.path(last)) != before);
+        QVERIFY(update.isStandInThere());
+        QVERIFY(!updater.waitForFinished(800));
+        QVERIFY(QFileInfo::exists(update.path(name)));
         if (lets_go) {
             file.letGo();
         }
         QVERIFY(updater.waitForFinished(20'000));
         QCOMPARE(updater.exitCode(), lets_go ? 0 : 6);
+        // Moved aside, to see if that is what it takes, it comes back at once. AnimeHub.exe is not.
+        const auto arrived = folder.arrived();
+        const auto moved = arrived.indexOf(QStringLiteral(".update/backup/running/") + name);
+        QCOMPARE(moved >= 0, !lets_go && name == u"three.txt");
+        QVERIFY(moved < 0 || arrived.value(moved + 1) == name);
         QVERIFY(update.isWhole(lets_go ? "new" : "old"));
         QVERIFY(!QFileInfo::exists(update.path(CutUpdate::kPlan)));
     }
 
     // The files of a player that is open wait for the next start, and go back with the rest.
     void whatWaitsForThePlayerIsOfTheUpdate_data() {
-        whatThePersonOpensIsWholeAllAlong_data();
+        QTest::addColumn<QByteArray>("behavior");
+        QTest::addColumn<int>("code");
+        QTest::newRow("forward") << QByteArray("healthy") << 0;
+        QTest::newRow("and back") << QByteArray("hand-over") << 10;
     }
     void whatWaitsForThePlayerIsOfTheUpdate() {
         QFETCH(QByteArray, behavior);
@@ -2003,7 +2193,9 @@ private slots:
         running.start(update.path(program),
                       {QStringLiteral("--post-update-verify"), QStringLiteral("other")});
         QVERIFY(running.waitForReadyRead());
+        FolderWatch folder(update.path());
         QCOMPARE(update.apply(), 3);
+        QCOMPARE(folder.arrived().filter(program), QStringList());
         QVERIFY(update.isWhole("old"));
         QVERIFY(update.isClosed());
         QVERIFY(!UpdateService::isEarlierCopyRunning(update.path()));
@@ -2106,6 +2298,52 @@ private slots:
         QVERIFY(update.isClosed());
     }
 
+    // What a cut left there, that somebody still has, is neither in the way nor written over.
+    void whatACutLeftIsNotInTheWay() {
+        CutUpdate update("stay");
+        const auto program = QStringLiteral("AnimeHub.exe");
+        const auto taken = QStringLiteral(".new/") + program;
+        update.replaceAll();
+        update.writeJournal("going-back");
+        QVERIFY(update.isReady() && QDir().mkpath(update.aside(QStringLiteral(".new"))));
+        QVERIFY(QFile::copy(update.path(program), update.aside(taken)));
+        writeFileBytes(update.aside(QStringLiteral(".new/stub-behavior.txt")), "stay");
+        QFile old(update.aside(program)); // the same bytes until now: a mark tells it
+        QVERIFY(old.open(QIODevice::Append) && old.write("old") == 3);
+        old.close();
+        std::array<QProcess, 2> running;
+        for (int i = 0; i < 2; ++i) {
+            running.at(i).start(i == 0 ? update.aside(taken) : update.path(program),
+                                {QStringLiteral("--post-update-verify"), QStringLiteral("other")});
+            QVERIFY(running.at(i).waitForReadyRead());
+        }
+        // Another name of a file that is nobody's to change.
+        writeFileBytes(update.path(QStringLiteral("other.txt")), "other");
+        QVERIFY(CreateHardLinkW(QDir::toNativeSeparators(update.aside(QStringLiteral(".again")))
+                                    .toStdWString()
+                                    .c_str(),
+                                QDir::toNativeSeparators(update.path(QStringLiteral("other.txt")))
+                                    .toStdWString()
+                                    .c_str(),
+                                nullptr) != FALSE);
+        const Held again(update.aside(QStringLiteral(".again")),
+                         FILE_SHARE_READ | FILE_SHARE_WRITE);
+        QVERIFY(again.is());
+        QElapsedTimer took;
+        took.start();
+        QCOMPARE(update.apply(), 10);
+        QVERIFY2(took.elapsed() < 3'000, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(update.isWhole("old"));
+        QVERIFY(readFileBytes(update.path(program)).endsWith("old"));
+        QCOMPARE(readFileBytes(update.path(QStringLiteral("other.txt"))), QByteArray("other"));
+        for (auto& process : running) {
+            QVERIFY(process.state() == QProcess::Running);
+            QVERIFY(UpdateService::isEarlierCopy(update.path(), process.processId()));
+            process.closeWriteChannel();
+            QVERIFY(process.waitForFinished());
+        }
+    }
+
     void whatCannotGoBackYetIsLeftForTheNextStart() {
         CutUpdate update("slow");
         QVERIFY(update.isReady());
@@ -2123,6 +2361,10 @@ private slots:
         QCOMPARE(readFileBytes(update.path(two)), "new " + two.toUtf8());
         QVERIFY(QFileInfo::exists(update.path(CutUpdate::kPlan)));
         QCOMPARE(readFileBytes(update.aside(two)), "old " + two.toUtf8());
+        // All that it needs to begin again stays, also what is back already.
+        const auto one = CutUpdate::files().first();
+        QCOMPARE(readFileBytes(update.aside(one)), "old " + one.toUtf8());
+        QCOMPARE(readFileBytes(update.path(one)), "old " + one.toUtf8());
         QVERIFY(update.isStandInThere()); // AnimeHub would open with files of both
         QCOMPARE(update.apply(), 10);
         QVERIFY(update.isWhole("old"));
@@ -2202,6 +2444,36 @@ private slots:
         QVERIFY(QFileInfo::exists(without.path(CutUpdate::kPlan)));
         QCOMPARE(readFileBytes(without.path(running)), QByteArray("its copy"));
         QVERIFY(!QFileInfo::exists(without.path(running) + QStringLiteral(".tmp")));
+
+        // Whole there already, it takes no room and no other.
+        const auto real = QStringLiteral(ANIMEHUB_UPDATER_EXECUTABLE);
+        QVERIFY(QFile::remove(without.path(running)) && QFile::copy(real, without.path(running)));
+        QCOMPARE(UpdateService::resumeUpdate(without.path(), false),
+                 std::optional(QStringLiteral("1.0.1")));
+        QTRY_VERIFY(!QFileInfo::exists(without.path(CutUpdate::kPlan)));
+        qunsetenv("ANIMEHUB_UPDATE_RESUMED");
+
+        // In a folder without a manifest, whose updater does not change: the one that is there.
+        // When it does not begin, the next one tries.
+        for (const bool begins : {false, true}) {
+            const CutUpdate no_manifest;
+            const auto helper = no_manifest.path(QStringLiteral("AnimeHubUpdater.exe"));
+            QVERIFY(QFile::remove(no_manifest.path(CutUpdate::kManifest)));
+            QVERIFY(QFile::copy(real, helper));
+            if (!begins) {
+                writeFileBytes(helper, "of no program");
+            }
+            QCOMPARE(UpdateService::resumeUpdate(no_manifest.path(), false),
+                     begins ? std::optional(QStringLiteral("1.0.1")) : std::nullopt);
+            QCOMPARE(qEnvironmentVariableIsSet("ANIMEHUB_UPDATE_RESUMED"), begins);
+            QCOMPARE(QFileInfo::exists(no_manifest.path(running)), true);
+            if (begins) {
+                QTRY_VERIFY(!QFileInfo::exists(no_manifest.path(CutUpdate::kPlan)));
+                QTRY_VERIFY(!animehub::platform::isFileInUse(no_manifest.path(CutUpdate::kLock)));
+                QVERIFY(no_manifest.isWhole("new"));
+            }
+        }
+        qunsetenv("ANIMEHUB_UPDATE_RESUMED");
 
         // An update of another version or of another folder is not taken up.
         for (const auto& change :
@@ -2283,6 +2555,18 @@ private slots:
         QVERIFY(!published.service->applyOnQuitIfReady());
         QVERIFY(!QFileInfo::exists(plan));
         possible = true;
+        // What was downloaded before, of whichever version, goes with the new download.
+        const auto stale = published.path(QStringLiteral("install/.update/staging/qml/Zero.qml"));
+        writeFileBytes(stale, "of another");
+        QVERIFY(published.start());
+        QVERIFY(!QFileInfo::exists(stale));
+        // An updater has the folder, and that is its plan.
+        QFile updater(published.path(QStringLiteral("install/.update/updater.lock")));
+        QVERIFY(updater.open(QIODevice::ReadWrite));
+        writeFileBytes(plan, "of that one");
+        QVERIFY(!published.service->applyOnQuitIfReady());
+        QCOMPARE(readFileBytes(plan), QByteArray("of that one"));
+        updater.close();
         QVERIFY(published.start());
         writeFileBytes(journal, "of one before");
         QVERIFY(published.service->applyOnQuitIfReady());
@@ -2325,6 +2609,10 @@ private slots:
         QStringList asked;
         const auto updater = published.path(QStringLiteral("install/AnimeHubUpdater.exe"));
         writeFileBytes(updater, "updater");
+        const auto half =
+            published.path(QStringLiteral("install/.update/AnimeHubUpdater-run.exe.tmp"));
+        writeFileBytes(half, "of a copy that was cut short");
+        QVERIFY(UpdateService::isWaiting(published.context.installDir));
         published.context.hooks.launchUpdater =
             [&](const QString& helper,
                 const QStringList& args) -> std::expected<void, UpdateError> {
@@ -2354,6 +2642,7 @@ private slots:
         QCOMPARE(readSampleSqliteMarker(written.value(QStringLiteral("dbBackupPath")).toString()),
                  QStringLiteral("old"));
         QCOMPARE(published.server.requests().size(), requests);
+        QVERIFY(!QFileInfo::exists(half));
         // What this start opens does not try again, and keeps it for one that may.
         asked.clear();
         QCOMPARE(published.open().applyWaiting(), std::nullopt);
@@ -2489,6 +2778,9 @@ private slots:
         QCOMPARE(there.isEmpty(), !why.contains(u"leads out"));
         QCOMPARE(published.open().applyWaiting(), std::nullopt);
         QCOMPARE(launched, why == u"no updater" ? 1 : 0);
+        QCOMPARE(UpdateService::isWaiting(published.context.installDir),
+                 why == u"the work folder leads out");
+        QVERIFY(!QFileInfo::exists(work + QStringLiteral("AnimeHubUpdater-run.exe.tmp")));
         QVERIFY(!qEnvironmentVariableIsSet("ANIMEHUB_UPDATE_RESUMED"));
         const bool leads_out = why == u"the work folder leads out"; // what is there is not ours
         QCOMPARE(QFileInfo::exists(staging), leads_out || why == u"stopped");
