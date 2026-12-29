@@ -2,6 +2,7 @@
 
 #include "backup/restore.h"
 #include "platform/file_use.h"
+#include "update/ahpack.h"
 #include "update/update_service.h"
 
 #include <QCoreApplication>
@@ -156,11 +157,27 @@ private:
                        alone ? UpdateService::resumeUpdate(request_.installFolder, !request_.asks)
                              : std::nullopt) {
             version = *cut_short;
+        } else if (UpdateService::isEarlierCopy(request_.installFolder,
+                                                QCoreApplication::applicationPid())) {
+            // Moved aside as it started, by an update that has ended since. The version in its
+            // place, with the lock, waits for this one to leave: it is opened instead.
+            version = replacing();
         } else {
             return false;
         }
         openLater(version);
         return true;
+    }
+
+    // The version in the place of this one, which knows what this one was opened with. One that was
+    // put back may not: then, this one.
+    [[nodiscard]] QString replacing() const {
+        const auto mine = QCoreApplication::applicationVersion();
+        const auto there = update::loadInstalledManifest(
+            QDir(request_.installFolder).filePath(QStringLiteral("installed-manifest.json")));
+        return there && update::SemVer::parse(there->version) > update::SemVer::parse(mine)
+                   ? there->version
+                   : mine;
     }
 
     // As this start was opened, once the update of its folder to `version` ends.

@@ -221,8 +221,7 @@ template <class Matches> bool anyEarlierCopy(const QString& install_dir, Matches
     const auto aside = QFileInfo(asideFolder(install_dir)).canonicalFilePath();
     return !aside.isEmpty() &&
            anyProcess(QStringLiteral("AnimeHub.exe"), [&](DWORD process, const QString& running) {
-               return process != GetCurrentProcessId() && util::isInside(running, aside) &&
-                      matches(process);
+               return util::isInside(running, aside) && matches(process);
            });
 }
 

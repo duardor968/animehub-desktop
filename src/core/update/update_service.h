@@ -82,7 +82,7 @@ public:
     // What a start of AnimeHub looks at, with no UpdateService yet. Only Windows has an updater:
     // on Linux nothing is ever found.
     // An AnimeHub.exe opened while this folder was updated, which the updater moved aside: it is
-    // the version before, and goes on running.
+    // the version before, and goes on running. This one counts, if it is.
     [[nodiscard]] static bool isEarlierCopyRunning(const QString& install_dir);
     // One of those that shows nothing on the screen yet.
     [[nodiscard]] static bool isEarlierCopyStarting(const QString& install_dir);
