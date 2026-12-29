@@ -64,12 +64,18 @@ Item {
     // too, and a binding would be lost at the first.
     function syncCurrent(reveal) {
         const nextIndex = selectedGroup ? model.indexOfGroup(selectedGroup) : model.rowFor(selectedSlug)
-        syncing = true
-        list.currentIndex = nextIndex
+        hold(nextIndex)
         selectedRow = nextIndex
-        syncing = false
         if (reveal && nextIndex >= 0)
             list.positionViewAtIndex(nextIndex, ListView.Contain)
+    }
+    // Let go of first: the one the list has in hand keeps the place it had before the rows around it
+    // changed, over another, until the list moves.
+    function hold(index) {
+        syncing = true
+        list.currentIndex = -1
+        list.currentIndex = index
+        syncing = false
     }
     onSelectedSlugChanged: syncCurrent(true)
     onSelectedGroupChanged: syncCurrent(true)
@@ -82,6 +88,8 @@ Item {
             // With nothing open, the list keeps the row the keyboard was on.
             if (root.selectedSlug || root.selectedGroup)
                 root.syncCurrent(false)
+            else
+                root.hold(list.currentIndex)
             root.mutatingModel = false
         }
         function onModelAboutToBeReset() { root.savedContentY = list.contentY }

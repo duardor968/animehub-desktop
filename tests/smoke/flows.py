@@ -5076,6 +5076,79 @@ def menus(app):
     expect(app.sees("Una saga", role="ListItem"), "the franchise in the list")
 
 
+LIST = rows_of("Biblioteca")
+
+
+def searched_and_cleared(app, titles):
+    """The list is searched, a result opened and the search cleared: the row that is open goes back among
+    the others, the list stays where it was and the keyboard, in the search."""
+
+    def rows():
+        return app.js("Array.from(contentItem.children).filter(row => row.visible && row.title !== undefined)"
+                      ".map(row => ({ place: row.index, y: row.y, title: row.title }))", **LIST)  # fmt: skip
+
+    def in_their_places(when):
+        seen = sorted(rows(), key=lambda row: row["place"])
+        wrong = [row for row in seen if row["y"] != seen[0]["y"] + (row["place"] - seen[0]["place"]) * 38]
+        expect(len(seen) > 0 and not wrong, f"each row in its place {when}, not {wrong} among {seen[:2]}")
+
+    for title in titles:
+        app.click("Buscar en la biblioteca", role="EditableText")
+        app.type(title)
+        in_their_places(f"with «{title}» searched")
+        app.click(title, role="ListItem", in_=LIST)
+        app.click("Limpiar búsqueda", in_={"type": "LibraryList"})
+        app.until("all of them again", lambda: app.js("model.search === '' && count > 20", **LIST))
+        in_their_places(f"with «{title}» open and no search")
+        expect(app.js("contentY - originY", **LIST) <= 2, f"the list at its top, with «{title}» open")
+        expect(app.js("currentItem?.title", **LIST) == title, f"«{title}» the row in hand")
+        expect("Buscar en la biblioteca" in app.focus()["labels"], f"the keyboard in the search, not {app.focus()}")
+
+    # Down the list, a change of the library moves nothing, with the open row above what is on view.
+    app.js("libraryPage.select(app.library.slugAt(0) || app.library.slugAt(1))")
+    app.scroll(LIST, 0.6)
+    app.js("forceActiveFocus(Qt.TabFocusReason)", **LIST)
+    app.scroll(LIST, 0.6)
+    place, had = app.js("contentY", **LIST), app.focus()["labels"]
+    app.js("app.library.order = 1 - app.library.order")
+    app.settle()
+    in_their_places("in another order")
+    app.js("app.library.order = 1 - app.library.order")
+    app.settle()
+    in_their_places("in the first order again")
+    expect(app.js("contentY", **LIST) == place, f"the list at {place}, not {app.js('contentY', **LIST)}")
+    expect(app.focus()["labels"] == had, f"the keyboard on {had}, not {app.focus()['labels']}")
+
+    # With nothing open, the row the keyboard was on.
+    app.click("Inicio", role="ListItem")
+    app.scroll(LIST, 0.4)
+    app.js("currentIndex = -1; forceActiveFocus(Qt.TabFocusReason)", **LIST)
+    expect(app.js("currentIndex", **LIST) > 0, "a row in hand and nothing open")
+    app.click("Buscar en la biblioteca", role="EditableText")
+    app.type(app.js("currentItem.title", **LIST))
+    app.click("Limpiar búsqueda", in_={"type": "LibraryList"})
+    app.until("all of them again", lambda: app.js("model.search === '' && count > 20", **LIST))
+    in_their_places("with nothing open and no search")
+
+
+@flow("list-search")
+def list_search(app):
+    works = ("Akatsuki Signal", "Nagisa no Orchestra", "Hibari Station", "Umi no Mieru Zashiki")
+    group, inside = "Hoshikuzu Ferry", "Segunda travesía"  # as the list names it, under its franchise
+    searched_and_cleared(app, (*works, group))
+    app.js("app.library.expandAll()")
+    app.settle()
+    searched_and_cleared(app, (group, inside, works[1]))
+
+
+@flow("list-search-long", variant="many")
+def list_search_long(app):
+    # At its beginning, in the middle and at its end.
+    titles = app.js("[0.01, 0.3, 0.6, 0.99].map(part => { let row = Math.floor(count * part);"
+                    " while (!model.slugAt(row)) --row; return app.libraryAnime.titleOf(model.slugAt(row)) })", **LIST)  # fmt: skip
+    searched_and_cleared(app, titles)
+
+
 # ---- The app's own, shorter: after the long ones, they fill the free turns
 
 for _name, _stand in {
