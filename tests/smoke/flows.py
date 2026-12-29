@@ -3042,15 +3042,19 @@ def franchise_edge(app):
     reached in one movement."""
     app.click("Animes", role="ListItem")
     columns = app.js("columns", **WORKS)
-    title = f"A {columns}"
+    title, neighbour = f"A {columns}", f"A {columns - 1}"
+    fresh = app.js("Array.from({ length: count }, (_, at) => itemAtIndex(at)).find(card => card?.fresh).works[0]", **WORKS)
+    works = [work for work in app.js("app.library.allWorks()") if work != fresh]
+    works.insert((columns - 2) * 2, fresh)
     for number in range(1, columns + 1):
         first = (number - 1) * 2
         end = first + (5 if number == columns else 2)
-        app.js(f"app.library.createFranchise('A {number}', app.library.allWorks().slice({first}, {end}))")
+        app.js(f"app.library.createFranchise('A {number}', {json.dumps(works[first:end])})")
     app.settle()
+    expect(app.js("fresh", like=neighbour, type="PosterCard"), "a new episode in the poster before it")
     card = {"like": title, "type": "PosterCard"}
     x, y, width, _ = app.find(**card, in_=WORKS)[0]["box"]
-    before = app.find(like=f"A {columns - 1}", type="PosterCard", in_=WORKS)[0]["box"]
+    before = app.find(like=neighbour, type="PosterCard", in_=WORKS)[0]["box"]
     expect(before[1] == y and x + width + before[2] > app.js("window.width"), "the last of its row")
     middle = y + width * 0.9
 
@@ -3063,6 +3067,21 @@ def franchise_edge(app):
         app.wait("fan.fan === 1", **card)
         app.settle()
         return place
+
+    # What is over the poster before leaves no piece of its badge, which goes and comes back with it.
+    app.send("away")
+    app.settle()
+    rest_on(app, title)
+    app.settle()
+    badge = {"type": "NewBadge", "in": {"like": neighbour, "type": "PosterCard"}, "hidden": True}
+    for place, last in ((work_place(app, title, 1), 0), ([x + 40, y + width * 2.2], 1)):
+        app.step(at=place, ms=16)
+        said = [app.js("opacity", **badge)]
+        for _ in range(60):
+            app.step(ms=16)
+            said.append(app.js("opacity", **badge))
+        expect(said[0] == 1 - last and said[-1] == last and len({one for one in said if 0 < one < 1}) > 3,
+               f"the badge under the fan goes and comes back little by little, not {said}")
 
     for number in (1, 2, 3):
         place = fan(number)
@@ -3124,6 +3143,8 @@ def franchise_edge(app):
     left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
     app.glide(place, [left + side + 10, top + 90], [left + side / 2, top + side / 2], speed=600)
     app.step(ms=300)
+    fold = app.js("fan.fold", **card)
+    expect(fold > 20, f"turned down by the hand on it, where it is seen, not {fold}")
     app.step(button="down")
     app.step(button="up")
     app.settle()
