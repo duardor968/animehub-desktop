@@ -105,6 +105,7 @@ public:
     // Has the updater put what was downloaded before the computer closed, and says which version it
     // is, before this start opens the library of `data_dir`. Nothing when there is none, or when it
     // is not whole, signed and newer: then it is asked for again.
+    [[nodiscard]] static bool isWaiting(const QString& install_dir);
     [[nodiscard]] static std::optional<QString> putWaiting(const QString& install_dir,
                                                            const QString& data_dir,
                                                            const QStringList& relaunch_args);
@@ -280,6 +281,8 @@ private:
                                                               QString& out_state_backup);
     void pruneOldBackups(const QString& pattern, int keep_count) const;
     std::expected<QString, UpdateError> writePlanJson(const UpdatePlan& plan) const;
+    [[nodiscard]] bool isMajor(const UpdateManifest& manifest) const;
+    [[nodiscard]] bool needsInstaller(const UpdateManifest& manifest) const;
     bool preparePlan();
     std::expected<void, UpdateError> applyWaiting(const QByteArray& envelope,
                                                   const QStringList& relaunch_args);

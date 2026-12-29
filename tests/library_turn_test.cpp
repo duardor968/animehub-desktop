@@ -2,6 +2,7 @@
 #include "backup/restore.h"
 #include "platform/file_lock.h"
 #include "platform/file_use.h"
+#include "update/ahpack.h"
 
 #include <QApplication>
 #include <QDir>
@@ -628,7 +629,13 @@ private slots:
         auto start = opened();
         start.installFolder = install;
         // With its limit out of reach: the test would not end.
+        bool asked = false; // the updater would find it in its way
+        start.putUpdate = [&asked]() -> std::optional<QString> {
+            asked = true;
+            return std::nullopt;
+        };
         QCOMPARE(app::takeLibrary(lock, start, {.starting = 1h}), Turn::Mine);
+        QVERIFY(!asked);
         QVERIFY(earlier.runs());
         earlier.tell("exit");
         QVERIFY(earlier.ends());
@@ -808,8 +815,13 @@ private slots:
                                           install }})
                   .toJson());
         write(kept, "old");
-        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
-                            install + QStringLiteral("/AnimeHubUpdater.exe")));
+        const auto updater = install + QStringLiteral("/AnimeHubUpdater.exe");
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), updater));
+        const auto hash = update::computeFileSha256(updater);
+        QVERIFY(hash);
+        write(install + QStringLiteral("/installed-manifest.json"),
+              R"({"schemaVersion":1,"version":"1.0.0","files":{"AnimeHubUpdater.exe":{"sha256":")" +
+                  *hash + R"("}}})");
         const auto read = [&install](const QString& name) {
             QFile file(install + QStringLiteral("/.update/") + name);
             return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split(u'\n')

@@ -613,14 +613,18 @@ int main(int argc, char* argv[]) {
         .asks = shows,
         .putUpdate = [&paths, shows]() -> std::optional<QString> {
             using animehub::app::AppSettings;
-            const AppSettings settings(QDir(paths.data).filePath(QStringLiteral("settings.ini")),
-                                       paths.downloads);
-            if (paths.isolated || settings.updateMode() != AppSettings::UpdateMode::Auto) {
+            using animehub::update::UpdateService;
+            const auto folder = QCoreApplication::applicationDirPath();
+            if (paths.isolated || !UpdateService::isWaiting(folder)) {
                 return std::nullopt;
             }
-            return animehub::update::UpdateService::putWaiting(
-                QCoreApplication::applicationDirPath(), paths.data,
-                shows ? QStringList() : QStringList(QStringLiteral("--tray")));
+            const AppSettings settings(QDir(paths.data).filePath(QStringLiteral("settings.ini")),
+                                       paths.downloads);
+            if (settings.updateMode() != AppSettings::UpdateMode::Auto) {
+                return std::nullopt;
+            }
+            return UpdateService::putWaiting(
+                folder, paths.data, shows ? QStringList() : QStringList(QStringLiteral("--tray")));
         }};
     const bool made = QDir().mkpath(paths.data);
     switch (animehub::app::takeLibrary(library, start)) {

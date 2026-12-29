@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 
 #ifdef Q_OS_WIN
 #include "platform/native_path_win.h"
@@ -67,6 +68,94 @@ QString stagingFolder(const QString& install_dir) {
 // The signed manifest of what is there, the last thing to arrive: with it, the package is whole.
 QString waitingPath(const QString& install_dir) {
     return QDir(stagingFolder(install_dir)).filePath(QStringLiteral("signed-manifest.json"));
+}
+
+bool isPlain(const std::filesystem::path& path, std::filesystem::file_type type) {
+    std::error_code error;
+    return std::filesystem::symlink_status(path, error).type() == type;
+}
+
+// Of a link it takes away the link, and not what is where it leads.
+void removeFolder(const QString& path) {
+    std::error_code error;
+    std::filesystem::remove_all(QFileInfo(path).filesystemFilePath(), error);
+}
+
+// What waits, only if it is exactly what the signed manifest says: every file whole by its hash at
+// this moment, and nothing else in the folder. A link or a junction is something else, wherever it
+// leads.
+std::expected<QList<UpdatePlanFile>, UpdateError>
+wholeStaging(const QString& install_dir, const QList<UpdateFileEntry>& entries) {
+    const auto refused = [](const QString& why) {
+        return std::unexpected(UpdateError{QStringLiteral("waiting"), why});
+    };
+    const QDir staging(stagingFolder(install_dir));
+    QHash<QString, UpdatePlanFile> files;
+    for (const auto& entry : entries) {
+        auto members = entry.members;
+        if (entry.kind != QLatin1StringView("solid-tar")) {
+            members = {{.path = entry.path, .size = entry.size, .sha256 = entry.sha256}};
+        }
+        for (const auto& member : members) {
+            files.insert(member.path, {.relativePath = member.path,
+                                       .stagedPath = staging.filePath(member.path),
+                                       .sha256 = member.sha256,
+                                       .size = member.size});
+        }
+    }
+    QSet<QString> known{staging.relativeFilePath(waitingPath(install_dir))};
+    for (auto file = files.keyBegin(); file != files.keyEnd(); ++file) {
+        for (auto path = *file; path != u"."; path = QFileInfo(path).path()) {
+            known.insert(path);
+        }
+    }
+    namespace fs = std::filesystem;
+    const auto root = QFileInfo(staging.path()).filesystemFilePath();
+    std::error_code error;
+    if (!isPlain(root, fs::file_type::directory)) {
+        return refused(QStringLiteral("its folder is a link"));
+    }
+    for (fs::recursive_directory_iterator entry(root, error), end; !error && entry != end;
+         entry.increment(error)) {
+        const auto path = staging.relativeFilePath(QFileInfo(entry->path()).filePath());
+        const bool file =
+            files.contains(path) || path == QFileInfo(waitingPath(install_dir)).fileName();
+        if (!known.contains(path) ||
+            !isPlain(entry->path(), file ? fs::file_type::regular : fs::file_type::directory)) {
+            return refused(QStringLiteral("'%1' is not of it").arg(path));
+        }
+    }
+    if (error) {
+        return refused(QString::fromStdString(error.message()));
+    }
+    for (const auto& file : files) {
+        if (const auto hash = computeFileSha256(file.stagedPath); !hash || *hash != file.sha256) {
+            return refused(QStringLiteral("'%1' is not whole").arg(file.relativePath));
+        }
+    }
+    return files.values();
+}
+
+QByteArray updaterHash(const QString& install_dir) {
+    const auto installed = loadInstalledManifest(
+        QDir(install_dir).filePath(QStringLiteral("installed-manifest.json")));
+    return installed ? installed->files.value(kHelper).sha256 : QByteArray();
+}
+
+// Puts a copy of `updater` where it runs from, so that it can change itself too. Only a copy with
+// that hash, once it is whole: what was there stays until then.
+bool readyUpdater(const QString& install_dir, const QString& updater, const QByteArray& sha256) {
+    const auto running = QDir(workFolder(install_dir)).filePath(kRunningHelper);
+    const auto copy = running + QStringLiteral(".tmp");
+    QFile::remove(copy);
+    if (QFile::copy(updater, copy)) {
+        if (const auto hash = computeFileSha256(copy);
+            hash && *hash == sha256 && backup::replaceFile(copy, running)) {
+            return true;
+        }
+    }
+    QFile::remove(copy);
+    return false;
 }
 
 QJsonObject readPlan(const QString& install_dir) {
@@ -355,7 +444,7 @@ void UpdateService::removeEarlierCopy(const QString& install_dir) {
     QFile::remove(QDir(workFolder(install_dir)).filePath(kOpener));
     auto plan = readPlan(install_dir);
     if (plan.isEmpty()) {
-        QDir(asideFolder(install_dir)).removeRecursively();
+        removeFolder(asideFolder(install_dir));
         return;
     }
     for (const auto& copy : {QStringLiteral("dbBackupPath"), QStringLiteral("settingsBackupPath"),
@@ -404,23 +493,27 @@ std::optional<QString> UpdateService::resumeUpdate(const QString& install_dir, b
     if (qEnvironmentVariableIsSet(kResumed)) {
         return std::nullopt;
     }
-    // The one of the new version, wherever the cut left it: those before 1.0 cannot end it.
-    const QDir work(workFolder(install_dir));
-    const auto running = work.filePath(kRunningHelper);
-    for (const auto& helper : {work.filePath(QStringLiteral("staging/") + kHelper),
-                               QDir(install_dir).filePath(kHelper)}) {
-        if (QFileInfo::exists(helper)) {
-            QFile::remove(running);
-            QFile::copy(helper, running);
-            break;
+    // The one of the new version, wherever the cut left it: those before 1.0 cannot end it. When
+    // that one is lost, the one that began, if it is as it was installed.
+    const auto in_place = QDir(install_dir).filePath(kHelper);
+    QByteArray hash;
+    for (const auto& file : plan.value(QStringLiteral("filesToInstall")).toArray()) {
+        if (file[QStringLiteral("relativePath")] == kHelper) {
+            hash = file[QStringLiteral("sha256")].toString().toLatin1();
         }
     }
+    if (!readyUpdater(install_dir, QDir(stagingFolder(install_dir)).filePath(kHelper), hash) &&
+        !readyUpdater(install_dir, in_place, hash) &&
+        !readyUpdater(install_dir, in_place, updaterHash(install_dir))) {
+        return std::nullopt;
+    }
+    const QDir work(workFolder(install_dir));
     QStringList order{QStringLiteral("--apply"), planPath(install_dir), QStringLiteral("--resume")};
     if (tray) {
         order << QStringLiteral("--tray");
     }
     qputenv(kResumed, "1");
-    if (!QProcess::startDetached(running, order, work.path())) {
+    if (!QProcess::startDetached(work.filePath(kRunningHelper), order, work.path())) {
         qunsetenv(kResumed);
         return std::nullopt;
     }
@@ -641,11 +734,17 @@ void UpdateService::setUpdateMode(UpdateMode mode) {
 }
 
 bool UpdateService::isMajorUpdate() const {
-    if (!available_manifest_) {
-        return false;
-    }
-    return available_manifest_->isMajor ||
-           available_manifest_->version.isMajorJumpFrom(context_.currentVersion);
+    return available_manifest_ && isMajor(*available_manifest_);
+}
+
+bool UpdateService::isMajor(const UpdateManifest& manifest) const {
+    return manifest.isMajor || manifest.version.isMajorJumpFrom(context_.currentVersion);
+}
+
+bool UpdateService::needsInstaller(const UpdateManifest& manifest) const {
+    return manifest.minUpdaterProtocol > kUpdaterProtocolVersion ||
+           manifest.requiresFullInstaller || context_.installMode == InstallMode::LinuxDeb ||
+           context_.installMode == InstallMode::Unsupported;
 }
 
 void UpdateService::startBackgroundChecks(std::chrono::milliseconds initial_delay,
@@ -705,7 +804,7 @@ void UpdateService::downloadNow() {
         }
         total_bytes_ = current_diff_->downloadBytes;
         const QString staging_dir = stagingFolder(context_.installDir);
-        QDir(staging_dir).removeRecursively();
+        removeFolder(staging_dir);
         setState(UpdateState::Downloading);
         ahpack_downloader_->start(*available_manifest_, *current_diff_, staging_dir);
         return;
@@ -776,12 +875,13 @@ bool UpdateService::applyOnQuitIfReady(const QStringList& relaunch_args) {
     return applyPreparedUpdate(relaunch_args, false);
 }
 
+bool UpdateService::isWaiting(const QString& install_dir) {
+    return QFileInfo::exists(waitingPath(install_dir));
+}
+
 std::optional<QString> UpdateService::putWaiting(const QString& install_dir,
                                                  const QString& data_dir,
                                                  const QStringList& relaunch_args) {
-    if (!QFileInfo::exists(waitingPath(install_dir))) {
-        return std::nullopt;
-    }
     InstallContext context;
     context.installDir = install_dir;
     context.dataDir = data_dir;
@@ -803,8 +903,12 @@ std::optional<QString> UpdateService::applyWaiting(const QStringList& relaunch_a
     file.close();
     if (const auto put = applyWaiting(envelope, relaunch_args); !put) {
         qWarning("update: what was ready is not put: %s", qPrintable(put.error().message));
-        // The next check asks for it again, and no other start stops at it.
-        QDir(stagingFolder(context_.installDir)).removeRecursively();
+        // The next check asks for it again, and no other start stops at it. In a folder that is
+        // a link, it is somebody else's.
+        if (isPlain(QFileInfo(updateWorkDir()).filesystemFilePath(),
+                    std::filesystem::file_type::directory)) {
+            removeFolder(stagingFolder(context_.installDir));
+        }
         return std::nullopt;
     }
     return available_manifest_->version.toString();
@@ -828,32 +932,24 @@ std::expected<void, UpdateError> UpdateService::applyWaiting(const QByteArray& e
     if (!*newer || failed_versions_.contains(manifest->version.toString())) {
         return refused(QStringLiteral("it is not newer, or failed before"));
     }
+    if (needsInstaller(*manifest) || isMajor(*manifest)) {
+        return refused(QStringLiteral("it is for the person to decide"));
+    }
     auto diff = computeAhpackDiff(context_.installDir, *manifest);
     if (!diff) {
         return std::unexpected(diff.error());
     }
-    const QDir staging(stagingFolder(context_.installDir));
-    for (const auto& entry : diff->entriesToDownload) {
-        auto files = entry.members;
-        if (entry.kind != QLatin1StringView("solid-tar")) {
-            files = {{.path = entry.path, .size = entry.size, .sha256 = entry.sha256}};
-        }
-        for (const auto& member : files) {
-            const auto path = staging.filePath(member.path);
-            if (const auto hash = computeFileSha256(path); !hash || *hash != member.sha256) {
-                return refused(QStringLiteral("'%1' is not whole").arg(member.path));
-            }
-            staged_files_.append(UpdatePlanFile{.relativePath = member.path,
-                                                .stagedPath = path,
-                                                .sha256 = member.sha256,
-                                                .size = member.size});
-        }
+    if (!isPlain(QFileInfo(updateWorkDir()).filesystemFilePath(),
+                 std::filesystem::file_type::directory)) {
+        return refused(QStringLiteral("its folder is a link"));
     }
+    auto files = wholeStaging(context_.installDir, diff->entriesToDownload);
+    if (!files) {
+        return std::unexpected(files.error());
+    }
+    staged_files_ = std::move(*files);
     available_manifest_ = std::move(*manifest);
     current_diff_ = std::move(*diff);
-    if (isMajorUpdate()) {
-        return refused(QStringLiteral("it is for the person to decide"));
-    }
     if (!preparePlan()) {
         return refused(error_message_);
     }
@@ -868,7 +964,10 @@ std::expected<void, UpdateError> UpdateService::applyWaiting(const QByteArray& e
 
 bool UpdateService::consumePendingEnginesOnStartup() {
     const QString pending_dir = QDir(updateWorkDir()).filePath(QStringLiteral("pending-engines"));
-    if (!QDir(pending_dir).exists()) {
+    // Those of an update that has still to end, or to go back, are of another version than this.
+    const auto open = readPlan(context_.installDir).value(QStringLiteral("newVersion")).toString();
+    if (!QDir(pending_dir).exists() ||
+        (!open.isEmpty() && open != context_.currentVersion.toString())) {
         return false;
     }
     const QString mpv_exe =
@@ -949,6 +1048,9 @@ void UpdateService::confirmPostUpdateHealthy() {
     QFile::remove(planPath(context_.installDir));
     // Remove temporary helper copy if left behind.
     QFile::remove(QDir(updateWorkDir()).filePath(kRunningHelper));
+    if (!isEarlierCopyRunning(context_.installDir)) {
+        removeEarlierCopy(context_.installDir);
+    }
     savePersistentState();
     emit changed();
 }
@@ -1312,10 +1414,7 @@ void UpdateService::processVerifiedEnvelope(const QByteArray& envelope_json, Che
         return;
     }
 
-    const bool manual_only = manifest.minUpdaterProtocol > kUpdaterProtocolVersion ||
-                             manifest.requiresFullInstaller ||
-                             context_.installMode == InstallMode::LinuxDeb ||
-                             context_.installMode == InstallMode::Unsupported;
+    const bool manual_only = needsInstaller(manifest);
     requires_manual_update_ = manual_only;
 
     qint64 est_bytes = 0;
@@ -1530,28 +1629,19 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
     prepared_plan_->statePath = stateFilePath();
     prepared_plan_->stateBackupPath = state_bak;
 
-    // If mpv.exe is already running now, move any staged engines/mpv/* into pending-engines
-    // proactively (the helper also checks again right before swapping).
-    const QString mpv_exe =
-        QDir(context_.installDir).filePath(QStringLiteral("engines/mpv/mpv.exe"));
-    const bool mpv_running = context_.hooks.isMpvRunning ? context_.hooks.isMpvRunning(mpv_exe)
-                                                         : isExecutableRunningAtPath(mpv_exe);
-    if (mpv_running) {
-        QList<UpdatePlanFile> remaining;
-        for (const auto& f : prepared_plan_->filesToInstall) {
-            if (f.relativePath.startsWith(QLatin1StringView("engines/mpv/"), Qt::CaseInsensitive)) {
-                const QString deferred_dst =
-                    QDir(prepared_plan_->pendingEnginesDir).filePath(f.relativePath);
-                QDir().mkpath(QFileInfo(deferred_dst).absolutePath());
-                QFile::remove(deferred_dst);
-                if (!QFile::rename(f.stagedPath, deferred_dst)) {
-                    remaining.append(f);
-                }
-            } else {
-                remaining.append(f);
-            }
+    QString helper_to_run = context_.updaterHelperPath;
+    if (QFileInfo::exists(helper_to_run)) {
+        auto hash = updaterHash(context_.installDir);
+        if (hash.isEmpty()) { // installed without a manifest: that the copy is whole, at least
+            hash = computeFileSha256(helper_to_run).value_or(QByteArray());
         }
-        prepared_plan_->filesToInstall = std::move(remaining);
+        if (!readyUpdater(context_.installDir, helper_to_run, hash)) {
+            error_message_ = QStringLiteral("The updater is not as it was installed");
+            setState(UpdateState::Error);
+            emit errorOccurred(error_message_);
+            return false;
+        }
+        helper_to_run = QDir(updateWorkDir()).filePath(kRunningHelper);
     }
 
     auto plan_path = writePlanJson(*prepared_plan_);
@@ -1562,16 +1652,6 @@ bool UpdateService::applyPreparedUpdate(const QStringList& relaunch_args,
         return false;
     }
     prepared_plan_path_ = *plan_path;
-
-    // Copy helper outside the install root so the helper can even update AnimeHubUpdater.exe.
-    QString helper_to_run = context_.updaterHelperPath;
-    if (QFileInfo::exists(context_.updaterHelperPath)) {
-        const QString copied_helper = QDir(updateWorkDir()).filePath(kRunningHelper);
-        QFile::remove(copied_helper);
-        if (QFile::copy(context_.updaterHelperPath, copied_helper)) {
-            helper_to_run = copied_helper;
-        }
-    }
 
     QStringList helper_args{QStringLiteral("--apply"), *plan_path};
     if (!launch_restarted_app) {

@@ -1,7 +1,8 @@
 // Zero-Qt, zero-network Win32 updater helper for AnimeHub Desktop.
 // Applies a verified staging plan, monitors post-update startup health via a Win32 Named Event,
 // and rolls back both binaries and SQLite library backup automatically on crash or timeout.
-// Also opens AnimeHub once an update ends, for whoever opened it meanwhile.
+// Also opens AnimeHub once an update ends, for whoever opened it meanwhile, and is AnimeHub.exe
+// while the files of the program change: cut short, that one ends the update.
 
 #include <windows.h>
 
@@ -31,6 +32,7 @@ namespace {
 
 constexpr DWORD kDefaultParentWaitMs = 15'000;
 constexpr DWORD kDefaultHealthWaitMs = 15'000;
+constexpr wchar_t kStandIn[] = L".stand-in"; // in the folder of the backup
 constexpr int kFileOpRetries = 30;
 constexpr DWORD kFileOpRetryDelayMs = 100;
 constexpr wchar_t kInnoUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
@@ -523,18 +525,19 @@ std::optional<std::string> sha256FileHex(const fs::path& path) {
 
 // --- Process & File helpers ---
 
-bool isExecutableRunningAtPath(const fs::path& target_exe) {
+std::vector<DWORD> processesAtPath(const fs::path& target_exe) {
+    std::vector<DWORD> found;
     std::error_code ec;
     const fs::path canon = fs::weakly_canonical(target_exe, ec);
     const std::wstring target_w = ec ? target_exe.wstring() : canon.wstring();
     const std::wstring target_name = target_exe.filename().wstring();
     if (target_name.empty()) {
-        return false;
+        return found;
     }
 
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) {
-        return false;
+        return found;
     }
     struct SnapGuard {
         HANDLE h;
@@ -546,7 +549,7 @@ bool isExecutableRunningAtPath(const fs::path& target_exe) {
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(pe);
     if (!Process32FirstW(snap, &pe)) {
-        return false;
+        return found;
     }
     do {
         if (!equalsCaseInsensitive(pe.szExeFile, target_name)) {
@@ -568,13 +571,24 @@ bool isExecutableRunningAtPath(const fs::path& target_exe) {
         const std::wstring running_w =
             ec2 ? std::wstring(path_buf.data()) : running_canon.wstring();
         if (equalsCaseInsensitive(running_w, target_w)) {
-            return true;
+            found.push_back(pe.th32ProcessID);
         }
     } while (Process32NextW(snap, &pe));
-    return false;
+    return found;
 }
 
-bool moveFileWithRetry(const fs::path& src, const fs::path& dst) {
+bool isExecutableRunningAtPath(const fs::path& target_exe) {
+    return !processesAtPath(target_exe).empty();
+}
+
+fs::path thisProgram() {
+    std::array<wchar_t, 32768> self{};
+    GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+    return self.data();
+}
+
+// `denied`: whether to insist also when it is refused, as it is while a program runs from `dst`.
+bool moveFileWithRetry(const fs::path& src, const fs::path& dst, bool denied = true) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
@@ -583,8 +597,8 @@ bool moveFileWithRetry(const fs::path& src, const fs::path& dst) {
             return true;
         }
         const DWORD err = GetLastError();
-        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED &&
-            err != ERROR_LOCK_VIOLATION) {
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION &&
+            (err != ERROR_ACCESS_DENIED || !denied)) {
             break;
         }
         Sleep(kFileOpRetryDelayMs);
@@ -914,11 +928,15 @@ bool restoreData(const Plan& plan) {
     return restored;
 }
 
-std::string installedVersion(const fs::path& install) {
-    std::ifstream in(install / L"installed-manifest.json", std::ios::binary);
+auto installedManifest(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
     const std::string content((std::istreambuf_iterator<char>(in)),
                               std::istreambuf_iterator<char>());
-    const auto manifest = JsonParser(content).parse();
+    return JsonParser(content).parse();
+}
+
+std::string installedVersion(const fs::path& install) {
+    const auto manifest = installedManifest(install / L"installed-manifest.json");
     const auto* version = manifest ? manifest->field("version") : nullptr;
     return version != nullptr ? version->asString() : std::string{};
 }
@@ -951,31 +969,15 @@ bool writeJournal(const fs::path& path, const Plan& plan, std::string_view state
     return flushToDisk(whole) && moveFileWithRetry(whole, path);
 }
 
-// When the files of the program change: first those it starts without, and last, one after the
-// other, the ones that have to be of the same version for it to start.
-int turnOf(const PlanFile& file, const fs::path& install) {
-    const std::string name = toLowerAscii(file.relativePath);
-    if (name == "animehub.exe") {
-        return 3;
-    }
-    if (!name.starts_with("platforms/") &&
-        (name.find('/') != std::string::npos || !name.ends_with(".dll"))) {
-        return 0;
-    }
-    std::error_code ec;
-    return fs::exists(install / fs::path(utf8ToWide(file.relativePath)), ec) ? 2 : 1;
-}
-
-// Puts `ready` in the place of `target`, that stays as `aside`: in one step, so that the program
-// lacks no file at any moment. Not when it is `open`, from which an AnimeHub runs: then it is moved
-// to `running` first, by which that one is known.
+// Puts `ready` in the place of `target`, that stays as `aside`: in one step, on the disks where
+// that one is already another name of it. What cannot be replaced, because somebody has it loaded,
+// is moved to `running` first; `open`, an AnimeHub that runs from it, always: by that it is known.
 bool replaceProgramFile(const fs::path& ready, const fs::path& target, const fs::path& aside,
-                        const fs::path& running, const fs::path& open) {
+                        const fs::path& running, bool open = false) {
     std::error_code ec;
     if (fs::exists(target, ec)) {
         const bool kept = fs::exists(aside, ec);
-        if (kept && target != open &&
-            MoveFileExW(ready.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) {
+        if (kept && !open && moveFileWithRetry(ready, target, false)) {
             return true;
         }
         if (!moveFileWithRetry(target, kept ? running : aside)) {
@@ -1000,8 +1002,9 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         return 2;
     }
     Plan plan = *plan_opt;
-    if (options.tray) {
-        plan.relaunchArgs = {"--tray"};
+    // How AnimeHub opens is for the start that has this ended, and not for the one that began it.
+    if (options.resumes) {
+        plan.relaunchArgs.assign(options.tray ? 1 : 0, "--tray");
     }
     const fs::path work_dir = plan.installDir / L".update";
     const fs::path rollback_path = work_dir / L"rollback.json";
@@ -1015,10 +1018,35 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         return plan.backupDir / fs::path(utf8ToWide(rel));
     };
 
-    // `AnimeHub.exe` if one runs from it. Asked before the files change: it takes time.
-    const auto openAnimeHub = [&] {
-        const fs::path program = inPlace("AnimeHub.exe");
-        return isExecutableRunningAtPath(program) ? program : fs::path{};
+    // This program is `AnimeHub.exe` from before the first file changes until after the last one:
+    // cut at any moment, what the person opens is whole, AnimeHub or the one that ends the update.
+    const std::string program = "AnimeHub.exe";
+    const auto isProgram = [&program](const PlanFile& file) {
+        return equalsCaseInsensitive(utf8ToWide(file.relativePath), utf8ToWide(program));
+    };
+    // Another name of `file`, or a copy, to be put in the place of something: `file` stays.
+    const auto another = [&plan](const fs::path& file) {
+        const fs::path again = plan.backupDir / L".again";
+        DeleteFileW(again.c_str());
+        return CreateHardLinkW(again.c_str(), file.c_str(), nullptr) != FALSE ||
+                       (CopyFileW(file.c_str(), again.c_str(), FALSE) != FALSE &&
+                        flushToDisk(again))
+                   ? again
+                   : file;
+    };
+    const auto standIn = [&](const fs::path& running) {
+        const fs::path whole = plan.backupDir / kStandIn;
+        std::error_code failed;
+        if (!fs::exists(whole, failed)) {
+            const fs::path half = plan.backupDir / L".again";
+            if (!copyFileWithRetry(thisProgram(), half) || !moveFileWithRetry(half, whole)) {
+                return false;
+            }
+        }
+        return fs::equivalent(whole, inPlace(program), failed) ||
+               replaceProgramFile(another(whole), inPlace(program), aside(program),
+                                  running / fs::path(utf8ToWide(program)),
+                                  isExecutableRunningAtPath(inPlace(program)));
     };
 
     // 1. Wait for parent AnimeHub.exe to exit.
@@ -1041,9 +1069,6 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             to_swap.push_back(f);
         }
     }
-    std::stable_sort(to_swap.begin(), to_swap.end(), [&](const PlanFile& a, const PlanFile& b) {
-        return turnOf(a, plan.installDir) < turnOf(b, plan.installDir);
-    });
     std::vector<std::string> to_delete;
     for (const auto& rel : plan.filesToDelete) {
         if (!mpv_running || !startsWithCaseInsensitive(rel, "engines/mpv/")) {
@@ -1070,45 +1095,53 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         if (new_version_ran && !restoreData(plan)) {
             reason += ";data_not_restored";
         }
+        // What waits there for mpv.exe to close is of the new version.
+        fs::remove_all(plan.pendingEnginesDir, ec);
         bool whole = true;
         if (touched) {
+            // The one of before has its other name, or is still in its place.
+            const auto before =
+                installedManifest(fs::exists(manifest_bak, ec) ? manifest_bak : manifest_dst);
+            const auto* had = before ? before->field("files") : nullptr;
             writeJournal(journal_path, plan, kGoingBack);
-            const fs::path open = openAnimeHub();
-            // Not what had still to change, which is the same file: an AnimeHub may run from it.
-            // The backup stays as it is until the end: a file without one is new, also for whoever
-            // ends this if it is cut.
+            // Not what had still to change, which is the same file.
+            const auto changed = [&ec](const fs::path& backup, const fs::path& target) {
+                return fs::exists(backup, ec) && !fs::equivalent(backup, target, ec);
+            };
+            const fs::path newer = plan.backupDir / L".new";
+            const bool covers = changed(aside(program), inPlace(program));
+            whole = !covers || standIn(newer); // without it, better all of the new version
+            // The backup stays as it is until the end, for whoever ends this if it is cut.
             const auto put_back = [&](const fs::path& backup, const fs::path& target) {
-                if (!fs::exists(backup, ec)) {
-                    return false;
-                }
-                if (!fs::equivalent(backup, target, ec)) {
-                    const fs::path again = plan.backupDir / L".again";
-                    DeleteFileW(again.c_str());
-                    const bool twice =
-                        CreateHardLinkW(again.c_str(), backup.c_str(), nullptr) != FALSE ||
-                        CopyFileW(backup.c_str(), again.c_str(), FALSE) != FALSE;
-                    const fs::path running =
-                        plan.backupDir / L".new" / target.lexically_relative(plan.installDir);
+                if (changed(backup, target)) {
                     whole =
-                        replaceProgramFile(twice ? again : backup, target, backup, running, open) &&
+                        replaceProgramFile(another(backup), target, backup,
+                                           newer / target.lexically_relative(plan.installDir)) &&
                         whole;
                 }
-                return true;
+                return fs::exists(backup, ec);
             };
-            for (const auto& rel : to_delete) {
-                put_back(aside(rel), inPlace(rel));
-            }
-            for (auto f = to_swap.rbegin(); f != to_swap.rend(); ++f) {
-                const fs::path target = inPlace(f->relativePath);
-                if (!put_back(aside(f->relativePath), target) && !fs::exists(f->stagedPath, ec) &&
-                    sha256FileHex(target) == f->sha256) {
-                    deleteFileWithRetry(target); // new in this version
-                    pruneEmptyParents(target.parent_path(), plan.installDir);
+            if (whole) {
+                for (const auto& rel : to_delete) {
+                    put_back(aside(rel), inPlace(rel));
+                }
+                for (const auto& f : to_swap) {
+                    const fs::path target = inPlace(f.relativePath);
+                    if (!isProgram(f) && !put_back(aside(f.relativePath), target) &&
+                        had != nullptr && had->field(f.relativePath) == nullptr &&
+                        !fs::exists(f.stagedPath, ec) && sha256FileHex(target) == f.sha256) {
+                        deleteFileWithRetry(target); // new in this version, and put
+                        pruneEmptyParents(target.parent_path(), plan.installDir);
+                    }
+                }
+                if (!put_back(manifest_bak, manifest_dst) &&
+                    installedVersion(plan.installDir) == plan.newVersion) {
+                    deleteFileWithRetry(manifest_dst);
                 }
             }
-            if (!put_back(manifest_bak, manifest_dst) &&
-                installedVersion(plan.installDir) == plan.newVersion) {
-                deleteFileWithRetry(manifest_dst);
+            // With a file still to go back, whoever opens it goes on with this.
+            if (covers && whole) {
+                whole = moveFileWithRetry(another(aside(program)), inPlace(program));
             }
         }
         if (plan.installedMode && !plan.oldVersion.empty()) {
@@ -1122,7 +1155,8 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
             close_plan();
         }
 
-        if (relaunch_old && !options.noRollbackRelaunch) {
+        // Of one that is resumed, whoever asked for it waits to open AnimeHub.
+        if (relaunch_old && !options.noRollbackRelaunch && !options.resumes) {
             const fs::path app_exe = plan.installDir / L"AnimeHub.exe";
             if (fs::exists(app_exe, ec)) {
                 std::vector<std::wstring> args;
@@ -1145,8 +1179,12 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         return give_up("cut_short", 10);
     }
 
-    // 3. Whatever is slow or may fail, before the first file of the program changes: from there on
-    // there are only renames. Re-verify SHA-256 of every staged file, and have it on the disk.
+    if (!touched) {
+        fs::remove_all(plan.pendingEnginesDir, ec); // of an update before
+    }
+
+    // 3. Whatever is slow or may fail, before the first file of the program changes. Re-verify
+    // SHA-256 of every staged file, and have it on the disk.
     for (const auto& f : plan.filesToInstall) {
         const fs::path deferred = plan.pendingEnginesDir / fs::path(utf8ToWide(f.relativePath));
         if (!fs::exists(f.stagedPath, ec)) {
@@ -1200,13 +1238,17 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
         keep(manifest_dst, manifest_bak);
     }
 
-    // 4. Put each new file in the place of the one before.
+    // 4. Put each new file in the place of the one before; AnimeHub.exe, the last of all.
     const fs::path running = plan.backupDir / L"running";
-    const fs::path open = openAnimeHub();
+    const auto last = std::ranges::find_if(to_swap, isProgram);
+    const bool covers = last != to_swap.end() && fs::exists(last->stagedPath, ec);
+    if (covers && !standIn(running)) {
+        return give_up("stage_move_failed:" + program, 6);
+    }
     for (const auto& f : to_swap) {
-        if (fs::exists(f.stagedPath, ec) &&
+        if (!isProgram(f) && fs::exists(f.stagedPath, ec) &&
             !replaceProgramFile(f.stagedPath, inPlace(f.relativePath), aside(f.relativePath),
-                                running / fs::path(utf8ToWide(f.relativePath)), open)) {
+                                running / fs::path(utf8ToWide(f.relativePath)))) {
             return give_up("stage_move_failed:" + f.relativePath, 6);
         }
     }
@@ -1223,10 +1265,12 @@ int runApply(const fs::path& plan_path, const ApplyOptions& options) {
     }
 
     // 6. Swap installed-manifest.json.
-    if (has_manifest &&
-        !replaceProgramFile(plan.newInstalledManifestPath, manifest_dst, manifest_bak,
-                            running / L"installed-manifest.json", open)) {
+    if (has_manifest && !replaceProgramFile(plan.newInstalledManifestPath, manifest_dst,
+                                            manifest_bak, running / L"installed-manifest.json")) {
         return give_up("stage_move_failed:installed-manifest.json", 6);
+    }
+    if (covers && !moveFileWithRetry(last->stagedPath, inPlace(program))) {
+        return give_up("stage_move_failed:" + program, 6);
     }
 
     // 7. Sync HKCU Uninstall DisplayVersion (ONLY when installed via Inno Setup).
@@ -1314,19 +1358,31 @@ void tell(const wchar_t* text) {
     MessageBoxW(nullptr, text, L"AnimeHub", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 }
 
+constexpr wchar_t kCannotOpen[] =
+    L"No se pudo abrir AnimeHub: faltan archivos del programa o están dañados.\n\nVuelve a "
+    L"instalar AnimeHub: tu biblioteca y tus descargas se conservan.";
+
+bool isUpdating(const fs::path& install) {
+    return isExecutableRunningAtPath(install / L".update" / L"AnimeHubUpdater-run.exe") ||
+           isExecutableRunningAtPath(install / L"AnimeHubUpdater.exe");
+}
+
+bool launch(const fs::path& exe, const std::vector<std::wstring>& args) {
+    PROCESS_INFORMATION process{};
+    if (!launchProcess(exe, args, process)) {
+        return false;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+}
+
 int runOpenOnceUpdated(const Opening& opening) {
-    std::array<wchar_t, 32768> self{};
-    GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
-    const fs::path work = fs::path(self.data()).parent_path();
-    const fs::path install = work.parent_path();
-    const auto updating = [&] {
-        return isExecutableRunningAtPath(work / L"AnimeHubUpdater-run.exe") ||
-               isExecutableRunningAtPath(install / L"AnimeHubUpdater.exe");
-    };
+    const fs::path install = thisProgram().parent_path().parent_path();
     const auto since = GetTickCount64();
     bool told = opening.quiet;
     static std::atomic_bool on_screen = false; // the box goes with this process
-    while (updating()) {
+    while (isUpdating(install)) {
         const auto waited = GetTickCount64() - since;
         if (!told && waited >= opening.tellAfterMs) {
             told = on_screen = true;
@@ -1345,27 +1401,106 @@ int runOpenOnceUpdated(const Opening& opening) {
     }
 
     // Gone back, the updater may have opened the version before: that one, opened twice at once,
-    // would not know of the other. The one that asked for this may still be ending. Its options may
-    // be unknown to that version.
+    // would not know of the other. The one that asked for this may still be ending.
     const fs::path app = install / L"AnimeHub.exe";
     const bool updated = installedVersion(install) == opening.newVersion;
     for (int attempt = 0; !updated && isExecutableRunningAtPath(app); ++attempt) {
         if (attempt == kFileOpRetries) {
-            return 0;
+            if (opening.quiet) {
+                return 0;
+            }
+            break; // it is told to show itself: it may have been opened without its window
         }
         Sleep(kFileOpRetryDelayMs);
     }
-    PROCESS_INFORMATION process{};
+    // The version before may not know the rest.
+    const std::vector<std::wstring> hidden(opening.quiet ? 1 : 0, L"--tray");
     for (int attempt = 0; attempt < kFileOpRetries; ++attempt) {
-        if (launchProcess(app, updated ? opening.args : std::vector<std::wstring>{}, process)) {
-            CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
+        if (launch(app, updated ? opening.args : hidden)) {
             return 0;
         }
         Sleep(kFileOpRetryDelayMs);
     }
-    tell(L"No se pudo abrir AnimeHub: faltan archivos del programa o están dañados.\n\nVuelve a "
-         L"instalar AnimeHub: tu biblioteca y tus descargas se conservan.");
+    if (!opening.quiet) {
+        tell(kCannotOpen);
+    }
+    return 12;
+}
+
+// --- In the place of AnimeHub.exe, while the files of the program change ---
+
+// Set for what is opened after trying to end an update, by AnimeHub too.
+constexpr wchar_t kResumed[] = L"ANIMEHUB_UPDATE_RESUMED";
+
+// Has the update that was cut short go on, unless it is not or this was opened after trying, and
+// AnimeHub opened when it ends. It ends itself at once, as an AnimeHub would: the updater needs its
+// place.
+int runInPlaceOfAnimeHub(std::vector<std::wstring> args) {
+    const auto take = [&args](std::wstring_view option) {
+        return std::erase_if(args, [option](const std::wstring& arg) {
+                   return equalsCaseInsensitive(arg, option);
+               }) > 0;
+    };
+    if (take(L"--quit")) {
+        return 0;
+    }
+    // What a notice started has nothing to answer to any more.
+    take(L"--notification");
+    take(L"-Embedding");
+    const bool quiet = take(L"--tray"); // nobody is waiting for it at the screen
+    const std::vector<std::wstring> tray(quiet ? 1 : 0, L"--tray");
+    args.insert(args.end(), tray.begin(), tray.end());
+
+    const fs::path self = thisProgram();
+    const fs::path install = self.parent_path();
+    const fs::path work = install / L".update";
+    const fs::path plan_path = work / L"plan.json";
+    const fs::path updater = work / L"AnimeHubUpdater-run.exe";
+    const auto plan = loadPlan(plan_path);
+    if (!isUpdating(install)) {
+        // As AnimeHub does: it is tried once, or it would go on for ever.
+        const fs::path half = work / L"AnimeHubUpdater-run.exe.tmp";
+        std::vector<std::wstring> order{L"--apply", plan_path.wstring(), L"--resume"};
+        order.insert(order.end(), tray.begin(), tray.end());
+        std::error_code ec;
+        if (!plan || GetEnvironmentVariableW(kResumed, nullptr, 0) != 0 ||
+            SetEnvironmentVariableW(kResumed, L"1") == FALSE ||
+            // Without room for another, the one that began it.
+            (!(copyFileWithRetry(plan->backupDir / kStandIn, half) &&
+               moveFileWithRetry(half, updater)) &&
+             !fs::exists(updater, ec)) ||
+            !launch(updater, order)) {
+            if (!quiet) {
+                tell(kCannotOpen);
+            }
+            return 12;
+        }
+    }
+
+    const fs::path opener = work / L"AnimeHubOpener.exe";
+    // One that waits already gives way: this one tells from the start again when it takes long.
+    for (const DWORD process : processesAtPath(opener)) {
+        if (const HANDLE waiting = OpenProcess(PROCESS_TERMINATE, FALSE, process)) {
+            TerminateProcess(waiting, 0);
+            CloseHandle(waiting);
+        }
+    }
+    std::vector<std::wstring> order{
+        L"--open-once-updated", utf8ToWide(plan ? plan->newVersion : installedVersion(install))};
+    if (quiet) {
+        order.emplace_back(L"--quiet");
+    }
+    order.emplace_back(L"--");
+    order.insert(order.end(), args.begin(), args.end());
+    // Not a copy of the file of this name, which may be AnimeHub by now: then, or without room,
+    // that one is opened, and if it is still this program it comes back here until the update ends.
+    if ((copyFileWithRetry(updater, opener) && launch(opener, order)) ||
+        (SetEnvironmentVariableW(kResumed, L"1") != FALSE && launch(self, args))) {
+        return 0;
+    }
+    if (!quiet) {
+        tell(kCannotOpen);
+    }
     return 12;
 }
 
@@ -1379,6 +1514,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv == nullptr) {
         return 1;
+    }
+
+    if (equalsCaseInsensitive(thisProgram().filename().wstring(), L"AnimeHub.exe")) {
+        std::vector<std::wstring> args(argv + 1, argv + argc);
+        LocalFree(argv);
+        return runInPlaceOfAnimeHub(std::move(args));
     }
 
     fs::path plan_path;

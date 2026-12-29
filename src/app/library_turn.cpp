@@ -111,11 +111,10 @@ private:
             (earlier && UpdateService::isEarlierCopyStarting(request_.installFolder) &&
              !(wait_ == Wait::Earlier && hasWaited(limits_.starting)))) {
             waitFor(Wait::Earlier);
-            replaced_ = replaced_ || earlier;
             return std::nullopt;
         }
-        // The updater does it when it can: here, only once it has ended for sure.
-        if (!earlier && !request_.installFolder.isEmpty() && (replaced_ || !request_.updated)) {
+        // The updater may still be ending for the one that it started, which does it later.
+        if (!earlier && !request_.installFolder.isEmpty() && !request_.updated) {
             UpdateService::removeEarlierCopy(request_.installFolder);
         }
         if (const auto version = !earlier && !request_.updated && request_.putUpdate
@@ -288,7 +287,6 @@ private:
     QLocalSocket socket_;
     QByteArray said_;
     bool has_library_ = false; // the earlier version, for sure
-    bool replaced_ = false;    // there was a copy the updater moved aside
 };
 
 } // namespace

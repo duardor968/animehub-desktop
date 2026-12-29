@@ -1,5 +1,8 @@
 #include <winver.h>
 
+// In the place of AnimeHub.exe it looks as that one.
+IDI_ICON1 ICON "@CMAKE_SOURCE_DIR@/assets/animehub.ico"
+
 1 24 "@CMAKE_CURRENT_SOURCE_DIR@/updater.manifest"
 
 VS_VERSION_INFO VERSIONINFO
