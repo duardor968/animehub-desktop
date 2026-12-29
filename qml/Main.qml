@@ -549,6 +549,7 @@ ApplicationWindow {
             window.lastChange = null
             window.withdraw()
         }
+        function onUndoDeclined() { toast.hide() }
         function onAddedToLibrary(slug, title) {
             if (window.app.place !== "anime/" + slug)
                 toast.show("Añadido a la biblioteca", false, "Abrir", () => window.openAnime(slug))

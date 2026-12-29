@@ -1613,9 +1613,11 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
     // What the change sends to the bin by itself goes in its notice and comes back with it.
     const auto binned = services_.keepAhead ? services_.keepAhead->lookNow(slug_) : std::nullopt;
     undo_ = [this, change = std::move(change), binned] {
-        report(services_.library.undo(change));
         if (binned) {
+            report(services_.library.undo(change).transform([](bool) {}));
             sayRestored(services_.keepAhead->bringBack(*binned, false), binned->files);
+        } else {
+            takeBack(change);
         }
     };
     emit undoable(!binned ? text
@@ -1626,8 +1628,15 @@ void AnimeView::offerUndo(const QString& text, library::WorkChange change) {
                                 QStringLiteral(" · ") + display::bytes(binned->bytes));
 }
 
+void AnimeView::takeBack(const library::WorkChange& change) {
+    const auto undone = services_.library.undo(change);
+    if (report(undone.transform([](bool) {})) && !*undone) {
+        emit undoDeclined();
+    }
+}
+
 void AnimeView::keepUndo(const QString& text, library::WorkChange change) {
-    undo_ = [this, change = std::move(change)] { report(services_.library.undo(change)); };
+    undo_ = [this, change = std::move(change)] { takeBack(change); };
     emit quietlyUndoable(text);
 }
 

@@ -434,7 +434,7 @@ void UpNextView::put(const QString& slug, const QList<double>& numbers, UpNext::
             }
         }
         if (gone && report(list.restore(backup))) {
-            report(library_.undo(added));
+            report(library_.undo(added).transform([](bool) {}));
         }
         reload();
     };

@@ -446,6 +446,8 @@ signals:
     void quietlyUndoable(const QString& text);
     // One that nothing takes back: what came before it is not the last any more.
     void doneForGood();
+    // What `undo` was to take back has been gone on with since: it stays.
+    void undoDeclined();
     // Something done here (a download, watching, a mark, the button) brought the anime into the
     // library.
     void addedToLibrary(const QString& slug, const QString& title);
@@ -532,6 +534,7 @@ private:
     // What `act` does to the anime, to take it back; nothing if it could not be done, said here.
     [[nodiscard]] std::optional<library::WorkChange>
     change(const std::function<library::Stored<void>()>& act);
+    void takeBack(const library::WorkChange& change);
     void offerUndo(const QString& text, library::WorkChange change);
     void keepUndo(const QString& text, library::WorkChange change);
     // Into the library when it is not there yet, saying so; saved for later, it is followed.

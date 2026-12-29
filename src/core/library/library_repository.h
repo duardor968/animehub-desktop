@@ -55,8 +55,9 @@ struct GroupLinkedResult {
     QStringList createdMembers; // all members across newly created franchises
 };
 
-// What a work was before the person changed it by hand, and after: taken back, all of it is as it
-// was, but for what the person has done to it since.
+// What a work was before the person changed it by hand, and after. Taking it back leaves every
+// table as it was before it, or does not answer: what has been done to the work since stays, and so
+// does what that needs of the change.
 struct WorkChange {
     struct Rows {
         QVariantList anime;                  // the person's columns
@@ -65,6 +66,7 @@ struct WorkChange {
         bool excluded = false;               // taken out by hand: nothing brings it back
         bool byHand = false;                 // put in the library, or arranged there, by hand
         int files = 0;
+        int downloads = 0;   // asked for, and neither there nor cancelled
         UpNextBackup upNext; // its episodes in the playlist
     };
     // The library before a work it did not follow, or several, joined: each brings those of its
@@ -209,8 +211,11 @@ public:
     Stored<void> setAllUnwatched(const QString& slug);
     // Does something of the person's to a work, by hand, so that it can be taken back.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
-    // Answers the works that go out of the library with it: those it brought.
-    Stored<QStringList> undo(const WorkChange& change);
+    struct Undone {
+        bool any = false; // something of the work is as it was before
+        QStringList out;  // the works that go out of the library with it: those it brought
+    };
+    Stored<Undone> undo(const WorkChange& change);
     // The library now, to take out of it later what joins from here on.
     [[nodiscard]] Stored<WorkChange::Around> around() const;
     // Which works are in the library only because `works` joined it, `before` being the library

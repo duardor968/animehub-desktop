@@ -2428,11 +2428,17 @@ LibraryModel::change(const QStringList& slugs,
 
 void LibraryModel::takeBack(const QList<library::WorkChange>& changes) {
     // The last one first: each goes back to what it found.
+    bool any = false;
     for (const auto& change : changes | std::views::reverse) {
-        if (!report(library_.undo(change))) {
+        const auto undone = library_.undo(change);
+        if (!report(undone.transform([](bool) {}))) {
             emit message(error_, true);
             return;
         }
+        any = any || *undone;
+    }
+    if (!any) {
+        emit undoDeclined();
     }
 }
 

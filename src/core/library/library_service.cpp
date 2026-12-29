@@ -348,15 +348,15 @@ Stored<WorkChange> LibraryService::change(const QString& slug,
     return repository_.change(slug, act);
 }
 
-Stored<void> LibraryService::undo(const WorkChange& change) {
+Stored<bool> LibraryService::undo(const WorkChange& change) {
     const auto& slug = change.slug;
     const auto& log = repository_.changeLog();
     const int joins = log.joins(slug);
-    const auto out = repository_.undo(change);
-    if (!out) {
-        return std::unexpected(out.error());
+    const auto undone = repository_.undo(change);
+    if (!undone) {
+        return std::unexpected(undone.error());
     }
-    for (const auto& brought : *out) {
+    for (const auto& brought : undone->out) {
         left(brought);
         emit animeChanged(brought);
     }
@@ -365,11 +365,11 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
         left(slug);
     }
     // One it did not follow may have joined, or gone out of "Ver más tarde".
-    auto undone = changed({}, slug, change.around || change.moved());
+    (void)changed({}, slug, change.around || change.moved());
     if (log.joins(slug) != joins) {
         refresh(slug); // what came out meanwhile
     }
-    return undone;
+    return undone->any;
 }
 
 Stored<void> LibraryService::takeOut(const QStringList& works, const WorkChange::Around& before) {

@@ -148,7 +148,8 @@ public:
     Stored<void> markEpisodes(const QString& slug, const QList<double>& numbers, bool watched);
     // What `act` does to a work, kept to take it back whole: what it was, and what it brought.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
-    Stored<void> undo(const WorkChange& change);
+    // Whether something of it was still to be taken back.
+    Stored<bool> undo(const WorkChange& change);
     // Puts in the library, by itself, a work the videos in a folder are of; one that is there
     // already stays as it is. Refreshed either way.
     Stored<void> addFound(const AnimeRecord& snapshot);

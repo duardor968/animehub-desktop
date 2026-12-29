@@ -18,6 +18,11 @@ namespace {
 constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "watch_later",
                                   "favorite",   "notify",   "auto_download", "score",
                                   "note",       "audio",    "keep_ahead",    "last_activity_at"};
+// Of a work nobody has touched, as one never stored.
+QVariantList untouched() {
+    const QVariant none;
+    return {0, 0, none, 0, 0, 1, 0, none, QStringLiteral(""), none, 0, none};
+}
 constexpr qsizetype kInLibrary = 0;
 constexpr qsizetype kWatchLater = 3;
 constexpr qsizetype kExisting = 4;
@@ -122,8 +127,10 @@ Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     auto rest = database_.run(
         QStringLiteral("SELECT EXISTS(SELECT 1 FROM personal_exclusion WHERE slug = ?), "
                        "(SELECT COUNT(*) FROM episode_file WHERE slug = ?), "
-                       "EXISTS(SELECT 1 FROM maintenance WHERE name = 'by_hand/' || ?)"),
-        {slug, slug, slug});
+                       "EXISTS(SELECT 1 FROM maintenance WHERE name = 'by_hand/' || ?), "
+                       "(SELECT COUNT(*) FROM download WHERE slug = ? AND "
+                       "state NOT IN ('completed', 'cancelled'))"),
+        {slug, slug, slug, slug});
     if (!rest) {
         return std::unexpected(rest.error());
     }
@@ -131,6 +138,7 @@ Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     rows.excluded = rest->value(0).toBool();
     rows.files = rest->value(1).toInt();
     rows.byHand = rest->value(2).toBool();
+    rows.downloads = rest->value(3).toInt();
     rest->finish();
     auto playlist = up_next_.backUp(slug);
     if (!playlist) {
@@ -344,9 +352,9 @@ Stored<QStringList> LibraryRepository::takeOut(const QStringList& works,
     return out;
 }
 
-Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
+Stored<LibraryRepository::Undone> LibraryRepository::undo(const WorkChange& change) {
     const auto& [slug, before, after, around, since, joined_before] = change;
-    QStringList out;
+    Undone undone;
     QList<double> restored;
     auto stored = database_.transaction([&]() -> Stored<void> {
         const auto now = rowsOf(slug);
@@ -384,17 +392,15 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                                            [&](qsizetype column) {
                                                return now->anime[column] != after.anime[column];
                                            })) ||
-             now->files > after.files || now->upNext.chosen.size() > after.upNext.chosen.size() ||
+             now->files > after.files || now->downloads > after.downloads ||
+             now->upNext.chosen.size() > after.upNext.chosen.size() ||
              std::ranges::any_of(now->episodes.keys(), played));
 
         QStringList columns;
         QVariantList values;
+        const auto person = before.anime.isEmpty() ? untouched() : before.anime;
         for (qsizetype column = goes_on ? kExisting : 0; column < std::ssize(kPersonal); ++column) {
-            // Not stored before, it was as a work nobody has touched: out of the library.
-            const bool placed = column == kInLibrary || column == kWatchLater;
-            const auto was = !before.anime.isEmpty() ? before.anime[column]
-                             : placed                ? QVariant(0)
-                                                     : after.anime[column];
+            const auto& was = person[column];
             if (was != after.anime[column] && now->anime[column] == after.anime[column]) {
                 columns.append(QLatin1StringView(kPersonal.at(column)) + QStringLiteral(" = ?"));
                 values.append(was);
@@ -458,14 +464,20 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         if (auto done = UpNext::putBack(database_, taken); !done) {
             return done;
         }
-        if (goes_on || !around) {
-            return {};
+        if (!goes_on && around) {
+            auto left = leave({slug}, *around, {slug});
+            if (!left) {
+                return std::unexpected(left.error());
+            }
+            undone.out = std::move(*left);
         }
-        auto left = leave({slug}, *around, {slug});
-        if (!left) {
-            return std::unexpected(left.error());
+        const auto is_now = rowsOf(slug);
+        if (!is_now) {
+            return std::unexpected(is_now.error());
         }
-        out = std::move(*left);
+        undone.any = is_now->anime != now->anime || is_now->episodes != now->episodes ||
+                     is_now->marks != now->marks || is_now->excluded != now->excluded ||
+                     is_now->upNext.chosen != now->upNext.chosen;
         return {};
     });
     if (!stored) {
@@ -476,7 +488,7 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                       before.episodes.value(number)[kState].toInt() ==
                           static_cast<int>(WatchState::Watched));
     }
-    return out;
+    return undone;
 }
 
 // What moving() is to a change, for one taken back: followed again, it is since when it was.
@@ -581,13 +593,17 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     });
     for (const auto& [number, left] : after.episodes.asKeyValueRange()) {
         if (!before.episodes.contains(number)) {
-            // Made for the mark.
+            // Made for the mark. One the list has brought since is known, and no news.
             const auto row = now.episodes.value(number);
-            if (row == left || gaveWay(row, left)) {
-                if (auto done = database_.run(
-                        QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ?"),
-                        {slug, number});
-                    !done) {
+            if (row != left && !gaveWay(row, left)) {
+                continue;
+            }
+            for (const auto& sql :
+                 {QStringLiteral("DELETE FROM episode WHERE slug = ? AND number = ? AND "
+                                 "source_episode_id = ''"),
+                  QStringLiteral("UPDATE episode SET state = 0, position_ms = 0, state_at = NULL, "
+                                 "duration_ms = 0 WHERE slug = ? AND number = ?")}) {
+                if (auto done = database_.run(sql, {slug, number}); !done) {
                     return std::unexpected(done.error());
                 }
             }
