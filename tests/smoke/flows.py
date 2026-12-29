@@ -2939,6 +2939,23 @@ def franchise_edge(app):
         app.step(at=work_place(app, title, number), ms=100)
         expect(app.js("fan.pointed", **card) == number - 1, f"back along them, {number}")
 
+    # Its poster, where it is drawn, is the franchise: all of it is there for the hand that goes to it.
+    for number, along in ((1, False), (3, False), (3, True)):
+        place = fan(number)
+        left, right = app.js("[fan.asideAt(0), fan.brink]", **card)
+        poster = [x + left * 0.85, middle]
+        app.glide(place, poster, speed=500)
+        if along:
+            app.glide(poster, [x + right * 0.6, middle], speed=500)
+        app.step(ms=400)
+        here = app.js("[fan.fanned, fan.asideAt(0), fan.pointed]", **card)
+        expect(here == [True, left, -1], f"the poster stays under the hand, not {here}, {number}, {along}")
+        app.step(button="down")
+        app.step(button="up")
+        app.settle()
+        expect(app.sees(title, name="pageTitle"), f"the franchise by its poster, {number}, {along}")
+        app.key("Alt+Left")
+
     # The hand turns: what it goes to is where it was seen.
     place = fan(1)
     turn = [place[0] - 20, place[1]]

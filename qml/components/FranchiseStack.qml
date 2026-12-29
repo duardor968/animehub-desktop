@@ -8,11 +8,11 @@ import AnimeHub.Controls
 // behind it; "books", they stand by it as volumes on a shelf. Under the pointer or with the keyboard
 // they open into the gap beside the poster, and the poster stays where it is with its corner. Those at
 // the side open again as a fan, over the next card, for a pointer that stays on them or the keyboard
-// inside, until it leaves them: one on its way to the next card never meets it. Where there is no room for
-// it the poster goes to the left by what is missing, over the card before. They are entered by what is
-// seen of them, and the one that is pressed there comes forward. From then on the right side of the
-// poster under its corner is their ground too, until the pointer leaves them, and none moves away from
-// under it. Until then the poster is all of the franchise.
+// inside, until it leaves them and the poster: one on its way to the next card never meets it.
+// Where there is no room for it the poster goes to the left by what is missing, over the card before. They are entered by what is seen of them, and the one that is
+// pressed there comes forward. From then on the right side of the poster under its corner is their ground
+// too, until the pointer leaves them, and none moves away from under it. Until then the poster, where it
+// is drawn, is all of the franchise.
 //
 // As large as the poster's place, and under it: the poster is `frontWidth` wide. `above`, an item over
 // the poster that goes on over the gap, holds what comes forward and what is pressed. It is a child of
@@ -86,26 +86,28 @@ Item {
     // The pointer or the keyboard is with the works.
     readonly property bool inside: open && (pointing ? area.came >= 0 : focused >= 0)
     property bool fanned: false
-    readonly property bool fans: inside && !books && wing > strip + 4
-    onFansChanged: {
-        if (!fans) {
+    // There is room for more than what the gap gives.
+    readonly property bool fans: !books && each > strip + 4
+    // Where the pointer is, from here. At the left of the card only `area` knows it.
+    readonly property point at: area.containsMouse ? Qt.point(area.mouseX + area.x, area.mouseY) : mapFromItem(null, hand)
+    readonly property bool onPoster: open && wanted && pointing && !inside && at.x >= Math.min(0, lean) && at.x < brink && at.y >= 0 && at.y < height
+    onInsideChanged: {
+        if (!inside) {
             Qt.callLater(settle)
-        } else if (!pointing) {
-            sidesAt = [1, 2, 3].map(place => place * wing - missing)
+        } else if (!pointing && fans) {
+            measure()
+            sidesAt = [0, 1, 2, 3].map(place => place * wing - missing)
             fanned = true
         }
     }
-    // On its way from them to the corner of a poster that went to the left the pointer does not close it: the
-    // corner would run away. Looked at once all have been told where the pointer is.
-    readonly property bool atCorner: {
-        if (!fanned || missing === 0 || !wanted || !pointing)
-            return false
-        const at = mapFromItem(null, hand)
-        return at.y >= 0 && at.y < corner && at.x >= brink - corner && at.x < brink
+    onOnPosterChanged: if (!onPoster) Qt.callLater(settle)
+    onAtChanged: {
+        if (fanned && onPoster)
+            part(at.x)
     }
-    onAtCornerChanged: if (!atCorner) Qt.callLater(settle)
+    // Looked at once all have been told where the pointer is.
     function settle() {
-        if (!fans && !atCorner)
+        if (!inside && !onPoster)
             fanned = false
     }
     // A pointer on its way to somewhere else opens nothing: it has to slow down first. Told by the frames
@@ -116,7 +118,7 @@ Item {
         from: 0
         to: 3600000
         duration: 3600000
-        running: root.open ? root.fans && !root.fanned : root.opens
+        running: root.open ? root.fans && !root.fanned && root.inside : root.opens
         onStarted: pace.begins = true
     }
     QtObject {
@@ -145,7 +147,7 @@ Item {
             // what tells of it, 60 times in a second or more, comes late now and then.
             if (Math.hypot(hand.x - last.x, hand.y - last.y) < (root.open ? 0.2 : 0.15) * spent) {
                 if (root.open)
-                    area.fan()
+                    root.openFan()
                 else
                     root.open = true
             }
@@ -163,16 +165,16 @@ Item {
     Behavior on spread { enabled: !root.away; NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
     property real fan: fanned ? 1 : 0
     Behavior on fan { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
-    // Where in the fan the right side of each is, from that of the poster at rest. None goes by the pointer:
+    // Where in the fan the right side of the poster is, and that of each, from that of the poster at rest. None goes by the pointer:
     // it follows one that goes away from it, and those past it share what there is, until they reach their
     // place. Those the pointer goes to stay where they are seen.
-    property list<real> sidesAt: [0, 0, 0]
+    property list<real> sidesAt: [0, 0, 0, 0]
     component Side: QtObject {
         required property int place
-        property real at: root.sidesAt[place - 1]
+        property real at: root.sidesAt[place]
         Behavior on at { enabled: root.fan > 0 && !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
     }
-    readonly property list<Side> sides: [Side { place: 1 }, Side { place: 2 }, Side { place: 3 }]
+    readonly property list<Side> sides: [Side { place: 0 }, Side { place: 1 }, Side { place: 2 }, Side { place: 3 }]
     // How much of what the last one says, as there is room in it.
     readonly property real tail: fan === 0 ? 0 : fan * Math.max(0, Math.min(1, (asideAt(shown) - asideAt(shown - 1) - 18) / 12))
     // The shelf goes over the poster while one of its volumes is pointed at.
@@ -212,24 +214,66 @@ Item {
     readonly property real edge: books ? frontWidth + 1 : frontWidth
     readonly property real strip: books ? (end - edge) / Math.max(1, shown) : Math.max(peek, (end - edge) / Math.max(1, shown))
 
-    // How much of each once fanned, and how far to the left the poster goes for it, as there was room when
-    // they were entered.
+    // How much of each there is room for in a fan. And once it is open, how much of each, and how far to the
+    // left the poster goes for it.
+    readonly property real beside: width + room - edge
+    readonly property real each: Math.min(40, (beside + before) / Math.max(1, shown))
     property real wing: 0
     property real missing: 0
-    onInsideChanged: {
-        if (inside) {
-            const beside = width + room - edge
-            const each = Math.min(40, (beside + before) / shown)
-            missing = Math.max(0, shown * each - beside)
-            wing = each
-        }
+    function measure() {
+        wing = each
+        missing = Math.max(0, shown * each - beside)
     }
-    // The right side of the poster, once all is where it goes.
-    readonly property real brink: frontWidth - (fanned ? missing : 0)
+    // How far it is there, and its right side, once all is where it goes.
+    readonly property real lean: fanned ? sidesAt[0] : 0
+    readonly property real brink: frontWidth + lean
+
+    function openFan() {
+        measure()
+        sidesAt = [0, 1, 2, 3].map(place => place * strip)
+        within = -2
+        heading = 0
+        last = at.x
+        part(at.x)
+        fanned = true
+    }
+    // To the right, 1, or to the left, -1.
+    property int heading: 0
+    property real last: 0
+    // The one the pointer is in, or -1, the poster, and how far from its sides it came into it.
+    property int within: -2
+    property real toLeft: 0
+    property real toRight: 0
+    // Each side the pointer leaves behind, as near to its place in the fan as it lets it. All of them when
+    // it is still: they open.
+    function part(at: real) {
+        const to = Math.sign(at - last), turned = to !== 0 && to !== heading
+        last = at
+        if (turned)
+            heading = to
+        const next = turned ? sides.map(side => side.at) : [...sidesAt]
+        const on = inside ? area.seen(at) : -1, x = at - edge
+        const place = index => index * wing - missing
+        if (on !== within) {
+            within = on
+            toLeft = Math.max(6, x - (next[on] ?? 0))
+            // On the poster the hand has some more room.
+            toRight = on < 0 ? 12 : Math.max(6, next[on + 1] - x)
+        }
+        for (let i = on + 1; i <= shown && to <= 0; ++i) {
+            const least = i === on + 1 ? x + toRight : next[on + 1] + (place(shown) - next[on + 1]) * (i - on - 1) / (shown - on - 1)
+            next[i] = Math.max(place(i), Math.min(next[i], least))
+        }
+        for (let i = on; i >= 0 && to >= 0; --i) {
+            const most = i === on ? x - toLeft : place(0) + (next[on] - place(0)) * i / on
+            next[i] = Math.min(place(i), Math.max(next[i], most))
+        }
+        sidesAt = next
+    }
 
     // How far to the side each looks out from behind the poster.
     function asideAt(place: int): real {
-        return mix(mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread), place === 0 ? -missing : sides[place - 1]?.at ?? 0, fan)
+        return mix(mix(peek * Math.min(place, 2), Math.min(end - edge, place * strip), spread), sides[place]?.at ?? 0, fan)
     }
 
     component Cover: Picture {
@@ -502,63 +546,30 @@ Item {
     MouseArea {
         id: area
 
+        // It begins at the left of the card, where the poster goes in the last column, and does not move: from
+        // the poster's place, where the pointer is. Asked each time: `mouseX` is told after `containsMouse`.
+        function here(): real { return mouseX + x }
         // The one by which the pointer came to them, while it is with them, or -1.
         property int came: -1
         // Where: a hand that trembles stays on it.
         property real cameAt: 0
         function enter() {
+            const at = here()
             if (!containsMouse || !root.open)
                 return
-            if (came < 0 && mouseX >= root.brink) {
-                cameAt = mouseX
-                came = seen(mouseX)
+            // Past them on the poster, where it went to the left of the card.
+            if (came >= 0 && at < ground)
+                came = -1
+            if (came < 0 && at >= root.brink) {
+                cameAt = at
+                came = seen(at)
             }
             if (came >= 0 && root.fanned)
-                part()
-        }
-        function fan() {
-            root.sidesAt = [1, 2, 3].map(place => place * root.strip)
-            within = -1
-            heading = 0
-            last = mouseX
-            part()
-            root.fanned = true
-        }
-        // To the right, 1, or to the left, -1.
-        property int heading: 0
-        property real last: 0
-        // The one the pointer is in, and how far from its sides it came into it.
-        property int within: -1
-        property real toLeft: 0
-        property real toRight: 0
-        // Each side the pointer leaves behind, as near to its place in the fan as it lets it. All of them when
-        // it is still: they open.
-        function part() {
-            const to = Math.sign(mouseX - last), turned = to !== 0 && to !== heading
-            last = mouseX
-            if (turned)
-                heading = to
-            const next = [-root.missing, ...(turned ? root.sides.map(side => side.at) : root.sidesAt)]
-            const on = seen(mouseX), at = mouseX - root.edge, count = root.shown
-            const place = index => index * root.wing - root.missing
-            if (on !== within) {
-                within = on
-                toLeft = Math.max(6, at - next[on])
-                toRight = Math.max(6, next[on + 1] - at)
-            }
-            for (let i = on + 1; i <= count && to <= 0; ++i) {
-                const least = i === on + 1 ? at + toRight : next[on + 1] + (place(count) - next[on + 1]) * (i - on - 1) / (count - on - 1)
-                next[i] = Math.max(place(i), Math.min(next[i], least))
-            }
-            for (let i = on; i > 0 && to >= 0; --i) {
-                const most = i === on ? at - toLeft : next[0] + (next[on] - next[0]) * i / on
-                next[i] = Math.min(place(i), Math.max(next[i], most))
-            }
-            root.sidesAt = next.slice(1)
+                root.part(at)
         }
         // Where one ends, or the poster.
         function sideOf(place: int): real {
-            return root.edge + (!root.fanned ? place * root.strip : place === 0 ? -root.missing : root.sidesAt[place - 1])
+            return root.edge + (root.fanned ? root.sidesAt[place] : place * root.strip)
         }
         function seen(at: real): int {
             let index = 0
@@ -572,25 +583,30 @@ Item {
         readonly property int under: {
             if (!containsMouse || !root.open || came < 0)
                 return -1
+            const at = here()
             if (!root.books)
-                return seen(mouseX)
+                return seen(at)
             // The shelf went over the poster: the one they were entered by goes from there to where it was.
             const left = Math.min(root.edge + came * root.strip, cameAt - 3)
-            return mouseX >= left ? Math.max(came, seen(mouseX)) : Math.max(0, Math.floor((mouseX - ground) / (left - ground) * came))
+            return at >= left ? Math.max(came, seen(at)) : Math.max(0, Math.floor((at - ground) / (left - ground) * came))
         }
 
-        readonly property real ground: root.start - (root.fanned ? root.missing : 0)
+        readonly property real ground: Math.max(0, root.start + root.lean)
 
         parent: root.above
         z: 4
         visible: root.shown > 0
-        width: root.fanned ? root.edge + root.shown * root.wing - root.missing : root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)
+        x: -root.width
+        width: end - x
+        readonly property real end: root.fanned ? root.edge + root.shown * root.wing - root.missing : root.open ? root.end : root.width + (root.books || root.shown > 1 ? root.peek : 0)
         height: root.height
-        // Of the poster, only once they have the pointer, and not its corner.
+        // Of the poster, what is out of the card, and the rest only once they have the pointer, and not its
+        // corner.
         containmentMask: QtObject {
-            function contains(at: point): bool {
-                return at.x >= 0 && at.x < area.width && at.y >= 0 && at.y < area.height
-                        && (at.x >= root.brink || (area.came >= 0 && at.x >= area.ground && at.y >= root.corner && (root.books || !root.selecting)))
+            function contains(point: point): bool {
+                const at = point.x + area.x
+                return at >= Math.min(0, root.lean) && at < area.end && point.y >= 0 && point.y < area.height
+                        && (at < 0 || at >= root.brink || (area.came >= 0 && at >= area.ground && point.y >= root.corner && (root.books || !root.selecting)))
             }
         }
         hoverEnabled: true
