@@ -1602,7 +1602,7 @@ private slots:
         for (const auto& slug : {kFrieren, kBebop, kDandadan}) {
             app_->library.announce(slug);
         }
-        QTest::qWait(300);
+        QTRY_VERIFY(disk_->waiting() > 0);
         const auto* row = App::row(app_->downloads.completed(), kDandadan);
         QVERIFY(row);
         QCOMPARE(row->filesOnDisk, 1);
@@ -1619,8 +1619,9 @@ private slots:
             QVERIFY(f_.library->clearEpisodeFile(slug, number));
         }
         app_->storage.setActive(true);
+        QSignalSpy read(&app_->storage, &app::StorageView::changed);
         app_->storage.readDisk();
-        QTest::qWait(100);
+        QVERIFY(read.wait());
         QVERIFY(!app_->storage.diskGone());
         disk_->unplug(u"another disk"_s);
         app_->storage.readDisk();

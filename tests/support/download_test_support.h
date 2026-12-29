@@ -307,9 +307,11 @@ public:
             if (now->hangs && QThread::currentThread() == qApp->thread()) {
                 ++now->window;
             } else {
+                ++now->waiting;
                 while (now->hangs) {
                     now->answers.wait(&now->mutex);
                 }
+                --now->waiting;
             }
             if (!util::isInside(path, place) || now->volume == u"system") {
                 return {.id = QStringLiteral("system"), .root = QDir::rootPath()};
@@ -353,6 +355,11 @@ public:
         now_->hangs = true;
         now_->window = 0;
     }
+    // How many threads wait for it.
+    [[nodiscard]] int waiting() const {
+        const QMutexLocker lock(&now_->mutex);
+        return now_->waiting;
+    }
     int answer() {
         const QMutexLocker lock(&now_->mutex);
         now_->hangs = false;
@@ -373,6 +380,7 @@ private:
         QString volume;
         bool hangs = false;
         int window = 0;
+        int waiting = 0;
         QWaitCondition answers;
     };
     [[nodiscard]] QString shelf() const {

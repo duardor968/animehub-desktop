@@ -377,6 +377,7 @@ private slots:
 
     // Sixty videos that come back with their disk are a few writes, and not two for each.
     void aDiskThatComesBackIsWrittenAtOnce() {
+        turn_ = 1h; // whatever the computer takes
         FakeDisk disk(f_.root->path());
         onDisk(disk);
         const auto works = worksNamed(20);
@@ -396,8 +397,7 @@ private slots:
                  QSet<QString>(works.cbegin(), works.cend()));
         QCOMPARE(changed.size(), works.size());
         const auto writes = f_.database->transactionCount() - before;
-        // Two for each turn of the event loop it takes, which a slow computer has more of.
-        QVERIFY2(writes < 30, qPrintable(QString::number(writes)));
+        QVERIFY2(writes < 10, qPrintable(QString::number(writes)));
         QVERIFY(f_.manager->tasks().isEmpty());
     }
 
@@ -1533,6 +1533,7 @@ private slots:
     // Nor does the interface's thread ask more of the disk for each video of a restored copy that
     // is nowhere.
     void aCopyWithoutItsVideosAsksTheDiskTheSameForAnyNumberOfWorks() {
+        turn_ = 1h; // whatever the computer takes
         const auto asked = std::make_shared<std::atomic<int>>(0);
         f_.volumeOf = [asked](const QString& path) {
             *asked += QThread::isMainThread() ? 1 : 0;
@@ -1560,7 +1561,7 @@ private slots:
         ask(60);
         const auto many = cost;
         qInfo("5 works: %d, 60 works: %d", few, many);
-        QVERIFY2(many <= few + 5, "it asks for each work"); // a turn of 8 ms more or less
+        QCOMPARE(many, few);
     }
 
     void theSeriesOwnAudioIsAskedFor() {
