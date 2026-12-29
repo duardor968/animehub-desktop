@@ -52,6 +52,8 @@ public:
 
     // Runs `body` inside a transaction; commits only when it succeeds.
     Stored<void> transaction(const std::function<Stored<void>()>& body);
+    // Runs a `body` that only reads: all of it as the library is now, holding up nobody's writes.
+    Stored<void> moment(const std::function<Stored<void>()>& body);
 
     // Prepares and runs `sql` with positional bindings.
     Stored<QSqlQuery> run(const QString& sql, const QVariantList& bindings = {}) const;
@@ -68,6 +70,7 @@ private:
     explicit Database(QString connection_name);
     [[nodiscard]] static Stored<std::unique_ptr<Database>> connect(const QString& path);
     Stored<void> migrate(int target);
+    Stored<void> within(const QString& how, const std::function<Stored<void>()>& body);
 
     QString connection_name_;
     mutable quint64 statements_ = 0;

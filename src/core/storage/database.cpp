@@ -415,9 +415,20 @@ Stored<void> Database::execute(QSqlQuery& query, const QVariantList& bindings) c
 }
 
 Stored<void> Database::transaction(const std::function<Stored<void>()>& body) {
+    // It waits here for whoever else is writing. Begun as a read, its first write would fail at
+    // once if another connection had written since what it read.
+    return within(QStringLiteral("BEGIN IMMEDIATE"), body);
+}
+
+Stored<void> Database::moment(const std::function<Stored<void>()>& body) {
+    return within(QStringLiteral("BEGIN"), body);
+}
+
+Stored<void> Database::within(const QString& how, const std::function<Stored<void>()>& body) {
     auto db = connection();
-    if (!db.transaction()) {
-        return std::unexpected(failure(db.lastError()));
+    QSqlQuery begin(db);
+    if (!begin.exec(how)) {
+        return std::unexpected(failure(begin.lastError()));
     }
     auto result = body();
     if (!result) {

@@ -757,7 +757,7 @@ Stored<History::Played> History::played(const QString& slug) const {
 
 Stored<void> History::moment(storage::Database& database,
                              const std::function<void(const History&)>& read) {
-    return database.transaction([&]() -> Stored<void> {
+    return database.moment([&]() -> Stored<void> {
         const History history(database);
         read(history);
         return {};

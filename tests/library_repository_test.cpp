@@ -3487,6 +3487,33 @@ private slots:
                  (QSet{saga[2], saga[3]}));
     }
 
+    // Another connection writes between what a transaction reads and what it writes: it waits.
+    void aTransactionWritesWhatItHasRead() {
+        QTemporaryDir folder;
+        const auto path = folder.filePath(QStringLiteral("library.sqlite3"));
+        const auto mine = storage::Database::open(path);
+        const auto other = storage::Database::open(path);
+        QVERIFY(mine && other);
+        QVERIFY((*other)->run(QStringLiteral("PRAGMA busy_timeout = 0")));
+        const auto write = QStringLiteral("INSERT INTO maintenance(name, done_at) VALUES (?, 1)");
+        const auto done = (*mine)->transaction([&]() -> storage::Stored<void> {
+            auto read = (*mine)->run(QStringLiteral("SELECT name FROM maintenance"));
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            read->next();
+            read->finish();
+            const auto between = (*other)->run(write, {QStringLiteral("other")});
+            if (between || !between.error().busy()) {
+                return std::unexpected(storage::StorageError{QStringLiteral("it did not wait")});
+            }
+            auto written = (*mine)->run(write, {QStringLiteral("mine")});
+            return written ? storage::Stored<void>() : std::unexpected(written.error());
+        });
+        QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+        QVERIFY((*other)->run(write, {QStringLiteral("other")}));
+    }
+
     // The franchise a work leaves is called as it was, whatever it would be called now.
     void theFranchiseItLeavesKeepsItsName() {
         const auto franchise = repository_->createFranchise(QStringLiteral("Before"));
