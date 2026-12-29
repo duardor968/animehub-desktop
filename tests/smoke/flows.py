@@ -2658,8 +2658,10 @@ def bar_opening(app):
     app.settle()
     expect(not app.js(made, **bar), "nor those of an anime")
 
-    # Down the page it comes at once, and what it is about to cover is known from the first frame.
+    # Down the page it comes at once, with no frame to call it, and what it is about to cover is
+    # known from the first one.
     app.js("contentY = contentHeight / 2", **view)
+    expect(app.js("raised", **bar), "the bar up in a window that draws nothing")
     seen = app.frames("[enabled, visible, reach]", 3, **bar)
     expect(seen[0][2] == 64 and seen[0][0] and seen[2][1], f"the bar at once, not {seen}")
     app.settle()
