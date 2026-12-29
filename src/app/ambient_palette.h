@@ -95,11 +95,10 @@ private:
 };
 
 // "image://wash/<dark|light>/<the grid in hex>": a soft field of those colours, toned so the
-// theme's text reads on it. Painted on the image loader's thread.
+// theme's text reads on it. So little to paint that a page has it in its first frame.
 class WashProvider final : public QQuickImageProvider {
 public:
-    WashProvider()
-        : QQuickImageProvider(QQuickImageProvider::Image, ForceAsynchronousImageLoading) {}
+    WashProvider() : QQuickImageProvider(QQuickImageProvider::Image) {}
 
     QImage requestImage(const QString& id, QSize* size, const QSize& requested) override;
 };

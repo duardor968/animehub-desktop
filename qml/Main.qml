@@ -17,6 +17,9 @@ ApplicationWindow {
     readonly property LibraryPage libraryPage: libraryPlace.item as LibraryPage
     readonly property CatalogPage catalogPage: catalogPlace.item as CatalogPage
 
+    // The art on view (Backdrop.qml): the page that opens goes on from it.
+    property Backdrop artOnView: null
+
     // Where the user has been, for ← and → as in Steam: the tab and what it showed. A new place
     // drops the places ahead of the current one, as a browser does.
     property var history: []
