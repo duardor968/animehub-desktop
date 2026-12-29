@@ -86,7 +86,7 @@ QtObject {
         readonly property string update: "e777"
         readonly property string force: "e945"
         readonly property string offline: "f384"
-        readonly property string speed: "ec4a"
+        readonly property string speed: "speed-dial"
         readonly property string search: "e721"
         readonly property string share: "e72d"
         readonly property string history: "e81c"

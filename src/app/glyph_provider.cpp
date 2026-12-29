@@ -6,11 +6,13 @@
 #include <QMutexLocker>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPen>
 #include <QPointF>
 #include <QUrlQuery>
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace animehub::app {
 namespace {
@@ -69,7 +71,8 @@ QColor parseColorQuery(const QString& id) {
 }
 
 bool isCustomIcon(const QString& name) {
-    return name == u"pot-play" || name == u"pot-pause" || name == u"bookmark-ribbon";
+    return name == u"pot-play" || name == u"pot-pause" || name == u"bookmark-ribbon" ||
+           name == u"speed-dial";
 }
 
 QImage renderCustomIcon(const QString& name, int side, const QColor& color) {
@@ -136,6 +139,21 @@ QImage renderCustomIcon(const QString& name, int side, const QColor& color) {
         ribbon.lineTo(x0, y1);
         ribbon.closeSubpath();
         painter.drawPath(ribbon);
+    } else if (name == u"speed-dial") {
+        // The dial of a speedometer, open at the foot, as large and as thin as the font's clock:
+        // the font's own one is smaller, and another on each system.
+        const qreal pen = std::max(1.0, s * 0.066);
+        const qreal r = (s * 0.94 - pen) / 2;
+        // Its open foot leaves it higher than its centre.
+        const qreal middle = cy + (r - r * std::numbers::sqrt2 / 2) / 2;
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(color, pen, Qt::SolidLine, Qt::RoundCap));
+        painter.drawArc(QRectF(cx - r, middle - r, 2 * r, 2 * r), -45 * 16, 270 * 16);
+        const qreal reach = r * 0.7 * std::numbers::sqrt2 / 2;
+        painter.drawLine(QPointF(cx, middle), QPointF(cx + reach, middle - reach));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(QPointF(cx, middle), pen, pen);
     }
 
     return image;
