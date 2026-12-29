@@ -540,6 +540,11 @@ AppController::AppController(AppPaths paths, QObject* parent)
     backup_view_ = std::make_unique<BackupView>(*backup_service_, *library_, *api_, *settings_,
                                                 paths_.portable ? paths_.data : QString());
     connect(backup_view_.get(), &BackupView::message, this, &AppController::message);
+    // The library says nothing of these.
+    connect(downloads_.get(), &downloads::DownloadManager::taskAdded, backup_view_.get(),
+            &BackupView::reviewLink);
+    connect(keep_ahead_.get(), &downloads::KeepAhead::ruleChanged, backup_view_.get(),
+            &BackupView::reviewLink);
     connect(backup_view_.get(), &BackupView::restartNeeded, this, [this] {
         restarting_ = true;
         quit();

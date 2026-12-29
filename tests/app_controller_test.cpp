@@ -139,6 +139,66 @@ private slots:
         QTRY_VERIFY(!read.isEmpty());
         QCOMPARE(messages.size(), 1);
     }
+
+    // Two things done with an anime that the library says nothing of: they end the undo of what
+    // was linked as any other.
+    void aRuleOrADownloadEndsTheUndoOfLinking_data() {
+        QTest::addColumn<std::function<void(app::AnimeView&)>>("act");
+        const auto row = [](const char* name, const std::function<void(app::AnimeView&)>& act) {
+            QTest::newRow(name) << act;
+        };
+        row("rule", [](app::AnimeView& anime) { anime.setKeepAhead(2); });
+        row("download", [](app::AnimeView& anime) { anime.download(2); });
+    }
+    void aRuleOrADownloadEndsTheUndoOfLinking() {
+        QFETCH(const std::function<void(app::AnimeView&)>, act);
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        app::AppPaths paths;
+        paths.data = root.path();
+        paths.downloads = root.filePath(QStringLiteral("downloads"));
+        paths.apiBase = QUrl(QStringLiteral("http://127.0.0.1:1/"));
+        paths.isolated = true;
+        paths.transfers = false;
+        paths.smoke = true;
+        paths.detectJDownloader = false;
+        const auto one = QStringLiteral("one");
+        const auto video = root.filePath(QStringLiteral("one-1.mp4"));
+        {
+            QFile file(video);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write("video") == 5);
+            const auto database =
+                storage::Database::open(root.filePath(QStringLiteral("library.sqlite3")));
+            QVERIFY(database);
+            library::LibraryRepository library(**database);
+            const auto before = library.around();
+            QVERIFY(before);
+            library::AnimeRecord anime;
+            anime.slug = anime.title = one;
+            QList<api::Episode> episodes(2);
+            for (int index = 0; index < 2; ++index) {
+                episodes[index].id = QString::number(index);
+                episodes[index].number = index + 1;
+            }
+            QVERIFY(library.saveSnapshot(anime));
+            QVERIFY(library.join(one, library::LibraryRepository::By::App));
+            QVERIFY(library.syncEpisodes(one, episodes, false));
+            QVERIFY(backup::linkFound(
+                paths.data, {{.slug = one, .title = one, .number = 1, .path = video, .size = 5}},
+                {}, {}, {.folder = root.path(), .added = {one}, .before = *before}));
+        }
+
+        app::AppController controller(paths);
+        QVERIFY2(controller.ready(), qPrintable(controller.problem()));
+        controller.backup()->refreshFiles();
+        QTRY_VERIFY(!controller.backup()->linkedText().isEmpty());
+        controller.libraryAnime()->open(one);
+        QTRY_VERIFY(controller.libraryAnime()->loaded());
+        QTest::qWait(200); // whatever opening it says
+        QVERIFY(!controller.backup()->linkedText().isEmpty());
+        act(*controller.libraryAnime());
+        QTRY_COMPARE(controller.backup()->linkedText(), QString());
+    }
 };
 
 QTEST_MAIN(AppControllerTest)

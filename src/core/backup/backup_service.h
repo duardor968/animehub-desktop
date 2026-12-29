@@ -77,6 +77,7 @@ public:
     void undoLink(Done<UndoneLink> done);
     // The last links are undone whole, or stay for good.
     void forgetLastLink();
+    void askLastLink(Done<LastLink> done);
     // Reads the library's files at once, so that what it forgets right after is remembered.
     void watchFiles(Done<FilesNow> done);
     void dismissMissing();

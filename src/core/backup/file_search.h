@@ -85,7 +85,8 @@ struct LinkOrigin {
     QString folder;
     QString downloads; // the download folder there was, when linking also changes it
     QStringList added; // the works found that were not in the library, which join it for them
-    std::optional<library::WorkChange::Around> before; // the library until then, if there are any
+    // The library until these joined. Without any, it is the one there is as the linking starts.
+    std::optional<library::WorkChange::Around> before;
 };
 
 // Links the episodes found to their files, one by one while the library is in use, leaving out
@@ -98,9 +99,14 @@ Backed<QStringList> linkFound(const QString& data, const QList<FoundEpisode>& fo
 
 struct LastLink {
     QString folder;
-    int episodes = 0; // of the ones it linked, those that still are; 0: nothing to undo
-    int added = 0;    // of the works that joined for them, those that undoing it takes out
+    int episodes = 0; // of the ones it linked, those that still are
+    int added = 0;    // the works that joined for them
+
+    bool operator==(const LastLink&) const = default;
 };
+// Nothing in it when it cannot be undone: undoing leaves the library as it was, so it is offered
+// only until the person does something by hand with a work that was not there. Then it is
+// forgotten.
 [[nodiscard]] Backed<LastLink> lastLink(const QString& data);
 
 struct UndoneLink {
@@ -108,7 +114,8 @@ struct UndoneLink {
     LinkOrigin origin;
 };
 // Leaves the episodes of the last linkFound() as they were before it, except those whose file
-// changed since. It is still the last one until forgetLastLink(): the works it added are left.
+// changed since; or nothing, when it cannot be undone. It is still the last one until
+// forgetLastLink(): the works that joined are left.
 Backed<UndoneLink> undoLink(const QString& data);
 // There is nothing to undo any more.
 void forgetLastLink(const QString& data);

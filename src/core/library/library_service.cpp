@@ -372,21 +372,17 @@ Stored<bool> LibraryService::undo(const WorkChange& change) {
     return undone->any;
 }
 
-Stored<void> LibraryService::takeOut(const QStringList& works, const WorkChange::Around& before) {
-    if (works.isEmpty()) {
-        return {};
-    }
-    const auto out = repository_.takeOut(works, before);
+Stored<void> LibraryService::takeOut(const WorkChange::Around& before) {
+    const auto out = repository_.takeOut(before);
     if (!out) {
         return std::unexpected(out.error());
+    }
+    if (out->isEmpty()) {
+        return {};
     }
     for (const auto& work : *out) {
         left(work);
         emit animeChanged(work);
-    }
-    // Two of the person's that only these kept in the same franchise may still make one.
-    if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
-        qWarning("library: %s", qPrintable(grouped.error().message));
     }
     emit listChanged();
     return {};

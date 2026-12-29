@@ -7,6 +7,7 @@
 #include "library/library_service.h"
 
 #include <QObject>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <QtQmlIntegration>
@@ -114,10 +115,13 @@ public:
     // `download_there`, new episodes are saved in that folder too.
     Q_INVOKABLE void linkFound(bool download_there);
     Q_INVOKABLE void dismissSearch();
-    // Takes back what the last search linked, the anime that are there only because of it (see
-    // LibraryRepository::cameWith), and the download folder if it changed with it.
+    // Leaves the library as it was before the last search was linked, and the download folder if it
+    // changed with it. `linkedText` is empty from the moment it cannot be done (see
+    // backup::lastLink).
     Q_INVOKABLE void undoLink();
     Q_INVOKABLE void keepLink();
+    // Something may have been done to a work: whether the last search can still be undone.
+    void reviewLink();
     // Those missing now are not counted any more.
     Q_INVOKABLE void dismissMissing();
     // Looks again whether the files are there; a page asks for it when it shows.
@@ -173,7 +177,7 @@ private:
     void link();
     // The works found, and not in the library, by their slug.
     [[nodiscard]] QStringList newSlugs() const;
-    // Those leave the library again, but for the ones with videos linked and what stays with them.
+    // Those leave the library again, with all that joined since, but for the ones that have videos.
     [[nodiscard]] std::optional<backup::BackupError> takeOutAdded();
     // Why some of them, or of the others found, have no video linked; empty when all have.
     [[nodiscard]] QString unlinkedText(const QStringList& linked) const;
@@ -210,6 +214,7 @@ private:
     bool download_there_ = false;
     int missing_ = 0;
     backup::LastLink last_link_;
+    QTimer review_link_;
 };
 
 } // namespace animehub::app

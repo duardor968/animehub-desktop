@@ -2199,12 +2199,9 @@ private:
                 if (!linked) {
                     continue;
                 }
-                const auto until = *std::exchange(linked, std::nullopt);
                 const bool stays = isHis(library(), a);
-                done = service_->takeOut({a}, until).has_value();
-                const bool there = (*repository_->anime(a)).value_or(AnimeRecord{}).inLibrary;
-                // Its next season, there before, may be what brings it.
-                if (his.inside && !stays && !(there && until.library.contains(u"c"_s))) {
+                done = service_->takeOut(*std::exchange(linked, std::nullopt)).has_value();
+                if (his.inside && !stays) {
                     moved([](His& his) {
                         his.inside = his.automatic = false;
                         his.notify = true;

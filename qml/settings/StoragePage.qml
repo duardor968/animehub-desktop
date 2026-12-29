@@ -719,15 +719,21 @@ Item {
             linked = true
             searchDialog.close()
         }
-        // What was linked is known a moment later.
+        // What was linked is known a moment later; and that it cannot be undone any more.
         function onMissingChanged() {
-            if (!linked || page.app.backup.linkedText === "")
+            if (page.app.backup.linkedText === "") {
+                if (outcome.ofLink)
+                    outcome.hide()
+                return
+            }
+            if (!linked)
                 return
             linked = false
             if (!page.shown)
                 return
             outcome.ofCleanup = false
             outcome.show(page.app.backup.linkedText, false, "Deshacer", () => page.app.backup.undoLink())
+            outcome.ofLink = true
         }
     }
 
@@ -735,6 +741,8 @@ Item {
         id: outcome
         // The page's start offers to undo a cleanup too, and nothing else.
         property bool ofCleanup: false
+        property bool ofLink: false
+        onActionChanged: ofLink = false // of what it says now
         bottomInset: 28
     }
 }

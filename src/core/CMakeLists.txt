@@ -95,6 +95,7 @@ qt_add_library(animehub-core STATIC
   library/history.h
   library/library_service.cpp
   library/library_service.h
+  library/library_before.cpp
   library/library_repository.cpp
   library/library_repository.h
   library/library_types.cpp

@@ -2103,6 +2103,19 @@ private slots:
         QCOMPARE(searchFolder(data_, folder)->found.size(), 30);
         QCOMPARE(lastLink(data_)->episodes, 0);
         QVERIFY(undoLink(data_)->works.isEmpty());
+
+        // Nor can it be once one that was not there is put by hand, though nobody has looked yet.
+        QCOMPARE(linkFound(data_, found)->size(), 30);
+        {
+            const auto database = Database::open(libraryPath(data_));
+            library::LibraryRepository library(**database);
+            library::AnimeRecord another;
+            another.slug = another.title = u"another"_s;
+            QVERIFY(library.saveSnapshot(another));
+            QVERIFY(library.join(another.slug));
+        }
+        QVERIFY(undoLink(data_)->works.isEmpty());
+        QCOMPARE(state().size(), 30);
     }
 
     // What was linked last was so in the library there was, though the copy has those links too.

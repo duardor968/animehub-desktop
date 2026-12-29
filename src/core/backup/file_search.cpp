@@ -155,29 +155,27 @@ Backed<std::optional<Linking>> readLinking(const QString& data) {
     if (!json)
         return std::unexpected(json.error());
     const auto record = json->object();
-    if (record.isEmpty())
+    const auto before = record.value(QStringLiteral("before"));
+    if (!before.isObject())
         return std::nullopt;
     LinkOrigin origin{.folder = record.value(QStringLiteral("folder")).toString(),
                       .downloads = record.value(QStringLiteral("downloads")).toString(),
                       .added = record.value(QStringLiteral("added")).toVariant().toStringList(),
-                      .before = std::nullopt};
-    if (const auto before = record.value(QStringLiteral("before")); before.isObject())
-        origin.before = aroundFrom(before.toObject());
+                      .before = aroundFrom(before.toObject())};
     return Linking{std::move(origin), filesFrom(record.value(QStringLiteral("linked")).toArray()),
                    filesFrom(record.value(QStringLiteral("replaced")).toArray()),
                    filesFrom(record.value(QStringLiteral("forgotten")).toArray())};
 }
 
 Backed<void> writeLinking(const QString& data, const Linking& linking) {
-    QJsonObject record{{QStringLiteral("folder"), linking.origin.folder},
-                       {QStringLiteral("downloads"), linking.origin.downloads},
-                       {QStringLiteral("linked"), toJson(linking.linked)},
-                       {QStringLiteral("replaced"), toJson(linking.replaced)},
-                       {QStringLiteral("forgotten"), toJson(linking.forgotten)}};
-    if (linking.origin.before) {
-        record.insert(QStringLiteral("added"), QJsonArray::fromStringList(linking.origin.added));
-        record.insert(QStringLiteral("before"), toJson(*linking.origin.before));
-    }
+    const QJsonObject record{
+        {QStringLiteral("folder"), linking.origin.folder},
+        {QStringLiteral("downloads"), linking.origin.downloads},
+        {QStringLiteral("added"), QJsonArray::fromStringList(linking.origin.added)},
+        {QStringLiteral("before"), toJson(*linking.origin.before)},
+        {QStringLiteral("linked"), toJson(linking.linked)},
+        {QStringLiteral("replaced"), toJson(linking.replaced)},
+        {QStringLiteral("forgotten"), toJson(linking.forgotten)}};
     return writeJson(lastLinkPath(data), QJsonDocument(record));
 }
 
@@ -320,6 +318,85 @@ QList<Episode> episodesNamed(const Library& library, const QFileInfo& file) {
             episodes = here;
     }
     return episodes;
+}
+
+// The library after a linkFound() that can be taken back whole.
+struct Since {
+    QList<KnownFile> links;
+    QSet<QString> joined; // the works that were not there
+};
+
+// Nothing if it cannot: the person has done something with a work that joined since, or it has a
+// file that is not one of those it linked.
+Backed<std::optional<Since>> sinceLinking(Database& database, const Linking& linking) {
+    auto links = readLinks(database);
+    if (!links)
+        return std::unexpected(links.error());
+    const library::LibraryRepository library(database);
+    auto joined = library.joinedSince(*linking.origin.before);
+    if (!joined)
+        return failed(issueOf(joined.error()), joined.error().message);
+    const auto touched = library.touchedSince(*linking.origin.before);
+    if (!touched)
+        return failed(issueOf(touched.error()), touched.error().message);
+    QSet<std::pair<Episode, QString>> linked;
+    for (const auto& file : linking.linked)
+        linked.insert({{file.slug, file.number}, file.path});
+    if (*touched || std::ranges::any_of(*links, [&](const KnownFile& file) {
+            return joined->contains(file.slug) &&
+                   !linked.contains({{file.slug, file.number}, file.path});
+        }))
+        return std::nullopt;
+    return Since{std::move(*links), std::move(*joined)};
+}
+
+// Leaves the episodes of a linkFound() as they were before it, but for those whose file is another
+// one now. The works it touched.
+Backed<QStringList> takeBack(const QString& data, library::LibraryRepository& library,
+                             const Linking& linking) {
+    QStringList works;
+    QList<KnownFile> links;
+    QSet<Episode> back;
+    for (const auto& file : linking.linked) {
+        const auto now = library.episodeLocations(file.slug, file.number);
+        if (!now)
+            return failed(issueOf(now.error()), now.error().message);
+        // Another one: the person changed it since, or this link never came to be.
+        if (std::ranges::any_of(*now, [&file](const auto& location) {
+                return cleaned(location.path) == file.path;
+            })) {
+            links.append(file);
+            back.insert({file.slug, file.number});
+        }
+    }
+    // First what there was, then the links: cut short, doing it again ends it.
+    auto missing = readMissing(data);
+    if (!missing)
+        return std::unexpected(missing.error());
+    for (const auto& file : linking.forgotten + linking.replaced) {
+        if (!back.contains({file.slug, file.number}))
+            continue;
+        if (QFileInfo(file.path).isFile()) {
+            if (auto stored =
+                    library.importEpisodeFile(file.slug, file.number, file.path, file.size, false);
+                !stored)
+                return failed(issueOf(stored.error()), stored.error().message);
+        } else if (std::ranges::none_of(*missing, [&file](const KnownFile& other) {
+                       return other.slug == file.slug && other.number == file.number &&
+                              other.path == file.path;
+                   })) {
+            missing->append(file);
+        }
+    }
+    if (auto written = writeMissing(data, *missing); !written)
+        return std::unexpected(written.error());
+    for (const auto& file : std::as_const(links)) {
+        if (auto removed = library.removeEpisodeFile(file.slug, file.number, file.path); !removed)
+            return failed(issueOf(removed.error()), removed.error().message);
+        if (!works.contains(file.slug))
+            works.append(file.slug);
+    }
+    return works;
 }
 
 } // namespace
@@ -623,6 +700,12 @@ Backed<QStringList> linkFound(const QString& data, const QList<FoundEpisode>& fo
     if (!missing)
         return std::unexpected(missing.error());
     Linking linking{.origin = origin, .linked = {}, .replaced = {}, .forgotten = {}};
+    if (!origin.before) {
+        auto before = library.around();
+        if (!before)
+            return failed(issueOf(before.error()), before.error().message);
+        linking.origin.before = std::move(*before);
+    }
     QSet<Episode> episodes;
     for (const auto& episode : found) {
         if (stop.stop_requested())
@@ -657,9 +740,9 @@ Backed<QStringList> linkFound(const QString& data, const QList<FoundEpisode>& fo
     if (auto written = writeLinking(data, linking); !written)
         return std::unexpected(written.error());
 
-    const auto give_up = [&data](BackupError error) {
+    const auto give_up = [&](BackupError error) {
         // What cannot be put back now stays written down, for the person to undo.
-        if (undoLink(data))
+        if (takeBack(data, library, linking))
             forgetLastLink(data);
         return std::unexpected(std::move(error));
     };
@@ -704,11 +787,15 @@ Backed<LastLink> lastLink(const QString& data) {
     const auto library = openLibrary(libraryPath(data));
     if (!library)
         return std::unexpected(library.error());
-    const auto links = readLinks(**library);
-    if (!links)
-        return std::unexpected(links.error());
+    const auto since = sinceLinking(**library, **linking);
+    if (!since)
+        return std::unexpected(since.error());
+    if (!*since) {
+        forgetLastLink(data); // whatever they do from here on
+        return LastLink{};
+    }
     QSet<std::pair<Episode, QString>> now;
-    for (const auto& file : *links)
+    for (const auto& file : (*since)->links)
         now.insert({{file.slug, file.number}, file.path});
     QSet<Episode> episodes;
     for (const auto& file : (*linking)->linked) {
@@ -716,15 +803,8 @@ Backed<LastLink> lastLink(const QString& data) {
             episodes.insert({file.slug, file.number});
     }
     const auto& origin = (*linking)->origin;
-    qsizetype added = 0;
-    if (origin.before) {
-        const auto came =
-            library::LibraryRepository(**library).cameWith(origin.added, *origin.before, true);
-        if (!came)
-            return failed(issueOf(came.error()), came.error().message);
-        added = std::ranges::count_if(
-            *came, [&origin](const QString& slug) { return origin.added.contains(slug); });
-    }
+    const auto added = std::ranges::count_if(
+        origin.added, [&since](const QString& slug) { return (*since)->joined.contains(slug); });
     return LastLink{origin.folder, static_cast<int>(episodes.size()), static_cast<int>(added)};
 }
 
@@ -738,49 +818,15 @@ Backed<UndoneLink> undoLink(const QString& data) {
     if (!database)
         return std::unexpected(database.error());
     library::LibraryRepository library(**database);
-    UndoneLink undone{.works = {}, .origin = (*linking)->origin};
-    QList<KnownFile> links;
-    QSet<Episode> back;
-    for (const auto& file : (*linking)->linked) {
-        const auto now = library.episodeLocations(file.slug, file.number);
-        if (!now)
-            return failed(issueOf(now.error()), now.error().message);
-        // Another one: the person changed it since, or this link never came to be.
-        if (std::ranges::any_of(*now, [&file](const auto& location) {
-                return cleaned(location.path) == file.path;
-            })) {
-            links.append(file);
-            back.insert({file.slug, file.number});
-        }
-    }
-    // First what there was, then the links: cut short, doing it again ends it.
-    auto missing = readMissing(data);
-    if (!missing)
-        return std::unexpected(missing.error());
-    for (const auto& file : (*linking)->forgotten + (*linking)->replaced) {
-        if (!back.contains({file.slug, file.number}))
-            continue;
-        if (QFileInfo(file.path).isFile()) {
-            if (auto stored =
-                    library.importEpisodeFile(file.slug, file.number, file.path, file.size, false);
-                !stored)
-                return failed(issueOf(stored.error()), stored.error().message);
-        } else if (std::ranges::none_of(*missing, [&file](const KnownFile& other) {
-                       return other.slug == file.slug && other.number == file.number &&
-                              other.path == file.path;
-                   })) {
-            missing->append(file);
-        }
-    }
-    if (auto written = writeMissing(data, *missing); !written)
-        return std::unexpected(written.error());
-    for (const auto& file : std::as_const(links)) {
-        if (auto removed = library.removeEpisodeFile(file.slug, file.number, file.path); !removed)
-            return failed(issueOf(removed.error()), removed.error().message);
-        if (!undone.works.contains(file.slug))
-            undone.works.append(file.slug);
-    }
-    return undone;
+    const auto since = sinceLinking(**database, **linking);
+    if (!since)
+        return std::unexpected(since.error());
+    if (!*since)
+        return UndoneLink{};
+    auto works = takeBack(data, library, **linking);
+    if (!works)
+        return std::unexpected(works.error());
+    return UndoneLink{std::move(*works), (*linking)->origin};
 }
 
 void forgetLastLink(const QString& data) {

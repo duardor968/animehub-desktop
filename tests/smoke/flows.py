@@ -4178,6 +4178,18 @@ def storage_lost(app):
     app.click("Deshacer", type="Button")
     app.until("as they were", lambda: app.js("app.storage.count") == 0)
 
+    # Linked again, it is offered until something is done with an anime that was not there.
+    app.js(f"searchDialog.search('{(app.profile / 'gone').as_uri()}')", name="storageList")
+    app.until("what is there", lambda: app.sees(like="Enlazar "))
+    app.key("Return")
+    app.until("it can be undone", lambda: app.sees("Deshacer", type="Button"))
+    app.js("app.library.addWork('asagao-no-rakugo', 'Asagao no Rakugo', '')")
+    app.until("no more", lambda: not app.sees("Deshacer", type="Button"))
+    expect(app.js("app.storage.count") > 0, "the videos stay")
+    settings_page(app, "Biblioteca")
+    expect(app.sees("Buscar en este equipo…"), "where it was offered too")
+    expect(not app.sees("Deshacer", type="Button"), "nor there")
+
 
 @flow("backup", prepare=lambda run, profile: move_videos(profile, "Inu to Densha"))
 def backup(app):

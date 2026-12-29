@@ -396,6 +396,12 @@ void BackupService::forgetLastLink() {
     pool_->start([data = data_] { backup::forgetLastLink(data); });
 }
 
+void BackupService::askLastLink(Done<LastLink> done) {
+    run<LastLink>(
+        closing_.get_token(), [data = data_](std::stop_token) { return lastLink(data); },
+        std::move(done));
+}
+
 void BackupService::watchFiles(Done<FilesNow> done) {
     run<FilesNow>(
         closing_.get_token(),

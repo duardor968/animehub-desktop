@@ -22,6 +22,8 @@ using backup::BackupKind;
 using backup::BackupManifest;
 
 constexpr qsizetype kMaxDetails = 1000;
+// A change is often several, one after another; what a person does next takes longer.
+constexpr auto kLinkReviewDelay = std::chrono::milliseconds(50);
 
 QString counted(qint64 count, const QString& one, const QString& many) {
     return display::count(count) + u' ' + (count == 1 ? one : many);
@@ -164,6 +166,22 @@ BackupView::BackupView(backup::BackupService& service, library::LibraryService& 
                     QStringLiteral("No se pudo hacer la copia automática. ") + describe(error);
                 emit copiesChanged();
             });
+    review_link_.setSingleShot(true);
+    review_link_.setInterval(kLinkReviewDelay);
+    connect(&review_link_, &QTimer::timeout, this, [this] {
+        service_.askLastLink([this](const backup::Backed<backup::LastLink>& now) {
+            const auto last = now.value_or(backup::LastLink{});
+            // Kept meanwhile, there is none any more.
+            if (last != last_link_ && !linkedText().isEmpty()) {
+                last_link_ = last;
+                emit missingChanged();
+            }
+        });
+    });
+    using Service = library::LibraryService;
+    connect(&library_, &Service::animeChanged, this, &BackupView::reviewLink);
+    connect(&library_, &Service::listChanged, this, &BackupView::reviewLink);
+    connect(&library_, &Service::historyChanged, this, &BackupView::reviewLink);
 }
 
 bool BackupView::begin(Activity activity) {
@@ -737,7 +755,7 @@ QStringList BackupView::newSlugs() const {
 std::optional<BackupError> BackupView::takeOutAdded() {
     if (!before_)
         return std::nullopt;
-    if (const auto out = library_.takeOut(newSlugs(), *before_); !out)
+    if (const auto out = library_.takeOut(*before_); !out)
         return unavailable(out.error());
     return std::nullopt;
 }
@@ -748,7 +766,7 @@ void BackupView::link() {
         [this, download_there = download_there_,
          folder = search_->folder](const backup::Backed<QStringList>& works) {
             QString left_out;
-            auto error = takeOutAdded();
+            auto error = takeOutAdded(); // those whose videos could not be linked
             if (works) {
                 if (download_there && !works->isEmpty())
                     settings_.setDownloadDirectory(folder);
@@ -833,7 +851,7 @@ void BackupView::undoLink() {
             if (!origin.downloads.isEmpty() && settings_.downloadDirectory() == origin.folder)
                 settings_.setDownloadDirectory(origin.downloads);
             if (origin.before) {
-                if (const auto out = library_.takeOut(origin.added, *origin.before); !out)
+                if (const auto out = library_.takeOut(*origin.before); !out)
                     error = unavailable(out.error());
             }
             // Until it is whole, there is something left to undo.
@@ -853,6 +871,11 @@ void BackupView::keepLink() {
     service_.forgetLastLink();
     last_link_ = {};
     emit missingChanged();
+}
+
+void BackupView::reviewLink() {
+    if (!linkedText().isEmpty() && !review_link_.isActive())
+        review_link_.start();
 }
 
 void BackupView::dismissMissing() {
@@ -893,11 +916,11 @@ void BackupView::refreshFiles() {
             return;
         }
         changed(now->returned);
-        if (now->missing != missing_ || now->lastLink.episodes != last_link_.episodes ||
-            now->lastLink.added != last_link_.added || now->lastLink.folder != last_link_.folder) {
+        if (now->missing != missing_ || now->lastLink != last_link_) {
             missing_ = now->missing;
             last_link_ = now->lastLink;
             emit missingChanged();
+            reviewLink(); // what was done while this was on its way
         }
     });
 }
