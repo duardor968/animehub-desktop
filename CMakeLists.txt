@@ -112,6 +112,8 @@ qt_add_executable(animehub-desktop WIN32
   src/app/download_requests.h
   src/app/download_series_model.cpp
   src/app/download_series_model.h
+  src/app/downloads_selection.cpp
+  src/app/downloads_selection.h
   src/app/downloads_view.cpp
   src/app/downloads_view.h
   src/app/episode_model.cpp
