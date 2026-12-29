@@ -674,6 +674,32 @@ INSERT INTO viewing (slug, number, source, started_at, ended_at, watched_ms, fin
         QCOMPARE(details(), both("", ""));
     }
 
+    // On view as Sunday turns into Monday, the week before is no longer the last one.
+    void theLastWeekAsAnotherBegins() {
+        Fixture f;
+        QVERIFY(f.open());
+        f.add(QStringLiteral("Frieren"), 28);
+        QDate today(2026, 1, 11);
+        f.play(QStringLiteral("frieren"), 1, at(today.addDays(-8)));
+        StatsView stats(*f.service, nullptr, [&today] { return today; });
+        stats.setActive(true);
+        QTRY_VERIFY(!stats.loading());
+        stats.previous();
+        QTRY_VERIFY(!stats.loading());
+        QString told;
+        const auto tell = [&stats, &told] { told = stats.periodText(); };
+        tell();
+        QCOMPARE(told, QStringLiteral("La semana pasada"));
+        connect(&stats, &StatsView::changed, &stats, tell);
+        today = today.addDays(1);
+        f.service->announce(QStringLiteral("frieren"));
+        QTRY_COMPARE(told, QStringLiteral("29 dic 2025 – 4 ene"));
+        QVERIFY(!stats.loading());
+        QVERIFY(!stats.periodEmpty());
+        stats.next();
+        QTRY_COMPARE(told, QStringLiteral("La semana pasada"));
+    }
+
     // Hours nobody timed are told without minutes.
     void anEstimateIsNotToTheMinute() {
         Fixture f;

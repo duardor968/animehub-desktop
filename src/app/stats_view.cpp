@@ -498,8 +498,9 @@ struct StatsView::Answer {
 void StatsView::refresh() {
     refresh_timer_.stop();
     const auto now = now_();
-    // At midnight, the week on view goes on being this one.
-    if (now != today_) {
+    // At midnight, the week on view goes on being this one; another one is called by how far it is.
+    const bool new_day = now != today_;
+    if (new_day) {
         if (start_ == startOf(today_)) {
             start_ = startOf(now);
         }
@@ -574,7 +575,7 @@ void StatsView::refresh() {
                 emit changed();
             }
         });
-    if (loading_ || was_loading) {
+    if (loading_ || was_loading || new_day) {
         emit changed();
     }
 }
