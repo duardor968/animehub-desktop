@@ -114,8 +114,8 @@ public:
     // `download_there`, new episodes are saved in that folder too.
     Q_INVOKABLE void linkFound(bool download_there);
     Q_INVOKABLE void dismissSearch();
-    // Takes back what the last search linked, the anime it added that the person has done nothing
-    // to, and the download folder if it changed with it.
+    // Takes back what the last search linked, the anime that are there only because of it (see
+    // LibraryRepository::cameWith), and the download folder if it changed with it.
     Q_INVOKABLE void undoLink();
     Q_INVOKABLE void keepLink();
     // Those missing now are not counted any more.
@@ -171,13 +171,12 @@ private:
     // Adds the next of them, and links once all have their episodes.
     void addNext();
     void link();
-    // The ones it added that none of the videos were linked to leave the library again: why, for
-    // the person, with the others that were found and are not linked.
-    [[nodiscard]] QString takeOutUnlinked(const QStringList& linked);
-    // The person put it in the library: undoing the last links leaves it there.
-    void keepFromUndo(const QString& slug);
-    // These leave the library again.
-    void takeOut(const QList<library::AddedWork>& works, const library::WorkChange::Around& around);
+    // The works found, and not in the library, by their slug.
+    [[nodiscard]] QStringList newSlugs() const;
+    // Those leave the library again, but for the ones with videos linked and what stays with them.
+    [[nodiscard]] std::optional<backup::BackupError> takeOutAdded();
+    // Why some of them, or of the others found, have no video linked; empty when all have.
+    [[nodiscard]] QString unlinkedText(const QStringList& linked) const;
     // Tells the pages of the works whose files changed.
     void changed(const QStringList& works);
 
@@ -205,11 +204,9 @@ private:
     QList<Named> titles_;
     int failures_ = 0;                // questions the catalog left unanswered, one after another
     std::unique_ptr<QObject> asking_; // while the catalog is asked; gone, nothing answers
-    QList<library::AnimeRecord> new_works_; // recognised, and not in the library
-    std::unique_ptr<QObject> adding_;       // while they join; gone, nothing goes on
-    QList<library::AddedWork> added_;
-    QString joining_;                    // the one being added now
-    library::WorkChange::Around around_; // the library but for them and what they bring
+    QList<library::AnimeRecord> new_works_;             // recognised, and not in the library
+    std::unique_ptr<QObject> adding_;                   // while they join; gone, nothing goes on
+    std::optional<library::WorkChange::Around> before_; // the library until then
     bool download_there_ = false;
     int missing_ = 0;
     backup::LastLink last_link_;

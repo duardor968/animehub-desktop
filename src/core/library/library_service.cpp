@@ -172,7 +172,6 @@ Stored<void> LibraryService::move(const QString& slug, const std::function<Store
     auto moved = changed(std::move(done), slug, listed(before) != listed(now));
     if (moved && log.joins(slug) != joins) {
         refresh(slug); // what it lacks, and the seasons it did not bring while it was not followed
-        emit joined(slug);
     }
     return moved;
 }
@@ -186,6 +185,26 @@ Stored<void> LibraryService::add(const AnimeRecord& snapshot) {
         refresh(snapshot.slug); // also one that was there already
     }
     return added;
+}
+
+Stored<void> LibraryService::addFound(const AnimeRecord& snapshot) {
+    const auto record = repository_.anime(snapshot.slug);
+    if (!record) {
+        return std::unexpected(record.error());
+    }
+    if (!*record || !(*record)->inLibrary) {
+        if (auto saved = repository_.saveSnapshot(snapshot, false); !saved) {
+            return saved;
+        }
+        if (auto added =
+                move(snapshot.slug,
+                     [&] { return repository_.join(snapshot.slug, LibraryRepository::By::App); });
+            !added) {
+            return added;
+        }
+    }
+    refresh(snapshot.slug);
+    return {};
 }
 
 Stored<void> LibraryService::saveForLater(const AnimeRecord& snapshot) {
@@ -248,7 +267,7 @@ Stored<void> LibraryService::keep(const QString& slug) {
     if (!record) {
         return std::unexpected(record.error());
     }
-    return *record && !(*record)->inLibrary ? repository_.join(slug) : Stored<void>();
+    return *record && !(*record)->inLibrary ? repository_.join(slug) : repository_.markByHand(slug);
 }
 
 Stored<void> LibraryService::setFlag(const QString& slug, Flag flag, bool value) {
@@ -349,50 +368,23 @@ Stored<void> LibraryService::undo(const WorkChange& change) {
     return undone;
 }
 
-Stored<void> LibraryService::takeOut(const QList<AddedWork>& works, WorkChange::Around around) {
-    QList<AddedWork> going;
-    for (const auto& work : works) {
-        const auto change = repository_.joinOf(work, around);
-        if (!change) {
-            return std::unexpected(change.error());
-        }
-        if (*change) {
-            going.append(work);
-        } else {
-            around.library.insert(work.slug);
-        }
+Stored<void> LibraryService::takeOut(const QStringList& works, const WorkChange::Around& before) {
+    if (works.isEmpty()) {
+        return {};
     }
-    // One that stays keeps those it brings, and these, others.
-    for (bool more = true; more;) {
-        more = false;
-        for (const auto& work : std::exchange(going, {})) {
-            const auto brought = repository_.comesWithOthers(work.slug, around);
-            if (!brought) {
-                return std::unexpected(brought.error());
-            }
-            if (*brought) {
-                around.library.insert(work.slug);
-                more = true;
-            } else {
-                going.append(work);
-            }
-        }
+    const auto out = repository_.takeOut(works, before);
+    if (!out) {
+        return std::unexpected(out.error());
     }
-    // Each one answers for itself: none is what another one brought.
-    for (const auto& work : std::as_const(going)) {
-        around.library.insert(work.slug);
+    for (const auto& work : *out) {
+        left(work);
+        emit animeChanged(work);
     }
-    for (const auto& work : going | std::views::reverse) {
-        const auto change = repository_.joinOf(work, around);
-        if (!change) {
-            return std::unexpected(change.error());
-        }
-        if (*change) {
-            if (auto undone = undo(**change); !undone) {
-                return undone;
-            }
-        }
+    // Two of the person's that only these kept in the same franchise may still make one.
+    if (const auto grouped = repository_.groupLinkedWorks(); !grouped) {
+        qWarning("library: %s", qPrintable(grouped.error().message));
     }
+    emit listChanged();
     return {};
 }
 
@@ -413,6 +405,8 @@ Stored<void> LibraryService::addToPlaylist(const QString& slug, const QList<doub
         if (auto added = add(**record); !added) {
             return added;
         }
+    } else if (auto marked = repository_.markByHand(slug); !marked) {
+        return marked;
     }
     QList<EpisodeKey> episodes;
     for (const auto number : numbers) {

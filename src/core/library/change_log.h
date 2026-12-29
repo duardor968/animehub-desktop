@@ -78,7 +78,10 @@ public:
     // begun after this ends, it is one that joined. Only LibraryRepository says it, and nobody
     // else has to: see its moving() and undo().
     Stored<void> join(const QString& slug, Since since);
-    Stored<void> endJoin(const QString& slug);
+    Stored<void> endJoin(const QString& slug) {
+        return endJoins({slug});
+    }
+    Stored<void> endJoins(const QStringList& slugs);
     // How many times the work has joined in this run: a refresh begun before the last one is not
     // the one it waits for.
     [[nodiscard]] int joins(const QString& slug) const {

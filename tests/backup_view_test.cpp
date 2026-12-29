@@ -13,17 +13,25 @@
 #include <QNetworkAccessManager>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QSqlQuery>
+#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <random>
+#include <utility>
 #include <vector>
 
 using namespace animehub;
 using namespace animehub::app;
 using namespace Qt::StringLiterals;
+using namespace std::chrono_literals;
 
 // What Ajustes › Copia de seguridad says and lets the person do.
 class BackupViewTest : public QObject {
@@ -55,6 +63,7 @@ class BackupViewTest : public QObject {
             anime.posterUrl = QUrl(u"https://img.test/%1.jpg"_s.arg(slug));
             QVERIFY(repository.saveSnapshot(anime));
             QVERIFY(repository.setInLibrary(slug, true));
+            QVERIFY(repository.markByHand(slug));
             for (int number = 1; number <= episodes; ++number)
                 QVERIFY(repository.setWatchState(slug, number, library::WatchState::Watched));
         }
@@ -67,9 +76,10 @@ class BackupViewTest : public QObject {
     struct Catalog {
         testing::HttpTestServer server;
         QHash<QString, QString> titles;
-        QHash<QString, QString> sequels; // by the anime they follow
-        QSet<QString> closed;            // their pages do not answer
-        QSet<QString> broken;            // what is asked and gets an error
+        QMultiHash<QString, QString> sequels; // by the anime they follow
+        bool bothWays = false;                // the ones that follow say it too, as the real one
+        QSet<QString> closed;                 // their pages do not answer
+        QSet<QString> broken;                 // what is asked and gets an error
         QStringList asked;
         int limited = 0; // how many questions it asks to wait for
 
@@ -87,6 +97,7 @@ class BackupViewTest : public QObject {
             anime[u"id"_s] = slug;
             anime[u"slug"_s] = slug;
             anime[u"title"_s] = title;
+            anime[u"startDate"_s] = u"2020-01-10T00:00:00.000Z"_s; // the same whoever says it
             return anime;
         }
 
@@ -120,14 +131,20 @@ class BackupViewTest : public QObject {
                 server.route("GET", path, [this, slug, title](const auto&) {
                     auto body = fixture(u"anime.json"_s);
                     auto anime = with(body[u"data"_s].toObject(), slug, title);
-                    auto relation = anime[u"relations"_s].toArray().first().toObject();
-                    QJsonArray relations;
-                    if (const auto next = sequels.value(slug); !next.isEmpty()) {
-                        relation[u"anime"_s] =
-                            with(relation[u"anime"_s].toObject(), next, titles.value(next));
-                        relations.append(relation);
-                    }
-                    anime[u"relations"_s] = relations;
+                    const auto shape = anime[u"relations"_s].toArray().first().toObject();
+                    const auto listed = [&](const QStringList& others) {
+                        QJsonArray relations;
+                        for (const auto& other : others) {
+                            auto relation = shape;
+                            relation[u"anime"_s] =
+                                with(shape[u"anime"_s].toObject(), other, titles.value(other));
+                            relations.append(relation);
+                        }
+                        return relations;
+                    };
+                    anime[u"relations"_s] = listed(sequels.values(slug));
+                    if (bothWays)
+                        anime[u"incomingRelations"_s] = listed(sequels.keys(slug));
                     body[u"data"_s] = anime;
                     return closed.contains(slug) ? reply({}, 503) : reply(body);
                 });
@@ -152,6 +169,12 @@ class BackupViewTest : public QObject {
         [[nodiscard]] QUrl url() const {
             return server.url(u"/api/v1/"_s);
         }
+        [[nodiscard]] library::AnimeRecord record(const QString& slug) const {
+            library::AnimeRecord anime;
+            anime.slug = slug;
+            anime.title = titles.value(slug);
+            return anime;
+        }
     };
 
     std::unique_ptr<QTemporaryDir> temp_;
@@ -165,6 +188,100 @@ class BackupViewTest : public QObject {
         QFile out(file);
         QVERIFY(out.open(QIODevice::WriteOnly));
         out.write(bytes);
+    }
+
+    // The library, without what is in the archive.
+    static QStringList works(const App& app) {
+        QStringList slugs;
+        const auto entries = app.repository.entries();
+        for (const auto& entry : *entries)
+            slugs.append(entry.slug);
+        slugs.sort();
+        return slugs;
+    }
+    // Every anime it refreshes has answered, and so have those these brought.
+    static void settle(App& app) {
+        QTRY_VERIFY([&app] {
+            const auto slugs = app.repository.librarySlugs();
+            return std::ranges::all_of(*slugs, [&app](const QString& slug) {
+                return !app.library.isRefreshing(slug) &&
+                       (*app.repository.anime(slug))->refreshedAt.isValid();
+            });
+        }());
+    }
+    static void link(App& app, const QString& folder) {
+        QSignalSpy linked(&app.view, &BackupView::linked);
+        if (app.view.search().isEmpty())
+            app.view.searchIn(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(!app.view.search().isEmpty());
+        app.view.linkFound(false);
+        QTRY_COMPARE(linked.size(), 1);
+        QTRY_VERIFY(!app.view.linkedText().isEmpty());
+    }
+    static void undo(App& app) {
+        app.view.undoLink();
+        QTRY_COMPARE(app.view.linkedText(), QString());
+    }
+
+    // All a person has in their library, without when nor the number each franchise got.
+    static QStringList ofThePerson(const App& app) {
+        QStringList said;
+        for (const auto* sql :
+             {"SELECT 'anime', slug, in_library, archived, watch_later, favorite, notify, "
+              "auto_download, score, note, audio, keep_ahead, added_at IS NULL, last_activity_at "
+              "IS NULL FROM anime WHERE in_library = 1 OR archived OR watch_later OR favorite OR "
+              "notify = 0 OR auto_download OR score IS NOT NULL OR note <> '' OR audio IS NOT NULL "
+              "OR keep_ahead OR added_at IS NOT NULL OR last_activity_at IS NOT NULL",
+              "SELECT 'episode', slug, number, state, position_ms, is_new, file_path FROM episode "
+              "WHERE state <> 0 OR position_ms <> 0 OR is_new OR file_path IS NOT NULL",
+              "SELECT 'viewing', slug, number, source, finished FROM viewing",
+              "SELECT 'playlist', slug, number FROM up_next",
+              "SELECT 'out', slug FROM personal_exclusion",
+              "SELECT 'file', e.slug, e.number, f.path FROM episode_file e JOIN media_file f ON "
+              "f.id = e.file_id",
+              "SELECT 'download', slug, number, state, paused_with_all FROM download",
+              // Waiting for a refresh since it is followed; or said to be there by hand and gone.
+              "SELECT 'mark', name FROM maintenance WHERE name LIKE 'changes.joined/%' OR (name "
+              "LIKE 'by\\_hand/%' ESCAPE '\\' AND substr(name, 9) NOT IN (SELECT slug FROM anime "
+              "WHERE in_library = 1))",
+              "SELECT 'relation', source_slug, target_slug FROM anime_relation WHERE source_slug "
+              "IN (SELECT slug FROM anime WHERE in_library = 1) AND target_slug IN (SELECT slug "
+              "FROM anime WHERE in_library = 1)"}) {
+            auto rows = app.database->run(QString::fromLatin1(sql));
+            if (!rows)
+                qFatal("%s", qPrintable(rows.error().message));
+            while (rows->next()) {
+                QStringList row;
+                for (int column = 0; column < rows->record().count(); ++column)
+                    row.append(rows->value(column).toString());
+                said.append(row.join(u' '));
+            }
+        }
+        // The app never puts together two franchises that grew apart, though it learns later that
+        // one goes on with the other: here they are one, whichever came first.
+        QList<library::FranchiseRecord> franchises = *app.repository.franchises();
+        auto relations =
+            app.database->run(u"SELECT source_slug, target_slug FROM anime_relation"_s);
+        while (relations && relations->next()) {
+            const auto of = [&](int column) {
+                return std::ranges::find_if(franchises, [&](const auto& franchise) {
+                    return franchise.members.contains(relations->value(column).toString());
+                });
+            };
+            const auto one = of(0);
+            const auto other = of(1);
+            if (one != other && one != franchises.end() && other != franchises.end()) {
+                one->members += other->members;
+                one->title = std::min(one->title, other->title);
+                franchises.erase(other);
+            }
+        }
+        for (auto& franchise : franchises) {
+            franchise.members.sort();
+            said.append(u"franchise %1: %2"_s.arg(franchise.title, franchise.members.join(u' ')));
+        }
+        said.sort();
+        return said;
     }
 
     // The videos not recognised and why, but for those of a trip.
@@ -531,15 +648,7 @@ private slots:
         const auto folder = path(u"anime"_s);
         for (const auto* name : {"Uno - 01", "Uno - 02", "Dos - 01", "Tres - 01"})
             write(folder + u'/' + QString::fromLatin1(name) + u".mp4"_s, "video");
-        const auto works = [](App& app) {
-            QStringList slugs;
-            const auto entries = app.repository.entries();
-            for (const auto& entry : *entries)
-                slugs.append(entry.slug);
-            slugs.sort();
-            return slugs;
-        };
-        const auto import = [&folder, &works](App& app) {
+        const auto import = [&folder](App& app) {
             QSignalSpy linked(&app.view, &BackupView::linked);
             app.view.searchIn(QUrl::fromLocalFile(folder));
             QTRY_VERIFY(!app.view.search().isEmpty());
@@ -622,33 +731,8 @@ private slots:
         };
         for (const auto& name : {u"Uno - 01"_s, u"Uno 2 - 01"_s, u"Dos - 01"_s})
             write(video(name), "video");
-        const auto works = [](App& app) {
-            QStringList slugs;
-            const auto entries = app.repository.entries();
-            for (const auto& entry : *entries)
-                slugs.append(entry.slug);
-            slugs.sort();
-            return slugs;
-        };
-        const auto record = [&catalog](const QString& slug) {
-            library::AnimeRecord anime;
-            anime.slug = slug;
-            anime.title = catalog.titles.value(slug);
-            return anime;
-        };
-        const auto import = [&folder](App& app) {
-            QSignalSpy linked(&app.view, &BackupView::linked);
-            if (app.view.search().isEmpty())
-                app.view.searchIn(QUrl::fromLocalFile(folder));
-            QTRY_VERIFY(!app.view.search().isEmpty());
-            app.view.linkFound(false);
-            QTRY_COMPARE(linked.size(), 1);
-            QTRY_VERIFY(!app.view.linkedText().isEmpty());
-        };
-        const auto undo = [](App& app) {
-            app.view.undoLink();
-            QTRY_COMPARE(app.view.linkedText(), QString());
-        };
+        const auto record = [&catalog](const QString& slug) { return catalog.record(slug); };
+        const auto import = [&folder](App& app) { link(app, folder); };
         const auto from = u" desde "_s + QDir::toNativeSeparators(folder);
         App app(data_, {}, catalog.url());
 
@@ -697,6 +781,443 @@ private slots:
         undo(app);
         QCOMPARE(works(app), (QStringList{u"aparte"_s, u"tres"_s, u"tres-2"_s, u"uno-2"_s,
                                           u"uno-3"_s, u"zeta"_s, u"zeta-2"_s}));
+    }
+
+    // What each step of linking and undoing leaves of what the person does around it.
+    void keepsWhatThePersonDoesAround() {
+        const QHash<QString, QString> titles{{u"uno"_s, u"Uno"_s},
+                                             {u"uno-2"_s, u"Uno 2"_s},
+                                             {u"uno-3"_s, u"Uno 3"_s},
+                                             {u"uno-4"_s, u"Uno 4"_s},
+                                             {u"otro"_s, u"Otro"_s}};
+        struct Case {
+            std::unique_ptr<Catalog> catalog;
+            QString folder;
+            std::unique_ptr<App> app;
+
+            [[nodiscard]] QString video(const QString& name) const {
+                return folder + u'/' + name + u".mp4"_s;
+            }
+            [[nodiscard]] QStringList excluded() const {
+                QStringList slugs;
+                auto rows = app->database->run(u"SELECT slug FROM personal_exclusion"_s);
+                while (rows && rows->next())
+                    slugs.append(rows->value(0).toString());
+                slugs.sort();
+                return slugs;
+            }
+            // Something else happens as the first of those found has joined.
+            void onceOneJoined(const std::function<void()>& act) const {
+                connect(&app->view, &BackupView::activityChanged, &app->view,
+                        [this, act, done = false]() mutable {
+                            if (app->view.activityText().startsWith(u"Añadiendo animes… 1 de"_s) &&
+                                !std::exchange(done, true))
+                                act();
+                        });
+            }
+        };
+        int made = 0;
+        // «Uno» and its two seasons, one after another, and videos of some.
+        const auto start = [&](const QStringList& videos) {
+            const auto data = path(u"case%1"_s.arg(++made));
+            Case it{std::make_unique<Catalog>(titles), data + u"/anime"_s, nullptr};
+            it.catalog->bothWays = true;
+            it.catalog->sequels = {{u"uno"_s, u"uno-2"_s}, {u"uno-2"_s, u"uno-3"_s}};
+            for (const auto& name : videos)
+                write(it.video(name + u" - 01"_s), "video");
+            it.app = std::make_unique<App>(data, QString(), it.catalog->url());
+            it.app->library.setMaintenancePolicy({.franchiseExpansionSpacing = 0ms});
+            return it;
+        };
+        const QStringList all{u"uno"_s, u"uno-2"_s, u"uno-3"_s};
+
+        { // One that linking had added, added by hand: the time it joined says nothing.
+            const auto it = start({u"Uno 3"_s});
+            it.catalog->sequels.clear();
+            link(*it.app, it.folder);
+            QVERIFY(it.app->library.add(it.catalog->record(u"uno-3"_s)));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), QStringList{u"uno-3"_s});
+        }
+        { // What was done to them and taken back by hand was done all the same.
+            const auto it = start({u"Uno"_s, u"Uno 2"_s, u"Uno 3"_s, u"Uno 4"_s});
+            it.catalog->sequels.clear();
+            link(*it.app, it.folder);
+            QVERIFY(it.app->library.setScore(u"uno"_s, 8));
+            QVERIFY(it.app->library.setScore(u"uno"_s, std::nullopt));
+            QVERIFY(it.app->library.setFlag(u"uno-2"_s, library::Flag::Notify, false));
+            QVERIFY(it.app->library.addToPlaylist(u"uno-3"_s, {1}, library::UpNext::Place::Last));
+            QVERIFY(it.app->repository.upNext().clear());
+            QVERIFY(it.app->library.saveForLater(it.catalog->record(u"uno-4"_s)));
+            QVERIFY(it.app->library.follow(u"uno-4"_s));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), (QStringList{u"uno"_s, u"uno-2"_s, u"uno-3"_s, u"uno-4"_s}));
+        }
+        { // Theirs, taken out and put back with «Deshacer»: as it was.
+            const auto it = start({u"Uno 3"_s});
+            it.catalog->sequels.clear();
+            link(*it.app, it.folder);
+            QVERIFY(it.app->library.add(it.catalog->record(u"uno-3"_s)));
+            const auto taken = it.app->library.change(
+                u"uno-3"_s, [&it] { return it.app->library.remove(u"uno-3"_s); });
+            QVERIFY(taken);
+            QVERIFY(it.app->library.undo(*taken));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), QStringList{u"uno-3"_s});
+        }
+        { // By hand while it is undone; the others are of its franchise.
+            const auto it = start({u"Uno"_s});
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            it.app->view.undoLink();
+            QVERIFY(it.app->library.add(it.catalog->record(u"uno-2"_s)));
+            QTRY_COMPARE(it.app->view.linkedText(), QString());
+            QCOMPARE(works(*it.app), all);
+        }
+        { // By hand and to the archive before linking: it stays there.
+            const auto it = start({u"Uno 3"_s});
+            it.catalog->sequels.clear();
+            it.app->view.searchIn(QUrl::fromLocalFile(it.folder));
+            QTRY_COMPARE(it.app->view.search().value(u"added"_s).toInt(), 1);
+            QVERIFY(it.app->library.add(it.catalog->record(u"uno-3"_s)));
+            QVERIFY(it.app->library.archive(u"uno-3"_s, true));
+            link(*it.app, it.folder);
+            QVERIFY((*it.app->repository.anime(u"uno-3"_s))->archived);
+            undo(*it.app);
+            QVERIFY((*it.app->repository.anime(u"uno-3"_s))->archived);
+            QVERIFY((*it.app->repository.anime(u"uno-3"_s))->inLibrary);
+        }
+        { // Taken out by hand before, and followed since by one that is there: out again.
+            const auto it = start({u"Uno 2"_s});
+            const auto sequels = std::exchange(it.catalog->sequels, {});
+            for (const auto& slug : all)
+                QVERIFY(it.app->library.add(it.catalog->record(slug)));
+            settle(*it.app);
+            QVERIFY(it.app->library.remove(u"uno-2"_s));
+            QVERIFY(it.app->library.remove(u"uno-3"_s));
+            it.catalog->sequels = sequels;
+            link(*it.app, it.folder);
+            settle(*it.app);
+            QCOMPARE(works(*it.app), (QStringList{u"uno"_s, u"uno-2"_s}));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), QStringList{u"uno"_s});
+            QCOMPARE(it.excluded(), (QStringList{u"uno-2"_s, u"uno-3"_s}));
+        }
+        { // Taken out by hand as it comes, before its turn: linking does not bring it back.
+            const auto it = start({u"Uno"_s, u"Uno 2"_s});
+            it.onceOneJoined([&it] {
+                QVERIFY(it.app->library.remove(works(*it.app).contains(u"uno-2"_s) ? u"uno-2"_s
+                                                                                   : u"uno"_s));
+            });
+            link(*it.app, it.folder);
+            QCOMPARE(it.excluded(), QStringList{u"uno-2"_s});
+            QVERIFY(!(*it.app->repository.anime(u"uno-2"_s))->inLibrary);
+        }
+        { // The first of three has no videos after all, and the last one keeps it.
+            const auto it = start({u"Uno"_s, u"Uno 3"_s});
+            it.app->view.searchIn(QUrl::fromLocalFile(it.folder));
+            QTRY_COMPARE(it.app->view.search().value(u"added"_s).toInt(), 2);
+            QVERIFY(QFile::remove(it.video(u"Uno - 01"_s)));
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            undo(*it.app);
+            QCOMPARE(works(*it.app), QStringList());
+        }
+        { // Whose sequel it is was known from before; what stays keeps it too.
+            const auto it = start({u"Uno"_s, u"Uno 2"_s});
+            QVERIFY(it.app->library.add(it.catalog->record(u"uno"_s)));
+            QTRY_COMPARE(works(*it.app), all);
+            settle(*it.app);
+            for (const auto& slug : all)
+                QVERIFY(it.app->repository.setInLibrary(slug, false));
+            QVERIFY(it.app->database->run(u"DELETE FROM franchise"_s));
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            QVERIFY(it.app->library.setNote(u"uno"_s, u"Nota"_s));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), all);
+        }
+        { // And one of those it brought keeps the one that did.
+            const auto it = start({u"Uno"_s});
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            QVERIFY(it.app->library.setNote(u"uno-2"_s, u"Nota"_s));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), all);
+        }
+        { // One it brought is taken out by hand: what that one had brought goes too.
+            const auto it = start({u"Uno"_s});
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            QVERIFY(it.app->library.remove(u"uno-2"_s));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), QStringList());
+            QCOMPARE(it.excluded(), QStringList{u"uno-2"_s});
+        }
+        { // Two of them kept for later: works that wait are of no franchise.
+            const auto it = start({u"Uno"_s});
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            for (const auto& slug : {u"uno-2"_s, u"uno-3"_s})
+                QVERIFY(it.app->library.saveForLater(it.catalog->record(slug)));
+            undo(*it.app);
+            QCOMPARE(works(*it.app), (QStringList{u"uno-2"_s, u"uno-3"_s}));
+            QVERIFY(it.app->repository.franchises()->isEmpty());
+            auto relations = it.app->database->run(u"SELECT 1 FROM anime_relation"_s);
+            QVERIFY(relations && !relations->next());
+        }
+        { // What was linked had put two of theirs in the franchise of others: they make their own.
+            const auto it = start({u"Uno 2"_s});
+            const auto sequels = std::exchange(it.catalog->sequels, {{u"uno"_s, u"otro"_s}});
+            const QStringList there{u"otro"_s, u"uno"_s, u"uno-3"_s, u"uno-4"_s};
+            for (const auto& slug : there + QStringList{u"uno-2"_s})
+                QVERIFY(it.app->library.add(it.catalog->record(slug)));
+            settle(*it.app);
+            QVERIFY(it.app->library.remove(u"uno-2"_s));
+            it.catalog->sequels.unite(sequels);
+            it.catalog->sequels.insert(u"uno-3"_s, u"uno-4"_s);
+            link(*it.app, it.folder);
+            settle(*it.app);
+            for (const auto& slug : {u"uno-3"_s, u"uno-4"_s}) {
+                it.app->library.refresh(slug);
+                settle(*it.app);
+            }
+            QCOMPARE(it.app->repository.franchises()->size(), 1);
+            QCOMPARE(it.app->repository.franchises()->first().members.size(), 5);
+            undo(*it.app);
+            QCOMPARE(works(*it.app), there);
+            const auto left = it.app->repository.franchises();
+            QCOMPARE(left->size(), 2);
+            QCOMPARE(left->first().members.size(), 2);
+            QCOMPARE(left->last().members.size(), 2);
+        }
+        { // Stopped by who hears that it joined.
+            const auto it = start({u"Uno"_s, u"Uno 3"_s});
+            const auto stop = connect(&it.app->library, &library::LibraryService::listChanged,
+                                      &it.app->view, [&it] { it.app->view.cancel(); });
+            it.app->view.searchIn(QUrl::fromLocalFile(it.folder));
+            QTRY_COMPARE(it.app->view.search().value(u"added"_s).toInt(), 2);
+            it.app->view.linkFound(false);
+            QVERIFY(it.app->idle());
+            disconnect(stop);
+            QCOMPARE(works(*it.app), QStringList());
+            QTRY_VERIFY(!it.app->library.isRefreshing(u"uno"_s));
+            QCOMPARE(works(*it.app), QStringList());
+        }
+        { // One that cannot be written: nothing is left half done, and it can be done again.
+            const auto it = start({u"Uno"_s});
+            link(*it.app, it.folder);
+            QTRY_COMPARE(works(*it.app), all);
+            settle(*it.app);
+            QVERIFY(it.app->database->run(
+                u"CREATE TRIGGER full BEFORE DELETE ON anime_relation BEGIN SELECT RAISE(ABORT, "
+                u"'full'); END"_s));
+            it.app->view.undoLink();
+            QTRY_VERIFY(it.app->idle());
+            QVERIFY(!it.app->view.problem().isEmpty());
+            QCOMPARE(works(*it.app), all);
+            QTRY_COMPARE(it.app->view.linkedText(),
+                         u"1 anime añadido desde "_s + QDir::toNativeSeparators(it.folder));
+            QVERIFY(it.app->database->run(u"DROP TRIGGER full"_s));
+            undo(*it.app);
+            QCOMPARE(it.app->view.problem(), QString());
+            QCOMPARE(works(*it.app), QStringList());
+        }
+    }
+
+    // Linking and undoing leave the library as one that never linked, where the person did the same
+    // before, while it links, afterwards and while it is undone. A work linking had put there and
+    // they do something to is theirs, as if they had added it for that.
+    void undoneItIsAsIfNeverLinked_data() {
+        QTest::addColumn<int>("seed");
+        for (int seed = 0; seed < 24; ++seed)
+            QTest::addRow("%d", seed) << seed;
+    }
+    void undoneItIsAsIfNeverLinked() {
+        QFETCH(const int, seed);
+        std::mt19937 random(static_cast<unsigned>(seed));
+        const auto below = [&random](qsizetype count) {
+            return static_cast<qsizetype>(random() % static_cast<unsigned>(count));
+        };
+        QHash<QString, QString> titles;
+        for (const auto& title :
+             {u"Alfa"_s, u"Beta"_s, u"Gamma"_s, u"Delta"_s, u"Omega"_s, u"Sigma"_s, u"Kappa"_s})
+            titles.insert(title.toLower(), title);
+        auto slugs = titles.keys();
+        slugs.sort();
+        Catalog catalog(titles);
+        catalog.bothWays = true;
+        for (qsizetype next = 1; next < slugs.size(); ++next) {
+            if (below(3) > 0)
+                catalog.sequels.insert(slugs[below(4) == 0 ? below(next) : next - 1], slugs[next]);
+        }
+        for (const auto& data : {u"linked"_s, u"never"_s})
+            QVERIFY(QDir().mkpath(path(data)));
+        App linked(path(u"linked"_s), {}, catalog.url());
+        App never(path(u"never"_s), {}, catalog.url());
+        for (auto* app : {&linked, &never})
+            app->library.setMaintenancePolicy({.franchiseExpansionSpacing = 0ms});
+
+        const auto there = [](const App& app, const QString& slug) {
+            const auto anime = app.repository.anime(slug);
+            return *anime && (*anime)->inLibrary;
+        };
+        QStringList said;
+        const auto act = [&](App& app, const QString& what, const QString& slug) {
+            const auto record = catalog.record(slug);
+            auto& library = app.library;
+            if (what == u"remove") {
+                // Of a library that does not have it, only what taking it out says.
+                QVERIFY(library.remember(record));
+                QVERIFY(library.remove(slug));
+                return;
+            }
+            const QStringList of_its_own{u"later"_s, u"score"_s, u"note"_s, u"favorite"_s,
+                                         u"regret"_s};
+            if (!there(app, slug) && !of_its_own.contains(what)) {
+                const auto added = library.add(record);
+                QVERIFY2(added, added ? "" : qPrintable(added.error().message));
+                if (what != u"add")
+                    settle(app);
+            }
+            if (what == u"add") {
+                QVERIFY(library.add(record));
+            } else if (what == u"later") {
+                QVERIFY(library.saveForLater(record));
+            } else if (what == u"score") {
+                QVERIFY(library.remember(record));
+                QVERIFY(library.setScore(slug, 7));
+            } else if (what == u"note") {
+                QVERIFY(library.remember(record));
+                QVERIFY(library.setNote(slug, u"Nota"_s));
+                QVERIFY(library.setNote(slug, QString()));
+            } else if (what == u"favorite") {
+                QVERIFY(library.remember(record));
+                QVERIFY(library.setFlag(slug, library::Flag::Favorite, true));
+            } else if (what == u"mute") {
+                QVERIFY(library.setFlag(slug, library::Flag::Notify, false));
+            } else if (what == u"archive") {
+                QVERIFY(library.archive(slug, true));
+            } else if (what == u"watch") {
+                QVERIFY(library.markWatched(slug, 1));
+            } else if (what == u"playlist") {
+                QVERIFY(library.addToPlaylist(slug, {2}, library::UpNext::Place::Last));
+            } else if (what == u"file") {
+                const auto file = path(u"own/%1 - 02.mp4"_s.arg(slug));
+                write(file, "video");
+                QVERIFY(app.repository.importEpisodeFile(slug, 2, file, 5, false));
+            } else if (what == u"download" || what == u"aside") { // in the queue, or in "Más tarde"
+                const bool aside = what == u"aside";
+                QVERIFY(app.database->run(
+                    u"INSERT INTO download(slug, number, anime_title, state, paused_with_all, "
+                    u"target_path, queue_order, created_at, updated_at) VALUES (?, 3, '', ?, ?, ?, "
+                    u"1, 1, 1)"_s,
+                    {slug, aside ? u"paused"_s : u"queued"_s, aside ? 2 : 0, slug}));
+            } else {
+                QCOMPARE(what, u"regret"_s);
+                QVERIFY(library.remember(record));
+                const auto change = library.change(slug, [&] { return library.add(record); });
+                QVERIFY(change);
+                settle(app);
+                QVERIFY(library.undo(*change));
+            }
+        };
+        const QStringList kinds{u"add"_s,      u"later"_s,   u"score"_s,  u"note"_s,  u"mute"_s,
+                                u"favorite"_s, u"archive"_s, u"watch"_s,  u"file"_s,  u"playlist"_s,
+                                u"download"_s, u"aside"_s,   u"remove"_s, u"regret"_s};
+        auto free = slugs;
+        QSet<QString> first; // what there is as it links
+        // Something nobody has done anything to, that it can do now; what it was, to do it again.
+        const auto choose = [&](const QString& when, bool at_once) {
+            const auto slug = free.takeAt(below(free.size()));
+            auto what = kinds[below(kinds.size())];
+            if (!there(linked, slug) && (what == u"remove" || at_once))
+                what = u"add"_s;
+            // What another of theirs had brought, and brought others itself: once it is out, or for
+            // later, nothing tells those from what linking brought.
+            const bool brought = when != u"before" && there(never, slug) && !first.contains(slug);
+            if ((at_once && what == u"regret") ||
+                (brought && (what == u"remove" || what == u"later")))
+                what = u"archive"_s;
+            said.append(when + u": "_s + what + u' ' + slug);
+            return std::pair{what, slug};
+        };
+        const auto both = [&](const QString& when) {
+            const auto [what, slug] = choose(when, false);
+            act(linked, what, slug);
+            settle(linked);
+            act(never, what, slug);
+            settle(never);
+        };
+
+        for (auto acts = below(3); acts > 0; --acts)
+            both(u"before"_s);
+        QStringList videos;
+        for (const auto& slug : std::as_const(slugs)) {
+            if (below(2) == 0) {
+                videos.append(slug);
+                write(path(u"anime/%1 - 01.mp4"_s.arg(titles.value(slug))), "video");
+            }
+        }
+        if (videos.isEmpty()) {
+            videos.append(slugs.first());
+            write(path(u"anime/%1 - 01.mp4"_s.arg(titles.value(slugs.first()))), "video");
+        }
+        const auto links = said.size();
+        first = *never.repository.librarySlugs();
+        std::optional<std::pair<QString, QString>> meanwhile;
+        const auto during = connect(&linked.view, &BackupView::activityChanged, &linked.view, [&] {
+            if (!meanwhile && linked.view.activityText().startsWith(u"Añadiendo animes… "_s) &&
+                below(2) == 0) {
+                meanwhile = choose(u"linking"_s, true);
+                act(linked, meanwhile->first, meanwhile->second);
+            }
+        });
+        link(linked, path(u"anime"_s));
+        disconnect(during);
+        settle(linked);
+        if (meanwhile) {
+            act(never, meanwhile->first, meanwhile->second);
+            settle(never);
+        }
+        said.insert(links, u"links "_s + videos.join(u", "_s));
+        for (auto acts = below(3); acts > 0; --acts)
+            both(u"after"_s);
+        const auto had = *linked.repository.librarySlugs();
+        linked.view.undoLink();
+        if (below(2) == 0) {
+            const auto [what, slug] = choose(u"undoing"_s, true);
+            act(linked, what, slug);
+            act(never, what, slug);
+        }
+        QTRY_COMPARE(linked.view.linkedText(), QString());
+        settle(linked);
+        settle(never);
+
+        QStringList relations;
+        for (const auto& [slug, next] : catalog.sequels.asKeyValueRange())
+            relations.append(slug + u'>' + next);
+        const auto story =
+            u"\nseed %1: %2\n%3\n"_s.arg(seed).arg(relations.join(u' '), said.join(u'\n'));
+        const auto kept = *linked.repository.librarySlugs();
+        // What is asked again later changes nothing either. Twice: a work that joined a franchise
+        // brings the next one only then.
+        for (auto* app : {&linked, &never, &linked, &never}) {
+            const auto now = *app->repository.librarySlugs();
+            for (const auto& slug : now)
+                app->library.refresh(slug);
+            QTRY_VERIFY(std::ranges::none_of(
+                now, [app](const QString& slug) { return app->library.isRefreshing(slug); }));
+            settle(*app);
+        }
+        // One that stays did not go out and come back.
+        QCOMPARE((had & *never.repository.librarySlugs()) - kept, QSet<QString>());
+        const auto left = ofThePerson(linked);
+        const auto expected = ofThePerson(never);
+        QVERIFY2(left == expected,
+                 qPrintable(story + u"linked:\n"_s + testing::missingFrom(left, expected) +
+                            u"\nnever:\n"_s + testing::missingFrom(expected, left)));
+        QCOMPARE(linked.settings.downloadDirectory(), path(u"linked/downloads"_s));
     }
 
     // Stopped half way, or without the catalog, the library stays as it was.

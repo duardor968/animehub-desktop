@@ -86,6 +86,7 @@ struct RelatedLibrary {
             QVERIFY(world->repo->saveSnapshot(record));
             if (slug != u"saga-2" && slug != u"saga-3") {
                 QVERIFY(world->repo->setInLibrary(slug, true));
+                QVERIFY(world->repo->markByHand(slug));
             }
         }
         for (const auto& slug :

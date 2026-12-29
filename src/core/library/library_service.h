@@ -144,9 +144,11 @@ public:
     // What `act` does to a work, kept to take it back whole: what it was, and what it brought.
     Stored<WorkChange> change(const QString& slug, const std::function<Stored<void>()>& act);
     Stored<void> undo(const WorkChange& change);
-    // Out of the library again, with what they brought, those the person has done nothing to and
-    // no work that stays brings. `around`: the library but for what joined with them.
-    Stored<void> takeOut(const QList<AddedWork>& works, WorkChange::Around around);
+    // Puts in the library, by itself, a work the videos in a folder are of; one that is there
+    // already stays as it is. Refreshed either way.
+    Stored<void> addFound(const AnimeRecord& snapshot);
+    // See LibraryRepository::takeOut.
+    Stored<void> takeOut(const QStringList& works, const WorkChange::Around& before);
     Stored<void> seen(const QString& slug); // the user looked at its new episodes
 
     // Puts episodes of a work in the playlist (UpNext), in that order, or moves them there; the
@@ -246,8 +248,6 @@ signals:
     // The library's shape changed: works joined or left it, were archived, or franchises and their
     // titles changed. A batch of changes (files checked at startup) says it once.
     void listChanged();
-    // The person put this work in the library, and not another one of its franchise.
-    void joined(const QString& slug);
     // Something left the history, or came back to it, and nothing else changed.
     void historyChanged();
     // A refresh of `slug` stored a fresher copy or a page of episodes, or ended, without saying
@@ -284,7 +284,7 @@ private:
     // What puts a work in the library or changes whether it is followed: a refresh follows if it
     // begins to be either.
     Stored<void> move(const QString& slug, const std::function<Stored<void>()>& act);
-    // A step of it: puts it there if it is not.
+    // A step of it: puts it there if it is not, and it is the person's from then on.
     Stored<void> keep(const QString& slug);
     void left(const QString& slug);
     void startRefresh(const QString& slug, bool full_episodes);

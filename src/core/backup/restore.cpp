@@ -1,5 +1,6 @@
 #include "restore.h"
 
+#include "file_search.h"
 #include "library_copy.h"
 #include "portable.h"
 #include "recover.h"
@@ -471,6 +472,7 @@ RestoreOutcome applyPendingRestore(const QString& data, const Checkpoint& reache
     outcome.settingsRestored = !pending->manifest.hasSettings ||
                                writeSettings(settingsPath(data), pending->manifest.settings);
     step("settings");
+    forgetLastLink(data); // that was in the other library
     (void)noteDone(data, pending->id);
     discard(data);
     outcome.state = RestoreOutcome::State::Restored;

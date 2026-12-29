@@ -2,6 +2,8 @@
 // undo.
 #include "library_repository.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QSqlRecord>
 
 #include <algorithm>
@@ -17,7 +19,6 @@ constexpr std::array kPersonal = {"in_library", "archived", "added_at",      "wa
                                   "favorite",   "notify",   "auto_download", "score",
                                   "note",       "audio",    "keep_ahead",    "last_activity_at"};
 constexpr qsizetype kInLibrary = 0;
-constexpr qsizetype kAddedAt = 2;
 constexpr qsizetype kWatchLater = 3;
 constexpr qsizetype kExisting = 4;
 // Of those, what only a work in progress has. Its notices are a setting of any of them, and what
@@ -30,17 +31,20 @@ constexpr qsizetype kState = 0;
 constexpr qsizetype kIsNew = 4;
 constexpr qsizetype kStateColumns = 3; // what a playback writes too
 
-// A work `a` as the app leaves it in the library: nobody has done anything to it.
+// A work `a` as the app leaves it in the library: nobody has done anything to it, but for its
+// files.
 constexpr auto kUntouched = R"sql(
 a.favorite = 0 AND a.score IS NULL AND a.note = '' AND a.audio IS NULL AND a.watch_later = 0 AND
 a.keep_ahead = 0 AND a.auto_download = 0 AND a.last_activity_at IS NULL AND
 NOT EXISTS (SELECT 1 FROM episode e WHERE e.slug = a.slug AND (e.state <> 0 OR e.position_ms > 0)) AND
 NOT EXISTS (SELECT 1 FROM viewing v WHERE v.slug = a.slug) AND
-NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = a.slug) AND
 NOT EXISTS (SELECT 1 FROM up_next u WHERE u.slug = a.slug) AND
+NOT EXISTS (SELECT 1 FROM franchise_member m WHERE m.slug = a.slug AND m.manual = 1) AND
+NOT EXISTS (SELECT 1 FROM maintenance h WHERE h.name = 'by_hand/' || a.slug) AND
 NOT EXISTS (SELECT 1 FROM download d WHERE d.slug = a.slug AND
             d.state NOT IN ('completed', 'cancelled'))
 )sql";
+constexpr auto kNoFiles = " AND NOT EXISTS (SELECT 1 FROM episode_file f WHERE f.slug = a.slug)";
 
 constexpr auto kMark = "source <> 'player' AND watched_ms = 0";
 constexpr std::array kMarkColumns = {"number",   "source",     "started_at",
@@ -63,6 +67,12 @@ QVariantList valuesOf(const QSqlQuery& query, int first = 0) {
     return values;
 }
 
+// For `IN (SELECT value FROM json_each(?))`.
+QString listOf(const QStringList& slugs) {
+    return QString::fromUtf8(
+        QJsonDocument(QJsonArray::fromStringList(slugs)).toJson(QJsonDocument::Compact));
+}
+
 // Left in progress, and another one of the work started since: it only stopped being the one.
 bool gaveWay(const QVariantList& now, const QVariantList& left) {
     return !now.isEmpty() && !left.isEmpty() &&
@@ -76,10 +86,6 @@ bool gaveWay(const QVariantList& now, const QVariantList& left) {
 bool WorkChange::moved() const {
     return before.anime.first(std::min(before.anime.size(), kExisting)) !=
            after.anime.first(std::min(after.anime.size(), kExisting));
-}
-
-AddedWork WorkChange::joined() const {
-    return {.slug = slug, .excluded = before.excluded, .at = after.anime[kAddedAt].toLongLong()};
 }
 
 Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
@@ -115,14 +121,16 @@ Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     marks->finish();
     auto rest = database_.run(
         QStringLiteral("SELECT EXISTS(SELECT 1 FROM personal_exclusion WHERE slug = ?), "
-                       "(SELECT COUNT(*) FROM episode_file WHERE slug = ?)"),
-        {slug, slug});
+                       "(SELECT COUNT(*) FROM episode_file WHERE slug = ?), "
+                       "EXISTS(SELECT 1 FROM maintenance WHERE name = 'by_hand/' || ?)"),
+        {slug, slug, slug});
     if (!rest) {
         return std::unexpected(rest.error());
     }
     rest->next();
     rows.excluded = rest->value(0).toBool();
     rows.files = rest->value(1).toInt();
+    rows.byHand = rest->value(2).toBool();
     rest->finish();
     auto playlist = up_next_.backUp(slug);
     if (!playlist) {
@@ -142,6 +150,14 @@ Stored<WorkChange::Around> LibraryRepository::around() const {
         around.library.insert(works->value(0).toString());
     }
     works->finish();
+    auto excluded = database_.run(QStringLiteral("SELECT slug FROM personal_exclusion"));
+    if (!excluded) {
+        return std::unexpected(excluded.error());
+    }
+    while (excluded->next()) {
+        around.excluded.insert(excluded->value(0).toString());
+    }
+    excluded->finish();
     auto franchises = database_.run(QStringLiteral("SELECT id, title FROM franchise"));
     if (!franchises) {
         return std::unexpected(franchises.error());
@@ -220,55 +236,112 @@ Stored<WorkChange> LibraryRepository::change(const QString& slug,
     return change;
 }
 
-Stored<bool> LibraryRepository::comesWithOthers(const QString& slug,
-                                                const WorkChange::Around& around) const {
-    const auto followed = followedSlugs();
-    if (!followed) {
-        return std::unexpected(followed.error());
+// What a person expects of undoing: the library as if the works had never joined it, but for what
+// they did by hand meanwhile. So a work stays when it was there before; when it is the person's,
+// who did something to it or put it there; and when one of those, or another that stays with them,
+// brings it, as its refresh would. The rest of what these works and their franchises added goes.
+Stored<QStringList> LibraryRepository::cameWith(const QStringList& works,
+                                                const WorkChange::Around& before,
+                                                bool linked) const {
+    // All that the relations reach from them.
+    auto relations = database_.prepare(
+        QStringLiteral("SELECT target_slug FROM anime_relation WHERE source_slug = ? UNION SELECT "
+                       "source_slug FROM anime_relation WHERE target_slug = ?"));
+    if (!relations) {
+        return std::unexpected(relations.error());
     }
-    auto links = database_.run(QStringLiteral("SELECT source_slug, target_slug FROM anime_relation "
-                                              "WHERE source_slug = ? OR target_slug = ?"),
-                               {slug, slug});
-    if (!links) {
-        return std::unexpected(links.error());
+    QStringList reached = works;
+    QSet<QString> seen(works.begin(), works.end());
+    QHash<QString, QStringList> links;
+    for (qsizetype next = 0; next < reached.size(); ++next) {
+        const auto slug = reached[next];
+        if (auto done = database_.execute(*relations, {slug, slug}); !done) {
+            return std::unexpected(done.error());
+        }
+        while (relations->next()) {
+            const auto other = relations->value(0).toString();
+            links[slug].append(other);
+            if (!seen.contains(other)) {
+                seen.insert(other);
+                reached.append(other);
+            }
+        }
+        relations->finish();
     }
-    while (links->next()) {
-        const std::pair link{links->value(0).toString(), links->value(1).toString()};
-        const auto& other = link.first == slug ? link.second : link.first;
-        if (!around.relations.contains(link) && around.library.contains(other) &&
-            followed->contains(other)) {
-            return true;
+    auto rows = database_.run(
+        QStringLiteral(
+            "SELECT a.slug, a.in_library, %1, a.watch_later, a.notify = 1 OR a.auto_download = 1 "
+            "FROM anime a WHERE a.slug IN (SELECT value FROM json_each(?)) AND (a.in_library = 1 "
+            "OR a.slug IN (SELECT slug FROM personal_exclusion))")
+            .arg(QLatin1StringView(kUntouched) + QLatin1StringView(linked ? "" : kNoFiles)),
+        {listOf(reached)});
+    if (!rows) {
+        return std::unexpected(rows.error());
+    }
+    QSet<QString> came;
+    QSet<QString> bring; // the person's, and followed
+    QSet<QString> since; // all that joined, though they are theirs now, or out
+    while (rows->next()) {
+        const auto slug = rows->value(0).toString();
+        const bool joined = !before.library.contains(slug);
+        const bool there = rows->value(1).toBool();
+        if (joined && (there || !before.excluded.contains(slug))) {
+            since.insert(slug);
+        }
+        if (!there) {
+            continue;
+        }
+        if (joined && rows->value(2).toBool()) {
+            came.insert(slug);
+            continue;
+        }
+        // One that joined was followed as it did, though its notices are off now.
+        if (!rows->value(3).toBool() && (joined || rows->value(4).toBool())) {
+            bring.insert(slug);
         }
     }
-    return false;
+    // Those of `came` that `from` bring, one after another, `through` others too.
+    const auto follow = [&](QStringList from, QSet<QString> through) {
+        QStringList brought;
+        for (qsizetype next = 0; next < from.size(); ++next) {
+            const auto others = links.value(from[next]);
+            for (const auto& other : others) {
+                const bool passes = through.remove(other);
+                if (!before.excluded.contains(other) && came.remove(other)) {
+                    from.append(other);
+                    brought.append(other);
+                } else if (passes) {
+                    from.append(other);
+                }
+            }
+        }
+        return brought;
+    };
+    follow(bring.values(), {}); // these stay
+    QStringList out;
+    for (const auto& work : works) {
+        if (came.remove(work)) {
+            out.append(work);
+        }
+    }
+    return out + follow(works, since);
 }
 
-Stored<std::optional<WorkChange>>
-LibraryRepository::joinOf(const AddedWork& work, const WorkChange::Around& around) const {
-    auto untouched = database_.run(
-        QStringLiteral("SELECT 1 FROM anime a WHERE a.slug = ? AND a.in_library = 1 AND "
-                       "a.added_at = ? AND a.archived = 0 AND a.notify = 1 AND %1 AND NOT EXISTS "
-                       "(SELECT 1 FROM "
-                       "franchise_member m WHERE m.slug = a.slug AND m.manual = 1)")
-            .arg(QLatin1StringView(kUntouched)),
-        {work.slug, work.at});
-    if (!untouched) {
-        return std::unexpected(untouched.error());
+Stored<QStringList> LibraryRepository::takeOut(const QStringList& works,
+                                               const WorkChange::Around& before) {
+    QStringList out;
+    auto stored = database_.transaction([&]() -> Stored<void> {
+        auto left = leave(works, before);
+        if (!left) {
+            return std::unexpected(left.error());
+        }
+        out = std::move(*left);
+        return {};
+    });
+    if (!stored) {
+        return std::unexpected(stored.error());
     }
-    if (!untouched->next()) {
-        return std::nullopt;
-    }
-    untouched->finish();
-    auto now = rowsOf(work.slug);
-    if (!now) {
-        return std::unexpected(now.error());
-    }
-    WorkChange change{
-        .slug = work.slug, .before = *now, .after = std::move(*now), .around = around};
-    change.before.anime[kInLibrary] = 0;
-    change.before.anime[kAddedAt] = QVariant();
-    change.before.excluded = work.excluded;
-    return change;
+    return out;
 }
 
 Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
@@ -352,6 +425,18 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
                 return done;
             }
         }
+        if (!goes_on && !before.byHand && after.byHand) {
+            if (auto done = database_.run(
+                    QStringLiteral("DELETE FROM maintenance WHERE name = 'by_hand/' || ?"), {slug});
+                !done) {
+                return std::unexpected(done.error());
+            }
+        }
+        if (before.byHand && !after.byHand) {
+            if (auto done = markByHand(slug); !done) {
+                return done;
+            }
+        }
         if (!goes_on && before.excluded != after.excluded) {
             if (auto done = database_.run(
                     before.excluded
@@ -373,7 +458,15 @@ Stored<QStringList> LibraryRepository::undo(const WorkChange& change) {
         if (auto done = UpNext::putBack(database_, taken); !done) {
             return done;
         }
-        return goes_on || !around ? Stored<void>() : takeOutBrought(change, out);
+        if (goes_on || !around) {
+            return {};
+        }
+        auto left = leave({slug}, *around, {slug});
+        if (!left) {
+            return std::unexpected(left.error());
+        }
+        out = std::move(*left);
+        return {};
     });
     if (!stored) {
         return std::unexpected(stored.error());
@@ -576,158 +669,225 @@ Stored<void> LibraryRepository::undoEpisodes(const WorkChange& change, const Wor
     return {};
 }
 
-Stored<void> LibraryRepository::takeOutBrought(const WorkChange& change, QStringList& out) {
-    const auto& slug = change.slug;
-    const auto& around = *change.around;
-    auto group = database_.run(
-        QStringLiteral("SELECT f.id, f.title, EXISTS(SELECT 1 FROM franchise_member WHERE "
-                       "franchise_id = f.id AND manual = 1) FROM franchise_member m JOIN "
-                       "franchise f ON f.id = m.franchise_id WHERE m.slug = ? AND m.included = 1"),
-        {slug});
-    if (!group) {
-        return std::unexpected(group.error());
+Stored<QStringList> LibraryRepository::leave(const QStringList& works,
+                                             const WorkChange::Around& before, QStringList gone) {
+    const bool just_made = !gone.isEmpty();
+    auto out = cameWith(works, before);
+    if (!out) {
+        return out;
     }
-    if (group->next()) {
-        const auto id = group->value(0).toLongLong();
-        const auto title = group->value(1).toString();
-        const bool manual = group->value(2).toBool();
-        group->finish();
-        // The app put them there with it, nobody has touched them since, and no other work the
-        // library follows is what brings them, one after another.
-        auto brought = database_.run(
-            QStringLiteral("SELECT a.slug, %1 FROM franchise_member m JOIN anime a ON a.slug = "
-                           "m.slug WHERE m.franchise_id = ? AND m.included = 1 AND m.manual = 0 "
-                           "AND a.in_library = 1 AND a.slug <> ?")
-                .arg(QLatin1StringView(kUntouched)),
-            {id, slug});
-        if (!brought) {
-            return std::unexpected(brought.error());
+    gone += *out;
+    const auto going = listOf(*out);
+    for (const auto& sql :
+         {QStringLiteral("UPDATE anime SET in_library = 0, archived = 0, notify = 1, added_at = "
+                         "NULL WHERE slug IN (SELECT value FROM json_each(?))"),
+          QStringLiteral("UPDATE episode SET is_new = 0 WHERE is_new = 1 AND slug IN (SELECT "
+                         "value FROM json_each(?))")}) {
+        if (auto done = database_.run(sql, {going}); !done) {
+            return std::unexpected(done.error());
         }
-        const auto followed = followedSlugs();
-        if (!followed) {
-            return std::unexpected(followed.error());
-        }
-        QStringList others;
-        QHash<QString, QSet<QString>> linked;
-        QStringList reached;
-        while (brought->next()) {
-            const auto other = brought->value(0).toString();
-            if (around.library.contains(other)) {
-                continue;
-            }
-            auto links = database_.run(
-                QStringLiteral("SELECT target_slug FROM anime_relation WHERE source_slug = ? "
-                               "UNION SELECT source_slug FROM anime_relation WHERE target_slug = "
-                               "?"),
-                {other, other});
-            if (!links) {
-                return std::unexpected(links.error());
-            }
-            bool stays = !brought->value(1).toBool();
-            while (links->next()) {
-                const auto link = links->value(0).toString();
-                linked[other].insert(link);
-                // The work itself, taken back, is not one of these, unless something done since
-                // keeps it followed: then it goes on bringing them.
-                stays = stays || (around.library.contains(link) && followed->contains(link));
-            }
-            (stays ? reached : others).append(other);
-        }
-        brought->finish();
-        for (qsizetype next = 0; next < reached.size(); ++next) {
-            const auto from = reached[next];
-            const auto along = std::ranges::stable_partition(
-                others, [&](const QString& other) { return !linked[other].contains(from); });
-            reached.append(QStringList(along.begin(), along.end()));
-            others.erase(along.begin(), along.end());
-        }
-        out = others;
-        for (const auto& other : std::as_const(out)) {
+    }
+    if (auto ended = change_log_.endJoins(*out); !ended) {
+        return std::unexpected(ended.error());
+    }
+    for (const auto& slug : std::as_const(*out)) {
+        if (before.excluded.contains(slug)) {
             if (auto done = database_.run(
-                    QStringLiteral("UPDATE anime SET in_library = 0, archived = 0, notify = 1, "
-                                   "added_at = NULL WHERE slug = ?"),
-                    {other});
+                    QStringLiteral("INSERT OR IGNORE INTO personal_exclusion(slug) VALUES (?)"),
+                    {slug});
                 !done) {
                 return std::unexpected(done.error());
             }
-            if (auto ended = change_log_.endJoin(other); !ended) {
-                return ended;
-            }
-            if (auto seen = clearNew(other); !seen) {
-                return seen;
-            }
         }
-        for (const auto& member : out + QStringList{slug}) {
-            if (!around.members.contains({id, member})) {
-                if (auto done = database_.run(QStringLiteral("DELETE FROM franchise_member WHERE "
-                                                             "franchise_id = ? AND slug = ? AND "
-                                                             "manual = 0"),
-                                              {id, member});
-                    !done) {
-                    return std::unexpected(done.error());
-                }
-            }
+    }
+    // Saved for later since, a work is not of a franchise and has no relations: as if it had
+    // joined for that.
+    auto waiting = database_.run(
+        QStringLiteral("SELECT slug FROM anime WHERE in_library = 1 AND watch_later = 1"));
+    if (!waiting) {
+        return std::unexpected(waiting.error());
+    }
+    QSet<QString> later;
+    auto ungrouped = gone;
+    while (waiting->next()) {
+        const auto slug = waiting->value(0).toString();
+        later.insert(slug);
+        if (!before.library.contains(slug)) {
+            ungrouped.append(slug);
         }
-        // Two of those left may be one after the other, whichever came first.
-        auto left = database_.run(QStringLiteral(R"sql(
-SELECT EXISTS(
-  SELECT 1 FROM anime_relation r
-  JOIN franchise_member a ON a.slug = r.source_slug AND a.included = 1
-  JOIN franchise_member b ON b.slug = r.target_slug AND b.included = 1
-  WHERE a.franchise_id = ? AND b.franchise_id = ?)
-)sql"),
-                                  {id, id});
-        if (!left) {
-            return std::unexpected(left.error());
+    }
+    waiting->finish();
+    const auto all = listOf(ungrouped);
+    QJsonArray ids;
+    for (const auto id : before.franchises.keys()) {
+        ids.append(id);
+    }
+    const auto known = QString::fromUtf8(QJsonDocument(ids).toJson(QJsonDocument::Compact));
+    // Those of them; and any made since then, that one taken out by hand may have held together.
+    auto groups = database_.run(
+        QStringLiteral("SELECT DISTINCT franchise_id FROM franchise_member WHERE included = 1 AND "
+                       "(slug IN (SELECT value FROM json_each(?)) OR (NOT ? AND franchise_id NOT "
+                       "IN (SELECT value FROM json_each(?))))"),
+        {all, just_made, known});
+    if (!groups) {
+        return std::unexpected(groups.error());
+    }
+    QList<qint64> franchises;
+    while (groups->next()) {
+        franchises.append(groups->value(0).toLongLong());
+    }
+    groups->finish();
+    for (const auto id : std::as_const(franchises)) {
+        if (auto done = ungroup(id, ungrouped, before, just_made); !done) {
+            return std::unexpected(done.error());
         }
-        left->next();
-        const bool stays = !reached.isEmpty() || left->value(0).toBool();
-        left->finish();
-        if (const auto was = around.franchises.constFind(id); was != around.franchises.cend()) {
-            if (!manual && *was != title) {
-                if (auto done = database_.run(
-                        QStringLiteral("UPDATE franchise SET title = ? WHERE id = ?"), {*was, id});
-                    !done) {
-                    return std::unexpected(done.error());
-                }
-            }
-        } else if (!manual && !stays) {
-            if (auto done =
-                    database_.run(QStringLiteral("DELETE FROM franchise WHERE id = ?"), {id});
-                !done) {
-                return std::unexpected(done.error());
-            }
-        } else if (auto synced = syncAutoFranchiseTitle(id); !synced) {
-            return synced;
+    }
+    // One made since then is not of a single work, unless it is the person's; or, of a change just
+    // made, that work came with it and they have made it theirs.
+    auto single = database_.run(
+        QStringLiteral("SELECT f.id, MAX(m.slug) FROM franchise f LEFT JOIN franchise_member m ON "
+                       "m.franchise_id = f.id AND m.included = 1 WHERE f.id NOT IN (SELECT value "
+                       "FROM json_each(?)) GROUP BY f.id HAVING COUNT(m.slug) < 2 AND "
+                       "COALESCE(MAX(m.manual), 0) = 0"),
+        {known});
+    if (!single) {
+        return std::unexpected(single.error());
+    }
+    QList<qint64> over;
+    while (single->next()) {
+        const auto slug = single->value(1).toString();
+        if (!just_made || slug.isEmpty() || before.library.contains(slug)) {
+            over.append(single->value(0).toLongLong());
+        }
+    }
+    single->finish();
+    for (const auto id : std::as_const(over)) {
+        if (auto done = database_.run(QStringLiteral("DELETE FROM franchise WHERE id = ?"), {id});
+            !done) {
+            return std::unexpected(done.error());
         }
     }
     // The library keeps the relations only of what it follows.
-    for (const auto& work : out + QStringList{slug}) {
-        auto links = database_.run(QStringLiteral("SELECT source_slug, target_slug FROM "
-                                                  "anime_relation WHERE source_slug = ? OR "
-                                                  "target_slug = ?"),
-                                   {work, work});
-        if (!links) {
-            return std::unexpected(links.error());
-        }
-        QList<std::pair<QString, QString>> fresh;
-        while (links->next()) {
-            std::pair link{links->value(0).toString(), links->value(1).toString()};
-            if (!around.relations.contains(link)) {
-                fresh.append(std::move(link));
-            }
-        }
-        links->finish();
-        for (const auto& [source, target] : std::as_const(fresh)) {
-            if (auto done = database_.run(QStringLiteral("DELETE FROM anime_relation WHERE "
-                                                         "source_slug = ? AND target_slug = ?"),
-                                          {source, target});
-                !done) {
-                return std::unexpected(done.error());
-            }
+    auto relations = database_.run(
+        QStringLiteral("SELECT source_slug, target_slug FROM anime_relation WHERE source_slug IN "
+                       "(SELECT value FROM json_each(?)) OR target_slug IN (SELECT value FROM "
+                       "json_each(?))"),
+        {all, all});
+    if (!relations) {
+        return std::unexpected(relations.error());
+    }
+    QList<std::pair<QString, QString>> fresh;
+    while (relations->next()) {
+        std::pair link{relations->value(0).toString(), relations->value(1).toString()};
+        // One that is followed says again whose sequel is the one that waits.
+        const bool followed = !gone.contains(link.first) && !gone.contains(link.second) &&
+                              !(later.contains(link.first) && later.contains(link.second));
+        if (!followed && !before.relations.contains(link)) {
+            fresh.append(std::move(link));
         }
     }
-    return {};
+    relations->finish();
+    for (const auto& [source, target] : std::as_const(fresh)) {
+        if (auto done = database_.run(QStringLiteral("DELETE FROM anime_relation WHERE "
+                                                     "source_slug = ? AND target_slug = ?"),
+                                      {source, target});
+            !done) {
+            return std::unexpected(done.error());
+        }
+    }
+    return out;
+}
+
+Stored<void> LibraryRepository::ungroup(qint64 franchise, const QStringList& gone,
+                                        const WorkChange::Around& before, bool just_made) {
+    auto members = database_.run(QStringLiteral("SELECT slug, included, manual FROM "
+                                                "franchise_member WHERE franchise_id = ?"),
+                                 {franchise});
+    if (!members) {
+        return std::unexpected(members.error());
+    }
+    bool manual = false;
+    QStringList stay; // there before, or the person's
+    QStringList out;
+    QSet<QString> joined; // since
+    while (members->next()) {
+        const auto slug = members->value(0).toString();
+        const bool by_hand = members->value(2).toBool();
+        manual = manual || by_hand;
+        if (!members->value(1).toBool()) {
+            continue;
+        }
+        if (by_hand || before.members.contains({franchise, slug})) {
+            stay.append(slug);
+        } else if (gone.contains(slug)) {
+            out.append(slug);
+        } else if (just_made && !before.library.contains(slug)) {
+            stay.append(slug);
+        } else {
+            joined.insert(slug);
+        }
+    }
+    members->finish();
+    const auto all = listOf(stay + out + joined.values());
+    auto relations = database_.run(
+        QStringLiteral("SELECT source_slug, target_slug FROM anime_relation WHERE source_slug IN "
+                       "(SELECT value FROM json_each(?)) AND target_slug IN (SELECT value FROM "
+                       "json_each(?))"),
+        {all, all});
+    if (!relations) {
+        return std::unexpected(relations.error());
+    }
+    QHash<QString, QStringList> links;
+    while (relations->next()) {
+        const auto source = relations->value(0).toString();
+        const auto target = relations->value(1).toString();
+        links[source].append(target);
+        links[target].append(source);
+    }
+    relations->finish();
+    const auto follow = [&](QStringList& from) {
+        for (qsizetype next = 0; next < from.size(); ++next) {
+            const auto others = links.value(from[next]);
+            for (const auto& other : others) {
+                if (joined.remove(other)) {
+                    from.append(other);
+                }
+            }
+        }
+    };
+    if (stay.isEmpty()) {
+        // Made since then, it goes on being that of two that are one after the other.
+        const auto pair = std::ranges::find_if(joined, [&](const QString& slug) {
+            const auto others = links.value(slug);
+            return std::ranges::any_of(
+                others, [&](const QString& other) { return joined.contains(other); });
+        });
+        if (pair != joined.end()) {
+            stay.append(*pair);
+            joined.erase(pair);
+        }
+    }
+    const auto there = stay.size();
+    follow(stay);
+    follow(out);
+    const auto was = before.franchises.constFind(franchise);
+    if (!just_made && was == before.franchises.cend()) {
+        out += joined.values(); // nothing joins them to the rest
+        joined.clear();
+    }
+    if (auto done = database_.run(
+            QStringLiteral("DELETE FROM franchise_member WHERE franchise_id = ? AND manual = 0 AND "
+                           "slug IN (SELECT value FROM json_each(?))"),
+            {franchise, listOf(out)});
+        !done) {
+        return std::unexpected(done.error());
+    }
+    if (was != before.franchises.cend() && !manual && stay.size() == there && joined.isEmpty()) {
+        auto done = database_.run(QStringLiteral("UPDATE franchise SET title = ? WHERE id = ?"),
+                                  {*was, franchise});
+        return done ? Stored<void>() : std::unexpected(done.error());
+    }
+    return syncAutoFranchiseTitle(franchise);
 }
 
 } // namespace animehub::library

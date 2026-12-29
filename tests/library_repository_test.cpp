@@ -312,6 +312,24 @@ class LibraryRepositoryTest final : public QObject {
         return record && *record && (*record)->inLibrary;
     }
 
+    // As the app puts them there.
+    void join(const QString& slug) {
+        auto record = frieren();
+        record.slug = record.title = slug;
+        QVERIFY(repository_->saveSnapshot(record));
+        QVERIFY(repository_->setInLibrary(slug, true));
+    }
+    void group(qint64 franchise, const QString& slug) {
+        QVERIFY(database_->run(
+            QStringLiteral("INSERT INTO franchise_member(franchise_id, slug) VALUES (?, ?)"),
+            {franchise, slug}));
+    }
+    void relate(const QString& slug, const QString& next) {
+        QVERIFY(database_->run(
+            QStringLiteral("INSERT INTO anime_relation(source_slug, target_slug) VALUES (?, ?)"),
+            {slug, next}));
+    }
+
 private slots:
     void init() {
         auto opened = storage::Database::open(QStringLiteral(":memory:"));
@@ -3430,6 +3448,114 @@ private slots:
         QCOMPARE(list->at(1).members, QStringList{QStringLiteral("b-one")});
         QCOMPARE(list->at(2).title, QStringLiteral("gamma"));
         QVERIFY(list->at(2).members.isEmpty());
+    }
+
+    // Put there by hand, it stays whatever is undone; out of the library, that is forgotten.
+    void whatIsThereByHandStays() {
+        const auto before = repository_->around();
+        QVERIFY(before);
+        const auto record = frieren();
+        QVERIFY(repository_->saveSnapshot(record));
+        QVERIFY(repository_->join(record.slug));
+        QCOMPARE(*repository_->takeOut({record.slug}, *before), QStringList());
+        QVERIFY(repository_->setInLibrary(record.slug, false));
+        QVERIFY(repository_->setInLibrary(record.slug, true));
+        QCOMPARE(*repository_->takeOut({record.slug}, *before), QStringList{record.slug});
+    }
+
+    // Two that only one taken out by hand since kept together are not of the same franchise.
+    void oneTakenOutSinceHoldsNoFranchiseTogether() {
+        const auto before = repository_->around();
+        QVERIFY(before);
+        const QStringList saga{QStringLiteral("one"), QStringLiteral("two"),
+                               QStringLiteral("three"), QStringLiteral("four")};
+        for (const auto& slug : saga) {
+            join(slug);
+        }
+        for (qsizetype next = 1; next < saga.size(); ++next) {
+            relate(saga[next - 1], saga[next]);
+        }
+        QVERIFY(repository_->groupLinkedWorks());
+        QCOMPARE(repository_->franchises()->size(), 1);
+        QVERIFY(repository_->removePersonalRecord(saga[1]));
+        QVERIFY(repository_->markByHand(saga[0]));
+        QVERIFY(repository_->markByHand(saga[2]));
+        QCOMPARE(*repository_->takeOut({saga[1]}, *before), QStringList());
+        const auto left = *repository_->franchises();
+        QCOMPARE(left.size(), 1);
+        QCOMPARE(QSet<QString>(left[0].members.begin(), left[0].members.end()),
+                 (QSet{saga[2], saga[3]}));
+    }
+
+    // The franchise a work leaves is called as it was, whatever it would be called now.
+    void theFranchiseItLeavesKeepsItsName() {
+        const auto franchise = repository_->createFranchise(QStringLiteral("Before"));
+        QVERIFY(franchise);
+        for (const auto& slug : {QStringLiteral("one"), QStringLiteral("two")}) {
+            join(slug);
+            group(*franchise, slug);
+        }
+        const auto before = repository_->around();
+        QVERIFY(before);
+        join(QStringLiteral("three"));
+        group(*franchise, QStringLiteral("three"));
+        QVERIFY(repository_->takeOut({QStringLiteral("three")}, *before));
+        const auto left = repository_->franchises();
+        QCOMPARE(left->size(), 1);
+        QCOMPARE(left->first().title, QStringLiteral("Before"));
+        QCOMPARE(left->first().members.size(), 2);
+    }
+
+    // Two that are one after the other go on together without the one that put them so.
+    void theFranchiseOfTwoOutlivesTheOneThatMadeIt() {
+        const auto one = QStringLiteral("one");
+        const auto two = QStringLiteral("two");
+        const auto linked = QStringLiteral("linked");
+        join(one);
+        join(two);
+        const auto before = repository_->around();
+        QVERIFY(before);
+        QVERIFY(repository_->setFlag(one, Flag::Notify, false));
+        QVERIFY(repository_->setFlag(two, Flag::Notify, false));
+        join(linked);
+        const auto franchise = repository_->createFranchise(linked);
+        QVERIFY(franchise);
+        for (const auto& slug : {one, two, linked}) {
+            group(*franchise, slug);
+        }
+        relate(linked, one);
+        relate(one, two);
+        QCOMPARE(*repository_->takeOut({linked}, *before), QStringList{linked});
+        const auto left = repository_->franchises();
+        QCOMPARE(left->size(), 1);
+        QCOMPARE(left->first().title, one);
+        QCOMPARE(left->first().members, (QStringList{one, two}));
+    }
+
+    // It is done where the window is drawn: what it costs is the franchise's, not the library's.
+    void takingOutAFranchiseLooksAtNoOther() {
+        for (int other = 0; other < 300; ++other) {
+            join(QStringLiteral("other-%1").arg(other));
+        }
+        const auto before = repository_->around();
+        QVERIFY(before);
+        constexpr int kSeasons = 40;
+        for (int season = 0; season < kSeasons; ++season) {
+            join(QStringLiteral("season-%1").arg(season));
+            if (season > 0) {
+                relate(QStringLiteral("season-%1").arg(season - 1),
+                       QStringLiteral("season-%1").arg(season));
+            }
+        }
+        QVERIFY(repository_->groupLinkedWorks());
+        const auto statements = database_->statementCount();
+        const auto out = repository_->takeOut({QStringLiteral("season-7")}, *before);
+        const auto cost = database_->statementCount() - statements;
+        QVERIFY(out);
+        QCOMPARE(out->size(), kSeasons);
+        QCOMPARE(repository_->librarySlugs()->size(), 300);
+        QVERIFY(repository_->franchises()->isEmpty());
+        QVERIFY2(cost < 3 * kSeasons, qPrintable(QString::number(cost)));
     }
 };
 

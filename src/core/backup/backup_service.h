@@ -70,9 +70,8 @@ public:
     void link(const QList<FoundEpisode>& found, std::function<void(int)> gone_through,
               Done<QStringList> done, const LinkOrigin& origin = {});
     void undoLink(Done<UndoneLink> done);
-    void keepFromUndo(const QString& slug);
-    // The last links stay for good.
-    void keepLink();
+    // The last links are undone whole, or stay for good.
+    void forgetLastLink();
     // Reads the library's files at once, so that what it forgets right after is remembered.
     void watchFiles(Done<FilesNow> done);
     void dismissMissing();

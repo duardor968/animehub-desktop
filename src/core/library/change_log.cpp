@@ -1,5 +1,7 @@
 #include "change_log.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QTimeZone>
 
 #include <algorithm>
@@ -251,8 +253,11 @@ Stored<void> ChangeLog::join(const QString& slug, Since since) {
     return {};
 }
 
-Stored<void> ChangeLog::endJoin(const QString& slug) {
-    const auto ended = database_.run(u"DELETE FROM maintenance WHERE name = ?"_s, {kJoined + slug});
+Stored<void> ChangeLog::endJoins(const QStringList& slugs) {
+    const auto list = QJsonDocument(QJsonArray::fromStringList(slugs));
+    const auto ended = database_.run(
+        u"DELETE FROM maintenance WHERE name IN (SELECT ? || value FROM json_each(?))"_s,
+        {kJoined, QString::fromUtf8(list.toJson(QJsonDocument::Compact))});
     return ended ? Stored<void>{} : std::unexpected(ended.error());
 }
 

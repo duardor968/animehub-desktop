@@ -2104,6 +2104,23 @@ private slots:
         QVERIFY(undoLink(data_)->works.isEmpty());
     }
 
+    // What was linked last was so in the library there was, though the copy has those links too.
+    void aRestoredLibraryHasNothingToUndo() {
+        fill(data_, u"Obra"_s, 1, 1);
+        const auto video = path(u"Obra 1 - 01.mp4"_s);
+        write(video, "video");
+        QCOMPARE(linkFound(data_, {{.slug = u"obra-1"_s, .number = 1, .path = video, .size = 5}})
+                     ->size(),
+                 1);
+        QCOMPARE(lastLink(data_)->episodes, 1);
+        const auto copy = path(u"copy.ahbackup"_s);
+        QVERIFY(createCopy(data_, copy, BackupKind::Manual));
+        QVERIFY(stageRestore(data_, copy));
+        QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
+        QCOMPARE(linkedFiles(data_)->size(), 1);
+        QCOMPARE(lastLink(data_)->episodes, 0);
+    }
+
     // The disk with the videos was not connected, and then it was.
     void filesThatReturnAreLinkedAgain() {
         fill(data_, u"Obra"_s, 3, 2);

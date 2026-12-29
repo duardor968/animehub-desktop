@@ -83,9 +83,9 @@ Backed<SearchResult> searchFolder(const QString& data, const QString& folder,
 // Where a set of links comes from, to undo it later.
 struct LinkOrigin {
     QString folder;
-    QString downloads;               // the download folder there was, when linking also changes it
-    QList<library::AddedWork> added; // the works that joined the library for them
-    library::WorkChange::Around around; // the library but for them and what they brought
+    QString downloads; // the download folder there was, when linking also changes it
+    QStringList added; // the works found that were not in the library, which join it for them
+    std::optional<library::WorkChange::Around> before; // the library until then, if there are any
 };
 
 // Links the episodes found to their files, one by one while the library is in use, leaving out
@@ -99,21 +99,18 @@ Backed<QStringList> linkFound(const QString& data, const QList<FoundEpisode>& fo
 struct LastLink {
     QString folder;
     int episodes = 0; // of the ones it linked, those that still are; 0: nothing to undo
-    int added = 0;    // of the works that joined for them, those still in the library
+    int added = 0;    // of the works that joined for them, those that undoing it takes out
 };
 [[nodiscard]] Backed<LastLink> lastLink(const QString& data);
-
-// This work is in the library because the person put it there, whatever the last links brought.
-Backed<void> keepFromUndo(const QString& data, const QString& slug);
 
 struct UndoneLink {
     QStringList works;
     LinkOrigin origin;
 };
 // Leaves the episodes of the last linkFound() as they were before it, except those whose file
-// changed since.
+// changed since. It is still the last one until forgetLastLink(): the works it added are left.
 Backed<UndoneLink> undoLink(const QString& data);
-// Keeps the last links for good.
+// There is nothing to undo any more.
 void forgetLastLink(const QString& data);
 
 } // namespace animehub::backup

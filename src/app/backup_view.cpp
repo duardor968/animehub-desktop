@@ -119,6 +119,10 @@ QString reasonText(backup::NotRecognised reason) {
     return {};
 }
 
+BackupError unavailable(const storage::StorageError& error) {
+    return {BackupIssue::LibraryUnavailable, error.message, {}};
+}
+
 // Names compare as people read them: some systems store "é" as two characters.
 QString nameKey(const QString& name) {
     return name.normalized(QString::NormalizationForm_C).toCaseFolded();
@@ -160,15 +164,6 @@ BackupView::BackupView(backup::BackupService& service, library::LibraryService& 
                     QStringLiteral("No se pudo hacer la copia automática. ") + describe(error);
                 emit copiesChanged();
             });
-    connect(&library_, &library::LibraryService::joined, this, &BackupView::keepFromUndo);
-}
-
-void BackupView::keepFromUndo(const QString& slug) {
-    if (slug == joining_)
-        return;
-    if (activity_ == Activity::Linking)
-        around_.library.insert(slug);
-    service_.keepFromUndo(slug);
 }
 
 bool BackupView::begin(Activity activity) {
@@ -678,19 +673,18 @@ void BackupView::linkFound(bool download_there) {
     if (!search_ || (search_->found.isEmpty() && !download_there) || !begin(Activity::Linking))
         return;
     download_there_ = download_there;
-    added_.clear();
-    around_ = {};
+    before_.reset();
     if (new_works_.isEmpty()) {
         link();
         return;
     }
-    auto around = library_.repository().around();
-    if (!around) {
-        const BackupError error{BackupIssue::LibraryUnavailable, around.error().message, {}};
+    auto before = library_.repository().around();
+    if (!before) {
+        const auto error = unavailable(before.error());
         finish(&error);
         return;
     }
-    around_ = std::move(*around);
+    before_ = std::move(*before);
     adding_ = std::make_unique<QObject>();
     // Queued: joining says it changed before its episodes are asked for.
     const auto told = [this](const QString& slug) {
@@ -715,31 +709,37 @@ void BackupView::addNext() {
         link();
         return;
     }
-    const auto& record = new_works_[progress_];
-    const auto known = library_.repository().anime(record.slug);
-    const bool there = !known || (*known && (*known)->inLibrary);
-    joining_ = record.slug;
-    auto added = library_.change(record.slug, [&] { return library_.add(record); });
-    joining_.clear();
-    if (!added) {
-        const BackupError error{BackupIssue::LibraryUnavailable, added.error().message, {}};
-        adding_.release()->deleteLater();
-        takeOut(added_, around_);
-        finish(&error);
+    const auto record = new_works_[progress_]; // whoever is told may stop it all
+    // It came with another of these, and the person took it out before its turn.
+    const auto excluded = library_.repository().isExcluded(record.slug);
+    if (excluded && *excluded && !before_->excluded.contains(record.slug)) {
+        advance(progress_ + 1);
+        if (adding_)
+            addNext();
         return;
     }
-    // Its franchise may have brought it already, with one of these. Not added here: one the person
-    // put there since the search, or that another work of theirs brings.
-    if (there && (around_.library.contains(record.slug) ||
-                  library_.repository().comesWithOthers(record.slug, around_).value_or(true)))
-        return;
-    added_.append(added->joined());
+    const auto added = excluded ? library_.addFound(record) : std::unexpected(excluded.error());
+    if (!added && adding_) {
+        adding_.release()->deleteLater();
+        (void)takeOutAdded();
+        const auto error = unavailable(added.error());
+        finish(&error);
+    }
 }
 
-void BackupView::takeOut(const QList<library::AddedWork>& works,
-                         const library::WorkChange::Around& around) {
-    if (const auto out = library_.takeOut(works, around); !out)
-        qWarning("backup: %s", qPrintable(out.error().message));
+QStringList BackupView::newSlugs() const {
+    QStringList slugs;
+    for (const auto& work : new_works_)
+        slugs.append(work.slug);
+    return slugs;
+}
+
+std::optional<BackupError> BackupView::takeOutAdded() {
+    if (!before_)
+        return std::nullopt;
+    if (const auto out = library_.takeOut(newSlugs(), *before_); !out)
+        return unavailable(out.error());
+    return std::nullopt;
 }
 
 void BackupView::link() {
@@ -748,17 +748,18 @@ void BackupView::link() {
         [this, download_there = download_there_,
          folder = search_->folder](const backup::Backed<QStringList>& works) {
             QString left_out;
+            auto error = takeOutAdded();
             if (works) {
                 if (download_there && !works->isEmpty())
                     settings_.setDownloadDirectory(folder);
                 changed(*works);
-                left_out = takeOutUnlinked(*works);
+                left_out = unlinkedText(*works);
                 search_.reset();
-            } else {
-                takeOut(added_, around_);
+            } else if (!error) {
+                // Stopped or failed, nothing changed and what was found is still there to link.
+                error = works.error();
             }
-            // Stopped or failed, nothing changed and what was found is still there to link.
-            finish(works ? nullptr : &works.error());
+            finish(error ? &*error : nullptr);
             emit searchChanged();
             refreshFiles();
             if (works)
@@ -768,11 +769,12 @@ void BackupView::link() {
         },
         {.folder = search_->folder,
          .downloads = download_there_ ? settings_.downloadDirectory() : QString(),
-         .added = added_,
-         .around = around_});
+         .added = newSlugs(),
+         .before = before_});
 }
 
-QString BackupView::takeOutUnlinked(const QStringList& linked) {
+QString BackupView::unlinkedText(const QStringList& linked) const {
+    const auto added = newSlugs();
     QSet<QString> gone; // whose videos are no longer as they were found
     QSet<QString> unread;
     for (const auto& episode : std::as_const(search_->found)) {
@@ -781,15 +783,10 @@ QString BackupView::takeOutUnlinked(const QStringList& linked) {
         const QFileInfo file(episode.path);
         if (!file.isFile() || file.size() != episode.size)
             gone.insert(episode.slug);
-        else if (std::ranges::contains(added_, episode.slug, &library::AddedWork::slug))
+        else if (added.contains(episode.slug))
             unread.insert(episode.slug);
     }
     unread.subtract(gone);
-    auto out = added_;
-    out.removeIf([&linked](const library::AddedWork& work) { return linked.contains(work.slug); });
-    auto around = around_;
-    around.library.unite({linked.begin(), linked.end()});
-    takeOut(out, around);
     const auto anime = [](qsizetype count) {
         return counted(count, QStringLiteral("anime"), QStringLiteral("animes"));
     };
@@ -813,36 +810,47 @@ void BackupView::changed(const QStringList& works) {
 }
 
 QString BackupView::linkedText() const {
-    if (last_link_.episodes == 0)
-        return {};
-    auto text = counted(last_link_.episodes, QStringLiteral("episodio enlazado"),
+    QStringList done;
+    if (last_link_.episodes > 0)
+        done << counted(last_link_.episodes, QStringLiteral("episodio enlazado"),
                         QStringLiteral("episodios enlazados"));
     if (last_link_.added > 0)
-        text += QStringLiteral(" y ") + counted(last_link_.added, QStringLiteral("anime añadido"),
-                                                QStringLiteral("animes añadidos"));
-    return text + QStringLiteral(" desde ") + QDir::toNativeSeparators(last_link_.folder);
+        done << counted(last_link_.added, QStringLiteral("anime añadido"),
+                        QStringLiteral("animes añadidos"));
+    return done.isEmpty() ? QString()
+                          : done.join(QStringLiteral(" y ")) + QStringLiteral(" desde ") +
+                                QDir::toNativeSeparators(last_link_.folder);
 }
 
 void BackupView::undoLink() {
-    if (last_link_.episodes == 0 || !begin(Activity::Undoing))
+    if (linkedText().isEmpty() || !begin(Activity::Undoing))
         return;
     service_.undoLink([this](const backup::Backed<backup::UndoneLink>& undone) {
+        std::optional<BackupError> error;
         if (undone) {
             changed(undone->works);
             const auto& origin = undone->origin;
-            takeOut(origin.added, origin.around);
             if (!origin.downloads.isEmpty() && settings_.downloadDirectory() == origin.folder)
                 settings_.setDownloadDirectory(origin.downloads);
+            if (origin.before) {
+                if (const auto out = library_.takeOut(origin.added, *origin.before); !out)
+                    error = unavailable(out.error());
+            }
+            // Until it is whole, there is something left to undo.
+            if (!error)
+                service_.forgetLastLink();
+        } else {
+            error = undone.error();
         }
-        finish(undone ? nullptr : &undone.error());
+        finish(error ? &*error : nullptr);
         refreshFiles();
     });
 }
 
 void BackupView::keepLink() {
-    if (last_link_.episodes == 0 || activity_ != Activity::None)
+    if (linkedText().isEmpty() || activity_ != Activity::None)
         return;
-    service_.keepLink();
+    service_.forgetLastLink();
     last_link_ = {};
     emit missingChanged();
 }
@@ -871,8 +879,8 @@ void BackupView::cancel() {
         emit searchChanged();
     } else if (adding_) {
         adding_.release()->deleteLater(); // it may be what called
-        takeOut(added_, around_);
-        finish();
+        const auto error = takeOutAdded();
+        finish(error ? &*error : nullptr);
     } else {
         service_.cancel();
     }

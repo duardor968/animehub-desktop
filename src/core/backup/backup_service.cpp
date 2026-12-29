@@ -335,15 +335,8 @@ void BackupService::undoLink(Done<UndoneLink> done) {
         std::move(done));
 }
 
-void BackupService::keepFromUndo(const QString& slug) {
-    pool_.start([data = data_, slug] {
-        if (const auto kept = backup::keepFromUndo(data, slug); !kept)
-            qWarning("last links: %s", qPrintable(kept.error().detail));
-    });
-}
-
-void BackupService::keepLink() {
-    pool_.start([data = data_] { forgetLastLink(data); });
+void BackupService::forgetLastLink() {
+    pool_.start([data = data_] { backup::forgetLastLink(data); });
 }
 
 void BackupService::watchFiles(Done<FilesNow> done) {

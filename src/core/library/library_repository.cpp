@@ -435,7 +435,7 @@ Stored<LibraryRepository::Place> LibraryRepository::placeOf(const QString& slug)
                : Place{};
 }
 
-Stored<void> LibraryRepository::moving(const QString& slug,
+Stored<void> LibraryRepository::moving(const QString& slug, By by,
                                        const std::function<Stored<void>()>& act) {
     const auto was = placeOf(slug);
     if (!was) {
@@ -448,13 +448,24 @@ Stored<void> LibraryRepository::moving(const QString& slug,
     if (!is) {
         return std::unexpected(is.error());
     }
+    if (auto marked = by == By::Person ? markByHand(slug) : Stored<void>(); !marked) {
+        return marked;
+    }
     const bool begins = (is->inLibrary && !was->inLibrary) || (is->followed && !was->followed);
     return begins ? change_log_.join(slug, change_log_.now()) : Stored<void>();
 }
 
-Stored<void> LibraryRepository::join(const QString& slug) {
+Stored<void> LibraryRepository::join(const QString& slug, By by) {
     return database_.transaction(
-        [&] { return moving(slug, [&] { return setInLibrary(slug, true); }); });
+        [&] { return moving(slug, by, [&] { return setInLibrary(slug, true); }); });
+}
+
+Stored<void> LibraryRepository::markByHand(const QString& slug) {
+    auto marked = database_.run(
+        QStringLiteral("INSERT OR IGNORE INTO maintenance(name, done_at) SELECT 'by_hand/' || "
+                       "slug, ? FROM anime WHERE slug = ? AND in_library = 1"),
+        {nowMs(), slug});
+    return marked ? Stored<void>() : std::unexpected(marked.error());
 }
 
 Stored<void> LibraryRepository::setInLibrary(const QString& slug, bool in_library) {
@@ -481,12 +492,17 @@ Stored<void> LibraryRepository::setInLibrary(const QString& slug, bool in_librar
     if (result->numRowsAffected() == 0) {
         return std::unexpected(StorageError{QStringLiteral("unknown anime %1").arg(slug)});
     }
-    return {};
+    if (in_library) {
+        return {};
+    }
+    const auto unmarked = database_.run(
+        QStringLiteral("DELETE FROM maintenance WHERE name = 'by_hand/' || ?"), {slug});
+    return unmarked ? Stored<void>() : std::unexpected(unmarked.error());
 }
 
 Stored<void> LibraryRepository::setFlag(const QString& slug, Flag flag, bool value) {
     return database_.transaction([&] {
-        return moving(slug, [&]() -> Stored<void> {
+        return moving(slug, By::Person, [&]() -> Stored<void> {
             const auto result = database_.run(
                 QStringLiteral("UPDATE anime SET %1 = ? WHERE slug = ?").arg(columnFor(flag)),
                 {value ? 1 : 0, slug});
@@ -531,7 +547,7 @@ Stored<void> LibraryRepository::setNote(const QString& slug, const QString& note
 
 Stored<void> LibraryRepository::setWatchLater(const QString& slug, bool value) {
     return database_.transaction([&] {
-        return moving(slug, [&]() -> Stored<void> {
+        return moving(slug, By::Person, [&]() -> Stored<void> {
             auto result = database_.run(
                 QStringLiteral(
                     "UPDATE anime SET watch_later = ? WHERE slug = ? AND in_library = 1"),
@@ -1269,7 +1285,7 @@ Stored<void> LibraryRepository::leaveWatchLater(const QString& slug) {
         return {};
     }
     later->finish();
-    return moving(slug, [&]() -> Stored<void> {
+    return moving(slug, By::Person, [&]() -> Stored<void> {
         auto result = database_.run(
             QStringLiteral("UPDATE anime SET watch_later = 0 WHERE slug = ?"), {slug});
         return result ? Stored<void>() : std::unexpected(result.error());
@@ -1463,15 +1479,23 @@ Stored<QList<std::tuple<QString, double, QString>>> LibraryRepository::episodeFi
     return files;
 }
 
+Stored<bool> LibraryRepository::isExcluded(const QString& slug) const {
+    auto found =
+        database_.run(QStringLiteral("SELECT 1 FROM personal_exclusion WHERE slug = ?"), {slug});
+    return found ? Stored<bool>(found->next()) : std::unexpected(found.error());
+}
+
 Stored<void> LibraryRepository::setArchived(const QString& slug, bool archived) {
-    auto result = database_.run(
-        QStringLiteral("UPDATE anime SET archived = ? WHERE slug = ? AND in_library = 1"),
-        {archived ? 1 : 0, slug});
-    if (!result)
-        return std::unexpected(result.error());
-    if (!result->numRowsAffected())
-        return std::unexpected(StorageError{QStringLiteral("unknown personal anime")});
-    return {};
+    return database_.transaction([&]() -> Stored<void> {
+        auto result = database_.run(
+            QStringLiteral("UPDATE anime SET archived = ? WHERE slug = ? AND in_library = 1"),
+            {archived ? 1 : 0, slug});
+        if (!result)
+            return std::unexpected(result.error());
+        if (!result->numRowsAffected())
+            return std::unexpected(StorageError{QStringLiteral("unknown personal anime")});
+        return markByHand(slug);
+    });
 }
 
 Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
@@ -1492,6 +1516,7 @@ Stored<void> LibraryRepository::removePersonalRecord(const QString& slug) {
               QStringLiteral("DELETE FROM episode_file WHERE slug = ?"),
               QStringLiteral("DELETE FROM viewing WHERE slug = ?"),
               QStringLiteral("DELETE FROM up_next WHERE slug = ?"),
+              QStringLiteral("DELETE FROM maintenance WHERE name = 'by_hand/' || ?"),
               QStringLiteral(
                   "UPDATE episode SET state = 0, position_ms = 0, duration_ms = 0, state_at = "
                   "NULL, is_new = 0, file_path = NULL, file_size = NULL WHERE slug = ?"),
@@ -1889,7 +1914,7 @@ LibraryRepository::discoverFranchiseRelations(const api::AnimeDetail& detail,
                 {admission.group, admission.slug});
             if (!member)
                 return std::unexpected(member.error());
-            const auto admitted = moving(admission.slug, [&]() -> Stored<void> {
+            const auto admitted = moving(admission.slug, By::App, [&]() -> Stored<void> {
                 auto personal = database_.run(
                     QStringLiteral(
                         "UPDATE anime SET archived = CASE WHEN in_library = 1 THEN archived ELSE ? "
@@ -2060,7 +2085,7 @@ Stored<GroupLinkedResult> LibraryRepository::groupLinkedWorks() {
                 if (!free.value(slug).seed) {
                     // Promote linked non-library installment into the library, clearing stale
                     // pre-BFS `refreshed_at` stubs so BFS fetches their detail & episodes ASAP.
-                    const auto promoted = moving(slug, [&]() -> Stored<void> {
+                    const auto promoted = moving(slug, By::App, [&]() -> Stored<void> {
                         auto written = database_.run(
                             QStringLiteral(
                                 "UPDATE anime SET archived = ?, notify = ?, auto_download = 0, "
