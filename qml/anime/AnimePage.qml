@@ -38,9 +38,11 @@ Item {
     readonly property real leftZone: Math.max(0, (ApplicationWindow.window?.width ?? width) - width)
     readonly property bool hasBanner: String(view.backdropUrl) !== ""
     // Cinematic on a tall window, no more than it needs on a low one: the episodes are what the
-    // person comes for.
+    // person comes for. Of the window, not of the page: the download bar, once it comes, takes its
+    // room from the page, and what was pressed stays under the pointer.
     function heroHeight(needed) {
-        return Math.round(Math.max(needed, Math.min(height * (hasBanner ? 0.48 : 0.40), hasBanner ? 480 : 380)))
+        const tall = ApplicationWindow.window?.height ?? height
+        return Math.round(Math.max(needed, Math.min(tall * (hasBanner ? 0.48 : 0.40), hasBanner ? 480 : 380)))
     }
     readonly property real scrolledBy: list.contentY - list.originY
 

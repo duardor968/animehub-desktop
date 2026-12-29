@@ -584,6 +584,7 @@ AnimeView::Summary AnimeView::summarize() const {
         const bool watched = episode.state == WatchState::Watched;
         summary.watched += watched ? 1 : 0;
         summary.watching = summary.watching || episode.state == WatchState::Watching;
+        summary.toStore += !watched && episode.filePath.isEmpty() ? 1 : 0;
         if (!episode.filePath.isEmpty()) {
             ++summary.onDisk;
             summary.diskBytes += episode.fileSize;
@@ -1045,6 +1046,44 @@ QString AnimeView::missingText() const {
         static_cast<int>(numbers.size()));
 }
 
+QStringList AnimeView::downloadTexts() const {
+    const int count = summary_.toStore;
+    if (count == 0) {
+        return {};
+    }
+    if (single()) {
+        return {filmText(requests_.later()), filmText(false),
+                QStringLiteral("Reanudar la descarga"), QStringLiteral("Reintentar la descarga")};
+    }
+    const auto what = count == 1 ? QStringLiteral("ep. ") + display::episodeNumber(lastNumber())
+                                 : QStringLiteral("restantes");
+    return {display::downloadLabel(requests_.later(), what, count == 1 ? 0 : count),
+            display::downloadLabel(false, what, count == 1 ? 0 : count),
+            QStringLiteral("Reanudar descargas"), QStringLiteral("Reintentar fallidos")};
+}
+
+QStringList AnimeView::transferTexts() const {
+    const int count = summary_.toStore;
+    if (count == 0) {
+        return {};
+    }
+    if (single()) {
+        return {QStringLiteral("Para más tarde"), QStringLiteral("Buscando el archivo…"),
+                QStringLiteral("En pausa · ") + percent(1)};
+    }
+    return {QStringLiteral("Para más tarde · %1").arg(count),
+            QStringLiteral("Descargando · %1/%1").arg(count),
+            QStringLiteral("Buscando el archivo…"),
+            display::shortEpisode(lastNumber()) + QStringLiteral(" · Descargando")};
+}
+
+QString AnimeView::filmText(bool later) const {
+    return display::downloadLabel(
+        later, source().category.startsWith(QStringLiteral("Pel"), Qt::CaseInsensitive)
+                   ? QStringLiteral("película")
+                   : QString());
+}
+
 // "Descargar ep. 9", or a work of one file by what it is.
 QString AnimeView::downloadText(double number) const {
     const bool later = requests_.later() && !episodes_.task(number);
@@ -1052,10 +1091,7 @@ QString AnimeView::downloadText(double number) const {
         return display::downloadLabel(later,
                                       QStringLiteral("ep. ") + display::episodeNumber(number));
     }
-    return display::downloadLabel(
-        later, source().category.startsWith(QStringLiteral("Pel"), Qt::CaseInsensitive)
-                   ? QStringLiteral("película")
-                   : QString());
+    return filmText(later);
 }
 
 // A verb and what it acts on: "Ver ep. 9", "Descargar todo (8)", or "Reanudar la descarga".
@@ -1274,9 +1310,9 @@ QVariantList AnimeView::figures() const {
         figures.append(waiting ? retryable(shown) : shown);
     } else if (summary_.held > 0) {
         const auto state = QStringLiteral("Para más tarde");
-        figures.append(figure(
-            QStringLiteral("Descarga"),
-            single() ? state : state + QStringLiteral(" · ") + display::episodes(summary_.held)));
+        figures.append(
+            figure(QStringLiteral("Descarga"),
+                   single() ? state : state + QStringLiteral(" · %1").arg(summary_.held)));
     }
     if (single()) {
         if (!list.isEmpty() && list.first().state == WatchState::Watching &&

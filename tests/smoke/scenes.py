@@ -873,6 +873,28 @@ def adding(app, shot):
     shot(app, "card-menu")
 
 
+@group("adding-button", transfers=True, settings={"downloads/queueRunning": "false"})
+def adding_button(app, shot):
+    """The button of the page with each word of the setting, and once it is pressed."""
+    app.anime("Origami Senki")
+    button = {"id": "AnimeActions.download"}
+    for name, starts in (("starts", "true"), ("later", "false")):
+        app.js(f"app.settings.enqueueStartsQueue = {starts}")
+        app.settle()
+        shot(app, f"{name}")
+        app.hover(**button)
+        shot(app, f"{name}-hover")
+        app.hover(name="pageTitle")
+        app.js("forceActiveFocus(Qt.TabFocusReason)", **button)
+        shot(app, f"{name}-focus")
+        app.click(**button)
+        app.until("the notice", lambda: app.sees("Deshacer"))
+        app.js("hide()", type="Toast")
+        shot(app, f"{name}-added")
+        app.js("page.view.cancelSeries(true)", **ANIME)
+        app.settle()
+
+
 @group("adding-paused", transfers=True, settings={"downloads/queueRunning": "false"})
 def adding_paused(app, shot):
     """The longest that the notice says: a long title in a paused queue, with its way out."""

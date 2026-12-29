@@ -180,7 +180,8 @@ Flow {
             return sum
         }
         visible: figures.count > 0 && !root.brief
-        width: Math.min(root.width, line)
+        // In a line of their own from the first where some of what the button says would send them.
+        width: root.spread > root.width ? root.width : Math.min(root.width, line)
         spacing: 28
 
         Repeater {
@@ -191,6 +192,8 @@ Flow {
                 id: figure
                 required property var modelData
                 width: Math.min(implicitWidth, root.width)
+                // Its bar hangs under it: coming and going, it moves nothing.
+                height: implicitHeight - (bar.visible ? bar.height + spacing : 0)
                 spacing: 3
                 Accessible.role: Accessible.StaticText
                 Accessible.name: modelData.caption + ": " + modelData.value
@@ -222,6 +225,7 @@ Flow {
                     }
                 }
                 ProgressBar {
+                    id: bar
                     visible: figure.modelData.progress >= 0
                     width: 88
                     value: Math.max(0, figure.modelData.progress)
@@ -230,6 +234,34 @@ Flow {
             }
         }
     }
+
+    // What the buttons and the figures take in one line at the widest they get between asking for the
+    // episodes and having them: no press of the button moves it, nor what is over it. As they are
+    // once the anime is in the library, where the first press puts it.
+    readonly property real spread: {
+        const said = view.downloadTexts
+        if (brief || said.length === 0)
+            return 0
+        const button = !downloadLeads && action === AnimeView.Play ? download : buttons.lead
+        const widest = (metrics, texts) => Math.ceil(Math.max(...texts.map(text => metrics.advanceWidth(text))))
+        let sum = buttons.fullWidth - (button.wanted ? button.fullWidth : 0) - (join.wanted ? join.fullWidth : 0)
+                  + (view.airing && !view.inLibrary ? moreButton.fullWidth : 0) // the bell
+                  + 2 * button.margin + button.icon.width + button.spacing + widest(buttonFont, said)
+                  + spacing + widest(figureFont, view.transferTexts)
+        for (const figure of view.figures) {
+            if (figure.caption !== "Descarga")
+                sum += numbers.spacing + widthOf(figure)
+        }
+        return sum
+    }
+    function widthOf(figure) {
+        return Math.ceil(Math.max(figureFont.advanceWidth(figure.value), captionFont.advanceWidth(figure.caption),
+                                  figure.progress >= 0 ? 88 : 0))
+    }
+
+    FontMetrics { id: buttonFont; font: download.font }
+    FontMetrics { id: figureFont; font.family: Tokens.text; font.pixelSize: Tokens.bodySize; font.weight: Font.DemiBold; font.features: ({ "tnum": 1 }) }
+    FontMetrics { id: captionFont; font.family: Tokens.text; font.pixelSize: Tokens.metaSize }
 
     // ---- New episodes: what happens when one comes out
 

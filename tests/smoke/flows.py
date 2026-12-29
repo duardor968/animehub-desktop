@@ -494,6 +494,50 @@ def moving_to_later(app):
     app.until("back in the queue", lambda: held(FIRST) == 0)
 
 
+@flow("anime-steady", transfers=True, prepare=slow_downloads,
+      settings={"downloads/concurrent": "1"})  # fmt: skip
+def anime_steady(app):
+    """Downloading from the page of a work moves neither its title nor its button nor the figures, in
+    any state of the downloads, with either word of the setting, at any size, with the bar of the
+    downloads below or without it."""
+    view = rows_of("Episodios")
+    outside = iter(("Mizu no Kioku", "Hikari no Tabi", "Nemuri Hime Kōban", "Fūrin Yokochō",
+                    "Oka no Ue no Radio", "Chiisana Chizu"))  # fmt: skip
+
+    def places():
+        app.settle()
+        lead = app.js("lead.mapToItem(null, 0, 0).y", id="AnimeActions.buttons")
+        shown = app.find(id="AnimeActions.numbers")
+        return app.find(name="pageTitle")[0]["box"][1], lead, shown[0]["box"][1] if shown else None
+
+    moved = []
+    for width, height in ((820, 700), (1366, 768), (1920, 1080)):
+        app.js(f"window.width = {width}; window.height = {height}")
+        for starts in ("true", "false"):
+            app.js(f"app.settings.enqueueStartsQueue = {starts}")
+            for title in ("Origami Senki", "Midori no Senro", "Tōdai no Futari", "Kinmokusei", next(outside)):
+                app.anime(title)
+                app.until("its page", lambda: app.js("page.view.loaded && page.view.batchDownloadText !== ''", **view))
+                was, said = places(), {app.js("page.view.primaryText", **view)}
+                for step in ("downloadUnwatched", "start", "pauseSeries", "resumeSeries"):
+                    if step == "start":
+                        if not app.js("page.view.batchDownloadText", **view):
+                            continue  # they started with the first press
+                        time.sleep(0.5)  # not the second press of a double one
+                        step = "downloadUnwatched"
+                    app.js(f"page.view.{step}()", **view)
+                    now = places()
+                    said.add(app.js("page.view.primaryText", **view))
+                    if now[:2] != was[:2] or None not in (was[2], now[2]) and now[2] != was[2]:
+                        moved.append(f"{title} {width} starts={starts} {step}: {was} -> {now}")
+                expect(len(said) > 1 or app.js("page.view.primaryText", **view).startswith("Ver"),
+                       f"{title} to change as it downloads, not {said}")  # fmt: skip
+                app.js("page.view.cancelSeries(true)", **view)
+                app.js("hide()", type="Toast")
+                app.until("no bar", lambda: not app.js("app.downloads.barVisible"))
+    expect(not moved, "nothing moves:\n" + "\n".join(moved))
+
+
 def left_with_an_hour(run, profile):
     slow_downloads(run, profile)
     leave_for_later(run, profile, ("Nagisa no Orchestra", "Kinmokusei"))
