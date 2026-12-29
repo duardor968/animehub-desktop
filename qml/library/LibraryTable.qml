@@ -75,7 +75,6 @@ ListView {
     reuseItems: true
     keyNavigationEnabled: true
     highlightFollowsCurrentItem: false
-    activeFocusOnTab: true
     Accessible.name: "Animes"
     ScrollBar.vertical: ScrollBar { topPadding: root.pinnedTop + 3 }
 
@@ -240,7 +239,8 @@ ListView {
         horizontalPadding: 0
         highlighted: picked
         ticked: false // the mark of its corner says it
-        focusPolicy: Qt.ClickFocus
+        // As on the posters: Tab's stop is the one the arrows are at.
+        focusPolicy: ListView.isCurrentItem || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
         text: title
         Accessible.name: [title, fresh ? "nuevo" : "", favorite ? "favorito" : "", said,
                           seenText !== "" ? seenText.replace("/", " de ") + " vistos" : "",

@@ -5027,6 +5027,38 @@ def keyboard(app):
     app.js("app.upNext.clear()")
     round_of(f"{PLAYLIST}, vacía", 8)
     app.key("Esc")
+    # A franchise, whose header is in the grid of its works: the same round every time, both ways.
+    app.js("window.openFranchise(app.library.groupAt([...Array(app.library.rowCount()).keys()]"
+           ".find(row => app.library.groupAt(row))))")
+    app.settle()
+    for card in range(2):
+        stops = round_of("la franquicia", 15)
+        labels = [stop["labels"][-1] for stop in stops]
+        for what in ("Volver a", "Más opciones"):
+            expect(any(what in label for label in labels), f"«{what}» in the round of the franchise: {labels}")
+        expect(sum(stop["type"] == "Control" for stop in stops) == 1, f"its title in the round: {labels}")
+        expect(sum(stop["type"] == "PosterCard" for stop in stops) == 1, f"its works, as one stop: {labels}")
+        keys = [key_of(stop) for stop in stops]
+        at = 0
+        for key, step in (("Tab", 1), ("Shift+Tab", -1)):
+            for number in range(60 if card == 0 else len(keys)):
+                at += step
+                stop = tab("la franquicia", key)
+                expect(key_of(stop) == keys[at % len(keys)], f"{number + 1} {key}: {keys[at % len(keys)]}, not {stop}")
+        # From another of its works, which is their stop from then on.
+        while app.focus()["type"] != "PosterCard":
+            tab("la franquicia")
+        place = app.js("currentIndex", **rows_of("Animes de la franquicia"))
+        expect(place == card, f"the work the arrows were at, not {place}")
+        app.key("Right")
+        expect(app.js("currentIndex", **rows_of("Animes de la franquicia")) == card + 1, "→ to the next one")
+        expect(app.focus()["type"] == "PosterCard", f"with the keyboard, not {app.focus()}")
+    app.click("Animes", role="ListItem")
+    for view in ("Portadas", "Lista"):
+        app.click(view)
+        first, again = ([key_of(stop) for stop in round_of(f"Animes, {view}", 14)] for _ in range(2))
+        expect(sorted(map(str, first)) == sorted(map(str, again)), f"the same round again in {view}")
+        expect(any("Ordenar por" in key for key in again), f"what is over the works in the round of {view}: {again}")
     app.anime(SERIES)
     app.click("Mostrar el visto")
     order = episodes(round_of("la ficha", 12))

@@ -77,7 +77,6 @@ GridView {
     reuseItems: true
     keyNavigationEnabled: true
     highlightFollowsCurrentItem: false
-    activeFocusOnTab: true
     Accessible.name: "Animes"
     ScrollBar.vertical: ScrollBar { id: bar; topPadding: Tokens.topBarHeight + 3 }
 
@@ -112,7 +111,9 @@ GridView {
         required property real seen
 
         width: root.cardWidth
-        focusPolicy: Qt.ClickFocus
+        // Tab's stop is the one the arrows are at, not the grid, which would give the keyboard to what
+        // had it last: the heading is in it.
+        focusPolicy: GridView.isCurrentItem || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
         text: title
         caption: line
         mood: bad ? "bad" : ""

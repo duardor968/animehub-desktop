@@ -80,8 +80,11 @@ Item {
     // the rest. In the header, and in the bar that stays once the header is gone.
     component Actions: Bar {
         id: actions
+        // In the bar, from which Tab goes on to the works and not to the header that is out of sight.
+        property bool pinned: false
 
         function enter(reason) { (main.visible && main.enabled ? main : more).forceActiveFocus(reason) }
+        function enterEnd(reason) { more.forceActiveFocus(reason) }
 
         Button {
             id: main
@@ -103,6 +106,12 @@ Item {
             text: "Más opciones"
             Accessible.role: Accessible.ButtonMenu
             onClicked: groupMenu.openFor(root.group(), more)
+            Keys.onPressed: event => {
+                if (!actions.pinned || !works.currentItem || event.key !== Qt.Key_Tab || event.modifiers & Qt.ShiftModifier)
+                    return
+                event.accepted = true
+                works.currentItem.forceActiveFocus(Qt.TabFocusReason)
+            }
         }
     }
 
@@ -214,7 +223,7 @@ Item {
         title: root.franchise.title ?? ""
         posterUrl: root.franchise.posterUrl ?? ""
         margin: Theme.section
-        actions: Actions {}
+        actions: Actions { pinned: true }
         onYielded: reason => head?.enterTools(reason)
     }
 
@@ -245,7 +254,6 @@ Item {
         bottomMargin: 8
         cellWidth: cardWidth + Theme.posterGap
         cellHeight: Theme.posterCardHeight(cardWidth) + 18 + Theme.posterGap
-        activeFocusOnTab: count > 0
         keyNavigationEnabled: true
         highlightFollowsCurrentItem: false
         Accessible.name: "Animes de la franquicia"
@@ -286,7 +294,16 @@ Item {
             required property int index
 
             width: works.cardWidth
-            focusPolicy: Qt.ClickFocus
+            // The one the arrows are at is the works' stop. The list itself is none: it would give the
+            // keyboard to what had it last, and the header is in it.
+            focusPolicy: GridView.isCurrentItem || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
+            Keys.onPressed: event => {
+                const back = event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && event.modifiers & Qt.ShiftModifier)
+                if (!bar.raised || !back)
+                    return
+                event.accepted = true;
+                (bar.actionsItem as Actions).enterEnd(Qt.BacktabFocusReason)
+            }
             text: modelData.shortTitle
             posterUrl: modelData.posterUrl
             caption: modelData.caption
