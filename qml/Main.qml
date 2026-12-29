@@ -520,6 +520,11 @@ ApplicationWindow {
         if (toast.undoable)
             toast.hide()
     }
+    // Nothing before it is taken back any more.
+    function doneForGood() {
+        lastChange = null
+        withdraw()
+    }
     function undoLast() {
         const { model, text } = lastChange
         if (model === window.app.storage && model.busy)
@@ -563,10 +568,7 @@ ApplicationWindow {
             window.changed(model, text)
             window.withdraw()
         }
-        function onDoneForGood() {
-            window.lastChange = null
-            window.withdraw()
-        }
+        function onDoneForGood() { window.doneForGood() }
         function onUndoDeclined() { window.declined() }
         function onAddedToLibrary(slug, text) {
             if (window.app.place !== "anime/" + slug)
@@ -585,6 +587,15 @@ ApplicationWindow {
     Voice { model: window.app.stats }
     Voice { model: window.app.yearInReview }
     Voice { model: window.app.storage; quiet: window.settingsDialog?.place === "storage" }
+    // These are taken back where they were asked for, in Ajustes, and only there.
+    Connections {
+        target: window.app.backup
+        function onLinked() { window.doneForGood() }
+    }
+    Connections {
+        target: window.app.anilist
+        function onIncomingDone() { window.doneForGood() }
+    }
     Connections {
         target: window.app.storage
         // Taken back from Ajustes; one more is told after this.
