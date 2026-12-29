@@ -56,6 +56,9 @@ LaterView::LaterView(downloads::DownloadManager& downloads, library::LibraryServ
                 }
             });
     connect(&sizes_, &downloads::HeldSizes::changed, this, later);
+    // The queue being paused or out of its hours by then changes what the hour does.
+    connect(&downloads_, &DownloadManager::queueStateChanged, this, &LaterView::startChanged);
+    connect(&settings_, &AppSettings::scheduleChanged, this, &LaterView::startChanged);
     connect(&settings_, &AppSettings::providersChanged, &sizes_,
             &downloads::HeldSizes::serversChanged);
     clock_.setSingleShot(true);
@@ -269,7 +272,7 @@ int LaterView::startMinute() const {
 
 QString LaterView::startText() const {
     const auto at = settings_.laterStart();
-    return at.isValid() ? display::startsAt(count_, at) : QString();
+    return at.isValid() ? requests_.hourText(count_, at) : QString();
 }
 
 void LaterView::setStart(int minute) {
@@ -299,9 +302,12 @@ void LaterView::watchClock() {
         return;
     }
     if (const auto held = tasks(); !held.isEmpty()) {
+        // Out of its hours the queue has one of its own, which the notice gives.
+        const bool other = downloads_.queueRunning() && downloads_.scheduleBlocked() &&
+                           downloads_.nextScheduleStart().isValid();
         const auto late = held.size() == 1 ? QStringLiteral("Empezaba a las ")
                                            : QStringLiteral("Empezaban a las ");
-        startThese(held, false, -left >= kLate ? late + display::time(at) : QString());
+        startThese(held, false, -left >= kLate && !other ? late + display::time(at) : QString());
         if (tasks().size() == held.size()) {
             clock_.start(static_cast<int>(kClockLook)); // it could not be saved
             return;

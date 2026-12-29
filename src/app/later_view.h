@@ -28,7 +28,8 @@ class LaterView final : public QObject {
     // "17 episodios · 3,0 GB", and "1 sin servidores disponibles" or nothing.
     Q_PROPERTY(QString summary READ summary NOTIFY changed FINAL)
     Q_PROPERTY(QString problem READ problem NOTIFY changed FINAL)
-    // When all of it starts by itself: the minute of the day, or -1, and "Empiezan a las 23:00".
+    // When all of it starts by itself: the minute of the day, or -1, and what it does with it as
+    // the queue is: "Empiezan a las 23:00", "Pasan a la cola a las 23:00".
     Q_PROPERTY(int startMinute READ startMinute NOTIFY startChanged FINAL)
     Q_PROPERTY(QString startText READ startText NOTIFY startChanged FINAL)
     Q_PROPERTY(animehub::app::DownloadRequests* requests READ requests CONSTANT FINAL)

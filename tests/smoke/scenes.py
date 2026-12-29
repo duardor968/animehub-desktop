@@ -807,6 +807,18 @@ def downloads_none(app, shot):
 LATER = {"downloads/enqueueStartsQueue": "false"}
 
 
+@group("downloads-later-paused", settings=LATER | {"downloads/queueRunning": "false"}, prepare=leave_for_later)
+def downloads_later_paused(app, shot):
+    """The hour of what was left for later, with the queue paused."""
+    app.page("Descargas")
+    app.js(f"contentY = {app.js('topOf(parts[2])', name='downloadsPage')} - 120", **DOWNLOADS)
+    app.click("Empezar a las…")
+    app.click("Aplicar la hora")
+    if not app.sees("Pasan a la cola a las 23:00"):
+        raise Failure("the hour did not say what the paused queue does")
+    shot(app, "hour")
+
+
 @group("downloads-later", settings=LATER, prepare=leave_for_later)
 def downloads_later(app, shot):
     """What was added without starting, under the queue."""
@@ -820,6 +832,7 @@ def downloads_later(app, shot):
     app.click("Empezar a las…")
     shot(app, "hour")
     app.click("Aplicar la hora")
+    shot(app, "hour-set")
     app.click(like="Nagisa no Orchestra,", role="Button", in_={"label": "Más tarde", "role": "List"})
     shot(app, "episodes")
     app.click(like="Nagisa no Orchestra,", role="Button", in_={"label": "Más tarde", "role": "List"}, right=True)

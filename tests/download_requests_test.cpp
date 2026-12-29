@@ -502,7 +502,9 @@ private slots:
                 QTRY_VERIFY(w.page->canMoveToLater(3));
                 w.page->moveToLater(3);
                 QCOMPARE(w.told.last().first().toString(),
-                         QStringLiteral("Movido a Más tarde. Empieza a las 23:00"));
+                         queue == Queue::Running
+                             ? QStringLiteral("Movido a Más tarde. Empieza a las 23:00")
+                             : QStringLiteral("Movido a Más tarde. Pasa a la cola a las 23:00"));
                 QCOMPARE(w.line(), QStringLiteral("before 1 queued, run 2 queued, run 3 held"));
                 w.asked->undo();
                 COMPARE_LIBRARY(w.everything(), before);

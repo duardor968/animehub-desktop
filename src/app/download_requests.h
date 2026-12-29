@@ -58,6 +58,9 @@ public:
     void moveToLater(const QList<qint64>& ids);
     // What was left for later is out of Descargas.
     void removeFromLater(const QList<qint64>& ids);
+    // What becomes of as many left for later at their hour: "Empiezan a las 23:00", or that they
+    // only join the queue, when it is paused or not in its hours by then.
+    [[nodiscard]] QString hourText(int count, const QDateTime& at) const;
     // What was left for later goes in line, or ahead of it; `left` says what of it does not.
     void start(const QList<qint64>& ids, bool force = false, const QString& left = {});
 

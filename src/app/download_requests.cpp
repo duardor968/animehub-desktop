@@ -247,7 +247,7 @@ void DownloadRequests::moveToLater(const QList<qint64>& ids) {
     auto text = count == 1 ? QStringLiteral("Movido a Más tarde")
                            : display::episodes(count) + QStringLiteral(" movidos a Más tarde");
     if (const auto start = downloads_.settings().heldStart; start.isValid()) {
-        text += QStringLiteral(". ") + display::startsAt(count, start);
+        text += QStringLiteral(". ") + hourText(count, start);
     }
     proceed_ = {};
     undo_ = [this, before = std::move(before)] { downloads_.moveBack(before); };
@@ -270,12 +270,16 @@ void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
     emit told(text, {}, true, false);
 }
 
+QString DownloadRequests::hourText(int count, const QDateTime& at) const {
+    const auto settings = downloads_.settings();
+    const bool goes = downloads_.queueRunning() &&
+                      downloads::evaluate(settings.schedule, at.toLocalTime()).allowed;
+    return goes ? display::startsAt(count, at) : display::joinsQueueAt(count, at);
+}
+
 // The queue as it is now says why what went in waits, if it does.
 void DownloadRequests::tell(Moved moved, bool later, bool force) {
     const auto settings = downloads_.settings();
-    const auto hour = [&moved](const QDateTime& at) {
-        return display::startsAt(moved.episodes, at);
-    };
     undo_ = {};
     proceed_ = {};
     if (moved.episodes == 0) {
@@ -308,7 +312,7 @@ void DownloadRequests::tell(Moved moved, bool later, bool force) {
     if (held) {
         sentences.append(what + QStringLiteral(" en Descargas, para más tarde"));
         if (settings.heldStart.isValid()) {
-            sentences.append(hour(settings.heldStart));
+            sentences.append(hourText(moved.episodes, settings.heldStart));
         }
         way_out = QStringLiteral("Descargar");
         proceed_ = [this, ids = moved.ids] { release(ids, false, {}); };
@@ -325,7 +329,7 @@ void DownloadRequests::tell(Moved moved, bool later, bool force) {
             way_out = QStringLiteral("Reanudar cola");
         } else if (waits && downloads_.scheduleBlocked()) {
             const auto start = downloads_.nextScheduleStart();
-            sentences.append(start.isValid() ? hour(start)
+            sentences.append(start.isValid() ? display::startsAt(moved.episodes, start)
                                              : QStringLiteral("Fuera del horario de descargas"));
             way_out = QStringLiteral("Iniciar ahora");
         }

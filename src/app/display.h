@@ -75,6 +75,8 @@ namespace animehub::app::display {
 [[nodiscard]] QString downloadLabel(bool later, const QString& what = {}, int count = 0);
 // When what waits for its hour starts: "Empieza a las 23:00", "Empiezan a las 23:00".
 [[nodiscard]] QString startsAt(int count, const QDateTime& at);
+// When it only goes in line: "Pasa a la cola a las 23:00", "Pasan a la cola a las 23:00".
+[[nodiscard]] QString joinsQueueAt(int count, const QDateTime& at);
 // "1 episodio", "12 episodios".
 [[nodiscard]] QString episodes(int count);
 // MEGA's quota and what the episode does meanwhile: "MEGA llegó a su límite · se libera a las

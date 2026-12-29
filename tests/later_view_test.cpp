@@ -336,6 +336,52 @@ private slots:
         QCOMPARE(view_->startMinute(), -1); // and it waits for the person
     }
 
+    // The hour says what the queue will do by then, and the notice of what it did gives one alone.
+    void theHourSaysWhatTheQueueWillDo() {
+        const auto starts = QStringLiteral("Empiezan a las 23:00");
+        const auto joins = QStringLiteral("Pasan a la cola a las 23:00");
+        leave(kFrieren, {1, 2});
+        QTRY_COMPARE(view_->count(), 2);
+        f_.manager->setQueueRunning(true);
+        view_->setStart(23 * 60);
+        QCOMPARE(view_->startText(), starts);
+        QSignalSpy changed(view_.get(), &LaterView::startChanged);
+        f_.manager->setQueueRunning(false);
+        QCOMPARE(view_->startText(), joins);
+        QCOMPARE(changed.size(), 1);
+        f_.manager->setQueueRunning(true);
+        QCOMPARE(view_->startText(), starts);
+        QCOMPARE(changed.size(), 2);
+
+        // Whatever it is now, what counts is that hour.
+        f_.nowLocal = [this] { return now_; };
+        const auto opens = [this](int from, int to) {
+            f_.schedule = {.mode = downloads::ScheduleMode::Window,
+                           .startMinute = from * 60,
+                           .endMinute = to * 60};
+            f_.manager->evaluateSchedule();
+        };
+        opens(20, 23);
+        QCOMPARE(view_->startText(), joins);
+        opens(22, 7);
+        QCOMPARE(view_->startText(), starts);
+        opens(1, 7);
+        QCOMPARE(view_->startText(), joins);
+        changed.clear();
+        settings_->setScheduleWindow(60, 7 * 60, downloads::kAllDaysMask);
+        QVERIFY(!changed.isEmpty());
+        QCOMPARE(view_->requests()->hourText(1, settings_->laterStart()),
+                 QStringLiteral("Pasa a la cola a las 23:00"));
+
+        now_ = QDateTime(QDate(2026, 12, 28), QTime(23, 20)); // the computer slept past it
+        f_.manager->evaluateSchedule();
+        view_->setStart(-1);
+        settings_->setLaterStart(QDateTime(QDate(2026, 12, 28), QTime(23, 0)));
+        QCOMPARE(f_.manager->heldCount(), 0);
+        QCOMPARE(told_.takeLast().first().toString(),
+                 QStringLiteral("2 episodios de Sousou no Frieren en cola. Empiezan a las 01:00"));
+    }
+
     // With nothing left by then, it is forgotten: what is added after it waits for the person.
     void anHourWithNothingIsForgotten() {
         view_->setStart(23 * 60);

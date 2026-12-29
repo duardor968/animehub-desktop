@@ -482,6 +482,12 @@ QString startsAt(int count, const QDateTime& at) {
            time(at);
 }
 
+QString joinsQueueAt(int count, const QDateTime& at) {
+    return (count == 1 ? QStringLiteral("Pasa a la cola a las ")
+                       : QStringLiteral("Pasan a la cola a las ")) +
+           time(at);
+}
+
 QString episodes(int count) {
     return count == 1 ? QStringLiteral("1 episodio")
                       : spanish().toString(count) + QStringLiteral(" episodios");
