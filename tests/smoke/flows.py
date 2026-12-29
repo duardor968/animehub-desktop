@@ -1848,12 +1848,25 @@ def undo_joined(app):
     app.until("it can be added again", lambda: app.sees("Añadir a la biblioteca", type="Button"))
     joined = "SELECT COUNT(*) FROM anime WHERE in_library = 1"
     works = count(app, joined)
+    for add, said in (("addWork", "Añadido a la biblioteca"), ("addForLater", "Añadido a Ver más tarde")):
+        app.js("const slot = app.library.weeklySchedule.find(slot => !slot.inLibrary);"
+               f"app.library.{add}(slot.slug, slot.title, slot.posterUrl)")
+        app.until("from another place, its page", lambda said=said: app.sees(said) and app.sees("Abrir"))
+        app.key("Ctrl+z")
+        expect(app.sees(f"Deshecho · {said}"), "the last change is that it came in")
+        app.until("and out", lambda: count(app, joined) == works)
     app.js("const slot = app.library.weeklySchedule.find(slot => !slot.inLibrary);"
            "app.library.addWork(slot.slug, slot.title, slot.posterUrl)")
-    app.until("from another place, its page", lambda: app.sees("Añadido a la biblioteca") and app.sees("Abrir"))
+    app.until("there again", lambda: count(app, joined) == works + 1)
+    with sqlite3.connect(app.profile / "library.sqlite3") as db:  # as a program that asks for it
+        db.execute("INSERT INTO download (slug, number, anime_title, state, target_path, queue_order, created_at, updated_at) "
+                   "SELECT slug, 1, title, 'queued', '', 99, 1, 1 FROM anime WHERE in_library = 1 "
+                   "ORDER BY added_at DESC LIMIT 1")
+    db.close()
     app.key("Ctrl+z")
-    expect(app.sees("Deshecho · Añadido a la biblioteca"), "the last change is that it came in")
-    app.until("and out", lambda: count(app, joined) == works)
+    app.settle()
+    expect(not app.sees(like="Deshecho"), "with a download of it going since, nothing said to come back")
+    expect(count(app, joined) == works + 1, "and it stays")
 
 
 @flow("notice-place")

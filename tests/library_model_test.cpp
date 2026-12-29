@@ -2942,7 +2942,8 @@ private slots:
             const auto work = world.repo->anime(slug);
             return work && *work && (*work)->inLibrary;
         };
-        for (const bool later : {false, true}) {
+        const QSignalSpy joined(&model, &LibraryModel::addedToLibrary);
+        for (const bool later : {true, false}) { // the first one leaves nothing for the second
             if (later) {
                 model.addForLater(card, card, {});
             } else {
@@ -2950,6 +2951,7 @@ private slots:
             }
             QCOMPARE(said, QStringList(later ? QStringLiteral("Añadido a Ver más tarde")
                                              : QStringLiteral("Añadido a la biblioteca")));
+            QCOMPARE(joined.last().at(1).toString(), said.first());
             QVERIFY(inside(card));
             QCOMPARE((*world.repo->anime(card))->watchLater, later);
             model.undo();
@@ -2964,6 +2966,19 @@ private slots:
         model.downloadWork(other, other, {}, {1});
         QVERIFY(inside(other));
         QCOMPARE(said, QStringList());
+        const auto kept = QStringLiteral("kept");
+        model.addForLater(kept, kept, {});
+        model.downloadWork(kept, kept, {}, {1}); // it starts here
+        QVERIFY(!(*world.repo->anime(kept))->watchLater);
+        QCOMPARE(said, QStringList());
+        // One that is asked for since is not taken from under its download.
+        const auto asked = QStringLiteral("asked");
+        model.addWork(asked, asked, {});
+        QVERIFY(world.manager->enqueue(asked, 1, asked, downloads::TaskOrigin::Manual));
+        const QSignalSpy declined(&model, &LibraryModel::undoDeclined);
+        model.undo();
+        QCOMPARE(declined.size(), 1);
+        QVERIFY(inside(asked));
         QVERIFY(star());
         model.downloadWorks({QStringLiteral("one")});
         QCOMPARE(said, QStringList());

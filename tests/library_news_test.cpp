@@ -1,7 +1,11 @@
 // What the library tells as new: every episode that comes out after its work was followed, once,
-// and none that was out before, whatever is cut, closed, moved or asked meanwhile. The server's
+// and none that was out before, whatever is cut, closed, moved or asked meanwhile. And what he
+// takes back, in any order with all of it (aRandomWalkTellsAndTakesBack). The server's
 // time is `server_->now`; this computer's follows it, `skew_` away.
 
+#include "app/library_model.h"
+#include "downloads/aria2.h"
+#include "downloads/download_manager.h"
 #include "fake_api.h"
 #include "library/library_repository.h"
 #include "library/library_service.h"
@@ -11,6 +15,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRandomGenerator>
+#include <QSignalSpy>
+#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -21,6 +27,7 @@ using namespace animehub;
 using namespace animehub::library;
 using namespace std::chrono_literals;
 using namespace Qt::StringLiterals;
+using app::LibraryModel;
 using testing::FakeApi;
 
 namespace {
@@ -45,6 +52,68 @@ protected:
     }
 };
 
+// The library as a person has it, value by value: what is empty, or as it is of a work nobody has
+// touched, is left out, and so is what only says what was fetched or told.
+using Cells = QMap<QString, QString>;
+
+Cells cellsOf(const storage::Database& db) {
+    static const QList<std::pair<QString, QString>> tables{
+        {u"anime"_s, u"SELECT slug, in_library, archived, added_at, watch_later, favorite, "
+                     "notify = 0 AS muted, auto_download, score, note, audio, keep_ahead, "
+                     "last_activity_at FROM anime"_s},
+        {u"episode"_s, u"SELECT slug || '/' || number, state, position_ms, state_at, duration_ms "
+                       "FROM episode"_s},
+        {u"viewing"_s, u"SELECT slug || '/' || id, * FROM viewing"_s},
+        {u"up_next"_s, u"SELECT slug || '/' || number, position, added_at FROM up_next"_s},
+        {u"file"_s, u"SELECT slug || '/' || number, file_id FROM episode_file"_s},
+        {u"hand"_s, u"SELECT substr(name, 9) || '/', 1 AS his FROM maintenance WHERE name LIKE "
+                    "'by_hand/%'"_s},
+        {u"out"_s, u"SELECT slug || '/', 1 AS excluded FROM personal_exclusion"_s},
+        {u"franchise"_s, u"SELECT id, * FROM franchise"_s},
+        {u"member"_s, u"SELECT franchise_id || '/' || slug, * FROM franchise_member"_s},
+        {u"relation"_s, u"SELECT source_slug || '/' || target_slug, 1 AS related FROM "
+                        "anime_relation"_s},
+    };
+    Cells cells;
+    for (const auto& [table, sql] : tables) {
+        auto rows = db.run(sql);
+        if (!rows) {
+            qFatal("%s: %s", qPrintable(table), qPrintable(rows.error().message));
+        }
+        while (rows->next()) {
+            for (int column = 1; column < rows->record().count(); ++column) {
+                const auto value = rows->value(column).toString();
+                if (!value.isEmpty() && value != u"0") {
+                    cells.insert(table + u'/' + rows->value(0).toString() + u'/' +
+                                     rows->record().fieldName(column),
+                                 value);
+                }
+            }
+        }
+    }
+    return cells;
+}
+
+// The downloads there are, and those going of a work that is not in the library.
+struct Asked {
+    QStringList all;
+    QStringList astray;
+
+    bool operator==(const Asked&) const = default;
+};
+Asked askedOf(const storage::Database& db) {
+    Asked asked;
+    auto rows = db.run(u"SELECT d.slug || '/' || d.number || '/' || d.state, "
+                       "d.state NOT IN ('completed', 'cancelled') AND "
+                       "COALESCE(a.in_library, 0) = 0 FROM download d LEFT JOIN anime a ON "
+                       "a.slug = d.slug ORDER BY d.id"_s);
+    while (rows && rows->next()) {
+        (rows->value(1).toBool() ? asked.astray : asked.all).append(rows->value(0).toString());
+    }
+    asked.all += asked.astray;
+    return asked;
+}
+
 } // namespace
 
 class LibraryNewsTest final : public QObject {
@@ -57,6 +126,13 @@ class LibraryNewsTest final : public QObject {
     std::unique_ptr<Network> network_;
     std::unique_ptr<api::ApiClient> api_;
     std::unique_ptr<LibraryService> service_;
+    // The queue, stopped, and the cards of the window, of whoever asks for them.
+    std::unique_ptr<downloads::DownloadRepository> queue_;
+    std::unique_ptr<downloads::Aria2> aria_;
+    std::unique_ptr<downloads::mega::Api> mega_;
+    std::unique_ptr<downloads::pixeldrain::Api> pixeldrain_;
+    std::unique_ptr<downloads::DownloadManager> manager_;
+    std::unique_ptr<LibraryModel> cards_;
     QList<std::pair<QString, double>> told_;
     QList<std::pair<QString, double>> downloaded_; // by themselves
     bool spoken_ = false;                          // the server has said the time in this run
@@ -113,7 +189,33 @@ class LibraryNewsTest final : public QObject {
         service_->setMaintenancePolicy(policy);
         service_->startWatching(home);
     }
+    void openWindow() {
+        queue_ = std::make_unique<downloads::DownloadRepository>(*database_);
+        aria_ = std::make_unique<downloads::Aria2>(*network_, root_->filePath(u"missing.exe"_s),
+                                                   QByteArray("test"));
+        mega_ = std::make_unique<downloads::mega::Api>(*network_);
+        pixeldrain_ = std::make_unique<downloads::pixeldrain::Api>(*network_);
+        manager_ = std::make_unique<downloads::DownloadManager>(
+            downloads::DownloadManager::Services{*api_, *aria_, *mega_, *pixeldrain_, *queue_,
+                                                 *repository_},
+            [folder = root_->filePath(u"Anime"_s)] {
+                return downloads::DownloadSettings{.directory = folder,
+                                                   .enqueueStartsQueue = false};
+            });
+        manager_->setQueueRunning(false);
+        manager_->start(true);
+        cards_ = std::make_unique<LibraryModel>(*service_, *manager_, *api_);
+    }
     void stop() {
+        cards_.reset();
+        if (manager_) {
+            manager_->shutdown([] {});
+        }
+        manager_.reset();
+        pixeldrain_.reset();
+        mega_.reset();
+        aria_.reset();
+        queue_.reset();
         service_.reset();
         api_.reset();
         network_.reset();
@@ -1420,6 +1522,26 @@ private slots:
         QCOMPARE(countOf(u"new"_s), 1);
     }
 
+    // Marked before its list is in, and taken back once it is: the episode is one it already had.
+    void aMarkTakenBackIsNoNews() {
+        server_->add(u"new"_s, u"AIRING"_s, 3);
+        start();
+        settle();
+        QVERIFY(service_->remember(recordOf(u"new"_s)));
+        QVERIFY(service_->setNote(u"new"_s, u"kept"_s));
+        const auto marked =
+            service_->change(u"new"_s, [&] { return service_->markEpisodes(u"new"_s, {1}, true); });
+        QVERIFY(marked);
+        settle();
+        QCOMPARE(repository_->episodes(u"new"_s)->size(), 3);
+        QVERIFY(*service_->undo(*marked));
+        QCOMPARE(repository_->episodes(u"new"_s)->size(), 3);
+        QCOMPARE(repository_->episodes(u"new"_s)->first().state, WatchState::Unwatched);
+        look(u"new"_s);
+        QCOMPARE(toldOf(u"new"_s), QList<double>());
+        QCOMPARE(countOf(u"new"_s), 0);
+    }
+
     // A library of 0.7.1, which kept none of these moments: its counts stay, and nothing it had, or
     // had not looked at yet, is told by the first start.
     void aLibraryOfBeforeKeepsItsCounts() {
@@ -1443,10 +1565,11 @@ private slots:
     }
 
     // RED ZONE. Whatever he does, in any order: each episode that came out while he followed the
-    // work is told and counted once, and none that came out while he did not. Put there by the
-    // videos of a folder, undoing it takes it out, unless he has done something to it. More of
-    // them, or others, with ANIMEHUB_WALKS and ANIMEHUB_WALK_SEED.
-    void aRandomWalkTellsEachEpisodeOnce() {
+    // work is told and counted once, and none that came out while he did not; and a change taken
+    // back leaves every table as it was before it, or does not answer. Put there by the videos of a
+    // folder, undoing it takes it out, unless he has done something to it. More of them, or others,
+    // with ANIMEHUB_WALKS and ANIMEHUB_WALK_SEED.
+    void aRandomWalkTellsAndTakesBack() {
         const int walks = qEnvironmentVariableIsSet("ANIMEHUB_WALKS")
                               ? qEnvironmentVariableIntValue("ANIMEHUB_WALKS")
                               : 60;
@@ -1480,12 +1603,15 @@ private:
         bool later = false;
         bool notify = true;
         bool automatic = false;
-        bool byHand = false;       // he put it there, or did something to it
         QMap<int, Due> due;        // of its episodes, by when each came out
         QMap<int, Due> downloaded; // Yes, Maybe or No, by itself
 
         [[nodiscard]] bool followed() const {
             return inside && !later && (notify || automatic);
+        }
+        [[nodiscard]] bool sameAs(const His& other) const {
+            return inside == other.inside && later == other.later && notify == other.notify &&
+                   automatic == other.automatic;
         }
         void came(int number) {
             due.insert(number, followed() ? Due::Yes : Due::No);
@@ -1555,6 +1681,70 @@ private:
         }
     };
 
+    // What is wrong with a change of `a` taken back: `copy` and `left`, the library before and
+    // after it; `now` and `is`, before and after taking it back.
+    static QString wrongWith(bool any, bool started, const std::pair<Cells, Asked>& copy,
+                             const std::pair<Cells, Asked>& left,
+                             const std::pair<Cells, Asked>& now,
+                             const std::pair<Cells, Asked>& is) {
+        if (is.second.all != now.second.all) {
+            return u"it touched the downloads"_s;
+        }
+        if (is.second.astray != now.second.astray) {
+            return u"a download has no work: "_s + is.second.astray.join(u", "_s);
+        }
+        const auto of_a = [](const QString& key) { // what he does with it, not what it is linked to
+            return !key.startsWith(u"relation/") && key.section(u'/', 1, 1) == u"a";
+        };
+        QStringList keys =
+            copy.first.keys() + left.first.keys() + now.first.keys() + is.first.keys();
+        keys.removeDuplicates();
+        const auto moved = [&](const QString& key) {
+            return now.first.value(key) != left.first.value(key);
+        };
+        const bool since =
+            now.second.all != left.second.all ||
+            std::ranges::any_of(keys, [&](const QString& key) { return of_a(key) && moved(key); });
+        QStringList wrong;
+        for (const auto& key : std::as_const(keys)) {
+            const auto value = is.first.value(key);
+            const auto was = copy.first.value(key);
+            const auto found = now.first.value(key);
+            // Only one of a work is in progress: another one started makes it give way.
+            const bool state = key.startsWith(u"episode/a/") && key.endsWith(u"/state");
+            const bool gave_way = state && found.isEmpty() && left.first.value(key) == u"1";
+            bool right = value == was || value == found || (state && since && value.isEmpty());
+            if (!any) {
+                right = value == found;
+            } else if (!since && (of_a(key) || started)) {
+                right = value == was; // with what it brought
+            } else if (of_a(key) && moved(key) && !gave_way && !key.startsWith(u"viewing/")) {
+                right = value == found;
+            }
+            if (!right) {
+                wrong << u"%1 is %2, not %3 (found %4)"_s.arg(key, value, was, found);
+            }
+        }
+        return wrong.join(u"; "_s);
+    }
+
+    // Whether something of the work is his, by which it stays in the library whatever else goes.
+    static bool isHis(const std::pair<Cells, Asked>& library, const QString& slug) {
+        static const QStringList of_the_app{u"in_library"_s, u"archived"_s, u"added_at"_s,
+                                            u"muted"_s,      u"state_at"_s, u"duration_ms"_s};
+        return std::ranges::any_of(library.first.keys(),
+                                   [&](const QString& key) {
+                                       return key.section(u'/', 1, 1) == slug &&
+                                              !key.startsWith(u"out/") &&
+                                              !key.startsWith(u"relation/") &&
+                                              !of_the_app.contains(key.section(u'/', -1));
+                                   }) ||
+               std::ranges::any_of(library.second.all, [&](const QString& row) {
+                   return row.startsWith(slug + u'/') && !row.endsWith(u"/completed") &&
+                          !row.endsWith(u"/cancelled");
+               });
+    }
+
     // One walk; what went wrong and how it got there, or nothing.
     QString walkOnce(quint32 seed) {
         QRandomGenerator random(seed);
@@ -1564,6 +1754,10 @@ private:
         QStringList steps{answers ? u"/changes"_s : u"404"_s};
         own(b);
         server_->add(a, u"AIRING"_s, random.bounded(2) == 0 ? 3 : 48);
+        if (random.bounded(2) == 0) { // followed, it brings its next season
+            server_->add(u"c"_s, u"AIRING"_s, 2);
+            server_->works[a].sequels = {u"c"_s};
+        }
         const auto speaks = [&] { // the server, as it should
             server_->onWork = {};
             server_->onHome = {};
@@ -1580,40 +1774,86 @@ private:
         }
         bool sound = true; // it is the server that answers, and says its time
 
-        His his; // `b`, all along, followed
-        std::optional<WorkChange> last;
-        His before;                               // that change
+        His his;                    // `b`, all along, followed
+        std::function<bool()> back; // takes the last change back; whether there was any
+        His before;                 // that change
+        bool leaves = true; // no table of it is left out: taking a work out is not taken back
         std::optional<WorkChange::Around> linked; // the library until its videos were found
-        bool waits = false;                       // an episode of it is in "Más tarde"
+        std::pair<Cells, Asked> copy;
+        std::pair<Cells, Asked> left;
+        const auto library = [this] { return std::pair(cellsOf(*database_), askedOf(*database_)); };
+        bool was_followed = false; // after it
+        QString misnamed;
+        const auto made = [&](const std::function<void(His&)>& model, bool spoken) {
+            left = library();
+            model(his);
+            was_followed = his.followed();
+            his.became(before, spoken);
+            if (his.inside && !isHis(left, a)) {
+                misnamed = u"not his by hand"_s;
+            }
+        };
         // What he does to it, and what the model makes of it.
         const auto act = [&](const QString& name, const std::function<Stored<void>()>& done,
                              const std::function<void(His&)>& model) {
             steps << name;
             before = his;
+            copy = library();
+            leaves = true;
             const bool spoken = spoken_;
-            if (auto change = service_->change(a, done); change) {
-                last = std::move(*change);
-            } else {
+            auto change = service_->change(a, done);
+            if (!change) {
                 return false;
             }
-            model(his);
-            his.byHand = his.inside;
-            his.became(before, spoken);
+            back = [this, change = std::move(*change)] { return service_->undo(change).value(); };
+            made(model, spoken);
             return true;
         };
         const auto moved = [&](const std::function<void(His&)>& model) { // by the app
             const auto was = his;
             model(his);
             his.became(was, spoken_);
-            last.reset(); // its notice has gone
+            back = nullptr; // its notice has gone
+        };
+        // The same from a card, or from the selection: the window offers to take it back, or not.
+        const auto press = [&](const QString& name, const std::function<void(LibraryModel&)>& done,
+                               const std::function<void(His&)>& model) {
+            cards_->readAgain();
+            const auto was = library();
+            const bool spoken = spoken_;
+            const QSignalSpy told(cards_.get(), &LibraryModel::undoable);
+            const QSignalSpy quiet(cards_.get(), &LibraryModel::quietlyUndoable);
+            const QSignalSpy for_good(cards_.get(), &LibraryModel::doneForGood);
+            const QSignalSpy joined(cards_.get(), &LibraryModel::addedToLibrary);
+            done(*cards_);
+            if (told.isEmpty() && quiet.isEmpty() && for_good.isEmpty()) {
+                return; // nothing to do
+            }
+            steps << name;
+            if (!joined.isEmpty() && joined.first().at(1) != quiet.first().at(0)) {
+                misnamed = joined.first().at(1).toString();
+            }
+            before = his;
+            copy = was;
+            leaves = true;
+            back = nullptr;
+            if (for_good.isEmpty()) {
+                back = [this] {
+                    const QSignalSpy declined(cards_.get(), &LibraryModel::undoDeclined);
+                    cards_->undo();
+                    return declined.isEmpty();
+                };
+            }
+            made(model, spoken);
         };
 
         start(random.bounded(2) == 0 ? 0ms : 1h);
+        openWindow();
         settle();
         const int length = 6 + random.bounded(14);
         for (int step = 0; step < length && !QTest::currentTestFailed(); ++step) {
             bool done = true;
-            switch (random.bounded(17)) {
+            switch (random.bounded(24)) {
             case 0:
             case 1:
             case 2: { // an episode comes out
@@ -1681,6 +1921,12 @@ private:
                             his.inside = his.later = his.automatic = false;
                             his.notify = true;
                         });
+                    leaves = false;
+                    manager_->cancelSeries(a);
+                } else if (random.bounded(2) == 0) {
+                    press(
+                        u"card add"_s, [&](LibraryModel& cards) { cards.addWork(a, a, {}); },
+                        [](His& his) { his.inside = true; });
                 } else {
                     done = act(
                         u"add"_s, [&] { return service_->add(recordOf(a)); },
@@ -1698,6 +1944,10 @@ private:
                                          : service_->follow(a);
                         },
                         [](His& his) { his.later = false; });
+                } else if (!his.inside && random.bounded(2) == 0) {
+                    press(
+                        u"card later"_s, [&](LibraryModel& cards) { cards.addForLater(a, a, {}); },
+                        [](His& his) { his.inside = his.later = true; });
                 } else {
                     done = act(
                         u"later"_s, [&] { return service_->saveForLater(recordOf(a)); },
@@ -1730,23 +1980,47 @@ private:
                 break;
             }
             case 9: // and takes that back
-                if (!last) {
+            case 14: {
+                if (!back) {
                     continue;
                 }
-                if (!service_->undo(*std::exchange(last, std::nullopt))) {
-                    return u"an undo failed"_s;
-                }
                 steps << u"undo"_s;
-                his.back(before);
+                const auto now = library();
+                const bool any = std::exchange(back, nullptr)();
+                const auto is = library();
+                if (leaves) {
+                    if (const auto wrong =
+                            wrongWith(any, !before.followed() && was_followed, copy, left, now, is);
+                        !wrong.isEmpty()) {
+                        return wrong + u" after: "_s + steps.join(u", "_s);
+                    }
+                }
+                const auto work = (*repository_->anime(a)).value_or(AnimeRecord{});
+                auto found = his;
+                found.inside = work.inLibrary;
+                found.later = work.watchLater;
+                found.notify = work.notify;
+                found.automatic = work.autoDownload;
+                if (found.sameAs(his)) { // it is where it was, whatever else of it goes back
+                    break;
+                }
+                if (found.sameAs(before)) {
+                    his.back(before);
+                } else { // gone on with since: only a part of it goes back
+                    std::swap(found, his);
+                    his.became(found, spoken_);
+                }
                 break;
+            }
             case 10: // closed, by a kill or not, and opened again
                 if (random.bounded(2) == 0) {
                     settle();
                 }
                 stop();
-                last.reset();
+                back = nullptr;
                 server_->now += random.bounded(3) * 20 * kMinute;
                 start(random.bounded(2) == 0 ? 0ms : 1h);
+                openWindow();
                 steps << u"restart"_s;
                 if (random.bounded(4) != 0) {
                     settle();
@@ -1776,7 +2050,7 @@ private:
                 skew_ += random.bounded(2) == 0 ? 2 * kHour : -2 * kHour;
                 steps << u"clock"_s;
                 break;
-            case 13: // its videos are in the folder he looks in
+            case 20: // its videos are in the folder he looks in
                 if (his.inside) {
                     continue;
                 }
@@ -1785,12 +2059,16 @@ private:
                 moved([](His& his) { his.inside = true; });
                 steps << u"link"_s;
                 break;
-            case 14: // which he takes back
+            case 21: { // which he takes back
                 if (!linked) {
                     continue;
                 }
-                done = service_->takeOut({a}, *std::exchange(linked, std::nullopt)).has_value();
-                if (his.inside && !his.byHand && !waits) {
+                const auto until = *std::exchange(linked, std::nullopt);
+                const bool stays = isHis(library(), a);
+                done = service_->takeOut({a}, until).has_value();
+                const bool there = (*repository_->anime(a)).value_or(AnimeRecord{}).inLibrary;
+                // Its next season, there before, may be what brings it.
+                if (his.inside && !stays && !(there && until.library.contains(u"c"_s))) {
                     moved([](His& his) {
                         his.inside = his.automatic = false;
                         his.notify = true;
@@ -1798,25 +2076,114 @@ private:
                 }
                 steps << u"unlink"_s;
                 break;
-            case 15: // an episode of it, for later
-                if (!his.inside || waits) {
-                    continue;
-                }
-                waits = true;
-                done = database_
-                           ->run(u"INSERT INTO download(slug, number, anime_title, state, "
-                                 "paused_with_all, target_path, queue_order, created_at, "
-                                 "updated_at) VALUES (?, 1, '', 'paused', 2, ?, 1, 1, 1)"_s,
-                                 {a, a})
-                           .has_value();
-                steps << u"for later"_s;
-                break;
-            default:
+            }
+            case 13:
                 service_->refreshShown(a, this, [](const api::Result<api::AnimeDetail>&) {});
                 steps << u"page"_s;
+                break;
+            case 15: { // he marks some of the ones it had, or that he has not seen them
+                const bool seen = random.bounded(3) != 0;
+                if (!seen && !his.inside) {
+                    continue;
+                }
+                const QList<double> numbers =
+                    random.bounded(2) == 0 ? QList<double>{1, 2} : QList<double>{3};
+                done = act((seen ? u"seen %1"_s : u"unseen %1"_s).arg(numbers.last()),
+                           [&]() -> Stored<void> {
+                               const auto joined = !seen        ? Stored<void>()
+                                                   : his.inside ? service_->follow(a)
+                                                                : service_->add(recordOf(a));
+                               return joined ? service_->markEpisodes(a, numbers, seen) : joined;
+                           },
+                           [seen](His& his) {
+                               his.inside = his.inside || seen;
+                               his.later = his.later && !seen;
+                           });
+                break;
+            }
+            case 16: // scores it, or stars it, which keeps it
+                if (!service_->remember(recordOf(a))) {
+                    return u"it was not kept"_s;
+                }
+                if (random.bounded(2) == 0) {
+                    done = act(
+                        u"score"_s, [&] { return service_->setScore(a, 1 + random.bounded(10)); },
+                        [](His& his) { his.inside = true; });
+                } else {
+                    done = act(
+                        u"note"_s,
+                        [&] { return service_->setNote(a, QString::number(random.bounded(100))); },
+                        [](His& his) { his.inside = true; });
+                }
+                break;
+            case 17: { // of the selection: its star, "Ver más tarde", Archivo
+                const auto work = (*repository_->anime(a)).value_or(AnimeRecord{});
+                const auto kind = random.bounded(3);
+                const bool on = !(kind == 0   ? work.favorite
+                                  : kind == 1 ? his.later
+                                              : work.archived);
+                const auto name = QStringList{u"star"_s, u"mark later"_s, u"archive"_s}[kind];
+                if (!his.inside) {
+                    continue;
+                }
+                press(
+                    name + (on ? u" on"_s : u" off"_s),
+                    [&](LibraryModel& cards) {
+                        if (kind == 0) {
+                            cards.setFavorite({a}, on);
+                        } else if (kind == 1) {
+                            cards.setWatchLater({a}, on);
+                        } else {
+                            cards.archive({a}, on);
+                        }
+                    },
+                    [&](His& his) { his.later = kind == 1 ? on : his.later; });
+                break;
+            }
+            case 18: // downloads one of the ones it had, from a card
+            case 19:
+                press(
+                    u"card download"_s,
+                    [&](LibraryModel& cards) {
+                        cards.downloadWork(a, a, {}, {1.0 + random.bounded(3)});
+                    },
+                    [](His& his) {
+                        his.inside = true;
+                        his.later = false;
+                    });
+                break;
+            default: // or it is asked for, or played, by nobody who takes anything back
+                if (!his.inside) {
+                    continue;
+                }
+                if (random.bounded(2) == 0) {
+                    if (!manager_->enqueueMany(a, {1.0 + random.bounded(3)}, a,
+                                               downloads::TaskOrigin::Automatic)) {
+                        return u"it was not queued"_s;
+                    }
+                    steps << u"queued"_s;
+                } else {
+                    const auto was = his;
+                    if (!repository_->setWatchState(a, 1.0 + random.bounded(3),
+                                                    random.bounded(2) == 0 ? WatchState::Watching
+                                                                           : WatchState::Watched,
+                                                    200'000)) {
+                        return u"it was not played"_s;
+                    }
+                    his.later = false;
+                    his.became(was, spoken_);
+                    steps << u"player"_s;
+                }
             }
             if (!done) {
                 return u"a change failed after: "_s + steps.join(u", "_s);
+            }
+            if (!misnamed.isEmpty()) {
+                return u"another name, "_s + misnamed + u" after: "_s + steps.join(u", "_s);
+            }
+            if (const auto work = (*repository_->anime(a)).value_or(AnimeRecord{});
+                work.inLibrary != his.inside || work.followed() != his.followed()) {
+                return u"it is followed, or not, as it should not after: "_s + steps.join(u", "_s);
             }
             if (random.bounded(2) == 0) {
                 settle();
