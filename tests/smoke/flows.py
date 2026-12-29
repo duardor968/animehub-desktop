@@ -611,8 +611,13 @@ def anime_steady(app):
         }})()"""
         at = {}
         while widths[-1] not in at:
-            at |= {width: tuple(ys) for width, *ys in app.frames(code, name="pageTitle")}
-        expect(sorted(at) == list(widths), f"every width, not {sorted(at)}")
+            seen = {width: tuple(ys) for width, *ys in app.frames(code, name="pageTitle")}
+            if seen.keys() <= at.keys():
+                break  # Windows makes no window wider than its screen, 1024 at GitHub
+            at |= seen
+        reached = [width for width in widths if width <= max(at)]
+        expect(reached == sorted(at)[: len(reached)], f"every width, not {sorted(at)}")
+        expect(WINDOWS or reached == list(widths), f"all of them, not {sorted(at)}")
         return at
 
     moved = []
@@ -633,7 +638,8 @@ def anime_steady(app):
                 app.js(f"page.view.{step}()", **view)
                 now = places()
                 said.add(app.js("page.view.primaryText", **view))
-                off = [width for width in widths if now[width] != was[width]]
+                expect(now.keys() == was.keys(), f"the same widths, not {sorted(now)}")
+                off = [width for width in was if now[width] != was[width]]
                 if off:
                     moved.append(f"{title} starts={starts} {step}: at {off}, {was[off[0]]} -> {now[off[0]]}")
             expect(len(said) > 1 or app.js("page.view.primaryText", **view).startswith("Ver"),
