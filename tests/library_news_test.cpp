@@ -94,10 +94,12 @@ Cells cellsOf(const storage::Database& db) {
     return cells;
 }
 
-// The downloads there are, and those going of a work that is not in the library.
+// The downloads there are, and those going of a work that is not in the library. `rows`, each of
+// them whole, but for when it was last written.
 struct Asked {
     QStringList all;
     QStringList astray;
+    QMap<qint64, QString> rows;
 
     bool operator==(const Asked&) const = default;
 };
@@ -111,6 +113,16 @@ Asked askedOf(const storage::Database& db) {
         (rows->value(1).toBool() ? asked.astray : asked.all).append(rows->value(0).toString());
     }
     asked.all += asked.astray;
+    auto whole = db.run(u"SELECT * FROM download"_s);
+    while (whole && whole->next()) {
+        QStringList row;
+        for (int column = 0; column < whole->record().count(); ++column) {
+            if (const auto name = whole->record().fieldName(column); name != u"updated_at") {
+                row << name + u'=' + whole->value(column).toString();
+            }
+        }
+        asked.rows.insert(whole->value(u"id"_s).toLongLong(), row.join(u' '));
+    }
     return asked;
 }
 
@@ -140,6 +152,7 @@ class LibraryNewsTest final : public QObject {
     qint64 booted_ = 0; // when it started, by the right time
     int held_ = 0;      // answers of this run that will not come
     int run_ = 0;       // how many times AnimeHub has started
+    bool goes_ = false; // what is asked to download goes in line, or is left for later
 
     [[nodiscard]] LibraryService::MaintenancePolicy policy() const {
         LibraryService::MaintenancePolicy policy{
@@ -198,9 +211,9 @@ class LibraryNewsTest final : public QObject {
         manager_ = std::make_unique<downloads::DownloadManager>(
             downloads::DownloadManager::Services{*api_, *aria_, *mega_, *pixeldrain_, *queue_,
                                                  *repository_},
-            [folder = root_->filePath(u"Anime"_s)] {
-                return downloads::DownloadSettings{.directory = folder,
-                                                   .enqueueStartsQueue = false};
+            [this, folder = root_->filePath(u"Anime"_s)] { // forced, nothing starts either
+                return downloads::DownloadSettings{
+                    .directory = folder, .enqueueStartsQueue = goes_, .maxExtraForced = 0};
             });
         manager_->setQueueRunning(false);
         manager_->start(true);
@@ -371,6 +384,7 @@ private slots:
         told_.clear();
         downloaded_.clear();
         skew_ = 0;
+        goes_ = false;
     }
     void cleanup() {
         stop();
@@ -1681,16 +1695,56 @@ private:
         }
     };
 
+    // What is wrong with the downloads once what was asked of them is taken back: each it moved is
+    // as it was, unless something else has moved it since, or asked for its episode; and the rest,
+    // as they are.
+    static QString wrongDownloads(bool any, const Asked& copy, const Asked& left, const Asked& now,
+                                  const Asked& is) {
+        auto ids = copy.rows.keys() + left.rows.keys() + now.rows.keys() + is.rows.keys();
+        const auto episode = [](const QString& row) { return row.section(u' ', 1, 2); };
+        QStringList since; // the episodes asked for
+        for (const auto& [id, row] : now.rows.asKeyValueRange()) {
+            if (!left.rows.contains(id)) {
+                since << episode(row);
+            }
+        }
+        QStringList wrong;
+        for (const auto id : QSet<qint64>(ids.cbegin(), ids.cend())) {
+            const auto was = copy.rows.value(id);
+            const auto found = now.rows.value(id);
+            const auto row = is.rows.value(id);
+            const bool moved = was != left.rows.value(id);
+            const bool stands = found == left.rows.value(id) && !since.contains(episode(was));
+            if (moved && stands ? !any || row != was
+                                : row != found && !(any && moved && row == was)) {
+                wrong << u"download %1 is [%2], not [%3] (found [%4])"_s.arg(id).arg(row, was,
+                                                                                     found);
+            }
+        }
+        for (const auto& astray : is.astray) {
+            if (!now.astray.contains(astray) && !copy.astray.contains(astray)) {
+                wrong << u"it has no work: "_s + astray;
+            }
+        }
+        return wrong.join(u"; "_s);
+    }
+
     // What is wrong with a change of `a` taken back: `copy` and `left`, the library before and
     // after it; `now` and `is`, before and after taking it back.
-    static QString wrongWith(bool any, bool started, const std::pair<Cells, Asked>& copy,
+    static QString wrongWith(bool any, bool started, bool asks, const std::pair<Cells, Asked>& copy,
                              const std::pair<Cells, Asked>& left,
                              const std::pair<Cells, Asked>& now,
                              const std::pair<Cells, Asked>& is) {
-        if (is.second.all != now.second.all) {
+        if (asks) {
+            if (const auto wrong =
+                    wrongDownloads(any, copy.second, left.second, now.second, is.second);
+                !wrong.isEmpty()) {
+                return wrong;
+            }
+        } else if (is.second.rows != now.second.rows) {
             return u"it touched the downloads"_s;
-        }
-        if (is.second.astray != now.second.astray) {
+        } else if (is.second.astray != now.second.astray &&
+                   is.second.astray != copy.second.astray) {
             return u"a download has no work: "_s + is.second.astray.join(u", "_s);
         }
         const auto of_a = [](const QString& key) { // what he does with it, not what it is linked to
@@ -1778,6 +1832,7 @@ private:
         std::function<bool()> back; // takes the last change back; whether there was any
         His before;                 // that change
         bool leaves = true; // no table of it is left out: taking a work out is not taken back
+        bool asks = false;  // it is of its downloads
         std::optional<WorkChange::Around> linked; // the library until its videos were found
         std::pair<Cells, Asked> copy;
         std::pair<Cells, Asked> left;
@@ -1789,7 +1844,7 @@ private:
             model(his);
             was_followed = his.followed();
             his.became(before, spoken);
-            if (his.inside && !isHis(left, a)) {
+            if (his.inside && !asks && !isHis(left, a)) { // taken out, nothing of it is left
                 misnamed = u"not his by hand"_s;
             }
         };
@@ -1800,6 +1855,7 @@ private:
             before = his;
             copy = library();
             leaves = true;
+            asks = false;
             const bool spoken = spoken_;
             auto change = service_->change(a, done);
             if (!change) {
@@ -1825,11 +1881,19 @@ private:
             const QSignalSpy quiet(cards_.get(), &LibraryModel::quietlyUndoable);
             const QSignalSpy for_good(cards_.get(), &LibraryModel::doneForGood);
             const QSignalSpy joined(cards_.get(), &LibraryModel::addedToLibrary);
+            QString change; // of its downloads
+            const auto asked = connect(cards_->requests(), &app::DownloadRequests::told, this,
+                                       [&change](const QString&, const QString&,
+                                                 const QString& changed) { change = changed; });
             done(*cards_);
-            if (told.isEmpty() && quiet.isEmpty() && for_good.isEmpty()) {
-                return; // nothing to do
+            disconnect(asked);
+            if (told.isEmpty() && quiet.isEmpty() && for_good.isEmpty() && change.isEmpty()) {
+                if (library() != was) {
+                    misnamed = u"nothing, for "_s + name;
+                }
+                return; // nothing to do, and what was done before is still the last thing
             }
-            steps << name;
+            steps << name + (change.isEmpty() ? QString() : u" («%1»)"_s.arg(change));
             if (!joined.isEmpty() && joined.first().at(1) != quiet.first().at(0)) {
                 misnamed = joined.first().at(1).toString();
             }
@@ -1837,7 +1901,15 @@ private:
             copy = was;
             leaves = true;
             back = nullptr;
-            if (for_good.isEmpty()) {
+            asks = !change.isEmpty();
+            if (asks) {
+                back = [this] {
+                    const QSignalSpy declined(cards_->requests(),
+                                              &app::DownloadRequests::undoDeclined);
+                    cards_->requests()->undo();
+                    return declined.isEmpty();
+                };
+            } else if (for_good.isEmpty()) {
                 back = [this] {
                     const QSignalSpy declined(cards_.get(), &LibraryModel::undoDeclined);
                     cards_->undo();
@@ -1853,7 +1925,7 @@ private:
         const int length = 6 + random.bounded(14);
         for (int step = 0; step < length && !QTest::currentTestFailed(); ++step) {
             bool done = true;
-            switch (random.bounded(24)) {
+            switch (random.bounded(30)) {
             case 0:
             case 1:
             case 2: { // an episode comes out
@@ -1989,8 +2061,8 @@ private:
                 const bool any = std::exchange(back, nullptr)();
                 const auto is = library();
                 if (leaves) {
-                    if (const auto wrong =
-                            wrongWith(any, !before.followed() && was_followed, copy, left, now, is);
+                    if (const auto wrong = wrongWith(any, !before.followed() && was_followed, asks,
+                                                     copy, left, now, is);
                         !wrong.isEmpty()) {
                         return wrong + u" after: "_s + steps.join(u", "_s);
                     }
@@ -2050,7 +2122,7 @@ private:
                 skew_ += random.bounded(2) == 0 ? 2 * kHour : -2 * kHour;
                 steps << u"clock"_s;
                 break;
-            case 20: // its videos are in the folder he looks in
+            case 25: // its videos are in the folder he looks in
                 if (his.inside) {
                     continue;
                 }
@@ -2059,7 +2131,7 @@ private:
                 moved([](His& his) { his.inside = true; });
                 steps << u"link"_s;
                 break;
-            case 21: { // which he takes back
+            case 26: { // which he takes back
                 if (!linked) {
                     continue;
                 }
@@ -2140,18 +2212,58 @@ private:
                     [&](His& his) { his.later = kind == 1 ? on : his.later; });
                 break;
             }
-            case 18: // downloads one of the ones it had, from a card
+            case 18: // downloads some of the ones it had, from a card, or puts them for later
             case 19:
+            case 20:
+            case 21: {
+                if (goes_ != (random.bounded(2) == 0)) {
+                    goes_ = !goes_;
+                    emit manager_->addingChanged();
+                }
+                const auto first = 1.0 + random.bounded(3);
+                const auto numbers =
+                    random.bounded(2) == 0 ? QList<double>{first} : QList<double>{1, 2, 3};
+                const bool all = his.inside && random.bounded(4) == 0; // of those chosen
+                const bool starts = std::ranges::all_of(numbers, [&](double number) {
+                    return manager_->activeTaskFor(a, number).value_or(downloads::Task{}).held;
+                });
                 press(
-                    u"card download"_s,
+                    u"card download "_s + (all ? u"all"_s : QString::number(numbers.size())),
                     [&](LibraryModel& cards) {
-                        cards.downloadWork(a, a, {}, {1.0 + random.bounded(3)});
+                        all ? cards.downloadWorks({a}) : cards.downloadWork(a, a, {}, numbers);
                     },
-                    [](His& his) {
-                        his.inside = true;
+                    [starts](His& his) { // taken out, what was left for later starts by itself
+                        his.inside = his.inside || !starts;
                         his.later = false;
                     });
                 break;
+            }
+            case 22: // moves them there, takes them out, or starts them
+            case 23:
+            case 24: {
+                const auto kind = random.bounded(3);
+                const bool some = random.bounded(2) == 0;
+                QList<qint64> ids;
+                for (const auto& task : manager_->tasks()) {
+                    if (task.slug == a && (!some || random.bounded(2) == 0)) {
+                        ids << task.id;
+                    }
+                }
+                const bool force = random.bounded(3) == 0;
+                press(
+                    QStringList{u"to later"_s, u"out of later"_s, u"start"_s}[kind],
+                    [&](LibraryModel& cards) {
+                        if (kind == 0) {
+                            cards.requests()->moveToLater(ids);
+                        } else if (kind == 1) {
+                            cards.requests()->removeFromLater(ids);
+                        } else {
+                            cards.requests()->start(ids, force);
+                        }
+                    },
+                    [](His&) {});
+                break;
+            }
             default: // or it is asked for, or played, by nobody who takes anything back
                 if (!his.inside) {
                     continue;
