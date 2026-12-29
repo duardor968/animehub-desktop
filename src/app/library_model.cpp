@@ -101,6 +101,11 @@ QString episodesText(QList<double> numbers) {
                : display::episodes(static_cast<int>(numbers.size()));
 }
 
+QString episodesNew(int count) {
+    return count == 1 ? QStringLiteral("1 episodio nuevo")
+                      : QStringLiteral("%1 episodios nuevos").arg(display::count(count));
+}
+
 QString animes(qsizetype count) {
     return count == 1 ? QStringLiteral("1 anime")
                       : QStringLiteral("%1 animes").arg(display::count(count));
@@ -546,9 +551,7 @@ QString LibraryModel::captionOf(const LibraryEntry& entry) {
         return QStringLiteral("Ver más tarde");
     }
     if (entry.newEpisodes > 0) {
-        return entry.newEpisodes == 1
-                   ? QStringLiteral("1 episodio nuevo")
-                   : QStringLiteral("%1 episodios nuevos").arg(display::count(entry.newEpisodes));
+        return episodesNew(entry.newEpisodes);
     }
     if (entry.resumeNumber && entry.resumePositionMs > 0) {
         return isSingle(entry)
@@ -1722,9 +1725,10 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         }
         // In numbers it is the sum of the works that pass, as the filter counts them.
         int status = kAiring.size();
+        int fresh = 0;
         for (const int idx : matched) {
             const auto& entry = entries_[idx];
-            row.news = row.news || entry.newEpisodes > 0;
+            fresh += entry.newEpisodes;
             row.seen += entry.watchedEpisodes;
             row.episodes += episodesOf(entry);
             row.disk += entry.downloadedEpisodes;
@@ -1736,7 +1740,8 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         row.title = group->title;
         row.posterUrl = entries_[ordered[front]].posterUrl;
         row.caption = animes(matched.size());
-        row.line = problem.isEmpty() ? row.caption : problem;
+        row.news = fresh > 0;
+        row.line = !problem.isEmpty() ? problem : row.news ? episodesNew(fresh) : row.caption;
         row.bad = !problem.isEmpty();
         row.facts = row.caption;
         row.status = status == kAiring.size() ? QString() : display::status(kAiring[status]);

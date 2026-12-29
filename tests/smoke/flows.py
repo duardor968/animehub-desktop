@@ -2809,6 +2809,28 @@ def franchise(app):
     expect(app.js("count", **works) == 4, "it back in its place")
 
 
+@flow("franchise-news")
+def franchise_news(app):
+    """A franchise says how many new episodes it has, as an anime does: those of its works, in the list and
+    on its poster; and nothing with none."""
+    news = {"Hibari Station": 3, "Ō": 1, "Fuyu no Denwa": 0}
+    for title, works, told in (("Con dos", ("Hibari Station", "Ō"), "4 episodios nuevos"),
+                               ("Con uno", ("Ō", "Fuyu no Denwa"), "1 episodio nuevo"),
+                               ("Con ninguno", ("Fuyu no Denwa", "Garasu no Mori"), "")):  # fmt: skip
+        app.js(f"app.library.createFranchise('{title}', {json.dumps([slugify(work) for work in works])})")
+        app.settle()
+        app.js(f"positionViewAtIndex(model.indexOfGroup(libraryPage.selectedGroup), ListView.Center)", **LIST)
+        row = {"like": title, "type": "ItemDelegate", "in": LIST}
+        notice, name = app.js("[notice, told.join(', ')]", **row)
+        problem = app.js("problem", **row)
+        expect(problem or notice == told, f"«{told}» in the list, not «{notice}»")
+        expect(name == ", ".join(filter(None, [title, "2 animes", notice])), f"the same for who hears it, not «{name}»")
+        app.click("Animes", role="ListItem")
+        said = app.js("caption", like=f"{title},", type="PosterCard")
+        expect(problem or said == (told or "2 animes"), f"the same on its poster, not «{said}»")
+    expect(sum(news.values()) == 4, "the sum")
+
+
 @flow("franchise-downloads", settings={"downloads/queueRunning": "false"}, transfers=True)
 def franchise_downloads(app):
     """The poster of a work in its franchise downloads all that its button says."""

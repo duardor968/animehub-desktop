@@ -1048,7 +1048,17 @@ private slots:
             QVERIFY(repo.syncEpisodes(slug, episodes(slug, 1), false));
             QVERIFY(repo.setFranchiseMember(*group, slug, true));
         }
+        // What it says of them: with none, how many works it has; else the sum of theirs.
+        const auto line = [&] {
+            const LibraryModel now(service, downloads, api);
+            return now.index(now.indexOfGroup(*group)).data(LibraryModel::LineRole).toString();
+        };
+        QCOMPARE(line(), QStringLiteral("2 animes"));
         QVERIFY(repo.syncEpisodes(second, episodes(second, 2), true));
+        QCOMPARE(line(), QStringLiteral("1 episodio nuevo"));
+        QVERIFY(repo.syncEpisodes(first, episodes(first, 3), true));
+        QCOMPARE(line(), QStringLiteral("3 episodios nuevos"));
+        QVERIFY(repo.clearNew(first));
 
         LibraryModel model(service, downloads, api);
         const auto fresh = [&](int row) {

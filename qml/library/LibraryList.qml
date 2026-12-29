@@ -413,6 +413,7 @@ Item {
                 required property string title
                 required property url posterUrl
                 required property string caption
+                required property string line
                 required property bool fresh
                 required property bool ready
                 required property string problem
@@ -437,13 +438,13 @@ Item {
                 }
                 // Under the title, only what is happening.
                 readonly property string notice: problem !== "" ? problem
-                                                 : !fresh ? "" : isGroup ? "Episodios nuevos" : caption
-                Accessible.name: [title, caption, notice !== caption ? notice : ""]
-                                 .filter(part => part !== "").join(", ")
+                                                 : !fresh ? "" : isGroup ? line : caption
+                readonly property var told: [title, caption, notice !== caption ? notice : ""].filter(part => part !== "")
+                Accessible.name: told.join(", ")
                 ToolTip.visible: hovered && !chevronBtn.hovered && titleLabel.truncated
                 ToolTip.delay: Theme.tooltipDelay
                 ToolTip.timeout: Theme.tooltipTimeout
-                ToolTip.text: title + "\n" + caption
+                ToolTip.text: told.join("\n")
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
