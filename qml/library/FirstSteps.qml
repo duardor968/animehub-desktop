@@ -116,15 +116,17 @@ ColumnLayout {
         number: 1
         title: "Añade un anime"
 
-        Button {
-            text: "Buscar tus episodios…"
-            Accessible.name: "Buscar tus episodios en este equipo"
-            onClicked: episodesFolder.open()
-        }
-        Button {
-            highlighted: true
-            text: "Explorar el catálogo"
-            onClicked: root.browseCatalog()
+        Bar {
+            Button {
+                highlighted: true
+                text: "Explorar el catálogo"
+                onClicked: root.browseCatalog()
+            }
+            Button {
+                text: "Buscar tus episodios…"
+                Accessible.name: "Buscar tus episodios en este equipo"
+                onClicked: episodesFolder.open()
+            }
         }
     }
     Step {

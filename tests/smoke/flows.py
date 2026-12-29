@@ -2591,7 +2591,7 @@ def first_start(app):
     for _ in range(4):
         app.key("Tab")
         walked.append(app.focus()["labels"][0])
-    expect(walked == ["Buscar tus episodios…", "Explorar el catálogo", "Cambiar…", "Reproductor"],
+    expect(walked == ["Explorar el catálogo", "Buscar tus episodios…", "Cambiar…", "Reproductor"],
            f"step by step, not {walked}")  # fmt: skip
     app.click("Ocultar los primeros pasos")
     expect(not app.sees(like="1. "), "the first steps away")
