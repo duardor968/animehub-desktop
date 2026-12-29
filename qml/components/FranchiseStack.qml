@@ -45,6 +45,8 @@ Item {
     property bool selecting: false
     // Which of its works are, where some is.
     property var picks: []
+    // All of them, with the first: at rest the corner of the poster says it.
+    property bool whole: false
     // The poster has come and is on view: the ones behind may come too.
     property bool loads: false
     // The card is becoming another, out of view: closed, with no motion.
@@ -480,7 +482,7 @@ Item {
     }
 
     // On each that is chosen, where it is seen. A volume is too thin for one: each has it at a height of its
-    // own, as the tabs of an index, under the corner of the poster.
+    // own, as the tabs of an index, under the corner of the poster. With all of them chosen, once open.
     Repeater {
         parent: root.above
         model: root.picks.length
@@ -491,7 +493,8 @@ Item {
             readonly property real seen: (index === root.shown - 1 ? area.end : root.beginsAt(index + 1)) - begins
 
             z: 1
-            visible: root.picks[index] === true && index < root.shown && (root.books || seen >= 4)
+            opacity: root.whole ? root.spread : 1
+            visible: root.picks[index] === true && index < root.shown && (root.books || seen >= 4) && opacity > 0
             x: begins + (seen - width) / 2
             y: root.books ? 52 + 20 * index : 8 + root.height * 0.028 * (index + 1)
             width: root.books ? 18 : Math.min(20, seen - 1)

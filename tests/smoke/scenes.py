@@ -370,6 +370,19 @@ def select_corner(app, shot):
     app.click("Lista")
     app.hover("Seleccionar Garasu no Mori", in_=GRID)
     shot(app, "list", hover=True)
+    # A franchise whole, by its corner alone, and with one of its works let go of.
+    app.key("Esc")
+    app.click("Portadas")
+    app.press("Seleccionar Hoshikuzu Ferry", in_=GRID)
+    whole = app.js("app.library.allWorks().filter(slug => slug.startsWith('hoshikuzu-ferry'))")
+    for way in ("side", "books"):
+        app.js(f"app.settings.franchisePosters = '{way}'")
+        app.send("away")
+        app.wait("!fan.open", like="Hoshikuzu Ferry,", type="PosterCard")
+        shot(app, f"franchise-whole-{way}")
+        app.js(f"pick({whole[:-1]})", type="LibraryGrid")
+        shot(app, f"franchise-less-{way}")
+        app.js(f"pick({whole})", type="LibraryGrid")
 
 
 @group("franchise-posters")

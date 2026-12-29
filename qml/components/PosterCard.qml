@@ -118,6 +118,7 @@ Card {
                 hand: pointer.point.scenePosition
                 selecting: root.selecting
                 picks: root.picks
+                whole: root.selected
                 room: root.room
                 // Its corner stays in the card.
                 before: root.room > 0 ? frontWidth - mark.width : 0

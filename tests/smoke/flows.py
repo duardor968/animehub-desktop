@@ -3209,6 +3209,36 @@ def corner(app):
         app.key("Space")
         expect(not app.sees(in_=CHOSEN), f"the space bar to let go of the same one in {view}")
 
+    # A franchise chosen whole says it with its corner alone; its works, once it opens or when one is not.
+    app.click("Portadas")
+    title = "Hoshikuzu Ferry"
+    card = {"like": f"{title},", "type": "PosterCard"}
+
+    def marks():
+        return app.js("Array.from(fan.above.children)"
+                      ".filter(mark => mark.visible && mark.begins !== undefined && mark.seen !== undefined).length",
+                      **card)  # fmt: skip
+
+    for way in ("side", "books"):
+        app.js(f"app.settings.franchisePosters = '{way}'")
+        app.settle()
+        app.press(f"Seleccionar {title}", in_=WORKS)
+        app.send("away")
+        app.wait("!fan.open", **card)
+        app.settle()
+        expect(app.js("selected", **card) and marks() == 0, f"only its corner, {way}, not {marks()} marks")
+        rest_on(app, title)
+        app.settle()
+        expect(marks() == 3, f"open, each of its works with its own, {way}, not {marks()}")
+        app.step(at=work_place(app, title, 2), ms=300)
+        app.step(button="down")
+        app.step(button="up")
+        app.send("away")
+        app.wait("!fan.open", **card)
+        app.settle()
+        expect(app.sees("3 animes", in_=CHOSEN) and marks() > 0, f"one less and the marks are back, {way}, not {marks()}")
+        app.key("Esc")
+
 
 @flow("franchise-posters")
 def franchise_posters(app):
