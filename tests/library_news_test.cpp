@@ -678,7 +678,7 @@ private slots:
                 return service_->add(recordOf(one));
             }
             if (way == u"add from the playlist") {
-                return service_->addToPlaylist({one, 1}, UpNext::Place::Last);
+                return service_->addToPlaylist(one, {1}, UpNext::Place::Last);
             }
             if (way == u"scored") {
                 return service_->setScore(one, 7);
@@ -925,7 +925,7 @@ private slots:
                                "target_path, queue_order, created_at, updated_at) VALUES ('one', "
                                "8, 'one', 'queued', '8.mkv', 1, 0, 0)"_s));
         QVERIFY(repository_->setEpisodeFile(one, 4, root_->filePath(u"4.mkv"_s), 1));
-        QVERIFY(service_->addToPlaylist({one, 5}, UpNext::Place::Last));
+        QVERIFY(service_->addToPlaylist(one, {5}, UpNext::Place::Last));
         QVERIFY(service_->markWatched(one, 6));
         QVERIFY(service_->undo(*muted));
         settle();
