@@ -282,6 +282,8 @@ QVariant DownloadSeriesModel::data(const QModelIndex& index, int role) const {
         return row.amountText;
     case ProgressRole:
         return row.progress;
+    case PercentTextRole:
+        return row.percentText;
     case FailedRole:
         return row.failed;
     case CanPauseRole:
@@ -358,6 +360,7 @@ QHash<int, QByteArray> DownloadSeriesModel::roleNames() const {
                                                {SummaryRole, "summary"},
                                                {AmountTextRole, "amountText"},
                                                {ProgressRole, "progress"},
+                                               {PercentTextRole, "percentText"},
                                                {FailedRole, "failed"},
                                                {CanPauseRole, "canPause"},
                                                {CanResumeRole, "canResume"},

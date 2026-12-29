@@ -47,7 +47,12 @@ Item {
 
         Button {
             id: queueButton
+            // As wide to pause as to go on, for what goes beside it to stay in its place.
+            readonly property real widest: Math.max(...["Pausar cola", "Reanudar cola", "Reanudar todo"].map(
+                                                        text => Math.ceil(letters.advanceWidth(text))))
             width: implicitWidth - strip.lacking
+            margin: 22 + Math.max(0, widest - Math.ceil(letters.advanceWidth(text))) / 2
+            FontMetrics { id: letters; font: queueButton.font }
             highlighted: root.downloads.queueStarts
             enabled: root.downloads.queueStarts || root.downloads.pendingTaskCount > 0
             text: root.downloads.queueActionText

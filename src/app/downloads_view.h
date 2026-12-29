@@ -74,7 +74,7 @@ class DownloadsView final : public QObject {
     Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY headerChanged)
     // The figures of the series on view while something of it runs, of the whole series: "15 % ·
     // 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min". Empty when nothing does.
-    Q_PROPERTY(QString headerActiveSummary READ headerActiveSummary NOTIFY headerChanged)
+    Q_PROPERTY(QString headerFigures READ headerFigures NOTIFY headerChanged)
     Q_PROPERTY(double headerProgress READ headerProgress NOTIFY headerChanged)
     // What is left of what goes on by itself, with several series in it: "Quedan en total 38 GB ·
     // 2 h". An episode whose size is not known is counted apart, never given one.
@@ -243,8 +243,8 @@ public:
     [[nodiscard]] QString headerTitle() const {
         return header_.title;
     }
-    [[nodiscard]] QString headerActiveSummary() const {
-        return header_.activeSummary;
+    [[nodiscard]] QString headerFigures() const {
+        return header_.figures;
     }
     [[nodiscard]] double headerProgress() const {
         return header_.progress;
@@ -447,7 +447,7 @@ private:
         Mode mode = Mode::Idle;
         QString slug;
         QString title;
-        QString activeSummary;
+        QString figures;
         double progress = 0;
         QString backdrop;
         QUrl poster;

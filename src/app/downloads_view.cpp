@@ -464,9 +464,10 @@ QString percentText(double progress) {
                                         : QString();
 }
 
-// The figures of the series on view while something of it runs, all of them of the whole series:
-// "15 % · 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min". With an episode of it
-// stopped no time is said: that of the others is not the series'.
+// The figures of the series on view, all of them of the whole series:
+// "15 % · 12,5 MB/s · 2 de 10 descargados · 629 MB de 2,1 GB · quedan 3 min"; stopped, the same
+// ones but for the speed and the time. With an episode of it stopped no time is said: that of the
+// others is not the series'.
 QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
                       const downloads::DownloadManager& manager) {
     const auto done = std::ranges::count(tasks, TaskState::Completed, &Task::state);
@@ -474,7 +475,7 @@ QString seriesFigures(const DownloadSeriesRow& row, const QList<Task>& tasks,
     for (const auto& task : tasks) {
         speed += task.bytesPerSecond;
     }
-    QStringList parts{percentText(row.progress), row.runningSpeedText};
+    QStringList parts{row.percentText, row.runningSpeedText};
     if (done == 0 && tasks.size() > 1) {
         parts.append(QStringLiteral("0 de %1 descargados").arg(display::count(tasks.size())));
     }
@@ -531,19 +532,25 @@ ConnectionPace::Time steadyNow() {
 // own.
 const auto kDisconnected = QStringLiteral("Sin conexión · Se reanuda al volver");
 
-// What a series does now, and with which of its episodes: "Descargando" the 3 and the 4. None while
-// nothing of it runs.
+// What a series does now, and with which of its episodes: "Descargando" the 3 and the 4.
 struct Doing {
     QString verb;
     QList<double> numbers;
     bool phase = false; // what JDownloader does before and after a transfer
     bool transfers = false;
+
+    [[nodiscard]] QString text() const {
+        return phase ? verb + QStringLiteral(" · ") + episodesText(numbers)
+                     : verb + QLatin1Char(' ') + episodesInText(numbers);
+    }
 };
 
-std::optional<Doing> doingOf(const QList<Task>& tasks) {
+// Every episode of it that runs is in one of them, what matters most first; none while nothing
+// does.
+QList<Doing> doingOf(const QList<Task>& tasks) {
     Doing transferring{.verb = QStringLiteral("Descargando"), .transfers = true};
     Doing checking{.verb = QStringLiteral("Comprobando")};
-    Doing phased{.phase = true};
+    QList<Doing> phased;
     Doing looking{.verb = QStringLiteral("Buscando")};
     for (const auto& task : tasks) {
         if (movingTransfer(task)) {
@@ -552,29 +559,31 @@ std::optional<Doing> doingOf(const QList<Task>& tasks) {
             checking.numbers.append(task.number);
         } else if (task.state == TaskState::Resolving) {
             looking.numbers.append(task.number);
-        } else if (task.state == TaskState::Downloading &&
-                   (phased.verb.isEmpty() || phased.verb == phaseName(task))) {
-            phased.verb = phaseName(task);
-            phased.numbers.append(task.number);
+        } else if (task.state == TaskState::Downloading) {
+            const auto verb = phaseName(task);
+            auto known = std::ranges::find(phased, verb, &Doing::verb);
+            if (known == phased.end()) {
+                known = phased.insert(phased.end(), Doing{.verb = verb, .phase = true});
+            }
+            known->numbers.append(task.number);
         }
     }
-    for (auto* doing : {&transferring, &checking, &phased, &looking}) {
-        if (!doing->numbers.isEmpty()) {
-            return std::move(*doing);
-        }
-    }
-    return std::nullopt;
+    auto all = QList{transferring, checking} + phased + QList{looking};
+    all.removeIf([](const Doing& doing) { return doing.numbers.isEmpty(); });
+    return all;
 }
 
 // What a series in line does, in one line, without what goes wrong (DownloadSeriesRow::problems):
-// "Descargando ep. 9 · 2 en cola", "Cola en pausa · Ep. 1 y 2".
+// "Descargando ep. 9 · 2 en cola", "Cola en pausa · Ep. 1 y 2". Every episode in line is in it,
+// by its number or counted.
 QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_blocked,
                     const QDateTime& next_start, bool disconnected) {
-    QList<double> queued;
+    QList<double> queued; // with the queue paused, those it stopped too: they go on with it
     QList<double> paused;
     QList<double> troubled; // failed, or waiting to try again
     for (const auto& task : tasks) {
-        if (task.state == TaskState::Queued) {
+        if (task.state == TaskState::Queued ||
+            (!queue_running && task.state == TaskState::Paused && task.pausedWithAll)) {
             queued.append(task.number);
         } else if (task.state == TaskState::Paused) {
             paused.append(task.number);
@@ -584,13 +593,14 @@ QString lineSummary(const QList<Task>& tasks, bool queue_running, bool schedule_
     }
     QStringList parts;
     bool lead = true; // nothing said yet of what waits its turn or is paused
-    if (const auto doing = doingOf(tasks)) {
-        if (disconnected && doing->transfers) {
+    if (const auto doing = doingOf(tasks); !doing.isEmpty()) {
+        if (disconnected && doing.first().transfers) {
             return {}; // why, among its problems
         }
-        parts.append(doing->phase
-                         ? doing->verb + QStringLiteral(" · ") + episodesText(doing->numbers)
-                         : doing->verb + QLatin1Char(' ') + episodesInText(doing->numbers));
+        for (const auto& each : doing) {
+            const auto text = each.text();
+            parts.append(parts.isEmpty() ? text : text.first(1).toLower() + text.sliced(1));
+        }
     } else if (!troubled.isEmpty()) {
         parts.append(episodesText(troubled));
     } else {
@@ -1204,6 +1214,9 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
     }
     row.progress =
         display::begun(bytes) || fraction >= 1 ? fraction / static_cast<double>(episodes) : 0.0;
+    if (in_line) {
+        row.percentText = percentText(row.progress);
+    }
     row.failed = failed;
 
     if (partial > 0) {
@@ -1437,9 +1450,7 @@ void DownloadsView::rebuild() {
     for (auto it = queue.begin(); it != queue.end();) {
         if (subject && it->slug == subject->slug) {
             header.progress = it->progress;
-            if (shown) {
-                header.activeSummary = seriesFigures(*it, *hero, manager_);
-            }
+            header.figures = seriesFigures(*it, *hero, manager_);
             current.append(std::move(*it));
         } else if (it->running) {
             active.append(std::move(*it));
@@ -1468,18 +1479,18 @@ void DownloadsView::rebuild() {
 
     if (shown) {
         // As the row of its series says it, and how many more go on at the same time.
-        const auto doing = doingOf(*hero);
-        QStringList tail{episodesText(doing->numbers)};
+        const auto doing = doingOf(*hero).constFirst();
+        QStringList tail{episodesText(doing.numbers)};
         if (active_series_count > 1) {
             tail.append(count(active_series_count - 1, QStringLiteral("1 anime más"),
                               QStringLiteral("%1 animes más")));
         }
         bar = {.mode = Mode::Active,
-               .text = doing->verb + (doing->phase ? QStringLiteral(" · ") : QStringLiteral(" ")) +
+               .text = doing.verb + (doing.phase ? QStringLiteral(" · ") : QStringLiteral(" ")) +
                        subject->animeTitle,
                .tail = QStringLiteral(" · ") + tail.join(QStringLiteral(" · ")),
                .percent = percentText(line_progress)};
-        if (disconnected_ && doing->transfers) {
+        if (disconnected_ && doing.transfers) {
             bar.text = kDisconnected;
             bar.tail.clear();
         }

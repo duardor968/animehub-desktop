@@ -67,6 +67,7 @@ struct DownloadSeriesRow {
     // In line, what there is of it: "3 de 12 descargados · 1,1 GB de 4,2 GB".
     QString amountText;
     double progress = 0;
+    QString percentText; // of a series in line: "12 %"; empty when nothing of it has begun
     int failed = 0;
     // The reasons, failures first, and all of them in one line for the folded row: the only
     // one in full, several counted ("2 sin espacio en el disco · 1 retirado del servidor").
@@ -177,6 +178,7 @@ public:
         SummaryRole,
         AmountTextRole,
         ProgressRole,
+        PercentTextRole,
         FailedRole,
         CanPauseRole,
         CanResumeRole,

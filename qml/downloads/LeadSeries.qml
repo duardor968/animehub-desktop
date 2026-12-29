@@ -51,7 +51,6 @@ Item {
         required property string slug
         required property string title
         required property string summary
-        required property string amountText
         required property int failed
         required property bool canPause
         required property bool canResume
@@ -170,8 +169,9 @@ Item {
                     text: root.row !== null && root.row.forcedCount > 1 ? Theme.count(root.row.forcedCount) + " forzadas" : "Forzada"
                 }
             }
+            // This line and the next one are always there: on stopping and going on, nothing under them
+            // moves.
             ProgressBar {
-                visible: root.moving || root.downloads.headerProgress > 0
                 width: Math.min(parent.width, 560)
                 value: root.downloads.headerProgress
                 indeterminate: root.moving && !root.downloads.disconnected && root.downloads.headerProgress === 0
@@ -180,10 +180,8 @@ Item {
             }
             Label {
                 id: figures
-                visible: text !== ""
                 width: parent.width
-                text: root.downloads.headerActiveSummary !== "" ? root.downloads.headerActiveSummary
-                                                                : root.row?.amountText ?? ""
+                text: root.downloads.headerFigures
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Tokens.inkAt(0.86)
@@ -192,7 +190,11 @@ Item {
             }
             Label {
                 id: aside
-                visible: text !== ""
+                // What it says comes and goes with what the series does: once said, its place stays.
+                readonly property string said: text !== "" ? root.downloads.headerSlug : ""
+                property string keptFor
+                onSaidChanged: if (said !== "") keptFor = said
+                visible: text !== "" || keptFor === root.downloads.headerSlug
                 width: parent.width
                 text: root.aside
                 textFormat: Text.PlainText
@@ -228,6 +230,7 @@ Item {
                     }
                     TransportButton {
                         id: transport
+                        steady: true
                         downloads: root.downloads
                         slug: root.downloads.headerSlug
                         title: root.title
