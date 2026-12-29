@@ -68,7 +68,8 @@ public:
 
     Q_INVOKABLE void confirm();
     Q_INVOKABLE void undo();
-    // The way out of the last notice: goes on with what it said that waits.
+    // The way out of the last notice: goes on with what it said that waits, or to what there is to
+    // clean when it does not fit.
     Q_INVOKABLE void proceed();
 
 signals:
@@ -76,6 +77,7 @@ signals:
     // `way_out` is empty when nothing waits; `undoable` is false when nothing changed.
     void told(const QString& text, const QString& way_out, bool undoable, bool problem);
     void laterChanged();
+    void storageAsked(); // Ajustes › Almacenamiento
 
 private:
     // What went into Descargas, or on, of one or several works.
@@ -95,7 +97,9 @@ private:
     [[nodiscard]] bool pressedTwice(const QList<qint64>& ids) const;
     void release(const QList<qint64>& ids, bool force, const QString& left);
     void add(const QList<Work>& works);
-    void tell(Moved moved, bool later, bool force);
+    // `missing` is what the disk lacks for the line with it, once that is known.
+    void tell(const Moved& moved, bool later, bool force, qint64 missing = 0);
+    void askRoom(const Moved& moved, bool later, bool force);
     void takeBack(const Moved& moved);
     // Whether the queue, as it is now, downloads at that hour.
     [[nodiscard]] bool queueGoesAt(const QDateTime& at) const;
@@ -105,6 +109,7 @@ private:
     bool later_ = false;
     QSet<qint64> just_left_; // for later, at that time
     QElapsedTimer left_at_;
+    int turn_ = 0; // one more with each notice and each undo: the disk answers for the last
     std::function<void()> confirmed_;
     std::function<void()> undo_;
     std::function<void()> proceed_;

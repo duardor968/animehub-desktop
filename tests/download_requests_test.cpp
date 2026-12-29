@@ -90,6 +90,12 @@ struct World {
         return queued;
     }
 
+    // Once the disk has said its room to whoever asked before.
+    [[nodiscard]] bool looked() const {
+        bool said = false;
+        f.manager->readRoom(f.manager.get(), [&said] { said = true; });
+        return QTest::qWaitFor([&said] { return said; });
+    }
     // All that is kept, but for when the queue last wrote each row.
     [[nodiscard]] QStringList everything() const {
         return everythingIn(*f.db, {QStringLiteral("updated_at")});
@@ -269,6 +275,125 @@ private slots:
                 }
             }
         }
+    }
+
+    // It goes in all the same: said once the disk answers, with how much is missing and the way to
+    // what there is to clean. What is for later takes no room until it starts.
+    void whatDoesNotFitIsSaid_data() {
+        ways();
+    }
+    void whatDoesNotFitIsSaid() {
+        QFETCH(Way, way);
+        QFETCH(QString, what);
+        const auto missing = QStringLiteral(". No cabe todo en el disco. Faltan aprox. 268 MB");
+        for (const bool later : {false, true}) {
+            for (const auto queue : {Queue::Running, Queue::Paused, Queue::OutOfHours}) {
+                World w;
+                *w.f.room = 0;
+                QVERIFY(w.open(later, queue));
+                w.playlist->append(kRun, {3});
+                w.playlist->append(kOne, {2});
+                w.playlist->setActive(true);
+                QTRY_COMPARE(w.playlist->missingCount(), 2);
+                const auto before = w.everything();
+                way(w);
+                QCOMPARE(w.told.size(), 1);
+                QVERIFY(w.looked());
+                if (later) {
+                    QCOMPARE(w.told.size(), 1);
+                    w.asked->proceed();
+                    QCOMPARE(w.told.size(), 2);
+                    QVERIFY(w.looked());
+                    w.told.removeFirst();
+                }
+                QCOMPARE(w.told.size(), 2);
+                QVERIFY(w.told.first().first().toString().startsWith(what +
+                                                                     QStringLiteral(" en cola")));
+                QCOMPARE(w.told.last(),
+                         (QVariantList{w.told.first().first().toString() + missing,
+                                       QStringLiteral("Almacenamiento"), true, true}));
+
+                const auto line = w.line();
+                QSignalSpy storage(w.asked, &DownloadRequests::storageAsked);
+                w.asked->proceed();
+                QCOMPARE(storage.size(), 1);
+                QCOMPARE(w.line(), line);
+                QCOMPARE(w.f.manager->queueRunning(), queue != Queue::Paused);
+                w.asked->undo();
+                if (!later) { // else, back for later
+                    COMPARE_LIBRARY(w.everything(), before);
+                }
+                QVERIFY(w.looked());
+                QCOMPARE(w.told.size(), 2);
+            }
+        }
+    }
+    // The disk answers for the last notice: neither what was taken back meanwhile, nor what was
+    // left for later, nor what fits is said again.
+    void onlyTheLastNoticeSaysWhatDoesNotFit() {
+        World w;
+        *w.f.room = 0;
+        QVERIFY(w.open(false, Queue::Paused));
+        const auto told = [&w] {
+            QStringList told;
+            for (const auto& notice : std::exchange(w.told, {})) {
+                told.append(notice.first().toString());
+            }
+            return told;
+        };
+        const auto queued = [](int number) {
+            return QStringLiteral("Episodio %1 de Run en cola").arg(number);
+        };
+        const auto paused = QStringLiteral(". La cola está en pausa");
+        const auto missing = QStringLiteral(". No cabe todo en el disco. Faltan aprox. 268 MB");
+
+        w.page->download(2);
+        w.asked->undo();
+        QVERIFY(w.looked());
+        QCOMPARE(told(), QStringList{queued(2) + paused});
+
+        // Nor what was there and is, once taken back, stopped as it was.
+        w.page->download(2);
+        const auto id = w.f.manager->activeTaskFor(kRun, 2)->id;
+        w.f.manager->pause(id);
+        QVERIFY(w.looked());
+        told();
+        w.page->download(2);
+        w.asked->undo();
+        QCOMPARE(w.f.manager->task(id)->state, TaskState::Paused);
+        QVERIFY(w.looked());
+        QCOMPARE(told(), QStringList{queued(2) + paused});
+
+        w.page->download(2);
+        w.page->download(3);
+        w.asked->moveToLater({id});
+        QVERIFY(w.looked());
+        QCOMPARE(told(), (QStringList{queued(2) + paused, queued(3) + paused,
+                                      QStringLiteral("Movido a Más tarde")}));
+
+        w.page->download(1);
+        w.asked->removeFromLater({id});
+        QVERIFY(w.looked());
+        QCOMPARE(told(), (QStringList{queued(1) + paused, QStringLiteral("Quitado de Más tarde")}));
+
+        // The line does not fit, but what is added is not to go.
+        w.f.starts = false;
+        emit w.f.manager->addingChanged();
+        w.page->download(2);
+        QVERIFY(w.looked());
+        QCOMPARE(told(),
+                 QStringList{QStringLiteral("Episodio 2 de Run en Descargas, para más tarde")});
+        w.asked->proceed();
+        w.asked->proceed(); // the queue goes on before the disk answers: it is said as it is then
+        QVERIFY(w.looked());
+        QCOMPARE(told(), (QStringList{queued(2) + paused, queued(2) + missing}));
+
+        *w.f.room = 1LL << 40;
+        w.f.starts = true;
+        emit w.f.manager->addingChanged();
+        w.library->downloadWork(kOne, QStringLiteral("One"), {}, {2});
+        QVERIFY(w.looked());
+        QCOMPARE(told(), QStringList{QStringLiteral("Episodio 2 de One en cola")});
     }
 
     // Many at once are asked first, by all of them alike and by none that asked already.

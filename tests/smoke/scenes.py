@@ -8,7 +8,7 @@ from pathlib import Path
 from app import Failure, rows_of
 from anilist import RETURN
 from fixture import (JDOWNLOADER, connect_anilist, fill_disk, leave_for_later, link_device, lose_videos, move_videos,
-                     slugify, speeds, versions, write_playlist)  # fmt: skip
+                     queue_more_than_fits, slugify, speeds, versions, write_playlist)  # fmt: skip
 
 GROUPS = []
 LONG = "El cartógrafo de las islas que nadie recuerda y la brújula que señala siempre a las mareas"
@@ -964,6 +964,14 @@ def adding_paused(app, shot):
     """The longest that the notice says: a long title in a paused queue, with its way out."""
     app.js(f"app.library.downloadWorks(['{slugify(LONG)}'], true)")
     app.until("the notice", lambda: app.sees("Reanudar cola"))
+    shot(app, "notice")
+
+
+@group("adding-full", transfers=True, settings={"downloads/queueRunning": "false"}, prepare=queue_more_than_fits)
+def adding_full(app, shot):
+    """The same, on a disk without room for it."""
+    app.js(f"app.library.downloadWorks(['{slugify(LONG)}'], true)")
+    app.until("the notice", lambda: app.sees("Almacenamiento"))
     shot(app, "notice")
 
 

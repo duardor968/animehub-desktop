@@ -600,6 +600,19 @@ def leave_for_later(run, profile, works=None):
     db.close()
 
 
+def queue_more_than_fits(run, profile):
+    """For `prepare`: an episode in the queue of a size that no disk has room for."""
+    slug = run.library.by_title["Kinmokusei"]["slug"]
+    with sqlite3.connect(profile / "library.sqlite3") as db:
+        db.execute(
+            "INSERT INTO download (slug, number, anime_title, state, target_path, bytes_total, queue_order, created_at,"
+            " updated_at) VALUES (?, 1, 'Kinmokusei', 'queued', ?, ?, 1, ?, ?)",
+            [slug, (profile / "downloads" / slug / f"{slug} - 01.mp4").as_posix(), 10**12,
+             ms(run.library.now), ms(run.library.now)],
+        )  # fmt: skip
+    db.close()
+
+
 def link_device(folder):
     """A PC already linked: its identity lives in the profile, as in every test profile."""
     (folder / "remote-credential.json").write_text(

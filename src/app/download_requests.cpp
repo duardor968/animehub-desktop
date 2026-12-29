@@ -181,7 +181,8 @@ void DownloadRequests::add(const QList<Work>& works) {
             }
         }
     }
-    tell(std::move(moved), later_, false);
+    tell(moved, later_, false);
+    askRoom(moved, later_, false);
 }
 
 // The button that leaves an episode for later is the one that starts it from then on: the second
@@ -226,7 +227,8 @@ void DownloadRequests::release(const QList<qint64>& ids, bool force, const QStri
         moved.works.append(nameOf(title, numbers, single));
     }
     moved.episodes = static_cast<int>(moved.ids.size());
-    tell(std::move(moved), false, force);
+    tell(moved, false, force);
+    askRoom(moved, false, force);
 }
 
 void DownloadRequests::moveToLater(const QList<qint64>& ids) {
@@ -249,6 +251,7 @@ void DownloadRequests::moveToLater(const QList<qint64>& ids) {
     if (const auto start = downloads_.settings().heldStart; start.isValid()) {
         text += QStringLiteral(". ") + hourText(count, start);
     }
+    ++turn_;
     proceed_ = {};
     undo_ = [this, before = std::move(before)] { downloads_.moveBack(before); };
     emit told(text, {}, true, false);
@@ -265,6 +268,7 @@ void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
                           ? QStringLiteral("Quitado de Más tarde")
                           : QStringLiteral("%1 quitados de Más tarde")
                                 .arg(display::episodes(static_cast<int>(removed.size())));
+    ++turn_;
     proceed_ = {};
     undo_ = [this, removed = std::move(removed)] { downloads_.putBack(removed); };
     emit told(text, {}, true, false);
@@ -284,7 +288,8 @@ QString DownloadRequests::hourText(int count, const QDateTime& at, const QDateTi
 }
 
 // The queue as it is now says why what went in waits, if it does.
-void DownloadRequests::tell(Moved moved, bool later, bool force) {
+void DownloadRequests::tell(const Moved& moved, bool later, bool force, qint64 missing) {
+    ++turn_;
     const auto settings = downloads_.settings();
     undo_ = {};
     proceed_ = {};
@@ -353,9 +358,37 @@ void DownloadRequests::tell(Moved moved, bool later, bool force) {
     for (const auto& problem : std::as_const(moved.problems)) {
         sentences.append(problem.endsWith(QLatin1Char('.')) ? problem.chopped(1) : problem);
     }
-    const bool problem = !moved.problems.isEmpty();
-    undo_ = [this, moved = std::move(moved)] { takeBack(moved); };
+    if (missing > 0) {
+        sentences.append(display::spaceProblem(missing));
+        way_out = QStringLiteral("Almacenamiento");
+        proceed_ = [this] { emit storageAsked(); };
+    }
+    const bool problem = !moved.problems.isEmpty() || missing > 0;
+    undo_ = [this, moved] { takeBack(moved); };
     emit told(sentences.join(QStringLiteral(". ")), way_out, true, problem);
+}
+
+// The disk answers later, or not at all: what went in is told at once, and again with what does not
+// fit, unless something else was asked for meanwhile.
+void DownloadRequests::askRoom(const Moved& moved, bool later, bool force) {
+    downloads_.readRoom(this, [this, moved, later, force, turn = turn_] {
+        if (turn != turn_) {
+            return;
+        }
+        QSet<QString> slugs;
+        for (const auto id : moved.ids) {
+            if (const auto task = downloads_.task(id); task && task->inQueue()) {
+                slugs.insert(task->slug);
+            }
+        }
+        qint64 missing = 0;
+        for (const auto& slug : std::as_const(slugs)) {
+            missing = std::max(missing, downloads_.missingSpace(slug));
+        }
+        if (missing > 0) {
+            tell(moved, later, force, missing);
+        }
+    });
 }
 
 void DownloadRequests::takeBack(const Moved& moved) {
@@ -375,6 +408,7 @@ void DownloadRequests::takeBack(const Moved& moved) {
 }
 
 void DownloadRequests::undo() {
+    ++turn_;
     if (const auto undo = std::exchange(undo_, {})) {
         undo();
     }

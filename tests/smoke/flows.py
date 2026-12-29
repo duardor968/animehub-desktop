@@ -14,8 +14,8 @@ import traceback
 
 from app import WINDOWS, Failure, rows_of, start
 from anilist import AHEAD, RETURN
-from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos, slugify,
-                     speeds, true_sizes, versions, write_playlist)  # fmt: skip
+from fixture import (CLIP, JDOWNLOADER, connect_anilist, leave_for_later, lose_videos, move_videos,
+                     queue_more_than_fits, slugify, speeds, true_sizes, versions, write_playlist)  # fmt: skip
 
 SIZE = "1100x720"
 FLOWS = {}
@@ -519,6 +519,19 @@ def adding_waits(app):
     expect(set(states(app, FIRST).values()) == {"queued"}, "and it waits")
     app.click("Reanudar cola", name="noticeWayOut")
     app.until("the queue goes on", lambda: "downloading" in states(app, FIRST).values())
+
+
+@flow("adding-full", transfers=True, prepare=queue_more_than_fits,
+      settings={"downloads/queueRunning": "false"})  # fmt: skip
+def adding_full(app):
+    """On a disk without room for it, it goes in all the same: said, with the way to what can go."""
+    app.js(f"app.library.downloadPendingOf('{slugify(FIRST)}')")
+    app.until("it says what does not fit", lambda: re.fullmatch(
+        f"5 episodios de {re.escape(FIRST)} en cola. La cola está en pausa. "
+        r"No cabe todo en el disco. Faltan aprox. [\d.,]+ GB", told(app)))  # fmt: skip
+    expect(set(states(app, FIRST).values()) == {"queued"}, "and it waits")
+    app.click("Almacenamiento", name="noticeWayOut")
+    app.until("on what can be cleaned", lambda: where(app) == "Ajustes, storage")
 
 
 @flow("moving-to-later", transfers=True, prepare=slow_downloads,

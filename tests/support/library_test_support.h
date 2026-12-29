@@ -13,6 +13,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 
+#include <atomic>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -28,6 +29,8 @@ struct LibraryFixture {
     bool starts = true; // whether what is added goes in line at once
     QDateTime heldStart;
     downloads::DownloadSchedule schedule;
+    // Free on the disk; whoever reads it from a worker may outlive this.
+    std::shared_ptr<std::atomic<qint64>> room = std::make_shared<std::atomic<qint64>>(1LL << 40);
     QMutex lock; // the cleanup asks from a worker
     QSet<QString> open_files;
     // What the bin answers instead of taking a file.
@@ -81,7 +84,14 @@ struct LibraryFixture {
         mega = std::make_unique<downloads::mega::Api>(network);
         pixeldrain = std::make_unique<downloads::pixeldrain::Api>(network);
         manager = std::make_unique<downloads::DownloadManager>(
-            downloads::DownloadManager::Services{*api, *aria, *mega, *pixeldrain, *queue, *repo},
+            downloads::DownloadManager::Services{
+                .api = *api,
+                .transfer = *aria,
+                .mega = *mega,
+                .pixeldrain = *pixeldrain,
+                .repository = *queue,
+                .library = *repo,
+                .freeSpace = [room = room](const QString&) { return room->load(); }},
             [this] {
                 return downloads::DownloadSettings{.directory = downloads,
                                                    .enqueueStartsQueue = starts,

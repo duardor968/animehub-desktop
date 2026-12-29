@@ -544,6 +544,7 @@ ApplicationWindow {
             const asked = model
             downloadsDialog.ask(title, text, action, "Cancelar", () => asked.confirm())
         }
+        function onStorageAsked() { window.settings().openAt("storage") }
     }
     Asked { model: window.app.library.requests }
     Asked { model: window.app.libraryAnime.requests }
