@@ -12,7 +12,6 @@
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QStorageInfo>
-#include <QThreadPool>
 #include <QUuid>
 
 #include <algorithm>
@@ -1899,7 +1898,7 @@ void DownloadManager::verifyMega(qint64 id) {
     live.cancel = std::make_shared<std::atomic<bool>>(false);
     const auto cancel = live.cancel;
     QPointer<DownloadManager> self(this);
-    QThreadPool::globalInstance()->start([self, id, generation, source, destination, link, cancel] {
+    util::pool().start([self, id, generation, source, destination, link, cancel] {
         auto last_report = std::chrono::steady_clock::now();
         const auto result = mega::decryptFile(source, destination, link, *cancel, [&](qint64 done) {
             const auto now = std::chrono::steady_clock::now();
@@ -2461,7 +2460,7 @@ void DownloadManager::searchPartials(quint64 search, const QList<AbandonedPartia
         return; // the next start removes them
     }
     QPointer<DownloadManager> self(this);
-    QThreadPool::globalInstance()->start([self, search, left] {
+    util::pool().start([self, search, left] {
         QSet<QString> found;
         for (const auto& [slug, target] : left) {
             if (std::ranges::any_of(partialsOf(target), [](const QString& partial) {
@@ -2795,15 +2794,14 @@ void DownloadManager::sweepLeftovers() {
         downloads.append({.title = task.animeTitle, .path = task.targetPath});
     }
     QPointer<DownloadManager> self(this);
-    QThreadPool::globalInstance()->start(
-        [self, directory = settings_().directory, works = *works, downloads] {
-            const auto found = findLeftovers(directory, works, downloads);
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [self, found] {
-                if (self) {
-                    self->removeLeftovers(found);
-                }
-            });
+    util::pool().start([self, directory = settings_().directory, works = *works, downloads] {
+        const auto found = findLeftovers(directory, works, downloads);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, found] {
+            if (self) {
+                self->removeLeftovers(found);
+            }
         });
+    });
 }
 
 void DownloadManager::removeLeftovers(const QList<Leftover>& found) {

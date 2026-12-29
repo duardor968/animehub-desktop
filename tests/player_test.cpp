@@ -1,5 +1,6 @@
 #include "platform/graphics_adapter.h"
 #include "playback/player.h"
+#include "util/in_pool.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -19,7 +20,6 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
-#include <QThreadPool>
 #include <QTimer>
 
 #include <atomic>
@@ -1249,7 +1249,7 @@ private slots:
         QVERIFY(started.at(0).contains(card));
         QVERIFY(player.isTracking());
         answer.set_value();
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(util::pool().waitForDone(5000));
         QCoreApplication::processEvents();
         QCOMPARE(started.size(), 1);
         QCOMPARE(asked.load(), 2);

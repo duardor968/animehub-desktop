@@ -5,6 +5,7 @@
 #include "downloads/aria2.h"
 #include "http_test_server.h"
 #include "library_dump.h"
+#include "util/in_pool.h"
 
 #include <QAbstractItemModelTester>
 #include <QDir>
@@ -28,7 +29,6 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
-#include <QThreadPool>
 #include <QTimeZone>
 
 #include <algorithm>
@@ -1946,7 +1946,7 @@ private slots:
         const auto answer_all = qScopeGuard([&] {
             answers = true;
             disk.release(2);
-            QThreadPool::globalInstance()->waitForDone();
+            util::pool().waitForDone();
         });
         int told = 0;
         const auto tell = [&told] { ++told; };

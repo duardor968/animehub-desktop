@@ -13,6 +13,7 @@
 #include "smoke_clock.h"
 #include "smoke_driver.h"
 #include "smoke_flow.h"
+#include "util/in_pool.h"
 #include "window_rest.h"
 
 #include <QApplication>
@@ -36,6 +37,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QScopeGuard>
 #include <QSessionManager>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -261,6 +263,8 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationVersion(animehub::app::AppController::version());
     QApplication::setOrganizationName(QString());
     QApplication app(argc, argv);
+    // What is being read has a moment to end; a disk that does not answer keeps nothing open.
+    const auto reading = qScopeGuard([] { animehub::util::pool().waitForDone(1000); });
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/AnimeHub/assets/animehub.png")));
     QApplication::setQuitOnLastWindowClosed(false); // closing can mean "keep running in the tray"
 #ifdef Q_OS_LINUX

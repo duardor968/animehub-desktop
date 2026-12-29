@@ -2,6 +2,7 @@
 
 #include "platform/file_use.h"
 #include "util/file_names.h"
+#include "util/in_pool.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -9,7 +10,6 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QRandomGenerator>
-#include <QThreadPool>
 
 #include <algorithm>
 #include <ranges>
@@ -2005,7 +2005,7 @@ void LibraryService::verifyFilesAsync() {
     auto snapshot = *files;
     QPointer<LibraryService> self(this);
     std::weak_ptr<LibraryService*> token(alive_);
-    QThreadPool::globalInstance()->start([app, self, token, snapshot = std::move(snapshot)] {
+    util::pool().start([app, self, token, snapshot = std::move(snapshot)] {
         QList<FileTuple> missing;
         for (const auto& item : snapshot) {
             if (token.expired()) {

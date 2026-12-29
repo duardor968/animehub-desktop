@@ -1,6 +1,7 @@
 #include "http_test_server.h"
 #include "playback/player.h"
 #include "playback/vlc_session.h"
+#include "util/in_pool.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -13,7 +14,6 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QThreadPool>
 #include <QUrlQuery>
 
 #ifdef Q_OS_WIN
@@ -751,7 +751,7 @@ private slots:
         QTRY_COMPARE(started_.size(), 1);
         QVERIFY(started_.at(0).contains(QDir::toNativeSeparators(other.filePath)));
         answer->set_value();
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(util::pool().waitForDone(5000));
         QCoreApplication::processEvents();
         QCOMPARE(started_.size(), 1);
 

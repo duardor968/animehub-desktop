@@ -3,13 +3,13 @@
 #include "display.h"
 #include "row_reconcile.h"
 #include "util/file_names.h"
+#include "util/in_pool.h"
 #include "util/title_order.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QPointer>
 #include <QStorageInfo>
-#include <QThreadPool>
 
 #include <algorithm>
 #include <utility>
@@ -208,8 +208,8 @@ void StorageView::refresh() {
 }
 
 void StorageView::readDisk() {
-    QThreadPool::globalInstance()->start([receiver = QPointer(this), read = read_disk_,
-                                          directory = directory_(), files = stored_] {
+    util::pool().start([receiver = QPointer(this), read = read_disk_, directory = directory_(),
+                        files = stored_] {
         const auto in_folder = [&directory](const library::StoredFile& file) {
             return util::isInside(file.path, directory);
         };

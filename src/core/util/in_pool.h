@@ -11,7 +11,14 @@
 
 namespace animehub::util {
 
-// Runs `work` in the pool and gives what it returns to `then` on `receiver`'s thread, unless
+// Where a disk is read, or a system asked, that may never answer: the application waits for the
+// global pool when it closes, and for nobody here. It is never deleted, for that would wait too.
+inline QThreadPool& pool() {
+    static auto* const pool = new QThreadPool;
+    return *pool;
+}
+
+// Runs `work` in that pool and gives what it returns to `then` on `receiver`'s thread, unless
 // `receiver` is gone by then. `work` may end after it: it owns what it uses.
 template <typename Work, typename Then> void inPool(QObject* receiver, Work work, Then then) {
     using Result = decltype(work());
@@ -19,7 +26,7 @@ template <typename Work, typename Then> void inPool(QObject* receiver, Work work
     promise->start();
     promise->future().then(receiver,
                            [then = std::move(then)](const Result& result) { then(result); });
-    QThreadPool::globalInstance()->start([promise, work = std::move(work)] {
+    pool().start([promise, work = std::move(work)] {
         promise->addResult(work());
         promise->finish();
     });
