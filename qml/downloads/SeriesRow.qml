@@ -16,6 +16,7 @@ FocusScope {
     required property string summary
     required property string amountText
     required property real progress
+    required property string percentText
     required property int failed
     required property bool canPause
     required property bool canResume
@@ -64,10 +65,11 @@ FocusScope {
     readonly property string aside: [canRetryNow ? "" : notice, engineLine].filter(part => part !== "").join(" · ")
     readonly property int headHeight: compact ? 48 : aside !== "" ? 98 : 80
     // [text, colour], in order.
-    readonly property var line: {
-        const parts = later ? [[summary], [amountText], [problemText, tone]]
-                      : running ? [[summary], [runningSpeedText], [problemText, tone], [amountText]]
-                              : [[problemText, tone], [summary], [amountText]]
+    readonly property var line: lineWith(amountText)
+    function lineWith(amount) {
+        const parts = later ? [[summary], [amount], [problemText, tone]]
+                      : running ? [[summary], [percentText], [runningSpeedText], [problemText, tone], [amount]]
+                              : [[problemText, tone], [summary], [percentText], [amount]]
         if (compact)
             parts.push([aside])
         return parts.filter(part => part[0] !== "")
@@ -209,6 +211,13 @@ FocusScope {
         }
     }
 
+    // What it does; with no room for all of it, what there is of the series goes first.
+    component Doing: StateLine {
+        id: doing
+        parts: whole.advanceWidth > width ? root.lineWith("") : root.line
+
+        TextMetrics { id: whole; font: doing.font; text: root.plainLine }
+    }
     component Body: Item {
         readonly property alias moreButton: moreOptions
 
@@ -269,19 +278,17 @@ FocusScope {
                     text: root.forcedCount > 1 ? Theme.count(root.forcedCount) + " forzadas" : "Forzada"
                 }
                 // Compact, all in one line.
-                StateLine {
+                Doing {
                     visible: root.compact
-                    parts: root.line
                     anchors.left: forced.visible ? forced.right : chevron.right
                     anchors.leftMargin: 16
                     anchors.right: parent.right
                     anchors.baseline: name.baseline
                 }
             }
-            StateLine {
+            Doing {
                 visible: !root.compact
                 width: parent.width
-                parts: root.line
             }
             Label {
                 visible: !root.compact && root.aside !== ""
