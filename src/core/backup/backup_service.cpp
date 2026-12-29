@@ -5,13 +5,16 @@
 #include "recover.h"
 #include "restore.h"
 #include "settings_copy.h"
+#include "util/in_pool.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QMetaObject>
+#include <QPointer>
 #include <QSet>
 #include <QTemporaryDir>
 
@@ -101,6 +104,53 @@ SELECT (SELECT COUNT(*) + TOTAL(score IS NOT NULL) + TOTAL(note <> '') + TOTAL(a
 qint64 writtenAt(const QString& path) {
     const QFileInfo file(path);
     return file.exists() ? file.lastModified().toMSecsSinceEpoch() : 0;
+}
+
+struct Automatic {
+    bool made = false;
+    Written lookedAt{}; // what it read, or what was read the last time
+};
+
+// The automatic copy, if one is due and there is something new since `looked_at`.
+Backed<Automatic> copyOfToday(const QString& data, const BackupOptions& options,
+                              const Written& looked_at, std::stop_token stop) {
+    const Automatic none{.lookedAt = looked_at};
+    if (!QFileInfo::exists(libraryPath(data)))
+        return none;
+    pruneCopies(data, options.retention);
+    const auto now = options.now();
+    const auto copies = copiesIn(data);
+    const auto today = now.toLocalTime().date();
+    const auto name = kAutomaticPrefix + today.toString(Qt::ISODate) + kExtension;
+    // Any of today's, not the newest: while the clock was ahead it made later ones.
+    if (std::ranges::any_of(copies, [&](const BackupCopy& copy) {
+            return copy.manifest.kind == BackupKind::Automatic &&
+                   (QFileInfo(copy.path).fileName() == name ||
+                    copy.manifest.createdAt.toLocalTime().date() == today);
+        }))
+        return none;
+    const auto last = std::ranges::find_if(
+        copies, [](const BackupCopy& copy) { return copy.manifest.kind == BackupKind::Automatic; });
+    const Written written{writtenAt(libraryPath(data)),
+                          writtenAt(libraryPath(data) + QStringLiteral("-wal")),
+                          writtenAt(settingsPath(data))};
+    if (written == looked_at)
+        return none;
+    const WorkFolder work(data);
+    auto manifest = prepare(data, work, BackupKind::Automatic);
+    if (!manifest)
+        return std::unexpected(manifest.error());
+    // An empty library must not push out the copies of the one that was lost.
+    const bool worth =
+        manifest->works > 0 && (last == copies.end() || last->manifest.digest != manifest->digest);
+    if (worth) {
+        manifest->createdAt = now.toUTC();
+        if (auto copied = writeArchive(QDir(copiesFolder(data)).filePath(name), *manifest,
+                                       work.library(), stop);
+            !copied)
+            return std::unexpected(copied.error());
+    }
+    return Automatic{.made = worth, .lookedAt = written};
 }
 
 } // namespace
@@ -221,7 +271,7 @@ void pruneCopies(const QString& data, const Retention& retention) {
 
 BackupService::BackupService(QString data, BackupOptions options, QObject* parent)
     : QObject(parent), data_(std::move(data)), options_(std::move(options)) {
-    pool_.setMaxThreadCount(1);
+    pool_->setMaxThreadCount(1);
     automatic_timer_.setSingleShot(true);
     connect(&automatic_timer_, &QTimer::timeout, this, &BackupService::makeAutomatic);
 }
@@ -229,23 +279,32 @@ BackupService::BackupService(QString data, BackupOptions options, QObject* paren
 BackupService::~BackupService() {
     closing_.request_stop();
     personal_.request_stop();
-    pool_.waitForDone();
+    if (!pool_->waitForDone(500)) {
+        (void)pool_.release();
+    }
 }
 
 template <class T>
 void BackupService::run(std::stop_token stop, std::function<Backed<T>(std::stop_token)> work,
                         Done<T> done) {
-    pool_.start([this, stop = std::move(stop), work = std::move(work), done = std::move(done)] {
-        const Backed<T> result =
-            stop.stop_requested() ? Backed<T>(failed(BackupIssue::Cancelled)) : work(stop);
-        QMetaObject::invokeMethod(this, [done, result] { done(result); }, Qt::QueuedConnection);
-    });
+    util::inPool(
+        this,
+        [stop = std::move(stop), work = std::move(work)] {
+            return stop.stop_requested() ? Backed<T>(failed(BackupIssue::Cancelled)) : work(stop);
+        },
+        std::move(done), *pool_);
 }
 
 std::function<void(int)> BackupService::here(std::function<void(int)> progress) {
-    return [this, progress = std::move(progress)](int count) {
+    return [self = QPointer(this), progress = std::move(progress)](int count) {
         QMetaObject::invokeMethod(
-            this, [progress, count] { progress(count); }, Qt::QueuedConnection);
+            QCoreApplication::instance(),
+            [self, progress, count] {
+                if (self) {
+                    progress(count);
+                }
+            },
+            Qt::QueuedConnection);
     };
 }
 
@@ -312,8 +371,8 @@ void BackupService::search(const QString& folder, std::function<void(int)> looke
                            Done<SearchResult> done) {
     run<SearchResult>(
         personal(),
-        [this, data = data_, folder, looked = std::move(looked)](std::stop_token stop) {
-            return searchFolder(data, folder, stop, here(looked));
+        [data = data_, folder, looked = here(std::move(looked))](std::stop_token stop) {
+            return searchFolder(data, folder, stop, looked);
         },
         std::move(done));
 }
@@ -322,10 +381,8 @@ void BackupService::link(const QList<FoundEpisode>& found, std::function<void(in
                          Done<QStringList> done, const LinkOrigin& origin) {
     run<QStringList>(
         personal(),
-        [this, data = data_, found, gone_through = std::move(gone_through),
-         origin](std::stop_token stop) {
-            return linkFound(data, found, stop, here(gone_through), origin);
-        },
+        [data = data_, found, gone_through = here(std::move(gone_through)), origin](
+            std::stop_token stop) { return linkFound(data, found, stop, gone_through, origin); },
         std::move(done));
 }
 
@@ -336,7 +393,7 @@ void BackupService::undoLink(Done<UndoneLink> done) {
 }
 
 void BackupService::forgetLastLink() {
-    pool_.start([data = data_] { backup::forgetLastLink(data); });
+    pool_->start([data = data_] { backup::forgetLastLink(data); });
 }
 
 void BackupService::watchFiles(Done<FilesNow> done) {
@@ -360,7 +417,7 @@ void BackupService::watchFiles(Done<FilesNow> done) {
 }
 
 void BackupService::dismissMissing() {
-    pool_.start([data = data_] {
+    pool_->start([data = data_] {
         if (const auto dismissed = backup::dismissMissing(data); !dismissed)
             qWarning("missing files: %s", qPrintable(dismissed.error().detail));
     });
@@ -371,53 +428,18 @@ void BackupService::startAutomatic() {
 }
 
 void BackupService::makeAutomatic() {
-    run<bool>(
+    run<Automatic>(
         closing_.get_token(),
-        [this](std::stop_token stop) -> Backed<bool> {
-            if (!QFileInfo::exists(libraryPath(data_)))
-                return false;
-            pruneCopies(data_, options_.retention);
-            const auto now = options_.now();
-            const auto copies = copiesIn(data_);
-            const auto today = now.toLocalTime().date();
-            const auto name = kAutomaticPrefix + today.toString(Qt::ISODate) + kExtension;
-            // Any of today's, not the newest: while the clock was ahead it made later ones.
-            if (std::ranges::any_of(copies, [&](const BackupCopy& copy) {
-                    return copy.manifest.kind == BackupKind::Automatic &&
-                           (QFileInfo(copy.path).fileName() == name ||
-                            copy.manifest.createdAt.toLocalTime().date() == today);
-                }))
-                return false;
-            const auto last = std::ranges::find_if(copies, [](const BackupCopy& copy) {
-                return copy.manifest.kind == BackupKind::Automatic;
-            });
-            const Written written{writtenAt(libraryPath(data_)),
-                                  writtenAt(libraryPath(data_) + QStringLiteral("-wal")),
-                                  writtenAt(settingsPath(data_))};
-            if (written == looked_at_)
-                return false;
-            const WorkFolder work(data_);
-            auto manifest = prepare(data_, work, BackupKind::Automatic);
-            if (!manifest)
-                return std::unexpected(manifest.error());
-            // An empty library must not push out the copies of the one that was lost.
-            const bool worth = manifest->works > 0 &&
-                               (last == copies.end() || last->manifest.digest != manifest->digest);
-            if (worth) {
-                manifest->createdAt = now.toUTC();
-                if (auto copied = writeArchive(QDir(copiesFolder(data_)).filePath(name), *manifest,
-                                               work.library(), stop);
-                    !copied)
-                    return std::unexpected(copied.error());
-            }
-            looked_at_ = written;
-            return worth;
+        [data = data_, options = options_, looked_at = looked_at_](std::stop_token stop) {
+            return copyOfToday(data, options, looked_at, stop);
         },
-        [this](const Backed<bool>& made) {
-            if (made)
-                emit automaticFinished(*made);
-            else
-                emit automaticFailed(made.error());
+        [this](const Backed<Automatic>& today) {
+            if (today) {
+                looked_at_ = today->lookedAt;
+                emit automaticFinished(today->made);
+            } else {
+                emit automaticFailed(today.error());
+            }
             automatic_timer_.start(options_.automaticInterval);
         });
 }

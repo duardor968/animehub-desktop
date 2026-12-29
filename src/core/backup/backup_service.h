@@ -10,6 +10,7 @@
 
 #include <array>
 #include <chrono>
+#include <memory>
 
 namespace animehub::backup {
 
@@ -37,6 +38,9 @@ struct Retention {
     qint64 bytes = 256LL * 1000 * 1000;
 };
 
+// When the library and its settings were last written.
+using Written = std::array<qint64, 3>;
+
 struct BackupOptions {
     std::chrono::milliseconds automaticDelay{std::chrono::minutes(1)};
     std::chrono::milliseconds automaticInterval{std::chrono::hours(1)};
@@ -53,7 +57,8 @@ public:
     template <class T> using Done = std::function<void(const Backed<T>&)>;
 
     explicit BackupService(QString data, BackupOptions options = {}, QObject* parent = nullptr);
-    // Stops what is under way; what it was writing is discarded.
+    // Stops what is under way; what it was writing is discarded. A disk that does not answer gets a
+    // moment, not the application.
     ~BackupService() override;
 
     // A copy of the library as it is now in the file the person chose.
@@ -87,9 +92,6 @@ signals:
     void automaticFailed(const animehub::backup::BackupError& error);
 
 private:
-    // When the library and its settings were last written.
-    using Written = std::array<qint64, 3>;
-
     template <class T>
     void run(std::stop_token stop, std::function<Backed<T>(std::stop_token)> work, Done<T> done);
     [[nodiscard]] std::stop_token personal();
@@ -99,11 +101,12 @@ private:
 
     QString data_;
     BackupOptions options_;
-    QThreadPool pool_; // one thread
+    // One thread. As util::pool(), it is left behind while a disk keeps it.
+    std::unique_ptr<QThreadPool> pool_ = std::make_unique<QThreadPool>();
     QTimer automatic_timer_;
     std::stop_source closing_;
     std::stop_source personal_;
-    Written looked_at_{}; // by the last automatic look; only its jobs touch it
+    Written looked_at_{}; // by the last automatic look
 };
 
 // The steps of the service, on the calling thread.

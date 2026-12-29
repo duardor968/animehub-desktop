@@ -4,14 +4,17 @@
 #include "folder_link.h"
 #include "library_test_support.h"
 #include "platform/file_use.h"
+#include "util/in_pool.h"
 
 #include <QCoreApplication>
 #include <QProcess>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTest>
 #include <QThread>
 
 #include <chrono>
+#include <thread>
 
 using namespace animehub;
 using library::Cleanup;
@@ -184,6 +187,52 @@ private slots:
         cleaner.reset();
         QTRY_VERIFY(QFile::exists(paths[0]));
         QCOMPARE((*fixture.repo->episode(kA, 1))->filePath, paths[0]);
+    }
+
+    // A disk that does not answer does not keep AnimeHub open: the row stays as it was, and the
+    // next start settles what became of the file.
+    void closedWithADiskThatDoesNotAnswer_data() {
+        QTest::addColumn<bool>("back");
+        QTest::newRow("to the bin") << false;
+        QTest::newRow("from the bin") << true;
+    }
+    void closedWithADiskThatDoesNotAnswer() {
+        QFETCH(const bool, back);
+        LibraryFixture fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        const auto path = fixture.keep(kA, 1);
+        const auto bin = QDir(fixture.bin);
+        StorageCleaner first(*fixture.service);
+        QList<library::CleanedFile> files;
+        if (back) {
+            files = clean(first, {path}, rulesOf(fixture)).files;
+            QCOMPARE(files.size(), 1);
+        }
+        QSemaphore hangs;
+        QSemaphore closed;
+        bool waited = false;
+        std::jthread disk([&] {
+            const QMutexLocker locked(&fixture.lock);
+            hangs.release();
+            waited = !closed.tryAcquire(1, std::chrono::seconds(10));
+        });
+        hangs.acquire();
+        auto cleaner = std::make_unique<StorageCleaner>(*fixture.service);
+        if (back) {
+            cleaner->restore(files);
+        } else {
+            cleaner->clean({path}, rulesOf(fixture));
+        }
+        cleaner.reset();
+        closed.release();
+        disk.join();
+        QVERIFY(!waited);
+        QCOMPARE((*fixture.repo->episode(kA, 1))->filePath, back ? QString() : path);
+        QVERIFY(util::pool().waitForDone(30000));
+        QCOMPARE(QFile::exists(path), back);
+        QCOMPARE(bin.isEmpty(), back);
+        fixture.service->verifyFiles();
+        QVERIFY((*fixture.repo->episode(kA, 1))->filePath.isEmpty());
     }
 
     // Killed there: the next start puts the row right, and has the episode back if its file is

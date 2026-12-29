@@ -20,13 +20,14 @@ inline QThreadPool& pool() {
 
 // Runs `work` in that pool and gives what it returns to `then` on `receiver`'s thread, unless
 // `receiver` is gone by then. `work` may end after it: it owns what it uses.
-template <typename Work, typename Then> void inPool(QObject* receiver, Work work, Then then) {
+template <typename Work, typename Then>
+void inPool(QObject* receiver, Work work, Then then, QThreadPool& in = pool()) {
     using Result = decltype(work());
     auto promise = std::make_shared<QPromise<Result>>();
     promise->start();
     promise->future().then(receiver,
                            [then = std::move(then)](const Result& result) { then(result); });
-    pool().start([promise, work = std::move(work)] {
+    in.start([promise, work = std::move(work)] {
         promise->addResult(work());
         promise->finish();
     });

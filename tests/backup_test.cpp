@@ -17,6 +17,7 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStorageInfo>
@@ -2376,6 +2377,37 @@ private slots:
         apply.start();
         QCOMPARE(applyPendingRestore(data_).state, RestoreOutcome::State::Restored);
         qInfo("restore at the start: %lld ms", apply.elapsed());
+    }
+
+    // What it still answers later is nobody's: the service is gone.
+    void aDiskThatDoesNotAnswerKeepsNothingOpen() {
+        fill(data_, u"Obra"_s, 1, 1);
+        QSemaphore asked;
+        auto answers = std::make_shared<QSemaphore>();
+        auto service = std::make_unique<BackupService>(
+            data_,
+            BackupOptions{.automaticDelay = std::chrono::milliseconds(0), .now = [&asked, answers] {
+                              asked.release();
+                              answers->acquire();
+                              return QDateTime::currentDateTime();
+                          }});
+        QSignalSpy made(service.get(), &BackupService::automaticFinished);
+        service->startAutomatic();
+        QTRY_COMPARE(asked.available(), 1);
+        QSemaphore closed;
+        bool waited = false;
+        std::jthread disk([&] {
+            waited = !closed.tryAcquire(1, std::chrono::seconds(10));
+            answers->release();
+        });
+        service.reset();
+        closed.release();
+        disk.join();
+        QVERIFY(!waited);
+        QTRY_COMPARE(answers.use_count(), 1);
+        QCoreApplication::processEvents();
+        QVERIFY(made.isEmpty());
+        QCOMPARE(copiesIn(data_).size(), 0);
     }
 
     void cancelsWhatThePersonStops() {

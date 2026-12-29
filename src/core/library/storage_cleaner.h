@@ -54,7 +54,7 @@ struct Cleanup {
 
 // Moves files of watched episodes to the bin one by one, on a worker: the interface never waits
 // for the disk. Each file is judged again right before its turn, by the library as it is then.
-// Deleted halfway, it waits for the file under way and writes down where it ended.
+// Deleted halfway, it waits a moment for the file under way and writes down where it ended.
 class StorageCleaner final : public QObject {
     Q_OBJECT
 

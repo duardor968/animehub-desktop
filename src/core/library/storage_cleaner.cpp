@@ -1,14 +1,15 @@
 #include "storage_cleaner.h"
 
 #include "util/file_names.h"
+#include "util/in_pool.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QPointer>
-#include <QThreadPool>
 
 #include <algorithm>
+#include <chrono>
 #include <future>
 #include <optional>
 #include <utility>
@@ -21,9 +22,8 @@ namespace {
 template <class Work, class Then> auto offThread(QObject* context, Work work, Then then) {
     auto promise = std::make_shared<std::promise<decltype(work())>>();
     const auto answer = promise->get_future().share();
-    QThreadPool::globalInstance()->start([receiver = QPointer<QObject>(context), promise, answer,
-                                          work = std::move(work),
-                                          then = std::move(then)]() mutable {
+    util::pool().start([receiver = QPointer<QObject>(context), promise, answer,
+                        work = std::move(work), then = std::move(then)]() mutable {
         promise->set_value(work());
         auto* app = QCoreApplication::instance();
         if (!app) {
@@ -39,6 +39,11 @@ template <class Work, class Then> auto offThread(QObject* context, Work work, Th
             Qt::QueuedConnection);
     });
     return answer;
+}
+
+// Whether the disk answers while AnimeHub closes. The next start settles what it did later.
+template <class Answer> bool answersNow(const Answer& answer) {
+    return answer.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
 }
 
 } // namespace
@@ -101,7 +106,7 @@ struct StorageCleaner::Job {
     bool stopped = false;
     QString error;
     QString touched; // the work whose files are being moved: announced once they all are
-    // Waits for the file under way and writes down where it ended.
+    // Waits a moment for the file under way and writes down where it ended.
     std::function<void()> settle;
 };
 
@@ -204,7 +209,11 @@ void StorageCleaner::cleanNext() {
                 emit progress(static_cast<int>(job_->next), static_cast<int>(job_->paths.size()));
                 cleanNext();
             });
-        job.settle = [this, file, moved] { noteCleaned(file, moved.get()); };
+        job.settle = [this, file, moved] {
+            if (answersNow(moved)) {
+                noteCleaned(file, moved.get());
+            }
+        };
         return;
     }
     announce();
@@ -279,8 +288,8 @@ void StorageCleaner::restoreNext() {
                 restoreNext();
             });
         job.settle = [this, cleaned, back] {
-            if (const auto done = back.get()) {
-                noteRestored(cleaned, *done);
+            if (answersNow(back) && back.get()) {
+                noteRestored(cleaned, *back.get());
             }
         };
         return;

@@ -73,7 +73,10 @@ struct LibraryFixture {
                 }
                 return kept;
             },
-            [](const QString& from, const QString& to) { return QFile::rename(from, to); },
+            [this](const QString& from, const QString& to) {
+                const QMutexLocker locked(&lock);
+                return QFile::rename(from, to);
+            },
             [this](const QString& path) {
                 const QMutexLocker locked(&lock);
                 return open_files.contains(path);

@@ -1,6 +1,7 @@
 #include "stats_view.h"
 
 #include "display.h"
+#include "util/in_pool.h"
 #include "util/title_order.h"
 
 #include <QBuffer>
@@ -944,20 +945,19 @@ void YearView::saveImage(const QUrl& file) {
     if (QFileInfo(path).suffix().compare(QLatin1StringView("png"), Qt::CaseInsensitive) != 0) {
         path += QStringLiteral(".png");
     }
-    QThreadPool::globalInstance()->start(
-        [image = image_, path, alive = std::weak_ptr<YearView*>(alive_)] {
-            QSaveFile target(path);
-            const bool saved =
-                target.open(QIODevice::WriteOnly) && image.save(&target, "PNG") && target.commit();
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [alive, saved] {
-                if (const auto view = alive.lock()) {
-                    emit(*view)->message(saved ? QStringLiteral("Imagen guardada")
-                                               : QStringLiteral("No se pudo guardar la imagen. "
-                                                                "Elige otra carpeta."),
-                                         !saved);
-                }
-            });
+    util::pool().start([image = image_, path, alive = std::weak_ptr<YearView*>(alive_)] {
+        QSaveFile target(path);
+        const bool saved =
+            target.open(QIODevice::WriteOnly) && image.save(&target, "PNG") && target.commit();
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [alive, saved] {
+            if (const auto view = alive.lock()) {
+                emit(*view)->message(saved ? QStringLiteral("Imagen guardada")
+                                           : QStringLiteral("No se pudo guardar la imagen. "
+                                                            "Elige otra carpeta."),
+                                     !saved);
+            }
         });
+    });
 }
 
 void YearView::copyImage() {
