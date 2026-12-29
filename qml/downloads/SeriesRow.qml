@@ -144,8 +144,8 @@ FocusScope {
         // Beside its buttons, never around them.
         AbstractButton {
             id: headerTrigger
-            x: -10
-            width: parent.width + 20
+            x: -18
+            width: parent.width + 36
             height: parent.height
             focus: true
             focusPolicy: Qt.StrongFocus
@@ -323,7 +323,7 @@ FocusScope {
         Row {
             id: actions
             anchors.right: parent.right
-            anchors.rightMargin: -6
+            anchors.rightMargin: -10 // its last sign ends where the page does
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
 

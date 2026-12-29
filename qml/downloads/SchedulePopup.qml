@@ -55,7 +55,6 @@ Popup {
     }
 
     width: 460
-    padding: 20
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 

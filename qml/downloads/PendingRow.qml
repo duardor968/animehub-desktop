@@ -24,8 +24,8 @@ Item {
     // Beside its button, never around it.
     AbstractButton {
         id: row
-        x: -10
-        width: parent.width + 20
+        x: -18
+        width: parent.width + 36
         height: parent.height
         focusPolicy: Qt.StrongFocus
         Accessible.name: root.title + ", " + root.caption
@@ -80,7 +80,7 @@ Item {
     Button {
         id: download
         anchors.right: parent.right
-        anchors.rightMargin: -6
+        anchors.rightMargin: -margin // its text ends where the page does
         anchors.verticalCenter: parent.verticalCenter
         flat: true
         text: Theme.downloadLabel()

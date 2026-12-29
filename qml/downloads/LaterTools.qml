@@ -12,7 +12,7 @@ Row {
     property bool unfolded: true
 
     spacing: 2
-    rightPadding: -6 // ends where its rows do
+    rightPadding: -10 // ends where its rows do
 
     Button {
         id: hour

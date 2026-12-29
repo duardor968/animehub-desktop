@@ -455,11 +455,16 @@ Item {
                     page.release()
                     page.completedFolded = !page.completedFolded
                 }
-                tools: Button {
-                    flat: true
-                    text: "Vaciar la lista"
-                    Accessible.name: "Vaciar la lista de completadas"
-                    onClicked: page.downloads.clearCompleted()
+                tools: Row {
+                    rightPadding: -emptying.margin // its text ends where the page does
+
+                    Button {
+                        id: emptying
+                        flat: true
+                        text: "Vaciar la lista"
+                        Accessible.name: "Vaciar la lista de completadas"
+                        onClicked: page.downloads.clearCompleted()
+                    }
                 }
             }
 

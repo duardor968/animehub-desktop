@@ -103,7 +103,7 @@ FocusScope {
         id: line
         anchors.fill: parent
         anchors.leftMargin: -8
-        anchors.rightMargin: -8
+        anchors.rightMargin: -12
         focus: true
         activeFocusOnTab: root.reached
         Accessible.role: Accessible.ListItem
@@ -255,7 +255,7 @@ FocusScope {
     Row {
         id: actions
         anchors.right: parent.right
-        anchors.rightMargin: -6
+        anchors.rightMargin: -10
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
 
