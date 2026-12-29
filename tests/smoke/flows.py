@@ -2032,6 +2032,27 @@ def franchise_downloads(app):
     expect(told(app) == "6 episodios de Minatogawa Rowing 2 en cola. La cola está en pausa", f"said, not {told(app)}")
 
 
+@flow("list-actions")
+def list_actions(app):
+    """In the list, what each work offers is whole beside its title and its figures, at any width and
+    with either word of the setting."""
+    app.click("Animes", role="ListItem")
+    app.click("Lista")
+    for starts, said in (("true", "Descargar restantes"), ("false", "Añadir restantes a descargas")):
+        app.js(f"app.settings.enqueueStartsQueue = {starts}")
+        for width in range(820, 1921, 100):
+            app.js(f"window.width = {width}; window.height = 768")
+            app.settle()
+            app.scroll(WORKS, 0.5)
+            offered = [row["box"] for row in app.find(id="LibraryTable.doer")]
+            expect(offered and app.sees(like=said), f"works to bring at {width}")
+            titles, figures = app.find(id="LibraryTable.name"), app.find(type="Figure")
+            expect(titles and (figures or width < 1200), f"titles and figures at {width}")
+            over = [(piece["labels"], width, starts) for piece in titles + figures for x, y, _, height in offered
+                    if y <= piece["box"][1] < y + height and piece["box"][0] + piece["box"][2] > x + 14]  # fmt: skip
+            expect(not over, f"nothing under what a work offers, not {over}")
+
+
 @flow("franchise-bar")
 def franchise_bar(app):
     """What to do with a long franchise stays at hand down its page, for the pointer and the keyboard."""

@@ -16,21 +16,30 @@ ListView {
 
     readonly property real span: width - 2 * Theme.section
     readonly property real veil: Math.max(0, Math.min(1, (contentY - originY) / 60))
-    readonly property bool roomy: span >= 860
-    readonly property bool narrow: span < 640
+    // By what the titles are left with.
+    readonly property bool roomy: span >= 700 + actionWidth
+    readonly property bool narrow: span < 480 + actionWidth
     readonly property int seenWidth: 84
     readonly property int diskWidth: roomy ? 130 : 84
     // Its longest state whole.
     readonly property int airWidth: roomy ? Math.ceil(Theme.bodyMetrics.advanceWidth("Próximamente")) + 16 : 0
-    readonly property int actionWidth: 164
-    // What the figures and the action take at the end of a line.
-    readonly property int tail: narrow ? actionWidth : seenWidth + diskWidth + airWidth + actionWidth
+    // Its longest one with its icon, whichever is said for a download.
+    readonly property int actionWidth: Math.ceil(actionMetrics.advanceWidth(Theme.downloadLabel("restantes") + " (999)")) + 38
+    // What the figures and the action take at the end of a line; of a narrow one, its own action.
+    readonly property int tail: seenWidth + diskWidth + airWidth + actionWidth
     readonly property int headsHeight: narrow ? 0 : 34
     // Covered over the lines, for the keyboard's focus to come into view under it.
     readonly property real pinnedTop: Tokens.topBarHeight + headsHeight
 
     // What the bar of the chosen ones covers.
     readonly property real pinnedBottom: selecting ? 60 : 0
+
+    FontMetrics {
+        id: actionMetrics
+        font.family: Tokens.text
+        font.pixelSize: Tokens.bodySize
+        font.weight: Font.DemiBold
+    }
 
     signal opened(string slug, var group)
     signal acted(string slug, string action)
@@ -263,7 +272,8 @@ ListView {
                 anchors.left: poster.right
                 anchors.leftMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - Theme.section - root.tail - x - 12
+                width: parent.width - Theme.section - x - 12
+                       - (!root.narrow ? root.tail : doer.visible ? doer.width - doer.leftPadding : 0)
                 spacing: 2
 
                 Row {
