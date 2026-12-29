@@ -2395,6 +2395,8 @@ def list_actions(app):
         for width in range(820, 1921, 100):
             app.js(f"window.width = {width}; window.height = 768")
             app.settle()
+            if app.js("window.width") < width:
+                break  # Windows makes no window wider than its screen, 1024 at GitHub
             app.scroll(WORKS, 0.5)
             offered = [row["box"] for row in app.find(id="LibraryTable.doer")]
             expect(offered and app.sees(like=said), f"works to bring at {width}")
