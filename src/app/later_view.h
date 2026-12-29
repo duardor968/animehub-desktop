@@ -79,24 +79,31 @@ public:
     Q_INVOKABLE void removeEpisode(qint64 id);
     // The next time it is that minute of the day; -1, no hour.
     Q_INVOKABLE void setStart(int minute);
-    Q_INVOKABLE void undo();
 
 signals:
     void changed();
     void startChanged();
     void activeChanged();
-    void undoable(const QString& text);
 
 private:
     [[nodiscard]] QList<downloads::Task> tasks(const QString& slug = {}) const;
-    [[nodiscard]] DownloadSeriesRow rowOf(const QList<downloads::Task>& tasks) const;
+    [[nodiscard]] DownloadSeriesRow rowOf(const QList<downloads::Task>& tasks);
     // What is known of how much they take: "376 MB", "unos 3,1 GB", "Buscando enlaces…".
     [[nodiscard]] QString sizeText(const QList<downloads::Task>& tasks) const;
     [[nodiscard]] QList<downloads::Task> missingOf(const QList<downloads::Task>& tasks) const;
+    // What the library knows of a series, read once until it changes.
+    struct Work {
+        struct Episode {
+            QString title;
+            QUrl image;
+        };
+        QUrl poster;
+        QHash<double, Episode> episodes;
+    };
+    [[nodiscard]] const Work& workOf(const QString& slug);
     void rebuild();
     // `why` goes in its notice, when something else than the person started it.
     void startThese(const QList<downloads::Task>& tasks, bool force, const QString& why = {});
-    void removeThese(const QList<downloads::Task>& tasks);
     // Starts it all once its hour is here, or was while AnimeHub was closed: the notice says so.
     void watchClock();
 
@@ -114,7 +121,7 @@ private:
     bool active_ = false;
     QTimer rebuild_timer_;
     QTimer clock_;
-    std::function<void()> undo_;
+    QHash<QString, Work> works_;
 };
 
 } // namespace animehub::app

@@ -527,7 +527,6 @@ ApplicationWindow {
     Voice { model: window.app.libraryAnime }
     Voice { model: window.app.catalogAnime }
     Voice { model: window.app.downloads }
-    Voice { model: window.app.later }
     Voice { model: window.app.upNext }
     Voice { model: window.app.history }
     Voice { model: window.app.stats }

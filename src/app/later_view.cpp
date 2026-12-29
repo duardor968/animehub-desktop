@@ -50,11 +50,14 @@ LaterView::LaterView(downloads::DownloadManager& downloads, library::LibraryServ
     });
     connect(&library_, &library::LibraryService::animeChanged, this,
             [this, later](const QString& slug) {
+                works_.remove(slug);
                 if (series_.row(slug) != nullptr) {
                     later();
                 }
             });
     connect(&sizes_, &downloads::HeldSizes::changed, this, later);
+    connect(&settings_, &AppSettings::providersChanged, &sizes_,
+            &downloads::HeldSizes::serversChanged);
     clock_.setSingleShot(true);
     connect(&clock_, &QTimer::timeout, this, &LaterView::watchClock);
     connect(&settings_, &AppSettings::laterStartChanged, this, [this] {
@@ -114,16 +117,32 @@ QString LaterView::sizeText(const QList<Task>& tasks) const {
                         : QStringLiteral("unos ") + display::bytes(known + known / sized * unsized);
 }
 
-DownloadSeriesRow LaterView::rowOf(const QList<Task>& tasks) const {
-    const auto& slug = tasks.first().slug;
+const LaterView::Work& LaterView::workOf(const QString& slug) {
+    if (const auto known = works_.constFind(slug); known != works_.cend()) {
+        return *known;
+    }
+    Work work;
     const auto& repository = library_.repository();
-    const auto anime = repository.anime(slug);
-    const auto episodes = repository.episodes(slug);
+    if (const auto anime = repository.anime(slug); anime && *anime) {
+        work.poster = (*anime)->posterUrl;
+    }
+    if (const auto episodes = repository.episodes(slug)) {
+        for (const auto& episode : *episodes) {
+            work.episodes.insert(episode.number,
+                                 {.title = episode.title, .image = episode.imageUrl});
+        }
+    }
+    return *works_.insert(slug, std::move(work));
+}
+
+DownloadSeriesRow LaterView::rowOf(const QList<Task>& tasks) {
+    const auto& slug = tasks.first().slug;
+    const auto& work = workOf(slug);
     const auto missing = missingOf(tasks);
     DownloadSeriesRow row;
     row.slug = slug;
     row.title = tasks.first().animeTitle;
-    row.poster = anime && *anime ? (*anime)->posterUrl : QUrl();
+    row.poster = work.poster;
     row.summary = display::episodes(static_cast<int>(tasks.size()));
     row.amountText = sizeText(tasks);
     row.failed = static_cast<int>(missing.size());
@@ -152,14 +171,9 @@ DownloadSeriesRow LaterView::rowOf(const QList<Task>& tasks) const {
             .canRetry = answer == Answer::Missing,
             .canCancel = true,
             .canForce = answer != Answer::Missing};
-        if (episodes) {
-            const auto known =
-                std::ranges::find(*episodes, task.number, &library::EpisodeRecord::number);
-            if (known != episodes->cend()) {
-                episode.title = known->title;
-                episode.image = known->imageUrl;
-            }
-        }
+        const auto known = work.episodes.value(task.number);
+        episode.title = known.title;
+        episode.image = known.image;
         row.episodes.append(std::move(episode));
     }
     return row;
@@ -183,6 +197,8 @@ void LaterView::rebuild() {
         rows.append(rowOf(group));
     }
     series_.setRows(std::move(rows));
+    works_.removeIf(
+        [&places](QHash<QString, Work>::iterator work) { return !places.contains(work.key()); });
     const auto missing = missingOf(all).size();
     const int was = std::exchange(count_, static_cast<int>(all.size()));
     ready_ = static_cast<int>(all.size() - missing);
@@ -234,37 +250,16 @@ void LaterView::lookAgain(const QString& slug) {
     sizes_.lookAgain(ids);
 }
 
-void LaterView::removeThese(const QList<Task>& tasks) {
+void LaterView::remove(const QString& slug) {
     QList<qint64> ids;
-    for (const auto& task : tasks) {
+    for (const auto& task : tasks(slug)) {
         ids.append(task.id);
     }
-    auto removed = downloads_.removeAll(ids);
-    if (removed.isEmpty()) {
-        return;
-    }
-    const auto text = removed.size() == 1
-                          ? QStringLiteral("Quitado de Más tarde")
-                          : QStringLiteral("%1 quitados de Más tarde")
-                                .arg(display::episodes(static_cast<int>(removed.size())));
-    undo_ = [this, removed = std::move(removed)] { downloads_.putBack(removed); };
-    emit undoable(text);
-}
-
-void LaterView::remove(const QString& slug) {
-    removeThese(tasks(slug));
+    requests_.removeFromLater(ids);
 }
 
 void LaterView::removeEpisode(qint64 id) {
-    auto one = tasks();
-    one.removeIf([id](const Task& task) { return task.id != id; });
-    removeThese(one);
-}
-
-void LaterView::undo() {
-    if (const auto undo = std::exchange(undo_, {})) {
-        undo();
-    }
+    requests_.removeFromLater({id});
 }
 
 int LaterView::startMinute() const {

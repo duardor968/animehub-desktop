@@ -202,6 +202,19 @@ private slots:
         }
     }
 
+    // Where what is left for later is, and where it is chosen.
+    void findsWhatIsLeftForLater() {
+        Palette palette;
+        palette.show();
+        for (const auto& asked : {"más tarde", "mas tarde", "para más tarde"}) {
+            palette.search->setQuery(QString::fromUtf8(asked));
+            QVERIFY2(palette.titles(kActions).contains(QStringLiteral("Ajustes de descargas")),
+                     asked);
+        }
+        palette.search->setQuery(QStringLiteral("más tarde"));
+        QVERIFY(palette.titles(kActions).contains(QStringLiteral("Descargas")));
+    }
+
     // The queue may start or stop while the list is open: the row says it, and what is chosen
     // carries the name it had.
     void theQueueRowFollowsTheQueue() {

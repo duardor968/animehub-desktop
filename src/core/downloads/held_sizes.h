@@ -35,12 +35,16 @@ public:
     }
     // Asks again for the ones no server had.
     void lookAgain(const QList<qint64>& ids);
+    // The person uses other servers, or in another order: what was known of these does not count.
+    void serversChanged();
 
 signals:
     void changed();
 
 private:
     void next();
+    // What is being asked for is over; false when its answer counts no more.
+    bool answered();
     void ask(const QList<Task>& tasks);
     // The size of the first of `links` whose server has the file, or what is left to say of it.
     void askSize(qint64 id, QList<api::ResolvedLink> links, bool unsized);
@@ -58,6 +62,7 @@ private:
     bool looking_ = false;
     bool busy_ = false;
     bool offline_ = false;
+    bool stale_ = false; // what is being asked for is of the servers there were
 };
 
 } // namespace animehub::downloads

@@ -1,6 +1,7 @@
 #include "held_sizes.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace animehub::downloads {
 
@@ -73,6 +74,20 @@ void HeldSizes::lookAgain(const QList<qint64>& ids) {
     next();
 }
 
+void HeldSizes::serversChanged() {
+    stale_ = busy_;
+    answers_.clear();
+    links_.clear();
+    retry_.stop();
+    emit changed();
+    next();
+}
+
+bool HeldSizes::answered() {
+    busy_ = false;
+    return !std::exchange(stale_, false);
+}
+
 void HeldSizes::next() {
     if (!looking_ || busy_ || retry_.isActive() || !manager_.transfersEnabled()) {
         return;
@@ -117,7 +132,10 @@ void HeldSizes::ask(const QList<Task>& tasks) {
     busy_ = true;
     api_.resolve(tasks.first().slug, request, this,
                  [this, tasks, request](const api::Result<api::Resolution>& result) {
-                     busy_ = false;
+                     if (!answered()) {
+                         next();
+                         return;
+                     }
                      using Kind = api::ApiError::Kind;
                      if (!result && result.error().kind != Kind::NotFound &&
                          result.error().kind != Kind::Contract) {
@@ -126,6 +144,9 @@ void HeldSizes::ask(const QList<Task>& tasks) {
                      }
                      offline_ = false;
                      for (const auto& task : tasks) {
+                         if (!manager_.task(task.id).value_or(Task{}).held) {
+                             continue; // started or taken out since
+                         }
                          // In the order the person gives the servers.
                          QList<api::ResolvedLink> links;
                          for (const auto provider : request.providers) {
@@ -164,7 +185,10 @@ void HeldSizes::askSize(qint64 id, QList<api::ResolvedLink> links, bool unsized)
     };
     const auto failed = [this, id, link, links, unsized](const Refusal& refusal) {
         if (refusal.unreachable) {
-            busy_ = false;
+            if (!answered()) {
+                next();
+                return;
+            }
             links_.insert(id, QList{link} + links);
             waitABit(kRetry);
             return;
@@ -201,9 +225,9 @@ void HeldSizes::askSize(qint64 id, QList<api::ResolvedLink> links, bool unsized)
 }
 
 void HeldSizes::settle(qint64 id, Answer answer) {
-    busy_ = false;
+    const bool counts = answered();
     offline_ = false;
-    if (answer != Answer::Sized && manager_.task(id)) {
+    if (counts && answer != Answer::Sized && manager_.task(id).value_or(Task{}).held) {
         answers_.insert(id, answer);
     }
     emit changed();

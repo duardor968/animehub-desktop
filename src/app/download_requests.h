@@ -54,6 +54,8 @@ public:
     void ask(QList<Work> works, std::function<void()> then = {}, bool confirmed = false);
     // What is in the queue leaves it for later, whatever the setting says.
     void moveToLater(const QList<qint64>& ids);
+    // What was left for later is out of Descargas.
+    void removeFromLater(const QList<qint64>& ids);
     // What was left for later goes in line, or ahead of it; `left` says what of it does not.
     void start(const QList<qint64>& ids, bool force = false, const QString& left = {});
 

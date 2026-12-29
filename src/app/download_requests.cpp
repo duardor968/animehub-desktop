@@ -235,6 +235,22 @@ void DownloadRequests::moveToLater(const QList<qint64>& ids) {
     emit told(text, {}, true, false);
 }
 
+void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
+    auto held = ids;
+    held.removeIf([this](qint64 id) { return !downloads_.task(id).value_or(Task{}).held; });
+    auto removed = downloads_.removeAll(held);
+    if (removed.isEmpty()) {
+        return;
+    }
+    const auto text = removed.size() == 1
+                          ? QStringLiteral("Quitado de Más tarde")
+                          : QStringLiteral("%1 quitados de Más tarde")
+                                .arg(display::episodes(static_cast<int>(removed.size())));
+    proceed_ = {};
+    undo_ = [this, removed = std::move(removed)] { downloads_.putBack(removed); };
+    emit told(text, {}, true, false);
+}
+
 // The queue as it is now says why what went in waits, if it does.
 void DownloadRequests::tell(Moved moved, bool later, bool force) {
     const auto settings = downloads_.settings();

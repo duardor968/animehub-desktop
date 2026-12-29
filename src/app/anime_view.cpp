@@ -1540,6 +1540,10 @@ void AnimeView::cancelDownload(double number, bool confirmed) {
     if (!task) {
         return;
     }
+    if (task->held) {
+        requests_.removeFromLater({task->id});
+        return;
+    }
     if (!confirmed && task->bytesDone > 0) {
         emit cancelConfirmationNeeded(
             number,

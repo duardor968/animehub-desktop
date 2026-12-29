@@ -279,7 +279,7 @@ QList<SearchView::Action> SearchView::actions() const {
          .words = QStringLiteral("calendario agenda emisión semana")},
         {.id = QStringLiteral("page.downloads"),
          .title = QStringLiteral("Descargas"),
-         .words = QStringLiteral("cola")},
+         .words = QStringLiteral("cola más tarde después")},
         {.id = QStringLiteral("page.storage"),
          .title = QStringLiteral("Almacenamiento"),
          .words = QStringLiteral("disco espacio limpiar papelera vistos")},
@@ -322,6 +322,7 @@ QList<SearchView::Action> SearchView::actions() const {
         {.id = QStringLiteral("settings.downloads"),
          .title = QStringLiteral("Ajustes de descargas"),
          .words = QStringLiteral("audio doblado subtitulado servidores jdownloader límite "
+                                 "añadir empezar dejar para más tarde "
                                  "episodios en descargas miniaturas compacta")},
         {.id = QStringLiteral("settings.network"),
          .title = QStringLiteral("Ajustes de red"),

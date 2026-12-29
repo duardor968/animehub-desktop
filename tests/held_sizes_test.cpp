@@ -144,6 +144,48 @@ private slots:
         QCOMPARE(answer(kFrieren, 1), Answer::Pending);
     }
 
+    // Other servers may have what these did not.
+    void otherServersAreAskedAgain() {
+        f_.providers = {api::Provider::Mega};
+        videos_->put(kFrieren, {1}, {Place::MegaGone, Place::Pixeldrain});
+        videos_->put(kFrieren, {2}, {Place::Mega});
+        leave(kFrieren, {1, 2});
+        sizes_->setLooking(true);
+        QTRY_COMPARE(answer(kFrieren, 1), Answer::Missing);
+        QTRY_COMPARE(answer(kFrieren, 2), Answer::Sized);
+        f_.providers = {};
+        sizes_->serversChanged();
+        QTRY_COMPARE(answer(kFrieren, 1), Answer::Missing);
+        f_.providers = {api::Provider::Mega, api::Provider::Pixeldrain};
+        sizes_->serversChanged();
+        QTRY_COMPARE(answer(kFrieren, 1), Answer::Sized);
+        QCOMPARE(task(kFrieren, 1).bytesTotal, 200'000'000);
+
+        // Changed while they are being asked, what they answer does not count.
+        f_.providers = {api::Provider::Mega};
+        videos_->put(kBebop, {1}, {Place::MegaGone, Place::Pixeldrain});
+        leave(kBebop, {1});
+        QCOMPARE(answer(kBebop, 1), Answer::Pending);
+        f_.providers = {api::Provider::Pixeldrain};
+        sizes_->serversChanged();
+        QTRY_COMPARE(answer(kBebop, 1), Answer::Sized);
+    }
+
+    // The answer that comes once it has started, or is out, says nothing of it if it is left for
+    // later again.
+    void anAnswerThatComesLateIsForgotten() {
+        videos_->put(kFrieren, {1}, {Place::MegaGone});
+        leave(kFrieren, {1});
+        const auto first = task(kFrieren, 1);
+        sizes_->setLooking(true); // asked
+        const auto out = f_.manager->removeAll({first.id});
+        QTRY_COMPARE(videos_->asked.size(), 1);
+        QTest::qWait(50);
+        videos_->put(kFrieren, {1}, {Place::Mega});
+        QCOMPARE(f_.manager->putBack(out), 1);
+        QTRY_COMPARE(answer(kFrieren, 1), Answer::Sized);
+    }
+
     // Started or taken out while it is asked for, it is not looked at any more.
     void whatLeavesIsForgotten() {
         videos_->put(kFrieren, {1, 2}, {Place::MegaGone});

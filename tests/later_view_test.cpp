@@ -226,24 +226,47 @@ private slots:
         leave(kBebop, {1});
         QTRY_COMPARE(view_->count(), 3);
         const auto before = everything();
-        QSignalSpy undoable(view_.get(), &LaterView::undoable);
+        const auto told = [this](const QString& text) {
+            QCOMPARE(told_.takeLast(), (QVariantList{text, QString(), true, false}));
+        };
         view_->removeEpisode(f_.manager->activeTaskFor(kFrieren, 2)->id);
-        QCOMPARE(undoable.takeFirst().first().toString(), QStringLiteral("Quitado de Más tarde"));
+        told(QStringLiteral("Quitado de Más tarde"));
         QCOMPARE(line(kFrieren), QStringLiteral("1 held"));
-        view_->undo();
+        view_->requests()->undo();
         COMPARE_LIBRARY(everything(), before);
         view_->remove(kFrieren);
-        QCOMPARE(undoable.takeFirst().first().toString(),
-                 QStringLiteral("2 episodios quitados de Más tarde"));
+        told(QStringLiteral("2 episodios quitados de Más tarde"));
         QCOMPARE(line(kFrieren), QString());
         QCOMPARE(line(kBebop), QStringLiteral("1 held"));
-        view_->undo();
+        view_->requests()->undo();
         COMPARE_LIBRARY(everything(), before);
         view_->remove();
         QTRY_COMPARE(view_->count(), 0);
-        view_->undo();
+        view_->requests()->undo();
         COMPARE_LIBRARY(everything(), before);
         QTRY_COMPARE(view_->count(), 3);
+    }
+
+    // Its picture and the names of its episodes are read once, and again when the library has
+    // others.
+    void namesAreReadOnceAndFollowTheLibrary() {
+        leave(kFrieren, {1, 2});
+        QTRY_COMPARE(view_->count(), 2);
+        const auto title = [this] {
+            return view_->series()->rows().first().episodes.first().title;
+        };
+        const auto asked = f_.database->statementCount();
+        f_.manager->noteSize(f_.manager->activeTaskFor(kFrieren, 1)->id, 1000);
+        const auto saved = f_.database->statementCount() - asked;
+        f_.manager->noteSize(f_.manager->activeTaskFor(kFrieren, 2)->id, 1000);
+        QTRY_COMPARE(view_->series()->rows().first().episodes.last().stateText,
+                     app::display::bytes(1000));
+        QCOMPARE(f_.database->statementCount() - asked, 2 * saved); // what saving them takes
+        api::Episode named{.id = QStringLiteral("f1"), .number = 1};
+        named.title = QStringLiteral("El final del viaje");
+        QVERIFY(f_.library->syncEpisodes(kFrieren, {named}, false));
+        service_->announce(kFrieren);
+        QTRY_COMPARE(title(), QStringLiteral("El final del viaje"));
     }
 
     // It is there after a restart, with its hour, and still nothing of it starts by itself.
