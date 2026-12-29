@@ -185,6 +185,8 @@ public:
     // How much a held one takes, once somebody asked its server.
     void noteSize(qint64 id, qint64 size);
     void cancel(qint64 id);
+    // Those not finished, held or in line, all at once; partial files go.
+    void cancelAll(const QList<qint64>& ids);
     void retry(qint64 id);
     void retryAll(const QList<qint64>& ids);
     // Out of the list in one transaction, whatever their state: the unfinished ones are cancelled

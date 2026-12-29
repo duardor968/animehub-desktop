@@ -1102,6 +1102,35 @@ def anime_archived(app):
     expect(not app.sees("Restaurar a la biblioteca"), "the button gone with its reason")
 
 
+def one_for_later(run, profile):
+    slow_downloads(run, profile)
+    leave_for_later(run, profile, ("Nagisa no Orchestra",))
+
+
+@flow("anime-deleted", transfers=True, prepare=one_for_later)
+def anime_deleted(app):
+    """Deleted for good, its downloads are cancelled with it, also those left for later; it says so before."""
+    film, later = "Kinmokusei", "Nagisa no Orchestra"
+    app.js(f"app.library.downloadWorks(['{slugify(film)}'])")
+
+    def half():
+        return [file for file in (app.profile / "downloads" / film).glob("*") if file.suffix in (".part", ".mega")]
+
+    app.until("half of the film here", half)
+    for title, said in ((film, "1 descarga sin terminar."), (later, "6 descargas sin terminar.")):
+        app.anime(title)
+        app.click("Más opciones")
+        app.choose("Quitar de la biblioteca…")
+        expect(app.sees(f"Eliminar cancela también {said}"), f"what goes with {title}")
+        app.click("Eliminar", role="Button")
+        app.until("cancelled with it", lambda title=title: set(states(app, title).values()) == {"cancelled"})
+    app.until("nothing left of the film", lambda: not half())
+    app.anime("Aoi Rensa")
+    app.click("Más opciones")
+    app.choose("Quitar de la biblioteca…")
+    expect(not app.sees(like="Eliminar cancela"), "nothing of it for one without downloads")
+
+
 @flow("anime-back")
 def anime_back(app):
     """The way back leaves nothing of its own over the place it leads to; and ↑ goes back as ↓ came."""

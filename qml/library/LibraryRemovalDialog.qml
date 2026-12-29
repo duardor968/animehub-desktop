@@ -12,6 +12,7 @@ ModalDialog {
     // Of the anime, or of the franchise they are all of; none for several chosen ones.
     property string name
     property bool archived: false
+    property string downloads // what deleting them cancels
     readonly property bool several: slugs.length > 1
 
     signal completed()
@@ -20,6 +21,7 @@ ModalDialog {
         slugs = records
         name = title
         archived = isArchived
+        downloads = model.removalDownloadsText(records)
         open()
     }
     function finish(done) {
@@ -60,6 +62,14 @@ ModalDialog {
             text: "Eliminar borra también lo visto, el progreso, el favorito, la puntuación, la nota y el "
                   + "historial, y no se puede deshacer. Los vídeos siguen en el disco, pero dejan de figurar "
                   + "como descargados."
+            color: Tokens.secondary
+            wrapMode: Text.Wrap
+            lineHeight: 1.2
+        }
+        Label {
+            visible: text !== ""
+            width: parent.width
+            text: dialog.downloads
             color: Tokens.secondary
             wrapMode: Text.Wrap
             lineHeight: 1.2

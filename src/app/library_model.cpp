@@ -2460,14 +2460,54 @@ bool LibraryModel::archive(const QStringList& slugs, bool archived) {
     return true;
 }
 
+QList<downloads::Task> LibraryModel::unfinishedOf(const QStringList& slugs) const {
+    auto tasks = downloads_.tasks();
+    tasks.removeIf([&slugs](const downloads::Task& task) {
+        return stageOf(task) == Stage::Gone || !slugs.contains(task.slug);
+    });
+    return tasks;
+}
+
+QString LibraryModel::removalDownloadsText(const QStringList& slugs) const {
+    const auto tasks = unfinishedOf(slugs);
+    if (tasks.isEmpty()) {
+        return {};
+    }
+    qint64 bytes = 0;
+    for (const auto& task : tasks) {
+        // What JDownloader has got is not deleted here.
+        bytes +=
+            task.engine == downloads::DownloadEngine::Native ? downloads::downloadedBytes(task) : 0;
+    }
+    const bool one = tasks.size() == 1;
+    auto text = one ? QStringLiteral("Eliminar cancela también 1 descarga sin terminar")
+                    : QStringLiteral("Eliminar cancela también %1 descargas sin terminar")
+                          .arg(display::count(tasks.size()));
+    if (display::begun(bytes)) {
+        text += (one ? QStringLiteral(" y borra los %1 que lleva")
+                     : QStringLiteral(" y borra los %1 que llevan"))
+                    .arg(display::bytes(bytes));
+    }
+    return text + u'.';
+}
+
 bool LibraryModel::removePersonal(const QStringList& slugs) {
+    QStringList removed;
     for (const auto& slug : slugs) {
         if (!report(library_.remove(slug))) {
-            reload();
-            return false;
+            break;
         }
+        removed.append(slug);
     }
+    QList<qint64> ids;
+    for (const auto& task : unfinishedOf(removed)) {
+        ids.append(task.id);
+    }
+    downloads_.cancelAll(ids);
     reload();
+    if (removed.size() < slugs.size()) {
+        return false;
+    }
     emit message(slugs.size() == 1
                      ? QStringLiteral("Eliminado de la biblioteca")
                      : animes(slugs.size()) + QStringLiteral(" eliminados de la biblioteca"),

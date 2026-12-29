@@ -3248,6 +3248,83 @@ private slots:
         QCOMPARE(model.franchiseTitle(999, false), QString());
     }
 
+    // Its downloads go with a work deleted for good, those left for later too, and it is said
+    // before; what had finished, and those of the others, stay.
+    void deletingAWorkCancelsItsDownloads() {
+        using downloads::TaskState;
+        const auto one = QStringLiteral("one");
+        const auto two = QStringLiteral("two");
+        const auto other = QStringLiteral("other");
+        LibraryFixture world;
+        for (const auto& slug : {one, two, other}) {
+            QVERIFY(world.add(slug, slug.toUpper(), 4));
+        }
+        QHash<QString, QList<qint64>> ids;
+        QStringList partials;
+        const auto seed = [&](const QString& slug, double number, TaskState state, qint64 done,
+                              bool held = false) {
+            const auto path = QStringLiteral("%1/%2-%3.mp4").arg(world.downloads, slug).arg(number);
+            auto task = world.queue->create(slug, number, slug.toUpper(), api::Audio::Sub,
+                                            downloads::TaskOrigin::Manual, path);
+            QVERIFY(task);
+            task->state = state;
+            task->held = held;
+            task->bytesDone = done;
+            task->bytesTotal = 400'000'000;
+            QVERIFY(world.queue->save(*task));
+            ids[slug].append(task->id);
+            if (state != TaskState::Completed) {
+                QFile partial(path + QStringLiteral(".part"));
+                QVERIFY(partial.open(QIODevice::WriteOnly) && partial.write("half") == 4);
+                partials.append(partial.fileName());
+            }
+        };
+        const qint64 megas = 1'000'000;
+        seed(one, 1, TaskState::Completed, 400 * megas);
+        seed(one, 2, TaskState::Paused, 100 * megas);
+        seed(one, 3, TaskState::Failed, 0);
+        seed(one, 4, TaskState::Paused, 50 * megas, true);
+        seed(two, 1, TaskState::Paused, 0, true);
+        seed(other, 1, TaskState::Paused, 30 * megas);
+        seed(other, 2, TaskState::Paused, 0, true);
+        world.manager->setQueueRunning(false);
+        world.manager->start(true);
+        QTRY_COMPARE(world.manager->tasks().size(), 7);
+        LibraryModel model(*world.service, *world.manager, *world.api);
+
+        QCOMPARE(model.removalDownloadsText({two}),
+                 QStringLiteral("Eliminar cancela también 1 descarga sin terminar."));
+        QCOMPARE(model.removalDownloadsText({one, two}),
+                 QStringLiteral("Eliminar cancela también 4 descargas sin terminar y borra los "
+                                "150 MB que llevan."));
+        // Not deleted: nothing is cancelled.
+        QVERIFY(world.db->run(QStringLiteral("CREATE TEMP TRIGGER stop BEFORE UPDATE ON anime "
+                                             "BEGIN SELECT RAISE(ABORT, 'no'); END")));
+        QVERIFY(!model.removePersonal({two}));
+        QCOMPARE(world.manager->heldCount(), 3);
+        QVERIFY(world.db->run(QStringLiteral("DROP TRIGGER stop")));
+
+        QVERIFY(model.removePersonal({one, two}));
+        const auto states = [&](const QString& slug) {
+            QList<TaskState> states;
+            for (const auto id : std::as_const(ids[slug])) {
+                states.append(world.manager->task(id)->state);
+            }
+            return states;
+        };
+        QCOMPARE(states(one), (QList{TaskState::Completed, TaskState::Cancelled,
+                                     TaskState::Cancelled, TaskState::Cancelled}));
+        QCOMPARE(states(two), QList{TaskState::Cancelled});
+        QCOMPARE(states(other), (QList{TaskState::Paused, TaskState::Paused}));
+        QCOMPARE(world.manager->heldCount(), 1);
+        const auto left = [&partials] {
+            return std::ranges::count_if(partials,
+                                         [](const auto& path) { return QFileInfo::exists(path); });
+        };
+        QTRY_COMPARE(left(), 2);
+        QCOMPARE(model.removalDownloadsText({one, two}), QString());
+    }
+
     // The poster of a franchise is the first of its works in its order that has a cover, and behind
     // it come the others in that order, each with its place, as many as a poster shows.
     void aFranchiseHasItsWorksBehindIt() {

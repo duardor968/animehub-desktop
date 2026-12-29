@@ -3460,7 +3460,11 @@ void DownloadManager::retryFailed(const QString& slug) {
 }
 
 void DownloadManager::cancelSeries(const QString& slug) {
-    if (cancelBatch(idsOf(slug), false)) {
+    cancelAll(idsOf(slug));
+}
+
+void DownloadManager::cancelAll(const QList<qint64>& ids) {
+    if (cancelBatch(ids, false)) {
         pump();
     }
 }

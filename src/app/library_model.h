@@ -295,7 +295,10 @@ public:
     Q_INVOKABLE qint64 groupAt(int row) const;
     // Both say how it went; what goes to Archivo or comes back from it can be undone.
     Q_INVOKABLE bool archive(const QStringList& slugs, bool archived);
+    // Deleted for good, with what they had still to download.
     Q_INVOKABLE bool removePersonal(const QStringList& slugs);
+    // What that cancels, to be said before; empty when nothing.
+    Q_INVOKABLE QString removalDownloadsText(const QStringList& slugs) const;
     // A work joins a franchise and leaves the one it was in, or leaves it for none, which can be
     // undone.
     Q_INVOKABLE bool setFranchiseMember(qint64 id, const QString& slug, bool included);
@@ -529,6 +532,8 @@ private:
     // What a press does with it: a role `ActionRole` and its name.
     [[nodiscard]] std::pair<QString, QString> actionOf(const library::LibraryEntry& entry) const;
     QVariantMap workMap(const library::LibraryEntry& entry) const;
+    // What they have in the queue or for later, not downloaded yet.
+    [[nodiscard]] QList<downloads::Task> unfinishedOf(const QStringList& slugs) const;
     bool report(const library::Stored<void>& result);
     // Said once it is done, with the way back.
     void announce(const QString& text, std::function<void()> undo);
