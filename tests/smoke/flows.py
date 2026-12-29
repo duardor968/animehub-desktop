@@ -2027,7 +2027,7 @@ def franchise_downloads(app):
     title, works = "Minatogawa Rowing", rows_of("Animes de la franquicia")
     app.click(title, role="ListItem")
     app.hover(like="Minatogawa Rowing 2,", in_=works)
-    app.press(like="Descargar 6 ep.", in_=works)
+    app.press(like="Descargar restantes (6)", in_=works)
     app.until("all six", lambda: states(app, "Minatogawa Rowing 2") == dict.fromkeys(range(7, 13), "queued"))
     expect(told(app) == "6 episodios de Minatogawa Rowing 2 en cola. La cola está en pausa", f"said, not {told(app)}")
 

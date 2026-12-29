@@ -2639,9 +2639,68 @@ private slots:
             }
             return QString();
         };
-        QCOMPARE(text(), QStringLiteral("Descargar 3 ep."));
+        QCOMPARE(text(), QStringLiteral("Descargar restantes (3)"));
         model.act(run);
         QCOMPARE(world.manager->tasks().size(), 3);
+    }
+
+    // The card and its menu ask for the same, with the ones left for later and without them.
+    void aCardAndItsMenuSayTheSame_data() {
+        QTest::addColumn<QList<double>>("held");
+        QTest::addColumn<bool>("later");
+        QTest::addColumn<bool>("follows");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("line");
+        QTest::addColumn<QList<double>>("starts");
+        using Some = QList<double>;
+        const auto missing = QStringLiteral("Para descargar · Ep. 2 a 4");
+        QTest::newRow("one of them")
+            << Some{2} << false << true << QStringLiteral("Descargar restantes (3)") << missing
+            << Some{2, 3, 4};
+        QTest::newRow("a watched one")
+            << Some{1} << false << true << QStringLiteral("Descargar restantes (3)") << missing
+            << Some{2, 3, 4};
+        QTest::newRow("one of them, and the rest for later")
+            << Some{2} << true << true << QStringLiteral("Añadir restantes a descargas (2)")
+            << QStringLiteral("Para descargar · Ep. 3 a 4") << Some{};
+        QTest::newRow("all of them")
+            << Some{2, 3, 4} << true << true << QStringLiteral("Descargar restantes (3)")
+            << QStringLiteral("En Descargas · Ep. 2 a 4") << Some{2, 3, 4};
+        QTest::newRow("of one that is not followed")
+            << Some{2} << false << false << QStringLiteral("Descargar restantes (3)")
+            << QStringLiteral("En Descargas · Ep. 2") << Some{2, 3, 4};
+    }
+    void aCardAndItsMenuSayTheSame() {
+        QFETCH(QList<double>, held);
+        QFETCH(bool, later);
+        QFETCH(bool, follows);
+        QFETCH(QString, text);
+        QFETCH(QString, line);
+        QFETCH(QList<double>, starts);
+        const auto run = QStringLiteral("run");
+        LibraryFixture world;
+        QVERIFY(world.add(run, QStringLiteral("Run"), 4, 1));
+        world.manager->setQueueRunning(false);
+        world.starts = false;
+        QVERIFY(world.manager->enqueueMany(run, held, QStringLiteral("Run"),
+                                           downloads::TaskOrigin::Manual));
+        world.starts = !later;
+        QVERIFY(world.repo->setWatchLater(run, !follows));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        const auto card = model.index(0);
+        QCOMPARE(card.data(LibraryModel::SlugRole).toString(), run);
+        QCOMPARE(card.data(LibraryModel::ActionTextRole).toString(), text);
+        QCOMPARE(model.workState(run, -1).value(QStringLiteral("downloadText")).toString(), text);
+        QCOMPARE(card.data(LibraryModel::LineRole).toString(), line);
+        model.act(run);
+        QList<double> queued;
+        for (const auto& task : world.manager->tasks()) {
+            if (task.inQueue()) {
+                queued.append(task.number);
+            }
+        }
+        std::ranges::sort(queued);
+        QCOMPARE(queued, starts);
     }
 
     // The menu of a card says what it added and whether it waits.

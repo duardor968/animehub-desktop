@@ -502,6 +502,8 @@ private:
     [[nodiscard]] QList<double> missingOf(const library::LibraryEntry& entry) const;
     // What was left for later of it: the unwatched ones, or all where only watched ones were.
     [[nodiscard]] QList<double> heldOf(const library::LibraryEntry& entry) const;
+    // What its card and its menu ask for.
+    [[nodiscard]] DownloadRequests::Offer offerOf(const library::LibraryEntry& entry) const;
     struct Lacking {
         struct Work {
             const library::LibraryEntry* entry = nullptr;

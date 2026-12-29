@@ -392,6 +392,12 @@ QList<double> LibraryModel::heldOf(const LibraryEntry& entry) const {
     return unwatched.isEmpty() ? held : unwatched;
 }
 
+DownloadRequests::Offer LibraryModel::offerOf(const LibraryEntry& entry) const {
+    const auto missing = missingOf(entry);
+    const auto held = heldOf(entry);
+    return requests_.offer(missing, missing.isEmpty() ? held : unwatchedOf(entry, held));
+}
+
 bool LibraryModel::begun(const LibraryEntry& entry) const {
     return entry.watchedEpisodes > 0 || entry.downloadedEpisodes > 0 ||
            transfers_.contains(entry.slug);
@@ -423,7 +429,7 @@ QVariantMap LibraryModel::workState(const QString& slug, double episode) const {
     }
     state.insert(QStringLiteral("failed"), !transfers_.value(slug).failed.isEmpty());
     if (entry != nullptr) {
-        const auto [numbers, later] = requests_.offer(missingOf(*entry), heldOf(*entry));
+        const auto [numbers, later] = offerOf(*entry);
         QVariantList missing;
         for (const auto number : numbers) {
             missing.append(number);
@@ -614,7 +620,7 @@ std::pair<QString, QString> LibraryModel::lineOf(const LibraryEntry& entry) cons
         }
         if (const auto pending = entry.archived ? QList<double>() : pendingOf(entry);
             !pending.isEmpty()) {
-            return line(QStringLiteral("Para descargar"), pending);
+            return line(QStringLiteral("Para descargar"), offerOf(entry).numbers);
         }
         if (!transfers.held.isEmpty()) {
             return line(QStringLiteral("En Descargas"), transfers.held);
@@ -633,18 +639,14 @@ std::pair<QString, QString> LibraryModel::actionOf(const LibraryEntry& entry) co
     if (entry.resumeNumber && entry.resumeOnDisk) {
         return {QStringLiteral("play"), playText(entry)};
     }
-    const auto pending = pendingOf(entry);
-    const auto held = heldOf(entry);
-    const auto& numbers = pending.isEmpty() ? held : pending;
-    if (numbers.isEmpty()) {
+    if (pendingOf(entry).isEmpty() && heldOf(entry).isEmpty()) {
         return {};
     }
-    // What was left for later is offered to start, whatever is done with the rest.
-    const bool later = requests_.later() && !pending.isEmpty();
-    return {pending.isEmpty() ? QStringLiteral("start") : QStringLiteral("download"),
-            numbers.size() == 1
-                ? episodeLabel(later, numbers.first(), isSingle(entry))
-                : display::downloadLabel(later, QStringLiteral("%1 ep.").arg(numbers.size()))};
+    // As its menu says.
+    const auto [numbers, later] = offerOf(entry);
+    return {missingOf(entry).isEmpty() ? QStringLiteral("start") : QStringLiteral("download"),
+            numbers.size() == 1 ? episodeLabel(later, numbers.first(), isSingle(entry))
+                                : batchText(static_cast<int>(numbers.size()), begun(entry), later)};
 }
 
 LibraryModel::Step LibraryModel::stepOf(const LibraryEntry& entry) const {
@@ -688,10 +690,14 @@ void LibraryModel::bring(const LibraryEntry& entry) {
 }
 
 void LibraryModel::act(const QString& slug) {
-    if (const auto* entry = entryFor(slug); entry && actionOf(*entry).first == u"retry") {
+    const auto* entry = entryFor(slug);
+    if (entry == nullptr) {
+        return;
+    }
+    if (actionOf(*entry).first == u"retry") {
         retryDownloads(slug);
     } else {
-        downloadPendingOf(slug);
+        requests_.ask({askedOf(*entry, offerOf(*entry).numbers)});
     }
 }
 
