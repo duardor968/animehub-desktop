@@ -469,17 +469,28 @@ private slots:
     void askedForAgainWhileJDownloaderLetsGoItStartsOver_data() {
         QTest::addColumn<QString>("how");
         QTest::addColumn<bool>("withdrawn"); // by AnimeHub, else cancelled by hand
-        for (const bool withdrawn : {true, false}) {
-            for (const auto* how :
-                 {"added", "one by one", "for later", "first", "from the list", "then cancelled"}) {
-                QTest::addRow("%s, %s", withdrawn ? "withdrawn" : "cancelled", how)
-                    << QString::fromLatin1(how) << withdrawn;
+        QTest::addColumn<bool>("closes");    // AnimeHub, between each two steps
+        for (const bool closes : {false, true}) {
+            for (const bool withdrawn : {true, false}) {
+                for (const auto* how :
+                     {"added", "one by one", "for later", "first", "from the list",
+                      "later and then first", "by itself", "then cancelled"}) {
+                    QTest::addRow("%s, %s%s", withdrawn ? "withdrawn" : "cancelled", how,
+                                  closes ? ", closed" : "")
+                        << QString::fromLatin1(how) << withdrawn << closes;
+                }
             }
         }
     }
     void askedForAgainWhileJDownloaderLetsGoItStartsOver() {
         QFETCH(const QString, how);
         QFETCH(const bool, withdrawn);
+        QFETCH(const bool, closes);
+        const auto step = [&] {
+            if (closes) {
+                f_.restart();
+            }
+        };
         f_.downloadEngine = DownloadEngine::JDownloaderLocal;
         auto& jd = f_.jds.emplace_back();
         jd.install(*f_.server);
@@ -498,8 +509,9 @@ private slots:
             f_.manager->cancel(id);
         }
         QVERIFY(f_.taskOf(id)->beingCancelled());
-        const bool later = how == u"for later";
-        const bool forced = how == u"first" || how == u"from the list";
+        step();
+        const bool later = how.contains(u"later");
+        const bool forced = how.contains(u"first") || how == u"from the list";
         f_.enqueueStartsQueue = !later;
         if (how == u"one by one") {
             QCOMPARE(*f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual), id);
@@ -507,15 +519,25 @@ private slots:
             f_.manager->forceTask(id);
         } else {
             const auto queued = f_.manager->enqueueMany(
-                kFrieren, {1}, titleOf(kFrieren), TaskOrigin::Manual, {}, {},
-                forced ? EnqueuePolicy::Force : EnqueuePolicy::FollowSettings);
+                kFrieren, {1}, titleOf(kFrieren),
+                how == u"by itself" ? TaskOrigin::Automatic : TaskOrigin::Manual, {}, {},
+                forced && !later ? EnqueuePolicy::Force : EnqueuePolicy::FollowSettings);
             QVERIFY(queued);
             QCOMPARE(queued->restarted, 1);
             QCOMPARE(queued->taskIds, QList<qint64>{id});
             QCOMPARE(queued->started, !later);
         }
+        step();
+        if (later && forced) {
+            f_.manager->forceTask(id);
+            // Asked for by AnimeHub too, it is still the person's.
+            QCOMPARE(*f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic),
+                     id);
+            step();
+        }
         if (how == u"then cancelled") {
             f_.manager->cancel(id);
+            step();
         }
         letsGo = true;
         jd.moved = false;
@@ -525,11 +547,17 @@ private slots:
             QCOMPARE(jd.submissions, 1);
             return;
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!f_.taskOf(id)->beingCancelled(), kDownloadTestTimeout);
-        QCOMPARE(f_.taskOf(id)->origin, TaskOrigin::Manual);
-        QCOMPARE(f_.taskOf(id)->held, later);
+        // Closed in the turn it is let go: a moment later it may be on its way to JDownloader.
+        QSignalSpy changed(f_.manager.get(), &DownloadManager::taskChanged);
+        while (f_.taskOf(id)->beingCancelled()) {
+            QVERIFY(changed.wait(kDownloadTestTimeout));
+        }
+        step();
+        QCOMPARE(f_.taskOf(id)->origin,
+                 how == u"by itself" ? TaskOrigin::Automatic : TaskOrigin::Manual);
+        QCOMPARE(f_.taskOf(id)->held, later && !forced);
         QCOMPARE(f_.taskOf(id)->forced, forced);
-        if (later) {
+        if (later && !forced) {
             QCOMPARE(f_.taskOf(id)->state, TaskState::Paused);
             QCOMPARE(jd.submissions, 1);
             f_.manager->resume(id);
@@ -537,6 +565,66 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 2, kDownloadTestTimeout);
         QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
         QCOMPARE(f_.manager->tasks().size(), 1);
+    }
+
+    // JDownloader could not let it go: retrying is still for the download that was asked for.
+    void askedForAgainItIsRetriedToo() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        f_.manager->cancel(id);
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        f_.server->json("/downloadsV2/queryLinks", "{\"data\":null}");
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Failed, kDownloadTestTimeout);
+        f_.restart();
+        jd.install(*f_.server);
+        jd.moved = false;
+        f_.manager->retry(id);
+        QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 2, kDownloadTestTimeout);
+    }
+
+    // Closed before JDownloader said whether it had it: nobody sends it twice, and it is told.
+    void askedForAgainWithoutKnowingWhetherItHasItItFails() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        jd.submitDelay = 60'000;
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Automatic);
+        QTRY_COMPARE_WITH_TIMEOUT(jd.submissions, 1, kDownloadTestTimeout);
+        f_.manager->withdraw({id}, {});
+        QVERIFY(f_.enqueueMany(kFrieren, {1})->started);
+        f_.restart();
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Failed, kDownloadTestTimeout);
+        QCOMPARE(f_.taskOf(id)->origin, TaskOrigin::Manual);
+        QVERIFY(!f_.enqueueMany(kFrieren, {1})->started);
+        QCOMPARE(f_.taskOf(id)->state, TaskState::Failed);
+        QCOMPARE(jd.submissions, 1);
+    }
+
+    // Taken out of the list and put back, it is one more download, and not one asked for again.
+    void askedForAgainAndPutBackItIsLikeAnyOther() {
+        f_.downloadEngine = DownloadEngine::JDownloaderLocal;
+        auto& jd = f_.jds.emplace_back();
+        jd.install(*f_.server);
+        f_.resolveTo(
+            resolution({{"PIXELDRAIN", QStringLiteral("https://pixeldrain.com/u/test1234")}}));
+        const auto id = *f_.manager->enqueue(kFrieren, 1, titleOf(kFrieren), TaskOrigin::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(jd.moved, kDownloadTestTimeout);
+        f_.manager->cancel(id);
+        QVERIFY(f_.enqueueMany(kFrieren, {1}));
+        const auto before = f_.manager->removeAll({id});
+        jd.moved = false;
+        QTRY_COMPARE_WITH_TIMEOUT(f_.taskOf(id)->state, TaskState::Cancelled, kDownloadTestTimeout);
+        f_.enqueueStartsQueue = false;
+        QCOMPARE(f_.manager->putBack(before), 1);
+        QCOMPARE(f_.taskOf(id)->again, downloads::Again::No);
+        QCOMPARE(f_.repository->task(id)->value().again, downloads::Again::No);
     }
 
     // Withdrawn by AnimeHub, and closed before JDownloader let it go: it leaves no trace either.

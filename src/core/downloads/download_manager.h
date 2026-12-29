@@ -531,13 +531,6 @@ private:
     bool save_failure_reported_ = false;
     // withdraw() waits for JDownloader to let go of these.
     QHash<qint64, QList<Task>> withdrawn_;
-    // Asked for again while JDownloader lets go of them: they start over then.
-    struct AskedAgain {
-        TaskOrigin origin = TaskOrigin::Automatic;
-        bool held = true;
-        bool forced = false;
-    };
-    QHash<qint64, AskedAgain> asked_again_;
     struct Discarded {
         QString slug;
         quint64 search = 0; // the one that looks for its files

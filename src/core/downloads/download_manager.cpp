@@ -287,7 +287,8 @@ void DownloadManager::start(bool transfers) {
             if (changed) {
                 edit(plan, task.id);
             }
-            if (task.beingCancelled() && task.origin == TaskOrigin::Automatic) {
+            if (task.beingCancelled() && task.origin == TaskOrigin::Automatic &&
+                task.again == Again::No) {
                 withdrawn_.insert(task.id, {}); // it leaves no row, as when it was withdrawn
             }
             // A quota outlives a restart: what waits for it says until when its server is out.
@@ -1234,7 +1235,7 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
     }
     for (const auto id : forced ? known : stopped) {
         if (const auto& task = tasks_.value(id);
-            forced ? task.forced && !asked_again_.contains(id)
+            forced ? task.forced && task.again == Again::No
                    : (task.held && !waited.contains(id)) ||
                          (task.state != TaskState::Failed && task.state != TaskState::Paused)) {
             result.taskIds.append(id);
@@ -1249,8 +1250,9 @@ DownloadManager::enqueueMany(const QString& slug, const QList<double>& numbers,
 }
 
 bool DownloadManager::goes(const Task& task) const {
-    if (const auto again = asked_again_.constFind(task.id); again != asked_again_.cend()) {
-        return again->forced || (!again->held && queueRunning() && scheduleAllowsNormal());
+    if (task.active() && task.again != Again::No) {
+        return task.again == Again::First ||
+               (task.again == Again::InLine && queueRunning() && scheduleAllowsNormal());
     }
     switch (task.state) {
     case TaskState::Paused:
@@ -2345,7 +2347,6 @@ void DownloadManager::fail(qint64 id, TaskIssue issue, const QString& detail) {
     auto& task = tasks_[id];
     ++live_[id].generation;
     withdrawn_.remove(id); // JDownloader may still have it: the person is told
-    asked_again_.remove(id);
     if (issue == TaskIssue::Storage || issue == TaskIssue::NoSpace) {
         disks().lookAgain();
         if (diskAway(task)) {
@@ -3297,7 +3298,7 @@ bool DownloadManager::cancelBatch(const QList<qint64>& ids, bool forget,
         Task next = *it;
         given_up.append(next);
         if (next.handedOver()) {
-            asked_again_.remove(id);
+            next.again = Again::No;
             const bool busy_or_unconfirmed =
                 next.engineJobId <= 0 || (live_.contains(id) && live_.value(id).jdBusy);
             next.enginePhase = busy_or_unconfirmed ? QStringLiteral("cancel_requested")
@@ -3460,6 +3461,7 @@ int DownloadManager::putBack(const QList<Task>& tasks) {
             task.engineJobId = 0;
             task.engineLinkIds.clear();
             task.enginePhase.clear();
+            task.again = Again::No;
             if (task.state != TaskState::Paused && task.state != TaskState::Failed) {
                 clearForRetry(task);
             }
@@ -3512,29 +3514,29 @@ void DownloadManager::withdraw(const QList<qint64>& ids, const QList<Task>& repl
 }
 
 bool DownloadManager::askAgain(qint64 id, TaskOrigin origin, bool held, bool forced) {
-    if (!tasks_.value(id).beingCancelled()) {
+    auto task = tasks_.value(id);
+    if (!task.beingCancelled()) {
         return false;
     }
     withdrawn_.remove(id);
-    auto& asked = asked_again_[id];
-    asked.origin = origin == TaskOrigin::Manual ? origin : asked.origin;
-    asked.held = asked.held && held && !forced;
-    asked.forced = asked.forced || forced;
+    if (task.again == Again::No || origin == TaskOrigin::Manual) {
+        task.origin = origin;
+    }
+    task.again = std::max(task.again, forced ? Again::First : held ? Again::Later : Again::InLine);
+    store(task);
     return true;
 }
 
 void DownloadManager::cancelled(qint64 id) {
     auto& task = tasks_[id];
-    if (asked_again_.contains(id)) {
-        const auto asked = asked_again_.take(id);
+    if (const auto again = std::exchange(task.again, Again::No); again != Again::No) {
         releaseJd(id);
         live_.remove(id);
         clearForRetry(task);
-        task.origin = asked.origin;
         task.bytesDone = 0;
         task.bytesPerSecond = 0;
-        task.held = asked.held;
-        task.forced = asked.forced;
+        task.held = again == Again::Later;
+        task.forced = again == Again::First;
         if (task.held) {
             task.state = TaskState::Paused;
         }

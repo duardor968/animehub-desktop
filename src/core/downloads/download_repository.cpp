@@ -73,13 +73,29 @@ int pausedAs(const Task& task) {
     return task.held ? kHeld : task.pausedWithAll ? kWithAll : kAlone;
 }
 
+// What follows the phase of a task that was asked for again: "cancelling+later".
+QString againKey(Again again) {
+    switch (again) {
+    case Again::Later:
+        return u"+later"_s;
+    case Again::InLine:
+        return u"+line"_s;
+    case Again::First:
+        return u"+first"_s;
+    case Again::No:
+        break;
+    }
+    return {};
+}
+
 // What a task changes in its life, in the order of updateBindings().
 constexpr auto kUpdate =
     "UPDATE download SET state = ?, provider = ?, source_id = ?, target_path = ?, bytes_done = ?, "
     "bytes_total = ?, error_code = ?, error_detail = ?, attempts = ?, retry_at = ?, "
     "queue_order = ?, updated_at = ?, finished_at = ?, paused_with_all = ?, engine = ?, "
     "engine_endpoint = ?, engine_device = ?, engine_job_id = ?, engine_link_ids = ?, "
-    "engine_submission = ?, engine_phase = ?, engine_destination = ?, forced = ? WHERE id = ?";
+    "engine_submission = ?, engine_phase = ?, engine_destination = ?, forced = ?, origin = ? "
+    "WHERE id = ?";
 // Moving a series may number the whole queue again: only that, and no index with it.
 constexpr auto kMove = "UPDATE download SET queue_order = ?, updated_at = ? WHERE id = ?";
 // What kUpdate sets, then what a task never changes.
@@ -87,9 +103,9 @@ constexpr auto kRestore =
     "INSERT INTO download (state, provider, source_id, target_path, bytes_done, bytes_total, "
     "error_code, error_detail, attempts, retry_at, queue_order, updated_at, finished_at, "
     "paused_with_all, engine, engine_endpoint, engine_device, engine_job_id, engine_link_ids, "
-    "engine_submission, engine_phase, engine_destination, forced, id, slug, number, anime_title, "
-    "audio, origin, created_at, remote_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    "engine_submission, engine_phase, engine_destination, forced, origin, id, slug, number, "
+    "anime_title, audio, created_at, remote_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+    "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 constexpr auto kPartial = "download.partial/"_L1;
 
@@ -122,9 +138,10 @@ QVariantList updateBindings(const Task& task) {
             task.engineJobId,
             QString::fromUtf8(QJsonDocument(links).toJson(QJsonDocument::Compact)),
             textOrEmpty(task.engineSubmission),
-            textOrEmpty(task.enginePhase),
+            textOrEmpty(task.enginePhase + againKey(task.again)),
             textOrEmpty(task.engineDestination),
             task.forced ? 1 : 0,
+            originKey(task.origin),
             task.id};
 }
 
@@ -166,7 +183,13 @@ Task readTask(const QSqlQuery& query) {
             task.engineLinkIds.append(id.toInteger());
     }
     task.engineSubmission = query.value(25).toString();
-    task.enginePhase = query.value(26).toString();
+    const auto phase = query.value(26).toString();
+    task.enginePhase = phase.section(u'+', 0, 0);
+    for (const auto again : {Again::Later, Again::InLine, Again::First}) {
+        if (phase.endsWith(againKey(again))) {
+            task.again = again;
+        }
+    }
     task.engineDestination = query.value(27).toString();
     task.remoteRequestId = query.value(28).toString();
     task.forced = query.value(29).toBool();
@@ -461,7 +484,6 @@ Stored<void> DownloadRepository::writeRows(const QueueWrite& changes) {
                                                    task.number,
                                                    task.animeTitle,
                                                    audioKey(task.audio),
-                                                   originKey(task.origin),
                                                    task.createdAt.toMSecsSinceEpoch(),
                                                    textOrEmpty(task.remoteRequestId)};
     });

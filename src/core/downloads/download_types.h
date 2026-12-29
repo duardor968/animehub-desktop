@@ -28,6 +28,14 @@ enum class TaskOrigin { Manual, Automatic };
 // it (Task::held), and so does FollowSettings while the settings ask for it.
 enum class EnqueuePolicy { FollowSettings, EnqueueOnly, Force };
 enum class DownloadEngine { Native, JDownloaderLocal, JDownloaderCloud };
+// How an episode was asked for again while JDownloader was letting go of it: it starts over so
+// then. Asked for twice, what puts it nearer counts.
+enum class Again {
+    No,
+    Later,  // held (Task::held)
+    InLine, // as any other
+    First,  // forced
+};
 
 // Why a task failed or waits; the UI turns it into words.
 enum class TaskIssue {
@@ -84,6 +92,7 @@ struct Task {
     QList<qint64> engineLinkIds;
     QString engineSubmission; // local intent UUID; never a URL or credential
     QString enginePhase;
+    Again again = Again::No; // while it is beingCancelled()
     QString engineDestination;
     QString remoteRequestId;
     // Live only, not stored. The server a Connection issue refers to.
