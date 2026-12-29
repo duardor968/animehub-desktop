@@ -465,6 +465,54 @@ private slots:
         QVERIFY(state() != FileState::Lost || !QFileInfo(path).isSymLink());
     }
 
+    // A disk without a name where a known one was is another disk, until the person says that it
+    // is also of that folder: from then on both are, also for the next start.
+    void aDiskWithoutANameIsTakenWhenThePersonSaysSo() {
+        const auto now = std::make_shared<OneAtATime>(QString());
+        const auto volume_of = [now, place = f_.downloadsDir](const QString& path) {
+            return util::isInside(path, place)
+                       ? platform::Volume{.id = now->get(), .root = place}
+                       : platform::Volume{.id = u"system"_s, .root = QDir::rootPath()};
+        };
+        const auto path = f_.downloadsDir + u"/Frieren/01.mp4"_s;
+        const auto gone = f_.downloadsDir + u"/Frieren/02.mp4"_s;
+        FakeTransferEngine::writeBytes(path, "video");
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 1, path, 5));
+        QVERIFY(f_.library->setEpisodeFile(kFrieren, 2, gone, 5));
+        {
+            KnownDisks disks(*f_.database, volume_of, std::chrono::milliseconds(20));
+            disks.start(f_.downloadsDir);
+            QTRY_VERIFY(disks.ready());
+            QCOMPARE(disks.file(path), FileState::Here);
+            now->set(u"another"_s); // the first one the folder has
+            disks.start(f_.downloadsDir + u'/');
+            QTRY_VERIFY(disks.ready());
+            QTRY_VERIFY(!disks.isLost(path));
+            QCOMPARE(disks.file(path), FileState::Here);
+            now->set({});
+            disks.lookAgain();
+            QCOMPARE(disks.file(path), FileState::Replaced);
+            QCOMPARE(disks.file(gone), FileState::Lost);
+            QCOMPARE(disks.folder(f_.downloadsDir), FileState::Unknown); // it takes downloads
+            QSignalSpy changed(&disks, &KnownDisks::changed);
+            QVERIFY(disks.accept(QFileInfo(path).absolutePath()));
+            QTRY_VERIFY(!changed.isEmpty()); // whoever waits for it is told
+            QCOMPARE(disks.file(path), FileState::Here);
+            QCOMPARE(disks.file(gone), FileState::Lost);
+            QVERIFY(disks.isLost(path)); // nothing by itself
+        }
+        KnownDisks disks(*f_.database, volume_of, std::chrono::hours(1));
+        disks.start(f_.downloadsDir);
+        QTRY_VERIFY(disks.ready());
+        QCOMPARE(disks.file(path), FileState::Here);
+        now->set(u"another"_s);
+        disks.lookAgain();
+        QCOMPARE(disks.file(path), FileState::Here);
+        now->set(u"a third"_s);
+        disks.lookAgain();
+        QCOMPARE(disks.file(path), FileState::Replaced);
+    }
+
     // A disk may take minutes to answer: what is looked for does not wait for it on the thread of
     // the window.
     void whatIsLookedForWaitsElsewhere() {

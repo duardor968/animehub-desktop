@@ -248,8 +248,12 @@ void StorageView::readFiles(const QString& directory, FileState state) {
         qint64 elsewhere = 0;
         QSet<QString> absent;
         QHash<QString, bool> here; // by folder: whether it is on that disk
+        bool another = state == FileState::Replaced;
         for (const auto& file : files) {
             if (const auto where = ask(file.path); !library::isThere(where)) {
+                // One without a name takes downloads, and what it holds says it is another one.
+                another = another || (state == FileState::Unknown && where == FileState::Replaced &&
+                                      in_folder(file));
                 // Those of a folder that is gone come back with it.
                 if (!library::isAway(where) && !(gone && in_folder(file))) {
                     absent.insert(file.path);
@@ -271,7 +275,9 @@ void StorageView::readFiles(const QString& directory, FileState state) {
         }
         QMetaObject::invokeMethod(
             app,
-            [receiver, reading, disk, state, own, elsewhere, absent = std::move(absent)] {
+            [receiver, reading, disk = another ? Disk{} : disk,
+             state = another ? FileState::Replaced : state, own, elsewhere,
+             absent = std::move(absent)] {
                 if (receiver && receiver->reading_ == reading) {
                     receiver->disk_ = disk;
                     receiver->disk_state_ = state;

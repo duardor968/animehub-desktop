@@ -34,7 +34,9 @@ using library::FileState;
 // is having been deleted.
 //
 // A disk that does not say which one it is has none of that: nothing is learnt from it, and it
-// never proves that something was deleted.
+// never proves that something was deleted. The videos on it are the library's, unless the folder
+// had one that does say it: it is then another disk, until the person says that the folder is also
+// on one without a name (an empty string among its disks).
 //
 // Both are kept in `maintenance`, a row each with the disk percent-encoded:
 // `volume/<disk>/<folder>`, or `mount/<disk>/<folder>` when it was mounted on that very folder, and
@@ -167,6 +169,8 @@ private:
         bool ready = false;
 
         [[nodiscard]] Found look(const QString& folder, Seen& seen) const;
+        // The state of what there is in `folder`.
+        [[nodiscard]] FileState holding(const QString& folder, Seen& seen) const;
         // `home` is told homeOf() of it.
         [[nodiscard]] FileState file(const QString& path, Seen& seen,
                                      QString* home = nullptr) const;

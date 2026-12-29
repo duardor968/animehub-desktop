@@ -1630,6 +1630,49 @@ private slots:
         QTRY_VERIFY(!app_->storage.diskGone());
     }
 
+    // One without a name in the place of the disk is another disk, wherever the person looks, and
+    // one press takes it. What was downloaded to it meanwhile is on it too.
+    void aDiskWithoutANameIsTakenWhereverItIsOffered_data() {
+        QTest::addColumn<QString>("where");
+        for (const auto* where : {"Descargas", "Almacenamiento", "the anime's page"}) {
+            QTest::newRow(where) << QString::fromUtf8(where);
+        }
+    }
+    void aDiskWithoutANameIsTakenWhereverItIsOffered() {
+        QFETCH(const QString, where);
+        disk_->set({});
+        app_->library.verifyFilesAsync();
+        app_->storage.readDisk();
+        const auto problem = [this] { // of what is there and of what is on its way
+            const auto* row = App::row(app_->downloads.current(), kBebop);
+            row = row ? row : App::row(app_->downloads.completed(), kBebop);
+            return row ? row->problemText : QString();
+        };
+        QTRY_COMPARE(problem(), kOther);
+        QTRY_VERIFY(app_->storage.anotherDisk());
+        QCOMPARE(app_->standing(kBebop, 1), kOther + u'.');
+        QVERIFY(f_.enqueueMany(kBebop, {3}));
+        QTRY_VERIFY_WITH_TIMEOUT(!pathOf(kBebop, 3).isEmpty(), kDownloadTestTimeout);
+        if (where == u"Descargas") {
+            app_->downloads.useDiskOf(pathOf(kBebop, 1));
+        } else if (where == u"Almacenamiento") {
+            app_->storage.useDisk();
+        } else {
+            app_->pages[kBebop]->useDisk();
+        }
+        QTRY_COMPARE(problem(), QString());
+        QTRY_VERIFY(!app_->storage.diskGone());
+        for (const auto& [slug, number] : all_) {
+            QCOMPARE(app_->library.absence(pathOf(slug, number)), FileState::Here);
+        }
+        QCOMPARE(app_->library.absence(pathOf(kBebop, 3)), FileState::Here);
+        disk_->set(u"disk"_s); // the old one still counts
+        app_->library.verifyFilesAsync();
+        app_->storage.readDisk();
+        QTRY_VERIFY(!app_->storage.diskGone());
+        QCOMPARE(app_->library.absence(pathOf(kBebop, 1)), FileState::Here);
+    }
+
     // Two copies of an episode: the file of one that is on another disk does not go before the
     // other, which is there.
     void theCopyThatIsThereIsTheEpisodes() {

@@ -181,6 +181,15 @@ bool KnownDisks::Known::isAnother(const platform::Volume& volume, const QString&
            (there || keyOf(volume.root) == keyOf(at)); // made there, or a disk still without it
 }
 
+FileState KnownDisks::Known::holding(const QString& folder, Seen& seen) const {
+    const auto found = look(folder, seen);
+    if (found != Found{}) {
+        return found.state;
+    }
+    const auto* place = memory.placeOf(folder);
+    return !place || place->volumes.contains(QString()) ? FileState::Here : FileState::Replaced;
+}
+
 FileState KnownDisks::Known::file(const QString& path, Seen& seen, QString* home) const {
     const auto [presence, link] = fileAt(path);
     const auto on = link ? homeOf(path) : folderOf(path);
@@ -191,21 +200,19 @@ FileState KnownDisks::Known::file(const QString& path, Seen& seen, QString* home
         return FileState::Unknown;
     }
     if (link) {
-        if (const auto target = look(on, seen).state; isAway(target)) {
+        if (const auto target = holding(on, seen); isAway(target)) {
             return target;
         }
     }
     const auto at = folderOf(path);
-    auto found = look(at, seen);
-    if (presence == Presence::There &&
-        (found.state == FileState::Deleted || found.state == FileState::Lost)) {
-        seen = {}; // the folder was made since it was looked at
-        found = look(at, seen);
+    const auto found = look(at, seen);
+    if (presence == Presence::There) {
+        if (found.state == FileState::Deleted || found.state == FileState::Lost) {
+            seen = {}; // the folder was made since it was looked at
+        }
+        return holding(at, seen);
     }
-    if (presence == Presence::There && found == Found{} && !memory.placeOf(at)) {
-        return FileState::Here; // its disk never says which one it is: no other can be told from it
-    }
-    if (isAway(found.state) || presence == Presence::There) {
+    if (isAway(found.state)) {
         return found.state;
     }
     if (link) {
@@ -491,7 +498,10 @@ bool KnownDisks::find(const QStringList& paths,
 bool KnownDisks::accept(const QString& folder) {
     lookAgain();
     const auto state = this->folder(folder);
-    return state == FileState::Replaced ? take(folder) : !isAway(state);
+    // Unknown and there: one that does not say which one it is.
+    const bool another = state == FileState::Replaced ||
+                         (state == FileState::Unknown && presenceOf(folder) == Presence::There);
+    return another ? take(folder) : !isAway(state);
 }
 
 bool KnownDisks::choose(const QString& folder) {
@@ -502,26 +512,31 @@ bool KnownDisks::choose(const QString& folder) {
 bool KnownDisks::take(const QString& folder) {
     load();
     lookAgain();
-    const auto volume = known_.look(folder, seen_).volume;
-    if (volume.isEmpty()) {
+    const auto found = known_.look(folder, seen_);
+    if (found == Found{.state = FileState::Away}) {
         return false;
     }
+    const auto& volume = found.volume; // empty when it does not say which one it is
+    const auto is_on_it = [&](const QString& other) {
+        const auto there = known_.look(other, seen_);
+        return there.volume == volume && (!volume.isEmpty() || there == Found{});
+    };
     const auto* place = known_.memory.placeOf(folder);
-    if (place && place->volumes.contains(volume) && isAway(known_.look(folder, seen_).state)) {
+    if (place && place->volumes.contains(volume) && isAway(found.state)) {
         place =
             known_.memory.placeOf(folderOf(place->folder)); // it has the place of the one around
     }
     if (!place || place->volumes.contains(volume)) {
         return true; // nobody's yet, or its own
     }
-    const bool around = known_.look(place->folder, seen_).volume == volume;
+    const bool around = is_on_it(place->folder);
     const auto top = around ? place->folder : clean(folder);
     auto memory = known_.memory;
     memory.places.insert(keyOf(top), {.folder = top,
                                       .volumes = place->volumes,
                                       .mounted = around ? place->mounted : QSet<QString>()});
     for (auto& each : memory.places) {
-        if (util::isInside(each.folder, top) && known_.look(each.folder, seen_).volume == volume) {
+        if (util::isInside(each.folder, top) && is_on_it(each.folder)) {
             each.volumes.insert(volume);
             if (isMountedOn(known_.volumeOf(each.folder), each.folder)) {
                 each.mounted.insert(volume);

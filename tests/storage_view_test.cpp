@@ -197,6 +197,22 @@ private slots:
         QCOMPARE(page.view->diskText(), text);
     }
 
+    // A work on another disk of its own, replaced: that says nothing of the disk of the downloads.
+    void theDiskOfAWorkIsNotThatOfTheDownloads() {
+        Page page;
+        auto& fixture = page.fixture;
+        QVERIFY(fixture.add(kA, QStringLiteral("Anime"), 1, 1));
+        const auto file = fixture.keep(kA, 1);
+        fixture.service->setWhereabouts({.asker = [file] {
+            return [file](const QString& path) {
+                return path == file ? library::FileState::Replaced : library::FileState::Here;
+            };
+        }});
+        page.show();
+        QTRY_VERIFY(!page.view->diskText().isEmpty());
+        QVERIFY(!page.view->diskGone());
+    }
+
     // Deleted or moved by hand: only what is on the disk counts, until it is back.
     void countsWhatIsThere() {
         Page page;
