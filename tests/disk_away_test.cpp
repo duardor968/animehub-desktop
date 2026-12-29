@@ -7,6 +7,7 @@
 #include "downloads/keep_ahead.h"
 #include "folder_link.h"
 #include "real_disks.h"
+#include "util/in_pool.h"
 
 #include <QRandomGenerator>
 #include <QScopeGuard>
@@ -14,7 +15,6 @@
 #include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QThreadPool>
 
 #include <filesystem>
 #include <map>
@@ -1437,7 +1437,7 @@ private slots:
         const auto sweep = [&] {
             FakeTransferEngine::writeBytes(part, "half");
             f_.manager->sweepLeftovers();
-            QThreadPool::globalInstance()->waitForDone();
+            util::pool().waitForDone();
             QCoreApplication::processEvents();
             return QFile::exists(part);
         };
@@ -1710,7 +1710,7 @@ private slots:
             case 1:
                 if (!decoys) {
                     // Both are folders of one disk here: what is being written would follow.
-                    QThreadPool::globalInstance()->waitForDone();
+                    util::pool().waitForDone();
                     kept = now();
                     const auto instead =
                         QStringList{u"another disk"_s, u"an empty mount point"_s, u"nothing"_s}.at(

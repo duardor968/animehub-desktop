@@ -235,8 +235,8 @@ void StorageView::readDisk() {
 }
 
 void StorageView::readFiles(const QString& directory, FileState state) {
-    util::pool()->start([receiver = QPointer(this), read = read_disk_, directory, state,
-                         reading = reading_, ask = library_.asker(), files = stored_] {
+    util::pool().start([receiver = QPointer(this), read = read_disk_, directory, state,
+                        reading = reading_, ask = library_.asker(), files = stored_] {
         const auto in_folder = [&directory](const library::StoredFile& file) {
             return util::isInside(file.path, directory);
         };

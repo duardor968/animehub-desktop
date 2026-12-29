@@ -5,12 +5,12 @@
 #include "folder_link.h"
 #include "platform/volume.h"
 #include "real_disks.h"
+#include "util/in_pool.h"
 
 #include <QMutex>
 #include <QSignalSpy>
 #include <QTest>
 #include <QThread>
-#include <QThreadPool>
 
 #include <array>
 #include <filesystem>
@@ -505,7 +505,7 @@ private slots:
         volume = u"other"_s;
         std::optional<library::FileStates> found;
         QVERIFY(disks.find({path}, [&](const library::FileStates& states) { found = states; }));
-        QThreadPool::globalInstance()->waitForDone(); // it was another disk
+        util::pool().waitForDone(); // it was another disk
         QSignalSpy changed(&disks, &KnownDisks::changed);
         QVERIFY(disks.accept(f_.downloadsDir));
         QTRY_VERIFY(found);
