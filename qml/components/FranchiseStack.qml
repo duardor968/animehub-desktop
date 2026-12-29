@@ -183,7 +183,7 @@ Item {
     property real spread: open ? 1 : 0
     Behavior on spread { enabled: !root.away; NumberAnimation { duration: Tokens.medium * 1.2; easing.type: Easing.OutCubic } }
     property real fan: fanned ? 1 : 0
-    Behavior on fan { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+    Behavior on fan { enabled: !root.away && !root.jumps; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
     // Where in the fan the right side of the poster goes, and that of each, from that of the poster at rest.
     // None goes by the pointer: it follows one that goes away from it, and those past it share what there is,
     // until they reach their place. Those the pointer goes to stay where they are seen.
@@ -192,7 +192,7 @@ Item {
     component Side: QtObject {
         required property int place
         property real off: root.fanned ? root.sidesAt[place] - root.gapAt(place) : 0
-        Behavior on off { enabled: !root.away; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
+        Behavior on off { enabled: !root.away && !root.jumps; NumberAnimation { duration: Tokens.medium; easing.type: Easing.OutCubic } }
     }
     readonly property list<Side> sides: [Side { place: 0 }, Side { place: 1 }, Side { place: 2 }, Side { place: 3 }]
     // How much of what the last one says, as there is room in it.
@@ -265,6 +265,21 @@ Item {
         measure()
         sidesAt = [0, 1, 2, 3].map(placeOf)
         fanned = fans
+    }
+    // The window is another size, or the franchise has others: it goes to its new places at once, or closes
+    // under a pointer, which opens it again if it stays.
+    onBesideChanged: Qt.callLater(refit)
+    onEachChanged: Qt.callLater(refit)
+    onShownChanged: Qt.callLater(refit)
+    property bool jumps: false
+    function refit() {
+        if (!fanned)
+            return
+        jumps = true
+        fanned = false
+        if (inside && !pointing)
+            fanWhole()
+        jumps = false
     }
     // To the right, 1, or to the left, -1.
     property int heading: 0

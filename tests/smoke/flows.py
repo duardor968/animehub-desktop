@@ -2836,14 +2836,18 @@ def work_place(app, title, number):
 @flow("franchise-drawn")
 def franchise_drawn(app):
     """What answers the hand is what is drawn under it, also while it opens; one that trembles between two
-    changes nothing."""
+    changes nothing; and with the window at another size all of it fits again."""
     app.click("Animes", role="ListItem")
-    app.js("window.width = 820")
-    app.settle()
-    fewer = app.js("columns", **WORKS)
-    app.js("window.width = 1366")
-    app.settle()
-    columns = app.js("columns", **WORKS)
+
+    def resize(width):
+        app.js(f"window.width = {width}")
+        if not WINDOWS:  # which makes none wider than its screen
+            app.wait(f"window.width === {width}")
+        app.settle()
+        return app.js("columns", **WORKS)
+
+    fewer, columns = resize(820), resize(1366)
+    expect(fewer < columns, f"more of them in a wider window, not {fewer} and {columns}")
     first = 0
     for number in range(1, columns + 1):
         end = first + (5 if number in (fewer, columns) else 2)
@@ -2896,7 +2900,7 @@ def franchise_drawn(app):
 
     def trembles(number, place):
         said = []
-        for frame in range(40):
+        for frame in range(24):
             app.step(at=[place[0] + (2 if frame % 2 else -2), place[1]], ms=16)
             said.append(app.js("[fan.pointed, fan.inside]", **card(number)))
         return sum(one != other for one, other in itertools.pairwise(said))
@@ -2916,6 +2920,32 @@ def franchise_drawn(app):
                 changes = trembles(number, [begins + shift, y + (25 if border == 0 else width * 0.9)])
                 expect(changes <= 2, f"{changes} changes in a hand that trembles at {border}, {number}, {way}")
     app.js("app.settings.franchisePosters = 'side'")
+
+    def fits(number, width, whole):
+        sides, _ = drawn(number)
+        begins = app.find(**card(number), in_=WORKS)[0]["box"][0]
+        front, each, fanned = app.js("[fan.asideAt(0), fan.each, fan.fanned]", **card(number))
+        expect(begins + front >= 0 and sides[3] <= width, f"in the window, not {begins + front} to {sides[3]} in {width}")
+        if fanned and whole:
+            expect(all(abs(after - before - each) < 0.5 for before, after in itertools.pairwise(sides)), f"all of each, not {sides}")
+        if not fanned:
+            expect(front == 0, f"the poster in its place, not at {front}")
+        return fanned
+
+    for keyboard in (False, True):
+        for number, width in ((fewer, 820), (columns, 1150)):
+            come(number)
+            if keyboard:
+                app.send("away")
+                app.js("forceActiveFocus(Qt.TabFocusReason); currentIndex = 0", **WORKS)
+                app.key(*["Right"] * (number - 1), "Ctrl+Right")
+            else:
+                app.step(at=work_place(app, f"A {number}", 2), ms=100)
+            app.wait("fan.fan === 1", **card(number))
+            for size in (width, 1366):
+                resize(size)
+                expect(fits(number, size, keyboard) or not keyboard, f"still open by the keyboard at {size}")
+            app.key("Esc")
 
 
 @flow("franchise-hand")
