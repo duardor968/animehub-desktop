@@ -1720,12 +1720,40 @@ private slots:
         QVERIFY(f.manager->queueRunning());
         QCOMPARE(f.manager->activeTaskFor(slug, 1)->state, TaskState::Queued);
         QVERIFY(f.manager->activeTaskFor(slug, 2)->held && f.manager->activeTaskFor(slug, 3)->held);
+        told.clear();
+        f.view->cancelDownload(3); // taken out as everywhere else, with its way back
+        QCOMPARE(f.manager->heldCount(), 1);
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(told.first().at(0).toString(), QStringLiteral("Quitado de Más tarde"));
+        f.view->requests()->undo();
+        QCOMPARE(f.manager->heldCount(), 2);
         f.view->resumeDownload(2);
         QCOMPARE(f.manager->heldCount(), 1);
         f.manager->forceSeries(slug); // the ones in line: what was left for later stays
         QCOMPARE(f.manager->heldCount(), 1);
         f.view->download(3);
         QCOMPARE(f.manager->heldCount(), 0);
+    }
+
+    // The button is for what is left to see, those for later too; the watched ones are said apart.
+    void theWatchedOnesAreOfferedApart() {
+        const auto slug = QStringLiteral("a");
+        Fixture f;
+        QVERIFY(f.open(api::AnimeStatus::Finished));
+        f.downloads = f.root.filePath(QStringLiteral("Anime"));
+        f.show(slug, true);
+        QTRY_COMPARE(f.view->missingText(), QStringLiteral("Descargar todo (3)"));
+        f.view->markWatched(1);
+        QCOMPARE(f.view->batchDownloadText(), QStringLiteral("Descargar restantes (2)"));
+        QCOMPARE(f.view->missingText(), QStringLiteral("Descargar también los vistos (3)"));
+        f.starts = false;
+        emit f.manager->addingChanged();
+        QTRY_COMPARE(f.view->missingText(),
+                     QStringLiteral("Añadir también los vistos a descargas (3)"));
+        f.view->downloadRange(2, 3);
+        QCOMPARE(f.manager->heldCount(), 2);
+        QTRY_COMPARE(f.view->batchDownloadText(), QStringLiteral("Descargar restantes (2)"));
+        QCOMPARE(f.view->missingText(), QStringLiteral("Añadir vistos a descargas (1)"));
     }
 
     // An episode downloaded once and without its file since: its finished download, which the new

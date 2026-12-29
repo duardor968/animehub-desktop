@@ -883,8 +883,9 @@ def adding_button(app, shot):
         app.settle()
         shot(app, f"{name}")
         app.hover(**button)
-        shot(app, f"{name}-hover")
+        shot(app, f"{name}-hover", hover=True)
         app.hover(name="pageTitle")
+        app.js("forceActiveFocus()", id="AnimeActions.moreButton")  # the press left it there without its frame
         app.js("forceActiveFocus(Qt.TabFocusReason)", **button)
         shot(app, f"{name}-focus")
         app.click(**button)

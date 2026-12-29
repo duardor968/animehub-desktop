@@ -184,6 +184,17 @@ private slots:
         videos_->put(kFrieren, {1}, {Place::Mega});
         QCOMPARE(f_.manager->putBack(out), 1);
         QTRY_COMPARE(answer(kFrieren, 1), Answer::Sized);
+
+        // So does the one of its server.
+        videos_->put(kBebop, {1}, {Place::MegaGone});
+        QSignalSpy linked(sizes_.get(), &downloads::HeldSizes::changed);
+        leave(kBebop, {1});
+        QVERIFY(linked.wait());
+        const auto gone = f_.manager->removeAll({task(kBebop, 1).id});
+        QTest::qWait(50);
+        videos_->put(kBebop, {1}, {Place::Mega});
+        QCOMPARE(f_.manager->putBack(gone), 1);
+        QTRY_COMPARE(answer(kBebop, 1), Answer::Sized);
     }
 
     // Started or taken out while it is asked for, it is not looked at any more.
