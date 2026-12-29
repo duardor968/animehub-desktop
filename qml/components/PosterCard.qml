@@ -29,7 +29,7 @@ Card {
     readonly property bool fanned: fan?.fanned ?? false
     // Those of the card beside it are over this one.
     property bool covered: false
-    // Which of `inside` are chosen, where not all of them are.
+    // Which of `inside` are chosen, where some is.
     property var picks: []
     // Theirs come after the poster, and only on view.
     property bool onView: true
@@ -49,7 +49,8 @@ Card {
     property bool selected: false
     // Some of the works of a franchise are chosen, not all.
     property bool partly: false
-    // Others are chosen: the whole card chooses, and its corner is a little down.
+    // Others are chosen: the whole card chooses, each work of a franchise itself, and its corner is a little
+    // down.
     property bool selecting: false
     signal chosen(bool extend)
 

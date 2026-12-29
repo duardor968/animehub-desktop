@@ -39,10 +39,10 @@ Item {
     // The card is under the pointer or has the keyboard; and where in the window the pointer is.
     property bool wanted: false
     property point hand
-    // Others are chosen: a press is the franchise's, wherever it is, but with Ctrl or Shift that of the one
-    // that is seen there. At the side none comes forward, over the marks of the others.
+    // Others are chosen: a press on one of them chooses it. At the side none comes forward, over the marks of
+    // the others: the one pointed at is lit.
     property bool selecting: false
-    // Which of its works are, where not all.
+    // Which of its works are, where some is.
     property var picks: []
     // The poster has come and is on view: the ones behind may come too.
     property bool loads: false
@@ -67,10 +67,10 @@ Item {
     property int focused: -1
     readonly property var pointedWork: pointed < 0 ? null : works[pointed] ?? null
 
-    // A press on the franchise itself, where its works are closed or while choosing.
+    // A press on the franchise itself.
     signal pressed(int modifiers)
     signal opened(int index)
-    // It alone, with Ctrl or Shift.
+    // It alone, with Ctrl or Shift or while choosing.
     signal workChosen(int index, int modifiers)
     // -1, the franchise's; the anchor, from the keyboard.
     signal menuRequested(int index, Item anchor)
@@ -183,6 +183,8 @@ Item {
     // How much the one in front is there, and which it is, or was while it goes.
     property real ahead: !books && !selecting && pointed >= 0 ? 1 : 0
     Behavior on ahead { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
+    property real spot: !books && selecting && pointed >= 0 ? 1 : 0
+    Behavior on spot { NumberAnimation { duration: Tokens.fast; easing.type: Easing.OutCubic } }
     property int latest: 0
     onPointedChanged: if (pointed >= 0) latest = pointed
     function mix(from: real, to: real, how: real): real { return from + (to - from) * how }
@@ -319,7 +321,8 @@ Item {
                 source: root.loads && (back.place <= 2 || root.wanted || root.spread > 0) ? root.posters[back.at] ?? "" : ""
                 // Its rounded corners show some more, and the poster's own corner turned down.
                 covered: Math.max(0, width - back.out - 10 - (back.place === 1 ? 1.2 * root.fold : 0))
-                shade: root.mix(root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread), back.place === root.shown && root.remaining > 0 ? 0.64 * root.tail : 0, root.fan)
+                readonly property real rest: root.mix(root.mix((Tokens.dark ? 0.12 : 0.02) + 0.10 * back.place, 0.05 * back.place, root.spread), back.place === root.shown && root.remaining > 0 ? 0.64 * root.tail : 0, root.fan)
+                shade: root.mix(rest, back.at === root.latest ? 0 : Math.max(rest, 0.40), root.spot)
             }
         }
     }
@@ -410,7 +413,7 @@ Item {
         active: root.remaining > 0 && root.tail > 0
         x: root.edge + (root.asideAt(root.shown - 1) + root.asideAt(root.shown) - width) / 2
         y: (root.height - height) / 2
-        opacity: root.tail
+        opacity: root.tail * (root.latest === root.shown - 1 ? 1 - root.spot : 1)
         sourceComponent: Label {
             text: "+" + root.remaining
             font.pixelSize: Tokens.metaSize
@@ -483,14 +486,14 @@ Item {
     Loader {
         parent: root.above
         z: 2
-        active: root.remaining > 0 && root.latest === root.shown - 1 && (root.ahead > 0 || root.unfold > 0)
+        active: root.remaining > 0 && root.latest === root.shown - 1 && Math.max(root.ahead, root.unfold, root.spot) > 0
         x: (root.books ? root.end : root.edge + root.asideAt(root.shown)) - width - 4
         y: root.height - height - 6
         sourceComponent: Rectangle {
             implicitWidth: more.implicitWidth + 12
             implicitHeight: more.implicitHeight + 4
             radius: height / 2
-            opacity: Math.max(root.ahead, root.unfold)
+            opacity: Math.max(root.ahead, root.unfold, root.spot)
             color: Tokens.contrast ? Tokens.contrastBase : Qt.rgba(0, 0, 0, 0.78)
             border.width: Tokens.contrast ? 1 : 0
             border.color: Tokens.contrastInk
@@ -614,10 +617,10 @@ Item {
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
                 root.menuRequested(under, null)
-            else if (under >= 0 && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
-                root.workChosen(under, mouse.modifiers)
-            else if (under < 0 || root.selecting)
+            else if (under < 0)
                 root.pressed(mouse.modifiers)
+            else if (root.selecting || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                root.workChosen(under, mouse.modifiers)
             else
                 root.opened(under)
         }

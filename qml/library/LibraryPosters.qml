@@ -143,7 +143,7 @@ GridView {
         }
         covered: root.fanned >= 0 && ((root.fanned === index - 1 && index % root.columns > 0)
                                       || (root.leaning && root.fanned === index + 1))
-        picks: partly ? inside.map(work => root.picked[work.slug] === true) : []
+        picks: selected || partly ? inside.map(work => root.picked[work.slug] === true) : []
 
         onClicked: {
             root.currentIndex = index
