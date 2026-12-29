@@ -623,7 +623,7 @@ private slots:
         f.view->download(1); // "Las descargas están desactivadas en este perfil."
         QCOMPARE(told.size(), 1);
         QVERIFY(told.first().at(3).toBool());
-        QVERIFY(!told.first().at(2).toBool()); // nothing to undo
+        QCOMPARE(told.first().at(2).toString(), QString()); // nothing to undo
         QVERIFY(!f.view->inLibrary());
         QCOMPARE(added.size(), 0);
 
@@ -1930,7 +1930,7 @@ private slots:
         f.view->download(2);
         QCOMPARE(told.size(), 1);
         QCOMPARE(told.last().first().toString(), QStringLiteral("Episodio 2 de Anime en cola"));
-        QVERIFY(told.last().at(2).toBool());
+        QCOMPARE(told.last().at(2).toString(), QStringLiteral("Episodio 2 de Anime en cola"));
         QVERIFY(f.view->inLibrary());
         requests.undo();
         QVERIFY(f.manager->tasks().isEmpty());

@@ -34,7 +34,7 @@ private:
         library::LibraryService library(*f_.library, *f_.api);
         DownloadRequests requests(*f_.manager, library);
         QObject::connect(&requests, &DownloadRequests::told, &requests,
-                         [this](const QString& text, const QString&, bool, bool problem) {
+                         [this](const QString& text, const QString&, const QString&, bool problem) {
                              if (problem) {
                                  seen_.append(text);
                              }

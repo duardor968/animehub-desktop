@@ -127,10 +127,8 @@ Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     auto rest = database_.run(
         QStringLiteral("SELECT EXISTS(SELECT 1 FROM personal_exclusion WHERE slug = ?), "
                        "(SELECT COUNT(*) FROM episode_file WHERE slug = ?), "
-                       "EXISTS(SELECT 1 FROM maintenance WHERE name = 'by_hand/' || ?), "
-                       "(SELECT COUNT(*) FROM download WHERE slug = ? AND "
-                       "state NOT IN ('completed', 'cancelled'))"),
-        {slug, slug, slug, slug});
+                       "EXISTS(SELECT 1 FROM maintenance WHERE name = 'by_hand/' || ?)"),
+        {slug, slug, slug});
     if (!rest) {
         return std::unexpected(rest.error());
     }
@@ -138,8 +136,17 @@ Stored<WorkChange::Rows> LibraryRepository::rowsOf(const QString& slug) const {
     rows.excluded = rest->value(0).toBool();
     rows.files = rest->value(1).toInt();
     rows.byHand = rest->value(2).toBool();
-    rows.downloads = rest->value(3).toInt();
     rest->finish();
+    auto downloads = database_.run(QStringLiteral("SELECT id FROM download WHERE slug = ? AND "
+                                                  "state NOT IN ('completed', 'cancelled')"),
+                                   {slug});
+    if (!downloads) {
+        return std::unexpected(downloads.error());
+    }
+    while (downloads->next()) {
+        rows.downloads.insert(downloads->value(0).toLongLong());
+    }
+    downloads->finish();
     auto playlist = up_next_.backUp(slug);
     if (!playlist) {
         return std::unexpected(playlist.error());
@@ -392,7 +399,7 @@ Stored<LibraryRepository::Undone> LibraryRepository::undo(const WorkChange& chan
                                            [&](qsizetype column) {
                                                return now->anime[column] != after.anime[column];
                                            })) ||
-             now->files > after.files || now->downloads > after.downloads ||
+             now->files > after.files || !after.downloads.contains(now->downloads) ||
              now->upNext.chosen.size() > after.upNext.chosen.size() ||
              std::ranges::any_of(now->episodes.keys(), played));
 

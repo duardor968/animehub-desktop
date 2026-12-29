@@ -80,7 +80,7 @@ void DownloadRequests::ask(QList<Work> works, std::function<void()> then, bool c
     const bool later = later_ && !starts;
     confirmed_ = [this, works, held, starts, then = std::move(then)] {
         if (starts) {
-            release(held, false, {});
+            release(held, false, {}, works);
         } else {
             add(works);
         }
@@ -118,11 +118,6 @@ void DownloadRequests::confirm() {
 
 void DownloadRequests::add(const QList<Work>& works) {
     Moved moved;
-    const auto refuse = [&moved](const QString& why) {
-        if (!moved.problems.contains(why)) {
-            moved.problems.append(why);
-        }
-    };
     for (const auto& work : works) {
         QHash<double, Task> before;
         QList<Task> replaced; // finished downloads whose video is gone
@@ -140,7 +135,7 @@ void DownloadRequests::add(const QList<Work>& works) {
         const auto queued = downloads_.enqueueMany(work.slug, work.numbers, work.title,
                                                    downloads::TaskOrigin::Manual);
         if (!queued) {
-            refuse(display::storageError(queued.error()));
+            moved.refuse(display::storageError(queued.error()));
             continue;
         }
         QList<double> in;
@@ -171,18 +166,21 @@ void DownloadRequests::add(const QList<Work>& works) {
         }
         moved.episodes += static_cast<int>(in.size());
         moved.works.append(nameOf(work.title, in, work.single));
-        // Only what is in Descargas joins the library: a refused download leaves it as it was.
-        if (work.join) {
-            auto joined = library_.change(work.slug, work.join);
-            if (joined) {
-                moved.joined.append(std::move(*joined));
-            } else {
-                refuse(display::storageError(joined.error().message));
-            }
-        }
+        join(work, moved);
     }
     tell(moved, later_, false);
     askRoom(moved, later_, false);
+}
+
+void DownloadRequests::join(const Work& work, Moved& moved) {
+    if (!work.join) {
+        return;
+    }
+    if (auto joined = library_.change(work.slug, work.join)) {
+        moved.joined.append(std::move(*joined));
+    } else {
+        moved.refuse(display::storageError(joined.error().message));
+    }
 }
 
 // The button that leaves an episode for later is the one that starts it from then on: the second
@@ -199,7 +197,8 @@ void DownloadRequests::start(const QList<qint64>& ids, bool force, const QString
     }
 }
 
-void DownloadRequests::release(const QList<qint64>& ids, bool force, const QString& left) {
+void DownloadRequests::release(const QList<qint64>& ids, bool force, const QString& left,
+                               const QList<Work>& asked) {
     Moved moved{.left = left};
     QStringList order;
     QHash<QString, std::pair<QString, QList<double>>> works;
@@ -225,6 +224,12 @@ void DownloadRequests::release(const QList<qint64>& ids, bool force, const QStri
         const auto entry = library_.repository().entry(slug);
         const bool single = entry && *entry && (*entry)->episodeCount.value_or(0) == 1;
         moved.works.append(nameOf(title, numbers, single));
+        // One of the library that waits starts here; one that is not there is not brought back.
+        for (const auto& work : asked) {
+            if (work.slug == slug && entry && *entry && (*entry)->inLibrary) {
+                join(work, moved);
+            }
+        }
     }
     moved.episodes = static_cast<int>(moved.ids.size());
     tell(moved, false, force);
@@ -246,15 +251,23 @@ void DownloadRequests::moveToLater(const QList<qint64>& ids) {
         return;
     }
     const auto count = static_cast<int>(movable.size());
-    auto text = count == 1 ? QStringLiteral("Movido a Más tarde")
-                           : display::episodes(count) + QStringLiteral(" movidos a Más tarde");
+    const auto change = count == 1
+                            ? QStringLiteral("Movido a Más tarde")
+                            : display::episodes(count) + QStringLiteral(" movidos a Más tarde");
+    auto text = change;
     if (const auto start = downloads_.settings().heldStart; start.isValid()) {
         text += QStringLiteral(". ") + hourText(count, start);
     }
     ++turn_;
     proceed_ = {};
-    undo_ = [this, before = std::move(before)] { downloads_.moveBack(before); };
-    emit told(text, {}, true, false);
+    undo_ = [this, before = std::move(before)] {
+        const bool any = std::ranges::any_of(before, [this](const Task& task) {
+            return downloads_.task(task.id).value_or(Task{}).held;
+        });
+        downloads_.moveBack(before);
+        return any;
+    };
+    emit told(text, {}, change, false);
 }
 
 void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
@@ -270,8 +283,8 @@ void DownloadRequests::removeFromLater(const QList<qint64>& ids) {
                                 .arg(display::episodes(static_cast<int>(removed.size())));
     ++turn_;
     proceed_ = {};
-    undo_ = [this, removed = std::move(removed)] { downloads_.putBack(removed); };
-    emit told(text, {}, true, false);
+    undo_ = [this, removed = std::move(removed)] { return downloads_.putBack(removed) > 0; };
+    emit told(text, {}, text, false);
 }
 
 bool DownloadRequests::queueGoesAt(const QDateTime& at) const {
@@ -291,17 +304,16 @@ QString DownloadRequests::hourText(int count, const QDateTime& at, const QDateTi
 void DownloadRequests::tell(const Moved& moved, bool later, bool force, qint64 missing) {
     ++turn_;
     const auto settings = downloads_.settings();
-    undo_ = {};
     proceed_ = {};
-    if (moved.episodes == 0) {
+    if (moved.episodes == 0) { // the change before this one can still be taken back
         if (!moved.problems.isEmpty()) {
-            emit told(moved.problems.join(QLatin1Char('\n')), {}, false, true);
+            emit told(moved.problems.join(QLatin1Char('\n')), {}, {}, true);
         } else if (moved.already > 0) {
             const auto verb =
                 moved.already == 1 ? QStringLiteral("Ya está") : QStringLiteral("Ya están");
             emit told(verb + (later || moved.stopped ? QStringLiteral(" en Descargas")
                                                      : QStringLiteral(" en cola")),
-                      {}, false, false);
+                      {}, {}, false);
         }
         return;
     }
@@ -365,8 +377,9 @@ void DownloadRequests::tell(const Moved& moved, bool later, bool force, qint64 m
         proceed_ = [this] { emit storageAsked(); };
     }
     const bool problem = !moved.problems.isEmpty() || missing > 0;
-    undo_ = [this, moved] { takeBack(moved); };
-    emit told(sentences.join(QStringLiteral(". ")), way_out, true, problem);
+    undo_ = [this, moved] { return takeBack(moved); };
+    emit told(sentences.join(QStringLiteral(". ")), way_out, sentences.first(), problem,
+              missing > 0);
 }
 
 // The disk answers later, or not at all: what went in is told at once, and again with what does not
@@ -392,26 +405,31 @@ void DownloadRequests::askRoom(const Moved& moved, bool later, bool force) {
     });
 }
 
-void DownloadRequests::takeBack(const Moved& moved) {
+bool DownloadRequests::takeBack(const Moved& moved) {
     // One that has ended is a video already: it stays, and so does its download.
     auto unfinished = moved.ids;
     unfinished.removeIf([this](qint64 id) {
         const auto task = downloads_.task(id);
         return !task || task->state == TaskState::Completed;
     });
-    downloads_.removeAll(unfinished);
-    downloads_.putBack(moved.before);
+    const auto removed = downloads_.removeAll(unfinished);
+    bool any = std::ranges::any_of(
+        removed, [](const Task& task) { return task.state != TaskState::Cancelled; });
+    any = downloads_.putBack(moved.before) > 0 || any;
     for (const auto& joined : moved.joined) {
-        if (const auto undone = library_.undo(joined); !undone) {
-            emit told(display::storageError(undone.error().message), {}, false, true);
+        const auto undone = library_.undo(joined);
+        if (!undone) {
+            emit told(display::storageError(undone.error().message), {}, {}, true);
         }
+        any = any || undone.value_or(true);
     }
+    return any;
 }
 
 void DownloadRequests::undo() {
     ++turn_;
-    if (const auto undo = std::exchange(undo_, {})) {
-        undo();
+    if (const auto undo = std::exchange(undo_, {}); undo && !undo()) {
+        emit undoDeclined();
     }
 }
 

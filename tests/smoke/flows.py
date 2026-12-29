@@ -1869,6 +1869,74 @@ def undo_joined(app):
     expect(count(app, joined) == works + 1, "and it stays")
 
 
+@flow("undo-download", settings={"downloads/enqueueStartsQueue": "false"})
+def undo_download(app):
+    """What is done with downloads is the last change as any other: Ctrl+Z takes it back with its
+    notice gone, and what changed nothing leaves the one before it to take back."""
+    slug = slugify(SECOND)
+
+    def held():
+        return count(app, f"SELECT COUNT(*) FROM download WHERE slug = '{slug}' AND paused_with_all = 2")
+
+    def ask():
+        app.js(f"app.library.downloadWork('{slug}', '{SECOND}', '', [1, 2])")
+
+    def takes_back(what):
+        app.js("hide()", type="Toast")
+        app.key("Ctrl+z")
+        app.until(f"it took back «{what}»", lambda: app.sees(f"Deshecho · {what}"))
+        expect(not app.sees("Deshacer"), "with nothing else to take back")
+        app.js("hide()", type="Toast")
+        app.key("Ctrl+z")
+        app.settle()
+        expect(not app.sees(like="Deshecho"), "once")
+
+    app.page("Descargas")
+    app.js("app.downloads.pauseQueue()")
+    ask()
+    app.until("both for later", lambda: held() == 2)
+    takes_back(f"2 episodios de {SECOND} en Descargas, para más tarde")
+    app.until("out of Descargas", lambda: not states(app, SECOND))
+
+    ask()
+    app.js(f"app.later.start('{slug}')")
+    app.until("in line", lambda: len(states(app, SECOND)) == 2 and not held())
+    app.js(f"app.downloads.moveToLater('{slug}')")
+    app.until("for later", lambda: held() == 2)
+    takes_back("2 episodios movidos a Más tarde")
+    app.until("in line as they were", lambda: len(states(app, SECOND)) == 2 and not held())
+
+    # Asked again, there they are: the last thing done is still what came before.
+    app.js(f"app.downloads.moveToLater('{slug}', 0)")
+    app.js(f"app.later.start('{slug}')")
+    app.until("in line once more", lambda: not held())
+    app.js("app.settings.enqueueStartsQueue = true")
+    ask()
+    app.until("it says they are there", lambda: app.sees("Ya están en cola"))
+    expect(not app.sees("Deshacer"), "with nothing of it to take back")
+    takes_back(f"2 episodios de {SECOND} en cola")
+    app.until("back for later", lambda: held() == 2)
+
+    # The disk says what does not fit once something else was done: told, with that one to take back.
+    app.js(f"app.library.downloadWork('{slugify(FIRST)}', '{FIRST}', '', [1])")
+    app.js(f"app.library.setFavorite(['{slug}'], true)")
+    app.js("app.library.requests.told('No cabe todo en el disco', 'Almacenamiento', 'Episodio 1 en cola', true, true)")
+    app.until("what does not fit", lambda: app.sees("No cabe todo en el disco") and app.sees("Almacenamiento"))
+    expect(not app.sees("Deshacer"), "with no way back of what is not the last change")
+    takes_back("Añadido a favoritos")
+
+    # Cancelled from the page of the work, which nothing takes back: nor what was before it.
+    app.js(f"app.later.start('{slug}')")
+    app.until("in line for its page", lambda: not held())
+    app.anime(SECOND)
+    app.js("page.view.cancelSeries(true)", **rows_of("Episodios"))
+    app.until("cancelled", lambda: "queued" not in states(app, SECOND).values())
+    expect(not app.sees("Deshacer"), "the notice gone with them")
+    app.key("Ctrl+z")
+    app.settle()
+    expect(not app.sees(like="Deshecho"), "and nothing to take back")
+
+
 @flow("notice-place")
 def notice_place(app):
     """Over a dialog the notice is above; once the last one closes it is at the foot again."""

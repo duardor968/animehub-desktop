@@ -66,8 +66,8 @@ struct WorkChange {
         bool excluded = false;               // taken out by hand: nothing brings it back
         bool byHand = false;                 // put in the library, or arranged there, by hand
         int files = 0;
-        int downloads = 0;   // asked for, and neither there nor cancelled
-        UpNextBackup upNext; // its episodes in the playlist
+        QSet<qint64> downloads; // asked for, and neither there nor cancelled
+        UpNextBackup upNext;    // its episodes in the playlist
     };
     // The library before a work it did not follow, or several, joined: each brings those of its
     // franchise, once its detail arrives.

@@ -67,6 +67,7 @@ public:
     void start(const QList<qint64>& ids, bool force = false, const QString& left = {});
 
     Q_INVOKABLE void confirm();
+    // Reverts what was last told with a `change`.
     Q_INVOKABLE void undo();
     // The way out of the last notice: goes on with what it said that waits, or to what there is to
     // clean when it does not fit.
@@ -74,8 +75,13 @@ public:
 
 signals:
     void confirmationNeeded(const QString& title, const QString& text, const QString& action);
-    // `way_out` is empty when nothing waits; `undoable` is false when nothing changed.
-    void told(const QString& text, const QString& way_out, bool undoable, bool problem);
+    // `way_out` is empty when nothing waits. `change` says what was done, for whoever takes it back
+    // once this is out of sight; empty when nothing was. `again`: it is the one told before, now
+    // that the disk has said what does not fit; something else may have been done since.
+    void told(const QString& text, const QString& way_out, const QString& change, bool problem,
+              bool again = false);
+    // It was gone on with, whole, since: there is nothing of it left to take back.
+    void undoDeclined();
     void laterChanged();
     void storageAsked(); // Ajustes › Almacenamiento
 
@@ -92,15 +98,25 @@ private:
         bool stopped = false; // one of those already there is not going on
         QStringList problems;
         QString left; // what was not taken, and why
+
+        void refuse(const QString& why) {
+            if (!problems.contains(why)) {
+                problems.append(why);
+            }
+        }
     };
 
     [[nodiscard]] bool pressedTwice(const QList<qint64>& ids) const;
-    void release(const QList<qint64>& ids, bool force, const QString& left);
+    void release(const QList<qint64>& ids, bool force, const QString& left,
+                 const QList<Work>& asked = {});
     void add(const QList<Work>& works);
+    // Only what is in Descargas joins the library: a refused download leaves it as it was.
+    void join(const Work& work, Moved& moved);
     // `missing` is what the disk lacks for the line with it, once that is known.
     void tell(const Moved& moved, bool later, bool force, qint64 missing = 0);
     void askRoom(const Moved& moved, bool later, bool force);
-    void takeBack(const Moved& moved);
+    // Whether there was any of it to take back; the same in `undo_`.
+    bool takeBack(const Moved& moved);
     // Whether the queue, as it is now, downloads at that hour.
     [[nodiscard]] bool queueGoesAt(const QDateTime& at) const;
 
@@ -111,7 +127,7 @@ private:
     QElapsedTimer left_at_;
     int turn_ = 0; // one more with each notice and each undo: the disk answers for the last
     std::function<void()> confirmed_;
-    std::function<void()> undo_;
+    std::function<bool()> undo_;
     std::function<void()> proceed_;
 };
 

@@ -42,6 +42,7 @@ struct World {
     std::unique_ptr<LibraryModel> library;
     std::unique_ptr<UpNextView> playlist;
     QList<QVariantList> told;
+    bool again = false; // the last one is the one before it, told again
     QList<QVariantList> questions;
     DownloadRequests* asked = nullptr; // the one that told
 
@@ -76,8 +77,9 @@ struct World {
         for (auto* requests : {page->requests(), library->requests(), playlist->requests()}) {
             QObject::connect(requests, &DownloadRequests::told, requests,
                              [this, requests](const QString& text, const QString& way_out,
-                                              bool undoable, bool problem) {
-                                 told.append({text, way_out, undoable, problem});
+                                              const QString& change, bool problem, bool once_more) {
+                                 told.append({text, way_out, change, problem});
+                                 again = once_more;
                                  asked = requests;
                              });
             QObject::connect(
@@ -240,7 +242,10 @@ private slots:
                                      : queue == Queue::Paused     ? QStringLiteral("Reanudar cola")
                                      : queue == Queue::OutOfHours ? QStringLiteral("Iniciar ahora")
                                                                   : QString();
-                QCOMPARE(w.told.first(), (QVariantList{said, way_out, true, false}));
+                const auto change = what + (later ? QStringLiteral(" en Descargas, para más tarde")
+                                                  : QStringLiteral(" en cola"));
+                QCOMPARE(w.told.first(), (QVariantList{said, way_out, change, false}));
+                QVERIFY(!w.again);
 
                 // It goes after what was there, which stays as it was, and so does the queue.
                 const auto mark = later ? QStringLiteral(" held") : QStringLiteral(" queued");
@@ -309,9 +314,10 @@ private slots:
                 QCOMPARE(w.told.size(), 2);
                 QVERIFY(w.told.first().first().toString().startsWith(what +
                                                                      QStringLiteral(" en cola")));
-                QCOMPARE(w.told.last(),
-                         (QVariantList{w.told.first().first().toString() + missing,
-                                       QStringLiteral("Almacenamiento"), true, true}));
+                QCOMPARE(w.told.last(), (QVariantList{w.told.first().first().toString() + missing,
+                                                      QStringLiteral("Almacenamiento"),
+                                                      what + QStringLiteral(" en cola"), true}));
+                QVERIFY(w.again);
 
                 const auto line = w.line();
                 QSignalSpy storage(w.asked, &DownloadRequests::storageAsked);
@@ -490,15 +496,74 @@ private slots:
         const auto with_two = w.everything();
         QCOMPARE(ask({2, 3}),
                  (QVariantList{QStringLiteral("Episodio 3 de Run en cola. 1 ya estaba"), QString(),
-                               true, false}));
+                               QStringLiteral("Episodio 3 de Run en cola"), false}));
         w.asked->undo(); // the one that was there stays
         COMPARE_LIBRARY(w.everything(), with_two);
         QCOMPARE(ask({2}),
-                 (QVariantList{QStringLiteral("Ya está en cola"), QString(), false, false}));
+                 (QVariantList{QStringLiteral("Ya está en cola"), QString(), QString(), false}));
         ask({3});
         QCOMPARE(ask({2, 3}),
-                 (QVariantList{QStringLiteral("Ya están en cola"), QString(), false, false}));
+                 (QVariantList{QStringLiteral("Ya están en cola"), QString(), QString(), false}));
         QCOMPARE(w.f.manager->tasks().size(), 3);
+        w.asked->undo(); // nothing was done since the third went in
+        COMPARE_LIBRARY(w.everything(), with_two);
+    }
+
+    // Gone on with since, whole: there is nothing to take back, and it says so. A part of it goes.
+    void whatWentOnIsNotTakenBack() {
+        const auto undone = [](World& w) {
+            const QSignalSpy declined(w.asked, &DownloadRequests::undoDeclined);
+            w.asked->undo();
+            return declined.isEmpty();
+        };
+        for (const bool whole : {true, false}) {
+            World w;
+            QVERIFY(w.open(false, Queue::Paused));
+            w.page->downloadRange(whole ? 2 : 1, 2);
+            auto task = w.f.manager->activeTaskFor(kRun, 2).value();
+            task.state = TaskState::Completed;
+            QVERIFY(w.f.queue->save(task));
+            w.f.manager->start(true);
+            const auto ended = w.everything();
+            QCOMPARE(undone(w), !whole);
+            QCOMPARE(w.everything() == ended, whole);
+            QCOMPARE(w.f.manager->task(task.id)->state, TaskState::Completed);
+            QVERIFY(!w.f.manager->activeTaskFor(kRun, 1));
+        }
+        World w;
+        QVERIFY(w.open(false, Queue::Paused));
+        const auto id = [&w] { return w.f.manager->activeTaskFor(kRun, 3)->id; };
+        w.page->download(3);
+        w.page->requests()->moveToLater({id()});
+        w.f.manager->release({id()}, false);
+        QVERIFY(!undone(w));
+        w.page->requests()->moveToLater({id()});
+        w.page->requests()->removeFromLater({id()});
+        QVERIFY(
+            w.f.manager->enqueue(kRun, 3, QStringLiteral("Run"), downloads::TaskOrigin::Automatic));
+        const auto again = w.everything();
+        QVERIFY(!undone(w));
+        COMPARE_LIBRARY(w.everything(), again);
+    }
+
+    // Kept for later as a work, with an episode of it in "Más tarde": asked for, it starts; and
+    // taken back, it waits again.
+    void aWorkForLaterStartsWithItsDownload() {
+        World w;
+        QVERIFY(w.open(true, Queue::Paused));
+        w.page->download(3);
+        for (const auto& ask : {Way([](World& w) { w.page->resumeDownload(3); }),
+                                Way([](World& w) { w.page->download(3); }), Way([](World& w) {
+                                    w.library->downloadWork(kRun, QStringLiteral("Run"), {}, {3});
+                                })}) {
+            QVERIFY(w.f.service->saveForLater(*w.f.repo->anime(kRun).value()));
+            const auto before = w.everything();
+            ask(w);
+            QCOMPARE(w.f.manager->heldCount(), 0);
+            QVERIFY(!w.f.repo->anime(kRun).value()->watchLater);
+            w.asked->undo();
+            COMPARE_LIBRARY(w.everything(), before);
+        }
     }
 
     // Paused or failed, it is what the person asks to go on with; left for later, only without
@@ -535,10 +600,13 @@ private slots:
                 QVERIFY(w.f.queue->save(there));
                 w.f.manager->start(true);
                 w.library->downloadWork(kRun, QStringLiteral("Run"), {}, {2});
-                QCOMPARE(w.told, (QList<QVariantList>{
-                                     {answered ? QStringLiteral("Episodio 2 de Run en cola")
-                                               : QStringLiteral("Ya está en Descargas"),
-                                      QString(), answered, false}}));
+                QCOMPARE(w.told,
+                         (QList<QVariantList>{
+                             {answered ? QStringLiteral("Episodio 2 de Run en cola")
+                                       : QStringLiteral("Ya está en Descargas"),
+                              QString(),
+                              answered ? QStringLiteral("Episodio 2 de Run en cola") : QString(),
+                              false}}));
             }
         }
     }
@@ -617,7 +685,10 @@ private slots:
                 w.page->moveToLater();
                 QCOMPARE(w.told, (QList<QVariantList>{{QStringLiteral("2 episodios movidos a "
                                                                       "Más tarde"),
-                                                       QString(), true, false}}));
+                                                       QString(),
+                                                       QStringLiteral("2 episodios movidos a "
+                                                                      "Más tarde"),
+                                                       false}}));
                 QCOMPARE(w.line(), QStringLiteral("before 1 queued, run 2 held, run 3 held"));
                 QTRY_VERIFY(!w.page->canMoveToLater());
                 w.asked->undo();
@@ -630,6 +701,7 @@ private slots:
                          queue == Queue::Running
                              ? QStringLiteral("Movido a Más tarde. Empieza a las 23:00")
                              : QStringLiteral("Movido a Más tarde. Pasa a la cola a las 23:00"));
+                QCOMPARE(w.told.last().at(2).toString(), QStringLiteral("Movido a Más tarde"));
                 QCOMPARE(w.line(), QStringLiteral("before 1 queued, run 2 queued, run 3 held"));
                 w.asked->undo();
                 COMPARE_LIBRARY(w.everything(), before);

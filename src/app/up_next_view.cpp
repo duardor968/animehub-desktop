@@ -615,14 +615,12 @@ void UpNextView::act(int row) {
         std::tuple(rows_.at(row).episode, rows_.at(row).task, rows_.at(row).action);
     if (action == kPlay) {
         playFrom(row);
-    } else if (action == kDownload) {
+    } else if (action == kDownload || action == u"start") {
         requests_.ask({askedOf(episode, {episode.key.number})});
     } else if (!task) {
         return;
     } else if (action == u"retry") {
         downloads_.retry(task->id);
-    } else if (action == u"start") {
-        requests_.start({task->id});
     } else if (action == u"resume") {
         downloads_.resume(task->id);
     } else if (action == u"pause") {

@@ -529,7 +529,12 @@ DownloadRequests::Work LibraryModel::askedOf(const LibraryEntry& entry,
 
 // What is asked for joins the library, and one kept for later starts here.
 library::Stored<void> LibraryModel::joinBy(const library::AnimeRecord& record) {
-    return contains(record.slug) ? library_.follow(record.slug) : library_.add(record);
+    if (!contains(record.slug)) {
+        if (auto added = library_.add(record); !added) {
+            return added;
+        }
+    }
+    return library_.follow(record.slug); // also one just kept, which the cards do not have yet
 }
 
 // Where the user is with the anime; whether it airs is the page's business, not the list's.

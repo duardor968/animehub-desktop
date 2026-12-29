@@ -1485,12 +1485,14 @@ void AnimeView::request(const QList<double>& numbers, std::function<void()> then
             wanted.append(number);
         }
     }
-    requests_.ask({{.slug = slug_,
-                    .title = title(),
-                    .numbers = wanted,
-                    .single = single(),
-                    .join = [this] { return join(); }}},
-                  std::move(then), confirmed);
+    requests_.ask({askedOf(wanted)}, std::move(then), confirmed);
+}
+
+DownloadRequests::Work AnimeView::askedOf(const QList<double>& numbers) {
+    return {
+        .slug = slug_, .title = title(), .numbers = numbers, .single = single(), .join = [this] {
+            return join();
+        }};
 }
 
 int AnimeView::missingBetween(double from, double to) const {
@@ -1554,6 +1556,7 @@ void AnimeView::cancelSeries(bool confirmed) {
         return;
     }
     services_.downloads.cancelSeries(slug_);
+    emit doneForGood();
 }
 
 void AnimeView::pauseDownload(double number) {
@@ -1565,7 +1568,7 @@ void AnimeView::pauseDownload(double number) {
 void AnimeView::resumeDownload(double number) {
     if (const auto task = episodes_.task(number)) {
         if (task->held) {
-            requests_.start({task->id});
+            requests_.ask({askedOf({number})}); // as any other: a work for later starts here
         } else {
             services_.downloads.resume(task->id);
         }
@@ -1591,6 +1594,7 @@ void AnimeView::cancelDownload(double number, bool confirmed) {
         return;
     }
     services_.downloads.cancel(task->id);
+    emit doneForGood();
 }
 
 void AnimeView::retryDownload(double number) {

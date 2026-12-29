@@ -25,6 +25,7 @@ Item {
                                                         : Accessible.AnnouncementPoliteness.Polite)
     }
 
+    readonly property alias text: label.text
     property bool shown: false
     property bool problem: false
     property string actionText
@@ -108,7 +109,6 @@ Item {
         action = null
         wayOut = null
     }
-    function undo() { take(action) }
     function take(action) {
         hide()
         action?.()

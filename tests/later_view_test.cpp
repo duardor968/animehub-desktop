@@ -37,9 +37,8 @@ class LaterViewTest final : public QObject {
         view_ = std::make_unique<LaterView>(*f_.manager, *service_, *settings_, *sizes_, nullptr,
                                             [this] { return now_; });
         connect(view_->requests(), &DownloadRequests::told, this,
-                [this](const QString& text, const QString& way_out, bool undoable, bool problem) {
-                    told_.append({text, way_out, undoable, problem});
-                });
+                [this](const QString& text, const QString& way_out, const QString& change,
+                       bool problem) { told_.append({text, way_out, change, problem}); });
     }
     void close() {
         view_.reset();
@@ -180,7 +179,8 @@ private slots:
                  (QVariantList{QStringLiteral("2 episodios de Sousou no Frieren en cola. La cola "
                                               "está en pausa. 1 sin servidores se queda en Más "
                                               "tarde"),
-                               QStringLiteral("Reanudar cola"), true, false}));
+                               QStringLiteral("Reanudar cola"),
+                               QStringLiteral("2 episodios de Sousou no Frieren en cola"), false}));
         QVERIFY(!f_.manager->queueRunning()); // the queue is the person's
         view_->requests()->undo();
         COMPARE_LIBRARY(everything(), before);
@@ -215,8 +215,9 @@ private slots:
         QCOMPARE(line(kBebop), QStringLiteral("1 held"));
         QCOMPARE(line(kDandadan), QStringLiteral("1 in line"));
         QCOMPARE(told_.last(),
-                 (QVariantList{QStringLiteral("Descarga forzada: episodio 2 de Sousou no Frieren"),
-                               QString(), true, false}));
+                 (QVariantList{
+                     QStringLiteral("Descarga forzada: episodio 2 de Sousou no Frieren"), QString(),
+                     QStringLiteral("Descarga forzada: episodio 2 de Sousou no Frieren"), false}));
         view_->requests()->undo();
         QCOMPARE(line(kFrieren), QStringLiteral("1 held, 2 held"));
         COMPARE_LIBRARY(everything(), before);
@@ -229,7 +230,7 @@ private slots:
         QTRY_COMPARE(view_->count(), 3);
         const auto before = everything();
         const auto told = [this](const QString& text) {
-            QCOMPARE(told_.takeLast(), (QVariantList{text, QString(), true, false}));
+            QCOMPARE(told_.takeLast(), (QVariantList{text, QString(), text, false}));
         };
         view_->removeEpisode(f_.manager->activeTaskFor(kFrieren, 2)->id);
         told(QStringLiteral("Quitado de Más tarde"));

@@ -503,16 +503,14 @@ ApplicationWindow {
     property var lastChange: null // {model, text}
     property int lastLayers: 0
     onModalLayersChanged: lastLayers = Math.min(lastLayers, modalLayers)
-    function changed(model, text, told) {
+    function changed(model, text) {
         lastChange = { model: model, text: text }
         lastLayers = modalLayers
-        if (told)
-            toast.show(text, false, "Deshacer", () => {
-                window.lastChange = null
-                model.undo()
-            })
-        else
-            withdraw()
+    }
+    // From its notice, which is always of the last one.
+    function takeBack(model) {
+        lastChange = null
+        model.undo()
     }
     // The notice of a change that is no longer the last one.
     function withdraw() {
@@ -523,11 +521,16 @@ ApplicationWindow {
         const { model, text } = lastChange
         if (model === window.app.storage && model.busy)
             return // still moving what came before
-        lastChange = null
         // First: what does not come back is said over it. Almacenamiento tells what did, once back.
         if (model !== window.app.storage)
-            toast.show("Deshecho · " + text)
-        model.undo()
+            toast.show(undone + text)
+        takeBack(model)
+    }
+    readonly property string undone: "Deshecho · "
+    // There was nothing left of it to take back. Why it could not be, if that is what is said, stays.
+    function unsay() {
+        if (toast.text.startsWith(undone))
+            toast.hide()
     }
 
     // What a model tells the user: how something went, with the way to undo it or to open what was
@@ -543,13 +546,23 @@ ApplicationWindow {
             if (!quiet)
                 toast.show(text, problem)
         }
-        function onUndoable(text) { window.changed(model, text, !quiet) }
-        function onQuietlyUndoable(text) { window.changed(model, text, false) }
+        function onUndoable(text) {
+            const changed = model
+            window.changed(changed, text)
+            if (quiet)
+                window.withdraw()
+            else
+                toast.show(text, false, "Deshacer", () => window.takeBack(changed))
+        }
+        function onQuietlyUndoable(text) {
+            window.changed(model, text)
+            window.withdraw()
+        }
         function onDoneForGood() {
             window.lastChange = null
             window.withdraw()
         }
-        function onUndoDeclined() { toast.hide() }
+        function onUndoDeclined() { window.unsay() }
         function onAddedToLibrary(slug, text) {
             if (window.app.place !== "anime/" + slug)
                 toast.show(text, false, "Abrir", () => window.openAnime(slug))
@@ -580,10 +593,15 @@ ApplicationWindow {
         required property DownloadRequests model
 
         target: model
-        function onTold(text, wayOut, undoable, problem) {
+        function onTold(text, wayOut, change, problem, again) {
             const asked = model
-            toast.show(text, problem, undoable ? "Deshacer" : "", () => asked.undo(), wayOut, () => asked.proceed())
+            if (change !== "" && !again)
+                window.changed(asked, change)
+            const last = change !== "" && window.lastChange?.model === asked
+            toast.show(text, problem, last ? "Deshacer" : "", () => window.takeBack(asked),
+                       wayOut, () => asked.proceed())
         }
+        function onUndoDeclined() { window.unsay() }
         function onConfirmationNeeded(title, text, action) {
             const asked = model
             downloadsDialog.ask(title, text, action, "Cancelar", () => asked.confirm())

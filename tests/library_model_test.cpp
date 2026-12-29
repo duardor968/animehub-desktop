@@ -2923,7 +2923,7 @@ private slots:
         COMPARE_LIBRARY(everything(), without);
     }
 
-    // What comes in from a card goes out again. With its downloads, or in a franchise, nothing
+    // What comes in from a card goes out again, also with its downloads. In a franchise nothing
     // takes it back, and nor what was done before it.
     void whatIsAddedIsTheLastChange() {
         const auto card = QStringLiteral("card");
@@ -2938,6 +2938,12 @@ private slots:
         connect(&model, &LibraryModel::quietlyUndoable, this,
                 [&said](const auto& text) { said = {text}; });
         connect(&model, &LibraryModel::doneForGood, this, [&said] { said.clear(); });
+        connect(model.requests(), &DownloadRequests::told, this,
+                [&said](const auto&, const auto&, const QString& change) {
+                    if (!change.isEmpty()) {
+                        said = {change};
+                    }
+                });
         const auto inside = [&world](const QString& slug) {
             const auto work = world.repo->anime(slug);
             return work && *work && (*work)->inLibrary;
@@ -2965,12 +2971,16 @@ private slots:
         QVERIFY(star());
         model.downloadWork(other, other, {}, {1});
         QVERIFY(inside(other));
-        QCOMPARE(said, QStringList());
+        QCOMPARE(said, QStringList(QStringLiteral("Episodio 1 de other en cola")));
+        model.requests()->undo();
+        QVERIFY(!inside(other) && !world.manager->activeTaskFor(other, 1));
         const auto kept = QStringLiteral("kept");
         model.addForLater(kept, kept, {});
         model.downloadWork(kept, kept, {}, {1}); // it starts here
         QVERIFY(!(*world.repo->anime(kept))->watchLater);
-        QCOMPARE(said, QStringList());
+        QCOMPARE(said, QStringList(QStringLiteral("Episodio 1 de kept en cola")));
+        model.requests()->undo();
+        QVERIFY((*world.repo->anime(kept))->watchLater);
         // One that is asked for since is not taken from under its download.
         const auto asked = QStringLiteral("asked");
         model.addWork(asked, asked, {});
@@ -2979,12 +2989,20 @@ private slots:
         model.undo();
         QCOMPARE(declined.size(), 1);
         QVERIFY(inside(asked));
+        // Nor from under another one, when the one that brought it in is taken back.
+        const auto begun = QStringLiteral("begun");
+        model.downloadWork(begun, begun, {}, {1});
+        QVERIFY(world.manager->enqueue(begun, 2, begun, downloads::TaskOrigin::Automatic));
+        model.requests()->undo();
+        QVERIFY(!world.manager->activeTaskFor(begun, 1) && world.manager->activeTaskFor(begun, 2));
+        QVERIFY(inside(begun));
         QVERIFY(star());
         model.downloadWorks({QStringLiteral("one")});
-        QCOMPARE(said, QStringList());
+        QCOMPARE(said, QStringList(QStringLiteral("3 episodios de One en cola")));
         QVERIFY(star());
+        const auto starred = said;
         model.downloadWorks({QStringLiteral("one")}); // there already
-        QVERIFY(!said.isEmpty());
+        QCOMPARE(said, starred);
         QVERIFY(model.createFranchise(QStringLiteral("Saga"), {QStringLiteral("one")}));
         QCOMPARE(said, QStringList());
         QVERIFY(star());

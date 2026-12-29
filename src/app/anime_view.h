@@ -502,6 +502,7 @@ private:
     bool report(const storage::Stored<void>& result); // whether it went well
     void request(const QList<double>& numbers, std::function<void()> then = {},
                  bool confirmed = false);
+    [[nodiscard]] DownloadRequests::Work askedOf(const QList<double>& numbers);
     [[nodiscard]] const library::AnimeRecord& source() const;
     [[nodiscard]] QString folderPath() const;
     [[nodiscard]] Summary summarize() const;
