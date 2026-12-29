@@ -70,15 +70,15 @@ QString scheduleSummaryOf(const downloads::DownloadSchedule& schedule, bool sche
                formatMinute(schedule.endMinute);
     case downloads::ScheduleMode::StartAt:
         if (schedule.startAtUtc.isValid()) {
-            return QStringLiteral("Inicia ") + display::time(schedule.startAtUtc);
+            return display::startsAt(1, schedule.startAtUtc);
         }
         if (next_start.isValid()) {
-            return QStringLiteral("Inicia ") + display::time(next_start);
+            return display::startsAt(1, next_start);
         }
         return QStringLiteral("Programar");
     case downloads::ScheduleMode::Always:
         if (schedule_blocked && next_start.isValid()) {
-            return QStringLiteral("Inicia ") + display::time(next_start);
+            return display::startsAt(1, next_start);
         }
         return QStringLiteral("Programar");
     }
@@ -97,7 +97,7 @@ QString scheduleWaitTextOf(bool schedule_blocked, const QDateTime& next_start) {
     const qint64 days = today.daysTo(local.date());
     const QString hhmm = display::time(local);
     if (days <= 0) {
-        return QStringLiteral("Esperando horario · inicia a las ") + hhmm;
+        return QStringLiteral("Esperando horario · empieza a las ") + hhmm;
     }
     if (days == 1) {
         return QStringLiteral("Esperando horario · mañana ") + hhmm;

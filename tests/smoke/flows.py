@@ -779,7 +779,7 @@ def downloads_hours(app):
         app.key("Tab")
         expect(app.sees(f"{day} a las {hour:02}:{minute:02}, una sola vez"), f"{day}, at {hour}:{minute}")
     app.key("Esc")
-    expect(app.sees(like=f"Inicia {hour:02}:{minute:02}"), "the same hour on its button")
+    expect(app.sees(like=f"Empieza a las {hour:02}:{minute:02}"), "the same hour on its button")
     ahead = app.js("(app.settings.scheduleStartAtMs - Date.now()) / 60000")
     expect(23 * 60 < ahead <= 24 * 60, f"tomorrow, not in {ahead} minutes")
 

@@ -1583,7 +1583,8 @@ private slots:
         QVERIFY(view.scheduleBlocked());
         QVERIFY(!view.scheduleOverridden());
         QCOMPARE(view.scheduleSummary(), QStringLiteral("23:00\u201307:00"));
-        QCOMPARE(view.scheduleWaitText(), QStringLiteral("Esperando horario · inicia a las 23:00"));
+        QCOMPARE(view.scheduleWaitText(),
+                 QStringLiteral("Esperando horario · empieza a las 23:00"));
         QVERIFY(view.barWaitingSchedule());
         QCOMPARE(view.barBannerText(), QStringLiteral("Esperando horario (23:00) · 2 en cola"));
         using ERole = app::DownloadEpisodesModel::Role;
@@ -1614,7 +1615,7 @@ private slots:
         f.settings->setScheduleStartAtMs(one_shot_local.toUTC().toMSecsSinceEpoch());
         f.settings->setScheduleMode(2);
         QVERIFY(view.scheduleBlocked());
-        QCOMPARE(view.scheduleSummary(), QStringLiteral("Inicia 15:30"));
+        QCOMPARE(view.scheduleSummary(), QStringLiteral("Empieza a las 15:30"));
 
         now_local = one_shot_local.addSecs(60);
         f.manager->evaluateSchedule();
