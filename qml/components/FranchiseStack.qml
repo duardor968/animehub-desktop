@@ -7,9 +7,10 @@ import AnimeHub.Controls
 // The works of a franchise behind its poster, in their order: "side", the next ones look out from
 // behind it; "books", they stand by it as volumes on a shelf. Under the pointer or with the keyboard
 // they open into the gap beside the poster, and the poster stays where it is with its corner. Those at
-// the side open again as a fan, over the next card, for a pointer that stays on them or the keyboard
-// inside, until it leaves them and the poster: one on its way to the next card never meets it.
-// Where there is no room for it the poster goes to the left by what is missing, over the card before. They are entered by what is seen of them, and the one that is
+// the side open again as a fan, over the next card, for a pointer that stays on them or rests on the
+// poster, or the keyboard inside, until it leaves both: one on its way to the next card never meets it.
+// Where there is no room for it the poster goes to the left by what is missing, over the card before, as
+// far as a pointer that is on it lets it. They are entered by what is seen of them, and the one that is
 // pressed there comes forward. From then on the right side of the poster under its corner is their ground
 // too, until the pointer leaves them, and none moves away from under it. Until then the poster, where it
 // is drawn, is all of the franchise.
@@ -92,6 +93,8 @@ Item {
     readonly property point at: area.containsMouse ? Qt.point(area.mouseX + area.x, area.mouseY) : mapFromItem(null, hand)
     readonly property bool onPoster: open && wanted && pointing && !inside && at.x >= Math.min(0, lean) && at.x < brink && at.y >= 0 && at.y < height
     onInsideChanged: {
+        // How long the pointer stays is told from here on.
+        pace.begins = true
         if (!inside) {
             Qt.callLater(settle)
         } else if (!pointing && fans) {
@@ -102,6 +105,7 @@ Item {
     }
     onOnPosterChanged: if (!onPoster) Qt.callLater(settle)
     onAtChanged: {
+        pace.refused = false
         if (fanned && onPoster)
             part(at.x)
     }
@@ -118,7 +122,7 @@ Item {
         from: 0
         to: 3600000
         duration: 3600000
-        running: root.open ? root.fans && !root.fanned && root.inside : root.opens
+        running: root.open ? root.fans && !root.fanned && (root.inside || (root.onPoster && !pace.refused)) : root.opens
         onStarted: pace.begins = true
     }
     QtObject {
@@ -132,24 +136,41 @@ Item {
         property real now: 0
         property real before: 0
         property real spent: 0
+        // On the poster it has to rest, and not on its corner: a hand that comes to press sees nothing move.
+        property point place
+        property real rested: 0
+        // There is no room for the fan with the pointer where it is.
+        property bool refused: false
         onNowChanged: {
             if (now === 0)
                 return
             // A frame that comes late may do so before what the pointer moved meanwhile: it says little.
             spent = begins ? 0 : spent + Math.min(34, now - before)
             before = now
-            if (begins)
-                last = hand
+            if (begins) {
+                last = place = hand
+                rested = 0
+            }
             begins = false
             if (spent < (root.open ? 120 : 60))
                 return
             // Under 150 px in a second to open, 200 for the fan: one at 300 opens nothing in passing, though
             // what tells of it, 60 times in a second or more, comes late now and then.
-            if (Math.hypot(hand.x - last.x, hand.y - last.y) < (root.open ? 0.2 : 0.15) * spent) {
-                if (root.open)
+            const slow = Math.hypot(hand.x - last.x, hand.y - last.y) < (root.open ? 0.2 : 0.15) * spent
+            if (!root.open) {
+                root.open = slow
+            } else if (root.inside) {
+                if (slow)
                     root.openFan()
-                else
-                    root.open = true
+            } else {
+                rested += spent
+                if (Math.hypot(hand.x - place.x, hand.y - place.y) > 4 || (root.at.y < root.corner && root.at.x >= root.brink - root.corner)) {
+                    place = hand
+                    rested = 0
+                } else if (rested > 340) {
+                    root.openFan()
+                    refused = !root.fanned
+                }
             }
             last = hand
             spent = 0
@@ -237,7 +258,7 @@ Item {
         heading = 0
         last = at.x
         part(at.x)
-        fanned = true
+        fanned = inside || sidesAt[1] - sidesAt[0] > strip + 4
     }
     // To the right, 1, or to the left, -1.
     property int heading: 0

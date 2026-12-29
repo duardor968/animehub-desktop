@@ -2975,6 +2975,26 @@ def franchise_edge(app):
         expect(app.sees(title, name="pageTitle"), f"the franchise by its poster, {number}, {along}")
         app.key("Alt+Left")
 
+    # A hand that rests on the poster sees its works too, and it is still on it; on the corner nothing moves.
+    for part in (0.1, 0.4, 0.7):
+        app.send("away")
+        app.settle()
+        app.step(at=[x + width * part, middle], ms=16)
+        for frame in range(50):
+            app.step(ms=16)
+            if frame == 15:
+                expect(not app.js("fan.fanned", **card), f"not at once, {part}")
+        app.settle()
+        here = app.js("[fan.fanned, fan.pointed, fan.brink]", **card)
+        expect(here[:2] == [True, -1] and here[2] > width * part, f"open by a hand that rests, still on the poster, not {here}, {part}")
+    app.send("away")
+    app.settle()
+    left, top, side, _ = app.find(f"Seleccionar {title}", in_=WORKS)[0]["box"]
+    app.step(at=[left + side / 2, top + side / 2], ms=16)
+    for _ in range(50):
+        app.step(ms=16)
+    expect(not app.js("fan.fanned", **card), "closed for a hand on its corner")
+
     # The hand turns: what it goes to is where it was seen.
     place = fan(1)
     turn = [place[0] - 20, place[1]]
