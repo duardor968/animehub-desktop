@@ -1837,7 +1837,8 @@ def undo_key(app):
 
 @flow("undo-joined")
 def undo_joined(app):
-    """Added from its own page, the way back is what there is to offer; from elsewhere, its page."""
+    """Added from its own page, the way back is what there is to offer; from elsewhere, its page,
+    with Ctrl+Z to take it back."""
     app.page("Catálogo")
     app.anime("Mizu no Kioku")
     app.click("Añadir a la biblioteca")
@@ -1845,9 +1846,14 @@ def undo_joined(app):
     expect(not app.sees("Abrir"), "not to open the page it is on")
     app.click("Deshacer")
     app.until("it can be added again", lambda: app.sees("Añadir a la biblioteca", type="Button"))
+    joined = "SELECT COUNT(*) FROM anime WHERE in_library = 1"
+    works = count(app, joined)
     app.js("const slot = app.library.weeklySchedule.find(slot => !slot.inLibrary);"
            "app.library.addWork(slot.slug, slot.title, slot.posterUrl)")
     app.until("from another place, its page", lambda: app.sees("Añadido a la biblioteca") and app.sees("Abrir"))
+    app.key("Ctrl+z")
+    expect(app.sees("Deshecho · Añadido a la biblioteca"), "the last change is that it came in")
+    app.until("and out", lambda: count(app, joined) == works)
 
 
 @flow("notice-place")

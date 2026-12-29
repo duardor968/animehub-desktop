@@ -480,26 +480,29 @@ library::AnimeRecord LibraryModel::recordOf(const QString& slug, const QString& 
 }
 
 void LibraryModel::addWork(const QString& slug, const QString& title, const QUrl& poster) {
+    // Its details and episodes follow from the network.
+    bringIn(slug, title, QStringLiteral("Añadido a la biblioteca"),
+            [&] { return library_.add(recordOf(slug, title, poster)); });
+}
+
+void LibraryModel::bringIn(const QString& slug, const QString& title, const QString& text,
+                           const std::function<library::Stored<void>()>& act) {
     if (contains(slug)) {
         return;
     }
-    // Its details and episodes follow from the network.
-    if (const auto added = library_.add(recordOf(slug, title, poster)); !added) {
-        emit message(display::storageError(added.error().message), true);
+    const auto changes = change({slug}, [&act](const QString& /*slug*/) { return act(); });
+    if (!changes) {
+        emit message(error_, true);
         return;
     }
+    undo_ = [this, changes = *changes] { takeBack(changes); };
+    emit quietlyUndoable(text);
     emit addedToLibrary(slug, title);
 }
 
 void LibraryModel::addForLater(const QString& slug, const QString& title, const QUrl& poster) {
-    if (contains(slug)) {
-        return;
-    }
-    if (const auto saved = library_.saveForLater(recordOf(slug, title, poster)); !saved) {
-        emit message(display::storageError(saved.error().message), true);
-        return;
-    }
-    emit addedToLibrary(slug, title);
+    bringIn(slug, title, QStringLiteral("Añadido a Ver más tarde"),
+            [&] { return library_.saveForLater(recordOf(slug, title, poster)); });
 }
 
 void LibraryModel::downloadWork(const QString& slug, const QString& title, const QUrl& poster,
@@ -2803,6 +2806,7 @@ bool LibraryModel::setFranchiseMember(qint64 id, const QString& slug, bool inclu
     library_.announce(slug);
     reload();
     if (included) {
+        emit doneForGood();
         return true;
     }
     announce(QStringLiteral("Quitado de la franquicia"), [this, id, slug, before = *before] {
@@ -2861,6 +2865,7 @@ bool LibraryModel::createFranchise(const QString& title, const QStringList& slug
     if (!created) {
         return report(std::unexpected(created.error()));
     }
+    emit doneForGood();
     report({});
     for (const auto& slug : slugs) {
         if (slug != slugs.first() &&

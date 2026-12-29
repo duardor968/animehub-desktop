@@ -329,7 +329,7 @@ public:
     Q_INVOKABLE void downloadWorks(const QStringList& slugs, bool watched_too = false);
     // The failed downloads of a work, again.
     Q_INVOKABLE void retryDownloads(const QString& slug);
-    // Reverts what was last announced with `undoable`.
+    // Reverts what was last announced with `undoable` or `quietlyUndoable`.
     Q_INVOKABLE void undo();
     [[nodiscard]] CardModel* readyShelf() {
         return &ready_shelf_;
@@ -487,6 +487,8 @@ signals:
     void entriesChanged();
     // Something that `undo` reverts.
     void undoable(const QString& text);
+    // The same of what has a notice of its own.
+    void quietlyUndoable(const QString& text);
     // A change that nothing takes back.
     void doneForGood();
 
@@ -541,6 +543,9 @@ private:
     bool report(const library::Stored<void>& result);
     // Said once it is done, with the way back.
     void announce(const QString& text, std::function<void()> undo);
+    // A work not there yet comes in with `act`; `text` says it once it is taken back.
+    void bringIn(const QString& slug, const QString& title, const QString& text,
+                 const std::function<library::Stored<void>()>& act);
     // Does something to each work, kept to be taken back whole; no value when one of them fails.
     std::optional<QList<library::WorkChange>>
     change(const QStringList& slugs,

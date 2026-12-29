@@ -2923,6 +2923,61 @@ private slots:
         COMPARE_LIBRARY(everything(), without);
     }
 
+    // What comes in from a card goes out again. With its downloads, or in a franchise, nothing
+    // takes it back, and nor what was done before it.
+    void whatIsAddedIsTheLastChange() {
+        const auto card = QStringLiteral("card");
+        const auto other = QStringLiteral("other");
+        LibraryFixture world;
+        QVERIFY(world.add(QStringLiteral("one"), QStringLiteral("One"), 3));
+        QVERIFY(world.add(QStringLiteral("two"), QStringLiteral("Two"), 1));
+        LibraryModel model(*world.service, *world.manager, *world.api);
+        QStringList said; // what Ctrl+Z would take back, after each change
+        connect(&model, &LibraryModel::undoable, this,
+                [&said](const auto& text) { said = {text}; });
+        connect(&model, &LibraryModel::quietlyUndoable, this,
+                [&said](const auto& text) { said = {text}; });
+        connect(&model, &LibraryModel::doneForGood, this, [&said] { said.clear(); });
+        const auto inside = [&world](const QString& slug) {
+            const auto work = world.repo->anime(slug);
+            return work && *work && (*work)->inLibrary;
+        };
+        for (const bool later : {false, true}) {
+            if (later) {
+                model.addForLater(card, card, {});
+            } else {
+                model.addWork(card, card, {});
+            }
+            QCOMPARE(said, QStringList(later ? QStringLiteral("Añadido a Ver más tarde")
+                                             : QStringLiteral("Añadido a la biblioteca")));
+            QVERIFY(inside(card));
+            QCOMPARE((*world.repo->anime(card))->watchLater, later);
+            model.undo();
+            QVERIFY(!inside(card));
+        }
+        auto star = [&model, &said, favorite = false]() mutable {
+            model.setFavorite({QStringLiteral("one")}, favorite = !favorite);
+            model.readAgain();
+            return !said.isEmpty();
+        };
+        QVERIFY(star());
+        model.downloadWork(other, other, {}, {1});
+        QVERIFY(inside(other));
+        QCOMPARE(said, QStringList());
+        QVERIFY(star());
+        model.downloadWorks({QStringLiteral("one")});
+        QCOMPARE(said, QStringList());
+        QVERIFY(star());
+        model.downloadWorks({QStringLiteral("one")}); // there already
+        QVERIFY(!said.isEmpty());
+        QVERIFY(model.createFranchise(QStringLiteral("Saga"), {QStringLiteral("one")}));
+        QCOMPARE(said, QStringList());
+        QVERIFY(star());
+        QVERIFY(model.setFranchiseMember(model.franchise().value(QStringLiteral("id")).toLongLong(),
+                                         QStringLiteral("two"), true));
+        QCOMPARE(said, QStringList());
+    }
+
     // Whatever Deshacer takes back, of one or of several at once, the library is left as it was,
     // table by table, with what came with the change gone too.
     void undoLeavesTheLibraryAsItWas_data() {
