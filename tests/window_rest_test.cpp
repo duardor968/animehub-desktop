@@ -8,9 +8,7 @@
 #include <QSignalSpy>
 #include <QTest>
 
-#include <private/qfontengine_p.h>
 #include <private/qquickitem_p.h>
-#include <private/qrawfont_p.h>
 #include <private/qsgadaptationlayer_p.h>
 #include <private/qsgdistancefieldglyphnode_p_p.h>
 
@@ -69,12 +67,8 @@ private slots:
                 TextInput { id: text; y: 220; width: 300; focus: true }
                 property alias steady: steady
                 property alias changed: changed
-                property alias above: above
-                property alias below: below
-                Text { id: above; y: 210 }
                 Text { id: steady; y: 250; text: "Animes" }
                 Text { id: changed; y: 270; text: "Ep. 4" }
-                Text { id: below; y: 230 }
             }
         )",
                           QUrl());
@@ -188,40 +182,6 @@ private slots:
             QTRY_VERIFY(drawn.size() >= 3);
             QCOMPARE(edges("changed"), QStringLiteral("grey"));
             QCOMPARE(edges("steady"), QStringLiteral("coloured"));
-        }
-    }
-
-    // Two widths of a font share its letters, those of the first one drawn, as two optical sizes
-    // do: after the rest the first one is the same.
-    void theLettersComeBackFromTheSameFont() {
-        const auto width = [this](const char* name) {
-            const auto& font = glyphsOf(name)->glyphCache()->referenceFont();
-            return static_cast<int>(QRawFontPrivate::get(font)->fontEngine->fontDef.stretch);
-        };
-        QTRY_VERIFY(glyphsOf("steady"));
-        const int before = width("steady");
-        // One made before it and one after it, whichever way the scene is made again.
-        for (const auto* later : {"above", "below"}) {
-            auto* text = root_->property(later).value<QQuickItem*>();
-            auto font = text->property("font").value<QFont>();
-            font.setStretch(150);
-            text->setProperty("font", font);
-            text->setProperty("text", QStringLiteral("Animes"));
-            QTRY_VERIFY(glyphsOf(later));
-            QCOMPARE(width(later), before);
-        }
-        auto* rest = new WindowRest(window_, nothingPlays);
-        for (int round = 0; round < 2; ++round) {
-            QSignalSpy given(window_, &QQuickWindow::sceneGraphInvalidated);
-            window_->hide();
-            rest->patience().start(0ms);
-            QTRY_COMPARE(given.size(), 1);
-            QSignalSpy drawn(window_, &QQuickWindow::frameSwapped);
-            window_->show();
-            QTRY_VERIFY(drawn.size() >= 3);
-            for (const auto* name : {"steady", "above", "below"}) {
-                QCOMPARE(width(name), before);
-            }
         }
     }
 

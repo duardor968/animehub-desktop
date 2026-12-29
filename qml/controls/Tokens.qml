@@ -95,11 +95,11 @@ QtObject {
     readonly property int outline: contrast ? 1 : 0
     function outlineOf(enabled: bool): color { return enabled ? contrastInk : contrastFaint }
 
-    // Empty: the system's own, as everywhere else in the desktop.
-    readonly property string display: Qt.platform.os === "windows" ? "Segoe UI Variable Display"
-                                                                   : Application.font.family
     readonly property string text: Qt.platform.os === "windows" ? "Segoe UI Variable Text"
                                                                 : Application.font.family
+    // Titles, of the same font: two optical sizes of one Qt draws with the letters of whichever came
+    // first, each with its own widths.
+    readonly property string display: text
 
     // Segoe Fluent Icons is Windows' own; elsewhere Uno Fluent Icons draws the same codes.
     readonly property string iconFont: Qt.platform.os === "windows" ? "Segoe Fluent Icons" : "Symbols"
