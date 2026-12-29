@@ -125,7 +125,7 @@ qint64 freeSpaceAt(const QString& folder) {
 // Whether the task is to take room on its disk: not what waits for the person to try it again, nor
 // what they left for later.
 bool takesRoom(const Task& task) {
-    return inLine(task) && task.state != TaskState::Failed && !task.held;
+    return task.inQueue() && task.state != TaskState::Failed;
 }
 
 // A folder still to be made is where its nearest one is.

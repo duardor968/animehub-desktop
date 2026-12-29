@@ -839,7 +839,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     last_schedule_ = settings_.downloadSchedule();
     sample_timer_.setInterval(SpeedHistory::kInterval);
     connect(&sample_timer_, &QTimer::timeout, this, [this] {
-        lookAtSpeed(manager_.tasks());
+        lookAtSpeed(tasks());
         reorderNow(); // in the same frame, what each series says of it
     });
     rebuild();

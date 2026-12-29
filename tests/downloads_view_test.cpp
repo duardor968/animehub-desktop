@@ -3567,6 +3567,78 @@ private slots:
         QCOMPARE(f.manager->tasks(), before);
     }
 
+    // It is in no figure of the page, the foot or the tray, nor in any list of the queue: all of
+    // them say the same with it and without it.
+    void whatIsForLaterIsInNoTotal() {
+        using State = downloads::TaskState;
+        constexpr qint64 kMb = 1'000'000;
+        Fixture f;
+        QVERIFY(f.open());
+        const auto add = [&f](const char* slug, double number, qint64 done, State state,
+                              bool held = false) {
+            const auto name = QString::fromLatin1(slug);
+            auto task = f.addFor(name, name.toUpper(), number, state);
+            task->bytesDone = done;
+            task->bytesTotal = 400 * kMb;
+            task->held = held;
+            return f.queue->save(*task);
+        };
+        const auto figures = [](const app::DownloadsView& view) {
+            QStringList figures;
+            const auto* meta = view.metaObject();
+            for (int index = meta->propertyOffset(); index < meta->propertyCount(); ++index) {
+                const auto property = meta->property(index);
+                if (!property.metaType().flags().testFlag(QMetaType::PointerToQObject) &&
+                    property.name() != QByteArrayView("speedHistory")) {
+                    const auto value = property.read(&view);
+                    figures.append(QString::fromLatin1(property.name()) + u'=' +
+                                   (property.isEnumType() ? QString::number(value.toInt())
+                                                          : value.toString()));
+                }
+            }
+            return figures;
+        };
+        const auto lists = [](app::DownloadsView& view) {
+            return QList{view.current()->rows(), view.active()->rows(), view.queue()->rows(),
+                         view.completed()->rows()};
+        };
+        QVERIFY(add("a", 1, 100 * kMb, State::Queued));
+        QVERIFY(add("a", 2, 0, State::Queued));
+        QVERIFY(add("b", 1, 0, State::Queued));
+        QVERIFY(add("b", 2, 400 * kMb, State::Completed));
+        QVERIFY(add("d", 1, 0, State::Failed));
+        QList<std::pair<QStringList, QList<QList<app::DownloadSeriesRow>>>> without;
+        for (const bool running : {true, false}) {
+            f.reloadManager(false, running);
+            app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+            without.append({figures(view), lists(view)});
+        }
+        QVERIFY(without[0].first.contains(QStringLiteral("lineLeftText=Quedan en total 1,1 GB")));
+        QVERIFY(without[1].first.contains(QStringLiteral("barText=Cola en pausa · 3 en cola")));
+
+        QVERIFY(add("a", 3, 200 * kMb, State::Paused, true));
+        QVERIFY(add("c", 1, 0, State::Paused, true));
+        for (const bool running : {true, false}) {
+            f.reloadManager(false, running);
+            app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+            QCOMPARE(f.manager->heldCount(), 2);
+            QCOMPARE(figures(view), without[running ? 0 : 1].first);
+            QCOMPARE(lists(view), without[running ? 0 : 1].second);
+        }
+
+        // Nor once it is moved there, with the page open.
+        QVERIFY(add("a", 4, 50 * kMb, State::Queued));
+        QVERIFY(add("e", 1, 0, State::Queued));
+        f.reloadManager(true, false);
+        app::DownloadsView view(*f.manager, *f.library, *f.player, *f.settings);
+        QVERIFY(figures(view) != without[1].first);
+        f.manager->moveToLater({f.manager->activeTaskFor(QStringLiteral("a"), 4)->id,
+                                f.manager->activeTaskFor(QStringLiteral("e"), 1)->id});
+        QCOMPARE(f.manager->heldCount(), 4);
+        QTRY_COMPARE(figures(view), without[1].first);
+        QCOMPARE(lists(view), without[1].second);
+    }
+
     // «Volver a descargar» for later is held, with the queue as it was: the list and the actions of
     // the queue leave it where it is.
     void whatIsDownloadedAgainForLaterIsHeld() {
