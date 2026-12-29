@@ -326,9 +326,9 @@ def downloads_foot(app):
     app.until("it says what it downloads", lambda: "Descargando " in said())
     app.run.away = True
     app.until("it says that there is no connection",
-              lambda: "Sin conexión · Se reanuda al volver" in said(), 60)  # fmt: skip
+              lambda: "Sin conexión · se reanuda al volver" in said(), 60)  # fmt: skip
     app.page("Descargas")
-    expect(app.sees(like="Sin conexión · Se reanuda al volver"), "the series on top too")
+    expect(app.sees(like="Sin conexión · se reanuda al volver"), "the series on top too")
     app.page("Biblioteca")
     app.run.away = False
     app.until("it goes on by itself", lambda: "Descargando " in said())
