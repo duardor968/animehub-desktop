@@ -157,29 +157,24 @@ QUrl ApiClient::catalogUrl(const QUrl& base, const CatalogQuery& query) {
 }
 
 template <class T, class Decoder>
-ApiClient::RawCallback ApiClient::decodeWith(Decoder decoder, Callback<T> done) {
-    return [this, decoder = std::move(decoder),
-            done = std::move(done)](const Result<QByteArray>& raw, const QDateTime& date) {
+ApiClient::RawCallback ApiClient::decodeWith(Decoder decoder, Callback<T> done) const {
+    return [decoder = std::move(decoder), done = std::move(done)](
+               const Result<QByteArray>& raw,
+               const std::function<void()>& accept) -> std::expected<void, QString> {
         if (!raw) {
-            if (date.isValid()) {
-                emit answered(date);
-            }
             done(std::unexpected(raw.error()));
-            return;
+            return {};
         }
         auto decoded = decoder(raw->value);
         if (!decoded) {
-            done(std::unexpected(
-                ApiError{.kind = ApiError::Kind::Contract, .message = decoded.error()}));
-            return;
+            return std::unexpected(decoded.error());
         }
-        if (date.isValid()) {
-            emit answered(date);
-        }
+        accept();
         done(Fetched<T>{.value = std::move(*decoded),
                         .origin = raw->origin,
                         .savedAt = raw->savedAt,
                         .offline = raw->offline});
+        return {};
     };
 }
 
@@ -255,15 +250,26 @@ void ApiClient::resolve(const QString& slug, const ResolveRequest& request, QObj
          decodeWith<Resolution>(&json::decodeResolution, std::move(done)));
 }
 
+bool ApiClient::giveCopy(const QUrl& url, const RawCallback& done, bool offline) const {
+    auto entry = cache_.read(url);
+    if (!entry) {
+        return false;
+    }
+    if (done(Fetched<QByteArray>{.value = std::move(entry->body),
+                                 .origin = Origin::Cache,
+                                 .savedAt = entry->savedAt,
+                                 .offline = offline},
+             [] {})) {
+        return true;
+    }
+    cache_.remove(url);
+    return false;
+}
+
 void ApiClient::get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done,
                     const QString& as_of) {
     if (policy == CachePolicy::CacheThenNetwork) {
-        if (auto entry = cache_.read(url)) {
-            done(Fetched<QByteArray>{.value = std::move(entry->body),
-                                     .origin = Origin::Cache,
-                                     .savedAt = entry->savedAt},
-                 {});
-        }
+        giveCopy(url, done, false);
     }
     QUrl asked = url;
     if (!as_of.isEmpty()) {
@@ -308,30 +314,36 @@ void ApiClient::send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, 
         [this, reply, url, policy, done = std::move(done)] {
             const auto body = reply->isOpen() ? reply->readAll() : QByteArray();
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
-                if (policy != CachePolicy::NetworkOnly) {
-                    cache_.write(url, body);
+            const auto tell_time = [this, reply] {
+                if (const auto date = dateOf(*reply); date.isValid()) {
+                    emit answered(date);
                 }
-                // Whether it is the API's, who reads it says.
-                done(Fetched<QByteArray>{.value = body, .origin = Origin::Network}, dateOf(*reply));
-                return;
-            }
-            auto error = errorFrom(*reply, body);
-            const auto date = error.byApi ? dateOf(*reply) : QDateTime();
-            const bool transient =
-                error.kind == ApiError::Kind::Offline || error.kind == ApiError::Kind::Timeout ||
-                error.kind == ApiError::Kind::RateLimited || error.kind == ApiError::Kind::Server;
-            if (policy == CachePolicy::NetworkElseCache && transient) {
-                if (auto entry = cache_.read(url)) {
-                    done(Fetched<QByteArray>{.value = std::move(entry->body),
-                                             .origin = Origin::Cache,
-                                             .savedAt = entry->savedAt,
-                                             .offline = error.offline()},
-                         date);
+            };
+            ApiError error;
+            if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
+                const auto given =
+                    done(Fetched<QByteArray>{.value = body, .origin = Origin::Network}, [&] {
+                        tell_time();
+                        if (policy != CachePolicy::NetworkOnly) {
+                            cache_.write(url, body);
+                        }
+                    });
+                if (given) {
                     return;
                 }
+                error = {.kind = ApiError::Kind::Contract, .message = given.error()};
+            } else {
+                error = errorFrom(*reply, body);
+                if (error.byApi) {
+                    tell_time();
+                }
             }
-            done(std::unexpected(std::move(error)), date);
+            // What the API says it does not have, a copy would deny.
+            if (policy == CachePolicy::NetworkElseCache && error.kind != ApiError::Kind::NotFound &&
+                giveCopy(url, done, error.offline())) {
+                return;
+            }
+            done(std::unexpected(std::move(error)), {});
         });
 }
 

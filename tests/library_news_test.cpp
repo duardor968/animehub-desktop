@@ -1035,6 +1035,35 @@ private slots:
         QCOMPARE(toldOf(u"new"_s), QList<double>{3});
     }
 
+    // Opened in a hotel, before its portal let him through: the page says what the API says as soon
+    // as it answers, and the list with it.
+    void aPageOpenedBehindAPortalIsRightOnceOut() {
+        const auto one = u"one"_s;
+        own(one);
+        upToDate();
+        start();
+        settle();
+        out(one);
+        const auto page = [] {
+            return FakeApi::Response{.body = "<html>Sign in to the Wi-Fi</html>"};
+        };
+        server_->onWork = [page](const QString&, bool) { return page(); };
+        QList<bool> shown;
+        const auto open = [&] {
+            service_->refreshShown(one, this, [&](const api::Result<api::AnimeDetail>& detail) {
+                shown.append(detail.has_value());
+            });
+            settle();
+        };
+        open();
+        QCOMPARE(shown, QList<bool>{false});
+        server_->onWork = {};
+        shown.clear();
+        open();
+        QCOMPARE(shown, QList<bool>{true});
+        QCOMPARE(toldOf(one), QList<double>{4});
+    }
+
     // Nobody is told of a work he does not follow.
     void aPageOfAWorkNotFollowedTellsNothing_data() {
         QTest::addColumn<QString>("what");

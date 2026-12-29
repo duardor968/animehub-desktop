@@ -53,7 +53,7 @@ template <class T> using Result = std::expected<Fetched<T>, ApiError>;
 
 enum class CachePolicy {
     NetworkOnly,      // writes are never cached; nor are answers that must be fresh
-    NetworkElseCache, // the network answer, or the last saved copy when the network fails
+    NetworkElseCache, // the network answer, or the last saved copy when there is none of the API's
     CacheThenNetwork, // the saved copy right away (if any), then the network answer
 };
 
@@ -107,17 +107,22 @@ signals:
     void answered(const QDateTime& date);
 
 private:
-    // With the time the answer said, if there was one.
-    using RawCallback = std::function<void(const Result<QByteArray>&, const QDateTime& date)>;
+    // Gives what was asked for, calling `accept` first; or says why the body is not an answer of
+    // the API, as the page of a portal on the way, and gives nothing.
+    using RawCallback = std::function<std::expected<void, QString>(
+        const Result<QByteArray>&, const std::function<void()>& accept)>;
 
     void get(const QUrl& url, CachePolicy policy, QObject* context, RawCallback done,
              const QString& as_of = {});
     void post(const QUrl& url, const QByteArray& body, QObject* context, RawCallback done);
     void send(QNetworkReply* reply, const QUrl& url, CachePolicy policy, QObject* context,
               RawCallback done);
+    // Gives the saved copy; whether there was one. One that is not of the API is dropped.
+    bool giveCopy(const QUrl& url, const RawCallback& done, bool offline) const;
     [[nodiscard]] QUrl endpoint(const QString& relative) const;
 
-    template <class T, class Decoder> RawCallback decodeWith(Decoder decoder, Callback<T> done);
+    template <class T, class Decoder>
+    RawCallback decodeWith(Decoder decoder, Callback<T> done) const;
 
     QNetworkAccessManager& network_;
     Options options_;

@@ -199,6 +199,66 @@ private slots:
         QTRY_COMPARE(known, 4);
     }
 
+    // The page of a portal on the way, or whatever is not of the API, is never kept as if it were:
+    // once out of it, what is asked for is what the API says, and a copy of before stays.
+    void aPortalLeavesNothingInTheCache_data() {
+        QTest::addColumn<CachePolicy>("policy");
+        QTest::newRow("cache and network") << CachePolicy::CacheThenNetwork;
+        QTest::newRow("network or cache") << CachePolicy::NetworkElseCache;
+    }
+    void aPortalLeavesNothingInTheCache() {
+        QFETCH(const CachePolicy, policy);
+        const QByteArray portal = "<html>Sign in to the Wi-Fi</html>";
+        const auto ask = [&] {
+            Collected<Schedule> schedule;
+            client_->schedule(this, schedule.callback(), policy);
+            const auto done = [&] {
+                return !schedule.results.isEmpty() &&
+                       (policy == CachePolicy::NetworkElseCache || !schedule.results.last() ||
+                        schedule.results.last()->origin == Origin::Network);
+            };
+            [&] { QTRY_VERIFY(done()); }();
+            return schedule.results;
+        };
+        server_->json("/api/v1/schedule", portal);
+        auto results = ask();
+        QCOMPARE(results.size(), 1);
+        QCOMPARE(results[0].error().kind, ApiError::Kind::Contract);
+
+        server_->json("/api/v1/schedule", fixture("schedule.json"));
+        results = ask();
+        QCOMPARE(results.size(), 1); // no copy of the portal comes before it
+        QVERIFY(results[0] && !results[0]->value.entries.isEmpty());
+
+        // Again in it, with a copy that is good.
+        server_->json("/api/v1/schedule", portal);
+        results = ask();
+        QCOMPARE(results.size(), policy == CachePolicy::CacheThenNetwork ? 2 : 1);
+        QVERIFY(results[0]);
+        QCOMPARE(results[0]->origin, Origin::Cache);
+        QVERIFY(!results[0]->value.entries.isEmpty());
+        server_->json("/api/v1/schedule", "{}", 500);
+        results = ask();
+        QVERIFY(results[0]);
+        QCOMPARE(results[0]->origin, Origin::Cache);
+    }
+
+    // One that an AnimeHub of before kept: it is dropped, and nobody hears of it.
+    void aCopyThatIsNotOfTheApiIsDropped() {
+        const ResponseCache cache(cache_dir_->path());
+        const auto url = server_->url(QStringLiteral("/api/v1/schedule"));
+        cache.write(url, "<html>Sign in to the Wi-Fi</html>");
+        server_->json("/api/v1/schedule", "{}", 500);
+        for (const auto policy : {CachePolicy::NetworkElseCache, CachePolicy::CacheThenNetwork}) {
+            cache.write(url, "<html>Sign in to the Wi-Fi</html>");
+            Collected<Schedule> schedule;
+            client_->schedule(this, schedule.callback(), policy);
+            QTRY_COMPARE(schedule.results.size(), 1);
+            QCOMPARE(schedule.results[0].error().kind, ApiError::Kind::Server);
+            QVERIFY(!cache.read(url));
+        }
+    }
+
     // Both forms of the header; a moment is measured with the clock of the server that says it.
     void waitsWhatTheServerSays_data() {
         using Headers = QList<std::pair<QByteArray, QByteArray>>;

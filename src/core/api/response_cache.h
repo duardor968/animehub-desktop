@@ -25,6 +25,7 @@ public:
 
     [[nodiscard]] std::optional<Entry> read(const QUrl& url) const;
     void write(const QUrl& url, const QByteArray& body) const;
+    void remove(const QUrl& url) const;
     // Drops the copies older than `max_age`, on the global thread pool so that startup never waits
     // for it.
     static void pruneAsync(const QString& directory, std::chrono::hours max_age);

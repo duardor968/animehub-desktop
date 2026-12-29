@@ -66,6 +66,12 @@ void ResponseCache::write(const QUrl& url, const QByteArray& body) const {
     }
 }
 
+void ResponseCache::remove(const QUrl& url) const {
+    if (!directory_.isEmpty()) {
+        QFile::remove(pathFor(url));
+    }
+}
+
 void ResponseCache::pruneAsync(const QString& directory, std::chrono::hours max_age) {
     if (directory.isEmpty()) {
         return;
