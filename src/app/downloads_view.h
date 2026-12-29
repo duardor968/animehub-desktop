@@ -391,6 +391,19 @@ public:
     Q_INVOKABLE void moveEpisode(qint64 id, animehub::app::DownloadsView::Move where);
     // Drag and drop in "A continuación": the series at `from` goes to `to`.
     Q_INVOKABLE void moveSeries(int from, int to);
+    // The same of several series, for what is chosen (DownloadsSelection): one change of the queue
+    // and one notice. To an end of the line they go in the order they have; canMove() says whether
+    // that changes who goes before whom.
+    void pauseSeries(const QStringList& slugs);
+    void resumeSeries(const QStringList& slugs);
+    void retryFailed(const QStringList& slugs);
+    void moveToLater(const QStringList& slugs);
+    [[nodiscard]] bool canMove(const QStringList& slugs, Move end) const;
+    void move(const QStringList& slugs, Move end);
+    // Those of these episodes that are not finished, as cancelSeries().
+    void cancelEpisodes(const QList<qint64>& ids);
+    void forgetSeries(const QStringList& slugs);
+    void trashSeries(const QStringList& slugs);
     // The series' unfinished episodes leave the list at once, with one notice and its undo: their
     // partial files go once the undo is no longer offered. The removals below are the same.
     Q_INVOKABLE void cancelSeries(const QString& slug);
@@ -552,8 +565,8 @@ private:
     void follow(const QString& slug);
     // All but what was left for later.
     [[nodiscard]] QList<downloads::Task> tasks() const;
-    [[nodiscard]] QList<qint64> movableToLater(const QString& slug, qint64 only) const;
-    [[nodiscard]] QList<downloads::Task> tasksOf(const QString& slug) const;
+    [[nodiscard]] QList<qint64> movableToLater(const QStringList& slugs, qint64 only = 0) const;
+    [[nodiscard]] QList<downloads::Task> tasksOf(const QStringList& slugs) const;
 
     // The failed episodes an offer of that kind is about, and the servers it names.
     struct OfferMatch {
@@ -574,7 +587,7 @@ private:
 
     void remove(const QList<qint64>& ids);
     void putBack(const QList<downloads::Task>& tasks);
-    [[nodiscard]] QList<qint64> finishedOf(const QString& slug) const;
+    [[nodiscard]] QList<qint64> finishedOf(const QStringList& slugs) const;
     void sayMissingInBin(qsizetype missing);
     // Says what went to the bin once the person is looking.
     void tellBinned();

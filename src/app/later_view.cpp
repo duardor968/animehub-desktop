@@ -22,6 +22,14 @@ QString without(qsizetype count) {
     return QStringLiteral("%1 sin servidores disponibles").arg(display::count(count));
 }
 
+QList<qint64> idsOf(const QList<Task>& tasks) {
+    QList<qint64> ids;
+    for (const auto& task : tasks) {
+        ids.append(task.id);
+    }
+    return ids;
+}
+
 } // namespace
 
 LaterView::LaterView(downloads::DownloadManager& downloads, library::LibraryService& library,
@@ -79,10 +87,11 @@ void LaterView::setActive(bool active) {
     }
 }
 
-QList<Task> LaterView::tasks(const QString& slug) const {
+QList<Task> LaterView::tasks(const std::optional<QStringList>& slugs) const {
     auto tasks = downloads_.tasks();
-    tasks.removeIf(
-        [&slug](const Task& task) { return !task.held || (!slug.isEmpty() && task.slug != slug); });
+    tasks.removeIf([&slugs](const Task& task) {
+        return !task.held || (slugs && !slugs->contains(task.slug));
+    });
     return tasks;
 }
 
@@ -241,7 +250,11 @@ void LaterView::startThese(const QList<Task>& tasks, bool force, const QString& 
 }
 
 void LaterView::start(const QString& slug, bool force) {
-    startThese(tasks(slug), force);
+    startThese(slug.isEmpty() ? tasks() : tasks(QStringList{slug}), force);
+}
+
+void LaterView::start(const QStringList& slugs) {
+    startThese(tasks(slugs), false);
 }
 
 void LaterView::startEpisode(qint64 id, bool force) {
@@ -249,19 +262,19 @@ void LaterView::startEpisode(qint64 id, bool force) {
 }
 
 void LaterView::lookAgain(const QString& slug) {
-    QList<qint64> ids;
-    for (const auto& task : tasks(slug)) {
-        ids.append(task.id);
-    }
-    sizes_.lookAgain(ids);
+    lookAgain(QStringList{slug});
+}
+
+void LaterView::lookAgain(const QStringList& slugs) {
+    sizes_.lookAgain(idsOf(tasks(slugs)));
 }
 
 void LaterView::remove(const QString& slug) {
-    QList<qint64> ids;
-    for (const auto& task : tasks(slug)) {
-        ids.append(task.id);
-    }
-    requests_.removeFromLater(ids);
+    requests_.removeFromLater(idsOf(slug.isEmpty() ? tasks() : tasks(QStringList{slug})));
+}
+
+void LaterView::remove(const QStringList& slugs) {
+    requests_.removeFromLater(idsOf(tasks(slugs)));
 }
 
 void LaterView::removeEpisode(qint64 id) {

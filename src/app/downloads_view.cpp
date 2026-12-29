@@ -847,7 +847,7 @@ DownloadsView::DownloadsView(downloads::DownloadManager& manager, library::Libra
     connect(&settings_, &AppSettings::maxConcurrentChanged, this, on_queue_settings);
     // Only a series on this page matters; the list's shape (franchises, archive) does not.
     connect(&library_, &library::LibraryService::animeChanged, this, [this](const QString& slug) {
-        const auto tasks = tasksOf(slug);
+        const auto tasks = tasksOf({slug});
         invalidateSeries(slug);
         if (tasks.isEmpty()) {
             return;
@@ -1126,6 +1126,7 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
         row.canResume = row.canResume || task.state == TaskState::Paused;
         row.canRetry = row.canRetry || retryable(task);
         row.canRetryNow = row.canRetryNow || retryableNow(task);
+        row.canMoveToLater = row.canMoveToLater || downloads::DownloadManager::canMoveToLater(task);
         row.hasForceable = row.hasForceable || can_force;
         const auto same = known.constFind(task.id);
         if (same != known.cend() && before.tasks.at(*same) == task) {
@@ -1172,6 +1173,9 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
                                 display::begun(downloadedBytes(task))
                             ? display::bytes(downloadedBytes(task))
                             : QString()});
+        if (!row.episodes.last().partial.isEmpty()) {
+            row.episodes.last().partialBytes = downloadedBytes(task);
+        }
     }
     // What is still in line moves among itself.
     bool line_started = false;
@@ -1251,20 +1255,12 @@ DownloadsView::Worded DownloadsView::word(const QList<Task>& tasks, const QStrin
     row.failed = failed;
 
     if (partial > 0) {
-        row.cancelText =
-            partial_numbers.size() == 1
-                ? QStringLiteral("Se borrarán los %1 descargados del episodio %2.")
-                      .arg(display::bytes(partial), display::episodeNumber(partial_numbers.first()))
-                : QStringLiteral("Se borrarán los %1 descargados de %2 episodios.")
-                      .arg(display::bytes(partial))
-                      .arg(display::count(partial_numbers.size()));
-        if (done > 0) {
-            row.cancelText += done == 1 ? QStringLiteral(" El episodio completo se queda.")
-                                        : QStringLiteral(" Los %1 episodios completos se quedan.")
-                                              .arg(display::count(done));
-        }
+        row.cancelText = display::lostWithCancel(
+            partial, static_cast<int>(partial_numbers.size()),
+            QStringLiteral("episodio ") + display::episodeNumber(partial_numbers.first()), done);
     }
     row.filesOnDisk = files;
+    row.diskBytes = file_bytes;
     row.diskText =
         files > 0 ? count(files, QStringLiteral("1 episodio"), QStringLiteral("%1 episodios")) +
                         QStringLiteral(" · ") + display::bytes(file_bytes)
@@ -2360,9 +2356,10 @@ QList<Task> DownloadsView::tasks() const {
     return tasks;
 }
 
-QList<Task> DownloadsView::tasksOf(const QString& slug) const {
+QList<Task> DownloadsView::tasksOf(const QStringList& slugs) const {
+    const QSet<QString> asked(slugs.cbegin(), slugs.cend());
     auto tasks = this->tasks();
-    tasks.removeIf([&slug](const Task& task) { return task.slug != slug; });
+    tasks.removeIf([&asked](const Task& task) { return !asked.contains(task.slug); });
     return tasks;
 }
 
@@ -2470,13 +2467,21 @@ void DownloadsView::pauseSeries(const QString& slug) {
     manager_.pauseSeries(slug);
 }
 
+void DownloadsView::pauseSeries(const QStringList& slugs) {
+    manager_.pauseSeries(slugs);
+}
+
 void DownloadsView::resumeSeries(const QString& slug) {
     manager_.resumeSeries(slug);
 }
 
-QList<qint64> DownloadsView::movableToLater(const QString& slug, qint64 only) const {
+void DownloadsView::resumeSeries(const QStringList& slugs) {
+    manager_.resumeSeries(slugs);
+}
+
+QList<qint64> DownloadsView::movableToLater(const QStringList& slugs, qint64 only) const {
     QList<qint64> ids;
-    for (const auto& task : tasksOf(slug)) {
+    for (const auto& task : tasksOf(slugs)) {
         if ((only == 0 || task.id == only) && downloads::DownloadManager::canMoveToLater(task)) {
             ids.append(task.id);
         }
@@ -2485,15 +2490,23 @@ QList<qint64> DownloadsView::movableToLater(const QString& slug, qint64 only) co
 }
 
 bool DownloadsView::canMoveToLater(const QString& slug, qint64 only) const {
-    return !movableToLater(slug, only).isEmpty();
+    return !movableToLater({slug}, only).isEmpty();
 }
 
 void DownloadsView::moveToLater(const QString& slug, qint64 only) {
-    requests_.moveToLater(movableToLater(slug, only));
+    requests_.moveToLater(movableToLater({slug}, only));
+}
+
+void DownloadsView::moveToLater(const QStringList& slugs) {
+    requests_.moveToLater(movableToLater(slugs));
 }
 
 void DownloadsView::retryFailed(const QString& slug) {
     manager_.retryFailed(slug);
+}
+
+void DownloadsView::retryFailed(const QStringList& slugs) {
+    manager_.retryFailed(slugs);
 }
 
 void DownloadsView::retryWaiting(const QString& slug) {
@@ -2547,6 +2560,52 @@ void DownloadsView::move(const QString& slug, Move where) {
     reorderNow();
 }
 
+bool DownloadsView::canMove(const QStringList& slugs, Move end) const {
+    const QSet<QString> chosen(slugs.cbegin(), slugs.cend());
+    QHash<QString, const DownloadSeriesRow*> rows;
+    for (const auto* model : {&current_, &active_, &queue_}) {
+        for (const auto& row : model->rows()) {
+            rows.insert(row.slug, &row);
+        }
+    }
+    auto line = line_order_;
+    if (end == Move::Last) {
+        std::ranges::reverse(line);
+    }
+    // As sayEnds(), past those that go along.
+    bool waits = false;
+    bool runs = false;
+    for (const auto& slug : std::as_const(line)) {
+        const auto* row = rows.value(slug);
+        if (row == nullptr) {
+            continue;
+        }
+        const bool has_waiting = row->cancelCount > row->activeCount;
+        if (!chosen.contains(slug)) {
+            waits = waits || has_waiting;
+            runs = runs || row->running;
+        } else if ((has_waiting && waits) || (row->running && runs)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void DownloadsView::move(const QStringList& slugs, Move end) {
+    const QSet<QString> chosen(slugs.cbegin(), slugs.cend());
+    QStringList moved;
+    QStringList rest;
+    for (const auto& slug : std::as_const(line_order_)) {
+        (chosen.contains(slug) ? moved : rest).append(slug);
+    }
+    const auto order = end == Move::First ? moved + rest : rest + moved;
+    if (order == line_order_) {
+        return;
+    }
+    manager_.reorder(order);
+    reorderNow();
+}
+
 void DownloadsView::moveEpisode(qint64 id, Move where) {
     const auto moved = manager_.task(id);
     if (!moved || !moved->inQueue()) {
@@ -2585,7 +2644,7 @@ void DownloadsView::fixProblem(const QString& slug, const QString& action) {
     if (action == u"disk") {
         const auto episodes = info(slug).episodes;
         QStringList folders;
-        for (const auto& task : tasksOf(slug)) {
+        for (const auto& task : tasksOf({slug})) {
             const auto file = episodes.value(task.number).filePath;
             if (task.waitsForAnotherDisk()) {
                 folders.append(QFileInfo(task.targetPath).absolutePath());
@@ -2599,7 +2658,7 @@ void DownloadsView::fixProblem(const QString& slug, const QString& action) {
     }
     QList<qint64> ids;
     QList<api::Provider> servers;
-    for (const auto& task : tasksOf(slug)) {
+    for (const auto& task : tasksOf({slug})) {
         if ((task.state == TaskState::Failed || task.state == TaskState::Waiting) &&
             actionFor(task) == action) {
             ids.append(task.id);
@@ -2678,21 +2737,32 @@ void DownloadsView::putBack(const QList<Task>& tasks) {
 // Cancelled episodes are not history worth keeping: they leave the list with the rest.
 void DownloadsView::cancelSeries(const QString& slug) {
     QList<qint64> ids;
-    for (const auto& task : tasksOf(slug)) {
-        if (task.state != TaskState::Completed) {
-            ids.append(task.id);
-        }
+    for (const auto& task : tasksOf({slug})) {
+        ids.append(task.id);
     }
-    remove(ids);
+    cancelEpisodes(ids);
+}
+
+void DownloadsView::cancelEpisodes(const QList<qint64>& ids) {
+    auto unfinished = ids;
+    unfinished.removeIf([this](qint64 id) {
+        const auto task = manager_.task(id);
+        return !task || task->state == TaskState::Completed;
+    });
+    remove(unfinished);
 }
 
 void DownloadsView::forgetSeries(const QString& slug) {
-    remove(finishedOf(slug));
+    forgetSeries(QStringList{slug});
 }
 
-QList<qint64> DownloadsView::finishedOf(const QString& slug) const {
+void DownloadsView::forgetSeries(const QStringList& slugs) {
+    remove(finishedOf(slugs));
+}
+
+QList<qint64> DownloadsView::finishedOf(const QStringList& slugs) const {
     QList<qint64> ids;
-    for (const auto& task : tasksOf(slug)) {
+    for (const auto& task : tasksOf(slugs)) {
         if (!task.active()) {
             ids.append(task.id);
         }
@@ -2701,46 +2771,81 @@ QList<qint64> DownloadsView::finishedOf(const QString& slug) const {
 }
 
 void DownloadsView::trashSeries(const QString& slug) {
-    QList<double> numbers;
-    for (const auto& task : tasksOf(slug)) {
-        if (task.state == TaskState::Completed) {
-            numbers.append(task.number);
+    trashSeries(QStringList{slug});
+}
+
+void DownloadsView::trashSeries(const QStringList& slugs) {
+    int moved = 0;
+    qint64 bytes = 0;
+    std::map<library::Kept, int> left;
+    QList<std::pair<QString, QList<library::TrashedFile>>> binned;
+    QStringList emptied; // nothing of them stayed on disk: they leave the list
+    QString refused;
+    for (const auto& slug : slugs) {
+        QList<double> numbers;
+        for (const auto& task : tasksOf({slug})) {
+            if (task.state == TaskState::Completed) {
+                numbers.append(task.number);
+            }
+        }
+        const auto trashed = library_.trashFiles(slug, numbers);
+        if (!trashed) {
+            refused = display::storageError(trashed.error().message);
+            continue;
+        }
+        moved += library::episodesIn(trashed->files);
+        bytes += trashed->bytes;
+        for (const auto& [reason, files] : trashed->kept) {
+            left[reason] += files;
+        }
+        if (!trashed->files.isEmpty()) {
+            binned.append({slug, trashed->files});
+        }
+        if (trashed->kept.empty()) {
+            emptied.append(slug);
         }
     }
-    const auto trashed = library_.trashFiles(slug, numbers);
-    if (!trashed) {
-        emit message(display::storageError(trashed.error().message), true);
-        return;
-    }
-    const auto kept = display::leftOnDisk(trashed->kept);
-    if (trashed->count == 0 && !kept.isEmpty()) {
-        emit message(kept, true);
+    // Why something is still where it was.
+    QStringList why{display::leftOnDisk(left), refused};
+    why.removeAll(QString());
+    if (moved == 0 && !why.isEmpty()) {
+        emit message(why.join(QLatin1Char(' ')), true);
         return;
     }
     lookAgain();
     // What did go can come back, also when something stayed.
-    const auto rows = kept.isEmpty() ? manager_.removeAll(finishedOf(slug)) : QList<Task>();
-    const auto text = count(library::episodesIn(trashed->files),
-                            QStringLiteral("1 episodio movido a la Papelera"),
-                            QStringLiteral("%1 episodios movidos a la Papelera")) +
-                      QStringLiteral(" · ") + display::bytes(trashed->bytes) +
-                      (kept.isEmpty() ? QString() : QStringLiteral(". ") + kept);
-    auto files = trashed->files;
-    if (files.isEmpty()) {
+    const auto rows = manager_.removeAll(finishedOf(emptied));
+    const auto text =
+        count(moved, QStringLiteral("1 episodio movido a la Papelera"),
+              QStringLiteral("%1 episodios movidos a la Papelera")) +
+        QStringLiteral(" · ") + display::bytes(bytes) +
+        (why.isEmpty() ? QString() : QStringLiteral(". ") + why.join(QLatin1Char(' ')));
+    if (binned.isEmpty()) {
         emit message(text, false);
         return;
     }
-    undo_ = [this, slug, rows, files = std::move(files)] {
-        const auto restored = library_.restore(slug, files);
+    undo_ = [this, rows, binned = std::move(binned)] {
+        qsizetype missing = 0;
+        QStringList refused; // still in the bin
+        QString problem;
+        for (const auto& [slug, files] : binned) {
+            const auto restored = library_.restore(slug, files);
+            if (!restored) {
+                problem = display::storageError(restored.error().message);
+                refused.append(slug);
+                continue;
+            }
+            missing += library::filesIn(files) - *restored;
+        }
         lookAgain();
-        if (!restored) {
-            emit message(QStringLiteral("No se pudo guardar el cambio: ") +
-                             display::storageError(restored.error().message),
-                         true);
+        auto listed = rows;
+        listed.removeIf([&refused](const Task& task) { return refused.contains(task.slug); });
+        manager_.putBack(listed);
+        if (!problem.isEmpty()) {
+            emit message(QStringLiteral("No se pudo guardar el cambio: ") + problem, true);
             return;
         }
-        manager_.putBack(rows);
-        sayMissingInBin(library::filesIn(files) - *restored);
+        sayMissingInBin(missing);
     };
     emit undoable(text);
 }
@@ -2828,7 +2933,7 @@ void DownloadsView::downloadAgain(const QString& slug) {
     const auto& series = info(slug);
     QList<double> numbers;
     QString title;
-    for (const auto& task : tasksOf(slug)) {
+    for (const auto& task : tasksOf({slug})) {
         const auto episode = series.episodes.constFind(task.number);
         const auto path = episode != series.episodes.cend() ? episode->filePath : QString();
         if (task.state != TaskState::Completed || manager_.recordPending(task.id)) {
@@ -2865,7 +2970,7 @@ void DownloadsView::openSeriesFolder(const QString& slug) {
     if (settings_.isolated()) {
         return;
     }
-    const auto tasks = tasksOf(slug);
+    const auto tasks = tasksOf({slug});
     const auto& episodes = info(slug).episodes;
     const auto there = std::ranges::find_if(tasks, [&](const Task& task) {
         return library::isThere(stateOf(episodes.value(task.number).filePath));
@@ -2899,7 +3004,7 @@ QList<QUrl> DownloadsView::files(const QString& slug, qint64 only) const {
 }
 
 void DownloadsView::watchNext(const QString& slug) {
-    const auto tasks = tasksOf(slug);
+    const auto tasks = tasksOf({slug});
     if (tasks.isEmpty()) {
         return;
     }

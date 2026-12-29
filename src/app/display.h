@@ -95,8 +95,12 @@ namespace animehub::app::display {
 [[nodiscard]] QString joinsQueueAt(int count, const QDateTime& at);
 // The same with its day, for an hour being chosen: "Pasan a la cola mañana a las 02:00".
 [[nodiscard]] QString joinsQueueAt(int count, const QDateTime& at, const QDateTime& now);
-// "1 episodio", "12 episodios".
+// "1 episodio", "12 episodios"; "1 anime", "8 animes".
 [[nodiscard]] QString episodes(int count);
+[[nodiscard]] QString animes(qsizetype count);
+// What cancelling deletes, in full: `bytes` of as many `episodes`, or of the `one`, as it is named
+// in a sentence ("episodio 7"), and how many whole ones stay. Empty when nothing is deleted.
+[[nodiscard]] QString lostWithCancel(qint64 bytes, int episodes, const QString& one, int kept);
 // MEGA's quota and what the episode does meanwhile: "MEGA llegó a su límite · se libera a las
 // 15:20 · sigue con Pixeldrain"; without MEGA's time, "MEGA llegó a su límite · sigue con…".
 [[nodiscard]] QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile);

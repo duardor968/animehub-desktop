@@ -106,11 +106,6 @@ QString episodesNew(int count) {
                       : QStringLiteral("%1 episodios nuevos").arg(display::count(count));
 }
 
-QString animes(qsizetype count) {
-    return count == 1 ? QStringLiteral("1 anime")
-                      : QStringLiteral("%1 animes").arg(display::count(count));
-}
-
 } // namespace
 
 LibraryModel::LibraryModel(library::LibraryService& library, downloads::DownloadManager& downloads,
@@ -1739,7 +1734,7 @@ void LibraryModel::rebuildRows(bool force_groups_emit) {
         const bool open = unfolded(group->id);
         row.title = group->title;
         row.posterUrl = entries_[ordered[front]].posterUrl;
-        row.caption = animes(matched.size());
+        row.caption = display::animes(matched.size());
         row.news = fresh > 0;
         row.line = !problem.isEmpty() ? problem : row.news ? episodesNew(fresh) : row.caption;
         row.bad = !problem.isEmpty();
@@ -2365,7 +2360,7 @@ void LibraryModel::rebuildFranchise() {
         }
         const auto* next = nextOf(members);
         // "3 animes · 2014–2026": what it is.
-        QString facts = animes(members.size());
+        QString facts = display::animes(members.size());
         if (first_year) {
             facts += QStringLiteral(" · ") +
                      (*first_year == *last_year
@@ -2474,11 +2469,11 @@ bool LibraryModel::archive(const QStringList& slugs, bool archived) {
         return false;
     }
     const auto count = slugs.size();
-    announce(archived
-                 ? (count == 1 ? QStringLiteral("Movido a Archivo")
-                               : animes(count) + QStringLiteral(" movidos a Archivo"))
-                 : (count == 1 ? QStringLiteral("De vuelta en la biblioteca")
-                               : animes(count) + QStringLiteral(" de vuelta en la biblioteca")),
+    announce(archived ? (count == 1 ? QStringLiteral("Movido a Archivo")
+                                    : display::animes(count) + QStringLiteral(" movidos a Archivo"))
+                      : (count == 1 ? QStringLiteral("De vuelta en la biblioteca")
+                                    : display::animes(count) +
+                                          QStringLiteral(" de vuelta en la biblioteca")),
              [this, changes = *changes] {
                  takeBack(changes);
                  reload();
@@ -2537,9 +2532,9 @@ bool LibraryModel::removePersonal(const QStringList& slugs) {
     if (removed.size() < slugs.size()) {
         return false;
     }
-    emit message(slugs.size() == 1
-                     ? QStringLiteral("Eliminado de la biblioteca")
-                     : animes(slugs.size()) + QStringLiteral(" eliminados de la biblioteca"),
+    emit message(slugs.size() == 1 ? QStringLiteral("Eliminado de la biblioteca")
+                                   : display::animes(slugs.size()) +
+                                         QStringLiteral(" eliminados de la biblioteca"),
                  false);
     return true;
 }

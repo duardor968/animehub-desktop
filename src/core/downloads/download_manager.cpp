@@ -671,7 +671,7 @@ void DownloadManager::forceTask(qint64 id) {
 }
 
 void DownloadManager::forceSeries(const QString& slug) {
-    forceBatch(idsOf(slug));
+    forceBatch(idsOf({slug}));
     pump();
 }
 
@@ -858,10 +858,11 @@ void DownloadManager::placeNew(const QString& slug, const QList<Task>& added) {
     });
 }
 
-QList<qint64> DownloadManager::idsOf(const QString& slug) const {
+QList<qint64> DownloadManager::idsOf(const QStringList& slugs) const {
+    const QSet<QString> asked(slugs.cbegin(), slugs.cend());
     QList<qint64> ids;
     for (const auto& task : tasks_) {
-        if (task.slug == slug && !task.held) {
+        if (!task.held && asked.contains(task.slug)) {
             ids.append(task.id);
         }
     }
@@ -3636,7 +3637,7 @@ void DownloadManager::planAgain(Plan& plan, qint64 id, bool resume, TaskOrigin o
 }
 
 void DownloadManager::retryWaiting(const QString& slug) {
-    auto ids = idsOf(slug);
+    auto ids = idsOf({slug});
     ids.removeIf([this](qint64 id) { return tasks_.value(id).state != TaskState::Waiting; });
     retryAll(ids);
 }
@@ -3701,23 +3702,35 @@ void DownloadManager::resumeAll() {
 }
 
 void DownloadManager::pauseSeries(const QString& slug) {
-    if (pauseBatch(idsOf(slug), Stop::Alone)) {
+    pauseSeries(QStringList{slug});
+}
+
+void DownloadManager::pauseSeries(const QStringList& slugs) {
+    if (pauseBatch(idsOf(slugs), Stop::Alone)) {
         pump();
     }
 }
 
 void DownloadManager::resumeSeries(const QString& slug) {
-    if (resumeBatch(idsOf(slug))) {
+    resumeSeries(QStringList{slug});
+}
+
+void DownloadManager::resumeSeries(const QStringList& slugs) {
+    if (resumeBatch(idsOf(slugs))) {
         pump();
     }
 }
 
 void DownloadManager::retryFailed(const QString& slug) {
-    retryAll(idsOf(slug));
+    retryFailed(QStringList{slug});
+}
+
+void DownloadManager::retryFailed(const QStringList& slugs) {
+    retryAll(idsOf(slugs));
 }
 
 void DownloadManager::cancelSeries(const QString& slug) {
-    cancelAll(idsOf(slug));
+    cancelAll(idsOf({slug}));
 }
 
 void DownloadManager::cancelAll(const QList<qint64>& ids) {

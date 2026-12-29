@@ -580,6 +580,27 @@ QString episodes(int count) {
                       : display::count(count) + QStringLiteral(" episodios");
 }
 
+QString animes(qsizetype count) {
+    return count == 1 ? QStringLiteral("1 anime")
+                      : display::count(count) + QStringLiteral(" animes");
+}
+
+QString lostWithCancel(qint64 bytes, int episodes, const QString& one, int kept) {
+    if (episodes == 0) {
+        return {};
+    }
+    auto text = QStringLiteral("Se borrarán los %1 descargados ").arg(display::bytes(bytes)) +
+                (episodes == 1 ? QStringLiteral("del ") + one
+                               : QStringLiteral("de ") + display::episodes(episodes)) +
+                QLatin1Char('.');
+    if (kept > 0) {
+        text += kept == 1 ? QStringLiteral(" El episodio completo se queda.")
+                          : QStringLiteral(" Los %1 episodios completos se quedan.")
+                                .arg(display::count(kept));
+    }
+    return text;
+}
+
 QString megaQuota(const QDateTime& until, bool known, const QString& meanwhile) {
     QStringList parts{QStringLiteral("MEGA llegó a su límite")};
     if (known) {

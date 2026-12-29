@@ -10,6 +10,7 @@
 #include <QtQmlIntegration>
 
 #include <functional>
+#include <optional>
 
 namespace animehub::app {
 
@@ -77,6 +78,11 @@ public:
     Q_INVOKABLE void lookAgain(const QString& slug);
     // Out of Descargas, with its undo.
     Q_INVOKABLE void remove(const QString& slug = {});
+    // The same of several series, for what is chosen (DownloadsSelection): one change and one
+    // notice.
+    void start(const QStringList& slugs);
+    void lookAgain(const QStringList& slugs);
+    void remove(const QStringList& slugs);
     Q_INVOKABLE void removeEpisode(qint64 id);
     // What that hour would do, set at `now` (ms since the epoch): "Hoy a las 23:00", "Pasan a la
     // cola mañana a las 02:00".
@@ -90,7 +96,9 @@ signals:
     void activeChanged();
 
 private:
-    [[nodiscard]] QList<downloads::Task> tasks(const QString& slug = {}) const;
+    // Of these series, or all of it.
+    [[nodiscard]] QList<downloads::Task>
+    tasks(const std::optional<QStringList>& slugs = std::nullopt) const;
     [[nodiscard]] DownloadSeriesRow rowOf(const QList<downloads::Task>& tasks);
     // What is known of how much they take: "376 MB", "unos 3,1 GB", "Buscando enlaces…".
     [[nodiscard]] QString sizeText(const QList<downloads::Task>& tasks) const;

@@ -215,6 +215,10 @@ public:
     void pauseSeries(const QString& slug);
     void resumeSeries(const QString& slug);
     void retryFailed(const QString& slug); // failed and waiting tasks of the series
+    // The same of several series, saved as one change.
+    void pauseSeries(const QStringList& slugs);
+    void resumeSeries(const QStringList& slugs);
+    void retryFailed(const QStringList& slugs);
     // "Reintentar ahora": what waits tries again without waiting for its time. A retry of what
     // waits for MEGA's quota (retry(), retryFailed() as well) lifts it, since the user may have
     // changed IP: every episode waiting for MEGA goes, and if MEGA still refuses they wait again
@@ -508,7 +512,7 @@ private:
     void syncEpisodeIndex(const Task& task);
     void removeFromEpisodeIndex(const Task& task);
 
-    [[nodiscard]] QList<qint64> idsOf(const QString& slug) const;
+    [[nodiscard]] QList<qint64> idsOf(const QStringList& slugs) const;
     void sortByQueue(QList<Task>& tasks) const;
     // The tasks in line, in queue order; `held`, those kept out of it.
     [[nodiscard]] QList<Task> line(bool held = false) const;
