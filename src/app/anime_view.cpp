@@ -1985,9 +1985,16 @@ void AnimeView::setNews(bool notify, bool download) {
         return;
     }
     auto done = change([&] {
-        auto kept = services_.library.setFlag(slug_, library::Flag::Notify, notify);
-        return kept ? services_.library.setFlag(slug_, library::Flag::AutoDownload, download)
-                    : kept;
+        const auto set = [this](library::Flag flag, bool on) {
+            return services_.library.setFlag(slug_, flag, on);
+        };
+        // The one that goes on, first: a work followed by the one or by the other is so all along,
+        // and since when it was.
+        auto kept =
+            download ? set(library::Flag::AutoDownload, true) : set(library::Flag::Notify, notify);
+        return !kept      ? kept
+               : download ? set(library::Flag::Notify, notify)
+                          : set(library::Flag::AutoDownload, false);
     });
     if (done) {
         keepUndo(QStringLiteral("Aviso de episodios nuevos cambiado"), std::move(*done));
