@@ -102,6 +102,12 @@ public:
     // cut leaves files of both. The program has to be let go for that. Nothing when there is none,
     // or when this AnimeHub was opened after trying.
     [[nodiscard]] static std::optional<QString> resumeUpdate(const QString& install_dir, bool tray);
+    // Has the updater put what was downloaded before the computer closed, and says which version it
+    // is, before this start opens the library of `data_dir`. Nothing when there is none, or when it
+    // is not whole, signed and newer: then it is asked for again.
+    [[nodiscard]] static std::optional<QString> putWaiting(const QString& install_dir,
+                                                           const QString& data_dir,
+                                                           const QStringList& relaunch_args);
     // Has AnimeHub opened once that update ends, however it ends, by a program that holds nothing
     // of this folder: the updater cannot put back what an AnimeHub that waits here has loaded. With
     // `arguments` if it is `new_version` that is there then. Unless `quiet`, when it takes long or
@@ -221,8 +227,10 @@ public:
     // (user explicitly requested apply) OR (UpdateMode::Auto AND !isMajor AND source == Api).
     bool applyOnQuitIfReady(const QStringList& relaunch_args = {});
     // The computer is closing, or an installer closes AnimeHub: the updater would be cut short.
-    // What is ready waits for another day.
+    // What is ready waits for the next start.
     static void leaveForLater();
+    // `putWaiting` for this folder.
+    std::optional<QString> applyWaiting(const QStringList& relaunch_args = {});
 
     // Startup maintenance: swaps any deferred `engines/mpv/*` staged while mpv.exe was running.
     bool consumePendingEnginesOnStartup();
@@ -272,6 +280,9 @@ private:
                                                               QString& out_state_backup);
     void pruneOldBackups(const QString& pattern, int keep_count) const;
     std::expected<QString, UpdateError> writePlanJson(const UpdatePlan& plan) const;
+    bool preparePlan();
+    std::expected<void, UpdateError> applyWaiting(const QByteArray& envelope,
+                                                  const QStringList& relaunch_args);
     bool applyPreparedUpdate(const QStringList& relaunch_args, bool launch_restarted_app);
     bool applyLinuxAppImageUpdate(const QStringList& relaunch_args, bool relaunch);
 
@@ -297,6 +308,7 @@ private:
     bool user_triggered_check_ = false;
 
     std::optional<UpdateManifest> available_manifest_;
+    QByteArray available_envelope_; // as it was signed, when it may be put without asking
     std::optional<AhpackDiff> current_diff_;
     QList<UpdatePlanFile> staged_files_;
     QString staged_appimage_path_;

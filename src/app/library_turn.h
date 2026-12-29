@@ -7,6 +7,8 @@
 #include <QString>
 
 #include <chrono>
+#include <functional>
+#include <optional>
 
 // One AnimeHub at a time has a library. A start takes its lock before it reads or writes anything
 // of the profile; one that finds it taken tells whoever has it what it was opened for, and ends.
@@ -30,6 +32,9 @@ struct StartRequest {
     // Started by the updater: the version before has to leave the library.
     bool updated = false;
     bool asks = false; // it may show a dialog
+    // Has an update that was left ready put before this start opens anything, and says to which
+    // version.
+    std::function<std::optional<QString>()> putUpdate;
 };
 
 enum class Turn {

@@ -497,6 +497,48 @@ private slots:
         QVERIFY(std::ranges::none_of(windows, [](const QWidget* w) { return w->isVisible(); }));
     }
 
+    // Asked for once the library is this one's, and before anything opens it.
+    void anUpdateLeftReadyIsPutFirst() {
+        QString version = QStringLiteral("1.0.1");
+        int asked = 0;
+        auto start = opened();
+        start.installFolder = temp_->filePath(QStringLiteral("install"));
+        start.putUpdate = [&]() -> std::optional<QString> {
+            ++asked;
+            return isFree() || version.isEmpty() ? std::nullopt : std::optional(version);
+        };
+#ifdef Q_OS_WIN
+        write(start.installFolder + QStringLiteral("/.update/plan.json"), "{}");
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                            start.installFolder + QStringLiteral("/AnimeHubUpdater.exe")));
+#endif
+        {
+            FileLock lock(app::lockPath(data_));
+            QCOMPARE(app::takeLibrary(lock, start), Turn::Elsewhere);
+            QVERIFY(isFree());
+        }
+        QCOMPARE(asked, 1);
+#ifdef Q_OS_WIN
+        QFile order(start.installFolder + QStringLiteral("/.update/asked.txt"));
+        QTRY_VERIFY(order.exists());
+        QVERIFY(order.open(QIODevice::ReadOnly));
+        QVERIFY(order.readAll().startsWith("--open-once-updated\n1.0.1\n"));
+#endif
+        // The one that the updater starts is the new one.
+        start.updated = true;
+        {
+            FileLock lock(app::lockPath(data_));
+            QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
+        }
+        QCOMPARE(asked, 1);
+        // Nothing to put.
+        start.updated = false;
+        version.clear();
+        FileLock lock(app::lockPath(data_));
+        QCOMPARE(app::takeLibrary(lock, start), Turn::Mine);
+        QCOMPARE(asked, 2);
+    }
+
 #ifdef Q_OS_WIN
     void aCopyThatTheUpdaterMovedAsideIsWaitedFor() {
         const auto install = temp_->filePath(QStringLiteral("install"));

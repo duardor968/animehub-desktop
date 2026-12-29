@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
 #include <QProcess>
 #include <QSaveFile>
 #include <QSqlDatabase>
@@ -47,7 +48,7 @@ const auto kHelper = QStringLiteral("AnimeHubUpdater.exe");
 const auto kRunningHelper = QStringLiteral("AnimeHubUpdater-run.exe");
 // Another copy, that waits for that one to end and opens AnimeHub.
 const auto kOpener = QStringLiteral("AnimeHubOpener.exe");
-// Set for what is started after resuming an update: it is tried once.
+// Set for what is started once a start has had an update put or ended: that is tried once.
 constexpr auto kResumed = "ANIMEHUB_UPDATE_RESUMED";
 bool left_for_later = false;
 
@@ -57,6 +58,15 @@ QString workFolder(const QString& install_dir) {
 
 QString planPath(const QString& install_dir) {
     return QDir(workFolder(install_dir)).filePath(QStringLiteral("plan.json"));
+}
+
+QString stagingFolder(const QString& install_dir) {
+    return QDir(workFolder(install_dir)).filePath(QStringLiteral("staging"));
+}
+
+// The signed manifest of what is there, the last thing to arrive: with it, the package is whole.
+QString waitingPath(const QString& install_dir) {
+    return QDir(stagingFolder(install_dir)).filePath(QStringLiteral("signed-manifest.json"));
 }
 
 QJsonObject readPlan(const QString& install_dir) {
@@ -136,16 +146,21 @@ std::expected<void, UpdateError> defaultSnapshotDatabase(const QString& db_path,
     return result;
 }
 
+// What was at `path` stays until all of it is on the disk.
+bool writeWhole(const QString& path, const QByteArray& content) {
+    QSaveFile whole(path);
+    return whole.open(QIODevice::WriteOnly) && whole.write(content) == content.size() &&
+           whole.commit();
+}
+
 // The same for a small file.
 bool copyWhole(const QString& path, const QString& copy) {
     QFile file(path);
-    QSaveFile whole(copy);
-    if (!file.open(QIODevice::ReadOnly) || !whole.open(QIODevice::WriteOnly)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         return false;
     }
     const auto content = file.readAll();
-    return file.error() == QFileDevice::NoError && whole.write(content) == content.size() &&
-           whole.commit();
+    return file.error() == QFileDevice::NoError && writeWhole(copy, content);
 }
 
 std::expected<void, UpdateError> defaultLaunchUpdater(const QString& helper_path,
@@ -348,9 +363,7 @@ void UpdateService::removeEarlierCopy(const QString& install_dir) {
                              QStringLiteral("stateBackupPath")}) {
         plan.remove(copy);
     }
-    QSaveFile file(planPath(install_dir));
-    const auto text = QJsonDocument(plan).toJson();
-    if (!file.open(QIODevice::WriteOnly) || file.write(text) != text.size() || !file.commit()) {
+    if (!writeWhole(planPath(install_dir), QJsonDocument(plan).toJson())) {
         QFile::remove(planPath(install_dir));
     }
 }
@@ -524,56 +537,33 @@ UpdateService::UpdateService(QNetworkAccessManager& network, InstallContext cont
                 emit progressChanged(done, total, speed);
                 emit changed();
             });
-    connect(
-        ahpack_downloader_, &AhpackDownloader::finished, this,
-        [this](bool ok, const QList<UpdatePlanFile>& staged, const QString& err) {
-            if (!ok) {
-                error_message_ = err;
-                setState(UpdateState::Error);
-                emit errorOccurred(err);
-                return;
-            }
-            setState(UpdateState::Verifying);
-            staged_files_ = staged;
-            if (!available_manifest_ || !current_diff_) {
-                error_message_ = QStringLiteral("Update manifest disappeared during download");
-                setState(UpdateState::Error);
-                emit errorOccurred(error_message_);
-                return;
-            }
-            const QString staged_manifest_path =
-                QDir(updateWorkDir()).filePath(QStringLiteral("installed-manifest.new.json"));
-            const QString staging_dir = QDir(updateWorkDir()).filePath(QStringLiteral("staging"));
-            if (auto written = writeInstalledManifestForTarget(
-                    staged_manifest_path, *available_manifest_, context_.installDir, staging_dir);
-                !written) {
-                error_message_ = written.error().message;
-                setState(UpdateState::Error);
-                emit errorOccurred(error_message_);
-                return;
-            }
-            UpdatePlan plan;
-            plan.protocol = kUpdaterProtocolVersion;
-            plan.installDir = context_.installDir;
-            plan.dataDir = context_.dataDir;
-            plan.stagingDir = staging_dir;
-            plan.backupDir = asideFolder(context_.installDir);
-            plan.pendingEnginesDir =
-                QDir(updateWorkDir()).filePath(QStringLiteral("pending-engines"));
-            plan.oldVersion = context_.currentVersion.toString();
-            plan.newVersion = available_manifest_->version.toString();
-            plan.newReleaseSeq = available_manifest_->releaseSeq;
-            plan.installedMode = context_.installMode == InstallMode::WindowsInstalled;
-            plan.verifyToken = QUuid::createUuid().toString(QUuid::Id128);
-            plan.newInstalledManifestPath = staged_manifest_path;
-            plan.filesToInstall = staged_files_;
-            plan.filesToDelete = current_diff_->filesToDelete;
-            prepared_plan_ = std::move(plan);
-
-            downloaded_bytes_ = total_bytes_;
-            setState(UpdateState::Ready);
-            emit readyToApply(available_manifest_->version.toString());
-        });
+    connect(ahpack_downloader_, &AhpackDownloader::finished, this,
+            [this](bool ok, const QList<UpdatePlanFile>& staged, const QString& err) {
+                if (!ok) {
+                    error_message_ = err;
+                    setState(UpdateState::Error);
+                    emit errorOccurred(err);
+                    return;
+                }
+                setState(UpdateState::Verifying);
+                staged_files_ = staged;
+                if (!available_manifest_ || !current_diff_) {
+                    error_message_ = QStringLiteral("Update manifest disappeared during download");
+                    setState(UpdateState::Error);
+                    emit errorOccurred(error_message_);
+                    return;
+                }
+                if (!preparePlan()) {
+                    return;
+                }
+                if (!available_envelope_.isEmpty() &&
+                    !writeWhole(waitingPath(context_.installDir), available_envelope_)) {
+                    qWarning("update: the package will not be kept for the next start");
+                }
+                downloaded_bytes_ = total_bytes_;
+                setState(UpdateState::Ready);
+                emit readyToApply(available_manifest_->version.toString());
+            });
 
     connect(zsync_downloader_, &ZsyncDownloader::progressChanged, this,
             [this](qint64 done, qint64 total, qint64 speed) {
@@ -606,6 +596,38 @@ UpdateService::UpdateService(QNetworkAccessManager& network, InstallContext cont
 UpdateService::~UpdateService() {
     stopBackgroundChecks();
     cancelDownload();
+}
+
+// What the updater has to do with what is in the staging folder.
+bool UpdateService::preparePlan() {
+    const QString staged_manifest_path =
+        QDir(updateWorkDir()).filePath(QStringLiteral("installed-manifest.new.json"));
+    const QString staging_dir = stagingFolder(context_.installDir);
+    if (auto written = writeInstalledManifestForTarget(staged_manifest_path, *available_manifest_,
+                                                       context_.installDir, staging_dir);
+        !written) {
+        error_message_ = written.error().message;
+        setState(UpdateState::Error);
+        emit errorOccurred(error_message_);
+        return false;
+    }
+    UpdatePlan plan;
+    plan.protocol = kUpdaterProtocolVersion;
+    plan.installDir = context_.installDir;
+    plan.dataDir = context_.dataDir;
+    plan.stagingDir = staging_dir;
+    plan.backupDir = asideFolder(context_.installDir);
+    plan.pendingEnginesDir = QDir(updateWorkDir()).filePath(QStringLiteral("pending-engines"));
+    plan.oldVersion = context_.currentVersion.toString();
+    plan.newVersion = available_manifest_->version.toString();
+    plan.newReleaseSeq = available_manifest_->releaseSeq;
+    plan.installedMode = context_.installMode == InstallMode::WindowsInstalled;
+    plan.verifyToken = QUuid::createUuid().toString(QUuid::Id128);
+    plan.newInstalledManifestPath = staged_manifest_path;
+    plan.filesToInstall = staged_files_;
+    plan.filesToDelete = current_diff_->filesToDelete;
+    prepared_plan_ = std::move(plan);
+    return true;
 }
 
 void UpdateService::setUpdateMode(UpdateMode mode) {
@@ -683,7 +705,7 @@ void UpdateService::downloadNow() {
             current_diff_ = std::move(*diff);
         }
         total_bytes_ = current_diff_->downloadBytes;
-        const QString staging_dir = QDir(updateWorkDir()).filePath(QStringLiteral("staging"));
+        const QString staging_dir = stagingFolder(context_.installDir);
         QDir(staging_dir).removeRecursively();
         setState(UpdateState::Downloading);
         ahpack_downloader_->start(*available_manifest_, *current_diff_, staging_dir);
@@ -739,7 +761,11 @@ void UpdateService::leaveForLater() {
 }
 
 bool UpdateService::applyOnQuitIfReady(const QStringList& relaunch_args) {
-    if (left_for_later || state_ != UpdateState::Ready || !available_manifest_) {
+    if (state_ != UpdateState::Ready || !available_manifest_) {
+        return false;
+    }
+    // An AppImage has no updater to cut short: the file is changed here.
+    if (left_for_later && context_.installMode != InstallMode::LinuxAppImage) {
         return false;
     }
     // Silent auto-apply on quit is forbidden on major jumps, non-Auto modes, isolated profiles,
@@ -749,6 +775,96 @@ bool UpdateService::applyOnQuitIfReady(const QStringList& relaunch_args) {
         return false;
     }
     return applyPreparedUpdate(relaunch_args, false);
+}
+
+std::optional<QString> UpdateService::putWaiting(const QString& install_dir,
+                                                 const QString& data_dir,
+                                                 const QStringList& relaunch_args) {
+    if (!QFileInfo::exists(waitingPath(install_dir))) {
+        return std::nullopt;
+    }
+    InstallContext context;
+    context.installDir = install_dir;
+    context.dataDir = data_dir;
+    context.executablePath = QCoreApplication::applicationFilePath();
+    context.currentVersion =
+        SemVer::parse(QCoreApplication::applicationVersion()).value_or(SemVer{});
+    context.installMode = detectInstallMode(install_dir, context.executablePath);
+    context.existingProfile = true;
+    QNetworkAccessManager network;
+    return UpdateService(network, std::move(context)).applyWaiting(relaunch_args);
+}
+
+std::optional<QString> UpdateService::applyWaiting(const QStringList& relaunch_args) {
+    QFile file(waitingPath(context_.installDir));
+    if (qEnvironmentVariableIsSet(kResumed) || !file.open(QIODevice::ReadOnly)) {
+        return std::nullopt;
+    }
+    const auto envelope = file.readAll();
+    file.close();
+    if (const auto put = applyWaiting(envelope, relaunch_args); !put) {
+        qWarning("update: what was ready is not put: %s", qPrintable(put.error().message));
+        // The next check asks for it again, and no other start stops at it.
+        QDir(stagingFolder(context_.installDir)).removeRecursively();
+        return std::nullopt;
+    }
+    return available_manifest_->version.toString();
+}
+
+std::expected<void, UpdateError> UpdateService::applyWaiting(const QByteArray& envelope,
+                                                             const QStringList& relaunch_args) {
+    const auto refused = [](const QString& why) {
+        return std::unexpected(UpdateError{QStringLiteral("waiting"), why});
+    };
+    auto manifest = verifyAndParseManifestEnvelope(envelope, context_.keyRing, revoked_key_ids_,
+                                                   platformId(), context_.urlPolicy);
+    if (!manifest) {
+        return std::unexpected(manifest.error());
+    }
+    const auto newer =
+        checkUpgradeEligibility(*manifest, context_.currentVersion, effectiveInstalledReleaseSeq());
+    if (!newer) {
+        return std::unexpected(newer.error());
+    }
+    if (!*newer || failed_versions_.contains(manifest->version.toString())) {
+        return refused(QStringLiteral("it is not newer, or failed before"));
+    }
+    auto diff = computeAhpackDiff(context_.installDir, *manifest);
+    if (!diff) {
+        return std::unexpected(diff.error());
+    }
+    const QDir staging(stagingFolder(context_.installDir));
+    for (const auto& entry : diff->entriesToDownload) {
+        auto files = entry.members;
+        if (entry.kind != QLatin1StringView("solid-tar")) {
+            files = {{.path = entry.path, .size = entry.size, .sha256 = entry.sha256}};
+        }
+        for (const auto& member : files) {
+            const auto path = staging.filePath(member.path);
+            if (const auto hash = computeFileSha256(path); !hash || *hash != member.sha256) {
+                return refused(QStringLiteral("'%1' is not whole").arg(member.path));
+            }
+            staged_files_.append(UpdatePlanFile{.relativePath = member.path,
+                                                .stagedPath = path,
+                                                .sha256 = member.sha256,
+                                                .size = member.size});
+        }
+    }
+    available_manifest_ = std::move(*manifest);
+    current_diff_ = std::move(*diff);
+    if (isMajorUpdate()) {
+        return refused(QStringLiteral("it is for the person to decide"));
+    }
+    if (!preparePlan()) {
+        return refused(error_message_);
+    }
+    setState(UpdateState::Ready);
+    qputenv(kResumed, "1");
+    if (!applyPreparedUpdate(relaunch_args, true)) {
+        qunsetenv(kResumed);
+        return refused(error_message_);
+    }
+    return {};
 }
 
 bool UpdateService::consumePendingEnginesOnStartup() {
@@ -1042,6 +1158,7 @@ void UpdateService::fetchApiRelease(bool user_triggered) {
         }
         if (parsed->paused) {
             paused_ = true;
+            QFile::remove(waitingPath(context_.installDir));
             last_check_source_ = CheckSource::Api;
             available_manifest_.reset();
             current_diff_.reset();
@@ -1225,6 +1342,8 @@ void UpdateService::processVerifiedEnvelope(const QByteArray& envelope_json, Che
     }
 
     available_manifest_ = manifest;
+    // GitHub's says nothing of a release that was stopped: what comes from it is put by hand.
+    available_envelope_ = source == CheckSource::Api ? envelope_json : QByteArray();
     total_bytes_ = est_bytes;
     downloaded_bytes_ = 0;
     speed_bytes_per_sec_ = 0;

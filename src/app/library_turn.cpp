@@ -117,6 +117,13 @@ private:
         if (!earlier && !request_.installFolder.isEmpty() && (replaced_ || !request_.updated)) {
             UpdateService::removeEarlierCopy(request_.installFolder);
         }
+        if (const auto version = !earlier && !request_.updated && request_.putUpdate
+                                     ? request_.putUpdate()
+                                     : std::nullopt) {
+            openLater(*version);
+            lock_.release();
+            return Turn::Elsewhere;
+        }
         return Turn::Mine;
     }
 
@@ -152,12 +159,17 @@ private:
         } else {
             return false;
         }
+        openLater(version);
+        return true;
+    }
+
+    // As this start was opened, once the update of its folder to `version` ends.
+    void openLater(const QString& version) const {
         auto arguments = backup::restartArguments(QCoreApplication::arguments().sliced(1));
         if (!request_.asks) {
             arguments << QStringLiteral("--tray");
         }
         UpdateService::openOnceUpdated(request_.installFolder, version, arguments, !request_.asks);
-        return true;
     }
 
     void waitFor(Wait whom) {

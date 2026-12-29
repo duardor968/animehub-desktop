@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -229,47 +230,60 @@ int maybeRunStubVerifyMode(int argc, char** argv) {
     return 0;
 }
 
-// A folder with 0.4.0, and 0.5.0 published for it.
+// A folder with 0.4.0, and 0.5.0 published for it, as an AppImage or as a folder.
 class Published {
 public:
-    Published() {
+    explicit Published(const QStringList& more = {}, bool appimage = false) {
         const TestKey key = makeTestKey(0x35);
         const auto key_file = path(QStringLiteral("rel.key"));
         const auto stage = path(QStringLiteral("stage"));
         const auto out = path(QStringLiteral("out"));
         writeFileBytes(key_file, key.seedHex.toLatin1());
         writeFileBytes(path(QStringLiteral("install/AnimeHub.exe")), "exe-v1");
+        writeFileBytes(path(QStringLiteral("install/qml/One.qml")), "one-v1");
+        writeFileBytes(path(QStringLiteral("AnimeHub.AppImage")), "appimage-v1");
         writeFileBytes(stage + QStringLiteral("/AnimeHub.exe"), "exe-v2");
+        writeFileBytes(stage + QStringLiteral("/qml/One.qml"), "one-v2");
+        writeFileBytes(stage + QStringLiteral("/qml/Two.qml"), "two-v2");
+        const auto image = out + QStringLiteral("/AnimeHub-0.5.0.AppImage");
+        writeFileBytes(image, "appimage-v2");
+        const auto kind = appimage ? QStringLiteral("linux-x64") : QStringLiteral("win64");
+        auto order =
+            appimage
+                ? QStringList{QStringLiteral("sign-linux"), QStringLiteral("--appimage"), image}
+                : QStringList{QStringLiteral("pack-win64"), QStringLiteral("--stage"), stage,
+                              QStringLiteral("--zstd-level"), QStringLiteral("1")};
+        order << QStringLiteral("--version") << QStringLiteral("0.5.0")
+              << QStringLiteral("--release-seq") << QStringLiteral("5")
+              << QStringLiteral("--out-dir") << out << QStringLiteral("--base-url");
         QString said;
-        ready_ = server_.listen() &&
-                 runUpdateTool({QStringLiteral("pack-win64"), QStringLiteral("--stage"), stage,
-                                QStringLiteral("--version"), QStringLiteral("0.5.0"),
-                                QStringLiteral("--release-seq"), QStringLiteral("5"),
-                                QStringLiteral("--out-dir"), out, QStringLiteral("--base-url"),
-                                server_.url(QStringLiteral("/dl")).toString(),
-                                QStringLiteral("--key-file"), key_file, QStringLiteral("--key-id"),
-                                QStringLiteral("release-test"), QStringLiteral("--zstd-level"),
-                                QStringLiteral("1")},
+        ready_ = server.listen() &&
+                 runUpdateTool(order +
+                                   QStringList{server.url(QStringLiteral("/dl")).toString(),
+                                               QStringLiteral("--key-file"), key_file,
+                                               QStringLiteral("--key-id"),
+                                               QStringLiteral("release-test")} +
+                                   more,
                                &said);
         if (!ready_) {
             qWarning("%s", qPrintable(said));
         }
-        const auto envelope =
-            QJsonDocument::fromJson(readFileBytes(out + QStringLiteral("/update-win64.json")));
+        const auto envelope = QJsonDocument::fromJson(
+            readFileBytes(out + QStringLiteral("/update-%1.json").arg(kind)));
         const QJsonObject release{
             {QStringLiteral("channel"), QStringLiteral("stable")},
             {QStringLiteral("paused"), false},
             {QStringLiteral("manifests"),
-             QJsonObject{{QStringLiteral("win64"),
-                          QJsonObject{{QStringLiteral("envelope"), envelope.object()}}}}}};
-        server_.json("/api/v1/desktop/releases/latest", QJsonDocument(release).toJson());
-        server_.file("/dl/AnimeHub-0.5.0-win64.ahpack",
-                     readFileBytes(out + QStringLiteral("/AnimeHub-0.5.0-win64.ahpack")));
+             QJsonObject{{kind, QJsonObject{{QStringLiteral("envelope"), envelope.object()}}}}}};
+        server.json(kRelease, QJsonDocument(release).toJson());
+        server.file(kPack, readFileBytes(out + QStringLiteral("/AnimeHub-0.5.0-win64.ahpack")));
+        server.file("/dl/AnimeHub-0.5.0.AppImage", readFileBytes(image));
         context.installDir = path(QStringLiteral("install"));
         context.dataDir = path(QStringLiteral("data"));
         context.currentVersion = SemVer{0, 4, 0};
-        context.installMode = InstallMode::WindowsPortable;
-        context.apiBaseUrl = server_.url(QStringLiteral("/api/v1/"));
+        context.installMode = appimage ? InstallMode::LinuxAppImage : InstallMode::WindowsPortable;
+        context.executablePath = path(QStringLiteral("AnimeHub.AppImage"));
+        context.apiBaseUrl = server.url(QStringLiteral("/api/v1/"));
         context.keyRing = KeyRing{.keys = {TrustedKey{.id = QStringLiteral("release-test"),
                                                       .publicKey = key.pub,
                                                       .isRecovery = false}}};
@@ -278,20 +292,33 @@ public:
     [[nodiscard]] QString path(const QString& name) const {
         return temp_.filePath(name);
     }
-    // The AnimeHub of the folder, with the new version downloaded.
-    bool start() {
+    // The AnimeHub of the folder, that has asked for nothing yet.
+    UpdateService& open() {
         service = std::make_unique<UpdateService>(network_, context);
-        const QSignalSpy ready(service.get(), &UpdateService::readyToApply);
+        return *service;
+    }
+    // The same, with the new version downloaded.
+    bool start() {
+        const QSignalSpy ready(&open(), &UpdateService::readyToApply);
+        const QSignalSpy checked(service.get(), &UpdateService::checkFinished);
         service->checkNow(false);
-        return ready_ && QTest::qWaitFor([&ready] { return !ready.isEmpty(); });
+        if (!ready_ || !QTest::qWaitFor([&checked] { return !checked.isEmpty(); })) {
+            return false;
+        }
+        if (service->state() == UpdateState::Available) {
+            service->downloadNow(); // one that is not downloaded by itself
+        }
+        return QTest::qWaitFor([&ready] { return !ready.isEmpty(); });
     }
 
+    static inline const QByteArray kRelease = "/api/v1/desktop/releases/latest";
+    static inline const QByteArray kPack = "/dl/AnimeHub-0.5.0-win64.ahpack";
+    HttpTestServer server;
     InstallContext context;
     std::unique_ptr<UpdateService> service;
 
 private:
     QTemporaryDir temp_;
-    HttpTestServer server_;
     QNetworkAccessManager network_;
     bool ready_ = false;
 };
@@ -664,7 +691,7 @@ private:
     bool ready_ = false;
 };
 
-// What is renamed to a place of a folder, outside `.update`, in its order.
+// What gets a name in a folder, in its order.
 class FolderWatch {
 public:
     explicit FolderWatch(const QString& path)
@@ -701,9 +728,8 @@ public:
                     reinterpret_cast<const char16_t*>(from +
                                                       offsetof(FILE_NOTIFY_INFORMATION, FileName)),
                     static_cast<qsizetype>(change.FileNameLength / sizeof(wchar_t))));
-                if (!name.startsWith(u".update") &&
-                    (change.Action == FILE_ACTION_RENAMED_NEW_NAME ||
-                     change.Action == FILE_ACTION_ADDED)) {
+                if (change.Action == FILE_ACTION_RENAMED_NEW_NAME ||
+                    change.Action == FILE_ACTION_ADDED) {
                     names << name;
                 }
                 if (change.NextEntryOffset == 0) {
@@ -1501,6 +1527,18 @@ private slots:
         QVERIFY(!QFileInfo::exists(back.library() + QStringLiteral(".restoring")));
     }
 
+    void halfACopyGoesWithTheUpdateThatEndsWell() {
+        WayBack back("healthy");
+        QVERIFY(back.isReady());
+        writeFileBytes(back.library() + QStringLiteral(".restoring"), "half");
+        QProcess updater;
+        back.start(updater);
+        QVERIFY(updater.waitForFinished(20'000));
+        QCOMPARE(updater.exitCode(), 0);
+        QCOMPARE(readSampleSqliteMarker(back.library()), QStringLiteral("new"));
+        QVERIFY(!QFileInfo::exists(back.library() + QStringLiteral(".restoring")));
+    }
+
     // As with a full disk.
     void theWayBackWithoutRoomForACopyUsesTheOneThereIs() {
         WayBack back;
@@ -1646,12 +1684,20 @@ private slots:
         FolderWatch folder(update.path());
         QVERIFY(update.isReady() && folder.isReady());
         QCOMPARE(update.apply(), 0);
-        QCOMPARE(folder.arrived(),
+        const auto arrived = folder.arrived();
+        const auto in_place = arrived.filter(QRegularExpression(QStringLiteral("^(?!\\.update/)")));
+        QCOMPARE(in_place,
                  (QStringList{QStringLiteral("two.txt"), QStringLiteral("three.txt"),
                               QStringLiteral("same.txt"), QStringLiteral("qml/added.txt"),
                               QStringLiteral("stub-behavior.txt"), QStringLiteral("added.dll"),
                               QStringLiteral("one.dll"), QStringLiteral("platforms/plugin.dll"),
                               QStringLiteral("AnimeHub.exe"), CutUpdate::kManifest}));
+        // The files of before have another name by then: each one changes in one step.
+        const auto began = arrived.indexOf(in_place.first());
+        for (const auto& name : CutUpdate::files()) {
+            const auto kept = arrived.indexOf(QStringLiteral(".update/backup/") + name);
+            QVERIFY2(kept >= 0 && kept < began, qPrintable(name));
+        }
     }
 
     // The journal of another update says nothing of this one.
@@ -1715,6 +1761,7 @@ private slots:
         QVERIFY(update.isWhole("new"));
         QVERIFY(running.state() == QProcess::Running);
         QVERIFY(UpdateService::isEarlierCopy(update.path(), running.processId()));
+        QVERIFY(QFileInfo::exists(update.aside(QStringLiteral("running/AnimeHub.exe"))));
         running.closeWriteChannel();
         QVERIFY(running.waitForFinished());
         UpdateService::removeEarlierCopy(update.path());
@@ -1741,6 +1788,8 @@ private slots:
         QVERIFY(!QFileInfo::exists(update.path(CutUpdate::kPlan)));
         QVERIFY(running.state() == QProcess::Running);
         QVERIFY(UpdateService::isEarlierCopy(update.path(), running.processId()));
+        // Not over the one of before, that a cut would lose.
+        QVERIFY(QFileInfo::exists(update.aside(QStringLiteral(".new/AnimeHub.exe"))));
         running.closeWriteChannel();
         QVERIFY(running.waitForFinished());
         UpdateService::removeEarlierCopy(update.path());
@@ -1896,6 +1945,141 @@ private slots:
         QVERIFY(!published.service->applyOnQuitIfReady());
         QCOMPARE(launched, 1);
         QVERIFY(!QFileInfo::exists(plan));
+
+        // An AppImage is one file, changed here.
+        Published image({}, true);
+        QVERIFY(QDir().mkpath(image.path(QStringLiteral("data"))));
+        QVERIFY(image.start());
+        QVERIFY(image.service->applyOnQuitIfReady());
+        QCOMPARE(readFileBytes(image.context.executablePath), QByteArray("appimage-v2"));
+    }
+
+    // Downloaded before the computer closed, it is put at the next start, without asking anybody.
+    void whatWasReadyIsPutAtTheNextStart() {
+        const auto again = qScopeGuard([] { qunsetenv("ANIMEHUB_UPDATE_RESUMED"); });
+        Published published;
+        const auto data = published.path(QStringLiteral("data"));
+        QVERIFY(QDir().mkpath(data));
+        QVERIFY(
+            createSampleSqliteDb(data + QStringLiteral("/library.sqlite3"), QStringLiteral("old")));
+        QVERIFY(published.start());
+        const auto requests = published.server.requests().size();
+        QStringList asked;
+        published.context.hooks.launchUpdater =
+            [&](const QString&, const QStringList& args) -> std::expected<void, UpdateError> {
+            asked = args;
+            return {};
+        };
+        const auto plan = published.path(QStringLiteral("install/.update/plan.json"));
+        QCOMPARE(published.open().applyWaiting({QStringLiteral("--tray")}),
+                 std::optional(QStringLiteral("0.5.0")));
+        QCOMPARE(asked, (QStringList{QStringLiteral("--apply"), plan}));
+        const auto written = QJsonDocument::fromJson(readFileBytes(plan)).object();
+        QCOMPARE(written.value(QStringLiteral("relaunchArgs")).toArray(),
+                 QJsonArray{QStringLiteral("--tray")});
+        QCOMPARE(written.value(QStringLiteral("oldVersion")).toString(), QStringLiteral("0.4.0"));
+        QStringList files;
+        for (const auto& file : written.value(QStringLiteral("filesToInstall")).toArray()) {
+            files << file.toObject().value(QStringLiteral("relativePath")).toString();
+            QVERIFY(
+                QFileInfo::exists(file.toObject().value(QStringLiteral("stagedPath")).toString()));
+        }
+        files.sort();
+        QCOMPARE(files, (QStringList{QStringLiteral("AnimeHub.exe"), QStringLiteral("qml/One.qml"),
+                                     QStringLiteral("qml/Two.qml")}));
+        QCOMPARE(readSampleSqliteMarker(written.value(QStringLiteral("dbBackupPath")).toString()),
+                 QStringLiteral("old"));
+        QCOMPARE(published.server.requests().size(), requests);
+        // What this start opens does not try again, and keeps it for one that may.
+        asked.clear();
+        QCOMPARE(published.open().applyWaiting(), std::nullopt);
+        QVERIFY(asked.isEmpty());
+        qunsetenv("ANIMEHUB_UPDATE_RESUMED");
+        QCOMPARE(published.open().applyWaiting(), std::optional(QStringLiteral("0.5.0")));
+        QVERIFY(!asked.isEmpty());
+    }
+
+    // This start opens as it is and leaves nothing for the next ones: the check asks for it again.
+    void whatCannotBePutIsAskedForAgain_data() {
+        QTest::addColumn<QString>("why");
+        for (const auto* why : {"a byte of a file", "a byte of the manifest", "half of it",
+                                "installed already", "failed before", "stopped", "a major one",
+                                "a folder that is not written", "no room", "no updater"}) {
+            QTest::newRow(why) << QString::fromLatin1(why);
+        }
+    }
+    void whatCannotBePutIsAskedForAgain() {
+        QFETCH(QString, why);
+        const auto again = qScopeGuard([] { qunsetenv("ANIMEHUB_UPDATE_RESUMED"); });
+        Published published(why == u"a major one" ? QStringList(QStringLiteral("--is-major"))
+                                                  : QStringList());
+        const auto data = published.path(QStringLiteral("data"));
+        QVERIFY(QDir().mkpath(data));
+        QVERIFY(
+            createSampleSqliteDb(data + QStringLiteral("/library.sqlite3"), QStringLiteral("old")));
+        int launched = 0;
+        published.context.hooks.launchUpdater =
+            [&](const QString&, const QStringList&) -> std::expected<void, UpdateError> {
+            ++launched;
+            return std::unexpected(UpdateError{QStringLiteral("launch"), {}});
+        };
+        QVERIFY(published.start());
+        const auto work = published.path(QStringLiteral("install/.update/"));
+        const auto staging = work + QStringLiteral("staging/");
+        const auto change = [&staging](const QString& name) {
+            auto content = readFileBytes(staging + name);
+            QVERIFY(!content.isEmpty());
+            content[content.size() / 2] = static_cast<char>(content.at(content.size() / 2) ^ 1);
+            writeFileBytes(staging + name, content);
+        };
+        if (why == u"a byte of a file") {
+            change(QStringLiteral("qml/Two.qml"));
+        } else if (why == u"a byte of the manifest") {
+            change(QStringLiteral("signed-manifest.json"));
+        } else if (why == u"half of it") {
+            QVERIFY(QFile::remove(staging + QStringLiteral("AnimeHub.exe")));
+        } else if (why == u"installed already") {
+            published.context.currentVersion = SemVer{0, 5, 0};
+        } else if (why == u"failed before") {
+            writeFileBytes(work + QStringLiteral("rollback.json"), R"({"failedVersion":"0.5.0"})");
+        } else if (why == u"stopped") {
+            published.server.json(Published::kRelease, R"({"channel":"stable","paused":true})");
+            const QSignalSpy checked(published.service.get(), &UpdateService::checkFinished);
+            published.service->checkNow(false);
+            QTRY_VERIFY(!checked.isEmpty());
+            QVERIFY(published.service->isPaused());
+        } else if (why == u"a folder that is not written") {
+            const auto manifest = work + QStringLiteral("installed-manifest.new.json");
+            QVERIFY(QFile::remove(manifest) && QDir().mkpath(manifest + QStringLiteral("/x")));
+        } else if (why == u"no room") {
+            published.context.hooks.snapshotDatabase =
+                [](const QString&, const QString&) -> std::expected<void, UpdateError> {
+                return std::unexpected(UpdateError{QStringLiteral("db"), {}});
+            };
+        }
+        QCOMPARE(published.open().applyWaiting(), std::nullopt);
+        QCOMPARE(launched, why == u"no updater" ? 1 : 0);
+        QVERIFY(!qEnvironmentVariableIsSet("ANIMEHUB_UPDATE_RESUMED"));
+        QVERIFY(!QFileInfo::exists(staging + QStringLiteral("signed-manifest.json")));
+        QVERIFY(!QFileInfo::exists(work + QStringLiteral("plan.json")));
+        launched = 0;
+        QCOMPARE(published.open().applyWaiting(), std::nullopt);
+        QCOMPARE(launched, 0);
+    }
+
+    // GitHub's says nothing of a release that was stopped: what comes from it is put by hand.
+    void whatComesFromGitHubDoesNotWait() {
+        Published published;
+        published.context.githubFallbackUrl =
+            published.server.url(QStringLiteral("/github/update-win64.json"));
+        published.server.json(
+            "/github/update-win64.json",
+            readFileBytes(published.path(QStringLiteral("out/update-win64.json"))));
+        published.server.json(Published::kRelease, "{}", 503);
+        QVERIFY(published.start());
+        const auto staging = published.path(QStringLiteral("install/.update/staging/"));
+        QVERIFY(QFileInfo::exists(staging + QStringLiteral("AnimeHub.exe")));
+        QVERIFY(!QFileInfo::exists(staging + QStringLiteral("signed-manifest.json")));
     }
 
     // What was kept before an earlier update stays until the new copy is whole.

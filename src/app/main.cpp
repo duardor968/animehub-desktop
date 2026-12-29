@@ -610,7 +610,18 @@ int main(int argc, char* argv[]) {
                    : shows ? animehub::app::kShowMessage
                            : QByteArray(),
         .updated = parser.isSet(post_update_verify) && !smoke,
-        .asks = shows};
+        .asks = shows,
+        .putUpdate = [&paths, shows]() -> std::optional<QString> {
+            using animehub::app::AppSettings;
+            const AppSettings settings(QDir(paths.data).filePath(QStringLiteral("settings.ini")),
+                                       paths.downloads);
+            if (paths.isolated || settings.updateMode() != AppSettings::UpdateMode::Auto) {
+                return std::nullopt;
+            }
+            return animehub::update::UpdateService::putWaiting(
+                QCoreApplication::applicationDirPath(), paths.data,
+                shows ? QStringList() : QStringList(QStringLiteral("--tray")));
+        }};
     const bool made = QDir().mkpath(paths.data);
     switch (animehub::app::takeLibrary(library, start)) {
     case animehub::app::Turn::Mine:
